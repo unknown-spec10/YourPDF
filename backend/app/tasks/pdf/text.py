@@ -230,7 +230,13 @@ def pdf_to_docx_task(file_path: str, original_filename: str = None) -> PdfToDocx
         cleanup_paths(file_path, output_path, ocr_path)
 
 def docx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[bytes, str]:
-    """Convert a DOCX to PDF via LibreOffice (or Word on Windows) and return bytes."""
+    """Convert a DOCX to PDF via LibreOffice and return bytes.
+
+    LibreOffice is the only converter, on every platform: the old Windows MS Word COM
+    fallback was part of the retired desktop build, needed `pywin32` (never in the
+    requirements) and produced a different render than production. A missing LibreOffice is
+    an actionable 500, not a silent switch to another engine.
+    """
     logger.info(f"Starting DOCX to PDF task for {file_path}")
 
     file_path = resolve_path(file_path)
@@ -277,23 +283,11 @@ def docx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[byt
                     shutil.move(generated_pdf, output_path)
                 converted = True
 
-        if not converted and sys.platform == "win32":
-            try:
-                import win32com.client
-
-                logger.info("Attempting MS Word COM fallback on Windows")
-                word = win32com.client.Dispatch("Word.Application")
-                word.Visible = False
-                doc = word.Documents.Open(os.path.abspath(file_path))
-                doc.SaveAs(os.path.abspath(output_path), FileFormat=17)
-                doc.Close()
-                word.Quit()
-                converted = True
-            except Exception as com_err:
-                logger.error(f"MS Word COM fallback failed: {com_err}")
-
         if not converted:
-            raise Exception("Could not convert DOCX to PDF. Neither LibreOffice headless nor MS Word is available.")
+            raise Exception(
+                "Could not convert DOCX to PDF. LibreOffice headless is not installed or "
+                "could not open this file."
+            )
 
         data = read_bytes(output_path)
         download_name = output_name(

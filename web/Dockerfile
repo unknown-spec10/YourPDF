@@ -63,10 +63,13 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # watermark loads by name; DejaVu covers LibreOffice's own rendering. WeasyPrint needs
 # Pango/Cairo, gdk-pixbuf for images, and the Noto text/mono fonts (fonts-noto-core includes
 # Devanagari and Bengali). Tesseract language packs add Hindi and Bengali OCR.
+#
+# `qpdf` is deliberately absent: nothing shells out to the CLI, and pikepdf (ocrmypdf's engine)
+# bundles libqpdf. ocrmypdf's error text mentions `qpdf --decrypt` as advice to a human, not as
+# a dependency.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ghostscript \
       poppler-utils \
-      qpdf \
       tesseract-ocr \
       tesseract-ocr-eng \
       tesseract-ocr-hin \

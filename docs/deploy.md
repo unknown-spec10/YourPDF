@@ -102,6 +102,13 @@ is searchable after Cloud Run rotates its own log view.
 **Never put `PORT` in `--set-env-vars`.** Cloud Run reserves it and the deploy fails with
 `The following reserved env names were provided: PORT`.
 
+**Do not set `WORKER_MEMORY_LIMIT_MB`.** It is unset on purpose: `RLIMIT_AS` caps *virtual*
+address space, and WeasyPrint (Pango font maps), the compare pixel diff (NumPy/OpenBLAS) and the
+workflow chain reserve far more than they use. A 1 GiB value made those four endpoints die in
+the container ("worker exited without a result") while every test passed on Windows, where the
+limit is skipped. The process-group timeout and the 4 GiB instance limit are the real guards.
+The startup banner prints `worker_memory_limit=off|N` so a revision's log states it.
+
 **`--no-traffic` is rejected when the service does not exist yet** (`--no-traffic not supported when
 creating a new service`). It is only usable on updates, e.g. to stage a canary:
 

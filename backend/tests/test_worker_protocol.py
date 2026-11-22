@@ -1,0 +1,42 @@
+"""The shared child-process protocol: the parts that used to be copy-pasted five times."""
+
+from __future__ import annotations
+
+import pytest
+
+from app.workers.protocol import describe_error, memory_limit_mb
+from app.workers.runner import _raise_worker_error
+
+
+def test_memory_limit_is_off_by_default():
+    # A 1 GiB address-space cap killed the WeasyPrint, NumPy-diff and workflow workers in the
+    # container while every test passed on Windows (which skips RLIMIT_AS entirely).
+    assert memory_limit_mb(None) is None
+    assert memory_limit_mb("") is None
+    assert memory_limit_mb("0") is None
+    assert memory_limit_mb("-5") is None
+    assert memory_limit_mb("nonsense") is None
+
+
+def test_memory_limit_parses_an_explicit_value():
+    assert memory_limit_mb("2048") == 2048
+
+
+def test_describe_error_names_the_type_when_the_message_is_empty():
+    assert describe_error(MemoryError()) == "MemoryError"
+    assert describe_error(RuntimeError("boom")) == "boom"
+
+
+def test_internal_worker_error_appends_the_worker_log(tmp_path):
+    log = tmp_path / "worker.log"
+    log.write_text(
+        "Traceback (most recent call last):\n  ...\nMemoryError\n", encoding="utf-8"
+    )
+
+    with pytest.raises(RuntimeError) as raised:
+        _raise_worker_error(
+            {"error": {"kind": "internal", "message": "MemoryError"}}, log
+        )
+
+    assert "MemoryError" in str(raised.value)
+    assert "Traceback" in str(raised.value)

@@ -56,7 +56,7 @@ def _artifact_path(root: Path, value: str) -> Path:
     return resolved
 
 
-def _raise_worker_error(payload: dict) -> None:
+def _raise_worker_error(payload: dict, log_path: Path | None = None) -> None:
     error = payload.get("error") or {}
     kind = error.get("kind")
     message = str(error.get("message") or "").strip()
@@ -69,6 +69,15 @@ def _raise_worker_error(payload: dict) -> None:
         )
     if kind == "invalid":
         raise InvalidRequest(message or "The document could not be processed.")
+    if kind == "internal" and log_path is not None:
+        # The worker prints its traceback to this log. It stays in the server log: `main.py`
+        # turns the RuntimeError into a generic 500, so no path or library banner reaches the
+        # client, but an operator can see why the child failed.
+        detail = _tail(log_path)
+        if detail:
+            raise RuntimeError(
+                f"{message or 'The PDF processing worker failed.'}\n{detail}"
+            )
     raise RuntimeError(message or "The PDF processing worker failed.")
 
 
@@ -143,7 +152,7 @@ def run_json_worker(
         if data.get("version") != 1:
             raise RuntimeError("The PDF processing worker returned an unsupported result version.")
         if not data.get("ok"):
-            _raise_worker_error(data)
+            _raise_worker_error(data, log_path)
 
         files: dict[str, bytes] = {}
         for name, value in (data.get("artifacts") or {}).items():

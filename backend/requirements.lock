@@ -1,10 +1,13 @@
-# requirements.lock - fully pinned working set (every line == pinned).
-# Human-edited floor file: requirements.txt. Do not edit this lock by hand.
-# Generated from myenv on 2026-11-22 via:
+# requirements.lock - fully pinned set for local work and CI (runtime + test tools).
+# Human-edited floor files: requirements.txt (runtime) and requirements-dev.txt (adds pytest).
+# Do not edit this lock by hand.
+# Generated from myenv via:
 #   D:/Projects/pdf-toolkit/myenv/Scripts/python.exe -m pip freeze
-# filtered to packages reachable from requirements.txt plus pinned transitive deps.
-# Regenerate: re-run the pip freeze command above from backend/ with myenv active,
-# then keep only lines reachable from requirements.txt (direct + transitive closure).
+# filtered to packages reachable from requirements-dev.txt plus pinned transitive deps.
+# Regenerate: re-run the pip freeze above from backend/ with myenv active, then keep only lines
+# reachable from requirements-dev.txt (direct + transitive closure).
+# The container installs requirements-image.lock instead, which excludes pytest and the
+# unused optional extras (see its header).
 annotated-doc==0.0.4
 annotated-types==0.7.0
 anyio==4.13.0

@@ -109,7 +109,12 @@ def main() -> None:
     host = os.environ.get("WEB_HOST", "0.0.0.0")
     port = int(os.environ.get("PORT") or os.environ.get("WEB_PORT") or "8080")
     # Printed so a revision's log states which export, tmp dir and limits it is actually
-    # running with — "export missing" otherwise only shows up as unexplained 404s.
+    # running with - "export missing" otherwise only shows up as unexplained 404s. The worker
+    # cap is printed too: a non-zero value here is the difference between a tool that runs and
+    # a child that dies with MemoryError on a 4 GiB instance.
+    from app.workers.protocol import MEMORY_LIMIT_ENV, memory_limit_mb
+
+    worker_cap = memory_limit_mb(os.environ.get(MEMORY_LIMIT_ENV))
     print(
         f"WEB_READY http://{host}:{port} static={OUT_DIR if SERVE_STATIC else 'off'} "
         f"tmp={os.environ.get('YOURPDF_TMP') or (BACKEND / 'tmp')} "
@@ -117,7 +122,8 @@ def main() -> None:
         f"max_total_upload={settings.max_total_upload_mb}MB "
         f"max_render_pages={settings.max_render_pages} "
         f"max_source_pages={settings.max_source_pages} "
-        f"heavy_task_timeout={settings.heavy_task_timeout_sec}s",
+        f"heavy_task_timeout={settings.heavy_task_timeout_sec}s "
+        f"worker_memory_limit={worker_cap or 'off'}",
         flush=True,
     )
     # access_log=False: RequestContextMiddleware logs every request with its id and duration,

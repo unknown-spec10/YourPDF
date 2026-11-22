@@ -1,0 +1,9 @@
+# Development and CI dependencies.
+#
+# The production image installs `requirements-image.lock`, which is resolved from
+# `requirements.txt` only. Keeping the test runner here means pytest, pluggy's test half and
+# iniconfig never ship in the container.
+
+-r requirements.txt
+
+pytest>=8.2.0

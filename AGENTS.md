@@ -32,12 +32,17 @@ it, and do not add desktop-only branches, tokens or packaging.
 
 **Backend** (from `backend/`, venv at repo-root `myenv`):
 ```powershell
-..\myenv\Scripts\python.exe -m pytest -q tests                          # 394 tests
+..\myenv\Scripts\python.exe -m pip install -r requirements-dev.txt     # runtime + pytest
+..\myenv\Scripts\python.exe -m pytest -q tests                          # 398 tests
 ..\myenv\Scripts\python.exe -m pytest tests/test_service_limits.py -q   # limits only
 ```
 OCR tests need Tesseract + ocrmypdf, `pdf2image` tests need Poppler, Office tests need
 LibreOffice; they **skip** when missing, so a green run can hide them. Run uvicorn **without**
 `--reload` and restart it after backend edits.
+
+`requirements.txt` is the **runtime** set (what the container installs);
+`requirements-dev.txt` adds pytest and is what CI and your venv use. Do not put a test-only
+package in `requirements.txt` — it ships in the image.
 
 **Frontend** (from `frontend/`):
 ```powershell
@@ -135,6 +140,12 @@ same base image if a dependency changes.
   `X-OCR-Applied` / `X-Job-Notice` drive the UI notice.
 - **Cancelling a job only aborts the browser's fetch.** The server keeps working; there is no
   cross-instance cancellation channel. Do not advertise server-side cancel without building it.
+- **Do not cap worker address space.** `WORKER_MEMORY_LIMIT_MB` is unset by default, and that is
+  deliberate: `RLIMIT_AS` counts reserved *virtual* memory, which Pango, OpenBLAS/NumPy and
+  PyMuPDF reserve far in excess of what they use. A 1 GiB default killed exactly the tools that
+  allocate most — WeasyPrint (Markdown/HTML→PDF), the compare pixel diff and workflows — inside
+  the container, while every test passed on Windows because the limit is skipped there. The real
+  guards are the process-group timeout and the instance's memory limit.
 
 ## Keeping it maintainable
 

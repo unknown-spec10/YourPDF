@@ -256,11 +256,12 @@ When it is a bug, fix it, add a regression test, and rerun the ladder.
 In the same phase:
 
 - update `AGENTS.md` if commands/architecture/traps changed,
-- update `docs/architecture.md` for module layout and test counts,
+- update `docs/architecture.md` for module layout and how coverage is organised,
 - update `README.md` for tool counts/behaviour,
 - update `docs/deploy.md` and `web/Dockerfile` for env changes,
-- regenerate `requirements.lock` (Windows) and `requirements-image.lock` (Linux base)
-  when Python deps change,
+- put a **runtime** dependency in `backend/requirements.txt` and a **test-only** one in
+  `backend/requirements-dev.txt`; regenerate `requirements.lock` (Windows) and
+  `requirements-image.lock` (Linux base) when Python deps change,
 - update `frontend/package.json` / `package-lock.json` when frontend deps change,
 - keep generated assets (e.g. `public/pdf.worker.min.mjs`) out of git if a build script
   creates them, but make sure the Docker/`npm ci` path creates them,

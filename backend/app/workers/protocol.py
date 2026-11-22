@@ -1,16 +1,13 @@
 """The child-process protocol every worker speaks, written once.
 
-Five worker entrypoints each re-implemented argparse, the request decode, the ``version: 1``
-result envelope and a three-arm error ladder. Two of them had no memory cap at all, and the
-three that did read three different environment variables with two different defaults.
-
-A worker now provides one function:
+A worker provides one function:
 
     def handler(request: dict, output_dir: Path) -> dict:
         ...                # write artifacts into output_dir
         return {"artifacts": {...}, "page_count": 3, ...}
 
-and ``serve(handler)`` owns everything else.
+and ``serve(handler)`` owns argv parsing, the request decode, the ``version: 1`` result
+envelope and the error ladder.
 """
 
 from __future__ import annotations
@@ -19,17 +16,43 @@ import argparse
 import json
 import os
 import sys
+import traceback
 from pathlib import Path
 from typing import Callable
 
 from app.errors import DomainError
 from app.tasks.pdf.encrypted import EncryptedPdf
 
-# One env var, one default. `0` (or empty) disables the soft cap.
+# Optional soft cap on *virtual address space*. OFF by default.
+#
+# It used to default to 1024 MB, which killed exactly the tools that allocate the most:
+# WeasyPrint (Pango/Cairo font maps), the compare pixel diff (NumPy/OpenBLAS arenas) and the
+# workflow chain. RLIMIT_AS counts reserved virtual memory, not resident memory — native
+# libraries reserve far more than they use — so a value that looks generous in RSS terms is
+# not. The cap is also skipped on Windows, which is why the failure never appeared on a
+# developer laptop.
+#
+# The real guards are already in place: the runner kills the whole process group at
+# `HEAVY_TASK_TIMEOUT_SEC`, uploads are capped, and the container has a hard memory limit.
+# Set WORKER_MEMORY_LIMIT_MB only if you want an additional, deliberate ceiling.
 MEMORY_LIMIT_ENV = "WORKER_MEMORY_LIMIT_MB"
-DEFAULT_MEMORY_LIMIT_MB = 1024
+DEFAULT_MEMORY_LIMIT_MB = 0
 
 Handler = Callable[[dict, Path], dict]
+
+
+def memory_limit_mb(
+    raw: str | None, default_mb: int = DEFAULT_MEMORY_LIMIT_MB
+) -> int | None:
+    """Parse the cap. Empty, `0`, a negative number or nonsense all mean "no cap"."""
+    text = (raw if raw is not None else str(default_mb)).strip()
+    if not text:
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        return None
+    return value if value > 0 else None
 
 
 def write_result(path: Path, payload: dict) -> None:
@@ -40,20 +63,31 @@ def write_result(path: Path, payload: dict) -> None:
 
 
 def apply_memory_limit(default_mb: int = DEFAULT_MEMORY_LIMIT_MB) -> None:
-    """A soft address-space cap; the parent's process-group timeout is the hard stop."""
+    """Apply the optional address-space cap. No-op on Windows and when unset."""
     if sys.platform == "win32":
         return
-    raw = os.environ.get(MEMORY_LIMIT_ENV, str(default_mb)).strip()
-    if not raw or raw == "0":
+    limit_mb = memory_limit_mb(os.environ.get(MEMORY_LIMIT_ENV), default_mb)
+    if limit_mb is None:
         return
     try:
         import resource
 
-        limit = int(raw) * 1024 * 1024
+        limit = limit_mb * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
     except (ValueError, OSError):
         # A soft limit is advisory; a bad value must not kill the worker before it starts.
         pass
+
+
+def describe_error(exc: BaseException) -> str:
+    """A message that is never empty.
+
+    `MemoryError` and several native-loader failures stringify to `""`, which used to reach the
+    client as the useless "The PDF processing worker failed." The class name at least names the
+    failure.
+    """
+    message = str(exc).strip()
+    return message or type(exc).__name__
 
 
 def _error(kind: str, message: str) -> dict:
@@ -77,13 +111,16 @@ def serve(handler: Handler) -> int:
     try:
         payload = handler(request, output_dir)
     except EncryptedPdf as exc:
-        write_result(result_path, _error("encrypted", str(exc)))
+        write_result(result_path, _error("encrypted", describe_error(exc)))
         return 0
     except DomainError as exc:
-        write_result(result_path, _error("invalid", exc.detail or str(exc)))
+        write_result(result_path, _error("invalid", exc.detail or describe_error(exc)))
         return 0
     except Exception as exc:  # noqa: BLE001 - the envelope is the only way to report it
-        write_result(result_path, _error("internal", str(exc)))
+        # The traceback goes to the worker log, which the runner appends to its own error for
+        # internal failures. Without this the process exits 0 with only a class name.
+        traceback.print_exc()
+        write_result(result_path, _error("internal", describe_error(exc)))
         return 0
 
     write_result(result_path, {"version": 1, "ok": True, **payload})

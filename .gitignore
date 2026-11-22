@@ -24,5 +24,10 @@ frontend/.next/
 node_modules/
 .DS_Store
 
-# Local OpenCode project skills (personal, not shared)
-.opencode/
+# Local OpenCode config: skills are personal notes, but the project's health agents and the
+# sweep command encode rules the repo depends on, so they are shared.
+.opencode/*
+!.opencode/agents/
+!.opencode/agents/**
+!.opencode/commands/
+!.opencode/commands/**

@@ -1,7 +1,7 @@
 # YourPDF
 
 YourPDF is an open-source PDF, image and Office toolkit that runs as a hosted web app:
-**27 tools, no stored documents.** Every tool is one synchronous `POST` that
+**33 tools, no stored documents.** Every tool is one synchronous `POST` that
 returns the processed bytes in the same response — the upload and any temporary output are
 deleted in a `finally` block the moment the task returns. There is no database, no job queue,
 no result store and no storage bucket.
@@ -14,6 +14,7 @@ no result store and no storage bucket.
 | Limit | Value | Why |
 |---|---|---|
 | Total upload | **30 MB per request** (all files together) | The host rejects an HTTP/1.1 request above 32 MiB before the app runs, so the app enforces the same ceiling itself and explains it |
+| Text content | **5 MB per request** (Markdown/HTML editor text or a `.md`/`.html` upload) | Keeps one content-first job bounded before WeasyPrint allocates its layout trees |
 | Rendered output | **100 pages/slides per job** | Rasterising turns a small upload into a large download; 100 pages at 150 DPI is roughly 100–150 MB, built in memory before it streams |
 
 Downloads are streamed (chunked), so a result can be much larger than the file that produced
@@ -27,17 +28,22 @@ processor you hand a file to — don't upload what you cannot share.
 
 ## What it does
 
-27 tool pages under `frontend/src/app/`. Each is a client component that POSTs to the API and
+33 tool pages under `frontend/src/app/`. Each is a client component that POSTs to the API and
 downloads the result as a blob.
 
 ### PDF tools (`backend/app/routers/pdf.py`)
 
 - **Merge** — append whole files, or mix page ranges across files (`"1-3, 5"`, `"all"`, open-ended `"3-"`) via a JSON `plan` of `{file, pages}` blocks.
+- **Custom Workflows** — save a recipe of up to five allowlisted steps (merge, compress, rotate, watermark, page numbers, OCR, unlock, protect) and run the chain in one request; recipes live in the browser and share links carry no passwords.
 - **Split** — extract page ranges.
-- **Compress** — Ghostscript/pikepdf size reduction (`quality`).
+- **Compress** — Ghostscript size reduction (`quality`). If the result would be larger, the original bytes are returned with an `X-Job-Notice` explaining it.
 - **PDF to Images** — PNG/JPG per page (`format`, `dpi`, `pages`); one selected page returns a direct image, otherwise a ZIP.
 - **Images to PDF** — PNG/JPG to PDF via img2pdf.
 - **Extract Text** — layout-preserving extraction; JSON in the browser, or a `.txt` download when `export_txt=true`.
+- **PDF to Markdown** — headings, lists, tables and optional images from the native text layer; scanned pages are reported so you can OCR first.
+- **Compare PDF** — page-aligned word diff (text mode) or a 150 DPI pixel diff (visual mode) between two versions, with changed regions highlighted and a per-pair change count.
+- **Markdown to PDF** — GFM Markdown with task lists, tables and three CSS presets, rendered by WeasyPrint.
+- **HTML to PDF** — sanitized HTML/CSS with print page geometry; remote images are blocked unless explicitly enabled and are still SSRF-filtered.
 - **PDF to Word** — via `pdf2docx`; scanned PDFs are OCR'd automatically (an existing OCR layer is reused).
 - **Word to PDF**, **PPT to PDF** — via LibreOffice.
 - **Protect / Unlock** — password encrypt/decrypt, in memory.
@@ -45,7 +51,7 @@ downloads the result as a blob.
 - **Organize** — reorder/delete pages.
 - **Watermark** — text overlay with colour, opacity, rotation, font size and per-page targeting.
 - **Add Page Numbers** — stamp page numbers at a position.
-- **OCR** — via ocrmypdf/Tesseract (`language`, default `eng`).
+- **OCR** — via ocrmypdf/Tesseract; English, Hindi, Bengali and English + Hindi/Bengali (`language`, default `eng`).
 - **Sign** — draw, type or upload a signature; drag, resize, any-angle rotation, optional date line.
 - **PDF Info** — `{ num_pages }`, used by the merge/watermark pages.
 
@@ -70,6 +76,10 @@ Browser ── HTTPS ──► Cloud Run (one container, one origin)
 - Every tool is synchronous: `POST` multipart → validate → process inline → bytes.
 - File responses are `StreamingResponse`s, so the host's 32 MiB length-delimited response cap
   never applies, and downloads start as soon as the task returns.
+- Downloads are named `<operation>_<input stem><ext>` (for example `merged_report.pdf`,
+  `compressed_scan.pdf`); a missing input name falls back to `document`, never a UUID.
+- One-to-one tools support client-side batch mode: up to 20 files, 30 MB each, with per-file
+  error isolation and a ZIP download. No backend batch endpoint exists.
 - Limits live in `backend/app/config.py` / `validation.py`; there is no adapter layer.
 
 ## Repository layout
@@ -84,17 +94,17 @@ pdf-toolkit/
 │   │   ├── uploads.py         # tmp-dir persistence helpers
 │   │   ├── pdf_security.py    # protect/unlock (pypdf, in-memory)
 │   │   ├── routers/           # pdf.py, image.py, office.py, system.py
-│   │   └── tasks/             # pdf_tasks.py, image_tasks.py, office_tasks.py, common.py
-│   └── tests/                 # 124 tests
+│   │   └── tasks/             # per-tool packages (pdf/markdown, pdf/redact, pdf/compare, pdf/web_to_pdf, pdf/workflow), no FastAPI imports
+│   └── tests/                 # pytest suite
 ├── frontend/                  # Next.js 16 App Router, static export
 │   └── src/
-│       ├── app/               # 27 tool pages + tools index + how-it-works
+│       ├── app/               # 33 tool pages + tools index + how-it-works
 │       └── lib/api.ts         # submitJob (direct POST → Response), FormData builders
 ├── web/                       # deployment layer
 │   ├── serve.py               # entrypoint: static export + API on one origin, $PORT
 │   ├── fixtures/              # shared smoke-test fixtures
-│   └── tests/smoke_endpoints.py  # live smoke suite (all 35 cases)
-└── docs/                      # architecture.md, web-cloud-run.md
+│   └── tests/smoke_endpoints.py  # live smoke suite, one case per endpoint
+└── docs/                      # architecture.md, deploy.md (runbook), development-workflow.md, ui-notes.md
 ```
 
 ## Request flow
@@ -133,7 +143,7 @@ ocrmypdf a writable `TMPDIR`; both are set in the container.
 ## Tests
 
 ```bash
-cd backend && ..\myenv\Scripts\python.exe -m pytest -q      # 124 tests
+cd backend && ..\myenv\Scripts\python.exe -m pytest -q
 cd frontend && npx tsc --noEmit && npm run lint && npm test
 
 # Against a running server (every endpoint, twice-built PDF fixture):
@@ -164,6 +174,11 @@ and `MAX_RENDER_PAGES=100`, behind **Identity-Aware Proxy** with anonymous acces
 Sizing rationale, the 32 MiB/h2c analysis and the IAM shape are in
 [`docs/web-cloud-run.md`](docs/web-cloud-run.md); the code as built is in
 [`docs/architecture.md`](docs/architecture.md).
+
+## Development workflow
+
+See [`docs/development-workflow.md`](docs/development-workflow.md) for the spec → verification →
+decision-lock → implementation → test ladder → manual review → commit loop used on this project.
 
 ## License
 

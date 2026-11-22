@@ -17,7 +17,8 @@ import {
 } from 'lucide-react'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { apiClient, submitJob, API_URL, resolveApiPath, apiKeyHeaders } from '@/lib/api'
+import { outputFileName } from '@/lib/filenames'
+import { pdfPageCount, submitJob, API_URL, resolveApiPath, apiKeyHeaders } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 
 const STORAGE_KEY = 'yourpdf.signature'
@@ -619,16 +620,9 @@ export default function SignPage() {
       return
     }
     let alive = true
-    const infoData = new FormData()
-    infoData.append('file', file)
-    apiClient
-      .post('/api/pdf-info', infoData)
-      .then((res) => {
-        if (alive) setNumPages(res.data.num_pages)
-      })
-      .catch((err) => {
-        console.error('Failed to get PDF info:', err)
-      })
+    void pdfPageCount(file).then((count) => {
+      if (alive && count !== null) setNumPages(count)
+    })
     return () => {
       alive = false
     }
@@ -845,7 +839,10 @@ export default function SignPage() {
         title="Sign PDF"
         subtitle="Draw, type, or upload a signature, place it, and stamp it onto your PDF."
         file={file}
-        onFileAccepted={setFile}
+        onFileAccepted={(next) => {
+          setFile(next)
+          setStudioOpen(true)
+        }}
         onReset={handleReset}
         onRetry={reset}
         fileMeta={`${numPages !== null ? `${numPages} pages` : 'reading…'} · ${isPagesAll ? 'signing all' : `${selectedPages.size} selected`}`}
@@ -854,7 +851,13 @@ export default function SignPage() {
         onSubmit={handleSubmit}
         submitLabel="Sign PDF"
         submitDisabled={!file || !signature || !pagesValid}
-        submitHint={!signature ? 'Create a signature above to enable signing.' : undefined}
+        submitHint={
+          !signature
+            ? 'Create a signature and click on the page to place it.'
+            : !pagesValid
+              ? 'Choose valid pages to sign.'
+              : undefined
+        }
         dropzoneHint="Your signature stays in this browser — nothing is uploaded until you sign."
         busyMessage="Signing PDF..."
         doneTitle="PDF Signed!"
@@ -1253,7 +1256,7 @@ export default function SignPage() {
           isOpen={isPreviewOpen}
           onClose={() => setIsPreviewOpen(false)}
           pdfUrl={downloadUrl ?? ''}
-          fileName={file?.name ? `${file.name.replace(/\.[^/.]+$/, '')}_signed.pdf` : 'signed.pdf'}
+          fileName={outputFileName('signed', file?.name)}
         />
       )}
     </>

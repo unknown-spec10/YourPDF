@@ -1,11 +1,8 @@
-"""Synchronous PDF processing functions (in-request, no queue).
+"""OCR via ocrmypdf, in-request.
 
-Each function takes an absolute (or backend-relative) input path, runs the
-same conversion logic the old queued tasks used to run, and returns
-``(output_bytes, download_filename)``. Callers stream the bytes straight
-back as a ``Response``. ``extract_text`` is the exception: with
-``export_txt=False`` it returns ``(text, None)`` and the router replies
-with JSON.
+Runs ``[sys.executable, "-m", "ocrmypdf"]`` so the venv console script does not have to be on
+PATH, and turns ocrmypdf's known refusals into actionable 400s. The output keeps the input's
+page count; the router names the download.
 """
 
 import logging
@@ -20,19 +17,15 @@ from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
     cleanup_paths,
-    ensure_tmp_dir,
     read_bytes,
     resolve_path,
-    resolve_paths,
-    write_bytes,
-    write_text,
     run_tool,
 )
 
-from app.tasks.common import download_name as _download_name
+from app.tasks.common import output_filename as output_name
 logger = logging.getLogger(__name__)
 
-from app.limits import validate_render_budget  # noqa: E402  (kept beside the tasks it guards)
+from app.tasks.pdf.ocr_languages import ensure_ocr_languages, validate_ocr_language
 
 
 
@@ -55,6 +48,16 @@ _OCR_USER_ERRORS: tuple[tuple[tuple[str, ...], str], ...] = (
     (
         ("permission denied",),
         "The file couldn't be written. Check disk permissions or free space.",
+    ),
+    (
+        (
+            "traineddata",
+            "error opening data file",
+            "failed to load language",
+            "could not load any languages",
+        ),
+        "The selected OCR language pack is not installed on this server. "
+        "Choose English, or use the server image that includes Hindi and Bengali packs.",
     ),
 )
 
@@ -86,15 +89,31 @@ def _ocr_error_summary(raw: str) -> str:
     return "OCR failed. The file may be too complex, or the OCR engine may be unavailable."
 
 def _ocrmypdf_argv() -> list[str]:
-    """Where to find ocrmypdf. The container installs the console script on PATH; a frozen
-    build (no longer shipped) had to run the bundled module through this interpreter."""
-    if getattr(sys, "frozen", False):
-        return [sys.executable, "-m", "ocrmypdf"]
-    return ["ocrmypdf"]
+    """Run ocrmypdf as a module through the active interpreter.
+
+    The console script lives in the venv's Scripts/bin directory, which is not always on PATH
+    (running ``python -m pytest`` or a service with a minimal environment). ``-m`` works in the
+    Windows venv, the Linux container and a frozen build alike.
+    """
+    return [sys.executable, "-m", "ocrmypdf"]
+
+def _ocr_command(input_path: str, output_path: str, language: str) -> list[str]:
+    """Build the ocrmypdf argv from an already-validated language value."""
+    return [
+        *_ocrmypdf_argv(),
+        "--skip-text",
+        "-l",
+        language,
+        input_path,
+        output_path,
+    ]
+
 
 def _run_ocrmypdf(input_path: str, output_path: str, language: str = "eng") -> None:
     """Run ocrmypdf on ``input_path`` into ``output_path`` and require the output file."""
-    cmd = [*_ocrmypdf_argv(), "--skip-text", "-l", language, input_path, output_path]
+    language = validate_ocr_language(language)
+    ensure_ocr_languages(language)
+    cmd = _ocr_command(input_path, output_path, language)
     logger.info(f"Running OCR command: {' '.join(cmd)}")
     try:
         proc = run_tool(cmd, timeout=SUBPROCESS_TIMEOUT, check=False)
@@ -121,6 +140,7 @@ def _run_ocrmypdf(input_path: str, output_path: str, language: str = "eng") -> N
 
 def ocr_pdf_task(file_path: str, language: str = "eng", original_filename: str = None) -> tuple[bytes, str]:
     """Run OCR via ocrmypdf and return the processed PDF bytes."""
+    language = validate_ocr_language(language)
     logger.info(f"Starting OCR task for {file_path}. Language: {language}")
 
     file_path = resolve_path(file_path)
@@ -136,9 +156,7 @@ def ocr_pdf_task(file_path: str, language: str = "eng", original_filename: str =
         _run_ocrmypdf(file_path, output_path, language)
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, ext: f"{base}_ocr{ext}"
-        )
+        download_name = output_name("ocr", original_filename, extension=".pdf")
         return data, download_name
     except FileNotFoundError as e:
         logger.error(f"OCR could not run: {e!r} (executable={sys.executable!r})")

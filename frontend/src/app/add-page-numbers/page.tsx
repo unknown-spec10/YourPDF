@@ -6,7 +6,9 @@ import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { outputFileName } from '@/lib/filenames'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 
 type AddPageNumbersArgs = { file: File; position: string }
 
@@ -102,7 +104,7 @@ export default function AddPageNumbersPage() {
           title: '02 — Placement preview',
           aside: POSITION_LABELS[position] ?? position,
           children: (
-            <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden flex flex-col items-center">
+            <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
               <div
                 onClick={() => fileUrl && setIsZoomOpen(true)}
                 className={`relative w-full max-w-[560px] aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden group transition-colors ${
@@ -160,9 +162,7 @@ export default function AddPageNumbersPage() {
           isOpen={isPreviewOpen}
           onClose={() => setIsPreviewOpen(false)}
           pdfUrl={job.downloadUrl}
-          fileName={
-            file?.name ? `${file.name.replace(/\.[^/.]+$/, '')}_numbered.pdf` : 'numbered.pdf'
-          }
+          fileName={outputFileName('numbered', file?.name)}
         />
       )}
 

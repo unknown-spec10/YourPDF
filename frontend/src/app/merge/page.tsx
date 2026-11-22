@@ -6,7 +6,10 @@ import { Layers, ArrowUp, ArrowDown, X, Plus, ZoomIn, FileText, ArrowLeftRight, 
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { apiClient, submitJob, buildMultiFileFormData } from '@/lib/api'
+import { pdfPageCount, submitJob, buildMultiFileFormData } from '@/lib/api'
+import { outputFileName } from '@/lib/filenames'
+import { parsePageSpec } from '@/lib/pageRanges'
+import { formatBytes } from '@/lib/format'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 
 type MergeArgs = { files: File[]; plan?: string }
@@ -22,115 +25,9 @@ interface SequenceBlock {
   pages: string
 }
 
-interface BlockValidation {
-  valid: boolean
-  count: number
-  error: string | null
-}
-
 const FILE_COLORS = ['#6366f1', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#06b6d4', '#ec4899', '#84cc16']
 
 const fileColor = (index: number): string => FILE_COLORS[((index % FILE_COLORS.length) + FILE_COLORS.length) % FILE_COLORS.length]
-
-/**
- * Mirror of backend `_parse_merge_pages_spec`: supports `all`,
- * comma-separated numbers, closed ranges (`1-3`) and open-ended
- * ranges (`3-` / `-3`). Returns resolved page count (duplicates
- * included, matching backend append semantics).
- */
-function validateBlockPages(pages: string, total: number | undefined): BlockValidation {
-  if (total === undefined) {
-    return { valid: false, count: 0, error: 'Loading page count…' }
-  }
-  const s = pages.trim()
-  if (!s) {
-    return { valid: false, count: 0, error: 'Pages must not be empty.' }
-  }
-  if (s.toLowerCase() === 'all') {
-    return { valid: true, count: total, error: null }
-  }
-  let count = 0
-  let anyPart = false
-  for (const rawPart of s.split(',')) {
-    const part = rawPart.trim()
-    if (!part) continue
-    anyPart = true
-    if (part.includes('-')) {
-      if (part.split('-').length !== 2) {
-        return { valid: false, count: 0, error: `Could not parse range '${part}'. Use 1-3, 5, 3- or all.` }
-      }
-      const dash = part.indexOf('-')
-      const startStr = part.slice(0, dash).trim()
-      const endStr = part.slice(dash + 1).trim()
-      if (!startStr && !endStr) {
-        return { valid: false, count: 0, error: `Could not parse range '${part}'. Use 1-3, 5, 3- or all.` }
-      }
-      const start = startStr === '' ? 1 : Number(startStr)
-      const end = endStr === '' ? total : Number(endStr)
-      if (!Number.isInteger(start) || !Number.isInteger(end)) {
-        return { valid: false, count: 0, error: `Could not parse range '${part}'. Use numbers like 1-3.` }
-      }
-      if (start < 1 || end < 1) {
-        return { valid: false, count: 0, error: `Page numbers in '${part}' must be >= 1.` }
-      }
-      if (start > end) {
-        return { valid: false, count: 0, error: `Start page exceeds end page in '${part}'.` }
-      }
-      if (start > total || end > total) {
-        return { valid: false, count: 0, error: `Range '${part}' is out of range (file has ${total} pages).` }
-      }
-      count += end - start + 1
-    } else {
-      const n = Number(part)
-      if (!Number.isInteger(n)) {
-        return { valid: false, count: 0, error: `Could not parse '${part}'. Use numbers like 1-3, 5.` }
-      }
-      if (n < 1) {
-        return { valid: false, count: 0, error: `Page numbers must be >= 1 (got '${part}').` }
-      }
-      if (n > total) {
-        return { valid: false, count: 0, error: `Page ${n} is out of range (file has ${total} pages).` }
-      }
-      count += 1
-    }
-  }
-  if (!anyPart || count === 0) {
-    return { valid: false, count: 0, error: 'No pages selected.' }
-  }
-  return { valid: true, count, error: null }
-}
-
-/** Expand a block spec into an ordered page list. Returns null when invalid. */
-function expandBlockPages(pages: string, total: number | undefined): number[] | null {
-  if (total === undefined) return null
-  const s = pages.trim()
-  if (!s) return null
-  if (s.toLowerCase() === 'all') {
-    return Array.from({ length: total }, (_, i) => i + 1)
-  }
-  const out: number[] = []
-  for (const rawPart of s.split(',')) {
-    const part = rawPart.trim()
-    if (!part) continue
-    if (part.includes('-')) {
-      if (part.split('-').length !== 2) return null
-      const dash = part.indexOf('-')
-      const startStr = part.slice(0, dash).trim()
-      const endStr = part.slice(dash + 1).trim()
-      if (!startStr && !endStr) return null
-      const start = startStr === '' ? 1 : Number(startStr)
-      const end = endStr === '' ? total : Number(endStr)
-      if (!Number.isInteger(start) || !Number.isInteger(end)) return null
-      if (start < 1 || end < 1 || start > end || start > total || end > total) return null
-      for (let p = start; p <= end; p++) out.push(p)
-    } else {
-      const n = Number(part)
-      if (!Number.isInteger(n) || n < 1 || n > total) return null
-      out.push(n)
-    }
-  }
-  return out.length > 0 ? out : null
-}
 
 interface ZoomTarget {
   fileUrl: string
@@ -181,19 +78,11 @@ export default function MergePage() {
   } = useFileJob<MergeArgs>(mergeSubmitter)
 
   const fetchPageCount = (file: File, key: string) => {
-    const formData = new FormData()
-    formData.append('file', file)
-    apiClient
-      .post<{ num_pages: number }>('/api/pdf-info', formData)
-      .then((res) => {
-        const n = res.data?.num_pages
-        if (typeof n === 'number' && n > 0) {
-          setPageCounts((prev) => (prev[key] !== undefined ? prev : { ...prev, [key]: n }))
-        }
-      })
-      .catch((err) => {
-        console.error('Failed to get PDF info:', err)
-      })
+    void pdfPageCount(file).then((count) => {
+      if (count !== null) {
+        setPageCounts((prev) => (prev[key] !== undefined ? prev : { ...prev, [key]: count }))
+      }
+    })
   }
 
   // Keep the "add block" selector pointed at a live file.
@@ -393,20 +282,18 @@ export default function MergePage() {
     const fileIndex = fileIndexByKey(block.fileKey)
     const file = fileIndex >= 0 ? files[fileIndex] : undefined
     const total = pageCounts[block.fileKey]
-    const validation = validateBlockPages(block.pages, total)
-    return { block, fileIndex, file, total, validation }
+    const parsed = parsePageSpec(block.pages, total)
+    return { block, fileIndex, file, total, parsed }
   })
 
   const countsLoading = blockDetails.some((d) => d.total === undefined)
-  const hasInvalidBlock = blockDetails.some((d) => !d.validation.valid)
-  const totalOutputPages = blockDetails.reduce((sum, d) => sum + (d.validation.valid ? d.validation.count : 0), 0)
+  const hasInvalidBlock = blockDetails.some((d) => !d.parsed.valid)
+  const totalOutputPages = blockDetails.reduce((sum, d) => sum + (d.parsed.valid ? d.parsed.pages.length : 0), 0)
 
   const outputTiles: Array<{ key: string; fileKey: string; fileIndex: number; page: number; resultIndex: number }> = []
   blockDetails.forEach((d) => {
-    if (!d.validation.valid) return
-    const pages = expandBlockPages(d.block.pages, d.total)
-    if (!pages) return
-    pages.forEach((page) => {
+    if (!d.parsed.valid) return
+    d.parsed.pages.forEach((page) => {
       outputTiles.push({
         key: `${d.block.id}-${page}-${outputTiles.length}`,
         fileKey: d.block.fileKey,
@@ -438,9 +325,9 @@ export default function MergePage() {
         setFormError('Still reading page counts. Please wait a moment and try again.')
         return
       }
-      const badIndex = blockDetails.findIndex((d) => !d.validation.valid || d.fileIndex < 0)
+      const badIndex = blockDetails.findIndex((d) => !d.parsed.valid || d.fileIndex < 0)
       if (badIndex >= 0) {
-        setFormError(blockDetails[badIndex].validation.error ?? 'One or more page ranges are invalid.')
+        setFormError(blockDetails[badIndex].parsed.error ?? 'One or more page ranges are invalid.')
         return
       }
       const plan = blockDetails.map((d) => ({ file: d.fileIndex, pages: d.block.pages.trim() }))
@@ -470,14 +357,6 @@ export default function MergePage() {
     setAddFileKey('')
     setZoom(null)
     reset()
-  }
-
-  const formatBytes = (bytes: number) => {
-    if (bytes === 0) return '0 Bytes'
-    const dm = 2
-    const sizes = ['Bytes', 'KB', 'MB']
-    const i = Math.floor(Math.log(bytes) / Math.log(1024))
-    return parseFloat((bytes / Math.pow(1024, i)).toFixed(dm)) + ' ' + sizes[i]
   }
 
   const inProgress = isSubmitting || isDone || isError
@@ -536,16 +415,6 @@ export default function MergePage() {
     })
   }
 
-  const stepHeading = (step: string, title: string, hint: string) => (
-    <div className="flex items-start justify-between gap-2 sm:gap-3">
-      <div className="flex items-center gap-2 sm:gap-3">
-        <span className="text-[11px] sm:text-xs font-bold uppercase tracking-widest text-muted">{step}</span>
-        <h2 className="text-[13px] sm:text-sm font-bold text-foreground">{title}</h2>
-      </div>
-      <p className="hidden sm:block text-xs text-muted text-right max-w-[240px] leading-relaxed">{hint}</p>
-    </div>
-  )
-
   const jobState = { isSubmitting, isDone, isError, submitError, downloadUrl, fileName }
 
   return (
@@ -581,13 +450,6 @@ export default function MergePage() {
                 transition={{ delay: 0.05 }}
                 className="flex min-w-0 flex-col gap-3 sm:gap-4"
               >
-                {stepHeading(
-                  '01',
-                  'Plan',
-                  mode === 'custom'
-                    ? 'Arrange blocks below, then fine-tune page ranges.'
-                    : 'Top entry merges first. Use the arrows to reorder.',
-                )}
                 {modeToggle}
 
                 {mode === 'custom' && (
@@ -602,8 +464,8 @@ export default function MergePage() {
                         <p className="text-xs text-muted leading-relaxed">No blocks yet. Use a preset above or add a section below to build your sequence.</p>
                       </div>
                     )}
-                    {blockDetails.map(({ block, file, fileIndex, total, validation }, blockIndex) => {
-                      const invalid = !validation.valid
+                    {blockDetails.map(({ block, file, fileIndex, total, parsed }, blockIndex) => {
+                      const invalid = !parsed.valid
                       const url = fileUrls[block.fileKey]
                       const color = fileColor(fileIndex)
                       return (
@@ -665,7 +527,7 @@ export default function MergePage() {
                               className={`min-w-0 flex-1 h-9 px-2.5 rounded-lg border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm ${invalid ? 'border-danger' : 'border-border'}`}
                             />
                             <p className={`text-xs font-semibold shrink-0 ${invalid ? 'text-danger' : 'text-muted'}`}>
-                              {validation.valid ? `${validation.count} pages` : 'Invalid'}
+                              {parsed.valid ? `${parsed.pages.length} pages` : 'Invalid'}
                             </p>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <button
@@ -695,7 +557,7 @@ export default function MergePage() {
                           </div>
 
                           {invalid && (
-                            <p className="text-xs text-danger leading-relaxed">{validation.error}</p>
+                            <p className="text-xs text-danger leading-relaxed">{parsed.error}</p>
                           )}
                         </div>
                       )
@@ -832,15 +694,8 @@ export default function MergePage() {
                   )}
                 </motion.section>
 
-                {/* Stage 02 — Result: sticky rail with live output plus merge */}
-                <div className="flex min-w-0 flex-col gap-3 sm:gap-4 lg:sticky lg:top-6">
-                  {stepHeading(
-                    '02',
-                    'Result',
-                    mode === 'custom' && !countsLoading
-                      ? `${totalOutputPages} pages planned`
-                      : 'Output is a single combined PDF.',
-                  )}
+                {/* Stage 02 - Result: live output plus the merge action */}
+                <div className="flex min-w-0 flex-col gap-3 sm:gap-4">
                   <div className="flex flex-col gap-3 sm:gap-4 rounded-xl border border-border bg-background p-3 sm:p-4 lg:bg-surface">
                     {mode === 'custom' && (
                       <>
@@ -879,7 +734,7 @@ export default function MergePage() {
                         </div>
                         <div className="flex flex-col gap-2 sm:gap-3 rounded-xl border border-card-border bg-surface p-3 sm:p-4 lg:border-0 lg:bg-transparent lg:p-0">
                     {outputTiles.length > 0 ? (
-                      <div className="flex gap-2 overflow-x-auto pb-1 sm:grid sm:grid-cols-3 sm:overflow-visible sm:pb-0 lg:grid-cols-2">
+                      <div className="flex gap-2 overflow-x-auto pb-1 sm:grid sm:grid-cols-3 sm:overflow-visible sm:pb-0 xl:grid-cols-4">
                         {visibleTiles.map((tile) => {
                           const url = fileUrls[tile.fileKey]
                           const color = fileColor(tile.fileIndex)
@@ -943,7 +798,7 @@ export default function MergePage() {
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: 0.12 }}
-                className="flex flex-col gap-2 sm:gap-3 border-t border-border pt-3 sm:pt-4 pb-2 sticky bottom-2 z-10 bg-surface/95 backdrop-blur-sm rounded-xl px-3 lg:static lg:bg-transparent lg:backdrop-blur-none lg:rounded-none lg:px-0 lg:pb-0"
+                className="sticky bottom-2 z-10 flex flex-col gap-2 rounded-xl border-t border-border bg-surface/95 px-3 pt-3 pb-2 backdrop-blur-sm sm:gap-3 sm:pt-4"
               >
                 <button
                   onClick={handleSubmit}
@@ -975,7 +830,7 @@ export default function MergePage() {
           isOpen={isPreviewOpen}
           onClose={() => setIsPreviewOpen(false)}
           pdfUrl={downloadUrl ?? ''}
-          fileName={files[0]?.name ? `${files[0].name.replace(/\.[^/.]+$/, "")}_merged.pdf` : "merged.pdf"}
+          fileName={outputFileName('merged', files[0]?.name)}
         />
       )}
 

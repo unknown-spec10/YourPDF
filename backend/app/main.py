@@ -9,9 +9,14 @@ import hmac
 from app.routers import health_router, image_router, office_router, pdf_router, system_router
 from app.config import settings
 from app.errors import DomainError
+from app.logging_setup import configure_logging
 from app.middleware import RequestContextMiddleware
 
 logger = logging.getLogger(__name__)
+
+# Both handlers before the app starts serving: stdout for Cloud Run and a rotating file so a
+# request id in a 500 body still has a traceback the operator can find after the fact.
+configure_logging()
 
 app = FastAPI(
     title="YourPDF API",
@@ -32,7 +37,7 @@ app.add_middleware(
     allow_headers=["*"],
     # Cross-origin JS cannot read these unless they are explicitly exposed, and without
     # them the client cannot name the downloaded file or show the job notice.
-    expose_headers=["Content-Disposition", "X-Job-Notice", "X-OCR-Applied", "X-Request-ID"],
+    expose_headers=["Content-Disposition", "X-Job-Notice", "X-Job-Code", "X-OCR-Applied", "X-Request-ID", "X-Changed-Percent"],
 )
 
 # One id per request, echoed as X-Request-ID and included in every access log line.
@@ -75,7 +80,10 @@ async def domain_error_handler(request, exc: DomainError):
     knowable, after a DOCX is paginated — so a limit hit three layers down must still answer
     413/400 instead of falling into a router's generic 500.
     """
-    return JSONResponse(status_code=exc.http_status, content={"detail": exc.detail or str(exc)})
+    content = {"detail": exc.detail or str(exc)}
+    if getattr(exc, "code", None):
+        content["code"] = exc.code
+    return JSONResponse(status_code=exc.http_status, content=content)
 
 
 @app.exception_handler(Exception)

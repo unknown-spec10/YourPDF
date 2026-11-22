@@ -6,7 +6,7 @@ no network, no Redis.
 
 import os
 
-from app.tasks.common import BACKEND_ROOT, resolve_path, resolve_paths
+from app.tasks.common import BACKEND_ROOT, output_filename, resolve_path, resolve_paths
 
 
 def test_resolve_path_relative_stays_under_backend_root():
@@ -30,3 +30,49 @@ def test_resolve_paths_handles_mixed_relative_and_absolute():
         resolve_path("tmp/a.pdf"),
         resolve_path(absolute),
     ]
+
+
+def test_output_filename_puts_the_operation_first():
+    assert (
+        output_filename("compressed", "quarterly report.pdf", extension=".pdf")
+        == "compressed_quarterly report.pdf"
+    )
+    assert (
+        output_filename("merged", "doc1.pdf", extension=".pdf") == "merged_doc1.pdf"
+    )
+    assert (
+        output_filename("converted", "notes.md", extension=".pdf")
+        == "converted_notes.pdf"
+    )
+
+
+def test_output_filename_keeps_inner_dots_and_drops_directories():
+    assert (
+        output_filename("rotated", "report.v2.final.pdf", extension=".pdf")
+        == "rotated_report.v2.final.pdf"
+    )
+    assert (
+        output_filename("rotated", "../../private/report.pdf", extension=".pdf")
+        == "rotated_report.pdf"
+    )
+
+
+def test_output_filename_sanitizes_header_breaking_characters():
+    assert (
+        output_filename('protected', 'a"b\nc.pdf', extension=".pdf")
+        == "protected_a_b_c.pdf"
+    )
+    assert (
+        output_filename("unlocked", "  ..  ", extension=".pdf")
+        == "unlocked_document.pdf"
+    )
+
+
+def test_output_filename_falls_back_when_the_upload_has_no_name():
+    assert (
+        output_filename("workflow", None, extension=".pdf") == "workflow_document.pdf"
+    )
+    assert (
+        output_filename("images", None, extension=".zip", fallback_stem="pages")
+        == "images_pages.zip"
+    )

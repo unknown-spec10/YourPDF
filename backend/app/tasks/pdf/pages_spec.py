@@ -11,12 +11,11 @@ with JSON.
 import json
 import logging
 
-from app.errors import DomainError, InvalidRequest
+from app.errors import InvalidRequest
 
 
 logger = logging.getLogger(__name__)
 
-from app.limits import validate_render_budget  # noqa: E402  (kept beside the tasks it guards)
 
 
 

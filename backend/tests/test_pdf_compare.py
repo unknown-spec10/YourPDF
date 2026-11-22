@@ -1,0 +1,530 @@
+from __future__ import annotations
+
+import io
+
+import pymupdf
+import pytest
+from fastapi.testclient import TestClient
+from pypdf import PdfReader, PdfWriter
+from reportlab.lib.pagesizes import A4, letter
+from reportlab.pdfgen import canvas
+
+from app.config import settings
+from app.errors import InvalidRequest
+from app.tasks.pdf.compare import compare_text_task, compare_visual_task
+from app.tasks.pdf.compare import engine
+from app.tasks.pdf.compare.align import (
+    WordToken,
+    align_pages,
+    diff_words,
+    normalize_page_text,
+)
+from app.tasks.pdf.compare.visual import visual_diff
+from app.workers.runner import WorkerTimeout
+
+PDF = "application/pdf"
+
+
+def _pdf(path, pages: list[list[str]], size=A4) -> str:
+    buffer = io.BytesIO()
+    c = canvas.Canvas(buffer, pagesize=size)
+    for lines in pages:
+        c.setFont("Helvetica", 12)
+        y = 720
+        for line in lines:
+            c.drawString(72, y, line)
+            y -= 20
+        c.showPage()
+    c.save()
+    path.write_bytes(buffer.getvalue())
+    return str(path)
+
+
+def _blank_pdf(path, pages: int = 1) -> str:
+    doc = pymupdf.open()
+    for _ in range(pages):
+        doc.new_page()
+    doc.save(path)
+    doc.close()
+    return str(path)
+
+
+def _encrypted(path, pages: int = 1) -> str:
+    source = _pdf(path, [["secret page"] for _ in range(pages)])
+    reader = PdfReader(source)
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    writer.encrypt("secret")
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    path.write_bytes(buffer.getvalue())
+    return str(path)
+
+
+def _words(text: str, *, line: int = 0, start: float = 0.0) -> list[WordToken]:
+    tokens: list[WordToken] = []
+    x = start
+    for word in text.split():
+        width = max(4.0, len(word) * 5.0)
+        tokens.append(WordToken(word, x, 10.0, x + width, 20.0, (0, line)))
+        x += width + 3.0
+    return tokens
+
+
+# --- pure alignment -------------------------------------------------------------------
+
+
+def test_normalize_page_text_collapses_whitespace_and_unicode():
+    assert normalize_page_text("  one\n\n two\tthree  ") == "one two three"
+    assert normalize_page_text("ﬁle") == "file"
+
+
+def test_align_identical_documents():
+    pairs = align_pages(["one", "two"], ["one", "two"])
+
+    assert [(p.page_a, p.page_b, p.status) for p in pairs] == [
+        (0, 0, "same"),
+        (1, 1, "same"),
+    ]
+
+
+def test_align_inserted_page_keeps_later_pages_aligned():
+    pairs = align_pages(["one", "two"], ["one", "inserted", "two"])
+
+    assert [(p.page_a, p.page_b, p.status) for p in pairs] == [
+        (0, 0, "same"),
+        (None, 1, "inserted"),
+        (1, 2, "same"),
+    ]
+
+
+def test_align_deleted_page_keeps_later_pages_aligned():
+    pairs = align_pages(["one", "gone", "two"], ["one", "two"])
+
+    assert [(p.page_a, p.page_b, p.status) for p in pairs] == [
+        (0, 0, "same"),
+        (1, None, "deleted"),
+        (2, 1, "same"),
+    ]
+
+
+def test_align_ignores_whitespace_reflow():
+    pairs = align_pages(["alpha  beta\n gamma"], ["alpha beta gamma"])
+
+    assert len(pairs) == 1
+    assert pairs[0].status == "same"
+
+
+# --- pure word diff -------------------------------------------------------------------
+
+
+def test_word_diff_single_word_added():
+    tokens_a = _words("the quick fox")
+    tokens_b = _words("the quick brown fox")
+
+    result = diff_words(
+        tokens_a,
+        tokens_b,
+        width_a=500,
+        height_a=800,
+        width_b=500,
+        height_b=800,
+    )
+
+    assert result["added"] == 1
+    assert result["removed"] == 0
+    assert result["diffs_a"] == []
+    assert len(result["diffs_b"]) == 1
+
+
+def test_word_diff_single_word_removed():
+    tokens_a = _words("the quick brown fox")
+    tokens_b = _words("the quick fox")
+
+    result = diff_words(
+        tokens_a,
+        tokens_b,
+        width_a=500,
+        height_a=800,
+        width_b=500,
+        height_b=800,
+    )
+
+    assert result["removed"] == 1
+    assert result["added"] == 0
+    assert len(result["diffs_a"]) == 1
+    assert result["diffs_b"] == []
+
+
+def test_word_diff_merges_adjacent_changed_words_on_one_line():
+    tokens_a = _words("alpha beta")
+    tokens_b = _words("alpha changed phrase")
+
+    result = diff_words(
+        tokens_a,
+        tokens_b,
+        width_a=500,
+        height_a=800,
+        width_b=500,
+        height_b=800,
+    )
+
+    assert result["added"] == 2
+    assert result["removed"] == 1
+    # Two adjacent words on the same line become one highlight.
+    assert len(result["diffs_b"]) == 1
+
+
+def test_word_diff_keeps_separate_lines_separate():
+    tokens_a = _words("same")
+    tokens_b = _words("left", line=0) + _words("right", line=1)
+
+    result = diff_words(
+        tokens_a,
+        tokens_b,
+        width_a=500,
+        height_a=800,
+        width_b=500,
+        height_b=800,
+    )
+
+    assert result["added"] == 2
+    assert len(result["diffs_b"]) == 2
+
+
+def test_word_diff_returns_normalized_boxes():
+    tokens_a: list[WordToken] = []
+    tokens_b = [WordToken("word", 50.0, 100.0, 150.0, 120.0, (0, 0))]
+
+    result = diff_words(
+        tokens_a,
+        tokens_b,
+        width_a=500,
+        height_a=800,
+        width_b=500,
+        height_b=800,
+    )
+
+    assert result["diffs_b"] == [[0.1, 0.125, 0.3, 0.15]]
+
+
+# --- engine ---------------------------------------------------------------------------
+
+
+def test_compare_text_reports_word_change(tmp_path):
+    source_a = _pdf(tmp_path / "a.pdf", [["The quick fox", "Second line"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["The quick brown fox", "Second line"]])
+
+    body = engine.compare_text(source_a, source_b)
+
+    assert body["recommended_mode"] == "text"
+    assert body["summary"]["added"] == 1
+    assert body["summary"]["removed"] == 0
+    pair = body["pairs"][0]
+    assert pair["status"] == "changed"
+    assert pair["diffs_a"] == []
+    assert len(pair["diffs_b"]) == 1
+
+
+def test_compare_text_inserted_page(tmp_path):
+    source_a = _pdf(tmp_path / "a.pdf", [["one"], ["two"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["one"], ["inserted"], ["two"]])
+
+    body = engine.compare_text(source_a, source_b)
+
+    assert body["summary"]["inserted_pages"] == 1
+    assert body["total_pairs"] == 3
+    assert [pair["status"] for pair in body["pairs"]] == [
+        "same",
+        "inserted",
+        "same",
+    ]
+
+
+def test_compare_text_recommends_visual_for_scanned_documents(tmp_path):
+    source_a = _blank_pdf(tmp_path / "scan-a.pdf", pages=2)
+    source_b = _blank_pdf(tmp_path / "scan-b.pdf", pages=2)
+
+    body = engine.compare_text(source_a, source_b)
+
+    assert body["recommended_mode"] == "visual"
+
+
+def test_compare_text_time_budget_returns_partial(tmp_path, monkeypatch):
+    source_a = _pdf(tmp_path / "a.pdf", [["one"], ["two"], ["three"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["one"], ["two"], ["three"]])
+    ticks = iter([0.0, 10.0, 10.0, 10.0, 10.0, 10.0])
+    monkeypatch.setattr(engine.time, "monotonic", lambda: next(ticks, 10.0))
+
+    body = engine.compare_text(source_a, source_b, time_budget_sec=1)
+
+    assert body["timed_out"] is True
+    assert body["pairs"] == []
+
+
+def test_compare_text_page_window(tmp_path):
+    source_a = _pdf(tmp_path / "a.pdf", [["one"], ["two"], ["three"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["one"], ["two changed"], ["three"]])
+
+    body = engine.compare_text(source_a, source_b, page_offset=1, page_limit=1)
+
+    assert body["page_offset"] == 1
+    assert body["page_limit"] == 1
+    assert body["total_pairs"] == 3
+    assert body["has_more"] is True
+    assert body["pairs"][0]["page_a"] == 1
+    assert body["pairs"][0]["status"] == "changed"
+    assert body["summary"]["added"] == 1
+
+
+def test_compare_text_offset_past_the_end_is_empty(tmp_path):
+    source_a = _pdf(tmp_path / "a.pdf", [["one"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["two"]])
+
+    body = engine.compare_text(source_a, source_b, page_offset=99)
+
+    assert body["pairs"] == []
+    assert body["has_more"] is False
+
+
+def test_compare_text_rotated_page_boxes_stay_normalized(tmp_path):
+    source_a = _pdf(tmp_path / "a.pdf", [["alpha"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["beta"]])
+    for path in (source_a, source_b):
+        doc = pymupdf.open(path)
+        doc[0].set_rotation(90)
+        doc.saveIncr()
+        doc.close()
+
+    body = engine.compare_text(source_a, source_b)
+    pair = body["pairs"][0]
+
+    assert pair["status"] == "changed"
+    rects = pair["diffs_a"] + pair["diffs_b"]
+    assert rects
+    assert all(0.0 <= value <= 1.0 for rect in rects for value in rect)
+
+
+def test_compare_text_encrypted_is_422(tmp_path):
+    source = _encrypted(tmp_path / "locked.pdf")
+    other = _pdf(tmp_path / "other.pdf", [["page"]])
+
+    with pytest.raises(InvalidRequest) as excinfo:
+        compare_text_task(source, other)
+
+    assert excinfo.value.http_status == 422
+    assert excinfo.value.code == "ENCRYPTED_PDF"
+
+
+def test_compare_text_source_page_cap(tmp_path, monkeypatch):
+    source_a = _pdf(tmp_path / "a.pdf", [["one"], ["two"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["one"], ["two"]])
+    monkeypatch.setattr(settings, "max_source_pages", 1)
+
+    with pytest.raises(InvalidRequest) as excinfo:
+        compare_text_task(source_a, source_b)
+
+    assert excinfo.value.http_status == 400
+    assert "2 pages" in excinfo.value.detail
+
+
+# --- visual diff ----------------------------------------------------------------------
+
+
+def test_visual_diff_identical_pages_is_zero(tmp_path):
+    source_a = _pdf(tmp_path / "a.pdf", [["same page"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["same page"]])
+
+    data, percent = visual_diff(source_a, source_b, page_a=0, page_b=0)
+
+    assert data.startswith(b"\x89PNG")
+    assert percent == 0.0
+
+
+def test_visual_diff_changed_page_is_positive(tmp_path):
+    source_a = _pdf(tmp_path / "a.pdf", [["same page"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["different page"]])
+
+    _, percent = visual_diff(source_a, source_b, page_a=0, page_b=0)
+
+    assert percent > 0
+
+
+def test_visual_diff_mismatched_page_sizes_pads_with_white(tmp_path):
+    source_a = _pdf(tmp_path / "a4.pdf", [["same page"]], size=A4)
+    source_b = _pdf(tmp_path / "letter.pdf", [["same page"]], size=letter)
+
+    data, percent = visual_diff(source_a, source_b, page_a=0, page_b=0)
+
+    assert data.startswith(b"\x89PNG")
+    assert percent >= 0
+
+
+def test_visual_diff_page_out_of_range(tmp_path):
+    source_a = _pdf(tmp_path / "a.pdf", [["one"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["one"]])
+
+    with pytest.raises(InvalidRequest):
+        compare_visual_task(source_a, source_b, page_a=5, page_b=0)
+
+
+# --- endpoints ------------------------------------------------------------------------
+
+
+def _upload(path, name: str):
+    return (name, open(path, "rb").read(), PDF)
+
+
+def test_compare_text_endpoint(client: TestClient, tmp_path):
+    source_a = _pdf(tmp_path / "a.pdf", [["one"], ["two"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["one"], ["two changed"]])
+
+    response = client.post(
+        "/api/v1/compare/text",
+        files={
+            "file_a": _upload(source_a, "a.pdf"),
+            "file_b": _upload(source_b, "b.pdf"),
+        },
+        data={"page_offset": "0", "page_limit": "50"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["page_count_a"] == 2
+    assert body["page_count_b"] == 2
+    assert body["summary"]["added"] == 1
+    assert body["pairs"][1]["status"] == "changed"
+
+
+def test_compare_visual_endpoint(client: TestClient, tmp_path):
+    source_a = _pdf(tmp_path / "a.pdf", [["same page"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["same page"]])
+
+    response = client.post(
+        "/api/v1/compare/visual",
+        files={
+            "file_a": _upload(source_a, "a.pdf"),
+            "file_b": _upload(source_b, "b.pdf"),
+        },
+        data={"page_a": "0", "page_b": "0"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "image/png"
+    assert response.headers["x-changed-percent"] == "0.00"
+    assert "content-length" not in response.headers
+    assert response.content.startswith(b"\x89PNG")
+
+
+def test_compare_visual_out_of_range_is_400(client: TestClient, tmp_path):
+    source_a = _pdf(tmp_path / "a.pdf", [["one"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["one"]])
+
+    response = client.post(
+        "/api/v1/compare/visual",
+        files={
+            "file_a": _upload(source_a, "a.pdf"),
+            "file_b": _upload(source_b, "b.pdf"),
+        },
+        data={"page_a": "5", "page_b": "0"},
+    )
+
+    assert response.status_code == 400
+    assert "outside this document" in response.json()["detail"]
+
+
+def test_compare_total_size_is_413(client: TestClient, monkeypatch):
+    monkeypatch.setattr(settings, "max_total_upload_mb", 1)
+    payload = b"%PDF-1.4" + b"x" * (700 * 1024)
+
+    response = client.post(
+        "/api/v1/compare/text",
+        files={
+            "file_a": ("a.pdf", payload, PDF),
+            "file_b": ("b.pdf", payload, PDF),
+        },
+        data={"page_offset": "0", "page_limit": "50"},
+    )
+
+    assert response.status_code == 413
+    assert "over the 1 MB limit" in response.json()["detail"]
+
+
+def test_compare_bad_magic_is_400(client: TestClient):
+    response = client.post(
+        "/api/v1/compare/text",
+        files={
+            "file_a": ("a.pdf", b"not a pdf", PDF),
+            "file_b": ("b.pdf", b"not a pdf", PDF),
+        },
+        data={"page_offset": "0", "page_limit": "50"},
+    )
+
+    assert response.status_code == 400
+    assert "valid PDF" in response.json()["detail"]
+
+
+def test_compare_encrypted_endpoint_is_422(client: TestClient, tmp_path):
+    source = _encrypted(tmp_path / "locked.pdf")
+    other = _pdf(tmp_path / "other.pdf", [["page"]])
+
+    response = client.post(
+        "/api/v1/compare/text",
+        files={
+            "file_a": _upload(source, "locked.pdf"),
+            "file_b": _upload(other, "other.pdf"),
+        },
+        data={"page_offset": "0", "page_limit": "50"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "ENCRYPTED_PDF"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"page_offset": "-1", "page_limit": "50"},
+        {"page_offset": "0", "page_limit": "51"},
+        {"page_offset": "0", "page_limit": "0"},
+    ],
+)
+def test_compare_invalid_window_is_400(client: TestClient, tmp_path, data):
+    source_a = _pdf(tmp_path / "a.pdf", [["one"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["one"]])
+
+    response = client.post(
+        "/api/v1/compare/text",
+        files={
+            "file_a": _upload(source_a, "a.pdf"),
+            "file_b": _upload(source_b, "b.pdf"),
+        },
+        data=data,
+    )
+
+    assert response.status_code == 400
+
+
+def test_compare_timeout_is_504(client: TestClient, tmp_path, monkeypatch):
+    import app.routers.pdf as pdf_router
+
+    source_a = _pdf(tmp_path / "a.pdf", [["one"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["one"]])
+
+    def timeout(*args, **kwargs):
+        raise WorkerTimeout("Processing timed out, the file may be too complex.", code="PROCESSING_TIMEOUT")
+
+    monkeypatch.setattr(pdf_router, "compare_text_task", timeout)
+
+    response = client.post(
+        "/api/v1/compare/text",
+        files={
+            "file_a": _upload(source_a, "a.pdf"),
+            "file_b": _upload(source_b, "b.pdf"),
+        },
+        data={"page_offset": "0", "page_limit": "50"},
+    )
+
+    assert response.status_code == 504
+    assert response.json()["code"] == "PROCESSING_TIMEOUT"

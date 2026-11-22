@@ -1,0 +1,495 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { zipSync } from 'fflate'
+
+import {
+  API_URL,
+  apiKeyHeaders,
+  parseFilenameFromDisposition,
+  resolveApiPath,
+} from '@/lib/api'
+import { detailToMessage, messageForStatus } from '@/hooks/useFileJob'
+import { outputFileName } from '@/lib/filenames'
+import {
+  BATCH_CONCURRENCY,
+  MAX_BATCH_FILES,
+  MAX_FILE_SIZE_BYTES,
+  MAX_FILE_SIZE_MB,
+} from '@/lib/limits'
+
+export type BatchItemStatus = 'queued' | 'processing' | 'done' | 'error' | 'cancelled'
+
+export interface BatchItem {
+  id: string
+  file: File
+  status: BatchItemStatus
+  resultBlob?: Blob
+  /** Text result for JSON endpoints such as PDF→Markdown without images. */
+  resultText?: string
+  downloadName?: string
+  /** Object URL for the individual download button. Revoked on remove/reset. */
+  downloadUrl?: string
+  notice?: string
+  error?: string
+}
+
+export interface BatchConfig {
+  endpoint: string
+  buildFormData: (file: File) => FormData
+  /** Defaults to BATCH_CONCURRENCY. Light tools pass LIGHT_BATCH_CONCURRENCY. */
+  concurrency?: number
+  /** Name for a JSON result (PDF→Markdown). Falls back to `<operation>_<stem>.md`. */
+  jsonName?: (file: File) => string
+  /** Operation prefix used only when a response has no Content-Disposition. */
+  operation?: string
+}
+
+export interface BatchSummary {
+  total: number
+  done: number
+  failed: number
+  queued: number
+  processing: number
+}
+
+export interface AddFilesResult {
+  added: number
+  rejected: number
+  message: string | null
+}
+
+/** What `useBatchJob` returns — the shape the batch workspace and the shell share. */
+export interface BatchJob {
+  items: BatchItem[]
+  isRunning: boolean
+  summary: BatchSummary
+  addFiles: (incoming: File[]) => AddFilesResult
+  removeFile: (id: string) => void
+  start: () => Promise<void>
+  retryFailed: () => Promise<void>
+  cancel: () => void
+  downloadAllZip: (zipName: string) => Promise<boolean>
+  reset: () => void
+  addMessage: string | null
+}
+
+const MIME_EXTENSIONS: Record<string, string> = {
+  'application/pdf': '.pdf',
+  'application/zip': '.zip',
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'text/plain': '.txt',
+  'text/markdown': '.md',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+}
+
+function newId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `batch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+}
+
+function signature(file: File): string {
+  return `${file.name}:${file.size}:${file.lastModified}`
+}
+
+function isAbortError(error: unknown): boolean {
+  return (error as { name?: string } | null)?.name === 'AbortError'
+}
+
+function extensionFor(contentType: string): string {
+  return MIME_EXTENSIONS[contentType.split(';')[0].trim().toLowerCase()] ?? '.bin'
+}
+
+/** `report.pdf`, `report.pdf` → `report.pdf`, `report (1).pdf`. */
+export function dedupeFilename(name: string, used: Set<string>): string {
+  if (!used.has(name)) {
+    used.add(name)
+    return name
+  }
+  const dot = name.lastIndexOf('.')
+  const stem = dot > 0 ? name.slice(0, dot) : name
+  const extension = dot > 0 ? name.slice(dot) : ''
+  let index = 1
+  let candidate = `${stem} (${index})${extension}`
+  while (used.has(candidate)) {
+    index += 1
+    candidate = `${stem} (${index})${extension}`
+  }
+  used.add(candidate)
+  return candidate
+}
+
+export function useBatchJob({
+  endpoint,
+  buildFormData,
+  concurrency = BATCH_CONCURRENCY,
+  jsonName,
+  operation = 'batch',
+}: BatchConfig): BatchJob {
+  const [items, setItems] = useState<BatchItem[]>([])
+  const [isRunning, setIsRunning] = useState(false)
+  const [addMessage, setAddMessage] = useState<string | null>(null)
+  const itemsRef = useRef<BatchItem[]>(items)
+  const runningRef = useRef(false)
+  const cancelledRef = useRef(false)
+  const runTokenRef = useRef(0)
+  const controllersRef = useRef(new Map<string, AbortController>())
+  const configRef = useRef({ endpoint, buildFormData, concurrency, jsonName, operation })
+
+  useEffect(() => {
+    configRef.current = { endpoint, buildFormData, concurrency, jsonName, operation }
+  }, [endpoint, buildFormData, concurrency, jsonName, operation])
+
+  const commit = useCallback((updater: (current: BatchItem[]) => BatchItem[]) => {
+    const next = updater(itemsRef.current)
+    itemsRef.current = next
+    setItems(next)
+  }, [])
+
+  const revoke = useCallback((item: BatchItem) => {
+    if (!item.downloadUrl) return
+    try {
+      URL.revokeObjectURL(item.downloadUrl)
+    } catch {
+      /* object URLs may already be gone after a test reset */
+    }
+  }, [])
+
+  useEffect(() => {
+    const controllers = controllersRef.current
+    return () => {
+      runTokenRef.current += 1
+      cancelledRef.current = true
+      controllers.forEach((controller) => controller.abort())
+      controllers.clear()
+      itemsRef.current.forEach((item) => {
+        if (item.downloadUrl) URL.revokeObjectURL(item.downloadUrl)
+      })
+    }
+  }, [])
+
+  const addFiles = useCallback(
+    (incoming: File[]): AddFilesResult => {
+      if (runningRef.current) {
+        const message = 'Wait for the current batch to finish, or cancel it before adding files.'
+        setAddMessage(message)
+        return { added: 0, rejected: incoming.length, message }
+      }
+
+      const current = itemsRef.current
+      const seen = new Set(current.map((item) => signature(item.file)))
+      const next = [...current]
+      let added = 0
+      let overCap = 0
+      let tooLarge = 0
+      let duplicates = 0
+
+      for (const file of incoming) {
+        const fileSignature = signature(file)
+        if (seen.has(fileSignature)) {
+          duplicates += 1
+          continue
+        }
+        if (next.length >= MAX_BATCH_FILES) {
+          overCap += 1
+          continue
+        }
+        if (file.size > MAX_FILE_SIZE_BYTES) {
+          tooLarge += 1
+          continue
+        }
+        seen.add(fileSignature)
+        next.push({ id: newId(), file, status: 'queued' })
+        added += 1
+      }
+
+      if (added > 0) commit(() => next)
+
+      const parts: string[] = []
+      if (added > 0) parts.push(`Added ${added} file${added === 1 ? '' : 's'}.`)
+      if (overCap > 0) {
+        parts.push(`Only ${MAX_BATCH_FILES} files fit in one batch; ${overCap} were not added.`)
+      }
+      if (tooLarge > 0) {
+        parts.push(
+          `${tooLarge} file${tooLarge === 1 ? ' is' : 's are'} over the ${MAX_FILE_SIZE_MB} MB per-file limit.`,
+        )
+      }
+      if (duplicates > 0) {
+        parts.push(`${duplicates} duplicate file${duplicates === 1 ? '' : 's'} ignored.`)
+      }
+      const message = parts.length ? parts.join(' ') : null
+      setAddMessage(message)
+      return { added, rejected: overCap + tooLarge, message }
+    },
+    [commit],
+  )
+
+  const removeFile = useCallback(
+    (id: string) => {
+      const target = itemsRef.current.find((item) => item.id === id)
+      if (!target || target.status === 'processing') return
+      revoke(target)
+      commit((current) => current.filter((item) => item.id !== id))
+    },
+    [commit, revoke],
+  )
+
+  const processItem = useCallback(
+    async (id: string, token: number) => {
+      const item = itemsRef.current.find((candidate) => candidate.id === id)
+      if (!item || item.status !== 'queued' || token !== runTokenRef.current) return
+
+      const markCancelled = () => {
+        commit((current) =>
+          current.map((candidate) =>
+            candidate.id === id ? { ...candidate, status: 'cancelled', error: undefined } : candidate,
+          ),
+        )
+      }
+
+      const controller = new AbortController()
+      controllersRef.current.set(id, controller)
+      commit((current) =>
+        current.map((candidate) =>
+          candidate.id === id
+            ? {
+                ...candidate,
+                status: 'processing',
+                error: undefined,
+                notice: undefined,
+                resultBlob: undefined,
+                resultText: undefined,
+                downloadName: undefined,
+                downloadUrl: undefined,
+              }
+            : candidate,
+        ),
+      )
+
+      try {
+        const config = configRef.current
+        const response = await fetch(`${API_URL}${resolveApiPath(config.endpoint)}`, {
+          method: 'POST',
+          body: config.buildFormData(item.file),
+          signal: controller.signal,
+          headers: { ...apiKeyHeaders(), 'X-Batch-Job': 'true' },
+        })
+
+        if (!response.ok) {
+          let detail: string | null = null
+          try {
+            detail = detailToMessage(await response.json())
+          } catch {
+            // A proxy HTML 502 has no JSON body; the status still explains it.
+          }
+          throw new Error(messageForStatus(response.status, detail))
+        }
+
+        if (token !== runTokenRef.current) return
+
+        const notice = response.headers.get('x-job-notice') ?? undefined
+        const contentType = response.headers.get('content-type') ?? ''
+        let resultBlob: Blob
+        let resultText: string | undefined
+        let downloadName: string
+
+        if (contentType.includes('application/json')) {
+          const data = (await response.json()) as Record<string, unknown>
+          const isMarkdown = typeof data.markdown === 'string'
+          resultText = isMarkdown
+            ? (data.markdown as string)
+            : JSON.stringify(data, null, 2)
+          resultBlob = new Blob([resultText], {
+            type: isMarkdown ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8',
+          })
+          downloadName =
+            config.jsonName?.(item.file) ??
+            outputFileName(config.operation, item.file.name, isMarkdown ? '.md' : '.json')
+        } else {
+          resultBlob = await response.blob()
+          downloadName =
+            parseFilenameFromDisposition(response.headers.get('content-disposition')) ??
+            outputFileName(config.operation, item.file.name, extensionFor(contentType))
+        }
+
+        if (controller.signal.aborted || token !== runTokenRef.current) {
+          markCancelled()
+          return
+        }
+
+        const downloadUrl = URL.createObjectURL(resultBlob)
+        commit((current) =>
+          current.map((candidate) =>
+            candidate.id === id
+              ? {
+                  ...candidate,
+                  status: 'done',
+                  resultBlob,
+                  resultText,
+                  downloadName,
+                  downloadUrl,
+                  notice,
+                }
+              : candidate,
+          ),
+        )
+      } catch (error) {
+        if (isAbortError(error) || controller.signal.aborted) {
+          markCancelled()
+        } else if (token === runTokenRef.current) {
+          const message =
+            error instanceof Error && error.message
+              ? error.message
+              : 'This file could not be processed.'
+          commit((current) =>
+            current.map((candidate) =>
+              candidate.id === id ? { ...candidate, status: 'error', error: message } : candidate,
+            ),
+          )
+        }
+      } finally {
+        controllersRef.current.delete(id)
+      }
+    },
+    [commit],
+  )
+
+  const start = useCallback(async () => {
+    if (runningRef.current) return
+    const queued = itemsRef.current.filter((item) => item.status === 'queued')
+    if (queued.length === 0) return
+
+    const token = ++runTokenRef.current
+    cancelledRef.current = false
+    runningRef.current = true
+    setIsRunning(true)
+    setAddMessage(null)
+
+    const workerCount = Math.max(
+      1,
+      Math.min(configRef.current.concurrency ?? BATCH_CONCURRENCY, queued.length),
+    )
+    const worker = async () => {
+      while (!cancelledRef.current && token === runTokenRef.current) {
+        const next = itemsRef.current.find((item) => item.status === 'queued')
+        if (!next) return
+        await processItem(next.id, token)
+      }
+    }
+
+    try {
+      await Promise.all(Array.from({ length: workerCount }, () => worker()))
+    } finally {
+      if (token === runTokenRef.current) {
+        runningRef.current = false
+        setIsRunning(false)
+      }
+    }
+  }, [processItem])
+
+  const retryFailed = useCallback(async () => {
+    if (runningRef.current) return
+    if (!itemsRef.current.some((item) => item.status === 'error')) return
+    commit((current) =>
+      current.map((item) =>
+        item.status === 'error'
+          ? { ...item, status: 'queued', error: undefined, notice: undefined }
+          : item,
+      ),
+    )
+    await start()
+  }, [commit, start])
+
+  const cancel = useCallback(() => {
+    cancelledRef.current = true
+    runTokenRef.current += 1
+    controllersRef.current.forEach((controller) => controller.abort())
+    commit((current) =>
+      current.map((item) =>
+        item.status === 'queued' ? { ...item, status: 'cancelled' } : item,
+      ),
+    )
+    runningRef.current = false
+    setIsRunning(false)
+  }, [commit])
+
+  const downloadAllZip = useCallback(
+    async (zipName: string) => {
+      const done = itemsRef.current.filter(
+        (item) => item.status === 'done' && item.resultBlob,
+      )
+      if (done.length === 0) return false
+
+      const files: Record<string, Uint8Array> = {}
+      const used = new Set<string>()
+      for (const item of done) {
+        const original =
+          item.downloadName ??
+          outputFileName('batch', item.file.name, extensionFor(item.resultBlob!.type))
+        const name = dedupeFilename(original, used)
+        files[name] = new Uint8Array(await item.resultBlob!.arrayBuffer())
+      }
+
+      const archive = zipSync(files, { level: 6 })
+      const blob = new Blob([archive], { type: 'application/zip' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = zipName
+      link.style.display = 'none'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      // Revoke after the click has been dispatched; revoking synchronously can race Safari.
+      window.setTimeout(() => URL.revokeObjectURL(url), 0)
+      return true
+    },
+    [],
+  )
+
+  const reset = useCallback(() => {
+    runTokenRef.current += 1
+    cancelledRef.current = true
+    controllersRef.current.forEach((controller) => controller.abort())
+    controllersRef.current.clear()
+    itemsRef.current.forEach(revoke)
+    commit(() => [])
+    setAddMessage(null)
+    runningRef.current = false
+    setIsRunning(false)
+  }, [commit, revoke])
+
+  const summary = useMemo<BatchSummary>(() => {
+    let done = 0
+    let failed = 0
+    let queued = 0
+    let processing = 0
+    for (const item of items) {
+      if (item.status === 'done') done += 1
+      else if (item.status === 'error') failed += 1
+      else if (item.status === 'queued') queued += 1
+      else if (item.status === 'processing') processing += 1
+    }
+    return { total: items.length, done, failed, queued, processing }
+  }, [items])
+
+  return {
+    items,
+    isRunning,
+    summary,
+    addFiles,
+    removeFile,
+    start,
+    retryFailed,
+    cancel,
+    downloadAllZip,
+    reset,
+    addMessage,
+  }
+}

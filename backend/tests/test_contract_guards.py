@@ -161,24 +161,33 @@ def test_detects_a_signed_pdf():
 
 
 def test_compress_warns_when_it_invalidates_a_signature(client):
-    """The page count still comes back, but the client is told the signature is gone."""
+    """The page count still comes back, but the client is told the signature is gone.
+
+    A PDF that cannot be made smaller is returned untouched, so its signature is still valid;
+    in that case the optimized notice is the accurate one.
+    """
+    signed = _signed_pdf_bytes()
     response = client.post(
         "/api/compress",
-        files={"file": ("signed.pdf", _signed_pdf_bytes(), "application/pdf")},
+        files={"file": ("signed.pdf", signed, "application/pdf")},
         data={"quality": "medium"},
     )
 
     assert response.status_code == 200
-    assert "signed" in response.headers.get("x-job-notice", "").lower()
+    notice = response.headers.get("x-job-notice", "").lower()
+    if "already optimized" in notice:
+        assert response.content == signed
+    else:
+        assert "signed" in notice
 
 
-def test_unsigned_pdf_gets_no_warning(client):
+def test_unsigned_pdf_gets_no_signature_warning(client):
     response = client.post(
         "/api/compress", files=_file(), data={"quality": "medium"}
     )
 
     assert response.status_code == 200
-    assert "x-job-notice" not in response.headers
+    assert "signed" not in response.headers.get("x-job-notice", "").lower()
 
 
 def test_notice_is_header_safe():

@@ -14,9 +14,16 @@ class DomainError(Exception):
 
     http_status = 400
 
-    def __init__(self, detail: str = "", status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        detail: str = "",
+        status_code: int | None = None,
+        *,
+        code: str | None = None,
+    ) -> None:
         super().__init__(detail)
         self.detail = detail
+        self.code = code
         if status_code is not None:
             self.http_status = status_code
 

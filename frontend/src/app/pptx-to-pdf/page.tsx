@@ -5,6 +5,7 @@ import { Presentation } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { outputFileName } from '@/lib/filenames'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 
@@ -88,7 +89,7 @@ export default function PptxToPdfPage() {
           isOpen={isPreviewOpen}
           onClose={() => setIsPreviewOpen(false)}
           pdfUrl={job.downloadUrl}
-          fileName={file?.name ? `${file.name.replace(/\.[^/.]+$/, '')}.pdf` : 'presentation.pdf'}
+          fileName={outputFileName('converted', file?.name)}
         />
       )}
     </>

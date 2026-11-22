@@ -95,17 +95,13 @@ def build_app() -> FastAPI:
 
 
 def main() -> None:
-    import logging
-
     import uvicorn
 
-    # Without basicConfig there is no root handler, so every task's `logger.info` is dropped and
-    # only WARNING+ reaches stderr through logging's last-resort handler. That is the difference
-    # between "the job just failed" and knowing which tool, on what input, and how long.
-    logging.basicConfig(
-        level=os.environ.get("WEB_LOG_LEVEL", "INFO").upper(),
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    # app.main configured the root handlers on import (stream + rotating file). Do not call
+    # basicConfig here: it would no-op now and the previous comment claimed logging was absent.
+    from app.logging_setup import configure_logging
+
+    configure_logging()
 
     prune_tmp()
     build_app()
@@ -119,7 +115,9 @@ def main() -> None:
         f"tmp={os.environ.get('YOURPDF_TMP') or (BACKEND / 'tmp')} "
         f"max_file={settings.max_file_size_mb}MB "
         f"max_total_upload={settings.max_total_upload_mb}MB "
-        f"max_render_pages={settings.max_render_pages}",
+        f"max_render_pages={settings.max_render_pages} "
+        f"max_source_pages={settings.max_source_pages} "
+        f"heavy_task_timeout={settings.heavy_task_timeout_sec}s",
         flush=True,
     )
     # access_log=False: RequestContextMiddleware logs every request with its id and duration,

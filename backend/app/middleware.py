@@ -60,12 +60,17 @@ class RequestContextMiddleware:
         try:
             await self.app(scope, receive, send_with_id)
         finally:
-            elapsed_ms = int((time.perf_counter() - started) * 1000)
-            access_log.info(
-                "%s %s -> %s in %sms rid=%s",
-                scope.get("method", "?"),
-                scope.get("path", "?"),
-                status,
-                elapsed_ms,
-                request_id,
-            )
+            path = scope.get("path", "?")
+            # Static assets are not app requests, and one page load is dozens of them. Logging
+            # each one twice (stdout + the rotating file) filled the 20 MB of retained log with
+            # asset hits and rolled away the 500 tracebacks the file exists to keep.
+            if not path.startswith(("/static/", "/_next/")) and path != "/health":
+                elapsed_ms = int((time.perf_counter() - started) * 1000)
+                access_log.info(
+                    "%s %s -> %s in %sms rid=%s",
+                    scope.get("method", "?"),
+                    path,
+                    status,
+                    elapsed_ms,
+                    request_id,
+                )

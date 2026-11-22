@@ -9,6 +9,7 @@ over them, checking structure (page counts, content types, readable output) rath
   * merge of a file with itself doubles the page count,
   * split returns exactly the pages asked for,
   * compress / rotate / watermark / add-page-numbers / ocr preserve the page count,
+  * compare of a file with itself finds zero text or visual changes,
   * pdf-to-images returns one image for one page and a ZIP for many.
 
 Layout it expects (everything optional except the PDFs):
@@ -31,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import pathlib
 import sys
 import time
@@ -134,6 +136,158 @@ def check(
     return body
 
 
+def check_markdown(rows, client, base, name, files, total):
+    """PDF→Markdown returns text for digital pages and an explicit scan report otherwise."""
+    try:
+        response, ms = post(client, base, "/api/v1/pdf-to-markdown", files,
+                            {"pages": "all", "include_images": "false", "page_separators": "true"})
+    except Exception as exc:
+        rows.append(Row(name, "pdf-to-markdown", "FAIL", 0, 0, f"request error: {exc}"))
+        return
+
+    if response.status_code != 200:
+        rows.append(Row(name, "pdf-to-markdown", "FAIL", ms, len(response.content),
+                        f"HTTP {response.status_code}: {response.text[:120]}"))
+        return
+    try:
+        body = response.json()
+    except Exception as exc:
+        rows.append(Row(name, "pdf-to-markdown", "FAIL", ms, len(response.content),
+                        f"not JSON: {exc}"))
+        return
+    markdown = body.get("markdown") or ""
+    scanned = body.get("scanned_pages") or []
+    if markdown:
+        rows.append(Row(name, "pdf-to-markdown", "PASS", ms, len(markdown),
+                        f"{body.get('page_count')} pages, {body.get('word_count')} words"))
+    elif scanned and len(scanned) == total:
+        rows.append(Row(name, "pdf-to-markdown", "INFO", ms, 0,
+                        "scanned PDF; OCR required"))
+    else:
+        rows.append(Row(name, "pdf-to-markdown", "FAIL", ms, 0,
+                        f"empty Markdown (scanned={scanned}, total={total})"))
+
+
+def check_redact(rows, client, base, name, files, total):
+    """Detect PII, then apply the first detected boxes and confirm a readable PDF."""
+    try:
+        response, ms = post(client, base, "/api/v1/redact/detect-pii", files, {
+            "categories": json.dumps(["email", "phone", "credit_card", "ssn", "aadhaar", "pan", "ip"]),
+            "custom_terms": "[]",
+        })
+    except Exception as exc:
+        rows.append(Row(name, "redact detect", "FAIL", 0, 0, f"request error: {exc}"))
+        return
+
+    if response.status_code != 200:
+        rows.append(Row(name, "redact detect", "FAIL", ms, len(response.content),
+                        f"HTTP {response.status_code}: {response.text[:120]}"))
+        return
+    try:
+        body = response.json()
+        matches = body.get("matches") or []
+    except Exception as exc:
+        rows.append(Row(name, "redact detect", "FAIL", ms, len(response.content), f"not JSON: {exc}"))
+        return
+
+    if not matches:
+        rows.append(Row(name, "redact detect", "INFO", ms, len(response.content), "no PII matches"))
+        return
+
+    redactions = [
+        {"page": match["page"], "x0": rect[0], "y0": rect[1], "x1": rect[2], "y1": rect[3]}
+        for match in matches
+        for rect in (match.get("rects") or [match.get("bbox")])
+        if rect
+    ][:500]
+    try:
+        applied, ms = post(client, base, "/api/v1/redact/apply", files, {
+            "redactions": json.dumps(redactions),
+            "strip_metadata": "true",
+            "fill_color": "#000000",
+        })
+    except Exception as exc:
+        rows.append(Row(name, "redact apply", "FAIL", 0, 0, f"request error: {exc}"))
+        return
+    if applied.status_code != 200 or "pdf" not in applied.headers.get("content-type", ""):
+        rows.append(Row(name, "redact apply", "FAIL", ms, len(applied.content),
+                        f"HTTP {applied.status_code}: {applied.text[:120]}"))
+        return
+    got = pages_of(applied.content)
+    if total is not None and got != total:
+        rows.append(Row(name, "redact apply", "FAIL", ms, len(applied.content),
+                        f"{got} pages, expected {total}"))
+        return
+    rows.append(Row(name, "redact detect/apply", "PASS", ms, len(applied.content),
+                    f"{len(redactions)} boxes"))
+
+
+def check_compare(rows, client, base, name, raw, total):
+    """Compare a file with itself: page pairing must find no changes, visual diff 0.00%."""
+    files = [("file_a", (name, raw, PDF)), ("file_b", (name, raw, PDF))]
+    try:
+        response, ms = post(client, base, "/api/v1/compare/text", files, {
+            "page_offset": "0",
+            "page_limit": "50",
+        })
+    except Exception as exc:
+        rows.append(Row(name, "compare text", "FAIL", 0, 0, f"request error: {exc}"))
+        return
+
+    if response.status_code != 200:
+        detail = response.text[:120]
+        # A document over MAX_SOURCE_PAGES is a correct 400, not a regression.
+        if response.status_code == 400 and "limit is" in detail:
+            rows.append(Row(name, "compare text", "INFO", ms, len(response.content),
+                            f"HTTP 400 (over the source-page cap)"))
+            return
+        rows.append(Row(name, "compare text", "FAIL", ms, len(response.content),
+                        f"HTTP {response.status_code}: {detail}"))
+        return
+    try:
+        body = response.json()
+    except Exception as exc:
+        rows.append(Row(name, "compare text", "FAIL", ms, len(response.content), f"not JSON: {exc}"))
+        return
+
+    pairs = body.get("pairs") or []
+    summary = body.get("summary") or {}
+    expected = min(total, 50)
+    if len(pairs) != expected:
+        rows.append(Row(name, "compare text", "FAIL", ms, len(response.content),
+                        f"{len(pairs)} pairs, expected {expected}"))
+        return
+    if summary.get("added") or summary.get("removed"):
+        rows.append(Row(name, "compare text", "FAIL", ms, len(response.content),
+                        f"self-compare reported +{summary.get('added')} / -{summary.get('removed')}"))
+        return
+    if total <= 50 and body.get("has_more"):
+        rows.append(Row(name, "compare text", "FAIL", ms, len(response.content),
+                        "has_more on a complete single-window comparison"))
+        return
+
+    try:
+        visual, ms = post(client, base, "/api/v1/compare/visual", files, {
+            "page_a": "0",
+            "page_b": "0",
+        })
+    except Exception as exc:
+        rows.append(Row(name, "compare visual", "FAIL", 0, 0, f"request error: {exc}"))
+        return
+    percent = visual.headers.get("x-changed-percent")
+    if visual.status_code != 200 or "image/png" not in visual.headers.get("content-type", ""):
+        rows.append(Row(name, "compare visual", "FAIL", ms, len(visual.content),
+                        f"HTTP {visual.status_code}: {visual.text[:120]}"))
+        return
+    if percent != "0.00":
+        rows.append(Row(name, "compare visual", "FAIL", ms, len(visual.content),
+                        f"self-compare changed {percent}%"))
+        return
+
+    rows.append(Row(name, "compare", "PASS", ms, len(visual.content),
+                    f"{len(pairs)} pairs, visual 0.00%"))
+
+
 def check_split_all(rows, client, base, name, files, total):
     """`mode=all` returns a ZIP of one-page PDFs; the page count lives inside the archive."""
     try:
@@ -231,6 +385,10 @@ def run_pdf(rows, client, base, path: pathlib.Path, signature: pathlib.Path | No
           {}, expect_type="application/json")
     check(rows, client, base, name, "extract-text txt", "/api/v1/extract-text", pdf(),
           {"export_txt": "true"}, expect_type="text/plain")
+    check_markdown(rows, client, base, name, pdf(), total)
+    check_redact(rows, client, base, name, pdf(), total)
+    if total:
+        check_compare(rows, client, base, name, raw, total)
 
     # Merge doubles the page count: the cheapest proof that pages are not dropped.
     check(rows, client, base, name, "merge x2", "/api/v1/merge",
@@ -315,6 +473,52 @@ def run_image(rows, client, base, path: pathlib.Path):
           expect_type=PDF)
 
 
+def check_web_to_pdf(rows, client, base):
+    """The two content-first endpoints have no corpus file; use a small synthetic document."""
+    cases = [
+        (
+            "markdown-to-pdf",
+            "/api/v1/markdown-to-pdf",
+            {
+                "content": "# Corpus\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n- [x] task",
+                "page_size": "A4",
+                "orientation": "portrait",
+                "margins": "normal",
+                "preset": "github",
+                "allow_remote_images": "false",
+            },
+        ),
+        (
+            "html-to-pdf",
+            "/api/v1/html-to-pdf",
+            {
+                "content": "<h1>Corpus</h1><p>HTML to PDF</p><script>alert(1)</script>",
+                "page_size": "Letter",
+                "orientation": "landscape",
+                "margins": "narrow",
+                "allow_remote_images": "false",
+            },
+        ),
+    ]
+    for label, path, data in cases:
+        try:
+            response, ms = post(client, base, path, None, data)
+        except Exception as exc:
+            rows.append(Row("(synthetic)", label, "FAIL", 0, 0, f"request error: {exc}"))
+            continue
+        if response.status_code != 200 or "pdf" not in response.headers.get("content-type", ""):
+            rows.append(Row("(synthetic)", label, "FAIL", ms, len(response.content),
+                            f"HTTP {response.status_code}: {response.text[:120]}"))
+            continue
+        pages = pages_of(response.content)
+        if not pages:
+            rows.append(Row("(synthetic)", label, "FAIL", ms, len(response.content),
+                            "not a readable PDF"))
+            continue
+        rows.append(Row("(synthetic)", label, "PASS", ms, len(response.content),
+                        f"{pages} page(s)"))
+
+
 def write_report(rows: list[Row], directory: pathlib.Path, base: str) -> None:
     total = len(rows)
     passed = sum(1 for r in rows if r.status == "PASS")
@@ -391,6 +595,8 @@ def main() -> int:
         for path in images:
             print(f"… {path.name} (image)")
             run_image(rows, client, args.base, path)
+
+        check_web_to_pdf(rows, client, args.base)
 
     write_report(rows, directory, args.base)
     return 1 if any(r.status == "FAIL" for r in rows) else 0

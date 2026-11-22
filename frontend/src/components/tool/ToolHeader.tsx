@@ -9,6 +9,8 @@ interface ToolHeaderProps {
   icon: ReactNode
   title: string
   subtitle: string
+  /** Active workspaces collapse to one compact row: no subtitle and no large blank block. */
+  compact?: boolean
 }
 
 /**
@@ -17,7 +19,25 @@ interface ToolHeaderProps {
  * It was copied verbatim into 24 pages; the copies drifted (different icon sizes, one page
  * without the back link). Keeping it here means a change to the page chrome is one edit.
  */
-export default function ToolHeader({ icon, title, subtitle }: ToolHeaderProps) {
+export default function ToolHeader({ icon, title, subtitle, compact = false }: ToolHeaderProps) {
+  if (compact) {
+    return (
+      <div className="mb-3 flex min-w-0 items-center gap-2.5">
+        <Link
+          href="/tools"
+          aria-label="Back to all tools"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+        >
+          <ArrowLeft className="h-4 w-4" />
+        </Link>
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
+          {icon}
+        </div>
+        <h1 className="truncate text-lg font-bold tracking-tight">{title}</h1>
+      </div>
+    )
+  }
+
   return (
     <div className="mb-5 sm:mb-7 min-w-0">
       <Link

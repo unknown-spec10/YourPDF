@@ -14,6 +14,15 @@
  */
 
 :root {
+  /* Chrome heights, named once. Four files used to hard-code `4rem`, `6rem`, `13.5rem`
+     and `5rem` for the same frame, so a header tweak silently clipped a preview. */
+  --navbar-h: 4rem;
+  /* Everything an active workspace draws above its scrollport: compact header + file bar +
+     the frame's own padding and gaps. Consumed as
+     `calc(100dvh - var(--navbar-h) - var(--workspace-chrome-h))`. */
+  --workspace-chrome-h: 9.5rem;
+  --scroll-offset: 5rem;
+
   --background: #f5f2eb;
   --foreground: #1f211f;
   --surface: #faf8f3;
@@ -39,6 +48,13 @@
   --warning-subtle: color-mix(in srgb, #8a6100 10%, transparent);
   --danger: #b3261e;
   --danger-subtle: color-mix(in srgb, #b3261e 9%, transparent);
+
+  /* Compare view: added/removed highlight fills. Tints of the semantic colours, so they
+     stay legible in both themes without becoming a second palette. */
+  --added: color-mix(in srgb, var(--success) 18%, transparent);
+  --removed: color-mix(in srgb, var(--danger) 18%, transparent);
+  --added-border: color-mix(in srgb, var(--success) 60%, transparent);
+  --removed-border: color-mix(in srgb, var(--danger) 60%, transparent);
 
   --overlay: rgb(31 33 31 / 0.55);
   /* 78% instead of 35%: a focus outline has to clear 3:1 against the page to be perceivable
@@ -99,6 +115,11 @@
   --danger: #f87171;
   --danger-subtle: color-mix(in srgb, #f87171 12%, transparent);
 
+  --added: color-mix(in srgb, var(--success) 22%, transparent);
+  --removed: color-mix(in srgb, var(--danger) 22%, transparent);
+  --added-border: color-mix(in srgb, var(--success) 65%, transparent);
+  --removed-border: color-mix(in srgb, var(--danger) 65%, transparent);
+
   --overlay: rgb(0 0 0 / 0.66);
   --ring: var(--accent-signal);
 
@@ -139,6 +160,8 @@
   --color-warning-subtle: var(--warning-subtle);
   --color-danger: var(--danger);
   --color-danger-subtle: var(--danger-subtle);
+  --color-added: var(--added);
+  --color-removed: var(--removed);
   --color-overlay: var(--overlay);
   --color-ring: var(--ring);
 
@@ -158,9 +181,9 @@
 
 html {
   scroll-behavior: smooth;
-  /* The navbar is 4rem tall and sticky; without this, `#hash` links and in-page jumps land with
-     their target hidden underneath it. */
-  scroll-padding-top: 5rem;
+  /* The navbar is sticky and `--navbar-h` tall; without this, `#hash` links and in-page jumps
+     land with their target hidden underneath it. */
+  scroll-padding-top: var(--scroll-offset);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -463,10 +486,25 @@ progress.spinner:indeterminate::-moz-progress-bar {
    wheel events, so with the cursor over the preview the page would not scroll at all -- the
    "big picture preview blocks scrolling" trap. Dialogs re-enable interaction: there, scrolling
    the document is the point, and the page behind is inert anyway. */
-iframe:not(dialog iframe) {
+iframe:not(dialog iframe):not([data-scrollable-preview]) {
   pointer-events: none;
+}
+
+iframe[data-scrollable-preview] {
+  pointer-events: auto;
 }
 
 dialog iframe {
   pointer-events: auto;
+}
+
+/* An active tool workspace owns the viewport and has its own scrollport. The global footer
+   would otherwise add ~250px below <main>, creating a second page scrollbar and letting the
+   compact header scroll under the sticky navbar.
+
+   Keyed off a data attribute rather than a route so it works for /workflows too, which has a
+   workspace but no uploaded file. This is still a post-hydration rule (the attribute only
+   exists once React renders), so the footer paints once on tool routes. */
+body:has([data-active-workspace="true"]) footer {
+  display: none;
 }

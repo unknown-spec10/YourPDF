@@ -18,6 +18,16 @@ from typing import Any
 from app.config import settings
 from app.errors import DomainError
 
+# The editor-text cap for markdown-to-pdf / html-to-pdf. It is deliberately *fixed*, not a
+# setting: 5 MB of Markdown is already far past what the renderer accepts in reasonable time,
+# and the UI quotes the number. One definition, imported by the router, the worker and
+# `frontend/src/lib/limits.ts`.
+WEB_CONTENT_MAX_MB = 5
+
+# PII redaction stops after this many matches; the API mutates the number into its notice, so
+# the cap and the sentence share one definition.
+MAX_PII_MATCHES = 500
+
 
 class LimitExceeded(DomainError):
     """Base for a request that is valid but too large to serve."""
@@ -30,6 +40,12 @@ class UploadTooLarge(LimitExceeded):
 
 
 class RenderBudgetExceeded(LimitExceeded):
+    http_status = 400
+
+
+class SourceBudgetExceeded(LimitExceeded):
+    """Too many source pages for a text-only job (Markdown, diff, redact)."""
+
     http_status = 400
 
 
@@ -86,4 +102,16 @@ def validate_render_budget(page_count: int, unit: str = "pages") -> None:
     raise RenderBudgetExceeded(
         f"This job would render {page_count} {unit}, but the limit is {limit} per job. "
         "Render a smaller page range, or split the document into parts."
+    )
+
+
+def validate_source_pages(page_count: int, unit: str = "pages", limit: int | None = None) -> None:
+    """Cap how many source pages a text-only job may inspect."""
+    cap = settings.max_source_pages if limit is None else limit
+    if cap <= 0 or page_count <= cap:
+        return
+
+    raise SourceBudgetExceeded(
+        f"This job would process {page_count} {unit}, but the limit is {cap} per job. "
+        "Select a smaller page range, or split the document into parts."
     )

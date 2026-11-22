@@ -3,7 +3,6 @@
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 
 from app.http_io import file_response
-from app.errors import DomainError
 from app.limits import validate_total_size
 from app.tasks import (
     merge_docx_task,

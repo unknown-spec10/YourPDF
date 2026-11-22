@@ -14,21 +14,25 @@ it, and do not add desktop-only branches, tokens or packaging.
 |---|---|
 | `backend/app/main.py` | FastAPI app; routers mounted at **both** `/api` and `/api/v1` — keep both working |
 | `backend/app/routers/` | `pdf.py`, `image.py`, `office.py`, `system.py` (health only) |
-| `backend/app/tasks/` | All processing (`pdf_tasks.py`, `image_tasks.py`, `office_tasks.py`). **No FastAPI imports** — they raise `DomainError` |
+| `backend/app/tasks/` | All processing; `pdf/markdown`, `pdf/redact`, `pdf/compare` and `pdf/web_to_pdf` are worker-backed subpackages, and `pdf/workflow.py` spawns a worker for the whole chain. **No FastAPI imports** — they raise `DomainError` |
 | `backend/app/limits.py` | Per-file, aggregate and render caps; raises `UploadTooLarge` / `RenderBudgetExceeded` |
 | `backend/app/errors.py` | `DomainError` / `InvalidRequest`; `main.py` maps them to responses once |
 | `backend/app/http_io.py` | `file_response()` + `MEDIA_TYPES` — the only way a router returns a file |
 | `backend/app/storage.py` | `tmp_root()` / `ensure_tmp_dir()` — the single answer to where files live |
-| `backend/app/validation.py` | Extension allowlists + image-file shape checks |
-| `backend/app/config.py` | Settings incl. `MAX_FILE_SIZE_MB`, `MAX_TOTAL_UPLOAD_MB`, `MAX_RENDER_PAGES` |
+| `backend/app/validation.py` | `validate_pdf_upload()` / `validate_pdf_pair()` — the only upload gate; `test_architecture.py` fails if a PDF endpoint bypasses it |
+| `backend/app/notices.py` | Every advisory code and its prose; routers emit `X-Job-Notice` **and** `X-Job-Code`. The UI branches on the code, never on the sentence |
+| `backend/app/workers/protocol.py` | `serve(handler)` — the child-process protocol (argv, request, `version: 1` envelope, memory cap) shared by all five workers |
+| `backend/app/config.py` | Settings incl. `MAX_FILE_SIZE_MB`, `MAX_TOTAL_UPLOAD_MB`, `MAX_RENDER_PAGES`, `MAX_SOURCE_PAGES`, `HEAVY_TASK_TIMEOUT_SEC`, `WORKFLOW_TIMEOUT_SEC`, `LOG_FILE` |
 | `web/serve.py` | Deployment entrypoint: static export at `/`, API at `/api*`, `$PORT` |
-| `frontend/src/app/<tool>/page.tsx` | 27 client-component tool pages using `useFileJob` + `submitJob` |
+| `frontend/src/app/<tool>/page.tsx` | 33 client-component tool pages using `useFileJob` + `submitJob` |
+| `frontend/src/components/tool/` | `ToolPageLayout` (frame + scrollport), `ToolShell` (file flow), `BatchWorkspace`/`BatchParts` (queue), `PreviewPane`, `PdfFirstPage`, `ChainBar`, `AlertBanner` — new page code should compose these, not re-implement them |
+| `frontend/src/hooks/useBatchJob.ts` | per-file batch queue for 1-to-1 tools; client-side ZIP, isolation, cancel |
 
 ## Commands
 
 **Backend** (from `backend/`, venv at repo-root `myenv`):
 ```powershell
-..\myenv\Scripts\python.exe -m pytest -q tests                          # 155 tests
+..\myenv\Scripts\python.exe -m pytest -q tests                          # 394 tests
 ..\myenv\Scripts\python.exe -m pytest tests/test_service_limits.py -q   # limits only
 ```
 OCR tests need Tesseract + ocrmypdf, `pdf2image` tests need Poppler, Office tests need
@@ -72,20 +76,34 @@ same base image if a dependency changes.
 
 ## Limits (do not regress these)
 
-- **30 MB total per request.** `validate_total_size` in `app/limits.py`, called by the five
-  endpoints that accept more than one file (merge, images-to-pdf, merge-docx, merge-pptx and
-  **sign** — sign was the one that used to slip through), plus a per-file check on every
-  endpoint. The host rejects an HTTP/1.1 request above 32 MiB *before* the app runs, so this
-  must stay a little under that.
+- **30 MB total per request.** `validate_total_size` in `app/limits.py`, called by the eight
+  endpoints that accept more than one file (merge, images-to-pdf, merge-docx, merge-pptx,
+  sign, compare/text, compare/visual and workflow/run), plus a per-file check on every endpoint. The host
+  rejects an HTTP/1.1 request above 32 MiB *before* the app runs, so this must stay a little
+  under that.
 - **100 pages/slides per rasterising job.** `validate_render_budget` is called in
   `pdf_to_images_task` (on the *selection*, not the document), and in `docx_to_images_task` /
   `pptx_to_images_task` after LibreOffice conversion — a DOCX has no page count before layout.
-- Both are `0`-disablable via env for local experiments; production sets 30/100.
+- **5 MB of editor text** for `markdown-to-pdf` / `html-to-pdf` (`_web_content` in
+  `routers/pdf.py`, and again in the worker). Larger content answers **413**.
+- The upload and render caps are `0`-disablable via env for local experiments; production sets
+  30/100. The 5 MB text cap is fixed.
 - Size failures answer **413**; invalid input answers **400**. `tests/test_architecture.py`
   enforces the call sites so a new multi-file endpoint cannot forget the aggregate check.
 
 ## Traps (each of these bit us)
 
+- **Output filenames follow one convention: `<operation>_<input stem><ext>`.** All tasks call
+  `app/tasks/common.py::output_filename`; page previews call the mirror in
+  `frontend/src/lib/filenames.ts`. Do not reintroduce per-task suffix names or UUID fallbacks —
+  a missing upload name must fall back to `document`.
+- **Batch mode is client-side per-file, never one aggregate upload.** `useBatchJob` sends one
+  existing endpoint request per file (max 20, 30 MB each) and `ToolShell` renders the queue when
+  more than one file is dropped. Do not add a backend batch route or feed it through
+  `validate_total_size`; `X-Batch-Job: true` is the only marker.
+- **Unhandled 500s are persisted with their request id.** `app/logging_setup.py` adds a stdout
+  handler and a 5 MiB rotating file (`LOG_FILE`, default `<tmp>/yourpdf.log`, 3 backups). Do
+  not remove the file handler or rely on Cloud Run stdout alone for `X-Request-ID` lookups.
 - **All file responses go through `app/http_io.file_response`.** It streams, deliberately: a
   length-delimited response is capped at 32 MiB by the host, and a rasterised ZIP is routinely
   larger than its upload. The image router once had its own copy of this helper and lost the
@@ -103,15 +121,39 @@ same base image if a dependency changes.
   default of 80 would thrash a single vCPU and OOM `soffice`.
 - **`pypdf` is pinned `<7`**: 7 removed `PageObject.replace_contents()`, which sign, watermark
   and add-page-numbers still use.
+- **WeasyPrint needs a native Pango/Cairo stack, not just the Python wheel.** The image installs
+  `libpango*`, `libgdk-pixbuf`, `shared-mime-info` and Noto fonts. On Windows, `render.py` looks
+  for a GTK runtime via `WEASYPRINT_DLL_DIR` and falls back to Tesseract's bundled DLLs; without
+  one the worker cannot start. Remote images are off unless requested and always go through the
+  SSRF-safe fetcher.
+- **OCR language is an allowlist, never a raw form value.** `app/tasks/pdf/ocr_languages.py`
+  permits only `eng`, `hin`, `ben`, `eng+hin`, `eng+ben`. The task also checks the local
+  Tesseract packs and returns an actionable 400 before spawning `ocrmypdf`; the image installs
+  the Hindi/Bengali packs. Run ocrmypdf as `[sys.executable, "-m", "ocrmypdf"]` — the venv
+  console script is not on PATH when the service is started through `python -m`.
 - PDF→Word classifies the text layer and **auto-OCRs scans**; an unreadable scan returns 422.
   `X-OCR-Applied` / `X-Job-Notice` drive the UI notice.
 - **Cancelling a job only aborts the browser's fetch.** The server keeps working; there is no
   cross-instance cancellation channel. Do not advertise server-side cancel without building it.
 
+## Keeping it maintainable
+
+Five read-only health subagents live in `.opencode/agents/` (personal, git-ignored):
+`health-architecture`, `health-frontend`, `health-backend`, `health-docs`, `health-tests`.
+Run `/health-sweep` to launch all five in parallel and get one prioritized plan; each also runs
+alone when you only touched one layer. They report, they do not edit — guards land before
+refactors, and nothing is committed without review.
+
+`backend/tests/test_architecture.py` is the machine version of the same rules: it fails on the
+*shape* of the code (a PDF route bypassing `validate_pdf_upload`, a task importing FastAPI, a
+router building a 500, a worker parent importing its engine). When you add an endpoint, a task
+or a worker, expect one of these to fail until the shared seam is used.
+
 ## More context
 
-- `docs/architecture.md` — the service as built.
-- `docs/deploy.md` — the runbook: live facts, manual + CI deploy, WIF setup, verification, rollback, traps.
-- `docs/web-cloud-run.md` — historical design assessment; superseded by `docs/deploy.md` for how to deploy.
+- `docs/development-workflow.md` - **how we work**: spec verification, pre-coding edge cases, decision locks, implementation slices, verification ladder, manual review and commit discipline.
+- `docs/architecture.md` - the service as built.
+- `docs/deploy.md` - the runbook: live facts, manual + CI deploy, WIF setup, verification, rollback, traps.
+- `docs/web-cloud-run.md` — design rationale: why the envelope is 30 MB, why responses stream, why concurrency is 1, and why h2c and a bucket were rejected. `docs/deploy.md` is how to deploy.
 - `frontend/AGENTS.md` — this Next.js 16 differs from training data; consult
   `frontend/node_modules/next/dist/docs/` before writing Next code.

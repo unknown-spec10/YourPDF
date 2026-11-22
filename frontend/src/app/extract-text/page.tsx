@@ -1,11 +1,14 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useDeferredValue, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { FileText, Settings, RefreshCw, Copy, Check, Search } from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import PdfFirstPage from '@/components/pdf/PdfFirstPage'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 type ExtractTextArgs = { file: File; export_txt: boolean }
 
@@ -16,44 +19,32 @@ export default function ExtractTextPage() {
   const [file, setFile] = useState<File | null>(null)
   const [exportTxt, setExportTxt] = useState(false)
   const [showAdvanced, setShowAdvanced] = useState(true)
-  const [fileUrl, setFileUrl] = useState<string | null>(null)
 
   // Text display states
   const [copied, setCopied] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
-  const [extractedText, setExtractedText] = useState('')
 
-  useEffect(() => {
-    if (file) {
-      const url = URL.createObjectURL(file)
-      setFileUrl(url)
-      return () => {
-        URL.revokeObjectURL(url)
-      }
-    } else {
-      setFileUrl(null)
-    }
-  }, [file])
+  const fileUrl = useObjectUrl(file)
 
-  const job = useFileJob<ExtractTextArgs>(extractTextSubmitter, {
-    onDone: (result) => {
-      const text = result.text ?? result.extracted_text
-      if (typeof text === 'string' && text) {
-        setExtractedText(text)
-      }
-    },
-  })
+  const job = useFileJob<ExtractTextArgs>(extractTextSubmitter)
+
+  // Derived, not copied into state: a failed re-submit clears `job.data`, and a local copy
+  // would keep showing the previous document's text.
+  const extractedText =
+    typeof job.data?.text === 'string'
+      ? job.data.text
+      : typeof job.data?.extracted_text === 'string'
+        ? job.data.extracted_text
+        : ''
 
   const handleSubmit = async () => {
     if (!file) return
-    setExtractedText('')
     await job.submit({ file, export_txt: exportTxt })
   }
 
   const handleReset = () => {
     setFile(null)
     job.reset()
-    setExtractedText('')
     setSearchQuery('')
   }
 
@@ -64,31 +55,124 @@ export default function ExtractTextPage() {
     setTimeout(() => setCopied(false), 2000)
   }
 
-  // Highlight matches in the extracted text (simple search display)
-  const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  // Highlight matches in the extracted text (simple search display).
+  //
+  // The search box lives in the same subtree as a document-sized result, so doing this work on
+  // the urgent render made typing lag on a 300-page dump. `useDeferredValue` lets the input
+  // paint first and recomputes the highlight at a lower priority; the counts are memoised so
+  // they are not recalculated for every keystroke that does not change them.
+  const deferredQuery = useDeferredValue(searchQuery)
+  const searchLower = deferredQuery.trim().toLowerCase()
 
-  const searchLower = searchQuery.toLowerCase()
-  const matchCount =
-    searchQuery && extractedText
-      ? extractedText.toLowerCase().split(searchLower).length - 1
-      : 0
+  const wordCount = useMemo(
+    () => (extractedText ? (extractedText.match(/\S+/g)?.length ?? 0) : 0),
+    [extractedText],
+  )
+  const charCount = extractedText.length
 
-  const renderHighlightedText = () => {
-    if (!searchQuery || !extractedText) return extractedText
-    const parts = extractedText.split(new RegExp(`(${escapeRegExp(searchQuery)})`, 'gi'))
-    return parts.map((part, i) =>
-      part.toLowerCase() === searchLower ? (
-        <mark key={i} className="bg-accent/30 text-foreground rounded-sm px-0.5">
-          {part}
-        </mark>
+  const matchCount = useMemo(() => {
+    if (!searchLower || !extractedText) return 0
+    return extractedText.toLowerCase().split(searchLower).length - 1
+  }, [extractedText, searchLower])
+
+  const highlighted = useMemo(() => {
+    if (!searchLower || !extractedText) return extractedText
+    const escaped = deferredQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return extractedText
+      .split(new RegExp(`(${escaped})`, 'gi'))
+      .map((part, index) =>
+        part.toLowerCase() === searchLower ? (
+          <mark key={index} className="bg-accent/30 text-foreground rounded-sm px-0.5">
+            {part}
+          </mark>
+        ) : (
+          <span key={index}>{part}</span>
+        ),
+      )
+  }, [extractedText, deferredQuery, searchLower])
+
+  const textResult =
+    job.isDone && !exportTxt ? (
+      extractedText ? (
+        <div className="mx-auto w-full max-w-[1400px] min-w-0 text-left">
+          <div className="min-w-0 rounded-xl border border-card-border bg-surface shadow-sm overflow-hidden">
+            <div className="flex items-center justify-between gap-3 min-w-0 px-3.5 sm:px-4 py-3 border-b border-border">
+              <div className="min-w-0">
+                <h3 className="text-[13px] font-semibold truncate">Extracted Content</h3>
+                <p className="text-[11px] font-mono tabular-nums text-muted mt-0.5">
+                  {wordCount.toLocaleString()} words &bull; {charCount.toLocaleString()} characters
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  onClick={handleCopy}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-success" />
+                      <span className="text-success">Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5 text-muted" />
+                      <span>Copy Text</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  onClick={handleReset}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 text-muted" />
+                  <span className="hidden sm:inline">Extract Another</span>
+                  <span className="sm:hidden">New</span>
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-col gap-3 p-3 sm:p-4">
+              <div className="relative">
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted pointer-events-none" />
+                <input
+                  type="text"
+                  placeholder="Search within extracted text..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full h-10 pl-10 pr-4 rounded-lg border border-border bg-background text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
+                />
+              </div>
+              {searchQuery && (
+                <p className="text-xs text-muted" aria-live="polite">
+                  {matchCount > 0
+                    ? `${matchCount.toLocaleString()} ${matchCount === 1 ? 'match' : 'matches'} for "${searchQuery}"`
+                    : `No matches for "${searchQuery}"`}
+                </p>
+              )}
+              <div className="h-[min(24rem,55vh)] overflow-y-auto rounded-lg border border-border bg-background p-4 font-mono text-sm leading-relaxed whitespace-pre-wrap break-words select-text selection:bg-accent/30">
+                {highlighted}
+              </div>
+            </div>
+          </div>
+        </div>
       ) : (
-        <span key={i}>{part}</span>
-      ),
-    )
-  }
-
-  const wordCount = extractedText ? extractedText.split(/\s+/).filter(Boolean).length : 0
-  const charCount = extractedText ? extractedText.length : 0
+        <div className="mx-auto w-full max-w-xl min-w-0">
+          <div className="flex w-full min-w-0 flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-surface p-6 text-center">
+            <p className="text-sm font-semibold">No text found</p>
+            <p className="max-w-[40ch] text-xs leading-relaxed text-muted">
+              This PDF has no selectable text (it may be scanned images). Try OCR to make it
+              searchable, or try another file.
+            </p>
+            <button
+              onClick={handleReset}
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer"
+            >
+              <RefreshCw className="h-4 w-4 text-muted" />
+              <span>Try Another File</span>
+            </button>
+          </div>
+        </div>
+      )
+    ) : undefined
 
   return (
     <>
@@ -108,6 +192,7 @@ export default function ExtractTextPage() {
         busyMessage="Extracting PDF text content..."
         doneTitle="Text Extracted!"
         doneBody="Your extracted text file (.txt) is ready. Click below to download."
+        doneContent={textResult}
         downloadLabel="Download TXT File"
         errorTitle="Extraction Failed"
         settings={
@@ -161,19 +246,9 @@ export default function ExtractTextPage() {
           title: '02 — Source preview',
           aside: 'page 1',
           children: (
-            <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden">
-              <div className="relative mx-auto w-full max-w-[560px] aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden">
-                {fileUrl ? (
-                  <iframe
-                    loading="lazy"
-                    src={`${fileUrl}#page=1&toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
-                    className="absolute inset-0 h-full w-full border-0 pointer-events-none"
-                    title="Source PDF first page"
-                  />
-                ) : (
-                  <div className="flex h-full items-center justify-center text-xs text-muted">Reading document…</div>
-                )}
-              </div>
+            <div className={PREVIEW_PANE_CLASS}>
+
+              <PdfFirstPage url={fileUrl} />
               <p className="mt-2.5 text-center text-xs text-muted">
                 {exportTxt ? 'Output downloads as a .txt file.' : 'Output renders as searchable text after extraction.'}
               </p>
@@ -181,88 +256,6 @@ export default function ExtractTextPage() {
           ),
         }}
       />
-
-      {/* The shell's success card only covers the .txt download; extracted text is rendered here. */}
-      {job.isDone && !exportTxt && extractedText && (
-        <div className="mx-auto w-full max-w-[1400px] min-w-0 px-4 sm:px-6 pb-6 text-left">
-          <div className="min-w-0 rounded-xl border border-card-border bg-surface shadow-sm overflow-hidden">
-            <div className="flex items-center justify-between gap-3 min-w-0 px-3.5 sm:px-4 py-3 border-b border-border">
-              <div className="min-w-0">
-                <h3 className="text-[13px] font-semibold truncate">Extracted Content</h3>
-                <p className="text-[11px] font-mono tabular-nums text-muted mt-0.5">
-                  {wordCount.toLocaleString()} words &bull; {charCount.toLocaleString()} characters
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <button
-                  onClick={handleCopy}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-success" />
-                      <span className="text-success">Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5 text-muted" />
-                      <span>Copy Text</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  onClick={handleReset}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
-                >
-                  <RefreshCw className="h-3.5 w-3.5 text-muted" />
-                  <span className="hidden sm:inline">Extract Another</span>
-                  <span className="sm:hidden">New</span>
-                </button>
-              </div>
-            </div>
-            <div className="p-3 sm:p-4 flex flex-col gap-3">
-              <div className="relative">
-                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted pointer-events-none" />
-                <input
-                  type="text"
-                  placeholder="Search within extracted text..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full h-10 pl-10 pr-4 rounded-lg border border-border bg-background text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
-                />
-              </div>
-              {searchQuery && (
-                <p className="text-xs text-muted" aria-live="polite">
-                  {matchCount > 0
-                    ? `${matchCount.toLocaleString()} ${matchCount === 1 ? 'match' : 'matches'} for “${searchQuery}”`
-                    : `No matches for “${searchQuery}”`}
-                </p>
-              )}
-              <div className="rounded-lg border border-border bg-background p-4 h-96 overflow-y-auto font-mono text-sm leading-relaxed whitespace-pre-wrap break-words select-text selection:bg-accent/30">
-                {renderHighlightedText()}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {job.isDone && !exportTxt && !extractedText && (
-        <div className="mx-auto w-full max-w-xl min-w-0 px-4 sm:px-6 pb-6">
-          <div className="w-full min-w-0 text-center flex flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-surface p-6">
-            <p className="text-sm font-semibold">No text found</p>
-            <p className="text-xs text-muted leading-relaxed max-w-[40ch]">
-              This PDF has no selectable text (it may be scanned images). Try OCR to make it searchable, or try another file.
-            </p>
-            <button
-              onClick={handleReset}
-              className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
-            >
-              <RefreshCw className="h-4 w-4 text-muted" />
-              <span>Try Another File</span>
-            </button>
-          </div>
-        </div>
-      )}
     </>
   )
 }

@@ -1,0 +1,177 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  submitJob: vi.fn(),
+  push: vi.fn(),
+  takeFile: vi.fn(),
+  stashFile: vi.fn(),
+  clearHandoff: vi.fn(),
+}))
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mocks.push }),
+  usePathname: () => '/markdown-to-pdf',
+}))
+
+vi.mock('@/lib/handoff', () => ({
+  stashFile: mocks.stashFile,
+  takeFile: mocks.takeFile,
+  clearHandoff: mocks.clearHandoff,
+}))
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return { ...actual, submitJob: mocks.submitJob }
+})
+
+import WebToPdfWorkspace from '@/components/web-to-pdf/WebToPdfWorkspace'
+
+function pdfResponse() {
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) => {
+        const lower = name.toLowerCase()
+        if (lower === 'content-type') return 'application/pdf'
+        if (lower === 'content-disposition') return 'attachment; filename="document.pdf"'
+        return null
+      },
+    },
+    json: async () => ({}),
+    blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+  }
+}
+
+function errorResponse(detail: string) {
+  return {
+    ok: false,
+    status: 400,
+    headers: { get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : null) },
+    json: async () => ({ detail }),
+    blob: async () => new Blob(),
+  }
+}
+
+function previewDocument(): string {
+  const frame = screen.getByTitle('Live preview') as HTMLIFrameElement
+  return frame.getAttribute('srcdoc') ?? ''
+}
+
+describe('Markdown/HTML to PDF workspace', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.submitJob.mockResolvedValue(pdfResponse())
+    URL.createObjectURL = vi.fn(() => 'blob:pdf')
+    URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  })
+
+  it('edits Markdown, previews it sandboxed, and submits the options', async () => {
+    render(<WebToPdfWorkspace mode="markdown" />)
+
+    fireEvent.change(screen.getByLabelText('Markdown source'), {
+      target: { value: '# Hello\n\n- [x] done\n\n| a | b |\n| - | - |\n| 1 | 2 |' },
+    })
+
+    const frame = screen.getByTitle('Live preview')
+    expect(frame).toHaveAttribute('sandbox', '')
+    const srcdoc = previewDocument()
+    expect(srcdoc).toContain('Content-Security-Policy')
+    expect(srcdoc).toContain('<h1>Hello</h1>')
+    expect(srcdoc).toContain('task-list-item')
+    expect(srcdoc).not.toContain('<script')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export PDF' }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
+
+    const [endpoint, form] = mocks.submitJob.mock.calls[0]
+    expect(endpoint).toBe('/api/markdown-to-pdf')
+    expect((form as FormData).get('content')).toContain('# Hello')
+    expect((form as FormData).get('page_size')).toBe('A4')
+    expect((form as FormData).get('orientation')).toBe('portrait')
+    expect((form as FormData).get('margins')).toBe('normal')
+    expect((form as FormData).get('preset')).toBe('github')
+    expect((form as FormData).get('allow_remote_images')).toBe('false')
+
+    expect(await screen.findByText('Download PDF')).toBeInTheDocument()
+  })
+
+  it('sanitizes HTML preview and omits the Markdown preset', async () => {
+    render(<WebToPdfWorkspace mode="html" />)
+
+    fireEvent.change(screen.getByLabelText('HTML source'), {
+      target: {
+        value:
+          '<h1>Title</h1><script>alert(1)</script><img src="x" onerror="alert(1)">',
+      },
+    })
+
+    const srcdoc = previewDocument()
+    expect(srcdoc).not.toContain('<script')
+    expect(srcdoc).not.toContain('onerror')
+    expect(srcdoc).toContain('<h1>Title</h1>')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export PDF' }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
+
+    const [endpoint, form] = mocks.submitJob.mock.calls[0]
+    expect(endpoint).toBe('/api/html-to-pdf')
+    expect((form as FormData).get('preset')).toBeNull()
+    expect((form as FormData).get('content')).toContain('<h1>Title</h1>')
+  })
+
+  it('loads a Markdown file into the editor and shows its name', async () => {
+    render(<WebToPdfWorkspace mode="markdown" />)
+
+    const file = new File(['# From file\n\nBody'], 'notes.md', { type: 'text/markdown' })
+    fireEvent.change(screen.getByLabelText('Load Markdown file'), {
+      target: { files: [file] },
+    })
+
+    await waitFor(() =>
+      expect((screen.getByLabelText('Markdown source') as HTMLTextAreaElement).value).toContain(
+        '# From file',
+      ),
+    )
+    expect(screen.getByText('notes.md')).toBeInTheDocument()
+  })
+
+  it('sends the selected page geometry and remote-image choice', async () => {
+    render(<WebToPdfWorkspace mode="markdown" />)
+
+    fireEvent.change(screen.getByLabelText('Markdown source'), {
+      target: { value: '# Geometry' },
+    })
+    fireEvent.change(screen.getByLabelText('Page size'), { target: { value: 'Letter' } })
+    fireEvent.change(screen.getByLabelText('Orientation'), { target: { value: 'landscape' } })
+    fireEvent.change(screen.getByLabelText('Margins'), { target: { value: 'none' } })
+    fireEvent.change(screen.getByLabelText('Style preset'), { target: { value: 'academic' } })
+    fireEvent.click(screen.getByLabelText(/Allow remote images/))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export PDF' }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
+
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    expect(form.get('page_size')).toBe('Letter')
+    expect(form.get('orientation')).toBe('landscape')
+    expect(form.get('margins')).toBe('none')
+    expect(form.get('preset')).toBe('academic')
+    expect(form.get('allow_remote_images')).toBe('true')
+  })
+
+  it('shows a server error without leaving the workspace', async () => {
+    mocks.submitJob.mockResolvedValue(errorResponse('Content is over the 5 MB limit.'))
+
+    render(<WebToPdfWorkspace mode="markdown" />)
+    fireEvent.change(screen.getByLabelText('Markdown source'), {
+      target: { value: '# Too big' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Export PDF' }))
+
+    expect(await screen.findByText(/Content is over the 5 MB limit/)).toBeInTheDocument()
+    expect(screen.getByText('Export failed')).toBeInTheDocument()
+  })
+})

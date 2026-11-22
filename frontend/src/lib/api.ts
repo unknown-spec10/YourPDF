@@ -1,5 +1,3 @@
-import axios from 'axios'
-
 // Same-origin by default: the service serves this export and the API from one container, so an
 // empty base URL means "this origin" and no CORS applies. NEXT_PUBLIC_API_URL exists only for a
 // split deployment (static export on a CDN, API elsewhere).
@@ -24,14 +22,6 @@ export function resolveApiPath(endpoint: string): string {
 // backend API_KEY; unset means the backend has auth disabled.
 export const API_KEY: string = process.env.NEXT_PUBLIC_API_KEY ?? ''
 
-export const apiClient = axios.create({
-  baseURL: API_URL,
-})
-
-if (API_KEY) {
-  apiClient.defaults.headers.common['X-API-Key'] = API_KEY
-}
-
 /** Headers carrying the API key for raw fetch() call sites. Empty when unset. */
 export function apiKeyHeaders(): Record<string, string> {
   return API_KEY ? { 'X-API-Key': API_KEY } : {}
@@ -53,9 +43,22 @@ let activeController: AbortController | null = null
  * `Content-Disposition: attachment`, or JSON (extract-text without export).
  * Callers branch on the response content-type. Throws on network failure;
  * HTTP error statuses resolve normally so callers can surface `detail`.
+ *
+ * `signal` lets a caller own its own cancellation. The module-level controller below stays for
+ * the shared "Cancel" button, but a component that supersedes its own request must pass a
+ * signal — otherwise its cleanup aborts whatever registered last, including another page's job.
  */
-export async function submitJob(endpoint: string, formData: FormData): Promise<Response> {
+export async function submitJob(
+  endpoint: string,
+  formData: FormData,
+  signal?: AbortSignal,
+): Promise<Response> {
   const controller = new AbortController()
+  const abort = () => controller.abort()
+  if (signal) {
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener('abort', abort, { once: true })
+  }
   activeController = controller
   try {
     return await fetch(`${API_URL}${resolveApiPath(endpoint)}`, {
@@ -65,6 +68,7 @@ export async function submitJob(endpoint: string, formData: FormData): Promise<R
       headers: apiKeyHeaders(),
     })
   } finally {
+    signal?.removeEventListener('abort', abort)
     if (activeController === controller) activeController = null
   }
 }
@@ -90,6 +94,28 @@ export function parseFilenameFromDisposition(header: string | null): string | nu
     return decodeURIComponent(match[1].trim())
   } catch {
     return match[1].trim()
+  }
+}
+
+/**
+ * Page count of an uploaded PDF, or `null` when the service cannot read it.
+ *
+ * Six pages hand-rolled this POST (two different HTTP clients, five copies of the same
+ * `console.error`), so each of them re-uploaded the user's file with its own error handling.
+ * `null` rather than a throw: every caller uses the count only to validate a page range, and
+ * "unknown" is a legitimate answer that must not block the UI.
+ */
+export async function pdfPageCount(file: File | Blob): Promise<number | null> {
+  const formData = new FormData()
+  formData.append('file', file, file instanceof File ? file.name : 'document.pdf')
+  try {
+    const response = await submitJob('/api/pdf-info', formData)
+    if (!response.ok) return null
+    const payload = (await response.json()) as { num_pages?: unknown }
+    const count = Number(payload?.num_pages)
+    return Number.isFinite(count) && count > 0 ? count : null
+  } catch {
+    return null
   }
 }
 

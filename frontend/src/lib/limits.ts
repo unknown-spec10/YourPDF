@@ -9,11 +9,18 @@
 export const MAX_TOTAL_UPLOAD_MB = 30
 export const MAX_TOTAL_UPLOAD_BYTES = MAX_TOTAL_UPLOAD_MB * 1024 * 1024
 export const MAX_RENDER_PAGES = 100
+export const MAX_SOURCE_PAGES = 300
 
-/** "12.4 MB" — one formatter so the numbers in the UI agree. */
-export function formatMB(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
+// Batch mode sends one request per file, so the aggregate request cap does not apply. These
+// mirror the per-file server check instead.
+export const MAX_FILE_SIZE_MB = 30
+export const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
+export const MAX_BATCH_FILES = 20
+/** Heavy tools (OCR, PDF→Markdown, LibreOffice, WeasyPrint) keep two workers. */
+export const BATCH_CONCURRENCY = 2
+/** Compress/Rotate/Protect/Watermark are cheap enough for three. */
+export const LIGHT_BATCH_CONCURRENCY = 3
+
 
 export function totalBytes(files: Array<{ size: number }>): number {
   return files.reduce((sum, file) => sum + file.size, 0)
@@ -29,6 +36,13 @@ export const UPLOAD_LIMIT_SHORT = `Up to ${MAX_TOTAL_UPLOAD_MB} MB per request, 
 export const UPLOAD_LIMIT_MESSAGE =
   `These files are over the ${MAX_TOTAL_UPLOAD_MB} MB limit for one request. ` +
   'Remove a file or split the work into smaller batches.'
+
+/**
+ * Editor-text cap for markdown-to-pdf / html-to-pdf. Mirrors `WEB_CONTENT_MAX_MB` in
+ * `backend/app/limits.py`; both sides quote it in copy, so it must not be a literal.
+ */
+export const MAX_CONTENT_MB = 5
+export const MAX_CONTENT_BYTES = MAX_CONTENT_MB * 1024 * 1024
 
 /**
  * Split an incoming batch into "fits the remaining budget" and "does not".

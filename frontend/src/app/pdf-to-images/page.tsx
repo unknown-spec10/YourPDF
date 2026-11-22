@@ -1,12 +1,15 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { Image as ImageIcon, Settings } from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { submitJob, buildSingleFileFormData } from '@/lib/api'
+import { pdfPageCount, submitJob, buildSingleFileFormData } from '@/lib/api'
 import { MAX_RENDER_PAGES } from '@/lib/limits'
+import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import PdfFirstPage from '@/components/pdf/PdfFirstPage'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 type PdfToImagesArgs = { file: File; format: string; dpi: number; pages: string }
 
@@ -24,19 +27,8 @@ export default function PdfToImagesPage() {
   const [pageCount, setPageCount] = useState<number | null>(null)
   const [countingPages, setCountingPages] = useState(false)
   const [showAdvanced, setShowAdvanced] = useState(true)
-  const [fileUrl, setFileUrl] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (file) {
-      const url = URL.createObjectURL(file)
-      setFileUrl(url)
-      return () => {
-        URL.revokeObjectURL(url)
-      }
-    } else {
-      setFileUrl(null)
-    }
-  }, [file])
+  const fileUrl = useObjectUrl(file)
 
   const job = useFileJob<PdfToImagesArgs>(pdfToImagesSubmitter)
 
@@ -53,14 +45,8 @@ export default function PdfToImagesPage() {
     if (!file || pageCount !== null || countingPages) return
     setCountingPages(true)
     try {
-      const body = buildSingleFileFormData(file)
-      const res = await submitJob('/api/pdf-info', body)
-      if (res.ok) {
-        const data = (await res.json()) as { num_pages?: number }
-        if (typeof data.num_pages === 'number') setPageCount(data.num_pages)
-      }
-    } catch {
-      // A count is a convenience; the server still validates the real selection.
+      const count = await pdfPageCount(file)
+      if (count !== null) setPageCount(count)
     } finally {
       setCountingPages(false)
     }
@@ -200,19 +186,9 @@ export default function PdfToImagesPage() {
         title: '02 — Source preview',
         aside: `${format.toUpperCase()} · ${dpi} DPI`,
         children: (
-          <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden">
-            <div className="relative mx-auto w-full max-w-[560px] aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden">
-              {fileUrl ? (
-                <iframe
-                  loading="lazy"
-                  src={`${fileUrl}#page=1&toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
-                  className="absolute inset-0 h-full w-full border-0 pointer-events-none"
-                  title="Source PDF first page"
-                />
-              ) : (
-                <div className="flex h-full items-center justify-center text-xs text-muted">Reading document…</div>
-              )}
-            </div>
+          <div className={PREVIEW_PANE_CLASS}>
+
+              <PdfFirstPage url={fileUrl} />
             <p className="mt-2.5 text-center text-xs text-muted">
               Result is a ZIP archive of page images — download only, no in-browser preview.
             </p>

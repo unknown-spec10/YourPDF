@@ -14,6 +14,7 @@ The accent therefore has two jobs:
 | `--accent` | `#B04E27` | fills and text: 5.30:1 with white, 4.74:1 on the canvas |
 | `--accent-signal` | `#D46537` | borders, focus rings, tints — non-text only, 3.29:1 |
 | `--ring` | `var(--accent-signal)` | solid, because a 70% tint measures 2.28:1 |
+| `--added` / `--removed` | tints of `--success` / `--danger` | compare highlights; never used as text colours |
 
 Dark mode lifts the accent to `#E07A4F` (6.10:1) on a warm espresso canvas (`#161614`) rather than
 cold slate, because orange looks accidental against blue-greys. Errors moved to crimson `#B3261E`
@@ -30,17 +31,35 @@ the only brand fill above the fold.
 
 ## Density: the tool directory
 
-Three columns pushed the last card to **1017 px** — below the 900 px fold. Four columns with the
-icon on the title's line (157 px → 114 px per card) puts all 16 tools at **809 px**, no scrolling.
+Three columns pushed the last card below the 900 px fold. Four columns at `xl` with the icon on
+the title's line keep the directory compact. The catalog keeps growing, so do not pin a pixel
+height here — check the fold at the current `TOOL_COUNT` instead.
 Cards are tinted by intent: amber = organise, sage = convert, plum = security.
 
 ![Tool directory](preview-tools-directory.png)
 
+## The active workspace owns the viewport
+
+Adding a file switches the page from a centred dropzone to a work surface, and that switch is a
+contract, not just styling:
+
+- The header collapses to one compact row (back arrow + icon + title, no subtitle).
+- On `lg` the frame is exactly `calc(100dvh - var(--navbar-h))` and there is **one** scroll
+  region inside it; the page itself does not scroll.
+- The global footer is hidden while `[data-active-workspace="true"]` is present, because it would
+  otherwise add ~250 px below `<main>` and create a second scrollbar.
+- The settings column is capped at `calc(100dvh - var(--navbar-h) - var(--workspace-chrome-h))`
+  so its sticky submit button can never be clipped.
+
+The two variables live in `globals.css`; do not reintroduce `4rem` / `13.5rem` literals in a
+component. `ToolPageLayout` owns this frame, and `/workflows` uses it too even though it has no
+dropzone.
+
 ## Sticky controls
 
-A long preview must not scroll the controls out of reach, so the settings column is sticky on
-desktop with its own scrollport and `overscroll-behavior: contain`. Verified in a browser: the
-column held at `top: 80px` after scrolling 454 px.
+A long preview must not scroll the controls out of reach. In the active workspace the settings
+column is sticky at the top of the shell's scrollport, with its own bounded scroll area and no
+`overscroll-behavior: contain`. The compact header and file bar sit above that scrollport.
 
 ![Sticky controls](preview-sticky-controls.png)
 
@@ -53,11 +72,11 @@ preview the page refuses to move until the pointer leaves it. Two rules keep tha
   the page never continues. Chaining is the behaviour people expect: the pane scrolls, then the
   page does. Modals keep `contain` (`dialog:modal`, `::backdrop`), because the page behind them is
   inert anyway.
-- **Inline `<iframe>` previews are pointer-transparent** (`iframe:not(dialog iframe)`). The PDF
+- **Inline `<iframe>` previews are pointer-transparent** (`iframe:not(dialog iframe):not([data-scrollable-preview])`). The PDF
   viewer inside an iframe swallows wheel events entirely, so the page cannot scroll at all while
   the pointer is over one. Making it transparent also means clicks reach the wrapper, which is what
-  opens the zoom dialog. Dialogs opt back in (`dialog iframe`), where scrolling the document is
-  the point.
+  opens the zoom dialog. Dialogs opt back in (`dialog iframe`), and the editor live preview opts
+  in with `data-scrollable-preview`, where scrolling the document is the point.
 
 Verified by driving a real browser: with the pointer over a PDF preview the page scrolled
 0 -> 500 -> 1000 -> 1500 px; over an image preview it scrolled immediately; with a zoom dialog
@@ -67,16 +86,17 @@ guards both rules.
 ## Result state: hand-off, not a dead end
 
 The done screen offers the download, Web Share (where the platform can share files), and
-"continue with this file" chaining into Compress / Protect / Add page numbers, carried across the
-navigation by IndexedDB rather than a re-upload.
+"continue with this file" chaining into Compress / Redact / Protect / Add page numbers, carried
+across the navigation by IndexedDB rather than a re-upload.
 
 ![Result with chaining](preview-chaining.png)
 
 ## Warnings, not blocks
 
 Rewriting a digitally signed PDF invalidates its signature. Refusing would block legitimate work,
-so the response carries `X-Job-Notice` and the result screen shows it in amber — the download is
-still offered.
+so the response carries `X-Job-Notice` (prose) and `X-Job-Code` (a stable code) and the result
+screen shows the prose in amber — the download is still offered. Branch on the code in UI logic;
+the sentence is copy and may be reworded.
 
 ![Signature warning](preview-signature-warning.png)
 

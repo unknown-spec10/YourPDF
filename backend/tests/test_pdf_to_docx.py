@@ -151,6 +151,7 @@ def test_digital_pdf_uses_text_layer(client):
     response = _post(client, _make_digital_pdf())
 
     assert response.status_code == 200
+    assert 'filename="converted_doc.docx"' in response.headers["content-disposition"]
     text = _docx_text(response.content)
     assert len(text) > 0
     assert response.headers["x-ocr-applied"] == "0"

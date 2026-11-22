@@ -6,8 +6,12 @@ import { Type, Settings, ZoomIn } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { apiClient, submitJob, buildSingleFileFormData } from '@/lib/api'
+import { outputFileName } from '@/lib/filenames'
+import { pdfPageCount, submitJob, buildSingleFileFormData } from '@/lib/api'
+import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 type WatermarkArgs = { file: File; text: string; color: string; opacity: number; rotation: number; font_size: number; pages: string }
 
@@ -25,31 +29,21 @@ export default function WatermarkPage() {
   const [numPages, setNumPages] = useState<number | null>(null)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
-  const [fileUrl, setFileUrl] = useState<string | null>(null)
+  const fileUrl = useObjectUrl(file)
   const [isZoomOpen, setIsZoomOpen] = useState(false)
 
-  // Manage local file URL for preview and fetch page count
+  // Page count is advisory: the server validates the real selection.
   useEffect(() => {
-    if (file) {
-      const url = URL.createObjectURL(file)
-      setFileUrl(url)
-
-      const formData = new FormData()
-      formData.append('file', file)
-      apiClient.post('/api/pdf-info', formData)
-        .then((res) => {
-          setNumPages(res.data.num_pages)
-        })
-        .catch((err) => {
-          console.error('Failed to get PDF info:', err)
-        })
-
-      return () => {
-        URL.revokeObjectURL(url)
-      }
-    } else {
-      setFileUrl(null)
+    if (!file) {
       setNumPages(null)
+      return
+    }
+    let alive = true
+    void pdfPageCount(file).then((count) => {
+      if (alive && count !== null) setNumPages(count)
+    })
+    return () => {
+      alive = false
     }
   }, [file])
 
@@ -96,7 +90,9 @@ export default function WatermarkPage() {
   const selectedPages = getSelectedPages()
   const pagesTrimmed = pages.trim()
   const isPagesAll = pagesTrimmed.toLowerCase() === 'all'
-  const pagesValid = isPagesAll || (pagesTrimmed !== '' && selectedPages.size > 0)
+  const pagesValid =
+    isPagesAll ||
+    (pagesTrimmed !== '' && (numPages === null ? true : selectedPages.size > 0))
 
   const job = useFileJob<WatermarkArgs>(watermarkSubmitter)
   const { submit, reset, isDone, downloadUrl } = job
@@ -140,6 +136,21 @@ export default function WatermarkPage() {
         subtitle="Stamp a custom semi-transparent text watermark over PDF pages."
         file={file}
         onFileAccepted={setFile}
+        supportsBatch
+        batch={{
+          endpoint: '/api/watermark',
+          buildFormData: (forFile) =>
+            buildSingleFileFormData(forFile, {
+              text,
+              color,
+              opacity,
+              rotation,
+              font_size: fontSize,
+              pages: pages.trim() || 'all',
+            }),
+          concurrency: LIGHT_BATCH_CONCURRENCY,
+          operation: 'watermarked',
+        }}
         onReset={handleReset}
         onRetry={reset}
         fileMeta={`${text ? `“${text.slice(0, 24)}”` : 'no watermark text'}${
@@ -271,7 +282,7 @@ export default function WatermarkPage() {
           title: `02 — Watermark preview · ${isPagesAll ? (numPages !== null ? `all ${numPages} pages` : 'all pages') : `${selectedPages.size} page${selectedPages.size === 1 ? '' : 's'}`}`,
           aside: `${color} · ${Math.round(opacity * 100)}% · ${rotation}° · ${fontSize}pt`,
           children: (
-            <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden flex flex-col items-center">
+            <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
               <div
                 onClick={() => fileUrl && setIsZoomOpen(true)}
                 className={`relative w-full max-w-[560px] aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden group transition-colors ${fileUrl ? 'cursor-pointer hover:border-accent' : ''}`}
@@ -330,7 +341,7 @@ export default function WatermarkPage() {
           isOpen={isPreviewOpen}
           onClose={() => setIsPreviewOpen(false)}
           pdfUrl={downloadUrl ?? ''}
-          fileName={file?.name ? `${file.name.replace(/\.[^/.]+$/, "")}_watermarked.pdf` : "watermarked.pdf"}
+          fileName={outputFileName('watermarked', file?.name)}
         />
       )}
 

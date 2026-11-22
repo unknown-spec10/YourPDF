@@ -10,8 +10,10 @@ Centralizes the boilerplate shared across every processing module:
 
 import logging
 import os
-import signal
+import re
 import subprocess
+
+from app.process import kill_tree as _kill_tree, popen_group_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -95,24 +97,6 @@ def count_pdf_pages(path: str) -> int:
     return len(PdfReader(path).pages)
 
 
-def _kill_tree(pid: int, posix: bool) -> None:
-    """Kill a process and everything it spawned. Never raises: it runs on the failure path."""
-    try:
-        if posix:
-            os.killpg(os.getpgid(pid), signal.SIGKILL)
-        else:
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
-                capture_output=True,
-                check=False,
-            )
-    except Exception:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except Exception:
-            pass
-
-
 def run_tool(cmd: list[str], *, timeout: int, check: bool = True) -> subprocess.CompletedProcess:
     """Run an external tool so that a timeout kills its whole tree, not just the launcher.
 
@@ -126,11 +110,8 @@ def run_tool(cmd: list[str], *, timeout: int, check: bool = True) -> subprocess.
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
         "text": True,
+        **popen_group_kwargs(),
     }
-    if posix:
-        kwargs["start_new_session"] = True
-    else:
-        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
 
     process = subprocess.Popen(cmd, **kwargs)
     try:
@@ -149,13 +130,32 @@ def run_tool(cmd: list[str], *, timeout: int, check: bool = True) -> subprocess.
     return completed
 
 
-def download_name(original_filename: str | None, fallback: str, build) -> str:
-    """Name the output after the input, via ``build(base, ext)``.
+_UNSAFE_FILENAME_CHARS = re.compile(r'[\x00-\x1f\x7f"\\/]+')
 
-    One implementation for every task: this existed three times with a stray rename
-    (``ext`` vs ``ext_orig``) in the image copy.
+
+def _clean_stem(value: str) -> str:
+    """Keep a user-visible stem without header-breaking characters or directory parts."""
+    stem = re.split(r"[\\/]", value.strip())[-1]
+    stem = _UNSAFE_FILENAME_CHARS.sub("_", stem).strip(" .")
+    return stem[:100] or "document"
+
+
+def output_filename(
+    operation: str,
+    original_filename: str | None,
+    *,
+    extension: str,
+    fallback_stem: str = "document",
+) -> str:
+    """Return the one convention every tool uses: ``<operation>_<input stem><extension>``.
+
+    Examples: ``merged_quarterly-report.pdf``, ``compressed_scan.pdf``,
+    ``images_photo-set.zip``. The input stem is sanitised because it becomes a response
+    header value, and the operation stays first so downloads sort by what was done to them.
     """
     if original_filename:
-        base, ext = os.path.splitext(original_filename)
-        return build(base, ext)
-    return fallback
+        stem = re.split(r"[\\/]", original_filename)[-1]
+        stem = os.path.splitext(stem)[0]
+    else:
+        stem = fallback_stem
+    return f"{operation}_{_clean_stem(stem)}{extension}"

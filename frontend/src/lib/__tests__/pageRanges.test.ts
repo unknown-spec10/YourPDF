@@ -1,0 +1,56 @@
+import { describe, expect, it } from 'vitest'
+
+import { parsePageSpec } from '@/lib/pageRanges'
+
+/**
+ * Locks the grammar the merge planner and (later) split/organize rely on. Merge used to carry
+ * two parsers of this spec; one produced the count, the other the expansion, so a tolerance
+ * change in one could disagree with the other. They are now one function, and this table is the
+ * contract.
+ */
+describe('parsePageSpec', () => {
+  it('expands "all" against the known page count', () => {
+    expect(parsePageSpec('all', 3)).toEqual({ pages: [1, 2, 3], valid: true, error: null })
+    expect(parsePageSpec('ALL', 2)).toEqual({ pages: [1, 2], valid: true, error: null })
+  })
+
+  it('keeps written order and duplicates', () => {
+    expect(parsePageSpec('3, 1, 1', 5)).toEqual({
+      pages: [3, 1, 1],
+      valid: true,
+      error: null,
+    })
+  })
+
+  it('expands closed and open-ended ranges', () => {
+    expect(parsePageSpec('2-4', 5).pages).toEqual([2, 3, 4])
+    expect(parsePageSpec('3-', 5).pages).toEqual([3, 4, 5])
+    expect(parsePageSpec('-2', 5).pages).toEqual([1, 2])
+    expect(parsePageSpec('1-2, 4', 5).pages).toEqual([1, 2, 4])
+  })
+
+  it('reports "unknown" rather than "invalid" while the count loads', () => {
+    const result = parsePageSpec('1-2', undefined)
+
+    expect(result.valid).toBe(false)
+    expect(result.error).toMatch(/Loading/)
+  })
+
+  it.each([
+    ['', /not be empty/],
+    ['0', />= 1/],
+    ['9', /out of range/],
+    ['4-2', /exceeds end/],
+    ['1-9', /out of range/],
+    ['1--2', /Could not parse range/],
+    ['-', /Could not parse range/],
+    ['abc', /Could not parse/],
+    [', ', /No pages selected/],
+  ])('rejects %j', (spec, message) => {
+    const result = parsePageSpec(spec, 5)
+
+    expect(result.valid).toBe(false)
+    expect(result.pages).toEqual([])
+    expect(result.error).toMatch(message)
+  })
+})

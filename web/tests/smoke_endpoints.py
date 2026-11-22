@@ -16,7 +16,11 @@ Exits 1 if any endpoint FAILs. SKIPs never fail the run but are always printed.
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import re
 import shutil
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -66,16 +70,64 @@ def soffice_command() -> str | None:
 CAPABILITIES: dict[str, tuple[bool, str]] = {}
 
 
+def tesseract_languages() -> set[str]:
+    exe = shutil.which("tesseract")
+    if not exe:
+        return set()
+    try:
+        proc = subprocess.run(
+            [exe, "--list-langs"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except Exception:
+        return set()
+    names: set[str] = set()
+    for line in f"{proc.stdout}\n{proc.stderr}".splitlines():
+        name = line.strip()
+        if name and not name.lower().startswith("list of available languages"):
+            names.add(name)
+    return names
+
+
 def probe_capabilities() -> None:
+    langs = tesseract_languages()
     checks = {
         "gs": ("Ghostscript", bool(gs_command())),
         "poppler": ("Poppler (pdftoppm)", bool(shutil.which("pdftoppm"))),
         "ocrmypdf": ("ocrmypdf", bool(shutil.which("ocrmypdf"))),
         "tesseract": ("Tesseract", bool(shutil.which("tesseract"))),
+        "tess_eng": ("Tesseract English", "eng" in langs),
+        "tess_hin": ("Tesseract Hindi", "hin" in langs),
+        "tess_ben": ("Tesseract Bengali", "ben" in langs),
         "soffice": ("LibreOffice", bool(soffice_command())),
+        "weasyprint": ("WeasyPrint/Pango", weasyprint_available()),
     }
     for key, (label, present) in checks.items():
         CAPABILITIES[key] = (present, label)
+
+
+def weasyprint_available() -> bool:
+    """Import test, with the same Windows DLL lookup the worker uses."""
+    try:
+        if os.name == "nt":
+            for candidate in (
+                os.environ.get("WEASYPRINT_DLL_DIR"),
+                r"C:\Program Files\GTK3-Runtime Win64\bin",
+                r"C:\Program Files\Tesseract-OCR",
+                r"C:\Program Files (x86)\Tesseract-OCR",
+            ):
+                if candidate and os.path.isdir(candidate):
+                    try:
+                        os.add_dll_directory(candidate)
+                    except OSError:
+                        pass
+        import weasyprint  # noqa: F401
+        return True
+    except Exception:
+        return False
 
 
 # --- case definition ------------------------------------------------------------------
@@ -130,6 +182,29 @@ def make_pdf(pages: int = 3) -> bytes:
     return buf.getvalue()
 
 
+def make_scanned_pdf() -> bytes:
+    """An image-only page so `ocrmypdf --skip-text` actually runs Tesseract."""
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    image = Image.new("RGB", (1000, 1400), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((110, 110, 890, 360), outline="black", width=8)
+    draw.line((110, 520, 890, 520), fill="black", width=10)
+    draw.text((160, 200), "SCANNED SAMPLE", fill="black")
+
+    buf = BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    c.drawImage(ImageReader(image), 0, 0, width=A4[0], height=A4[1])
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
 def load(name: str) -> bytes:
     return (FIXTURES / name).read_bytes()
 
@@ -147,6 +222,7 @@ def covered_paths() -> set[str]:
 def build_cases(pdf: bytes) -> list[Case]:
     pdf_file = [("file", "smoke.pdf", pdf, PDF)]
     pdf_pair = [("files", "a.pdf", pdf, PDF), ("files", "b.pdf", pdf, PDF)]
+    scanned_pdf_file = [("file", "scan.pdf", make_scanned_pdf(), PDF)]
     big_pdf = make_pdf(150)
     big_pdf_file = [("file", "big.pdf", big_pdf, PDF)]
     docx_file = [("file", "sample.docx", load("sample.docx"), DOCX)]
@@ -172,6 +248,88 @@ def build_cases(pdf: bytes) -> list[Case]:
         Case("pdf/images-to-pdf", "/api/v1/images-to-pdf", [("files", "a.png", load("sample.png"), PNG)], expect_type=PDF),
         Case("pdf/extract-text", "/api/v1/extract-text", pdf_file, {"export_txt": "false"}, expect_type="application/json"),
         Case("pdf/extract-text(txt)", "/api/v1/extract-text", pdf_file, {"export_txt": "true"}, expect_type="text/plain"),
+        Case(
+            "pdf/pdf-to-markdown",
+            "/api/v1/pdf-to-markdown",
+            pdf_file,
+            {"pages": "all", "include_images": "false", "page_separators": "true"},
+            expect_type="application/json",
+        ),
+        Case(
+            "pdf/redact-detect",
+            "/api/v1/redact/detect-pii",
+            pdf_file,
+            {"categories": json.dumps(["email", "phone"]), "custom_terms": "[]"},
+            expect_type="application/json",
+        ),
+        Case(
+            "pdf/redact-apply",
+            "/api/v1/redact/apply",
+            pdf_file,
+            {
+                "redactions": json.dumps([
+                    {"page": 0, "x0": 0.05, "y0": 0.05, "x1": 0.95, "y1": 0.95}
+                ]),
+                "strip_metadata": "true",
+                "fill_color": "#000000",
+            },
+            expect_type=PDF,
+        ),
+        Case(
+            "pdf/compare-text",
+            "/api/v1/compare/text",
+            [("file_a", "a.pdf", pdf, PDF), ("file_b", "b.pdf", pdf, PDF)],
+            {"page_offset": "0", "page_limit": "50"},
+            expect_type="application/json",
+        ),
+        Case(
+            "pdf/compare-visual",
+            "/api/v1/compare/visual",
+            [("file_a", "a.pdf", pdf, PDF), ("file_b", "b.pdf", pdf, PDF)],
+            {"page_a": "0", "page_b": "0"},
+            expect_type="image/png",
+        ),
+        Case(
+            "pdf/workflow",
+            "/api/v1/workflow/run",
+            pdf_pair,
+            {
+                "steps": json.dumps([
+                    {"tool": "merge", "options": {}},
+                    {"tool": "compress", "options": {"level": "medium"}},
+                    {"tool": "page_numbers", "options": {"position": "bottom-center"}},
+                ])
+            },
+            expect_type=PDF,
+            requires=("gs",),
+        ),
+        Case(
+            "pdf/markdown-to-pdf",
+            "/api/v1/markdown-to-pdf",
+            data={
+                "content": "# Smoke\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n- [x] task",
+                "page_size": "A4",
+                "orientation": "portrait",
+                "margins": "normal",
+                "preset": "github",
+                "allow_remote_images": "false",
+            },
+            expect_type=PDF,
+            requires=("weasyprint",),
+        ),
+        Case(
+            "pdf/html-to-pdf",
+            "/api/v1/html-to-pdf",
+            data={
+                "content": "<h1>Smoke</h1><p>HTML to PDF</p>",
+                "page_size": "Letter",
+                "orientation": "landscape",
+                "margins": "narrow",
+                "allow_remote_images": "false",
+            },
+            expect_type=PDF,
+            requires=("weasyprint",),
+        ),
         Case("pdf/pdf-to-docx", "/api/v1/pdf-to-docx", pdf_file, expect_type="wordprocessingml"),
         Case("pdf/docx-to-pdf", "/api/v1/docx-to-pdf", docx_file, expect_type=PDF, requires=("soffice",)),
         Case("pdf/rotate", "/api/v1/rotate", pdf_file, {"rotation": "90"}, expect_type=PDF),
@@ -201,7 +359,9 @@ def build_cases(pdf: bytes) -> list[Case]:
             expect_type=PDF,
         ),
         Case("pdf/add-page-numbers", "/api/v1/add-page-numbers", pdf_file, {"position": "bottom-center"}, expect_type=PDF),
-        Case("pdf/ocr", "/api/v1/ocr", pdf_file, {"language": "eng"}, expect_type=PDF, requires=("ocrmypdf", "tesseract", "gs")),
+        Case("pdf/ocr", "/api/v1/ocr", scanned_pdf_file, {"language": "eng"}, expect_type=PDF, requires=("ocrmypdf", "tesseract", "gs", "tess_eng")),
+        Case("pdf/ocr (eng+hin)", "/api/v1/ocr", scanned_pdf_file, {"language": "eng+hin"}, expect_type=PDF, requires=("ocrmypdf", "tesseract", "gs", "tess_eng", "tess_hin")),
+        Case("pdf/ocr (eng+ben)", "/api/v1/ocr", scanned_pdf_file, {"language": "eng+ben"}, expect_type=PDF, requires=("ocrmypdf", "tesseract", "gs", "tess_eng", "tess_ben")),
         Case("pdf/pdf-info", "/api/v1/pdf-info", pdf_file, expect_type="application/json"),
         # --- image ---
         Case("image/compress", "/api/v1/image/compress", jpg_file, {"quality": "75"}, expect_type="image/"),
@@ -282,6 +442,52 @@ def build_cases(pdf: bytes) -> list[Case]:
 # --- runner ---------------------------------------------------------------------------
 
 
+# Every download is `<operation>_<input stem><ext>`; see backend/app/tasks/common.py.
+OUTPUT_NAME_PREFIXES = {
+    "merged",
+    "split",
+    "compressed",
+    "resized",
+    "cropped",
+    "image",
+    "images",
+    "compiled",
+    "extracted",
+    "markdown",
+    "compared",
+    "redacted",
+    "protected",
+    "unlocked",
+    "rotated",
+    "organized",
+    "watermarked",
+    "numbered",
+    "ocr",
+    "signed",
+    "converted",
+    "slide",
+    "slides",
+    "workflow",
+}
+
+
+def _output_name_problem(response) -> str | None:
+    """Reject UUID/suffix names on a file response; None when there is no download name."""
+    disposition = response.headers.get("content-disposition", "")
+    if not disposition:
+        return None
+    match = re.search(r'filename="?([^";]+)"?', disposition)
+    if not match:
+        return "content-disposition has no filename"
+    name = match.group(1)
+    prefix = name.split("_", 1)[0]
+    if prefix not in OUTPUT_NAME_PREFIXES:
+        return f"unexpected output name {name!r}"
+    if re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", name, re.IGNORECASE):
+        return f"output name contains a UUID: {name!r}"
+    return None
+
+
 def run_case(client: httpx.Client, base: str, case: Case) -> Result:
     if case.requires:
         missing = [CAPABILITIES[k][1] for k in case.requires if not CAPABILITIES.get(k, (False, k))[0]]
@@ -298,6 +504,7 @@ def run_case(client: httpx.Client, base: str, case: Case) -> Result:
 
     content_type = response.headers.get("content-type", "")
     body = response.content
+    name_problem = _output_name_problem(response)
     result = Result(case.name, "PASS", response.status_code, elapsed, len(body))
 
     if response.status_code != case.expect_status:
@@ -306,6 +513,9 @@ def run_case(client: httpx.Client, base: str, case: Case) -> Result:
     elif case.expect_type and case.expect_type not in content_type:
         result.outcome = "FAIL"
         result.detail = f"content-type {content_type!r} lacks {case.expect_type!r}"
+    elif name_problem:
+        result.outcome = "FAIL"
+        result.detail = name_problem
     elif not body:
         result.outcome = "FAIL"
         result.detail = "empty body"
@@ -322,10 +532,15 @@ def run_protect_unlock(client: httpx.Client, base: str, pdf: bytes) -> list[Resu
     started = time.perf_counter()
     protected = client.post(base + "/api/v1/protect", files=files, data={"password": "smoke-pass"})
     elapsed = int((time.perf_counter() - started) * 1000)
-    ok = protected.status_code == 200 and PDF in protected.headers.get("content-type", "")
+    name_problem = _output_name_problem(protected)
+    ok = (
+        protected.status_code == 200
+        and PDF in protected.headers.get("content-type", "")
+        and name_problem is None
+    )
     results.append(
         Result("pdf/protect", "PASS" if ok else "FAIL", protected.status_code, elapsed, len(protected.content),
-               "" if ok else protected.content[:300].decode("utf-8", "replace"))
+               name_problem or ("" if ok else protected.content[:300].decode("utf-8", "replace")))
     )
     if not ok:
         results.append(Result("pdf/unlock", "SKIP", detail="protect failed, nothing to unlock"))
@@ -338,10 +553,15 @@ def run_protect_unlock(client: httpx.Client, base: str, pdf: bytes) -> list[Resu
         data={"password": "smoke-pass"},
     )
     elapsed = int((time.perf_counter() - started) * 1000)
-    ok = unlocked.status_code == 200 and PDF in unlocked.headers.get("content-type", "")
+    name_problem = _output_name_problem(unlocked)
+    ok = (
+        unlocked.status_code == 200
+        and PDF in unlocked.headers.get("content-type", "")
+        and name_problem is None
+    )
     results.append(
         Result("pdf/unlock", "PASS" if ok else "FAIL", unlocked.status_code, elapsed, len(unlocked.content),
-               "" if ok else unlocked.content[:300].decode("utf-8", "replace"))
+               name_problem or ("" if ok else unlocked.content[:300].decode("utf-8", "replace")))
     )
     return results
 

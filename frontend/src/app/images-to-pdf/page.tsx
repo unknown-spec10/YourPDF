@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, FileImage, X } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { outputFileName } from '@/lib/filenames'
 import { buildMultiFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { MAX_TOTAL_UPLOAD_MB } from '@/lib/limits'
@@ -188,7 +189,7 @@ export default function ImagesToPdfPage() {
           isOpen={isPreviewOpen}
           onClose={() => setIsPreviewOpen(false)}
           pdfUrl={job.downloadUrl}
-          fileName={files[0]?.name ? `${files[0].name.replace(/\.[^/.]+$/, '')}_compiled.pdf` : 'compiled.pdf'}
+          fileName={outputFileName('compiled', files[0]?.name)}
         />
       )}
     </>

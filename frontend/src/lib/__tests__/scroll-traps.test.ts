@@ -49,7 +49,10 @@ describe('scroll traps', () => {
     // preview; dialogs opt back in because scrolling the document is their purpose.
     const css = readFileSync(join(APP_DIR, 'globals.css'), 'utf8')
 
-    expect(css).toMatch(/iframe:not\(dialog iframe\)\s*\{[^}]*pointer-events:\s*none/)
+    expect(css).toMatch(
+      /iframe:not\(dialog iframe\):not\(\[data-scrollable-preview\]\)\s*\{[^}]*pointer-events:\s*none/,
+    )
+    expect(css).toMatch(/iframe\[data-scrollable-preview\]\s*\{[^}]*pointer-events:\s*auto/)
     expect(css).toMatch(/dialog iframe\s*\{[^}]*pointer-events:\s*auto/)
   })
 })

@@ -13,26 +13,21 @@ import os
 import uuid
 import zipfile
 
-from pypdf import PdfReader, PdfWriter, Transformation
+from pypdf import PdfReader, PdfWriter
 
 from app.tasks.common import (
-    SUBPROCESS_TIMEOUT,
-    SUBPROCESS_TIMEOUT_MESSAGE,
     cleanup_paths,
     ensure_tmp_dir,
     read_bytes,
     resolve_path,
     resolve_paths,
-    write_bytes,
-    write_text,
 )
 
 from app.tasks.pdf.pages_spec import _parse_merge_pages_spec
 from app.tasks.pdf.pages_spec import _parse_merge_plan
-from app.tasks.common import download_name as _download_name
+from app.tasks.common import output_filename as output_name
 logger = logging.getLogger(__name__)
 
-from app.limits import validate_render_budget  # noqa: E402  (kept beside the tasks it guards)
 
 
 
@@ -84,9 +79,7 @@ def merge_pdfs_task(
         merger.close()
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, ext: f"{base}_merged{ext}"
-        )
+        download_name = output_name("merged", original_filename, extension=".pdf")
         return data, download_name
 
     except Exception as e:
@@ -145,9 +138,7 @@ def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename
                     zipf.write(page_temp_path, page_name)
                     os.remove(page_temp_path)
 
-            download_name = _download_name(
-                original_filename, output_filename, lambda base, ext: f"{base}_split.zip"
-            )
+            download_name = output_name("split", original_filename, extension=".zip")
         else:
             if mode.lower() == "all":
                 pages_to_extract = [0]
@@ -173,9 +164,7 @@ def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename
             with open(output_path, "wb") as f:
                 writer.write(f)
 
-            download_name = _download_name(
-                original_filename, output_filename, lambda base, ext: f"{base}_split.pdf"
-            )
+            download_name = output_name("split", original_filename, extension=".pdf")
 
         data = read_bytes(output_path)
         return data, download_name

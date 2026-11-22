@@ -4,7 +4,7 @@ import { useCallback, useId, useState } from 'react'
 import { useDropzone, Accept } from 'react-dropzone'
 import { motion } from 'framer-motion'
 import { UploadCloud, AlertCircle } from 'lucide-react'
-import { MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_MB } from '@/lib/limits'
+import { MAX_TOTAL_UPLOAD_BYTES } from '@/lib/limits'
 
 interface DropZoneProps {
   onFileAccepted: (file: File) => void
@@ -13,6 +13,8 @@ interface DropZoneProps {
   multiple?: boolean
   accept?: Accept
   maxSize?: number // In bytes
+  /** Overrides the default "N MB per request" caption; batch mode uses "30 MB per file". */
+  sizeLimitLabel?: string
   disabled?: boolean
   placeholderText?: string
   error?: string | null
@@ -27,12 +29,14 @@ export default function DropZone({
   // user pick a file the service refuses, and the refusal came from the hosting layer before
   // the app could explain it.
   maxSize = MAX_TOTAL_UPLOAD_BYTES,
+  sizeLimitLabel,
   disabled = false,
   placeholderText = 'Drop your PDF here',
   error = null,
 }: DropZoneProps) {
   const messageId = useId()
   const [localError, setLocalError] = useState<string | null>(null)
+  const limitLabel = sizeLimitLabel ?? `${maxSize / 1024 / 1024} MB per request`
 
   const onDrop = useCallback(
     (acceptedFiles: File[], rejectedFiles: any[]) => {
@@ -45,9 +49,7 @@ export default function DropZone({
       } else if (rejectedFiles.length > 0) {
         const rejection = rejectedFiles[0].errors[0]
         if (rejection.code === 'file-too-large') {
-          setLocalError(
-            `File is too large. The limit is ${MAX_TOTAL_UPLOAD_MB} MB per request, all files together.`,
-          )
+          setLocalError(`File is too large. The limit is ${limitLabel}.`)
         } else if (rejection.code === 'file-invalid-type') {
           const extensions = Object.values(accept).flat().join(', ').toUpperCase()
           setLocalError(`Invalid file type. Only ${extensions} files are supported.`)
@@ -58,7 +60,7 @@ export default function DropZone({
         setLocalError(null)
       }
     },
-    [onFileAccepted, onFilesAccepted, multiple, disabled, accept]
+    [onFileAccepted, onFilesAccepted, multiple, disabled, accept, limitLabel]
   )
 
   const { getRootProps, getInputProps, isDragActive, isDragReject } = useDropzone({
@@ -139,7 +141,7 @@ export default function DropZone({
             : 'or click to browse from your device'}
         </p>
         <p className="mt-3 font-mono text-xs tabular-nums text-muted/80">
-          Maximum {maxSize / 1024 / 1024} MB per request
+          Maximum {limitLabel}
         </p>
       </motion.div>
     </div>

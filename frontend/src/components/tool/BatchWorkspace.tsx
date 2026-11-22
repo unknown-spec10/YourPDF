@@ -1,0 +1,115 @@
+'use client'
+
+import { AlertTriangle, Plus } from 'lucide-react'
+
+import AlertBanner from '@/components/tool/AlertBanner'
+import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
+import { MAX_BATCH_FILES, MAX_FILE_SIZE_MB } from '@/lib/limits'
+import type { BatchJob } from '@/hooks/useBatchJob'
+
+interface BatchWorkspaceProps {
+  batchJob: BatchJob
+  /** The tool's own controls, shared by every file in the queue. */
+  settings: React.ReactNode
+  validationError?: string | null
+  submitDisabled: boolean
+  submitHint?: string
+  accept?: string
+  zipName: string
+  onClear: () => void
+}
+
+/**
+ * Batch mode: settings on the left, the per-file queue on the right.
+ *
+ * Extracted from `ToolShell` so the shell does not carry a second layout system. Every file is
+ * its own request (`useBatchJob`), never one aggregate upload.
+ */
+export default function BatchWorkspace({
+  batchJob,
+  settings,
+  validationError,
+  submitDisabled,
+  submitHint,
+  accept,
+  zipName,
+  onClear,
+}: BatchWorkspaceProps) {
+  return (
+    <>
+      <BatchToolbar
+        summary={batchJob.summary}
+        isRunning={batchJob.isRunning}
+        canStart={!submitDisabled}
+        disabledReason={
+          submitDisabled
+            ? submitHint ?? 'Complete the required options before starting the batch.'
+            : null
+        }
+        onStart={() => void batchJob.start()}
+        onCancel={batchJob.cancel}
+        onRetryFailed={() => void batchJob.retryFailed()}
+        onDownloadAll={() => void batchJob.downloadAllZip(zipName)}
+        onClear={onClear}
+      />
+
+      {validationError ? <AlertBanner>{validationError}</AlertBanner> : null}
+
+      {batchJob.addMessage ? (
+        <p
+          role="status"
+          aria-live="polite"
+          className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-[11px] text-warning"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{batchJob.addMessage}</span>
+        </p>
+      ) : null}
+
+      <div className="grid min-w-0 grid-cols-1 items-start gap-4 sm:gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
+        <div className="order-1 flex min-w-0 flex-col gap-4 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1">
+          {settings}
+          <label
+            className={`inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-3 text-[12px] font-semibold transition-colors ${
+              batchJob.isRunning
+                ? 'cursor-not-allowed opacity-50'
+                : 'cursor-pointer hover:bg-surface-2'
+            }`}
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Add more files
+            <input
+              type="file"
+              accept={accept}
+              multiple
+              className="hidden"
+              disabled={batchJob.isRunning}
+              onChange={(event) => {
+                const next = Array.from(event.target.files ?? [])
+                if (next.length) batchJob.addFiles(next)
+                event.target.value = ''
+              }}
+            />
+          </label>
+          <p className="text-center text-[10px] leading-relaxed text-muted">
+            Settings apply to every file. {MAX_BATCH_FILES} files max, {MAX_FILE_SIZE_MB} MB each.
+          </p>
+        </div>
+
+        <div className="order-2 min-w-0 overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm">
+          <div className="flex items-center justify-between gap-3 border-b border-border px-3.5 py-3">
+            <span className="text-[13px] font-semibold">Batch queue</span>
+            <span className="shrink-0 font-mono text-xs tabular-nums text-muted">
+              {batchJob.summary.total} file{batchJob.summary.total === 1 ? '' : 's'}
+            </span>
+          </div>
+          <ul data-testid="batch-queue" className="flex max-h-[62vh] flex-col gap-2 overflow-y-auto p-3">
+            {batchJob.items.map((item) => (
+              <BatchItemRow key={item.id} item={item} onRemove={batchJob.removeFile} />
+            ))}
+          </ul>
+        </div>
+      </div>
+    </>
+  )
+}

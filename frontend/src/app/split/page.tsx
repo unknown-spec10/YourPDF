@@ -6,8 +6,11 @@ import { Scissors, ZoomIn } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { apiClient, submitJob, buildSingleFileFormData } from '@/lib/api'
+import { outputFileName } from '@/lib/filenames'
+import { pdfPageCount, submitJob, buildSingleFileFormData } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 type SplitArgs = { file: File; mode: string; pages_spec: string }
 
@@ -19,32 +22,22 @@ export default function SplitPage() {
   const [mode, setMode] = useState<'custom' | 'all'>('custom')
   const [pagesSpec, setPagesSpec] = useState('')
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
-  const [fileUrl, setFileUrl] = useState<string | null>(null)
+  const fileUrl = useObjectUrl(file)
   const [numPages, setNumPages] = useState<number | null>(null)
   const [zoomPage, setZoomPage] = useState<number | null>(null)
 
-  // Manage local file URL for preview and fetch page count
+  // Page count is advisory: the server validates the real selection.
   useEffect(() => {
-    if (file) {
-      const url = URL.createObjectURL(file)
-      setFileUrl(url)
-
-      const formData = new FormData()
-      formData.append('file', file)
-      apiClient.post('/api/pdf-info', formData)
-        .then((res) => {
-          setNumPages(res.data.num_pages)
-        })
-        .catch((err) => {
-          console.error('Failed to get PDF info:', err)
-        })
-
-      return () => {
-        URL.revokeObjectURL(url)
-      }
-    } else {
-      setFileUrl(null)
+    if (!file) {
       setNumPages(null)
+      return
+    }
+    let alive = true
+    void pdfPageCount(file).then((count) => {
+      if (alive && count !== null) setNumPages(count)
+    })
+    return () => {
+      alive = false
     }
   }, [file])
 
@@ -256,7 +249,7 @@ export default function SplitPage() {
                 : `${numPages} files`
               : undefined,
           children: (
-            <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden">
+            <div className={PREVIEW_PANE_CLASS}>
               {numPages !== null ? (
                 mode === 'custom' ? (
                   selectedPagesList.length > 0 ? (
@@ -370,7 +363,7 @@ export default function SplitPage() {
           isOpen={isPreviewOpen}
           onClose={() => setIsPreviewOpen(false)}
           pdfUrl={downloadUrl ?? ''}
-          fileName={file?.name ? `${file.name.replace(/\.[^/.]+$/, "")}_split.pdf` : "split.pdf"}
+          fileName={outputFileName('split', file?.name)}
         />
       )}
 

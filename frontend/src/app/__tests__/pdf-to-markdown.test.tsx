@@ -1,0 +1,165 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  submitJob: vi.fn(),
+  push: vi.fn(),
+  stashFile: vi.fn(),
+  takeFile: vi.fn(),
+}))
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mocks.push }),
+  usePathname: () => '/pdf-to-markdown',
+}))
+
+vi.mock('@/lib/handoff', () => ({
+  stashFile: mocks.stashFile,
+  takeFile: mocks.takeFile,
+  clearHandoff: vi.fn(),
+}))
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return { ...actual, submitJob: mocks.submitJob }
+})
+
+import PdfToMarkdownPage from '../pdf-to-markdown/page'
+
+function jsonResponse(data: unknown) {
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : null),
+    },
+    json: async () => data,
+    blob: async () => new Blob(),
+  }
+}
+
+function zipResponse() {
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) => {
+        if (name.toLowerCase() === 'content-type') return 'application/zip'
+        if (name.toLowerCase() === 'content-disposition') return 'attachment; filename="doc.zip"'
+        return null
+      },
+    },
+    json: async () => ({}),
+    blob: async () => new Blob(['zip'], { type: 'application/zip' }),
+  }
+}
+
+function selectFile() {
+  const file = new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' })
+  const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
+  fireEvent.drop(dropzone, {
+    dataTransfer: { files: [file], types: ['Files'] },
+  })
+  return file
+}
+
+describe('PDF to Markdown page', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.submitJob.mockResolvedValue(
+      jsonResponse({
+        markdown: '# Heading\n\nBody',
+        page_count: 1,
+        word_count: 2,
+        scanned_pages: [],
+        warnings: [],
+      }),
+    )
+    URL.createObjectURL = vi.fn(() => 'blob:test')
+    URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn() },
+    })
+  })
+
+  it('submits the form values and renders/copies/downloads Markdown', async () => {
+    render(<PdfToMarkdownPage />)
+    selectFile()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Convert to Markdown' }))
+
+    await screen.findByText('Markdown ready')
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    expect(form.get('pages')).toBe('all')
+    expect(form.get('include_images')).toBe('false')
+    expect(form.get('page_separators')).toBe('true')
+
+    fireEvent.click(screen.getByRole('tab', { name: /Raw/ }))
+    expect(screen.getByTestId('markdown-raw').textContent).toContain('# Heading')
+
+    fireEvent.click(screen.getByRole('button', { name: /Copy Markdown/ }))
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith('# Heading\n\nBody')
+
+    fireEvent.click(screen.getByRole('button', { name: /Download \.md/ }))
+    expect(URL.createObjectURL).toHaveBeenCalled()
+  })
+
+  it('shows the OCR handoff when every page is scanned', async () => {
+    mocks.submitJob.mockResolvedValue(
+      jsonResponse({
+        markdown: '',
+        page_count: 1,
+        word_count: 0,
+        scanned_pages: [0],
+        warnings: ['SCANNED_PAGES'],
+        message: 'No selectable text found. Run OCR PDF first.',
+      }),
+    )
+
+    render(<PdfToMarkdownPage />)
+    const file = selectFile()
+    fireEvent.click(await screen.findByRole('button', { name: 'Convert to Markdown' }))
+
+    await screen.findByText(/Run OCR first/i)
+    fireEvent.click(screen.getByRole('button', { name: /Run OCR first/i }))
+
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/ocr', file))
+    expect(mocks.push).toHaveBeenCalledWith('/ocr')
+  })
+
+  it('warns about legacy Indic fonts and hands the file to OCR', async () => {
+    mocks.submitJob.mockResolvedValue(
+      jsonResponse({
+        markdown: 'garbled text',
+        page_count: 1,
+        word_count: 2,
+        scanned_pages: [],
+        warnings: ['LEGACY_INDIC_FONT'],
+      }),
+    )
+
+    render(<PdfToMarkdownPage />)
+    const file = selectFile()
+    fireEvent.click(await screen.findByRole('button', { name: 'Convert to Markdown' }))
+
+    await screen.findByText(/Legacy non-Unicode Indic font detected/i)
+    fireEvent.click(screen.getByRole('button', { name: /Open OCR PDF/i }))
+
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/ocr', file))
+    expect(mocks.push).toHaveBeenCalledWith('/ocr')
+  })
+
+  it('offers the ZIP download when images are bundled', async () => {
+    mocks.submitJob.mockResolvedValue(zipResponse())
+
+    render(<PdfToMarkdownPage />)
+    selectFile()
+    fireEvent.click(await screen.findByRole('button', { name: 'Convert to Markdown' }))
+
+    await screen.findByText('Download .zip')
+    expect(screen.getByText('Markdown ready!')).toBeInTheDocument()
+  })
+})

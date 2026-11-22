@@ -1,0 +1,35 @@
+"""Stable warning codes and the ASCII notice text sent in ``X-Job-Notice``."""
+
+from __future__ import annotations
+
+SCANNED_PAGES = "SCANNED_PAGES"
+IMAGE_LIMIT = "IMAGE_LIMIT"
+TABLE_PARSE_FAILED = "TABLE_PARSE_FAILED"
+IMAGE_PARSE_FAILED = "IMAGE_PARSE_FAILED"
+NO_TEXT = "NO_TEXT"
+LEGACY_INDIC_FONT = "LEGACY_INDIC_FONT"
+
+_MESSAGES = {
+    SCANNED_PAGES: (
+        "Some pages have no text layer. Run OCR PDF first for those pages."
+    ),
+    IMAGE_LIMIT: "Only the first 200 images were included.",
+    TABLE_PARSE_FAILED: "Some tables could not be read and were kept as text.",
+    IMAGE_PARSE_FAILED: "Some images could not be extracted.",
+    NO_TEXT: "No selectable text found. Run OCR PDF first.",
+    LEGACY_INDIC_FONT: (
+        "Legacy non-Unicode Indic font detected; extracted text may appear garbled. "
+        "Try OCR PDF with Hindi or Bengali."
+    ),
+}
+
+
+def add(warnings: list[str], code: str) -> None:
+    if code not in warnings:
+        warnings.append(code)
+
+
+def notice_for(warnings: list[str]) -> str | None:
+    """One ASCII sentence for the response header, or None."""
+    messages = [_MESSAGES[w] for w in warnings if w in _MESSAGES]
+    return " ".join(dict.fromkeys(messages)) or None

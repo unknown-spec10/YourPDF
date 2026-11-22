@@ -1,0 +1,65 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { describe, expect, it } from 'vitest'
+
+import { TOOL_COUNT, TOOLS } from '@/lib/tools'
+
+/**
+ * The tool catalog and the App Router are two hand-maintained lists of the same thing.
+ *
+ * A tool card pointing at a route that no longer exists is a 404 on the home page; a page with
+ * no card is unreachable. Both happen silently, so they are compared here instead.
+ */
+
+const APP_DIR = join(process.cwd(), 'src', 'app')
+
+/** Routes that are real but are not tools (index, marketing, placeholder). */
+const NON_TOOL_ROUTES = new Set(['tools', 'how-it-works'])
+
+function pageRoutes(): string[] {
+  return readdirSync(APP_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .filter((entry) => {
+      try {
+        readFileSync(join(APP_DIR, entry.name, 'page.tsx'), 'utf8')
+        return true
+      } catch {
+        return false
+      }
+    })
+    .map((entry) => `/${entry.name}`)
+    .sort()
+}
+
+function catalogHrefs(): string[] {
+  return TOOLS.map((tool) => tool.href).sort()
+}
+
+describe('tool catalog', () => {
+  it('every card points at a page that exists', () => {
+    const routes = new Set(pageRoutes())
+    const dangling = catalogHrefs().filter((href) => !routes.has(href))
+
+    expect(dangling).toEqual([])
+  })
+
+  it('every tool page has a card', () => {
+    const hrefs = new Set(catalogHrefs())
+    const unlisted = pageRoutes().filter(
+      (route) => !hrefs.has(route) && !NON_TOOL_ROUTES.has(route.slice(1)),
+    )
+
+    expect(unlisted).toEqual([])
+  })
+
+  it('TOOL_COUNT matches the catalog', () => {
+    expect(TOOL_COUNT).toBe(TOOLS.length)
+  })
+
+  it('hrefs are unique', () => {
+    const hrefs = catalogHrefs()
+
+    expect(new Set(hrefs).size).toBe(hrefs.length)
+  })
+})

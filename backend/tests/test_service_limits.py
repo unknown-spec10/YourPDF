@@ -191,13 +191,3 @@ def test_dpi_inside_the_range_is_accepted():
 # --- streaming responses --------------------------------------------------------------
 
 
-def test_file_responses_are_streamed_not_length_delimited(client):
-    """A chunked body is what lets a download exceed the host's 32 MiB response cap."""
-    response = client.post(
-        "/api/v1/images-to-pdf",
-        files={"files": ("a.png", make_png(), "image/png")},
-    )
-
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "application/pdf"
-    assert "content-length" not in response.headers

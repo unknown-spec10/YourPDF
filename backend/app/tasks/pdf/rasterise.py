@@ -14,27 +14,24 @@ import uuid
 import zipfile
 
 import img2pdf
-from app.errors import DomainError, InvalidRequest
+from app.errors import DomainError
 from pdf2image import convert_from_path
-from pypdf import PdfReader, PdfWriter, Transformation
+from pypdf import PdfReader
 
 from app.tasks.common import (
-    SUBPROCESS_TIMEOUT,
-    SUBPROCESS_TIMEOUT_MESSAGE,
     cleanup_paths,
     ensure_tmp_dir,
     read_bytes,
     resolve_path,
     resolve_paths,
     write_bytes,
-    write_text,
 )
 
+from app.limits import validate_render_budget
 from app.tasks.pdf.pages_spec import _parse_watermark_pages
-from app.tasks.common import download_name as _download_name
+from app.tasks.common import output_filename as output_name
 logger = logging.getLogger(__name__)
 
-from app.limits import validate_render_budget  # noqa: E402  (kept beside the tasks it guards)
 
 
 
@@ -92,10 +89,10 @@ def pdf_to_images_task(
             output_path = os.path.join(tmp_dir, output_filename)
             images[0].save(output_path, format=img_format.upper())
 
-            download_name = _download_name(
+            download_name = output_name(
+                "image",
                 original_filename,
-                output_filename,
-                lambda base, ext: f"{base}.{img_format.lower()}",
+                extension=f".{img_format.lower()}",
             )
         else:
             output_filename = f"images_{uuid.uuid4()}.zip"
@@ -110,8 +107,8 @@ def pdf_to_images_task(
                     zipf.write(temp_img_path, img_name)
                     os.remove(temp_img_path)
 
-            download_name = _download_name(
-                original_filename, output_filename, lambda base, ext: f"{base}_images.zip"
+            download_name = output_name(
+                "images", original_filename, extension=".zip"
             )
 
         data = read_bytes(output_path)
@@ -142,8 +139,8 @@ def images_to_pdf_task(file_paths: list[str], original_filename: str = None) -> 
         pdf_bytes = img2pdf.convert(valid_paths, rotation=img2pdf.Rotation.ifvalid)
         write_bytes(output_path, pdf_bytes)
 
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, ext: f"{base}_compiled.pdf"
+        download_name = output_name(
+            "compiled", original_filename, extension=".pdf"
         )
         return pdf_bytes, download_name
     except Exception as e:

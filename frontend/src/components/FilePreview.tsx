@@ -2,6 +2,8 @@
 
 import { FileText, X } from 'lucide-react'
 
+import { formatBytes } from '@/lib/format'
+
 interface FilePreviewProps {
   fileName: string
   fileSize: number // In bytes
@@ -15,15 +17,6 @@ export default function FilePreview({
   onRemove,
   disabled = false,
 }: FilePreviewProps) {
-  const formatBytes = (bytes: number, decimals = 2) => {
-    if (bytes === 0) return '0 Bytes'
-    const k = 1024
-    const dm = decimals < 0 ? 0 : decimals
-    const sizes = ['Bytes', 'KB', 'MB', 'GB']
-    const i = Math.floor(Math.log(bytes) / Math.log(k))
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i]
-  }
-
   return (
     <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface p-3.5 shadow-sm transition-colors duration-150 hover:border-[var(--accent-signal)]">
       <div className="flex min-w-0 items-center gap-3">

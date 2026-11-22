@@ -10,6 +10,18 @@ Pillow>=10.3.0
 pdf2image>=1.17.0
 img2pdf>=0.5.1
 pdf2docx>=0.5.8
+# Direct use by the native PDF→Markdown converter. It is currently a transitive dependency of
+# pdf2docx, but the converter imports it itself, so keep the pin explicit.
+pymupdf>=1.27,<2
+# Direct use by the compare worker's pixel diff. Also transitive via pdf2docx, but the worker
+# imports it itself.
+numpy>=2.0,<3
+# Markdown/HTML → PDF. WeasyPrint's native Pango/Cairo stack comes from the OS (see web/Dockerfile).
+weasyprint>=66,<68
+nh3>=0.2.18,<0.3
+markdown-it-py>=3,<4
+mdit-py-plugins>=0.4,<0.5
+linkify-it-py>=2,<3  # required by MarkdownIt("gfm-like")
 # OCR driver. Not in the Windows-era lock because the desktop build ran the bundled CLI; the
 # container installs this and shells out to the console script it provides.
 ocrmypdf>=17.0,<18

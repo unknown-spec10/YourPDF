@@ -1,13 +1,17 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { Settings } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
+import { outputFileName } from '@/lib/filenames'
+import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 
 type CompressArgs = { file: File; quality: string }
 
@@ -15,9 +19,9 @@ const compressSubmitter = ({ file, quality }: CompressArgs) =>
   submitJob('/api/compress', buildSingleFileFormData(file, { quality }))
 
 const LEVELS = {
-  low: { label: 'Low', dpi: '300 DPI', factor: 0.8, reduction: '~20%' },
-  medium: { label: 'Medium', dpi: '150 DPI', factor: 0.4, reduction: '~60%' },
-  high: { label: 'High', dpi: '72 DPI', factor: 0.2, reduction: '~80%' },
+  low: { label: 'Low', dpi: '240 DPI', factor: 0.8, reduction: '~20%' },
+  medium: { label: 'Medium', dpi: '100 DPI', factor: 0.4, reduction: '~60%' },
+  high: { label: 'High', dpi: '60 DPI', factor: 0.2, reduction: '~80%' },
 } as const
 
 type Quality = keyof typeof LEVELS
@@ -27,21 +31,15 @@ export default function CompressPage() {
   const [quality, setQuality] = useState<Quality>('medium')
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
-  const [fileUrl, setFileUrl] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!file) {
-      setFileUrl(null)
-      return
-    }
-    const url = URL.createObjectURL(file)
-    setFileUrl(url)
-    return () => URL.revokeObjectURL(url)
-  }, [file])
 
   const job = useFileJob<CompressArgs>(compressSubmitter)
   const level = LEVELS[quality]
   const estimated = file ? formatBytes(file.size * level.factor) : null
+  const alreadyOptimized = job.noticeCode === 'ALREADY_OPTIMIZED'
+  const sizeDelta =
+    file && job.resultBlob
+      ? `${formatBytes(file.size)} \u2192 ${formatBytes(job.resultBlob.size)}`
+      : null
 
   const handleSubmit = async () => {
     if (!file) return
@@ -62,6 +60,13 @@ export default function CompressPage() {
         subtitle="Reduce file size with balanced quality for sharing and storage."
         file={file}
         onFileAccepted={setFile}
+        supportsBatch
+        batch={{
+          endpoint: '/api/compress',
+          buildFormData: (forFile) => buildSingleFileFormData(forFile, { quality }),
+          concurrency: LIGHT_BATCH_CONCURRENCY,
+          operation: 'compressed',
+        }}
         onReset={handleReset}
         onRetry={job.reset}
         fileMeta={`${level.label} · ${level.dpi}`}
@@ -70,8 +75,19 @@ export default function CompressPage() {
         submitLabel="Compress PDF"
         dropzoneHint="Quality defaults to Medium. Open advanced options to fine-tune output size."
         busyMessage="Compressing PDF..."
-        doneTitle="Compression Done!"
-        doneBody="Your compressed PDF is ready. Click the button below to download."
+        doneTitle={alreadyOptimized ? 'Already Optimized' : 'Compression Done!'}
+        doneBody={
+          <>
+            {alreadyOptimized
+              ? 'Compression would have made this file larger, so the original PDF was returned.'
+              : 'Your compressed PDF is ready. Click the button below to download.'}
+            {sizeDelta ? (
+              <span className="mt-2 block font-mono text-xs tabular-nums text-muted">
+                {sizeDelta}
+              </span>
+            ) : null}
+          </>
+        }
         downloadLabel="Download PDF"
         doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
         errorTitle="Processing Failed"
@@ -132,7 +148,7 @@ export default function CompressPage() {
                 </motion.div>
               ) : (
                 <p className="mt-1.5 text-xs text-muted leading-relaxed">
-                  {level.label} ({level.dpi}) · ~{estimated} estimated.
+                  {level.label} ({level.dpi}){estimated ? ` \u00b7 ~${estimated} estimated.` : '.'}
                 </p>
               )}
             </div>
@@ -142,21 +158,8 @@ export default function CompressPage() {
           title: '02 — First page preview',
           aside: `${level.label} · ${level.dpi}`,
           children: (
-            <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden">
-              <div className="relative mx-auto w-full max-w-[560px] aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden">
-                {fileUrl ? (
-                  <iframe
-                    loading="lazy"
-                    src={`${fileUrl}#page=1&toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
-                    className="absolute inset-0 h-full w-full border-0 pointer-events-none"
-                    title="First page preview"
-                  />
-                ) : (
-                  <div className="flex h-full items-center justify-center text-xs text-muted">
-                    Reading document…
-                  </div>
-                )}
-              </div>
+            <div className={PREVIEW_PANE_CLASS}>
+              <PdfFirstPage file={file} />
               <p className="mt-2.5 text-center text-xs text-muted">
                 Compression preserves layout. Download the result to verify final size and quality.
               </p>
@@ -170,9 +173,7 @@ export default function CompressPage() {
           isOpen={isPreviewOpen}
           onClose={() => setIsPreviewOpen(false)}
           pdfUrl={job.downloadUrl}
-          fileName={
-            file?.name ? `${file.name.replace(/\.[^/.]+$/, '')}_compressed.pdf` : 'compressed.pdf'
-          }
+          fileName={outputFileName('compressed', file?.name)}
         />
       )}
     </>

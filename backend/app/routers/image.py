@@ -2,7 +2,6 @@
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 
 from app.http_io import file_response
-from app.errors import DomainError
 from app.tasks import (
     compress_image_task,
     resize_image_task,

@@ -6,6 +6,8 @@ import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import { outputFileName } from '@/lib/filenames'
+import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 
 type UnlockArgs = { file: File; password: string }
 
@@ -20,7 +22,7 @@ export default function UnlockPage() {
 
   const job = useFileJob<UnlockArgs>(unlockSubmitter)
 
-  const downloadFileName = file?.name ? `${file.name.replace(/\.[^/.]+$/, '')}_unlocked.pdf` : 'unlocked.pdf'
+  const downloadFileName = outputFileName('unlocked', file?.name)
 
   const handleSubmit = async () => {
     if (!file || !password) return
@@ -43,6 +45,13 @@ export default function UnlockPage() {
         subtitle="Remove passwords, encryption, and security locks from your PDF document."
         file={file}
         onFileAccepted={setFile}
+        supportsBatch
+        batch={{
+          endpoint: '/api/unlock',
+          buildFormData: (forFile) => buildSingleFileFormData(forFile, { password }),
+          concurrency: LIGHT_BATCH_CONCURRENCY,
+          operation: 'unlocked',
+        }}
         onReset={handleReset}
         onRetry={job.reset}
         fileMeta="encrypted — preview locked"

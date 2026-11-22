@@ -64,7 +64,7 @@ def test_sign_page1_defaults(client):
     response = client.post("/api/sign", files=_sign_files(pdf), data={"pages": "1"})
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/pdf"
-    assert "_signed" in response.headers.get("content-disposition", "")
+    assert "signed_" in response.headers.get("content-disposition", "")
     reader = PdfReader(io.BytesIO(response.content))
     assert len(reader.pages) == 1
     assert _content_len(reader.pages[0]) > before

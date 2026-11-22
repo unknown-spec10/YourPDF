@@ -1,0 +1,186 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  submitJob: vi.fn(),
+  takeFile: vi.fn(),
+  stashFile: vi.fn(),
+  clearHandoff: vi.fn(),
+}))
+
+vi.mock('@/lib/handoff', () => ({
+  stashFile: mocks.stashFile,
+  takeFile: mocks.takeFile,
+  clearHandoff: mocks.clearHandoff,
+}))
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return { ...actual, submitJob: mocks.submitJob }
+})
+
+vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
+  usePdfDocument: () => ({ doc: {}, pageCount: 3, error: null, loading: false }),
+  PdfPageCanvas: ({ pageIndex }: { pageIndex: number }) => (
+    <div data-testid={`page-${pageIndex}`}>page {pageIndex + 1}</div>
+  ),
+}))
+
+import ComparePage from '../compare/page'
+
+function jsonResponse(data: unknown, headers: Record<string, string> = {}) {
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) => {
+        const lower = name.toLowerCase()
+        if (lower in headers) return headers[lower]
+        return lower === 'content-type' ? 'application/json' : null
+      },
+    },
+    json: async () => data,
+    blob: async () => new Blob(),
+  }
+}
+
+function imageResponse(percent = '4.12') {
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) => {
+        const lower = name.toLowerCase()
+        if (lower === 'content-type') return 'image/png'
+        if (lower === 'x-changed-percent') return percent
+        return null
+      },
+    },
+    json: async () => ({}),
+    blob: async () => new Blob(['png'], { type: 'image/png' }),
+  }
+}
+
+const textBody = {
+  recommended_mode: 'text',
+  page_count_a: 3,
+  page_count_b: 3,
+  total_pairs: 3,
+  page_offset: 0,
+  page_limit: 50,
+  has_more: false,
+  timed_out: false,
+  truncated: false,
+  summary: { added: 2, removed: 1, inserted_pages: 1, deleted_pages: 0 },
+  pairs: [
+    { page_a: 0, page_b: 0, status: 'same', diffs_a: [], diffs_b: [] },
+    {
+      page_a: 1,
+      page_b: 1,
+      status: 'changed',
+      diffs_a: [[0.1, 0.1, 0.2, 0.2]],
+      diffs_b: [[0.1, 0.1, 0.25, 0.2]],
+    },
+    { page_a: null, page_b: 2, status: 'inserted', diffs_a: [], diffs_b: [] },
+  ],
+}
+
+function selectFileAt(index: number, file: File) {
+  const inputs = Array.from(
+    document.querySelectorAll<HTMLInputElement>('input[type="file"]'),
+  )
+  fireEvent.change(inputs[index], { target: { files: [file] } })
+}
+
+describe('Compare page', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint.includes('/compare/visual')) {
+        return Promise.resolve(imageResponse())
+      }
+      return Promise.resolve(jsonResponse(textBody))
+    })
+    URL.createObjectURL = vi.fn(() => 'blob:diff')
+    URL.revokeObjectURL = vi.fn()
+  })
+
+  it('uploads two PDFs, sends the page window, and navigates changes', async () => {
+    render(<ComparePage />)
+
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    expect(await screen.findByText('+2 added')).toBeInTheDocument()
+    expect(screen.getByText('-1 removed')).toBeInTheDocument()
+    expect(screen.getByText(/1 inserted page/)).toBeInTheDocument()
+
+    const [endpoint, form] = mocks.submitJob.mock.calls[0]
+    expect(endpoint).toBe('/api/compare/text')
+    expect((form as FormData).get('file_a')).toBeInstanceOf(File)
+    expect((form as FormData).get('file_b')).toBeInstanceOf(File)
+    expect((form as FormData).get('page_offset')).toBe('0')
+    expect((form as FormData).get('page_limit')).toBe('50')
+
+    expect(screen.getByText('1 / 3')).toBeInTheDocument()
+    expect(screen.getByText(/Page exists only in the Modified PDF/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next change' }))
+    expect(screen.getByText('2 / 3')).toBeInTheDocument()
+  })
+
+  it('switches to a lazy visual diff and shows the changed percentage', async () => {
+    render(<ComparePage />)
+
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+
+    fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
+
+    expect(await screen.findByText('4.12% changed')).toBeInTheDocument()
+    const visualCall = mocks.submitJob.mock.calls.find((call) =>
+      String(call[0]).includes('/compare/visual'),
+    )
+    expect(visualCall).toBeTruthy()
+    const form = visualCall?.[1] as FormData
+    expect(form.get('page_a')).toBe('0')
+    expect(form.get('page_b')).toBe('0')
+    expect(screen.getByRole('img', { name: /Visual diff of page 1 and page 1/ })).toBeInTheDocument()
+  })
+
+  it('auto-switches to Visual Diff for a scanned document', async () => {
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint.includes('/compare/visual')) {
+        return Promise.resolve(imageResponse('12.34'))
+      }
+      return Promise.resolve(
+        jsonResponse({
+          ...textBody,
+          recommended_mode: 'visual',
+          summary: { ...textBody.summary, inserted_pages: 0 },
+          pairs: [textBody.pairs[1]],
+        }),
+      )
+    })
+
+    render(<ComparePage />)
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    expect(
+      await screen.findByText(/Scanned PDF detected — switched to Visual Diff/),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Visual Diff/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    await waitFor(() => expect(screen.getByText('12.34% changed')).toBeInTheDocument())
+  })
+})

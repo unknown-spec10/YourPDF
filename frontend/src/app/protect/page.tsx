@@ -7,6 +7,9 @@ import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import { outputFileName } from '@/lib/filenames'
+import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 
 type ProtectArgs = { file: File; password: string }
 
@@ -35,7 +38,7 @@ export default function ProtectPage() {
 
   const job = useFileJob<ProtectArgs>(protectSubmitter)
 
-  const downloadFileName = file?.name ? `${file.name.replace(/\.[^/.]+$/, '')}_protected.pdf` : 'protected.pdf'
+  const downloadFileName = outputFileName('protected', file?.name)
 
   const handleSubmit = async () => {
     if (!file || !password) return
@@ -58,6 +61,13 @@ export default function ProtectPage() {
         subtitle="Add a strong password to encrypt and secure your PDF document."
         file={file}
         onFileAccepted={setFile}
+        supportsBatch
+        batch={{
+          endpoint: '/api/protect',
+          buildFormData: (forFile) => buildSingleFileFormData(forFile, { password }),
+          concurrency: LIGHT_BATCH_CONCURRENCY,
+          operation: 'protected',
+        }}
         onReset={handleReset}
         onRetry={job.reset}
         fileMeta={password ? 'password set' : 'no password yet'}
@@ -101,7 +111,7 @@ export default function ProtectPage() {
             </span>
           ),
           children: (
-            <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden">
+            <div className={PREVIEW_PANE_CLASS}>
               <div className="relative mx-auto w-full max-w-[560px] aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden">
                 {fileUrl ? (
                   <>

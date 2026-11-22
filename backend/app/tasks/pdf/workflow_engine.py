@@ -1,0 +1,171 @@
+"""Child-side step engine for custom workflows.
+
+Imported **only** by ``app.workers.workflow_worker``. It is the one module that imports the
+other PDF tasks, so the request process never loads the chain engine — mirroring the
+parent/engine split every other worker-backed package already has.
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import shutil
+from pathlib import Path
+
+from pypdf import PdfReader
+
+from app.errors import DomainError, InvalidRequest
+from app.pdf_security import protect_pdf_bytes, unlock_pdf_bytes
+from app.tasks.pdf.annotate import add_page_numbers_task, watermark_pdf_task
+from app.tasks.pdf.compress import compress_pdf_task
+from app.tasks.pdf.encrypted import EncryptedPdf
+from app.tasks.pdf.merge_split import merge_pdfs_task
+from app.tasks.pdf.ocr import ocr_pdf_task
+from app.tasks.pdf.transform import rotate_pdf_task
+from app.tasks.pdf.workflow_spec import validate_files_for_steps, validate_steps
+
+logger = logging.getLogger(__name__)
+
+
+def _is_encrypted_bytes(data: bytes) -> bool:
+    try:
+        return PdfReader(io.BytesIO(data)).is_encrypted
+    except Exception:
+        # A malformed file is the step's problem; it will produce a safe failure message.
+        return False
+
+
+def _is_encrypted_path(path: str) -> bool:
+    try:
+        return PdfReader(path).is_encrypted
+    except Exception:
+        return False
+
+
+def _require_decrypted(data: bytes) -> None:
+    if _is_encrypted_bytes(data):
+        raise EncryptedPdf("Unlock this PDF before running this workflow.")
+
+
+def _step_failure(index: int, tool: str, exc: Exception) -> InvalidRequest:
+    if isinstance(exc, DomainError):
+        detail = exc.detail or str(exc)
+    elif isinstance(exc, ValueError):
+        # pdf_security uses ValueError with user-facing copy for wrong/empty passwords.
+        detail = str(exc)
+    else:
+        logger.exception("Workflow step %s (%s) failed", index + 1, tool)
+        detail = "The document may be unsupported or the tool may be unavailable."
+    return InvalidRequest(f"Step {index + 1} ({tool}) failed: {detail}")
+
+
+def _run_path_step(tool: str, options: dict, input_path: str) -> bytes:
+    if tool == "compress":
+        return compress_pdf_task(
+            input_path, options["level"], original_filename=None
+        ).data
+    if tool == "rotate":
+        data, _ = rotate_pdf_task(
+            input_path, float(options["angle"]), original_filename=None
+        )
+        return data
+    if tool == "watermark":
+        data, _ = watermark_pdf_task(
+            input_path,
+            text=options["text"],
+            color=options["color"],
+            opacity=options["opacity"],
+            rotation=options["rotation"],
+            font_size=options["font_size"],
+            pages=options["pages"],
+            original_filename=None,
+        )
+        return data
+    if tool == "page_numbers":
+        data, _ = add_page_numbers_task(
+            input_path, options["position"], original_filename=None
+        )
+        return data
+    if tool == "ocr":
+        data, _ = ocr_pdf_task(
+            input_path, language=options["language"], original_filename=None
+        )
+        return data
+    # Unreachable: `validate_steps` rejects an unknown tool before this runs.
+    raise InvalidRequest(f"Unsupported workflow step '{tool}'.")
+
+
+def run_workflow(input_paths: list[str], steps: list[dict], output_dir: str) -> None:
+    """Run a validated chain and write ``result.pdf`` under ``output_dir``.
+
+    Raises EncryptedPdf for an encrypted input at a non-unlock step, and InvalidRequest for
+    every user-actionable step failure. Generic task errors are logged but never echo paths.
+    """
+    normalized = validate_steps(steps)
+    validate_files_for_steps(normalized, len(input_paths))
+
+    output_root = Path(output_dir)
+    work_dir = output_root / "workflow"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    current_paths = [str(Path(path)) for path in input_paths]
+    current_bytes: bytes | None = None
+
+    try:
+        for index, step in enumerate(normalized):
+            tool = step["tool"]
+            options = step["options"]
+            try:
+                if tool == "merge":
+                    # Merge is allowed only at index 0 by the validator.
+                    for path in current_paths:
+                        if _is_encrypted_path(path):
+                            raise EncryptedPdf(
+                                "Unlock this PDF before running this workflow."
+                            )
+                    data, _ = merge_pdfs_task(current_paths, original_filename=None)
+                    current_paths = []
+                elif tool == "unlock":
+                    source = (
+                        current_bytes
+                        if current_bytes is not None
+                        else Path(current_paths[0]).read_bytes()
+                    )
+                    data = unlock_pdf_bytes(source, options["password"])
+                    current_paths = []
+                elif tool == "protect":
+                    source = (
+                        current_bytes
+                        if current_bytes is not None
+                        else Path(current_paths[0]).read_bytes()
+                    )
+                    _require_decrypted(source)
+                    data = protect_pdf_bytes(source, options["password"])
+                    current_paths = []
+                else:
+                    if current_bytes is None:
+                        source = Path(current_paths[0]).read_bytes()
+                        current_paths = []
+                    else:
+                        source = current_bytes
+                    _require_decrypted(source)
+                    input_path = work_dir / f"step_{index + 1}_input.pdf"
+                    input_path.write_bytes(source)
+                    data = _run_path_step(tool, options, str(input_path))
+                if not data:
+                    raise InvalidRequest("the step produced no PDF")
+            except EncryptedPdf:
+                raise
+            except Exception as exc:
+                raise _step_failure(index, tool, exc) from exc
+
+            current_bytes = data
+
+        if not current_bytes:
+            raise InvalidRequest("The workflow produced no PDF.")
+
+        (output_root / "result.pdf").write_bytes(current_bytes)
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+__all__ = ["run_workflow"]

@@ -18,26 +18,22 @@ from typing import NamedTuple
 
 from app.errors import DomainError, InvalidRequest
 from pdf2docx import Converter
-from pypdf import PdfReader, PdfWriter, Transformation
+from pypdf import PdfReader
 
 from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
     cleanup_paths,
-    ensure_tmp_dir,
     read_bytes,
     resolve_path,
-    resolve_paths,
-    write_bytes,
-    write_text,
     run_tool,
 )
 
 from app.tasks.pdf import ocr as ocr_tasks
-from app.tasks.common import download_name as _download_name
+from app.tasks.pdf.textlayer import page_is_scanned as _page_is_scanned
+from app.tasks.pdf.textlayer import page_text_flags
+from app.tasks.common import output_filename as output_name
 logger = logging.getLogger(__name__)
-
-from app.limits import validate_render_budget  # noqa: E402  (kept beside the tasks it guards)
 
 
 
@@ -51,9 +47,6 @@ def extract_text_task(
 
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
-
-    output_filename = ""
-    output_path = ""
 
     try:
         reader = PdfReader(file_path)
@@ -76,24 +69,21 @@ def extract_text_task(
         if not extracted_content:
             extracted_content = "No text could be extracted from this document."
 
+        # The bytes go straight back in the response; writing them to a temp file first was a
+        # full-document write into the RAM-backed tmp dir that nothing ever read.
+        download_name = (
+            output_name("extracted", original_filename, extension=".txt")
+            if export_txt
+            else None
+        )
         if export_txt:
-            output_filename = f"extracted_{uuid.uuid4()}.txt"
-            tmp_dir = ensure_tmp_dir()
-            output_path = os.path.join(tmp_dir, output_filename)
-
-            write_text(output_path, extracted_content)
-
-            download_name = _download_name(
-                original_filename, output_filename, lambda base, ext: f"{base}_extracted.txt"
-            )
             return extracted_content.encode("utf-8"), download_name
-        else:
-            return extracted_content, None
+        return extracted_content, None
     except Exception as e:
         logger.error(f"Text extraction failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
 
 class PdfToDocxResult(NamedTuple):
     data: bytes
@@ -102,16 +92,21 @@ class PdfToDocxResult(NamedTuple):
     notice: str | None
 
 def _page_text_flags(page) -> tuple[bool, bool]:
-    """Return ``(displayed, hidden)`` for one PyMuPDF page."""
-    try:
-        spans = page.get_texttrace()
-    except Exception:
-        # Malformed fonts can break span introspection; fall back to plain extraction.
-        return bool(page.get_text().strip()), False
-    return (
-        any(span.get("type") != 3 for span in spans),
-        any(span.get("type") == 3 for span in spans),
-    )
+    """Return ``(displayed, hidden)`` for one PyMuPDF page.
+
+    Thin wrapper over :mod:`app.tasks.pdf.textlayer` so existing callers keep working while the
+    engine-side copy no longer imports this module.
+    """
+    return page_text_flags(page)
+
+def page_is_scanned(page) -> bool:
+    """True when this page has neither displayed nor hidden text.
+
+    `_pdf_text_layout` classifies a whole document; redaction and Markdown need the
+    per-page answer, and an OCR layer (invisible text) is not a scan.
+    """
+    return _page_is_scanned(page)
+
 
 def _pdf_text_layout(file_path: str) -> str:
     """Classify a PDF's text layer as ``digital``, ``ocr``, ``scan`` or ``mixed``.
@@ -222,8 +217,8 @@ def pdf_to_docx_task(file_path: str, original_filename: str = None) -> PdfToDocx
             )
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, ext: f"{base}.docx"
+        download_name = output_name(
+            "converted", original_filename, extension=".docx"
         )
         return PdfToDocxResult(data, download_name, ocr_applied, notice)
     except DomainError:
@@ -301,8 +296,8 @@ def docx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[byt
             raise Exception("Could not convert DOCX to PDF. Neither LibreOffice headless nor MS Word is available.")
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, ext: f"{base}.pdf"
+        download_name = output_name(
+            "converted", original_filename, extension=".pdf"
         )
         return data, download_name
     except Exception as e:

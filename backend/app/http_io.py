@@ -29,6 +29,7 @@ MEDIA_TYPES: dict[str, str] = {
     ".gif": "image/gif",
     ".svg": "image/svg+xml",
     ".txt": "text/plain",
+    ".md": "text/markdown",
     ".zip": "application/zip",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",

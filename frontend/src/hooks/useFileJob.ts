@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { parseFilenameFromDisposition } from '@/lib/api'
-import { MAX_TOTAL_UPLOAD_MB } from '@/lib/limits'
+import { detailToMessage, messageForStatus } from '@/lib/job-errors'
 
 /**
  * Submits tool args and resolves the raw fetch Response.
@@ -15,6 +15,15 @@ export type JobSubmitter<TArgs> = (args: TArgs) => Promise<Response>
 export interface DirectResult {
   text?: string
   extracted_text?: string
+  markdown?: string
+  page_count?: number
+  word_count?: number
+  scanned_pages?: number[]
+  matches?: Array<Record<string, unknown>>
+  truncated?: boolean
+  warnings?: string[]
+  warning?: string
+  message?: string
   [key: string]: unknown
 }
 
@@ -41,51 +50,17 @@ export interface UseFileJobReturn<TArgs> {
   submitError: string | null
   /** Server-provided note about how the job was handled, if any. */
   notice: string | null
+  /** Stable code for that note (`X-Job-Code`); branch on this, never on the prose. */
+  noticeCode: string | null
   isDone: boolean
   isError: boolean
 }
 
 /**
- * FastAPI sends `detail` as a string for application errors and as an **array** of objects for
- * 422 validation failures. Assigning that array straight into string state made React throw
- * "objects are not valid as a React child" on 22 pages, so every shape is flattened here.
+ * Re-exported for existing call sites; the implementation lives in `lib/job-errors.ts` so the
+ * batch queue and the compare page can use it without importing this hook.
  */
-export function detailToMessage(detail: unknown): string | null {
-  if (typeof detail === 'string') return detail.trim() || null
-
-  if (Array.isArray(detail)) {
-    const messages = detail
-      .map((item) => {
-        if (typeof item === 'string') return item
-        const entry = item as { msg?: string; loc?: unknown[] } | null
-        if (!entry?.msg) return null
-        const field = Array.isArray(entry.loc) ? entry.loc[entry.loc.length - 1] : null
-        return field ? `${String(field)}: ${entry.msg}` : entry.msg
-      })
-      .filter(Boolean)
-    return messages.length ? messages.join('; ') : null
-  }
-
-  if (detail && typeof detail === 'object') {
-    const nested = (detail as { detail?: unknown }).detail
-    return nested ? detailToMessage(nested) : null
-  }
-
-  return null
-}
-
-/** Turn a status code into something a user can act on, when the server didn't say. */
-export function messageForStatus(status: number, serverDetail: string | null): string {
-  if (serverDetail) return serverDetail
-  if (status === 413) {
-    return `That upload is over the ${MAX_TOTAL_UPLOAD_MB} MB limit for one request. Remove a file or split the work.`
-  }
-  if (status === 422) return 'Some required options are missing. Check the fields and try again.'
-  if (status === 400) return 'That request could not be processed. Check the options and try again.'
-  if (status === 429) return 'Too many requests right now. Wait a moment and try again.'
-  if (status >= 500) return 'The server could not finish this job. Please try again in a moment.'
-  return `Request failed (${status}).`
-}
+export { detailToMessage, messageForStatus } from '@/lib/job-errors'
 
 /**
  * Direct-download job hook shared by all tool pages.
@@ -99,6 +74,7 @@ export function useFileJob<TArgs>(
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [noticeCode, setNoticeCode] = useState<string | null>(null)
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null)
   const [resultBlob, setResultBlob] = useState<Blob | null>(null)
   const [fileName, setFileName] = useState<string | null>(null)
@@ -127,6 +103,7 @@ export function useFileJob<TArgs>(
       setIsSubmitting(true)
       setSubmitError(null)
       setNotice(null)
+      setNoticeCode(null)
       setIsError(false)
       setIsDone(false)
       setData(null)
@@ -149,6 +126,7 @@ export function useFileJob<TArgs>(
           return false
         }
         setNotice(res.headers.get('x-job-notice'))
+        setNoticeCode(res.headers.get('x-job-code'))
         const contentType = res.headers.get('content-type') ?? ''
         if (contentType.includes('application/json')) {
           const json = (await res.json()) as DirectResult
@@ -198,6 +176,7 @@ export function useFileJob<TArgs>(
     setData(null)
     setSubmitError(null)
     setNotice(null)
+    setNoticeCode(null)
     setIsDone(false)
     setIsError(false)
   }, [revokeUrl])
@@ -212,6 +191,7 @@ export function useFileJob<TArgs>(
     isSubmitting,
     submitError,
     notice,
+    noticeCode,
     isDone,
     isError,
   }

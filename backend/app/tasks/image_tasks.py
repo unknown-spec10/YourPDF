@@ -10,16 +10,9 @@ import uuid
 from app.errors import DomainError, InvalidRequest
 from PIL import Image, ImageDraw, ImageFont
 
-from app.tasks.common import cleanup_paths, read_bytes, resolve_path
+from app.tasks.common import cleanup_paths, output_filename as output_name, read_bytes, resolve_path
 
 logger = logging.getLogger(__name__)
-
-
-def _download_name(original_filename: str | None, fallback: str, build) -> str:
-    """Kept as a thin alias so call sites stay unchanged; implementation is shared."""
-    from app.tasks.common import download_name
-
-    return download_name(original_filename, fallback, build)
 
 
 def compress_image_task(file_path: str, quality: int, original_filename: str = None) -> tuple[bytes, str]:
@@ -55,8 +48,8 @@ def compress_image_task(file_path: str, quality: int, original_filename: str = N
                 img.save(output_path, "PNG", optimize=True)
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, e: f"{base}_compressed{e}"
+        download_name = output_name(
+            "compressed", original_filename, extension=ext
         )
         return data, download_name
     except Exception as e:
@@ -118,8 +111,8 @@ def resize_image_task(
             resized_img.save(output_path, save_all=True if ext == ".gif" else False)
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, e: f"{base}_resized{e}"
+        download_name = output_name(
+            "resized", original_filename, extension=ext
         )
         return data, download_name
     except Exception as e:
@@ -158,8 +151,8 @@ def crop_image_task(
             cropped_img.save(output_path)
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, e: f"{base}_cropped{e}"
+        download_name = output_name(
+            "cropped", original_filename, extension=ext
         )
         return data, download_name
     except Exception as e:
@@ -215,8 +208,8 @@ def convert_image_task(
                         f"</svg>"
                     )
                     data = svg_text.encode("utf-8")
-            download_name = _download_name(
-                original_filename, f"converted_{uuid.uuid4()}{out_ext}", lambda base, e: f"{base}{out_ext}"
+            download_name = output_name(
+                "converted", original_filename, extension=out_ext
             )
             return data, download_name
         except Exception as e:
@@ -260,8 +253,8 @@ def convert_image_task(
                 img.save(output_path, pillow_format.upper())
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, e: f"{base}{out_ext}"
+        download_name = output_name(
+            "converted", original_filename, extension=out_ext
         )
         return data, download_name
     except Exception as e:
@@ -298,8 +291,8 @@ def rotate_image_task(file_path: str, angle: int, original_filename: str = None)
             rotated_img.save(output_path)
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, e: f"{base}_rotated{e}"
+        download_name = output_name(
+            "rotated", original_filename, extension=ext
         )
         return data, download_name
     except Exception as e:
@@ -391,8 +384,8 @@ def watermark_image_task(
                 watermarked_img.save(output_path)
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, e: f"{base}_watermark{e}"
+        download_name = output_name(
+            "watermarked", original_filename, extension=ext
         )
         return data, download_name
     except Exception as e:

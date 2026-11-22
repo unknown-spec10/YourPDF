@@ -1,0 +1,64 @@
+"""One advisory, one code.
+
+A task that wants to tell the user "this file was already optimized" returns a **code**; the
+router turns that code into the prose in ``X-Job-Notice`` *and* sends the code in
+``X-Job-Code``. The frontend branches on the code, so rewording a sentence can never change
+which result card the user sees.
+
+Before this, the same header was authored in a task, in the router and in a mapper, and
+``compress/page.tsx`` recovered the state with
+``notice.toLowerCase().includes("already optimized")``.
+"""
+
+from __future__ import annotations
+
+from app.errors import DomainError
+from app.limits import MAX_PII_MATCHES
+
+NOTICE_HEADER = "X-Job-Notice"
+CODE_HEADER = "X-Job-Code"
+
+# Compress ---------------------------------------------------------------------------------
+ALREADY_OPTIMIZED = "ALREADY_OPTIMIZED"
+
+# Compare ----------------------------------------------------------------------------------
+COMPARE_TIMED_OUT = "COMPARE_TIMED_OUT"
+COMPARE_TRUNCATED = "COMPARE_TRUNCATED"
+
+# Redaction --------------------------------------------------------------------------------
+PII_SCAN_TIMED_OUT = "PII_SCAN_TIMED_OUT"
+PII_TRUNCATED = "PII_TRUNCATED"
+REDACTION_SOME_MATCHES_SKIPPED = "REDACTION_SOME_MATCHES_SKIPPED"
+
+# Scanned PDFs -----------------------------------------------------------------------------
+OCR_APPLIED = "OCR_APPLIED"
+
+_MESSAGES: dict[str, str] = {
+    ALREADY_OPTIMIZED: "This PDF is already optimized; original file returned.",
+    COMPARE_TIMED_OUT: "Comparison stopped early; showing partial results.",
+    COMPARE_TRUNCATED: "Some change highlights were omitted because there were too many.",
+    PII_SCAN_TIMED_OUT: "PII scan stopped early; showing partial results.",
+    PII_TRUNCATED: f"Only the first {MAX_PII_MATCHES} PII matches are shown.",
+    REDACTION_SOME_MATCHES_SKIPPED: "Some matches were skipped because they fell outside the page.",
+    OCR_APPLIED: "This PDF had no text layer, so it was OCR'd automatically.",
+}
+
+
+def message_for(code: str) -> str | None:
+    """Prose for a notice code, or ``None`` for an unknown code.
+
+    Unknown codes are sent verbatim as their own message rather than dropped: a client that
+    branches on the code still gets a usable string.
+    """
+    return _MESSAGES.get(code)
+
+
+def headers(code: str | None) -> dict[str, str]:
+    """The two response headers for one notice code (empty when there is nothing to say)."""
+    if not code:
+        return {}
+    return {NOTICE_HEADER: message_for(code) or code, CODE_HEADER: code}
+
+
+class NoticeError(DomainError):
+    """A refusal that also carries a notice code, e.g. a truncated PII scan."""

@@ -15,6 +15,8 @@ WORKDIR /build
 RUN npm i -g npm@11.6.1
 
 COPY frontend/package.json frontend/package-lock.json ./
+# postinstall (copy-pdf-worker.mjs) runs during npm ci, so the script must exist first.
+COPY frontend/scripts ./scripts
 RUN npm ci
 
 COPY frontend/ ./
@@ -50,23 +52,38 @@ ENV DEBIAN_FRONTEND=noninteractive \
     MAX_FILE_SIZE_MB=30 \
     MAX_TOTAL_UPLOAD_MB=30 \
     MAX_RENDER_PAGES=100 \
+    MAX_SOURCE_PAGES=300 \
+    HEAVY_TASK_TIMEOUT_SEC=60 \
+    WORKFLOW_TIMEOUT_SEC=60 \
     WEB_LOG_LEVEL=info
 
 # Native tools. libreoffice-impress is not optional: pptx→pdf and pptx→images need the
 # presentation module, and without it those endpoints fail at runtime with "output PDF was not
 # found" while every Word path still works. fonts-liberation supplies the font the image
-# watermark loads by name; DejaVu covers LibreOffice's own rendering.
+# watermark loads by name; DejaVu covers LibreOffice's own rendering. WeasyPrint needs
+# Pango/Cairo, gdk-pixbuf for images, and the Noto text/mono fonts (fonts-noto-core includes
+# Devanagari and Bengali). Tesseract language packs add Hindi and Bengali OCR.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ghostscript \
       poppler-utils \
       qpdf \
       tesseract-ocr \
       tesseract-ocr-eng \
+      tesseract-ocr-hin \
+      tesseract-ocr-ben \
       libreoffice-writer-nogui \
       libreoffice-impress-nogui \
       fonts-liberation \
       fonts-dejavu-core \
       fontconfig \
+      libpango-1.0-0 \
+      libpangoft2-1.0-0 \
+      libpangocairo-1.0-0 \
+      libgdk-pixbuf-2.0-0 \
+      libffi-dev \
+      shared-mime-info \
+      fonts-noto-core \
+      fonts-noto-mono \
       procps \
       ca-certificates \
     && fc-cache -f \
@@ -88,12 +105,15 @@ COPY backend/requirements-image.lock /tmp/requirements.lock
 # the bytes stay in the earlier layer and the new copies are added on top. A separate "strip"
 # step once made this image 300 MB bigger for exactly that reason.
 #
-# --no-compile skips the .pyc files (59 MB of the image); imports compile in memory instead, and
-# PYTHONDONTWRITEBYTECODE stops them being written back. pip itself is not needed at runtime.
+# Bytecode IS shipped: every worker is a fresh `python -m app.workers...` process that imports
+# PyMuPDF / WeasyPrint / numpy before it touches a PDF, and without .pyc each spawn re-compiles
+# those packages from source (measured 2-3x slower to first work). `--no-compile` saved ~59 MB
+# and cost that on every heavy job, so it is gone. `PYTHONDONTWRITEBYTECODE` stays: it stops
+# writes to read-only paths at runtime, and Python still *reads* the .pyc built here.
 #
 # Deliberately NOT stripped: `strip` breaks numpy's bundled OpenBLAS with "ELF load command
 # address/offset not page-aligned", so the 27 MB it would save is not worth the failure mode.
-RUN pip install --no-cache-dir --no-compile -r /tmp/requirements.lock \
+RUN pip install --no-cache-dir -r /tmp/requirements.lock \
     && rm /tmp/requirements.lock \
     && rm -rf /usr/local/lib/python3.12/site-packages/pip \
               /usr/local/lib/python3.12/site-packages/pip-*.dist-info
@@ -108,6 +128,9 @@ WORKDIR /app
 COPY backend/ /app/backend/
 COPY web/ /app/web/
 COPY --from=web /build/out /app/frontend/out
+
+# Compile the app's own modules too — the dependency .pyc came with the install step above.
+RUN python -m compileall -q /app/backend /app/web
 
 # Cloud Run runs this as a non-root user; /tmp is the in-memory scratch for uploads and outputs,
 # and it has to be world-writable because the runtime user owns nothing else.

@@ -52,7 +52,7 @@ def _page_dims(page) -> tuple[float, float]:
 @pytest.mark.parametrize("angle", [90, 90.0, 180, 270])
 def test_multiples_of_90_use_fast_path(angle):
     data, name = _run_task(_make_content_pdf(200, 300), angle)
-    assert "doc_rotated" in name
+    assert "rotated_doc" in name
     page = PdfReader(io.BytesIO(data)).pages[0]
     assert page.rotation == angle
     # Raw box untouched (transform path would have resized it to 300x200).

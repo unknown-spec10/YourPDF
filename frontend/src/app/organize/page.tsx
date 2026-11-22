@@ -6,8 +6,11 @@ import { LayoutGrid, ZoomIn } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
-import { apiClient, buildSingleFileFormData, submitJob } from '@/lib/api'
+import { pdfPageCount, buildSingleFileFormData, submitJob } from '@/lib/api'
 import { useFileJob } from '@/hooks/useFileJob'
+import { outputFileName } from '@/lib/filenames'
+import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 type OrganizeArgs = { file: File; page_order: string }
 
@@ -18,32 +21,22 @@ export default function OrganizePage() {
   const [file, setFile] = useState<File | null>(null)
   const [pageOrder, setPageOrder] = useState('')
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
-  const [fileUrl, setFileUrl] = useState<string | null>(null)
+  const fileUrl = useObjectUrl(file)
   const [numPages, setNumPages] = useState<number | null>(null)
   const [zoomPage, setZoomPage] = useState<number | null>(null)
 
-  // Manage local file URL for preview and fetch page count
+  // Page count is advisory: the server validates the real selection.
   useEffect(() => {
-    if (file) {
-      const url = URL.createObjectURL(file)
-      setFileUrl(url)
-
-      const formData = new FormData()
-      formData.append('file', file)
-      apiClient.post('/api/pdf-info', formData)
-        .then((res) => {
-          setNumPages(res.data.num_pages)
-        })
-        .catch((err) => {
-          console.error('Failed to get PDF info:', err)
-        })
-
-      return () => {
-        URL.revokeObjectURL(url)
-      }
-    } else {
-      setFileUrl(null)
+    if (!file) {
       setNumPages(null)
+      return
+    }
+    let alive = true
+    void pdfPageCount(file).then((count) => {
+      if (alive && count !== null) setNumPages(count)
+    })
+    return () => {
+      alive = false
     }
   }, [file])
 
@@ -152,7 +145,7 @@ export default function OrganizePage() {
           title: 'Reorganized flow',
           aside: numPages !== null ? `${parsedSequence.length} pages` : undefined,
           children: (
-            <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden">
+            <div className={PREVIEW_PANE_CLASS}>
               {parsedSequence.length > 0 ? (
                 <div className="flex flex-col gap-3">
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
@@ -235,7 +228,7 @@ export default function OrganizePage() {
           isOpen={isPreviewOpen}
           onClose={() => setIsPreviewOpen(false)}
           pdfUrl={job.downloadUrl}
-          fileName={file?.name ? `${file.name.replace(/\.[^/.]+$/, '')}_organized.pdf` : 'organized.pdf'}
+          fileName={outputFileName('organized', file?.name)}
         />
       )}
 

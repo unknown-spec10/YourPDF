@@ -2,21 +2,39 @@
 
 import { usePathname, useRouter } from 'next/navigation'
 import type { ReactNode } from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Accept } from 'react-dropzone'
 import { motion, AnimatePresence } from 'framer-motion'
-import { AlertTriangle, Download, Eye, FileText, RefreshCw, Repeat, Share2, X } from 'lucide-react'
+import {
+  AlertTriangle,
+  Download,
+  Eye,
+  FileText,
+  RefreshCw,
+  Repeat,
+  Share2,
+  X,
+} from 'lucide-react'
 
 import DropZone from '@/components/DropZone'
 import ProgressBar from '@/components/ProgressBar'
-import ToolHeader from '@/components/tool/ToolHeader'
+import AlertBanner from '@/components/tool/AlertBanner'
+import BatchWorkspace from '@/components/tool/BatchWorkspace'
+import ChainBar from '@/components/tool/ChainBar'
+import ToolPageLayout from '@/components/tool/ToolPageLayout'
+import { useBatchJob, type BatchConfig } from '@/hooks/useBatchJob'
 import { formatBytes } from '@/lib/format'
-import { stashFile, takeFile } from '@/lib/handoff'
+import { outputFileName } from '@/lib/filenames'
+import { clearHandoff, stashFile, takeFile } from '@/lib/handoff'
 import {
-  MAX_TOTAL_UPLOAD_BYTES,
+  MAX_BATCH_FILES,
+  MAX_FILE_SIZE_BYTES,
+  MAX_FILE_SIZE_MB,
   MAX_TOTAL_UPLOAD_MB,
   UPLOAD_LIMIT_MESSAGE,
+  exceedsUploadBudget,
   fitToBudget,
+  totalBytes,
 } from '@/lib/limits'
 
 /**
@@ -55,7 +73,9 @@ export interface ToolShellProps {
   accept?: Accept
   dropzoneText?: string
   dropzoneHint?: ReactNode
-  maxSize?: number
+  /** Opt into per-file batch mode. Requires `batch`. One file keeps the single-file UX. */
+  supportsBatch?: boolean
+  batch?: BatchConfig
 
   // Selected file(s): pass `file` for a single-file tool, `files` for a multi-file one.
   file?: File | null
@@ -107,6 +127,21 @@ export interface ToolShellProps {
   errorTitle: string
   /** Clears the job but keeps the file, so "Try again" does not cost another upload. */
   onRetry?: () => void
+  /** Editor-style tools disable Esc-to-clear so a stray Escape cannot delete typed content. */
+  escapeClears?: boolean
+}
+
+/**
+ * Stand-in config for the tools that do not support batch mode.
+ *
+ * `useBatchJob` cannot be called conditionally, so every single-file tool still runs the hook —
+ * with this frozen object, not a fresh literal per render (which used to re-fire the hook's
+ * config effect on every keystroke).
+ */
+const NO_BATCH: BatchConfig = {
+  endpoint: '',
+  buildFormData: () => new FormData(),
+  operation: 'batch',
 }
 
 export default function ToolShell({
@@ -116,7 +151,8 @@ export default function ToolShell({
   accept,
   dropzoneText,
   dropzoneHint,
-  maxSize,
+  supportsBatch = false,
+  batch,
   file,
   files,
   onFileAccepted,
@@ -142,17 +178,48 @@ export default function ToolShell({
   doneContent,
   errorTitle,
   onRetry,
+  escapeClears = true,
 }: ToolShellProps) {
   const { isSubmitting, isDone, isError, submitError, downloadUrl, fileName, resultBlob, notice } = job
   const router = useRouter()
   const pathname = usePathname()
   const isMulti = Array.isArray(files)
   const selected = isMulti ? files! : file ? [file] : []
-  const totalBytes = selected.reduce((sum, item) => sum + item.size, 0)
-  const hasFiles = selected.length > 0
-  const overBudget = totalBytes > MAX_TOTAL_UPLOAD_BYTES
-  const isWorkspace = hasFiles && !isDone && !isError && !isSubmitting
-  const retry = onRetry ?? onReset
+  const totalSize = totalBytes(selected)
+  const batchEnabled = supportsBatch && Boolean(batch)
+  const batchJob = useBatchJob(batch ?? NO_BATCH)
+  const batchMode = batchEnabled && batchJob.items.length > 0
+  const hasFiles = selected.length > 0 || batchMode
+  const overBudget = exceedsUploadBudget(selected)
+  const isWorkspace = hasFiles && !batchMode && !isDone && !isError && !isSubmitting
+  const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
+  const reset = useCallback(() => {
+    batchJob.reset()
+    void clearHandoff(route)
+    onReset()
+  }, [batchJob, route, onReset])
+  const retry = onRetry ?? reset
+
+  // The shell owns the batch queue so a >1 drop never reaches a single-file page hook. A
+  // one-file drop still calls the page's existing `onFileAccepted`, preserving preview/chaining.
+  const addIncoming = useCallback(
+    (incoming: File[]) => {
+      if (incoming.length === 0) return
+      if (!batchEnabled || incoming.length === 1) {
+        if (onFileAccepted) onFileAccepted(incoming[0])
+        else if (onFilesAccepted) onFilesAccepted([incoming[0]])
+        return
+      }
+      batchJob.addFiles(incoming)
+    },
+    [batchEnabled, batchJob, onFileAccepted, onFilesAccepted],
+  )
+
+  const batchZipName = outputFileName(
+    'batch',
+    batchJob.items[0]?.file.name ?? 'files',
+    '.zip',
+  )
 
   // The per-file cap in DropZone cannot see the other files, so a multi-file tool could
   // assemble 3×12 MB and only find out from the server. Refuse the files that would cross the
@@ -252,8 +319,8 @@ export default function ToolShell({
         Boolean(target?.isContentEditable)
       const dialogOpen = document.querySelector('dialog[open]')
 
-      if (event.key === 'Escape' && !typing && !dialogOpen && hasFiles && !isSubmitting) {
-        onReset()
+      if (event.key === 'Escape' && !typing && !dialogOpen && hasFiles && !isSubmitting && escapeClears) {
+        reset()
         return
       }
 
@@ -284,7 +351,7 @@ export default function ToolShell({
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [hasFiles, isSubmitting, isDone, downloadUrl, fileName, onReset, onSubmit, overBudget])
+  }, [hasFiles, isSubmitting, isDone, downloadUrl, fileName, reset, onSubmit, overBudget, escapeClears])
 
   // Paste a screenshot or a copied file straight into the tool.
   useEffect(() => {
@@ -300,13 +367,7 @@ export default function ToolShell({
   }, [isDone])
 
   return (
-    <div
-      className={`mx-auto w-full min-w-0 flex-1 flex flex-col justify-center overflow-x-clip px-4 sm:px-6 py-6 sm:py-10 transition-all duration-300 ${
-        hasFiles ? 'max-w-[1400px]' : 'max-w-2xl'
-      }`}
-    >
-      <ToolHeader icon={icon} title={title} subtitle={subtitle} />
-
+    <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={hasFiles}>
       <AnimatePresence mode="wait">
         {!hasFiles && !isDone && !isError && !isSubmitting && (
           <motion.div
@@ -317,14 +378,53 @@ export default function ToolShell({
             className="flex flex-col gap-3 min-w-0"
           >
             <DropZone
-              onFileAccepted={onFileAccepted ?? (() => undefined)}
-              onFilesAccepted={addFiles}
-              multiple={isMulti}
+              onFileAccepted={
+                batchEnabled
+                  ? (next) => addIncoming([next])
+                  : (onFileAccepted ?? (() => undefined))
+              }
+              onFilesAccepted={batchEnabled ? addIncoming : addFiles}
+              multiple={isMulti || batchEnabled}
               accept={accept}
-              placeholderText={dropzoneText}
-              maxSize={maxSize}
+              placeholderText={
+                batchEnabled
+                  ? `Drop 2-${MAX_BATCH_FILES} files here for batch mode`
+                  : dropzoneText
+              }
+              maxSize={batchEnabled ? MAX_FILE_SIZE_BYTES : undefined}
+              sizeLimitLabel={
+                batchEnabled ? `${MAX_FILE_SIZE_MB} MB per file` : undefined
+              }
             />
-            {dropzoneHint && <p className="text-center text-xs text-muted">{dropzoneHint}</p>}
+            {batchEnabled ? (
+              <p className="text-center text-xs text-muted">
+                Up to {MAX_BATCH_FILES} files ({MAX_FILE_SIZE_MB} MB each). One file keeps the
+                single-file flow.
+              </p>
+            ) : (
+              dropzoneHint && <p className="text-center text-xs text-muted">{dropzoneHint}</p>
+            )}
+          </motion.div>
+        )}
+
+        {batchMode && (
+          <motion.div
+            key="batch-workspace"
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            className="flex min-w-0 flex-col gap-4"
+          >
+            <BatchWorkspace
+              batchJob={batchJob}
+              settings={settings}
+              validationError={validationError}
+              submitDisabled={Boolean(submitDisabled)}
+              submitHint={typeof submitHint === 'string' ? submitHint : undefined}
+              accept={replaceAccept}
+              zipName={batchZipName}
+              onClear={reset}
+            />
           </motion.div>
         )}
 
@@ -348,7 +448,7 @@ export default function ToolShell({
                     : selected[0]?.name}
                 </p>
                 <p className="mt-0.5 font-mono text-[11px] tabular-nums text-muted">
-                  {formatBytes(totalBytes)}
+                  {formatBytes(totalSize)}
                   {isMulti && (
                     <span className={overBudget ? ' text-danger' : ''}>
                       {' '}
@@ -384,7 +484,10 @@ export default function ToolShell({
                     className="hidden"
                     onChange={(event) => {
                       const next = event.target.files?.[0]
-                      if (next && onFileAccepted) onFileAccepted(next)
+                      if (next) {
+                        void clearHandoff(route)
+                        onFileAccepted?.(next)
+                      }
                       event.target.value = ''
                     }}
                   />
@@ -392,7 +495,7 @@ export default function ToolShell({
               )}
               <button
                 type="button"
-                onClick={onReset}
+                onClick={reset}
                 aria-label={isMulti ? 'Remove all files' : 'Remove file'}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-danger-subtle hover:text-danger transition-colors cursor-pointer"
               >
@@ -400,34 +503,14 @@ export default function ToolShell({
               </button>
             </div>
 
-            {validationError && (
-              <p
-                role="alert"
-                className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger"
-              >
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{validationError}</span>
-              </p>
-            )}
+            {validationError && <AlertBanner>{validationError}</AlertBanner>}
 
             {(budgetNotice || overBudget) && (
-              <p className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{budgetNotice ?? UPLOAD_LIMIT_MESSAGE}</span>
-              </p>
+              <AlertBanner>{budgetNotice ?? UPLOAD_LIMIT_MESSAGE}</AlertBanner>
             )}
 
             {workspace ? (
               <div className="flex min-w-0 flex-col gap-4">
-                {validationError && (
-                  <p
-                    role="alert"
-                    className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger"
-                  >
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>{validationError}</span>
-                  </p>
-                )}
                 {workspace}
               </div>
             ) : (
@@ -441,7 +524,7 @@ export default function ToolShell({
                   The column gets its own scrollport so a tall settings panel is still reachable.
                   No `overscroll-contain`: when the panel reaches its end the wheel must carry on
                   to the page, otherwise the page appears frozen while the cursor is over it. */}
-              <div className="flex flex-col gap-4 min-w-0 order-1 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto lg:pr-1 lg:[scrollbar-gutter:stable]">
+              <div className="flex flex-col gap-4 min-w-0 order-1 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1 lg:[scrollbar-gutter:stable]">
                 {settings}
                 <div className="sticky bottom-3 lg:bottom-0 lg:-mx-1 lg:px-1 lg:pb-1 lg:bg-background/90 lg:backdrop-blur-sm">
                   <button
@@ -475,7 +558,7 @@ export default function ToolShell({
           </motion.div>
         )}
 
-        {(isSubmitting || isError || (isDone && (doneContent || downloadUrl))) && (
+        {!batchMode && (isSubmitting || isError || (isDone && (doneContent || downloadUrl))) && (
           <motion.div
             key="processing-state"
             initial={{ opacity: 0, y: 10 }}
@@ -490,6 +573,14 @@ export default function ToolShell({
 
             {isDone && doneContent && <div className="min-w-0 w-full">{doneContent}</div>}
 
+            {/* Custom result panels replace the card above, so the server advisory has to be
+                rendered here too or it silently disappears for those tools. */}
+            {isDone && doneContent && notice && (
+              <AlertBanner tone="warning" className="mt-3 w-full max-w-md">
+                {notice}
+              </AlertBanner>
+            )}
+
             {isDone && !doneContent && downloadUrl && (
               <div className="flex flex-col items-center gap-4 min-w-0">
                 <div className="flex h-14 w-14 items-center justify-center rounded-full bg-success-subtle text-success mb-1">
@@ -500,10 +591,9 @@ export default function ToolShell({
                   <h3 className="text-2xl font-bold">{doneTitle}</h3>
                   <p className="text-sm text-muted mt-1">{doneBody}</p>
                   {notice && (
-                    <p className="mt-3 flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-left text-xs font-medium text-warning">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>{notice}</span>
-                    </p>
+                    <AlertBanner tone="warning" className="mt-3">
+                      {notice}
+                    </AlertBanner>
                   )}
                 </div>
                 <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 mt-2 w-full max-w-full justify-center items-stretch sm:items-center">
@@ -527,7 +617,7 @@ export default function ToolShell({
                   )}
                   {doneActions}
                   <button
-                    onClick={onReset}
+                    onClick={reset}
                     className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
                   >
                     <RefreshCw className="h-4 w-4" />
@@ -539,26 +629,7 @@ export default function ToolShell({
                     re-importing it from disk. Only offered for PDF results and never for the
                     tool that just produced them. */}
                 {resultBlob && (fileName ?? '').toLowerCase().endsWith('.pdf') && (
-                  <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-                    <span className="text-xs font-medium text-muted">Continue with this file</span>
-                    {[
-                      { label: 'Compress', target: '/compress' },
-                      { label: 'Protect', target: '/protect' },
-                      { label: 'Add page numbers', target: '/add-page-numbers' },
-                    ]
-                      .filter((option) => option.target !== (pathname ?? '').replace(/\/$/, ''))
-                      .map((option) => (
-                        <button
-                          key={option.target}
-                          type="button"
-                          disabled={chainBusy === option.target}
-                          onClick={() => void chainTo(option.target)}
-                          className="inline-flex h-8 items-center rounded-full border border-border bg-surface px-3 text-xs font-semibold transition-colors hover:border-accent/50 hover:bg-surface-2 disabled:opacity-50 cursor-pointer"
-                        >
-                          {option.label}
-                        </button>
-                      ))}
-                  </div>
+                  <ChainBar route={route} busyTarget={chainBusy} onChain={(href) => void chainTo(href)} />
                 )}
               </div>
             )}
@@ -583,7 +654,7 @@ export default function ToolShell({
                     <span>Try again</span>
                   </button>
                   <button
-                    onClick={onReset}
+                    onClick={reset}
                     className="inline-flex h-11 items-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
                   >
                     <span>Choose another file</span>
@@ -594,7 +665,7 @@ export default function ToolShell({
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
+    </ToolPageLayout>
   )
 }
 

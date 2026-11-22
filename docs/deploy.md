@@ -1,7 +1,7 @@
 # Deploying YourPDF to Cloud Run
 
-This is the runbook for the service that is live today. `docs/web-cloud-run.md` is the earlier
-design assessment (32 MiB envelope, h2c, IAP, sizing rationale) — read it for *why*, not for *how*.
+This is the runbook for the service that is live today. `docs/web-cloud-run.md` is the design
+rationale (32 MiB envelope, h2c, IAP, sizing) - read it for *why*, not for *how*.
 
 **Live:** <https://yourpdf-web-vhkjwky42a-el.a.run.app> — behind direct Cloud Run **IAP**
 (Google sign-in; `roles/iap.httpsResourceAccessor` required), `max-instances 2`.
@@ -67,7 +67,7 @@ gcloud run deploy yourpdf-web \
   --project gen-lang-client-0977081292 --region asia-south1 --platform managed \
   --port 8080 --cpu 2 --memory 4Gi --concurrency 1 --timeout 900 \
   --min-instances 0 --max-instances 2 --cpu-boost --execution-environment gen2 \
-  --set-env-vars "YOURPDF_TMP=/tmp,HOME=/tmp,TMPDIR=/tmp,MAX_FILE_SIZE_MB=30,MAX_TOTAL_UPLOAD_MB=30,MAX_RENDER_PAGES=100,YOURPDF_OUT=/app/frontend/out,WEB_LOG_LEVEL=info" \
+  --set-env-vars "YOURPDF_TMP=/tmp,HOME=/tmp,TMPDIR=/tmp,MAX_FILE_SIZE_MB=30,MAX_TOTAL_UPLOAD_MB=30,MAX_RENDER_PAGES=100,MAX_SOURCE_PAGES=300,HEAVY_TASK_TIMEOUT_SEC=60,WORKFLOW_TIMEOUT_SEC=60,LOG_FILE=/tmp/yourpdf.log,YOURPDF_OUT=/app/frontend/out,WEB_LOG_LEVEL=info" \
   --labels "commit=<sha>,managed-by=manual" --quiet
 
 # 4. access: the service is IAP-protected — do NOT grant public access
@@ -79,9 +79,25 @@ gcloud run services remove-iam-policy-binding yourpdf-web \
 
 Why each flag: `--concurrency 1` because every tool shells out to single-threaded CPU work
 (Ghostscript, Tesseract, ocrmypdf, LibreOffice) and the platform default of 80 would thrash one
-vCPU and OOM `soffice`; `--timeout 900` must exceed the app's own `SUBPROCESS_TIMEOUT` (600 s);
-`--memory 4Gi` because `/tmp` is in-memory and counts against the limit; `--cpu-boost` and
-`--execution-environment gen2` cut cold start.
+vCPU and OOM `soffice`; `--timeout 900` is the outer bound and must exceed the app's own
+`SUBPROCESS_TIMEOUT` (600 s), which is what the in-process tools use; `--memory 4Gi` because
+`/tmp` is in-memory and counts against the limit; `--cpu-boost` and `--execution-environment
+gen2` cut cold start.
+
+The four worker-backed tools are different: `HEAVY_TASK_TIMEOUT_SEC=60` and
+`WORKFLOW_TIMEOUT_SEC=60` are their *whole-job* budget, because a spawned worker owns one
+killable process group. 60 s is deliberate — a 300-page DBSCAN-free PyMuPDF pass finishes well
+inside it, and the alternative (a 600 s hung worker holding the only slot) is worse than a clean
+504. Raise both together if a real corpus needs more; a 300-page redact or Markdown conversion
+is the workload to measure against.
+
+Client-side batch mode sends up to 2–3 concurrent per-file requests. With `--concurrency 1` those
+land on separate instances, so `--max-instances 2` lets one large batch occupy the whole service.
+Raise `--max-instances` (and watch CPU/memory) before advertising batch mode to multiple users.
+
+Every unhandled 500 writes its traceback with the request id to
+`/tmp/yourpdf.log` (5 MiB, 3 backups) as well as stdout, so an `X-Request-ID` from a response
+is searchable after Cloud Run rotates its own log view.
 
 **Never put `PORT` in `--set-env-vars`.** Cloud Run reserves it and the deploy fails with
 `The following reserved env names were provided: PORT`.
@@ -106,7 +122,7 @@ mutable tag, `:latest`**, overwriting the previous build. There are no per-commi
 tags: the registry holds exactly one tag per repo, and the exact bytes of every deploy live in the
 Cloud Run revision, not in a pile of tags. `--provenance=false --sbom=false` are load-bearing: a
 default buildx push produces an OCI index with an attestation entry, and Cloud Run's `mirror.gcr.io`
-rejects that layout with a misleading `Image '...' not found`. Then it pulls the tag back, runs the 36-case smoke suite inside
+rejects that layout with a misleading `Image '...' not found`. Then it pulls the tag back, runs the 46-case smoke suite inside
 the container with `--fail-on-skip` (a missing LibreOffice Impress or tessdata pack must fail here,
 not on a user's `.pptx`), and asserts the static export is in the image.
 

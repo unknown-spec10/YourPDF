@@ -17,21 +17,14 @@ from pypdf import PdfReader, PdfWriter, Transformation
 from pypdf.generic import RectangleObject
 
 from app.tasks.common import (
-    SUBPROCESS_TIMEOUT,
-    SUBPROCESS_TIMEOUT_MESSAGE,
     cleanup_paths,
-    ensure_tmp_dir,
     read_bytes,
     resolve_path,
-    resolve_paths,
-    write_bytes,
-    write_text,
 )
 
-from app.tasks.common import download_name as _download_name
+from app.tasks.common import output_filename as output_name
 logger = logging.getLogger(__name__)
 
-from app.limits import validate_render_budget  # noqa: E402  (kept beside the tasks it guards)
 
 
 
@@ -91,8 +84,8 @@ def rotate_pdf_task(file_path: str, rotation: float, original_filename: str = No
             writer.write(f)
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, ext: f"{base}_rotated{ext}"
+        download_name = output_name(
+            "rotated", original_filename, extension=".pdf"
         )
         return data, download_name
     except Exception as e:
@@ -129,8 +122,8 @@ def organize_pdf_task(file_path: str, page_order: str, original_filename: str = 
             writer.write(f)
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, ext: f"{base}_organized{ext}"
+        download_name = output_name(
+            "organized", original_filename, extension=".pdf"
         )
         return data, download_name
     except Exception as e:

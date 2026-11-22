@@ -92,7 +92,9 @@ def test_no_router_builds_a_length_delimited_response():
     offenders = [
         name
         for name, source in ROUTER_SOURCES.items()
-        if re.search(r"Response\(\s*content=", source)
+        # JSONResponse is not a file response; it may carry a Content-Length. Only a
+        # plain Response(content=...) would silently re-introduce the 32 MiB file cap.
+        if re.search(r"(?<!JSON)Response\(\s*content=", source)
     ]
     assert not offenders, f"routers returning a length-delimited response: {offenders}"
 
@@ -111,7 +113,7 @@ def test_media_types_cover_every_output_extension():
     """A missing entry silently becomes application/octet-stream on a real download."""
     expected = {
         ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff",
-        ".gif", ".svg", ".txt", ".zip", ".docx", ".pptx",
+        ".gif", ".svg", ".txt", ".md", ".zip", ".docx", ".pptx",
     }
     assert expected <= set(MEDIA_TYPES)
 
@@ -120,14 +122,81 @@ def test_media_types_cover_every_output_extension():
 
 
 def test_every_multi_file_endpoint_checks_the_aggregate_size():
-    """`/sign` was missed once: two files in one body, only per-file checks."""
-    pdf_source = ROUTER_SOURCES["pdf.py"]
-    office_source = ROUTER_SOURCES["office.py"]
+    """`/sign` was missed once: two files in one body, only per-file checks.
 
-    # merge, images-to-pdf, sign
-    assert pdf_source.count("validate_total_size(") == 3
-    # merge-docx, merge-pptx
-    assert office_source.count("validate_total_size(") == 2
+    The set is discovered from the router source rather than counted by hand, so a new
+    two-file endpoint cannot opt out by being added to a hardcoded list.
+    """
+    import ast
+
+    checked: list[str] = []
+    missing: list[str] = []
+    for name, source in ROUTER_SOURCES.items():
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            annotations = [ast.unparse(arg.annotation) for arg in node.args.args if arg.annotation]
+            is_multi = any("list[UploadFile]" in annotation for annotation in annotations) or sum(
+                annotation.count("UploadFile") for annotation in annotations
+            ) >= 2
+            if not is_multi:
+                continue
+            checked.append(f"{name}:{node.name}")
+            segment = ast.get_source_segment(source, node) or ""
+            # `validate_pdf_pair` is a validated shorthand: the assertion below proves it really
+            # performs the aggregate check, so accepting it here cannot hide a missing cap.
+            if "validate_total_size(" not in segment and "validate_pdf_pair(" not in segment:
+                missing.append(f"{name}:{node.name}")
+
+    assert not missing, f"multi-file endpoints without the aggregate cap: {missing}"
+    # merge, images-to-pdf, sign, compare/text, compare/visual, merge-docx, merge-pptx,
+    # workflow/run
+    assert len(checked) >= 8, checked
+
+    validation_source = (APP / "validation.py").read_text(encoding="utf-8")
+    pair_body = validation_source.split("def validate_pdf_pair(", 1)[1].split("\ndef ", 1)[0]
+    assert "validate_total_size(" in pair_body, "validate_pdf_pair lost the aggregate check"
+
+
+# --- every PDF upload goes through one gate -------------------------------------------
+
+
+def test_every_pdf_endpoint_uses_the_shared_upload_gate():
+    """The size→extension→magic trio was copy-pasted ~20 times and drifted once.
+
+    Written as "anything that saves a `.pdf` upload must call the gate", so a new endpoint
+    is covered the moment it exists rather than when someone remembers to add it to a list.
+    """
+    import ast
+
+    offenders: list[str] = []
+    for name, source in ROUTER_SOURCES.items():
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            segment = ast.get_source_segment(source, node) or ""
+            saves_pdf = re.search(
+                r"save_(?:upload_file|multi_upload)\([^)]*\"\.pdf\"", segment
+            )
+            if not saves_pdf:
+                continue
+            if "validate_pdf_upload(" not in segment and "validate_pdf_pair(" not in segment:
+                offenders.append(f"{name}:{node.name}")
+
+    assert not offenders, f"PDF endpoints bypassing validate_pdf_upload: {offenders}"
+
+    # The primitives stay private to `validation.py`; a router calling them directly is how
+    # the magic check went missing in the first place.
+    direct = [
+        name
+        for name, source in ROUTER_SOURCES.items()
+        if "validate_pdf_magic(" in source
+        or re.search(r'validate_extension\(\s*[^,]+,\s*\("\.pdf",\)', source)
+    ]
+    assert not direct, f"routers calling the PDF primitives directly: {direct}"
+
 
 
 # --- tasks stay out of the HTTP layer --------------------------------------------------
@@ -138,14 +207,83 @@ def test_tasks_do_not_import_the_web_framework():
 
     This is what keeps the processing layer testable without HTTP and lets the render budget be
     enforced after a DOCX is paginated.
+
+    Recursive on purpose: the original `glob("*.py")` was blind to every worker-backed
+    subpackage added since (`markdown/`, `redact/`, `compare/`, `web_to_pdf/`), which is exactly
+    where new code lands.
     """
-    offenders: list[str] = []
-    for path in sorted((APP / "tasks").glob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        if re.search(r"^\s*(from|import)\s+fastapi", source, re.MULTILINE):
-            offenders.append(path.name)
+    paths = sorted((APP / "tasks").rglob("*.py"))
+    assert len(paths) >= 30, f"task package scan found only {len(paths)} modules"
+
+    offenders = [
+        str(path.relative_to(APP))
+        for path in paths
+        if re.search(r"^\s*(from|import)\s+fastapi", path.read_text(encoding="utf-8"), re.MULTILINE)
+    ]
 
     assert not offenders, f"tasks importing fastapi: {offenders}"
+
+
+# The parent/child seam: the module that validates a request must not import the engine that
+# runs it, or the heavy native dependency leaks into the request process.
+WORKER_BOUNDARIES = [
+    (
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/redact/task.py",
+        [r"^\s*(from|import)\s+(pymupdf|fitz)\b", r"redact\.engine", r"redact import engine"],
+    ),
+    (
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/compare/task.py",
+        [
+            r"^\s*(from|import)\s+(pymupdf|fitz|numpy)\b",
+            r"compare\.engine",
+            r"compare\.visual",
+            r"compare import engine",
+            r"compare import visual",
+        ],
+    ),
+    (
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/web_to_pdf/task.py",
+        [r"^\s*(from|import)\s+weasyprint\b", r"web_to_pdf\.render", r"web_to_pdf import render"],
+    ),
+    (
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/markdown/task.py",
+        [r"^\s*(from|import)\s+(pymupdf|fitz)\b", r"markdown\.engine", r"markdown import engine"],
+    ),
+    (
+        # The workflow parent spawns a worker; the chain engine imports the other PDF tasks.
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/workflow.py",
+        [
+            r"app\.tasks\.pdf\.(compress|merge_split|ocr|transform|annotate)\b",
+            r"app\.tasks\.pdf\.workflow_engine",
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize(("parent", "child", "forbidden"), WORKER_BOUNDARIES)
+def test_worker_parents_do_not_import_the_engine(parent, child, forbidden):
+    """One table instead of four bespoke tests: a new worker adds a row, not a function."""
+    for relative in (parent, child):
+        source = (BACKEND.parent / relative).read_text(encoding="utf-8")
+        for pattern in forbidden:
+            assert not re.search(pattern, source, re.MULTILINE), f"{relative} matches {pattern}"
+
+
+def test_textlayer_stays_a_leaf_module():
+    """The three PyMuPDF engines import `textlayer`; it must not pull `app.tasks` back in.
+
+    This is the import that used to drag pdf2docx, pypdf and the OCR task into every worker
+    process just to answer "is this page a scan?".
+    """
+    source = (APP / "tasks" / "pdf" / "textlayer.py").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(from|import)\s+app\.tasks", source, re.MULTILINE)
+    assert not re.search(r"^\s*(from|import)\s+(pymupdf|fitz)\b", source, re.MULTILINE)
+
 
 
 def test_routers_do_not_return_exception_text_or_500s():

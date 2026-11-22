@@ -15,8 +15,8 @@ from app.tasks.common import (
     SUBPROCESS_TIMEOUT_MESSAGE,
     cleanup_paths,
     count_pdf_pages,
-    download_name as _download_name,
     ensure_tmp_dir,
+    output_filename as output_name,
     read_bytes,
     resolve_path,
     resolve_paths,
@@ -100,9 +100,7 @@ def merge_docx_task(file_paths: list[str], original_filename: str = None) -> tup
         merged_document.save(output_path)
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, ext: f"{base}_merged{ext}"
-        )
+        download_name = output_name("merged", original_filename, extension=".docx")
         return data, download_name
     except DomainError:
         raise
@@ -176,10 +174,8 @@ def docx_to_images_task(
             output_path = os.path.join(tmp_dir, output_filename)
             images[0].save(output_path, format=img_format.upper())
 
-            download_name = _download_name(
-                original_filename,
-                output_filename,
-                lambda base, ext: f"{base}.{img_format.lower()}",
+            download_name = output_name(
+                "image", original_filename, extension=f".{img_format.lower()}"
             )
         else:
             output_filename = f"images_{uuid.uuid4()}.zip"
@@ -193,8 +189,8 @@ def docx_to_images_task(
                     zipf.write(temp_img_path, img_name)
                     os.remove(temp_img_path)
 
-            download_name = _download_name(
-                original_filename, output_filename, lambda base, ext: f"{base}_images.zip"
+            download_name = output_name(
+                "images", original_filename, extension=".zip"
             )
 
         data = read_bytes(output_path)
@@ -226,9 +222,7 @@ def pptx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[byt
         shutil.move(generated_pdf, output_path)
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, ext: f"{base}.pdf"
-        )
+        download_name = output_name("converted", original_filename, extension=".pdf")
         return data, download_name
     except DomainError:
         raise
@@ -264,10 +258,8 @@ def pptx_to_images_task(
             output_path = os.path.join(tmp_dir, output_filename)
             images[0].save(output_path, format=img_format.upper())
 
-            download_name = _download_name(
-                original_filename,
-                output_filename,
-                lambda base, ext: f"{base}.{img_format.lower()}",
+            download_name = output_name(
+                "slide", original_filename, extension=f".{img_format.lower()}"
             )
         else:
             output_filename = f"slides_{uuid.uuid4()}.zip"
@@ -281,8 +273,8 @@ def pptx_to_images_task(
                     zipf.write(temp_img_path, img_name)
                     os.remove(temp_img_path)
 
-            download_name = _download_name(
-                original_filename, output_filename, lambda base, ext: f"{base}_slides.zip"
+            download_name = output_name(
+                "slides", original_filename, extension=".zip"
             )
 
         data = read_bytes(output_path)
@@ -331,9 +323,7 @@ def merge_pptx_task(file_paths: list[str], original_filename: str = None) -> tup
         prs1.save(output_path)
 
         data = read_bytes(output_path)
-        download_name = _download_name(
-            original_filename, output_filename, lambda base, ext: f"{base}_merged{ext}"
-        )
+        download_name = output_name("merged", original_filename, extension=".pptx")
         return data, download_name
     except DomainError:
         raise

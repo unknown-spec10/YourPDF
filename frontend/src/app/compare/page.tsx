@@ -1,0 +1,801 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  FileText,
+  GitCompareArrows,
+  Loader2,
+  RotateCcw,
+  ScanEye,
+  TextSearch,
+  X,
+} from 'lucide-react'
+
+import DropZone from '@/components/DropZone'
+import { PdfPageCanvas, usePdfDocument } from '@/components/pdf/PdfCanvasViewer'
+import ToolHeader from '@/components/tool/ToolHeader'
+import { errorMessageFor } from '@/lib/job-errors'
+import { submitJob } from '@/lib/api'
+import { clearHandoff, takeFile } from '@/lib/handoff'
+import { MAX_SOURCE_PAGES, MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_MB } from '@/lib/limits'
+import { formatBytes } from '@/lib/format'
+
+type PairStatus = 'same' | 'changed' | 'inserted' | 'deleted'
+type ViewMode = 'text' | 'visual'
+type WindowSelect = 'first' | 'first-change' | 'last-change'
+
+interface ComparePair {
+  page_a: number | null
+  page_b: number | null
+  status: PairStatus
+  diffs_a: number[][]
+  diffs_b: number[][]
+}
+
+interface CompareSummary {
+  added: number
+  removed: number
+  inserted_pages: number
+  deleted_pages: number
+}
+
+interface CompareResponse {
+  recommended_mode: 'text' | 'visual'
+  page_count_a: number
+  page_count_b: number
+  total_pairs: number
+  page_offset: number
+  page_limit: number
+  has_more: boolean
+  timed_out: boolean
+  truncated: boolean
+  summary: CompareSummary
+  pairs: ComparePair[]
+}
+
+const PAGE_WINDOW = 50
+const EMPTY_PAIRS: ComparePair[] = []
+
+function buildTextForm(fileA: File, fileB: File, offset: number): FormData {
+  const form = new FormData()
+  form.append('file_a', fileA)
+  form.append('file_b', fileB)
+  form.append('page_offset', String(offset))
+  form.append('page_limit', String(PAGE_WINDOW))
+  return form
+}
+
+function changeIndex(pairs: ComparePair[], start: number, step: 1 | -1): number | null {
+  for (let index = start; index >= 0 && index < pairs.length; index += step) {
+    if (pairs[index].status !== 'same') return index
+  }
+  return null
+}
+
+function comparableIndex(pairs: ComparePair[], start: number, step: 1 | -1): number | null {
+  for (let index = start; index >= 0 && index < pairs.length; index += step) {
+    if (pairs[index].page_a != null && pairs[index].page_b != null) return index
+  }
+  return null
+}
+
+function selectedIndex(pairs: ComparePair[], select: WindowSelect): number {
+  if (!pairs.length) return 0
+  if (select === 'first') return 0
+  if (select === 'first-change') return changeIndex(pairs, 0, 1) ?? 0
+  return changeIndex(pairs, pairs.length - 1, -1) ?? pairs.length - 1
+}
+
+function rectStyle(rect: number[]) {
+  return {
+    left: `${rect[0] * 100}%`,
+    top: `${rect[1] * 100}%`,
+    width: `${(rect[2] - rect[0]) * 100}%`,
+    height: `${(rect[3] - rect[1]) * 100}%`,
+  }
+}
+
+function UploadSlot({
+  label,
+  hint,
+  file,
+  onFile,
+  onClear,
+}: {
+  label: string
+  hint: string
+  file: File | null
+  onFile: (file: File) => void
+  onClear: () => void
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <div>
+        <p className="text-[13px] font-semibold">{label}</p>
+        <p className="mt-0.5 text-[11px] text-muted">{hint}</p>
+      </div>
+      {file ? (
+        <div className="flex h-full min-h-[132px] items-center gap-3 rounded-xl border border-card-border bg-surface px-3 py-3 shadow-sm">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
+            <FileText className="h-5 w-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium">{file.name}</p>
+            <p className="mt-0.5 font-mono text-[11px] tabular-nums text-muted">
+              {formatBytes(file.size)}
+            </p>
+          </div>
+          <label className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-border px-2.5 text-[11px] font-semibold text-muted hover:bg-surface-2 hover:text-foreground">
+            Replace
+            <input
+              type="file"
+              accept="application/pdf,.pdf"
+              className="hidden"
+              onChange={(event) => {
+                const next = event.target.files?.[0]
+                if (next) onFile(next)
+                event.target.value = ''
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            onClick={onClear}
+            aria-label={`Remove ${label}`}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-danger-subtle hover:text-danger"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      ) : (
+        <DropZone
+          onFileAccepted={onFile}
+          accept={{ 'application/pdf': ['.pdf'] }}
+          placeholderText={`Drop ${label.toLowerCase()} here`}
+        />
+      )}
+    </div>
+  )
+}
+
+export default function ComparePage() {
+  const [fileA, setFileA] = useState<File | null>(null)
+  const [fileB, setFileB] = useState<File | null>(null)
+  const [result, setResult] = useState<CompareResponse | null>(null)
+  const [activePair, setActivePair] = useState(0)
+  const [mode, setMode] = useState<ViewMode>('text')
+  const [recommendedVisual, setRecommendedVisual] = useState(false)
+  const [zoom, setZoom] = useState(0.85)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [visual, setVisual] = useState<{ url: string; percent: number } | null>(null)
+  const [visualLoading, setVisualLoading] = useState(false)
+  const [visualError, setVisualError] = useState<string | null>(null)
+  const scrollerRef = useRef<HTMLDivElement>(null)
+  const visualUrlRef = useRef<string | null>(null)
+
+  const documentA = usePdfDocument(fileA)
+  const documentB = usePdfDocument(fileB)
+
+  const pairs = result?.pairs ?? EMPTY_PAIRS
+  const active = pairs[activePair] ?? null
+  const activePageA = active?.page_a ?? null
+  const activePageB = active?.page_b ?? null
+  const totalSize = (fileA?.size ?? 0) + (fileB?.size ?? 0)
+  const overBudget = totalSize > MAX_TOTAL_UPLOAD_BYTES
+  const canCompare = Boolean(fileA && fileB && !overBudget && !loading)
+
+  const diffsA = useMemo(() => {
+    const map = new Map<number, number[][]>()
+    for (const pair of pairs) {
+      if (pair.page_a != null) map.set(pair.page_a, pair.diffs_a)
+    }
+    return map
+  }, [pairs])
+
+  const diffsB = useMemo(() => {
+    const map = new Map<number, number[][]>()
+    for (const pair of pairs) {
+      if (pair.page_b != null) map.set(pair.page_b, pair.diffs_b)
+    }
+    return map
+  }, [pairs])
+
+  const renderOverlayA = useCallback(
+    (pageIndex: number) => (
+      <>
+        {(diffsA.get(pageIndex) ?? []).map((rect, index) => (
+          <div
+            key={index}
+            className="absolute border-[1.5px] border-removed bg-removed"
+            style={rectStyle(rect)}
+          />
+        ))}
+      </>
+    ),
+    [diffsA],
+  )
+
+  const renderOverlayB = useCallback(
+    (pageIndex: number) => (
+      <>
+        {(diffsB.get(pageIndex) ?? []).map((rect, index) => (
+          <div
+            key={index}
+            className="absolute border-[1.5px] border-added bg-added"
+            style={rectStyle(rect)}
+          />
+        ))}
+      </>
+    ),
+    [diffsB],
+  )
+
+  const resetComparison = useCallback(() => {
+    setResult(null)
+    setActivePair(0)
+    setMode('text')
+    setRecommendedVisual(false)
+    setError(null)
+    setNotice(null)
+    setVisual(null)
+    setVisualError(null)
+  }, [])
+
+  const chooseFileA = useCallback(
+    (file: File) => {
+      setFileA(file)
+      resetComparison()
+    },
+    [resetComparison],
+  )
+
+  const chooseFileB = useCallback(
+    (file: File) => {
+      setFileB(file)
+      resetComparison()
+    },
+    [resetComparison],
+  )
+
+  const handleReset = useCallback(() => {
+    setFileA(null)
+    setFileB(null)
+    resetComparison()
+    void clearHandoff('/compare')
+  }, [resetComparison])
+
+  const runCompare = useCallback(
+    async (
+      offset: number,
+      select: WindowSelect,
+      applyRecommendation = false,
+    ): Promise<CompareResponse | null> => {
+      if (!fileA || !fileB) return null
+      setLoading(true)
+      setError(null)
+      setNotice(null)
+      try {
+        const response = await submitJob(
+          '/api/compare/text',
+          buildTextForm(fileA, fileB, offset),
+        )
+        if (!response.ok) {
+          setError(await errorMessageFor(response))
+          return null
+        }
+        const body = (await response.json()) as CompareResponse
+        setResult(body)
+        setActivePair(selectedIndex(body.pairs, select))
+        setRecommendedVisual(body.recommended_mode === 'visual')
+        setNotice(response.headers.get('x-job-notice'))
+        if (applyRecommendation) {
+          setMode(body.recommended_mode === 'visual' ? 'visual' : 'text')
+        }
+        return body
+      } catch {
+        setError('Could not reach the server. Check your connection and try again.')
+        return null
+      } finally {
+        setLoading(false)
+      }
+    },
+    [fileA, fileB],
+  )
+
+  const handleCompare = useCallback(() => {
+    void runCompare(0, 'first', true)
+  }, [runCompare])
+
+  const goChange = useCallback(
+    async (direction: 1 | -1) => {
+      if (!result || loading) return
+      const found = changeIndex(result.pairs, activePair + direction, direction)
+      if (found !== null) {
+        setActivePair(found)
+        return
+      }
+      if (!result.has_more || result.timed_out || !result.pairs.length) return
+      const nextOffset =
+        direction > 0
+          ? result.page_offset + result.pairs.length
+          : Math.max(0, result.page_offset - PAGE_WINDOW)
+      await runCompare(nextOffset, direction > 0 ? 'first-change' : 'last-change')
+    },
+    [activePair, loading, result, runCompare],
+  )
+
+  const goComparable = useCallback(() => {
+    if (!result) return
+    const next =
+      comparableIndex(result.pairs, activePair + 1, 1) ??
+      comparableIndex(result.pairs, activePair - 1, -1)
+    if (next !== null) setActivePair(next)
+  }, [activePair, result])
+
+  // A file dropped on the Compare card is stashed before navigation; put it in the
+  // Original slot. The user still has to choose the Modified file.
+  useEffect(() => {
+    let cancelled = false
+    void takeFile('/compare').then((handed) => {
+      if (!cancelled && handed) {
+        setFileA(handed)
+        resetComparison()
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [resetComparison])
+
+  // Keep the active pair in view. One scroll container holds both columns, so the panes
+  // cannot drift apart the way two independent scrollports would.
+  useEffect(() => {
+    const container = scrollerRef.current
+    if (!container || !result) return
+    const row = container.querySelector<HTMLElement>(`[data-pair-index="${activePair}"]`)
+    if (!row) return
+    const top =
+      row.getBoundingClientRect().top -
+      container.getBoundingClientRect().top +
+      container.scrollTop
+    container.scrollTop = Math.max(0, top - 8)
+  }, [activePair, result])
+
+  // Visual mode compares one page pair at a time. Revoke the previous object URL so the
+  // browser does not retain every diff image for the life of the page.
+  useEffect(() => {
+    if (visualUrlRef.current) {
+      URL.revokeObjectURL(visualUrlRef.current)
+      visualUrlRef.current = null
+    }
+    setVisual(null)
+    setVisualError(null)
+
+    const pageA = activePageA
+    const pageB = activePageB
+    if (mode !== 'visual' || !fileA || !fileB || pageA == null || pageB == null) {
+      setVisualLoading(false)
+      return
+    }
+
+    let cancelled = false
+    // This effect supersedes its own previous request; it must never abort a job another part
+    // of the page (or another page) started, which the module-level `cancelActiveJob` did.
+    const controller = new AbortController()
+    setVisualLoading(true)
+    const form = new FormData()
+    form.append('file_a', fileA)
+    form.append('file_b', fileB)
+    form.append('page_a', String(pageA))
+    form.append('page_b', String(pageB))
+
+    void submitJob('/api/compare/visual', form, controller.signal)
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await errorMessageFor(response))
+        const blob = await response.blob()
+        if (cancelled) return
+        const url = URL.createObjectURL(blob)
+        visualUrlRef.current = url
+        setVisual({
+          url,
+          percent: Number(response.headers.get('x-changed-percent') ?? '0'),
+        })
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) {
+          setVisualError(
+            reason instanceof Error ? reason.message : 'Could not render the visual diff.',
+          )
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setVisualLoading(false)
+      })
+
+    return () => {
+      cancelled = true
+      // A page change supersedes the diff still in flight. Abort only *this* request: the
+      // backend is single-request, so a stale render must not be queued, but a different job
+      // must not be cancelled by another component's cleanup.
+      controller.abort()
+      if (visualUrlRef.current) {
+        URL.revokeObjectURL(visualUrlRef.current)
+        visualUrlRef.current = null
+      }
+    }
+  }, [mode, fileA, fileB, activePageA, activePageB])
+
+  // A visual diff needs a page on both sides. If the user lands on an inserted/deleted
+  // page, move to the nearest comparable pair instead of showing an empty canvas.
+  useEffect(() => {
+    if (mode !== 'visual' || !active) return
+    if (active.page_a != null && active.page_b != null) return
+    const next =
+      comparableIndex(pairs, activePair + 1, 1) ??
+      comparableIndex(pairs, activePair - 1, -1)
+    if (next !== null) setActivePair(next)
+  }, [mode, active, activePair, pairs])
+
+  const jobNotice =
+    notice ??
+    (result?.timed_out
+      ? 'Comparison stopped early; showing partial results.'
+      : result?.truncated
+        ? 'Some change highlights were omitted because there were too many.'
+        : null)
+
+  const windowLabel = result
+    ? result.total_pairs > result.pairs.length
+      ? `Pairs ${result.page_offset + 1}–${result.page_offset + result.pairs.length} of ${result.total_pairs}`
+      : `${result.total_pairs} page pair${result.total_pairs === 1 ? '' : 's'}`
+    : ''
+
+  return (
+    <div
+      className={`mx-auto w-full min-w-0 flex-1 px-4 py-6 sm:px-6 sm:py-10 ${
+        result ? 'max-w-[1600px]' : 'max-w-3xl'
+      }`}
+    >
+      <ToolHeader
+        icon={<GitCompareArrows className="h-5 w-5" />}
+        title="Compare PDF"
+        subtitle="See exactly which words and pixels changed between two versions of a PDF."
+      />
+
+      {!result && (
+        <div className="flex flex-col gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <UploadSlot
+              label="Original PDF"
+              hint="The version before the edits"
+              file={fileA}
+              onFile={chooseFileA}
+              onClear={() => {
+                setFileA(null)
+                resetComparison()
+              }}
+            />
+            <UploadSlot
+              label="Modified PDF"
+              hint="The version after the edits"
+              file={fileB}
+              onFile={chooseFileB}
+              onClear={() => {
+                setFileB(null)
+                resetComparison()
+              }}
+            />
+          </div>
+
+          <div className="rounded-xl border border-border bg-surface px-3 py-2.5 text-[11px] leading-relaxed text-muted">
+            Both files together must stay under {MAX_TOTAL_UPLOAD_MB} MB (about 15 MB each),
+            with up to {MAX_SOURCE_PAGES} pages per document. The Modified file is never
+            written to disk in the browser.
+          </div>
+
+          {fileA && fileB && (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3 py-2 text-[11px]">
+              <span className="font-mono tabular-nums text-muted">
+                {formatBytes(fileA.size)} + {formatBytes(fileB.size)} ={' '}
+                <span className={overBudget ? 'font-semibold text-danger' : 'text-foreground'}>
+                  {formatBytes(totalSize)}
+                </span>
+              </span>
+              <span className="text-muted">of {MAX_TOTAL_UPLOAD_MB} MB</span>
+            </div>
+          )}
+
+          {overBudget && (
+            <p className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                These files total {formatBytes(totalSize)}, over the {MAX_TOTAL_UPLOAD_MB} MB
+                limit for one request. Use smaller versions or split the documents.
+              </span>
+            </p>
+          )}
+
+          {error && (
+            <p className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{error}</span>
+            </p>
+          )}
+
+          <button
+            type="button"
+            onClick={handleCompare}
+            disabled={!canCompare}
+            className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {loading ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <GitCompareArrows className="h-4 w-4" />
+            )}
+            {loading ? 'Comparing…' : 'Compare PDFs'}
+          </button>
+          <p className="text-center text-[11px] text-muted">
+            Text Diff compares words and page order. Visual Diff compares rendered pixels at
+            150 DPI.
+          </p>
+        </div>
+      )}
+
+      {result && (
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-card-border bg-surface px-3 py-2 shadow-sm">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <span className="font-semibold text-success">+{result.summary.added} added</span>
+              <span className="font-semibold text-danger">-{result.summary.removed} removed</span>
+              {result.summary.inserted_pages > 0 && (
+                <span className="text-muted">
+                  {result.summary.inserted_pages} inserted page
+                  {result.summary.inserted_pages === 1 ? '' : 's'}
+                </span>
+              )}
+              {result.summary.deleted_pages > 0 && (
+                <span className="text-muted">
+                  {result.summary.deleted_pages} deleted page
+                  {result.summary.deleted_pages === 1 ? '' : 's'}
+                </span>
+              )}
+              <span className="font-mono text-[10px] text-muted">{windowLabel}</span>
+            </div>
+
+            <div className="ml-auto flex items-center gap-1">
+              <button
+                type="button"
+                aria-label="Previous change"
+                onClick={() => void goChange(-1)}
+                disabled={loading}
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-border hover:bg-surface-2 disabled:opacity-40"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-[72px] text-center font-mono text-[10px] tabular-nums text-muted">
+                {activePair + 1} / {pairs.length || 0}
+              </span>
+              <button
+                type="button"
+                aria-label="Next change"
+                onClick={() => void goChange(1)}
+                disabled={loading}
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-border hover:bg-surface-2 disabled:opacity-40"
+              >
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex gap-1 rounded-xl border border-border bg-surface p-1">
+              <button
+                type="button"
+                aria-pressed={mode === 'text'}
+                onClick={() => setMode('text')}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold ${
+                  mode === 'text' ? 'bg-surface-2 text-foreground' : 'text-muted hover:text-foreground'
+                }`}
+              >
+                <TextSearch className="h-3.5 w-3.5" />
+                Text Diff
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === 'visual'}
+                onClick={() => setMode('visual')}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold ${
+                  mode === 'visual' ? 'bg-surface-2 text-foreground' : 'text-muted hover:text-foreground'
+                }`}
+              >
+                <ScanEye className="h-3.5 w-3.5" />
+                Visual Diff
+              </button>
+            </div>
+
+            {mode === 'text' && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Zoom out"
+                  onClick={() => setZoom((value) => Math.max(0.5, Number((value - 0.1).toFixed(2))))}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface text-sm font-semibold"
+                >
+                  −
+                </button>
+                <span className="inline-flex h-8 min-w-12 items-center justify-center rounded-lg border border-border bg-surface px-2 font-mono text-xs">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  aria-label="Zoom in"
+                  onClick={() => setZoom((value) => Math.min(1.5, Number((value + 0.1).toFixed(2))))}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface text-sm font-semibold"
+                >
+                  +
+                </button>
+              </div>
+            )}
+
+            <span className="font-mono text-[10px] tabular-nums text-muted">
+              {active?.page_a != null ? `p${active.page_a + 1}` : '—'} vs{' '}
+              {active?.page_b != null ? `p${active.page_b + 1}` : '—'}
+            </span>
+
+            <button
+              type="button"
+              onClick={handleReset}
+              className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[11px] font-semibold text-muted hover:bg-surface-2 hover:text-foreground"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Start over
+            </button>
+          </div>
+
+          {recommendedVisual && mode === 'visual' && (
+            <p className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-xs font-medium text-warning">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>Scanned PDF detected — switched to Visual Diff.</span>
+            </p>
+          )}
+
+          {jobNotice && (
+            <p className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-xs font-medium text-warning">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{jobNotice}</span>
+            </p>
+          )}
+
+          {mode === 'text' ? (
+            <div className="min-w-0">
+              <div className="mb-2 grid grid-cols-2 gap-2 text-[11px] font-semibold">
+                <span className="truncate text-muted">Original · {fileA?.name}</span>
+                <span className="truncate text-muted">Modified · {fileB?.name}</span>
+              </div>
+              <div
+                ref={scrollerRef}
+                className="max-h-[68vh] overflow-x-hidden overflow-y-auto rounded-xl border border-card-border bg-surface-2/40 p-2"
+              >
+                <div className="flex flex-col gap-2">
+                  {pairs.map((pair, index) => (
+                    <div
+                      key={`${index}-${pair.page_a}-${pair.page_b}`}
+                      data-pair-index={index}
+                      onClick={() => setActivePair(index)}
+                      className={`grid grid-cols-2 gap-2 rounded-lg p-1 transition-shadow ${
+                        index === activePair ? 'ring-2 ring-ring' : ''
+                      }`}
+                    >
+                      <div className="min-w-0 overflow-x-auto">
+                        {pair.page_a != null ? (
+                          documentA.doc ? (
+                            <PdfPageCanvas
+                              doc={documentA.doc}
+                              pageIndex={pair.page_a}
+                              scale={zoom}
+                              mode="idle"
+                              renderOverlay={renderOverlayA}
+                            />
+                          ) : (
+                            <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                              Loading original PDF…
+                            </div>
+                          )
+                        ) : (
+                          <div className="mb-4 flex h-full min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                            Page exists only in the Modified PDF
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0 overflow-x-auto">
+                        {pair.page_b != null ? (
+                          documentB.doc ? (
+                            <PdfPageCanvas
+                              doc={documentB.doc}
+                              pageIndex={pair.page_b}
+                              scale={zoom}
+                              mode="idle"
+                              renderOverlay={renderOverlayB}
+                            />
+                          ) : (
+                            <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                              Loading modified PDF…
+                            </div>
+                          )
+                        ) : (
+                          <div className="mb-4 flex h-full min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                            Page exists only in the Original PDF
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {documentA.error && (
+                <p className="mt-2 text-xs text-danger">Original PDF: {documentA.error}</p>
+              )}
+              {documentB.error && (
+                <p className="mt-2 text-xs text-danger">Modified PDF: {documentB.error}</p>
+              )}
+            </div>
+          ) : (
+            <div className="min-w-0 rounded-xl border border-card-border bg-surface p-3 shadow-sm">
+              {active == null || active.page_a == null || active.page_b == null ? (
+                <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
+                  <p className="text-sm font-semibold">Visual Diff needs a page on both sides</p>
+                  <p className="max-w-md text-xs text-muted">
+                    This aligned pair exists in only one document. Text Diff shows which side
+                    the page belongs to.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={goComparable}
+                    className="inline-flex h-9 items-center rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground"
+                  >
+                    Next comparable page
+                  </button>
+                </div>
+              ) : visualLoading ? (
+                <div className="flex min-h-[240px] items-center justify-center gap-2 text-xs text-muted">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Rendering page {active.page_a + 1} at 150 DPI…
+                </div>
+              ) : visualError ? (
+                <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
+                  <p className="text-sm font-semibold text-danger">Visual diff failed</p>
+                  <p className="max-w-md text-xs text-muted">{visualError}</p>
+                </div>
+              ) : visual ? (
+                <div>
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="text-muted">
+                      Original p{active.page_a + 1} vs Modified p{active.page_b + 1}
+                    </span>
+                    <span className="rounded-full bg-accent-subtle px-2 py-0.5 font-mono text-[10px] font-semibold text-accent">
+                      {visual.percent.toFixed(2)}% changed
+                    </span>
+                  </div>
+                  <div className="max-h-[66vh] overflow-auto rounded-lg border border-border bg-white">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={visual.url}
+                      alt={`Visual diff of page ${active.page_a + 1} and page ${active.page_b + 1}`}
+                      className="mx-auto block max-w-full"
+                    />
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

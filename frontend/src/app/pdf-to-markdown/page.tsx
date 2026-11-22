@@ -1,0 +1,336 @@
+'use client'
+
+import { useState } from 'react'
+import { useRouter } from 'next/navigation'
+import {
+  AlertTriangle,
+  Check,
+  Code2,
+  Copy,
+  Download,
+  Eye,
+  FileText,
+  RefreshCw,
+} from 'lucide-react'
+
+import MarkdownPreview from '@/components/markdown/MarkdownPreview'
+import ToolShell from '@/components/tool/ToolShell'
+import { useFileJob } from '@/hooks/useFileJob'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import { outputFileName } from '@/lib/filenames'
+import { stashFile } from '@/lib/handoff'
+import { BATCH_CONCURRENCY, MAX_SOURCE_PAGES } from '@/lib/limits'
+import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import PdfFirstPage from '@/components/pdf/PdfFirstPage'
+
+type PdfToMarkdownArgs = {
+  file: File
+  pages: string
+  include_images: boolean
+  page_separators: boolean
+}
+
+const submitter = ({ file, pages, include_images, page_separators }: PdfToMarkdownArgs) =>
+  submitJob(
+    '/api/pdf-to-markdown',
+    buildSingleFileFormData(file, { pages, include_images, page_separators }),
+  )
+
+export default function PdfToMarkdownPage() {
+  const router = useRouter()
+  const [file, setFile] = useState<File | null>(null)
+  const [pages, setPages] = useState('all')
+  const [includeImages, setIncludeImages] = useState(false)
+  const [pageSeparators, setPageSeparators] = useState(true)
+  const [tab, setTab] = useState<'preview' | 'raw'>('preview')
+  const [copied, setCopied] = useState(false)
+
+  const fileUrl = useObjectUrl(file)
+
+  const job = useFileJob<PdfToMarkdownArgs>(submitter)
+  const markdown = typeof job.data?.markdown === 'string' ? job.data.markdown : ''
+  const scannedPages = Array.isArray(job.data?.scanned_pages) ? job.data.scanned_pages : []
+  const warnings = Array.isArray(job.data?.warnings) ? job.data.warnings : []
+  const isJsonResult = job.isDone && typeof job.data?.markdown === 'string'
+  const hasText = markdown.trim().length > 0
+
+  const handleSubmit = async () => {
+    if (!file) return
+    setCopied(false)
+    setTab('preview')
+    await job.submit({
+      file,
+      pages: pages.trim() || 'all',
+      include_images: includeImages,
+      page_separators: pageSeparators,
+    })
+  }
+
+  const handleReset = () => {
+    setFile(null)
+    setCopied(false)
+    setTab('preview')
+    job.reset()
+  }
+
+  const handleCopy = async () => {
+    if (!markdown) return
+    await navigator.clipboard.writeText(markdown)
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 2000)
+  }
+
+  const handleDownloadMarkdown = () => {
+    if (!markdown) return
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = outputFileName('markdown', file?.name, '.md')
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 0)
+  }
+
+  const handleOcrHandoff = async () => {
+    if (!file) return
+    await stashFile('/ocr', file)
+    router.push('/ocr')
+  }
+
+  const result = isJsonResult ? (
+    <div className="mx-auto w-full max-w-4xl min-w-0 text-left">
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h3 className="text-xl font-bold">Markdown ready</h3>
+          <p className="mt-1 font-mono text-[11px] tabular-nums text-muted">
+            {job.data?.page_count ?? 0} pages &bull; {job.data?.word_count ?? 0} words
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleCopy}
+            disabled={!hasText}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold transition-colors hover:bg-surface-2 disabled:opacity-50 cursor-pointer"
+          >
+            {copied ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
+            <span>{copied ? 'Copied' : 'Copy Markdown'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadMarkdown}
+            disabled={!hasText}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold transition-colors hover:bg-surface-2 disabled:opacity-50 cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>Download .md</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleReset}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold transition-colors hover:bg-surface-2 cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Start over</span>
+          </button>
+        </div>
+      </div>
+
+      {scannedPages.length > 0 && (
+        <div className="mb-3 flex flex-col gap-2 rounded-xl border border-warning/40 bg-warning-subtle px-3 py-2.5 text-left text-xs text-warning">
+          <span className="flex items-start gap-2 font-medium">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>
+              {hasText ? 'Some pages have no text layer: ' : 'No selectable text found on: '}
+              {scannedPages.map((page) => page + 1).join(', ')}
+              {hasText ? '. Run OCR first for those pages.' : '. Run OCR PDF first.'}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={handleOcrHandoff}
+            className="inline-flex h-8 w-fit items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover cursor-pointer"
+          >
+            <FileText className="h-3.5 w-3.5" />
+            <span>Run OCR first</span>
+          </button>
+        </div>
+      )}
+
+      {warnings.includes('LEGACY_INDIC_FONT') && (
+        <div className="mb-3 flex flex-col gap-2 rounded-xl border border-warning/40 bg-warning-subtle px-3 py-2.5 text-left text-xs text-warning">
+          <span className="flex items-start gap-2 font-medium">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>
+              Legacy non-Unicode Indic font detected; extracted text may appear garbled. Run OCR
+              with Hindi or Bengali to get a searchable Unicode layer.
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={handleOcrHandoff}
+            className="inline-flex h-8 w-fit items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover cursor-pointer"
+          >
+            <FileText className="h-3.5 w-3.5" />
+            <span>Open OCR PDF</span>
+          </button>
+        </div>
+      )}
+
+      {hasText ? (
+        <div className="overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm">
+          <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2" role="tablist">
+            <div className="flex gap-1">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'preview'}
+                onClick={() => setTab('preview')}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                  tab === 'preview' ? 'bg-surface-2 text-foreground' : 'text-muted hover:text-foreground'
+                }`}
+              >
+                <Eye className="h-3.5 w-3.5" />
+                Rendered
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'raw'}
+                onClick={() => setTab('raw')}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                  tab === 'raw' ? 'bg-surface-2 text-foreground' : 'text-muted hover:text-foreground'
+                }`}
+              >
+                <Code2 className="h-3.5 w-3.5" />
+                Raw
+              </button>
+            </div>
+            {warnings.length > 0 && (
+              <span className="truncate font-mono text-[10px] text-warning">{warnings.join(', ')}</span>
+            )}
+          </div>
+          <div className="max-h-[60vh] overflow-y-auto p-4">
+            {tab === 'preview' ? (
+              <MarkdownPreview markdown={markdown} />
+            ) : (
+              <pre
+                data-testid="markdown-raw"
+                className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground"
+              >
+                {markdown}
+              </pre>
+            )}
+          </div>
+        </div>
+      ) : (
+        <p className="rounded-xl border border-border bg-surface px-4 py-6 text-center text-sm text-muted">
+          This document has no selectable text. Run OCR PDF, then convert again.
+        </p>
+      )}
+    </div>
+  ) : undefined
+
+  return (
+    <ToolShell
+      icon={<FileText className="h-5 w-5" />}
+      title="PDF to Markdown"
+      subtitle="Turn PDFs into clean Markdown with headings, lists, tables, and optional images."
+      accept={{ 'application/pdf': ['.pdf'] }}
+      file={file}
+      onFileAccepted={setFile}
+      supportsBatch
+      batch={{
+        endpoint: '/api/pdf-to-markdown',
+        buildFormData: (forFile) =>
+          buildSingleFileFormData(forFile, {
+            pages: pages.trim() || 'all',
+            include_images: includeImages,
+            page_separators: pageSeparators,
+          }),
+        concurrency: BATCH_CONCURRENCY,
+        operation: 'markdown',
+        jsonName: (forFile) => outputFileName('markdown', forFile.name, '.md'),
+      }}
+      onReset={handleReset}
+      onRetry={job.reset}
+      replaceAccept="application/pdf,.pdf"
+      fileMeta={`${pages || 'all'} pages${includeImages ? ' · images in ZIP' : ''}`}
+      job={job}
+      onSubmit={handleSubmit}
+      submitLabel="Convert to Markdown"
+      submitHint="Scanned PDFs need OCR first. Markdown preview is available when images are not bundled."
+      dropzoneHint={`Up to ${MAX_SOURCE_PAGES} pages. Use a page range for large documents.`}
+      busyMessage="Extracting text, tables, and structure..."
+      doneTitle="Markdown ready!"
+      doneBody={
+        includeImages
+          ? 'Your Markdown and images are packaged in a ZIP. Download it below.'
+          : 'Your Markdown is ready to copy or download.'
+      }
+      downloadLabel="Download .zip"
+      doneContent={result}
+      errorTitle="Conversion Failed"
+      settings={
+        <div className="flex flex-col gap-3">
+          <span className="text-[13px] font-semibold">01 - Conversion settings</span>
+
+          <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
+            <span>Page range</span>
+            <input
+              type="text"
+              value={pages}
+              onChange={(event) => setPages(event.target.value)}
+              placeholder="all, or 1-3, 5"
+              className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted/70 focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 rounded-lg border border-border bg-background px-3 py-2.5 text-xs font-medium">
+            <span>
+              Include images
+              <span className="mt-0.5 block font-normal text-muted">Returns a ZIP download.</span>
+            </span>
+            <input
+              type="checkbox"
+              checked={includeImages}
+              onChange={(event) => setIncludeImages(event.target.checked)}
+              className="h-4 w-4 accent-[var(--accent-signal)]"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 rounded-lg border border-border bg-background px-3 py-2.5 text-xs font-medium">
+            <span>
+              Page separators
+              <span className="mt-0.5 block font-normal text-muted">Insert --- between pages.</span>
+            </span>
+            <input
+              type="checkbox"
+              checked={pageSeparators}
+              onChange={(event) => setPageSeparators(event.target.checked)}
+              className="h-4 w-4 accent-[var(--accent-signal)]"
+            />
+          </label>
+        </div>
+      }
+      preview={{
+        title: '02 - Source preview',
+        aside: 'page 1',
+        children: (
+          <div className={PREVIEW_PANE_CLASS}>
+
+              <PdfFirstPage url={fileUrl} />
+            <p className="mt-2.5 text-center text-xs text-muted">
+              {includeImages
+                ? 'Images are extracted into the downloaded ZIP; preview is text-only.'
+                : 'Markdown is previewed after conversion.'}
+            </p>
+          </div>
+        ),
+      }}
+    />
+  )
+}

@@ -1,13 +1,15 @@
 """PDF route handlers (synchronous in-request processing)."""
 import logging
-import os
 
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+from fastapi import APIRouter, UploadFile, File, Form
+from fastapi.responses import JSONResponse
 
 from app.http_io import file_response
-from app.errors import InvalidRequest
-from app.limits import validate_total_size
+from app.errors import DomainError, InvalidRequest
+from app import notices
+from app.limits import UploadTooLarge, validate_total_size, WEB_CONTENT_MAX_MB
 from app.pdf_security import protect_pdf_bytes, unlock_pdf_bytes
+from app.tasks.common import output_filename
 from app.tasks import (
     compress_pdf_task,
     merge_pdfs_task,
@@ -21,11 +23,34 @@ from app.tasks import (
     organize_pdf_task,
     watermark_pdf_task,
     add_page_numbers_task,
+    apply_redaction_task,
+    compare_text_task,
+    compare_visual_task,
+    detect_pii_task,
+    html_to_pdf_task,
+    markdown_to_pdf_task,
     ocr_pdf_task,
+    pdf_to_markdown_task,
     sign_pdf_task,
+    workflow_task,
+)
+from app.tasks.pdf.markdown.warnings import notice_for
+from app.tasks.pdf.ocr_languages import validate_ocr_language
+from app.tasks.pdf.redact.pii import parse_hex_color
+from app.tasks.pdf.redact.spec import parse_categories, parse_redactions
+from app.tasks.pdf.web_to_pdf import presets as web_presets
+from app.tasks.pdf.workflow_spec import (
+    validate_files_for_steps as validate_workflow_files,
+    validate_steps as validate_workflow_steps,
 )
 from app.uploads import save_multi_upload, save_upload_file, save_uploaded_image
-from app.validation import validate_dpi, validate_extension, validate_file_size
+from app.validation import (
+    validate_dpi,
+    validate_extension,
+    validate_file_size,
+    validate_pdf_pair,
+    validate_pdf_upload,
+)
 from app.pdf_signatures import signature_headers, signature_headers_bytes
 
 logger = logging.getLogger(__name__)
@@ -33,21 +58,245 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+@router.post("/redact/detect-pii")
+def redact_detect_pii(
+    file: UploadFile = File(...),
+    categories: str = Form("[]"),
+    custom_terms: str = Form("[]"),
+):
+    categories, custom_terms = parse_categories(categories, custom_terms)
+    validate_pdf_upload(file)
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = detect_pii_task(
+        relative_path,
+        categories=categories,
+        custom_terms=custom_terms,
+    )
+    headers = {}
+    if result.timed_out:
+        headers = notices.headers(notices.PII_SCAN_TIMED_OUT)
+    elif result.truncated:
+        headers = notices.headers(notices.PII_TRUNCATED)
+    return JSONResponse(
+        content={
+            "page_count": result.page_count,
+            "scanned_pages": result.scanned_pages,
+            "matches": result.matches,
+            "truncated": result.truncated,
+            "timed_out": result.timed_out,
+        },
+        headers=headers,
+    )
+
+
+@router.post("/redact/apply")
+def redact_apply(
+    file: UploadFile = File(...),
+    redactions: str = Form(...),
+    strip_metadata: bool = Form(True),
+    fill_color: str = Form("#000000"),
+):
+    parsed_redactions = parse_redactions(redactions)
+    try:
+        parse_hex_color(fill_color)
+    except ValueError as exc:
+        raise InvalidRequest(str(exc)) from exc
+
+    validate_pdf_upload(file)
+
+    relative_path = save_upload_file(file, ".pdf")
+    # Computed before the task runs (it deletes its input in a finally block); path-based, so
+    # the 30 MB upload is not held in RAM across the worker call.
+    sig_headers = signature_headers(relative_path)
+    result = apply_redaction_task(
+        relative_path,
+        redactions=parsed_redactions,
+        strip_metadata=strip_metadata,
+        fill_color=fill_color,
+        original_filename=file.filename,
+    )
+    headers = dict(sig_headers)
+    return file_response(result.data, result.download_name, headers=headers)
+
+
+@router.post("/compare/text")
+def compare_text(
+    file_a: UploadFile = File(...),
+    file_b: UploadFile = File(...),
+    page_offset: int = Form(0),
+    page_limit: int = Form(50),
+):
+    validate_pdf_pair(file_a, file_b)
+
+    if page_offset < 0:
+        raise InvalidRequest("page_offset must be 0 or greater.")
+    if not (1 <= page_limit <= 50):
+        raise InvalidRequest("page_limit must be between 1 and 50.")
+
+    saved_paths = save_multi_upload([file_a, file_b], ".pdf", prefix="compare")
+    result = compare_text_task(
+        saved_paths[0],
+        saved_paths[1],
+        page_offset=page_offset,
+        page_limit=page_limit,
+    )
+
+    headers = {}
+    if result.timed_out:
+        headers = notices.headers(notices.COMPARE_TIMED_OUT)
+    elif result.body.get("truncated"):
+        headers = notices.headers(notices.COMPARE_TRUNCATED)
+
+    return JSONResponse(content=result.body, headers=headers)
+
+
+@router.post("/compare/visual")
+def compare_visual(
+    file_a: UploadFile = File(...),
+    file_b: UploadFile = File(...),
+    page_a: int = Form(...),
+    page_b: int = Form(...),
+):
+    validate_pdf_pair(file_a, file_b)
+
+    if page_a < 0 or page_b < 0:
+        raise InvalidRequest("Page numbers must be 0 or greater.")
+
+    saved_paths = save_multi_upload([file_a, file_b], ".pdf", prefix="compare")
+    result = compare_visual_task(
+        saved_paths[0],
+        saved_paths[1],
+        page_a=page_a,
+        page_b=page_b,
+        original_filename=file_a.filename,
+    )
+    # `X-Changed-Percent` is exposed globally by `main.py`'s CORS config; a per-response copy
+    # was a no-op that implied the global list was not authoritative.
+    headers = {"X-Changed-Percent": f"{result.changed_percent:.2f}"}
+    return file_response(result.data, result.download_name, headers=headers)
+
+
+_WEB_CONTENT_EXTENSIONS = (".md", ".markdown", ".txt", ".html", ".htm")
+
+
+def _web_content(content: str | None, file: UploadFile | None) -> tuple[str, str | None]:
+    """Resolve the text-or-upload input contract and enforce the 5 MB cap."""
+    if file is not None:
+        if content and content.strip():
+            raise InvalidRequest("Provide either content or a file, not both.")
+        validate_file_size(file, WEB_CONTENT_MAX_MB)
+        validate_extension(
+            file.filename or "",
+            _WEB_CONTENT_EXTENSIONS,
+            "Only Markdown, text, HTML, and HTM files are supported.",
+        )
+        try:
+            data = file.file.read()
+        finally:
+            file.file.seek(0)
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise InvalidRequest("The uploaded file must be UTF-8 text.") from exc
+        text = text.lstrip("\ufeff")
+        original_filename = file.filename
+    else:
+        text = content or ""
+        original_filename = None
+
+    if not text.strip():
+        raise InvalidRequest("Enter some content or upload a text file.")
+    if len(text.encode("utf-8")) > WEB_CONTENT_MAX_MB * 1024 * 1024:
+        raise UploadTooLarge(
+            f"Content exceeds the maximum limit of {WEB_CONTENT_MAX_MB}MB."
+        )
+    return text, original_filename
+
+
+@router.post("/markdown-to-pdf")
+def markdown_to_pdf(
+    content: str | None = Form(None),
+    file: UploadFile | None = File(None),
+    page_size: str = Form("A4"),
+    orientation: str = Form("portrait"),
+    margins: str = Form("normal"),
+    preset: str = Form("github"),
+    allow_remote_images: bool = Form(False),
+):
+    text, original_filename = _web_content(content, file)
+    result = markdown_to_pdf_task(
+        text,
+        page_size=web_presets.page_size(page_size),
+        orientation=web_presets.orientation(orientation),
+        margins=web_presets.margin(margins),
+        preset=web_presets.preset(preset),
+        allow_remote_images=allow_remote_images,
+        original_filename=original_filename,
+    )
+    return file_response(result.data, result.download_name)
+
+
+@router.post("/html-to-pdf")
+def html_to_pdf(
+    content: str | None = Form(None),
+    file: UploadFile | None = File(None),
+    page_size: str = Form("A4"),
+    orientation: str = Form("portrait"),
+    margins: str = Form("normal"),
+    allow_remote_images: bool = Form(False),
+):
+    text, original_filename = _web_content(content, file)
+    result = html_to_pdf_task(
+        text,
+        page_size=web_presets.page_size(page_size),
+        orientation=web_presets.orientation(orientation),
+        margins=web_presets.margin(margins),
+        allow_remote_images=allow_remote_images,
+        original_filename=original_filename,
+    )
+    return file_response(result.data, result.download_name)
+
+
+@router.post("/workflow/run")
+def run_workflow(
+    files: list[UploadFile] = File(...),
+    steps: str | None = Form(None),
+):
+    normalized_steps = validate_workflow_steps(steps)
+
+    for file in files:
+        validate_file_size(file)
+    validate_total_size(files)
+    for file in files:
+        validate_pdf_upload(file)
+
+    validate_workflow_files(normalized_steps, len(files))
+
+    saved_paths = save_multi_upload(files, ".pdf", prefix="workflow")
+    result = workflow_task(
+        saved_paths,
+        steps=normalized_steps,
+        original_filename=files[0].filename if files else None,
+    )
+    return file_response(result.data, result.download_name)
+
+
 @router.post("/compress")
 def compress_pdf(
     file: UploadFile = File(...),
     quality: str = Form("medium")
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pdf",), "Only PDF files are supported.")
+    validate_pdf_upload(file)
 
     relative_path = save_upload_file(file, ".pdf")
 
     # Computed before the task runs: the task deletes its input in a finally block.
 
     sig_headers = signature_headers(relative_path)
-    data, download_name = compress_pdf_task(relative_path, quality, original_filename=file.filename)
-    return file_response(data, download_name, headers=sig_headers)
+    result = compress_pdf_task(relative_path, quality, original_filename=file.filename)
+    headers = {**sig_headers, **notices.headers(result.notice_code)}
+    return file_response(result.data, result.download_name, headers=headers)
 
 
 @router.post("/merge")
@@ -56,7 +305,7 @@ def merge_pdfs(
     plan: str | None = Form(None),
 ):
     if len(files) < 2:
-        raise HTTPException(status_code=400, detail="At least 2 PDF files are required to merge.")
+        raise InvalidRequest("At least 2 PDF files are required to merge.")
 
     for file in files:
         validate_file_size(file)
@@ -64,7 +313,7 @@ def merge_pdfs(
     validate_total_size(files)
 
     for file in files:
-        validate_extension(file.filename, (".pdf",), f"File {file.filename} is not a valid PDF document.")
+        validate_pdf_upload(file, detail=f"File {file.filename} is not a valid PDF document.")
 
     saved_paths = save_multi_upload(files, ".pdf")
 
@@ -83,16 +332,15 @@ def split_pdf(
     mode: str = Form("custom"),
     pages_spec: str = Form("")
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pdf",), "Only PDF files are supported.")
+    validate_pdf_upload(file)
 
     # An unrecognised mode used to fall through to the custom branch with an empty spec and
     # answer 200 with a zero-page PDF. Be explicit instead.
     if mode.lower() not in {"custom", "all"}:
-        raise HTTPException(status_code=400, detail="Split mode must be 'custom' or 'all'.")
+        raise InvalidRequest("Split mode must be 'custom' or 'all'.")
 
     if mode.lower() == "custom" and not pages_spec:
-        raise HTTPException(status_code=400, detail="Custom pages range specification is required (e.g. 1-3, 5).")
+        raise InvalidRequest("Custom pages range specification is required (e.g. 1-3, 5).")
 
     relative_path = save_upload_file(file, ".pdf")
 
@@ -110,11 +358,10 @@ def pdf_to_images(
     dpi: int = Form(150),
     pages: str = Form("all"),
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pdf",), "Only PDF files are supported.")
+    validate_pdf_upload(file)
 
     if format.lower() not in ["png", "jpg", "jpeg"]:
-        raise HTTPException(status_code=400, detail="Invalid format preference. Choose PNG, JPG, or JPEG.")
+        raise InvalidRequest("Invalid format preference. Choose PNG, JPG, or JPEG.")
 
     validate_dpi(dpi)
     relative_path = save_upload_file(file, ".pdf")
@@ -147,8 +394,7 @@ def extract_text(
     file: UploadFile = File(...),
     export_txt: bool = Form(False)
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pdf",), "Only PDF files are supported.")
+    validate_pdf_upload(file)
 
     relative_path = save_upload_file(file, ".pdf")
     payload, download_name = extract_text_task(relative_path, export_txt, original_filename=file.filename)
@@ -159,21 +405,61 @@ def extract_text(
     return {"text": payload}
 
 
+@router.post("/pdf-to-markdown")
+def pdf_to_markdown(
+    file: UploadFile = File(...),
+    pages: str = Form("all"),
+    include_images: bool = Form(False),
+    page_separators: bool = Form(True),
+):
+    validate_pdf_upload(file)
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = pdf_to_markdown_task(
+        relative_path,
+        pages=pages,
+        include_images=include_images,
+        page_separators=page_separators,
+        original_filename=file.filename,
+    )
+
+    headers = {}
+    notice = notice_for(result.warnings)
+    if notice:
+        headers[notices.NOTICE_HEADER] = notice
+        if len(result.warnings) == 1:
+            headers[notices.CODE_HEADER] = result.warnings[0]
+
+    if result.content_type == "application/zip":
+        if not isinstance(result.data, bytes):
+            raise DomainError("This job did not produce a downloadable file.")
+        return file_response(result.data, result.download_name, headers=headers)
+
+    payload = {
+        "markdown": result.markdown or "",
+        "page_count": result.page_count,
+        "word_count": result.word_count,
+        "scanned_pages": result.scanned_pages,
+        "warnings": result.warnings,
+    }
+    if "SCANNED_PAGES" in result.warnings and not result.markdown:
+        payload["message"] = "No selectable text found. Run OCR PDF first."
+    return JSONResponse(content=payload, headers=headers)
+
+
 @router.post("/pdf-to-docx")
 def pdf_to_docx(
     file: UploadFile = File(...)
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pdf",), "Only PDF files are supported.")
+    validate_pdf_upload(file)
 
     relative_path = save_upload_file(file, ".pdf")
     result = pdf_to_docx_task(relative_path, original_filename=file.filename)
-    headers = {
-        "X-OCR-Applied": "1" if result.ocr_applied else "0",
-        "Access-Control-Expose-Headers": "X-OCR-Applied, X-Job-Notice",
-    }
+    headers = {"X-OCR-Applied": "1" if result.ocr_applied else "0"}
     if result.notice:
-        headers["X-Job-Notice"] = result.notice
+        headers[notices.NOTICE_HEADER] = result.notice
+        if result.ocr_applied:
+            headers[notices.CODE_HEADER] = notices.OCR_APPLIED
     return file_response(result.data, result.download_name, headers=headers)
 
 
@@ -194,11 +480,10 @@ async def protect_pdf(
     file: UploadFile = File(...),
     password: str = Form(...)
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pdf",), "Only PDF files are supported.")
+    validate_pdf_upload(file)
 
     if not password:
-        raise HTTPException(status_code=400, detail="Password is required.")
+        raise InvalidRequest("Password is required.")
 
     data = await file.read()
 
@@ -210,8 +495,9 @@ async def protect_pdf(
         logger.exception("protect failed")
         raise InvalidRequest("Failed to protect PDF: the file could not be encrypted.")
 
-    base, ext = os.path.splitext(file.filename)
-    download_name = f"{base}_protected{ext}"
+    download_name = output_filename(
+        "protected", file.filename, extension=".pdf"
+    )
     return file_response(result, download_name, headers=signature_headers_bytes(data))
 
 
@@ -220,11 +506,10 @@ async def unlock_pdf(
     file: UploadFile = File(...),
     password: str = Form(...)
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pdf",), "Only PDF files are supported.")
+    validate_pdf_upload(file)
 
     if not password:
-        raise HTTPException(status_code=400, detail="Password is required.")
+        raise InvalidRequest("Password is required.")
 
     data = await file.read()
 
@@ -237,8 +522,9 @@ async def unlock_pdf(
         logger.exception("unlock failed")
         raise InvalidRequest("Failed to unlock PDF: the file could not be decrypted.")
 
-    base, ext = os.path.splitext(file.filename)
-    download_name = f"{base}_unlocked{ext}"
+    download_name = output_filename(
+        "unlocked", file.filename, extension=".pdf"
+    )
     return file_response(result, download_name)
 
 
@@ -247,13 +533,12 @@ def rotate_pdf(
     file: UploadFile = File(...),
     rotation: float = Form(...)
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pdf",), "Only PDF files are supported.")
+    validate_pdf_upload(file)
 
     if rotation == 0:
-        raise HTTPException(status_code=400, detail="Rotation angle must be non-zero.")
+        raise InvalidRequest("Rotation angle must be non-zero.")
     if abs(rotation) > 360:
-        raise HTTPException(status_code=400, detail="Invalid rotation angle. Must be between -360 and 360 degrees, excluding 0.")
+        raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees, excluding 0.")
 
     relative_path = save_upload_file(file, ".pdf")
 
@@ -269,11 +554,10 @@ def organize_pdf(
     file: UploadFile = File(...),
     page_order: str = Form(...)
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pdf",), "Only PDF files are supported.")
+    validate_pdf_upload(file)
 
     if not page_order:
-        raise HTTPException(status_code=400, detail="Page order specification is required.")
+        raise InvalidRequest("Page order specification is required.")
 
     relative_path = save_upload_file(file, ".pdf")
 
@@ -294,13 +578,12 @@ def watermark_pdf(
     font_size: int = Form(48),
     pages: str = Form("all")
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pdf",), "Only PDF files are supported.")
+    validate_pdf_upload(file)
 
     if rotation < 0 or rotation > 359:
-        raise HTTPException(status_code=400, detail="Invalid rotation angle. Must be between 0 and 359 degrees.")
+        raise InvalidRequest("Invalid rotation angle. Must be between 0 and 359 degrees.")
     if font_size < 12 or font_size > 200:
-        raise HTTPException(status_code=400, detail="Invalid font size. Must be between 12 and 200.")
+        raise InvalidRequest("Invalid font size. Must be between 12 and 200.")
 
     relative_path = save_upload_file(file, ".pdf")
 
@@ -316,8 +599,7 @@ def add_page_numbers(
     file: UploadFile = File(...),
     position: str = Form("bottom-center")
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pdf",), "Only PDF files are supported.")
+    validate_pdf_upload(file)
 
     relative_path = save_upload_file(file, ".pdf")
 
@@ -342,8 +624,7 @@ def sign_pdf(
     date_size: float = Form(12.0),
     date_position: str = Form("below"),
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pdf",), "Only PDF files are supported.")
+    validate_pdf_upload(file)
 
     validate_file_size(signature, 5)
     validate_extension(
@@ -357,19 +638,19 @@ def sign_pdf(
     validate_total_size([file, signature])
 
     if not (0 <= cx <= 100):
-        raise HTTPException(status_code=400, detail="Invalid cx. Must be between 0 and 100.")
+        raise InvalidRequest("Invalid cx. Must be between 0 and 100.")
     if not (0 <= cy <= 100):
-        raise HTTPException(status_code=400, detail="Invalid cy. Must be between 0 and 100.")
+        raise InvalidRequest("Invalid cy. Must be between 0 and 100.")
     if not (0 < width <= 100):
-        raise HTTPException(status_code=400, detail="Invalid width. Must be between 0 and 100, excluding 0.")
+        raise InvalidRequest("Invalid width. Must be between 0 and 100, excluding 0.")
     if not (-360 <= rotation <= 360):
-        raise HTTPException(status_code=400, detail="Invalid rotation angle. Must be between -360 and 360 degrees.")
+        raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees.")
     if not (6 <= date_size <= 40):
-        raise HTTPException(status_code=400, detail="Invalid date_size. Must be between 6 and 40.")
+        raise InvalidRequest("Invalid date_size. Must be between 6 and 40.")
     if date_position not in ("below", "above"):
-        raise HTTPException(status_code=400, detail="Invalid date_position. Must be 'below' or 'above'.")
+        raise InvalidRequest("Invalid date_position. Must be 'below' or 'above'.")
     if len((date_text or "").strip()) > 100:
-        raise HTTPException(status_code=400, detail="Date text is too long (max 100 characters).")
+        raise InvalidRequest("Date text is too long (max 100 characters).")
 
     relative_path = save_upload_file(file, ".pdf")
 
@@ -399,8 +680,8 @@ def ocr_pdf(
     file: UploadFile = File(...),
     language: str = Form("eng")
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pdf",), "Only PDF files are supported.")
+    language = validate_ocr_language(language)
+    validate_pdf_upload(file)
 
     relative_path = save_upload_file(file, ".pdf")
     data, download_name = ocr_pdf_task(relative_path, language, original_filename=file.filename)
@@ -409,8 +690,7 @@ def ocr_pdf(
 
 @router.post("/pdf-info")
 def get_pdf_info(file: UploadFile = File(...)):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pdf",), "Only PDF files are supported.")
+    validate_pdf_upload(file)
     try:
         from pypdf import PdfReader
         reader = PdfReader(file.file)

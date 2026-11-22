@@ -23,9 +23,22 @@ from app.tasks.pdf.annotate import (
     sign_pdf_task,
     watermark_pdf_task,
 )
+from app.tasks.pdf.compare import (
+    CompareTextResult,
+    CompareVisualResult,
+    compare_text_task,
+    compare_visual_task,
+)
 from app.tasks.pdf.compress import compress_pdf_task
+from app.tasks.pdf.markdown import PdfToMarkdownResult, pdf_to_markdown_task
 from app.tasks.pdf.merge_split import merge_pdfs_task, split_pdf_task
 from app.tasks.pdf.ocr import _run_ocrmypdf, ocr_pdf_task
+from app.tasks.pdf.redact import (
+    PiiDetectionResult,
+    RedactionResult,
+    apply_redaction_task,
+    detect_pii_task,
+)
 from app.tasks.pdf.pages_spec import (
     _parse_merge_pages_spec,
     _parse_merge_plan,
@@ -38,12 +51,26 @@ from app.tasks.pdf.text import (
     _pdf_text_layout,
     docx_to_pdf_task,
     extract_text_task,
+    page_is_scanned,
     pdf_to_docx_task,
 )
 from app.tasks.pdf.transform import organize_pdf_task, rotate_pdf_task
+from app.tasks.pdf.web_to_pdf import (
+    WebToPdfResult,
+    html_to_pdf_task,
+    markdown_to_pdf_task,
+)
+from app.tasks.pdf.workflow import WorkflowResult, workflow_task
 
 __all__ = [
+    "CompareTextResult",
+    "CompareVisualResult",
     "PdfToDocxResult",
+    "PdfToMarkdownResult",
+    "PiiDetectionResult",
+    "RedactionResult",
+    "WebToPdfResult",
+    "WorkflowResult",
     "_docx_has_text",
     "_parse_merge_pages_spec",
     "_parse_merge_plan",
@@ -51,19 +78,28 @@ __all__ = [
     "_pdf_text_layout",
     "_run_ocrmypdf",
     "add_page_numbers_task",
+    "apply_redaction_task",
+    "compare_text_task",
+    "compare_visual_task",
     "compress_pdf_task",
     "create_page_number_pdf",
     "create_watermark_pdf",
+    "detect_pii_task",
     "docx_to_pdf_task",
     "extract_text_task",
+    "html_to_pdf_task",
     "images_to_pdf_task",
+    "markdown_to_pdf_task",
     "merge_pdfs_task",
     "ocr_pdf_task",
     "organize_pdf_task",
+    "page_is_scanned",
     "pdf_to_docx_task",
     "pdf_to_images_task",
+    "pdf_to_markdown_task",
     "rotate_pdf_task",
     "sign_pdf_task",
     "split_pdf_task",
     "watermark_pdf_task",
+    "workflow_task",
 ]

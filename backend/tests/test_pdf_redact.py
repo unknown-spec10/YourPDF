@@ -1,0 +1,421 @@
+from __future__ import annotations
+
+import io
+import json
+
+import pymupdf
+import pytest
+from fastapi.testclient import TestClient
+from pypdf import PdfReader, PdfWriter
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfgen import canvas
+from PIL import Image as PILImage
+
+from app.config import settings
+from app.errors import InvalidRequest
+from app.tasks.pdf.redact import apply_redaction_task, detect_pii_task
+from app.tasks.pdf.redact.pii import (
+    FlatPage,
+    flatten_dict,
+    find_matches,
+    mask_preview,
+    parse_hex_color,
+    rects_for_range,
+)
+
+
+def _pdf(path, text: str = "Secret SECRET_TOKEN email john@example.com card 4111111111111111") -> str:
+    buffer = io.BytesIO()
+    c = canvas.Canvas(buffer, pagesize=A4)
+    c.setFont("Helvetica", 12)
+    c.drawString(72, 720, text)
+    c.save()
+    path.write_bytes(buffer.getvalue())
+    return str(path)
+
+
+def _rotated_pdf(path, rotation: int) -> str:
+    buffer = io.BytesIO()
+    c = canvas.Canvas(buffer, pagesize=A4)
+    c.setFont("Helvetica", 14)
+    c.drawString(72, 720, "ROTATED_SECRET_TOKEN")
+    c.save()
+    doc = pymupdf.open(stream=buffer.getvalue(), filetype="pdf")
+    page = doc[0]
+    page.set_cropbox(pymupdf.Rect(50, 50, 545, 792))
+    page.set_rotation(rotation)
+    doc.save(path)
+    doc.close()
+    return str(path)
+
+
+def _widget_pdf(path) -> str:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    widget = pymupdf.Widget()
+    widget.field_name = "secret_field"
+    widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+    widget.rect = pymupdf.Rect(100, 100, 300, 140)
+    page.add_widget(widget)
+    doc.save(path)
+    doc.close()
+    return str(path)
+
+
+def _encrypted(path) -> str:
+    source = _pdf(path)
+    reader = PdfReader(source)
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    writer.encrypt("secret")
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    path.write_bytes(buffer.getvalue())
+    return str(path)
+
+
+def _flat(text: str) -> FlatPage:
+    boxes = [(i * 5.0, 10.0, i * 5.0 + 4, 20.0) for i in range(len(text))]
+    # Keep newline characters on the line they follow.
+    line_ids: list[int] = []
+    line = 0
+    for char in text:
+        line_ids.append(line)
+        if char == "\n":
+            line += 1
+    return FlatPage(text, boxes, line_ids)
+
+
+def test_flatten_dict_keeps_line_boxes():
+    raw = {
+        "blocks": [
+            {
+                "type": 0,
+                "lines": [
+                    {"spans": [{"text": "abc", "bbox": (0, 0, 30, 10)}]},
+                    {"spans": [{"text": "def", "bbox": (0, 12, 30, 22)}]},
+                ],
+            }
+        ]
+    }
+    flat = flatten_dict(raw)
+    assert flat.text == "abc\ndef\n"
+    assert flat.line_ids[:3] == [0, 0, 0]
+    assert flat.line_ids[4:7] == [1, 1, 1]
+
+
+def test_pii_categories_and_masking():
+    page = _flat(
+        "mail john@example.com phone +91 98765 43210 card 4111 1111 1111 1111 "
+        "ssn 123-45-6789 aadhaar 2345 6789 0123 pan ABCDE1234F ip 192.168.1.1"
+    )
+    matches, truncated = find_matches(
+        page,
+        ["email", "phone", "credit_card", "ssn", "aadhaar", "pan", "ip"],
+        [],
+    )
+    categories = {match.category for match in matches}
+
+    assert not truncated
+    assert {"email", "phone", "credit_card", "ssn", "aadhaar", "pan", "ip"} <= categories
+    for match in matches:
+        preview = mask_preview(match.category, page.text[match.start:match.end])
+        assert page.text[match.start:match.end] not in preview
+
+
+def test_credit_card_luhn_rejects_invalid_number():
+    page = _flat("card 4111 1111 1111 1112")
+    matches, _ = find_matches(page, ["credit_card"], [])
+    assert matches == []
+
+
+def test_normalized_spacing_maps_back_to_original_offsets():
+    page = _flat("card 4111 1111 1111 1111 end")
+    matches, _ = find_matches(page, ["credit_card"], [])
+    assert len(matches) == 1
+    match = matches[0]
+    assert page.text[match.start:match.end] == "4111 1111 1111 1111"
+    rects, bbox = rects_for_range(page, match.start, match.end, 600, 800)
+    assert len(rects) == 1
+    assert bbox is not None
+    assert 0 <= rects[0][0] < rects[0][2] <= 1
+
+
+def test_multi_line_numeric_match_returns_one_rect_per_line():
+    page = _flat("4111 1111\n1111 1111")
+    matches, _ = find_matches(page, ["credit_card"], [])
+    assert len(matches) == 1
+    rects, _ = rects_for_range(page, matches[0].start, matches[0].end, 600, 800)
+    assert len(rects) == 2
+
+
+def test_match_cap_marks_truncated():
+    page = _flat("a@example.com b@example.com")
+    matches, truncated = find_matches(page, ["email"], [], max_matches=1)
+    assert len(matches) == 1
+    assert truncated is True
+
+
+def test_custom_terms_and_parse_hex_color():
+    page = _flat("keep SECRET_TOKEN")
+    matches, _ = find_matches(page, [], ["secret_token"])
+    assert len(matches) == 1
+    assert matches[0].category == "custom"
+    assert parse_hex_color("#000000") == (0.0, 0.0, 0.0)
+    assert parse_hex_color("#fff") == (1.0, 1.0, 1.0)
+    with pytest.raises(ValueError):
+        parse_hex_color("black")
+
+
+def _redactions_for(matches, page_count: int) -> list[dict]:
+    return [
+        {"page": match["page"], "x0": rect[0], "y0": rect[1], "x1": rect[2], "y1": rect[3]}
+        for match in matches
+        for rect in match["rects"]
+    ]
+
+
+def test_detect_is_deterministic_across_five_runs(tmp_path):
+    source = tmp_path / "stable.pdf"
+    path = _pdf(source)
+    raw = source.read_bytes()
+
+    runs: list[list[tuple]] = []
+    for _ in range(5):
+        source.write_bytes(raw)
+        detection = detect_pii_task(
+            path,
+            categories=["email", "credit_card", "custom"],
+            custom_terms=["SECRET_TOKEN"],
+        )
+        runs.append(
+            [
+                (
+                    match["category"],
+                    match["page"],
+                    tuple(match["bbox"]),
+                    tuple(tuple(rect) for rect in match["rects"]),
+                )
+                for match in detection.matches
+            ]
+        )
+
+    assert runs[0], "the fixture should contain deterministic PII matches"
+    assert all(run == runs[0] for run in runs[1:])
+
+
+def test_detect_and_apply_removes_text_and_compressed_stream_content(tmp_path):
+    source = _pdf(tmp_path / "secret.pdf")
+    raw = (tmp_path / "secret.pdf").read_bytes()
+
+    detection = detect_pii_task(
+        source,
+        categories=["custom"],
+        custom_terms=["SECRET_TOKEN"],
+    )
+    assert detection.matches
+    assert detection.matches[0]["preview"] != "SECRET_TOKEN"
+
+    (tmp_path / "secret.pdf").write_bytes(raw)
+    result = apply_redaction_task(
+        source,
+        redactions=_redactions_for(detection.matches, detection.page_count),
+        strip_metadata=True,
+        fill_color="#000000",
+        original_filename="secret.pdf",
+    )
+    doc = pymupdf.open(stream=result.data, filetype="pdf")
+    assert "SECRET_TOKEN" not in doc[0].get_text()
+    for xref in range(1, doc.xref_length()):
+        try:
+            stream = doc.xref_stream(xref)
+        except Exception:
+            continue
+        if stream is not None:
+            assert b"SECRET_TOKEN" not in stream
+    assert b"SECRET_TOKEN" not in result.data
+    doc.close()
+
+
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+def test_redaction_on_rotated_and_cropped_pages(tmp_path, rotation):
+    source = _rotated_pdf(tmp_path / f"rotated-{rotation}.pdf", rotation)
+    raw = (tmp_path / f"rotated-{rotation}.pdf").read_bytes()
+
+    detection = detect_pii_task(source, categories=["custom"], custom_terms=["ROTATED_SECRET_TOKEN"])
+    assert detection.matches
+
+    (tmp_path / f"rotated-{rotation}.pdf").write_bytes(raw)
+    result = apply_redaction_task(
+        source,
+        redactions=_redactions_for(detection.matches, detection.page_count),
+        strip_metadata=True,
+        fill_color="#000000",
+        original_filename="rotated.pdf",
+    )
+    doc = pymupdf.open(stream=result.data, filetype="pdf")
+    assert "ROTATED_SECRET_TOKEN" not in doc[0].get_text()
+    doc.close()
+
+
+def test_transparent_image_redaction_does_not_crash(tmp_path):
+    image = PILImage.new("RGBA", (64, 64), (200, 30, 30, 90))
+    image_buffer = io.BytesIO()
+    image.save(image_buffer, format="PNG")
+    image_buffer.seek(0)
+
+    buffer = io.BytesIO()
+    c = canvas.Canvas(buffer, pagesize=A4)
+    c.drawImage(
+        ImageReader(image_buffer),
+        100,
+        500,
+        200,
+        200,
+    )
+    c.save()
+    path = tmp_path / "alpha.pdf"
+    path.write_bytes(buffer.getvalue())
+
+    result = apply_redaction_task(
+        str(path),
+        redactions=[{"page": 0, "x0": 0.1, "y0": 0.4, "x1": 0.6, "y1": 0.8}],
+        strip_metadata=True,
+        fill_color="#000000",
+        original_filename="alpha.pdf",
+    )
+    doc = pymupdf.open(stream=result.data, filetype="pdf")
+    assert doc.page_count == 1
+    doc.close()
+
+
+def test_form_widget_inside_redaction_is_deleted(tmp_path):
+    source = _widget_pdf(tmp_path / "widget.pdf")
+
+    result = apply_redaction_task(
+        source,
+        redactions=[{"page": 0, "x0": 0.1, "y0": 0.1, "x1": 0.6, "y1": 0.6}],
+        strip_metadata=True,
+        fill_color="#000000",
+        original_filename="widget.pdf",
+    )
+    doc = pymupdf.open(stream=result.data, filetype="pdf")
+    assert list(doc[0].widgets()) == []
+    doc.close()
+
+
+def test_metadata_is_cleared(tmp_path):
+    source = _pdf(tmp_path / "meta.pdf")
+    doc = pymupdf.open(source)
+    doc.set_metadata({"title": "SECRET TITLE", "author": "Alice"})
+    doc.set_xml_metadata("<x:xmpmeta>secret</x:xmpmeta>")
+    doc.saveIncr()
+    doc.close()
+
+    result = apply_redaction_task(
+        source,
+        redactions=[{"page": 0, "x0": 0.1, "y0": 0.1, "x1": 0.2, "y1": 0.2}],
+        strip_metadata=True,
+        fill_color="#000000",
+        original_filename="meta.pdf",
+    )
+    doc = pymupdf.open(stream=result.data, filetype="pdf")
+    assert not doc.metadata.get("title")
+    assert not doc.metadata.get("author")
+    doc.close()
+
+
+def test_time_budget_returns_partial_instead_of_hanging(tmp_path, monkeypatch):
+    import app.tasks.pdf.redact.engine as engine
+
+    source = _pdf(tmp_path / "budget.pdf")
+    ticks = iter([0.0, 10.0, 10.0, 10.0])
+    monkeypatch.setattr(engine.time, "monotonic", lambda: next(ticks, 10.0))
+    result = engine.detect_pii(
+        source,
+        categories=["email"],
+        custom_terms=[],
+        time_budget_sec=1,
+    )
+    assert result["timed_out"] is True
+    assert result["truncated"] is True
+
+
+def test_encrypted_pdf_is_422_and_source_cap(tmp_path, monkeypatch):
+    source = _encrypted(tmp_path / "locked.pdf")
+    with pytest.raises(InvalidRequest) as excinfo:
+        detect_pii_task(source, categories=["email"], custom_terms=[])
+    assert excinfo.value.http_status == 422
+    assert excinfo.value.code == "ENCRYPTED_PDF"
+
+    monkeypatch.setattr(settings, "max_source_pages", 1)
+    source = _pdf(tmp_path / "two.pdf")
+    # Reuse a 2-page document for the cap.
+    doc = pymupdf.open(source)
+    doc.new_page()
+    doc.saveIncr()
+    doc.close()
+    with pytest.raises(InvalidRequest) as excinfo:
+        detect_pii_task(source, categories=["email"], custom_terms=[])
+    assert excinfo.value.http_status == 400
+
+
+def test_redact_endpoints(client: TestClient, tmp_path):
+    source = _pdf(tmp_path / "endpoint.pdf")
+
+    response = client.post(
+        "/api/v1/redact/detect-pii",
+        files={"file": ("endpoint.pdf", open(source, "rb").read(), "application/pdf")},
+        data={"categories": json.dumps(["email"]), "custom_terms": json.dumps(["SECRET_TOKEN"])},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["page_count"] == 1
+    assert body["matches"]
+    assert all("preview" in match and "rects" in match for match in body["matches"])
+
+    redactions = _redactions_for(body["matches"], 1)
+    response = client.post(
+        "/api/v1/redact/apply",
+        files={"file": ("endpoint.pdf", open(source, "rb").read(), "application/pdf")},
+        data={
+            "redactions": json.dumps(redactions),
+            "strip_metadata": "true",
+            "fill_color": "#000000",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/pdf"
+    assert (
+        'filename="redacted_endpoint.pdf"'
+        in response.headers["content-disposition"]
+    )
+    doc = pymupdf.open(stream=response.content, filetype="pdf")
+    assert "SECRET_TOKEN" not in doc[0].get_text()
+    doc.close()
+
+
+@pytest.mark.parametrize(
+    "redactions",
+    ["", "[]", "not-json", json.dumps([{"page": 0, "x0": 0.8, "y0": 0.1, "x1": 0.2, "y1": 0.2}])],
+)
+def test_invalid_redactions_are_400(client: TestClient, tmp_path, redactions):
+    source = _pdf(tmp_path / "bad-redaction.pdf")
+    response = client.post(
+        "/api/v1/redact/apply",
+        files={"file": ("bad.pdf", open(source, "rb").read(), "application/pdf")},
+        data={"redactions": redactions},
+    )
+    assert response.status_code in {400, 422}
+
+
+def test_bad_magic_is_400(client: TestClient):
+    response = client.post(
+        "/api/v1/redact/detect-pii",
+        files={"file": ("bad.pdf", b"not a pdf", "application/pdf")},
+        data={"categories": json.dumps(["email"])},
+    )
+    assert response.status_code == 400
+    assert "valid PDF" in response.json()["detail"]

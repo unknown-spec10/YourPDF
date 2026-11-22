@@ -3,6 +3,7 @@ import "./globals.css";
 import Providers from "@/components/Providers";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
+import { TOOL_COUNT } from "@/lib/tools";
 
 // Absolute URLs are required for og:image/twitter. The static export bakes this at build time,
 // so production sets NEXT_PUBLIC_SITE_URL (the Cloud Run URL, or the custom domain behind IAP).
@@ -23,7 +24,7 @@ export const metadata: Metadata = {
     siteName: "YourPDF",
     title: "YourPDF — Free & Private PDF, Image and Office Tools",
     description:
-      "27 tools for PDFs, images and Office files. Files are processed on the server and deleted the moment your result is returned.",
+      `${TOOL_COUNT} tools for PDFs, images and Office files. Files are processed on the server and deleted the moment your result is returned.`,
     images: [
       {
         url: "/brand/yourpdf-social-card.png",
@@ -37,7 +38,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "YourPDF — Free & Private PDF, Image and Office Tools",
     description:
-      "27 tools for PDFs, images and Office files. Files are processed on the server and deleted the moment your result is returned.",
+      `${TOOL_COUNT} tools for PDFs, images and Office files. Files are processed on the server and deleted the moment your result is returned.`,
     images: ["/brand/yourpdf-social-card.png"],
   },
 };

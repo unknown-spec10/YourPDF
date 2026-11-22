@@ -1,0 +1,312 @@
+from __future__ import annotations
+
+import io
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+from pypdf import PdfReader, PdfWriter
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+
+from app.config import settings
+from app.storage import tmp_root
+from app.workers.runner import WorkerTimeout
+
+PDF = "application/pdf"
+
+
+def _pdf(text: str = "workflow page", pages: int = 1) -> bytes:
+    buffer = io.BytesIO()
+    c = canvas.Canvas(buffer, pagesize=A4)
+    for index in range(pages):
+        c.setFont("Helvetica", 12)
+        c.drawString(72, 720, f"{text} {index + 1}")
+        c.showPage()
+    c.save()
+    return buffer.getvalue()
+
+
+def _encrypted_pdf(password: str = "secret") -> bytes:
+    reader = PdfReader(io.BytesIO(_pdf()))
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    writer.encrypt(password)
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def _steps(*items: dict) -> str:
+    return json.dumps(list(items))
+
+
+def _post(client: TestClient, steps: str, files: list[tuple[str, str, bytes, str]]):
+    return client.post("/api/v1/workflow/run", files=files, data={"steps": steps})
+
+
+def _one(pdf: bytes | None = None):
+    return [("files", ("one.pdf", pdf or _pdf(), PDF))]
+
+
+def _two(first: bytes | None = None, second: bytes | None = None):
+    return [
+        ("files", ("one.pdf", first or _pdf("first"), PDF)),
+        ("files", ("two.pdf", second or _pdf("second"), PDF)),
+    ]
+
+
+# --- successful chains -----------------------------------------------------------------
+
+
+def test_two_step_chain_produces_a_pdf(client: TestClient):
+    response = _post(
+        client,
+        _steps(
+            {"tool": "compress", "options": {"level": "medium"}},
+            {"tool": "page_numbers", "options": {"position": "bottom-center"}},
+        ),
+        _one(),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/pdf"
+    assert "content-length" not in response.headers
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 1
+    assert "Page 1 of 1" in reader.pages[0].extract_text()
+
+
+def test_merge_compress_page_numbers_chain(client: TestClient):
+    response = _post(
+        client,
+        _steps(
+            {"tool": "merge", "options": {}},
+            {"tool": "compress", "options": {"level": "medium"}},
+            {"tool": "page_numbers", "options": {"position": "top-right"}},
+        ),
+        _two(),
+    )
+
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 2
+    assert "Page 2 of 2" in reader.pages[1].extract_text()
+
+
+def test_legacy_api_mount_serves_the_same_workflow(client: TestClient):
+    response = client.post(
+        "/api/workflow/run",
+        files=_one(),
+        data={"steps": _steps({"tool": "rotate", "options": {"angle": 90}})},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(PdfReader(io.BytesIO(response.content)).pages) == 1
+
+
+def test_protect_must_be_final_and_produces_an_encrypted_pdf(client: TestClient):
+    response = _post(
+        client,
+        _steps(
+            {"tool": "compress", "options": {"level": "high"}},
+            {"tool": "protect", "options": {"password": "workflow-pass"}},
+        ),
+        _one(),
+    )
+
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert reader.is_encrypted
+    assert reader.decrypt("workflow-pass") > 0
+
+
+def test_watermark_and_numbers_reach_the_final_pdf(client: TestClient):
+    response = _post(
+        client,
+        _steps(
+            {"tool": "watermark", "options": {"text": "WORKFLOW MARK", "opacity": 0.4}},
+            {"tool": "page_numbers", "options": {"position": "bottom-left"}},
+        ),
+        _one(),
+    )
+
+    assert response.status_code == 200, response.text
+    text = PdfReader(io.BytesIO(response.content)).pages[0].extract_text()
+    assert "WORKFLOW MARK" in text
+    assert "Page 1 of 1" in text
+
+
+# --- validation ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        "[]",
+        "",
+        "not-json",
+        _steps(*[{"tool": "compress", "options": {}}] * 6),
+        _steps({"tool": "bogus", "options": {}}),
+        _steps(
+            {"tool": "compress", "options": {}},
+            {"tool": "merge", "options": {}},
+        ),
+        _steps(
+            {"tool": "protect", "options": {"password": "x"}},
+            {"tool": "compress", "options": {}},
+        ),
+        _steps({"tool": "rotate", "options": {"angle": 45}}),
+        _steps({"tool": "page_numbers", "options": {"start": 3}}),
+        _steps({"tool": "watermark", "options": {}}),
+        _steps({"tool": "ocr", "options": {"language": "xyz"}}),
+        _steps({"tool": "ocr", "options": {"language": 123}}),
+        _steps({"tool": "compress", "options": {"level": "ultra"}}),
+        _steps({"tool": "compress", "options": {"quality": "medium"}}),
+    ],
+)
+def test_invalid_steps_are_400(client: TestClient, steps: str):
+    response = _post(client, steps, _one())
+    assert response.status_code == 400, response.text
+
+
+def test_merge_requires_multiple_files(client: TestClient):
+    response = _post(client, _steps({"tool": "merge", "options": {}}), _one())
+    assert response.status_code == 400
+    assert "at least 2" in response.json()["detail"]
+
+
+def test_non_merge_requires_one_file(client: TestClient):
+    response = _post(
+        client,
+        _steps({"tool": "compress", "options": {}}),
+        _two(),
+    )
+    assert response.status_code == 400
+    assert "exactly one" in response.json()["detail"]
+
+
+def test_total_size_is_413(client: TestClient, monkeypatch):
+    monkeypatch.setattr(settings, "max_total_upload_mb", 1)
+    payload = b"%PDF-1.4" + b"x" * (700 * 1024)
+
+    response = _post(client, _steps({"tool": "merge", "options": {}}), _two(payload, payload))
+
+    assert response.status_code == 413
+    assert "over the 1 MB limit" in response.json()["detail"]
+
+
+# --- encryption ------------------------------------------------------------------------
+
+
+def test_encrypted_pdf_needs_unlock_as_step_one(client: TestClient):
+    encrypted = _encrypted_pdf("secret")
+    response = _post(
+        client,
+        _steps({"tool": "compress", "options": {}}),
+        _one(encrypted),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "ENCRYPTED_PDF"
+
+    response = _post(
+        client,
+        _steps(
+            {"tool": "unlock", "options": {"password": "secret"}},
+            {"tool": "compress", "options": {"level": "high"}},
+        ),
+        _one(encrypted),
+    )
+
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert not reader.is_encrypted
+    assert len(reader.pages) == 1
+
+
+def test_wrong_unlock_password_is_400(client: TestClient):
+    response = _post(
+        client,
+        _steps(
+            {"tool": "unlock", "options": {"password": "wrong"}},
+            {"tool": "compress", "options": {}},
+        ),
+        _one(_encrypted_pdf("secret")),
+    )
+
+    assert response.status_code == 400
+    assert "password" in response.json()["detail"].lower()
+
+
+def test_encrypted_pdf_cannot_be_protected_without_unlocking(client: TestClient):
+    response = _post(
+        client,
+        _steps({"tool": "protect", "options": {"password": "new-pass"}}),
+        _one(_encrypted_pdf("secret")),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "ENCRYPTED_PDF"
+
+
+# --- timeout and cleanup ---------------------------------------------------------------
+
+
+def test_workflow_timeout_is_504(client: TestClient, monkeypatch):
+    import app.routers.pdf as pdf_router
+    from app.tasks.common import cleanup_paths
+
+    def timeout(paths, *args, **kwargs):
+        cleanup_paths(*paths)
+        raise WorkerTimeout(
+            "Processing timed out, the file may be too complex.",
+            code="PROCESSING_TIMEOUT",
+        )
+
+    monkeypatch.setattr(pdf_router, "workflow_task", timeout)
+    response = _post(
+        client,
+        _steps({"tool": "rotate", "options": {"angle": 90}}),
+        _one(),
+    )
+
+    assert response.status_code == 504
+    assert response.json()["code"] == "PROCESSING_TIMEOUT"
+
+
+def _workflow_debris():
+    root = tmp_root()
+    from pathlib import Path
+
+    return {
+        path.name
+        for pattern in ("workflow_*", "worker_*", "step_*")
+        for path in Path(root).glob(pattern)
+    }
+
+
+def test_intermediate_files_are_cleaned_on_success(client: TestClient):
+    before = _workflow_debris()
+    response = _post(
+        client,
+        _steps(
+            {"tool": "rotate", "options": {"angle": 90}},
+            {"tool": "page_numbers", "options": {}},
+        ),
+        _one(),
+    )
+    assert response.status_code == 200, response.text
+    assert _workflow_debris() == before
+
+
+def test_intermediate_files_are_cleaned_on_failure(client: TestClient):
+    before = _workflow_debris()
+    response = _post(
+        client,
+        _steps({"tool": "compress", "options": {}}),
+        _one(_encrypted_pdf("secret")),
+    )
+    assert response.status_code == 422
+    assert _workflow_debris() == before

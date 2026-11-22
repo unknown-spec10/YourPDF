@@ -7,6 +7,9 @@ import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import { outputFileName } from '@/lib/filenames'
+import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 
 type RotateArgs = { file: File; rotation: number }
 
@@ -56,6 +59,13 @@ export default function RotatePage() {
         subtitle="Rotate every page to fix orientation."
         file={file}
         onFileAccepted={setFile}
+        supportsBatch
+        batch={{
+          endpoint: '/api/rotate',
+          buildFormData: (forFile) => buildSingleFileFormData(forFile, { rotation }),
+          concurrency: LIGHT_BATCH_CONCURRENCY,
+          operation: 'rotated',
+        }}
         onReset={handleReset}
         onRetry={job.reset}
         fileMeta={`${angle}° rotation`}
@@ -127,7 +137,7 @@ export default function RotatePage() {
           title: '02 — Rotation preview',
           aside: `${angle}°`,
           children: (
-            <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden flex flex-col items-center">
+            <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
               <div
                 onClick={() => fileUrl && setIsZoomOpen(true)}
                 className={`relative w-full max-w-[560px] aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden group transition-colors ${
@@ -172,9 +182,7 @@ export default function RotatePage() {
           isOpen={isPreviewOpen}
           onClose={() => setIsPreviewOpen(false)}
           pdfUrl={job.downloadUrl}
-          fileName={
-            file?.name ? `${file.name.replace(/\.[^/.]+$/, '')}_rotated.pdf` : 'rotated.pdf'
-          }
+          fileName={outputFileName('rotated', file?.name)}
         />
       )}
 

@@ -112,7 +112,13 @@ export default function ProtectPage() {
           ),
           children: (
             <div className={PREVIEW_PANE_CLASS}>
-              <div className="relative mx-auto w-full max-w-[560px] aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden">
+              {/*
+                The pane is capped at 52vh / 68vh, but a 560 px-wide 3:4 frame is 747 px tall,
+                so the card centred in it fell below the fold on short or landscape viewports.
+                Bounding the width by 0.75 x the pane cap keeps the page shape and keeps the
+                whole frame — and so the secured card and its reveal control — inside the pane.
+              */}
+              <div className="relative mx-auto aspect-[3/4] w-full max-w-[min(560px,39vh)] rounded-lg border border-card-border bg-background overflow-hidden lg:max-w-[min(560px,51vh)]">
                 {fileUrl ? (
                   <>
                     <iframe

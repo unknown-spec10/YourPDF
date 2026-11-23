@@ -173,6 +173,9 @@ class SafeUrlFetcher:
         self.max_assets = max_assets
         self._resolver = resolver or socket.getaddrinfo
         self._remote_assets = 0
+        # Built on the first HTTPS fetch and reused: create_default_context() re-reads and
+        # re-parses the CA bundle, and a document may fetch up to 20 remote images.
+        self._ssl_context: ssl.SSLContext | None = None
 
     def __call__(self, url: str, **kwargs) -> dict:
         if url.startswith("data:"):
@@ -316,7 +319,7 @@ class SafeUrlFetcher:
                 parsed.port,
                 pinned_ip,
                 timeout=self.timeout,
-                context=ssl.create_default_context(),
+                context=self._https_context(),
             )
         return _PinnedHTTPConnection(
             parsed.host,
@@ -324,6 +327,17 @@ class SafeUrlFetcher:
             pinned_ip,
             timeout=self.timeout,
         )
+
+    def _https_context(self) -> ssl.SSLContext:
+        """One fully verifying context per fetcher.
+
+        A context is safe to share across connections: ``wrap_socket`` for each pinned
+        connection passes ``server_hostname``, so SNI and hostname verification stay
+        per-connection. Building one still verifies the chain exactly as before.
+        """
+        if self._ssl_context is None:
+            self._ssl_context = ssl.create_default_context()
+        return self._ssl_context
 
 
 def safe_url_fetcher(allow_remote_images: bool = False) -> SafeUrlFetcher:

@@ -2,7 +2,7 @@
 
 import { usePathname, useRouter } from 'next/navigation'
 import type { ReactNode } from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Accept } from 'react-dropzone'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
@@ -120,6 +120,12 @@ export interface ToolShellProps {
   /** Media to show in the success card — a result image, for the image tools. */
   doneMedia?: ReactNode
   /**
+   * Optional before/after panel on the success screen, rendered between the result copy and the
+   * action buttons. It is purely client-side: the original File and the result Blob are already
+   * in the page, so this never triggers another upload.
+   */
+  doneCompare?: ReactNode
+  /**
    * Replaces the whole success card. For a tool that answers with something other than a file
    * (extract-text returns JSON), there is no download CTA to render and the page owns the result.
    */
@@ -175,6 +181,7 @@ export default function ToolShell({
   downloadLabel,
   doneActions,
   doneMedia,
+  doneCompare,
   doneContent,
   errorTitle,
   onRetry,
@@ -184,7 +191,12 @@ export default function ToolShell({
   const router = useRouter()
   const pathname = usePathname()
   const isMulti = Array.isArray(files)
-  const selected = isMulti ? files! : file ? [file] : []
+  // Stable identity matters: `selected` feeds the budget checks and `addFiles`, which the paste
+  // and handoff listeners read through a ref.
+  const selected = useMemo(() => {
+    if (isMulti) return files!
+    return file ? [file] : []
+  }, [isMulti, files, file])
   const totalSize = totalBytes(selected)
   const batchEnabled = supportsBatch && Boolean(batch)
   const batchJob = useBatchJob(batch ?? NO_BATCH)
@@ -225,28 +237,31 @@ export default function ToolShell({
   // assemble 3×12 MB and only find out from the server. Refuse the files that would cross the
   // request budget and say so, instead of accepting them and failing later.
   const [budgetNotice, setBudgetNotice] = useState<string | null>(null)
-  const addFiles = (incoming: File[]) => {
-    if (!isMulti || !onFilesAccepted) {
-      if (incoming[0] && onFileAccepted) onFileAccepted(incoming[0])
-      return
-    }
-    const { accepted, skipped } = fitToBudget(selected, incoming)
-    if (accepted.length) onFilesAccepted(accepted)
-    setBudgetNotice(
-      skipped.length
-        ? `${skipped.length} file${skipped.length === 1 ? '' : 's'} not added — ${
-            skipped.length === 1 ? 'it' : 'they'
-          } would push this request over the ${MAX_TOTAL_UPLOAD_MB} MB limit.`
-        : null,
-    )
-  }
+  const addFiles = useCallback(
+    (incoming: File[]) => {
+      if (!isMulti || !onFilesAccepted) {
+        if (incoming[0] && onFileAccepted) onFileAccepted(incoming[0])
+        return
+      }
+      const { accepted, skipped } = fitToBudget(selected, incoming)
+      if (accepted.length) onFilesAccepted(accepted)
+      setBudgetNotice(
+        skipped.length
+          ? `${skipped.length} file${skipped.length === 1 ? '' : 's'} not added — ${
+              skipped.length === 1 ? 'it' : 'they'
+            } would push this request over the ${MAX_TOTAL_UPLOAD_MB} MB limit.`
+          : null,
+      )
+    },
+    [isMulti, onFilesAccepted, onFileAccepted, selected],
+  )
 
-  // Keep the latest `addFiles` reachable from a stable listener without re-binding on every
-  // render (assigning a ref during render is what React forbids, hence the effect).
+  // Keep the latest `addFiles` reachable from a stable listener without re-binding it. The dep
+  // array is explicit: the ref only refreshes when `addFiles` actually changed.
   const addFilesRef = useRef(addFiles)
   useEffect(() => {
     addFilesRef.current = addFiles
-  })
+  }, [addFiles])
 
   // Web Share is a mobile-first affordance: the file is already in memory, so sharing it to
   // Mail/Drive/WhatsApp skips the download-then-find-it-again dance. Feature-detected, because
@@ -581,6 +596,10 @@ export default function ToolShell({
               </AlertBanner>
             )}
 
+            {isDone && doneContent && doneCompare && (
+              <div className="mt-1 w-full max-w-4xl min-w-0">{doneCompare}</div>
+            )}
+
             {isDone && !doneContent && downloadUrl && (
               <div className="flex flex-col items-center gap-4 min-w-0">
                 <div className="flex h-14 w-14 items-center justify-center rounded-full bg-success-subtle text-success mb-1">
@@ -596,6 +615,9 @@ export default function ToolShell({
                     </AlertBanner>
                   )}
                 </div>
+                {doneCompare && (
+                  <div className="w-full max-w-4xl min-w-0">{doneCompare}</div>
+                )}
                 <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 mt-2 w-full max-w-full justify-center items-stretch sm:items-center">
                   <a
                     href={downloadUrl}

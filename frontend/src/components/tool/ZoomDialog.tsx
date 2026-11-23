@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import { X } from 'lucide-react'
 
 interface ZoomDialogProps {
@@ -12,11 +13,13 @@ interface ZoomDialogProps {
 }
 
 /**
- * Full-size preview of one page or slide, as a native modal `<dialog>`.
+ * Full-size preview of one source page or slide.
  *
- * Six pages had their own copy of this overlay: a fixed div, a manual backdrop, an `Escape`
- * handler and no focus management. `showModal()` provides the focus trap, the inert page, Esc,
- * the platform back gesture and focus return, so the only thing left to write is the content.
+ * It shares the result lightbox's visual shell — frameless dark backdrop, floating title pill,
+ * circular close, 150 ms pop-in — so opening a source page and opening a result feel like the
+ * same product. It stays a native `<dialog>` for the focus trap, Escape, the back gesture and
+ * focus return; the content itself remains whatever the page passes (an iframe or a rotated
+ * stage), because those previews have their own overlays.
  */
 export default function ZoomDialog({ open, onClose, title, subtitle, children }: ZoomDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
@@ -36,42 +39,64 @@ export default function ZoomDialog({ open, onClose, title, subtitle, children }:
     return () => dialog.removeEventListener('close', handleClose)
   }, [onClose])
 
+  const requestClose = () => {
+    const dialog = dialogRef.current
+    if (dialog?.open) dialog.close()
+    else onClose()
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    requestClose()
+  }
+
   return (
     <dialog
       ref={dialogRef}
+      data-testid="zoom-lightbox-dialog"
       aria-labelledby="zoom-dialog-title"
-      // Light dismiss declaratively; the click handler is the fallback for browsers without it.
+      // Declarative light dismiss; the overlay click is the fallback for browsers without it.
       {...({ closedby: 'any' } as Record<string, string>)}
-      onClick={(event) => {
-        if (event.target === dialogRef.current) dialogRef.current?.close()
+      onKeyDown={onKeyDown}
+      onCancel={(event) => {
+        event.preventDefault()
+        requestClose()
       }}
-      className="m-auto h-[85dvh] w-[min(64rem,calc(100vw-2rem))] max-w-none rounded-2xl border border-card-border bg-surface p-0 text-foreground shadow-2xl"
+      className="pdf-lightbox fixed inset-0 z-50 m-0 h-dvh w-screen max-h-none max-w-none overflow-hidden border-0 bg-transparent p-0 text-foreground"
     >
-      <div className="flex h-full flex-col p-4 sm:p-6">
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-col">
-            <h2 id="zoom-dialog-title" className="truncate text-base font-bold sm:text-lg">
+      {open && (
+        <div
+          data-testid="zoom-lightbox-backdrop"
+          className="absolute inset-0 flex animate-lightbox-fade items-center justify-center bg-black/65 p-4 backdrop-blur-md sm:p-8"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) requestClose()
+          }}
+        >
+          <div className="pointer-events-none absolute left-4 top-4 z-20 max-w-[calc(100vw-8rem)] animate-lightbox-in rounded-2xl border border-white/15 bg-black/50 px-3 py-2 text-white shadow-lg backdrop-blur-md sm:left-6 sm:top-6">
+            <h2 id="zoom-dialog-title" className="truncate text-sm font-semibold">
               {title}
             </h2>
-            {subtitle && <p className="truncate text-xs text-muted">{subtitle}</p>}
+            {subtitle && (
+              <p className="mt-0.5 truncate text-[11px] text-white/70">{subtitle}</p>
+            )}
           </div>
+
           <button
             type="button"
-            onClick={() => dialogRef.current?.close()}
+            onClick={requestClose}
             autoFocus
-            className="shrink-0 cursor-pointer rounded-xl border border-border bg-background px-4 py-2 text-sm font-semibold transition-colors hover:bg-surface-2"
+            aria-label="Close preview"
+            className="absolute right-4 top-4 z-30 flex h-11 w-11 cursor-pointer animate-lightbox-in items-center justify-center rounded-full border border-white/15 bg-black/50 text-white shadow-lg backdrop-blur-md transition-colors hover:bg-black/70 sm:right-6 sm:top-6"
           >
-            <span aria-hidden="true" className="hidden sm:inline">
-              Close
-            </span>
-            <X className="h-4 w-4 sm:hidden" />
-            <span className="sr-only sm:hidden">Close</span>
+            <X className="h-5 w-5" />
           </button>
+
+          <div className="relative h-[85dvh] w-[min(90vw,64rem)] animate-lightbox-in overflow-hidden rounded-lg border border-white/10 bg-background">
+            {children}
+          </div>
         </div>
-        <div className="relative min-h-0 w-full flex-1 overflow-hidden rounded-xl border border-card-border bg-background">
-          {children}
-        </div>
-      </div>
+      )}
     </dialog>
   )
 }

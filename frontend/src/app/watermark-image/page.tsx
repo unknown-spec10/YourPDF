@@ -2,9 +2,11 @@
 
 import { useState, useEffect } from 'react'
 import { Type, Image as ImageIcon } from 'lucide-react'
+import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
+import { formatBytes } from '@/lib/format'
 
 type WatermarkImageArgs = { file: File; text: string; color: string; opacity: number; position: WatermarkPosition }
 
@@ -99,12 +101,14 @@ export default function WatermarkImagePage() {
       doneTitle="Watermarking complete"
       doneBody="Your watermarked image is ready. Preview it below, then download."
       downloadLabel="Download image"
-      doneMedia={
-        job.downloadUrl ? (
-          <img
-            src={job.downloadUrl}
-            alt="Processed image"
-            className="max-h-[40vh] w-auto max-w-full rounded-lg border border-border object-contain"
+      doneCompare={
+        file && job.resultBlob ? (
+          <ImageBeforeAfter
+            beforeFile={file}
+            afterBlob={job.resultBlob}
+            beforeLabel={`Before • ${formatBytes(file.size)}`}
+            afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
+            alt="Watermarked image"
           />
         ) : null
       }

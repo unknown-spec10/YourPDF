@@ -413,6 +413,51 @@ dialog::backdrop {
   backdrop-filter: blur(8px);
 }
 
+/* The PDF lightbox paints its own dark overlay and blur, so the generic dialog backdrop would
+   double-expose the page behind it. Keep the top-layer behaviour, drop the chrome. */
+dialog.pdf-lightbox::backdrop {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Result lightbox entrance. Applied to the page stage and the floating HUD so the whole
+   composition pops in together; the reduced-motion rule below removes it. */
+@keyframes lightbox-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes lightbox-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-lightbox-in {
+  animation: lightbox-in 150ms ease-out;
+}
+
+.animate-lightbox-fade {
+  animation: lightbox-fade 150ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-lightbox-in,
+  .animate-lightbox-fade {
+    animation: none;
+  }
+}
+
 /* --- Indeterminate spinner on a native <progress> -------------------------------------
    A job is one synchronous POST with no progress channel, so it is always indeterminate: the
    element carries the semantics and the styles replace the UA bar with a ring. */

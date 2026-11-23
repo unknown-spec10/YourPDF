@@ -63,6 +63,14 @@ column is sticky at the top of the shell's scrollport, with its own bounded scro
 
 ![Sticky controls](preview-sticky-controls.png)
 
+## Preview grids are capped
+
+A page-tile preview (split, organize, merge) mounts one embedded PDF viewer per tile, and each
+viewer loads the whole blob. Uncapped, a 100-page split mounted 100 viewers and froze the tab.
+`PREVIEW_TILE_LIMIT` in `components/tool/PreviewPane.tsx` caps the mounted tiles at 12 and the
+last cell becomes a non-interactive `+N more` tile. The **total** in the header and the pages
+sent to the server are always the real count — only the preview is capped.
+
 ## Scrolling over a preview
 
 A preview that captures the wheel makes the page feel broken: with the cursor over a large

@@ -9,7 +9,11 @@ import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { pdfPageCount, buildSingleFileFormData, submitJob } from '@/lib/api'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import {
+  PREVIEW_PANE_CLASS,
+  PREVIEW_TILE_LIMIT,
+  PreviewOverflowTile,
+} from '@/components/tool/PreviewPane'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 type OrganizeArgs = { file: File; page_order: string }
@@ -66,6 +70,11 @@ export default function OrganizePage() {
   }
 
   const parsedSequence = getParsedSequence()
+
+  // One iframe per output position would freeze the tab on a long sequence; render a capped
+  // prefix and let the overflow tile report the true total shown in the aside.
+  const previewSequence = parsedSequence.slice(0, PREVIEW_TILE_LIMIT)
+  const hiddenPreviewPages = parsedSequence.length - previewSequence.length
 
   // Get list of omitted original pages
   const getOmittedPages = (): number[] => {
@@ -149,7 +158,7 @@ export default function OrganizePage() {
               {parsedSequence.length > 0 ? (
                 <div className="flex flex-col gap-3">
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
-                    {parsedSequence.map((item, idx) => (
+                    {previewSequence.map((item, idx) => (
                       <motion.div
                         key={item.id}
                         layout
@@ -194,6 +203,9 @@ export default function OrganizePage() {
                         </div>
                       </motion.div>
                     ))}
+                    {hiddenPreviewPages > 0 && (
+                      <PreviewOverflowTile count={hiddenPreviewPages} label="more pages in the new order" />
+                    )}
                   </div>
 
                   {omittedPages.length > 0 && (

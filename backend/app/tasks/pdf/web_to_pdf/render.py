@@ -109,8 +109,14 @@ def _sanitize_fragment(raw: str) -> tuple[str, str, str | None]:
     the document keeps its CSS without giving nh3 raw-text element handling a say.
     """
     raw = raw or ""
-    styles = _STYLE_BLOCK_RE.findall(raw)
-    without_styles = _STYLE_BLOCK_RE.sub("", raw)
+    styles: list[str] = []
+
+    def _extract_style(match: re.Match[str]) -> str:
+        styles.append(match.group(1))
+        return ""
+
+    # One scan over up to 5 MB: findall() plus sub() walked the whole document twice.
+    without_styles, _ = _STYLE_BLOCK_RE.subn(_extract_style, raw)
     cleaned = nh3.clean(
         without_styles,
         tags=SAFE_TAGS,

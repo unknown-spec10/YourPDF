@@ -8,12 +8,14 @@ import {
   FileText,
   GitCompareArrows,
   Loader2,
+  MoveHorizontal,
   RotateCcw,
   ScanEye,
   TextSearch,
   X,
 } from 'lucide-react'
 
+import PdfBeforeAfter from '@/components/compare/PdfBeforeAfter'
 import DropZone from '@/components/DropZone'
 import { PdfPageCanvas, usePdfDocument } from '@/components/pdf/PdfCanvasViewer'
 import ToolHeader from '@/components/tool/ToolHeader'
@@ -24,7 +26,7 @@ import { MAX_SOURCE_PAGES, MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_MB } from '@
 import { formatBytes } from '@/lib/format'
 
 type PairStatus = 'same' | 'changed' | 'inserted' | 'deleted'
-type ViewMode = 'text' | 'visual'
+type ViewMode = 'text' | 'visual' | 'slider'
 type WindowSelect = 'first' | 'first-change' | 'last-change'
 
 interface ComparePair {
@@ -542,7 +544,7 @@ export default function ComparePage() {
           </button>
           <p className="text-center text-[11px] text-muted">
             Text Diff compares words and page order. Visual Diff compares rendered pixels at
-            150 DPI.
+            150 DPI. Slider compares the same page side by side in your browser.
           </p>
         </div>
       )}
@@ -616,6 +618,17 @@ export default function ComparePage() {
               >
                 <ScanEye className="h-3.5 w-3.5" />
                 Visual Diff
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === 'slider'}
+                onClick={() => setMode('slider')}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold ${
+                  mode === 'slider' ? 'bg-surface-2 text-foreground' : 'text-muted hover:text-foreground'
+                }`}
+              >
+                <MoveHorizontal className="h-3.5 w-3.5" />
+                Slider
               </button>
             </div>
 
@@ -745,7 +758,7 @@ export default function ComparePage() {
                 <p className="mt-2 text-xs text-danger">Modified PDF: {documentB.error}</p>
               )}
             </div>
-          ) : (
+          ) : mode === 'visual' ? (
             <div className="min-w-0 rounded-xl border border-card-border bg-surface p-3 shadow-sm">
               {active == null || active.page_a == null || active.page_b == null ? (
                 <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
@@ -792,6 +805,24 @@ export default function ComparePage() {
                   </div>
                 </div>
               ) : null}
+            </div>
+          ) : (
+            <div className="min-w-0 rounded-xl border border-card-border bg-surface p-3 shadow-sm">
+              {fileA && fileB && active ? (
+                <PdfBeforeAfter
+                  beforeFile={fileA}
+                  afterBlob={fileB}
+                  beforeLabel="Original"
+                  afterLabel="Modified"
+                  ariaLabel="Original and modified page comparison"
+                  pageA={active.page_a}
+                  pageB={active.page_b}
+                />
+              ) : (
+                <p className="px-4 py-10 text-center text-xs text-muted">
+                  Choose a page pair to compare.
+                </p>
+              )}
             </div>
           )}
         </div>

@@ -16,51 +16,54 @@ Layout:
 - ``ocr``        — ocrmypdf wrapper and error translation
 """
 
-from app.tasks.pdf.annotate import (
-    add_page_numbers_task,
-    create_page_number_pdf,
-    create_watermark_pdf,
-    sign_pdf_task,
-    watermark_pdf_task,
-)
-from app.tasks.pdf.compare import (
-    CompareTextResult,
-    CompareVisualResult,
-    compare_text_task,
-    compare_visual_task,
-)
-from app.tasks.pdf.compress import compress_pdf_task
-from app.tasks.pdf.markdown import PdfToMarkdownResult, pdf_to_markdown_task
-from app.tasks.pdf.merge_split import merge_pdfs_task, split_pdf_task
-from app.tasks.pdf.ocr import _run_ocrmypdf, ocr_pdf_task
-from app.tasks.pdf.redact import (
-    PiiDetectionResult,
-    RedactionResult,
-    apply_redaction_task,
-    detect_pii_task,
-)
-from app.tasks.pdf.pages_spec import (
-    _parse_merge_pages_spec,
-    _parse_merge_plan,
-    _parse_watermark_pages,
-)
-from app.tasks.pdf.rasterise import images_to_pdf_task, pdf_to_images_task
-from app.tasks.pdf.text import (
-    PdfToDocxResult,
-    _docx_has_text,
-    _pdf_text_layout,
-    docx_to_pdf_task,
-    extract_text_task,
-    page_is_scanned,
-    pdf_to_docx_task,
-)
-from app.tasks.pdf.transform import organize_pdf_task, rotate_pdf_task
-from app.tasks.pdf.web_to_pdf import (
-    WebToPdfResult,
-    html_to_pdf_task,
-    markdown_to_pdf_task,
-)
-from app.tasks.pdf.workflow import WorkflowResult, workflow_task
+from __future__ import annotations
+
+from importlib import import_module
+
+# Import on first use. A worker that only needs one task must not pay for the rest: before this
+# was lazy, `import app.tasks.pdf.markdown.engine` executed this package's __init__, which loaded
+# every PDF task — including pdf2docx and OpenCV (~1 s and ~100 MB per worker start).
+_LAZY = {
+    "CompareTextResult": "app.tasks.pdf.compare",
+    "CompareVisualResult": "app.tasks.pdf.compare",
+    "PdfToDocxResult": "app.tasks.pdf.text",
+    "PdfToMarkdownResult": "app.tasks.pdf.markdown",
+    "PiiDetectionResult": "app.tasks.pdf.redact",
+    "RedactionResult": "app.tasks.pdf.redact",
+    "WebToPdfResult": "app.tasks.pdf.web_to_pdf",
+    "WorkflowResult": "app.tasks.pdf.workflow",
+    "_docx_has_text": "app.tasks.pdf.text",
+    "_parse_merge_pages_spec": "app.tasks.pdf.pages_spec",
+    "_parse_merge_plan": "app.tasks.pdf.pages_spec",
+    "_parse_watermark_pages": "app.tasks.pdf.pages_spec",
+    "_pdf_text_layout": "app.tasks.pdf.text",
+    "_run_ocrmypdf": "app.tasks.pdf.ocr",
+    "add_page_numbers_task": "app.tasks.pdf.annotate",
+    "apply_redaction_task": "app.tasks.pdf.redact",
+    "compare_text_task": "app.tasks.pdf.compare",
+    "compare_visual_task": "app.tasks.pdf.compare",
+    "compress_pdf_task": "app.tasks.pdf.compress",
+    "create_page_number_pdf": "app.tasks.pdf.annotate",
+    "create_watermark_pdf": "app.tasks.pdf.annotate",
+    "detect_pii_task": "app.tasks.pdf.redact",
+    "docx_to_pdf_task": "app.tasks.pdf.text",
+    "extract_text_task": "app.tasks.pdf.text",
+    "html_to_pdf_task": "app.tasks.pdf.web_to_pdf",
+    "images_to_pdf_task": "app.tasks.pdf.rasterise",
+    "markdown_to_pdf_task": "app.tasks.pdf.web_to_pdf",
+    "merge_pdfs_task": "app.tasks.pdf.merge_split",
+    "ocr_pdf_task": "app.tasks.pdf.ocr",
+    "organize_pdf_task": "app.tasks.pdf.transform",
+    "page_is_scanned": "app.tasks.pdf.text",
+    "pdf_to_docx_task": "app.tasks.pdf.text",
+    "pdf_to_images_task": "app.tasks.pdf.rasterise",
+    "pdf_to_markdown_task": "app.tasks.pdf.markdown",
+    "rotate_pdf_task": "app.tasks.pdf.transform",
+    "sign_pdf_task": "app.tasks.pdf.annotate",
+    "split_pdf_task": "app.tasks.pdf.merge_split",
+    "watermark_pdf_task": "app.tasks.pdf.annotate",
+    "workflow_task": "app.tasks.pdf.workflow",
+}
 
 __all__ = [
     "CompareTextResult",
@@ -103,3 +106,17 @@ __all__ = [
     "watermark_pdf_task",
     "workflow_task",
 ]
+
+
+def __getattr__(name: str):
+    try:
+        module_path = _LAZY[name]
+    except KeyError:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None
+    value = getattr(import_module(module_path), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))

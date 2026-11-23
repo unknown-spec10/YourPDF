@@ -16,10 +16,13 @@ import {
   CalendarDays,
 } from 'lucide-react'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ResultCompare from '@/components/compare/ResultCompare'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
+import { formatBytes } from '@/lib/format'
 import { pdfPageCount, submitJob, API_URL, resolveApiPath, apiKeyHeaders } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 
 const STORAGE_KEY = 'yourpdf.signature'
 const SCALE = 3 // studio canvases render at 3x CSS resolution
@@ -864,6 +867,16 @@ export default function SignPage() {
         doneBody="Your signed PDF is ready. Preview it to verify placement, then download."
         downloadLabel="Download PDF"
         doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
+        doneCompare={
+          file && job.resultBlob ? (
+            <ResultCompare
+              beforeFile={file}
+              afterBlob={job.resultBlob}
+              beforeLabel={`Before • ${formatBytes(file.size)}`}
+              afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
+            />
+          ) : null
+        }
         errorTitle="Signing Failed"
         settings={
           <>
@@ -1163,7 +1176,7 @@ export default function SignPage() {
             </span>
           ),
           children: (
-            <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[62vh] lg:max-h-[72vh] overflow-y-auto overflow-x-hidden flex flex-col items-center">
+            <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
               {pageError ? (
                 <div className="flex min-h-[280px] flex-col items-center justify-center gap-2 text-center">
                   <AlertTriangle className="h-6 w-6 text-danger" />

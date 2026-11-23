@@ -26,6 +26,14 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
   ),
 }))
 
+vi.mock('@/components/compare/PdfBeforeAfter', () => ({
+  default: ({ pageA, pageB }: { pageA?: number | null; pageB?: number | null }) => (
+    <div data-testid="pdf-slider">
+      slider {pageA ?? 'none'} {pageB ?? 'none'}
+    </div>
+  ),
+}))
+
 import ComparePage from '../compare/page'
 
 function jsonResponse(data: unknown, headers: Record<string, string> = {}) {
@@ -182,5 +190,24 @@ describe('Compare page', () => {
       'true',
     )
     await waitFor(() => expect(screen.getByText('12.34% changed')).toBeInTheDocument())
+  })
+
+  it('offers a client-side slider aligned to the active page pair', async () => {
+    render(<ComparePage />)
+
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+
+    fireEvent.click(screen.getByRole('button', { name: /Slider/ }))
+    expect(screen.getByTestId('pdf-slider')).toHaveTextContent('slider 0 0')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next change' }))
+    expect(screen.getByTestId('pdf-slider')).toHaveTextContent('slider 1 1')
+
+    expect(
+      mocks.submitJob.mock.calls.some((call) => String(call[0]).includes('/compare/visual')),
+    ).toBe(false)
   })
 })

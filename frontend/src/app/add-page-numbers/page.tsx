@@ -3,10 +3,12 @@
 import { useEffect, useState } from 'react'
 import { Hash, ZoomIn } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import ResultCompare from '@/components/compare/ResultCompare'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
+import { formatBytes } from '@/lib/format'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 
@@ -79,6 +81,16 @@ export default function AddPageNumbersPage() {
         doneBody="Your numbered PDF is ready. Click below to download."
         downloadLabel="Download PDF"
         doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
+        doneCompare={
+          file && job.resultBlob ? (
+            <ResultCompare
+              beforeFile={file}
+              afterBlob={job.resultBlob}
+              beforeLabel={`Before • ${formatBytes(file.size)}`}
+              afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
+            />
+          ) : null
+        }
         errorTitle="Numbering Failed"
         settings={
           <div className="flex flex-col gap-1.5 min-w-0">

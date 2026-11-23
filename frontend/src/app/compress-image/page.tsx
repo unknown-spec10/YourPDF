@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { Image as ImageIcon } from 'lucide-react'
+import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
@@ -70,12 +71,14 @@ export default function CompressImagePage() {
       doneTitle="Compression complete"
       doneBody="Your compressed image is ready. Preview it below, then download."
       downloadLabel="Download image"
-      doneMedia={
-        job.downloadUrl ? (
-          <img
-            src={job.downloadUrl}
-            alt="Processed image"
-            className="max-h-[40vh] w-auto max-w-full rounded-lg border border-border object-contain"
+      doneCompare={
+        file && job.resultBlob ? (
+          <ImageBeforeAfter
+            beforeFile={file}
+            afterBlob={job.resultBlob}
+            beforeLabel={`Before • ${formatBytes(file.size)}`}
+            afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
+            alt="Compressed image"
           />
         ) : null
       }

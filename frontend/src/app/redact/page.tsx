@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import ResultCompare from '@/components/compare/ResultCompare'
 import PdfCanvasViewer, {
   type NormalizedRect,
   type PdfViewerMode,
@@ -24,6 +25,7 @@ import PdfCanvasViewer, {
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import { formatBytes } from '@/lib/format'
 import { stashFile } from '@/lib/handoff'
 
 interface RedactionBox extends NormalizedRect {
@@ -376,6 +378,16 @@ export default function RedactPage() {
         doneBody="The redacted PDF is ready. Download it and verify the result."
         downloadLabel="Download redacted PDF"
         doneActions={<PreviewAction onClick={() => setPreviewOpen(true)} />}
+        doneCompare={
+          file && job.resultBlob ? (
+            <ResultCompare
+              beforeFile={file}
+              afterBlob={job.resultBlob}
+              beforeLabel={`Before • ${formatBytes(file.size)}`}
+              afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
+            />
+          ) : null
+        }
         errorTitle="Redaction failed"
         dropzoneHint="Up to 300 pages. Detected PII is review-only until you apply the redactions."
         workspace={

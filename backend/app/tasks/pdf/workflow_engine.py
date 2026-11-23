@@ -7,7 +7,6 @@ parent/engine split every other worker-backed package already has.
 
 from __future__ import annotations
 
-import io
 import logging
 import shutil
 from pathlib import Path
@@ -26,25 +25,30 @@ from app.tasks.pdf.workflow_spec import validate_files_for_steps, validate_steps
 
 logger = logging.getLogger(__name__)
 
-
-def _is_encrypted_bytes(data: bytes) -> bool:
-    try:
-        return PdfReader(io.BytesIO(data)).is_encrypted
-    except Exception:
-        # A malformed file is the step's problem; it will produce a safe failure message.
-        return False
+_ENCRYPTED_INPUT_MESSAGE = "Unlock this PDF before running this workflow."
 
 
 def _is_encrypted_path(path: str) -> bool:
     try:
         return PdfReader(path).is_encrypted
     except Exception:
+        # A malformed file is the step's problem; it will produce a safe failure message.
         return False
 
 
-def _require_decrypted(data: bytes) -> None:
-    if _is_encrypted_bytes(data):
-        raise EncryptedPdf("Unlock this PDF before running this workflow.")
+def _refuse_encrypted_inputs(input_paths: list[str], first_tool: str) -> None:
+    """Refuse an encrypted upload unless the chain starts by unlocking it.
+
+    Checked once, on the files we were given. Every later step consumes bytes this process
+    produced, and none of those steps can emit encryption (``protect`` is final), so
+    re-opening each intermediate with ``PdfReader`` proved nothing and cost a full parse
+    per step.
+    """
+    if first_tool == "unlock":
+        return
+    for path in input_paths:
+        if _is_encrypted_path(path):
+            raise EncryptedPdf(_ENCRYPTED_INPUT_MESSAGE)
 
 
 def _step_failure(index: int, tool: str, exc: Exception) -> InvalidRequest:
@@ -103,6 +107,8 @@ def run_workflow(input_paths: list[str], steps: list[dict], output_dir: str) -> 
     """
     normalized = validate_steps(steps)
     validate_files_for_steps(normalized, len(input_paths))
+    # Once, before any step runs: only the uploaded inputs can still be encrypted.
+    _refuse_encrypted_inputs(input_paths, normalized[0]["tool"])
 
     output_root = Path(output_dir)
     work_dir = output_root / "workflow"
@@ -117,11 +123,6 @@ def run_workflow(input_paths: list[str], steps: list[dict], output_dir: str) -> 
             try:
                 if tool == "merge":
                     # Merge is allowed only at index 0 by the validator.
-                    for path in current_paths:
-                        if _is_encrypted_path(path):
-                            raise EncryptedPdf(
-                                "Unlock this PDF before running this workflow."
-                            )
                     data, _ = merge_pdfs_task(current_paths, original_filename=None)
                     current_paths = []
                 elif tool == "unlock":
@@ -138,7 +139,6 @@ def run_workflow(input_paths: list[str], steps: list[dict], output_dir: str) -> 
                         if current_bytes is not None
                         else Path(current_paths[0]).read_bytes()
                     )
-                    _require_decrypted(source)
                     data = protect_pdf_bytes(source, options["password"])
                     current_paths = []
                 else:
@@ -147,7 +147,6 @@ def run_workflow(input_paths: list[str], steps: list[dict], output_dir: str) -> 
                         current_paths = []
                     else:
                         source = current_bytes
-                    _require_decrypted(source)
                     input_path = work_dir / f"step_{index + 1}_input.pdf"
                     input_path.write_bytes(source)
                     data = _run_path_step(tool, options, str(input_path))

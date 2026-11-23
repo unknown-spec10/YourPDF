@@ -11,3 +11,27 @@
  * `aspect-[3/4]`, so the pane is never empty.
  */
 export const PREVIEW_PANE_CLASS = 'max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden'
+
+/**
+ * How many page tiles a preview grid may mount at once.
+ *
+ * Every tile is a PDF-viewer iframe pointed at the same blob URL, so "split every page" on a
+ * 100-page document mounted 100 viewers and froze the tab; `loading="lazy"` does not help when
+ * they all sit in one scroll container near the viewport. Grids render the first
+ * `PREVIEW_TILE_LIMIT` tiles and close with a `PreviewOverflowTile`, so the count stays honest.
+ * This caps the *preview only*; the request still asks the server for every page.
+ */
+export const PREVIEW_TILE_LIMIT = 12
+
+/**
+ * The tile that closes a capped preview grid. Deliberately not an iframe: its job is to show
+ * how many tiles the cap hid without mounting another PDF viewer.
+ */
+export function PreviewOverflowTile({ count, label }: { count: number; label: string }) {
+  return (
+    <div className="relative aspect-[3/4] min-w-0 p-2 rounded-lg border border-dashed border-border bg-background flex flex-col items-center justify-center text-center gap-1">
+      <span className="text-lg font-bold text-foreground">+{count}</span>
+      <span className="text-[10px] font-semibold text-muted leading-snug px-1">{label}</span>
+    </div>
+  )
+}

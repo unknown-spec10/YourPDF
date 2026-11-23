@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
-  GlobalWorkerOptions,
   TextLayer,
   getDocument,
   type PDFDocumentProxy,
@@ -11,8 +10,7 @@ import {
   type RenderTask,
 } from 'pdfjs-dist'
 import 'pdfjs-dist/web/pdf_viewer.css'
-
-GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
+import '@/lib/pdfjs'
 
 export interface NormalizedRect {
   x0: number

@@ -9,7 +9,11 @@ import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { pdfPageCount, submitJob, buildSingleFileFormData } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import {
+  PREVIEW_PANE_CLASS,
+  PREVIEW_TILE_LIMIT,
+  PreviewOverflowTile,
+} from '@/components/tool/PreviewPane'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 type SplitArgs = { file: File; mode: string; pages_spec: string }
@@ -129,6 +133,13 @@ export default function SplitPage() {
   }
 
   const selectedPagesList = getSelectedPagesList()
+
+  // Each tile mounts a PDF viewer over the same blob URL, so only the first few are rendered;
+  // the overflow tile reports the rest. Lengths (not the slices) drive the counts below.
+  const previewPages = selectedPagesList.slice(0, PREVIEW_TILE_LIMIT)
+  const hiddenPreviewPages = selectedPagesList.length - previewPages.length
+  const previewFileCount = numPages !== null ? Math.min(numPages, PREVIEW_TILE_LIMIT) : 0
+  const hiddenPreviewFiles = numPages !== null ? numPages - previewFileCount : 0
 
   const job = useFileJob<SplitArgs>(splitSubmitter)
   const { isDone, submit, reset, downloadUrl } = job
@@ -254,7 +265,7 @@ export default function SplitPage() {
                 mode === 'custom' ? (
                   selectedPagesList.length > 0 ? (
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
-                      {selectedPagesList.map((item, idx) => (
+                      {previewPages.map((item, idx) => (
                         <motion.div
                           key={item.id}
                           layout
@@ -297,6 +308,12 @@ export default function SplitPage() {
                           </div>
                         </motion.div>
                       ))}
+                      {hiddenPreviewPages > 0 && (
+                        <PreviewOverflowTile
+                          count={hiddenPreviewPages}
+                          label="more output pages"
+                        />
+                      )}
                     </div>
                   ) : (
                     <div className="h-full min-h-[280px] flex flex-col items-center justify-center text-center text-xs text-muted p-6">
@@ -306,7 +323,7 @@ export default function SplitPage() {
                   )
                 ) : (
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
-                    {Array.from({ length: numPages }).map((_, index) => {
+                    {Array.from({ length: previewFileCount }).map((_, index) => {
                       const pageNum = index + 1
                       return (
                         <motion.div
@@ -346,6 +363,9 @@ export default function SplitPage() {
                         </motion.div>
                       )
                     })}
+                    {hiddenPreviewFiles > 0 && (
+                      <PreviewOverflowTile count={hiddenPreviewFiles} label="more output files" />
+                    )}
                   </div>
                 )
               ) : (

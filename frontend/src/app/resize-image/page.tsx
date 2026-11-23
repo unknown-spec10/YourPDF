@@ -2,9 +2,11 @@
 
 import { useState, useEffect } from 'react'
 import { Maximize, Image as ImageIcon } from 'lucide-react'
+import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
+import { formatBytes } from '@/lib/format'
 
 type ResizeImageArgs = { file: File; mode: 'pixels' | 'percentage'; width: string; height: string; maintain_aspect: boolean; percentage: number }
 
@@ -83,12 +85,14 @@ export default function ResizeImagePage() {
       doneTitle="Resizing complete"
       doneBody="Your resized image is ready. Preview it below, then download."
       downloadLabel="Download image"
-      doneMedia={
-        job.downloadUrl ? (
-          <img
-            src={job.downloadUrl}
-            alt="Processed image"
-            className="max-h-[40vh] w-auto max-w-full rounded-lg border border-border object-contain"
+      doneCompare={
+        file && job.resultBlob ? (
+          <ImageBeforeAfter
+            beforeFile={file}
+            afterBlob={job.resultBlob}
+            beforeLabel={`Before • ${formatBytes(file.size)}`}
+            afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
+            alt="Resized image"
           />
         ) : null
       }

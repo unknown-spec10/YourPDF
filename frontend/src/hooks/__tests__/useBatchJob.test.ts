@@ -110,6 +110,60 @@ describe('useBatchJob', () => {
     expect(result.current.summary).toMatchObject({ total: 6, done: 6, failed: 0 })
   })
 
+  it('keeps the settings captured at start for files that have not begun', async () => {
+    // A page rebuilds `buildFormData` from live state on every render (compress/page.tsx closes
+    // over `quality`). A change made mid-run must not reach the files that are still queued.
+    let quality = 'low'
+    const builderFor = (value: string) => (file: File) => {
+      const form = new FormData()
+      form.append('file', file)
+      form.append('quality', value)
+      return form
+    }
+    const seen: Array<{ name: string; quality: string }> = []
+    let releaseFirst: () => void = () => undefined
+    const firstHeld = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const form = init?.body as FormData
+        const file = form.get('file') as File
+        seen.push({ name: file.name, quality: String(form.get('quality')) })
+        if (file.name === 'file-1.pdf') await firstHeld
+        return fileResponse(`compressed_${file.name}`)
+      }),
+    )
+
+    const { result, rerender } = renderHook(
+      ({ buildFormData }: { buildFormData: (file: File) => FormData }) =>
+        useBatchJob(config({ buildFormData, concurrency: 1 })),
+      { initialProps: { buildFormData: builderFor(quality) } },
+    )
+    act(() => {
+      result.current.addFiles(files(3))
+    })
+
+    let running: Promise<void> = Promise.resolve()
+    act(() => {
+      running = result.current.start()
+    })
+    await waitFor(() => expect(seen).toHaveLength(1))
+
+    // The user moves the control while the first file is still in flight.
+    quality = 'high'
+    rerender({ buildFormData: builderFor(quality) })
+    releaseFirst()
+    await act(async () => {
+      await running
+    })
+
+    expect(seen.map((entry) => entry.quality)).toEqual(['low', 'low', 'low'])
+    expect(result.current.summary).toMatchObject({ done: 3, failed: 0 })
+  })
+
   it('isolates a failed file and retries only that file', async () => {
     let failB = true
     const calls: string[] = []

@@ -50,6 +50,12 @@ def extract_text_task(
 
     try:
         reader = PdfReader(file_path)
+        # pypdf raises deep inside page access for encrypted input, which surfaced as an opaque
+        # 500 instead of telling the user to unlock the file first.
+        if reader.is_encrypted:
+            raise InvalidRequest(
+                "This PDF is password-protected. Unlock it first, then extract its text."
+            )
         extracted_content = ""
         for i, page in enumerate(reader.pages):
             try:
@@ -79,9 +85,19 @@ def extract_text_task(
         if export_txt:
             return extracted_content.encode("utf-8"), download_name
         return extracted_content, None
+    except DomainError:
+        raise
+    except OSError:
+        # The upload vanished or cannot be read from disk (FileNotFoundError included): an
+        # infrastructure fault, not bad input, so it stays a 500-class failure.
+        raise
     except Exception as e:
-        logger.error(f"Text extraction failed: {e}")
-        raise e
+        # A corrupt/non-PDF upload is a client error; the library's message is a stack detail,
+        # so log it and answer with user-facing copy instead of leaking it into a 500.
+        logger.exception("Text extraction could not read the uploaded PDF")
+        raise InvalidRequest(
+            "This PDF could not be read. It may be corrupt or password-protected."
+        ) from e
     finally:
         cleanup_paths(file_path)
 

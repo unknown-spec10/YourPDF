@@ -45,6 +45,18 @@ export interface BatchConfig {
   operation?: string
 }
 
+/**
+ * The resolved config for one run. `start()` copies `BatchConfig` into this once, so a setting
+ * changed while files are still queued cannot leak into the rest of that run.
+ */
+interface RunConfig {
+  endpoint: string
+  buildFormData: (file: File) => FormData
+  concurrency: number
+  jsonName?: (file: File) => string
+  operation: string
+}
+
 export interface BatchSummary {
   total: number
   done: number
@@ -139,7 +151,9 @@ export function useBatchJob({
   const cancelledRef = useRef(false)
   const runTokenRef = useRef(0)
   const controllersRef = useRef(new Map<string, AbortController>())
-  const configRef = useRef({ endpoint, buildFormData, concurrency, jsonName, operation })
+  // Latest render's config, so `start` can stay identity-stable. It is read exactly once, when a
+  // run begins (see `start`); `processItem` uses that run's snapshot, never this ref.
+  const configRef = useRef<RunConfig>({ endpoint, buildFormData, concurrency, jsonName, operation })
 
   useEffect(() => {
     configRef.current = { endpoint, buildFormData, concurrency, jsonName, operation }
@@ -241,7 +255,7 @@ export function useBatchJob({
   )
 
   const processItem = useCallback(
-    async (id: string, token: number) => {
+    async (id: string, token: number, config: RunConfig) => {
       const item = itemsRef.current.find((candidate) => candidate.id === id)
       if (!item || item.status !== 'queued' || token !== runTokenRef.current) return
 
@@ -273,7 +287,6 @@ export function useBatchJob({
       )
 
       try {
-        const config = configRef.current
         const response = await fetch(`${API_URL}${resolveApiPath(config.endpoint)}`, {
           method: 'POST',
           body: config.buildFormData(item.file),
@@ -365,21 +378,23 @@ export function useBatchJob({
     const queued = itemsRef.current.filter((item) => item.status === 'queued')
     if (queued.length === 0) return
 
+    // Settings snapshot for this run. Pages rebuild `buildFormData` from live state on every
+    // render, so without this copy a slider moved mid-batch would change the files that have not
+    // started yet, despite the UI promising "settings apply to every file".
+    const run: RunConfig = { ...configRef.current }
+
     const token = ++runTokenRef.current
     cancelledRef.current = false
     runningRef.current = true
     setIsRunning(true)
     setAddMessage(null)
 
-    const workerCount = Math.max(
-      1,
-      Math.min(configRef.current.concurrency ?? BATCH_CONCURRENCY, queued.length),
-    )
+    const workerCount = Math.max(1, Math.min(run.concurrency, queued.length))
     const worker = async () => {
       while (!cancelledRef.current && token === runTokenRef.current) {
         const next = itemsRef.current.find((item) => item.status === 'queued')
         if (!next) return
-        await processItem(next.id, token)
+        await processItem(next.id, token, run)
       }
     }
 
@@ -479,17 +494,32 @@ export function useBatchJob({
     return { total: items.length, done, failed, queued, processing }
   }, [items])
 
-  return {
-    items,
-    isRunning,
-    summary,
-    addFiles,
-    removeFile,
-    start,
-    retryFailed,
-    cancel,
-    downloadAllZip,
-    reset,
-    addMessage,
-  }
+  return useMemo<BatchJob>(
+    () => ({
+      items,
+      isRunning,
+      summary,
+      addFiles,
+      removeFile,
+      start,
+      retryFailed,
+      cancel,
+      downloadAllZip,
+      reset,
+      addMessage,
+    }),
+    [
+      items,
+      isRunning,
+      summary,
+      addFiles,
+      removeFile,
+      start,
+      retryFailed,
+      cancel,
+      downloadAllZip,
+      reset,
+      addMessage,
+    ],
+  )
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Settings } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
@@ -12,6 +12,10 @@ import { formatBytes } from '@/lib/format'
 import { outputFileName } from '@/lib/filenames'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+
+// The comparison slider pulls in PDF.js, so it is fetched when the result appears, not when
+// the tool page loads.
+const PdfBeforeAfter = lazy(() => import('@/components/compare/PdfBeforeAfter'))
 
 type CompressArgs = { file: File; quality: string }
 
@@ -90,6 +94,24 @@ export default function CompressPage() {
         }
         downloadLabel="Download PDF"
         doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
+        doneCompare={
+          file && job.resultBlob && !alreadyOptimized ? (
+            <Suspense
+              fallback={
+                <div className="flex min-h-[220px] items-center justify-center rounded-xl border border-dashed border-border bg-surface text-xs text-muted">
+                  Loading comparison…
+                </div>
+              }
+            >
+              <PdfBeforeAfter
+                beforeFile={file}
+                afterBlob={job.resultBlob}
+                beforeLabel={`Before • ${formatBytes(file.size)}`}
+                afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
+              />
+            </Suspense>
+          ) : null
+        }
         errorTitle="Processing Failed"
         settings={
           <>

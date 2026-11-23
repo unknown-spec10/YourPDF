@@ -4,55 +4,58 @@ Re-exports every public function so ``from app.tasks import X`` keeps working
 for routers and tests.
 """
 
-from app.tasks.image_tasks import (
-    compress_image_task,
-    convert_image_task,
-    crop_image_task,
-    resize_image_task,
-    rotate_image_task,
-    watermark_image_task,
-)
-from app.tasks.office_tasks import (
-    docx_to_images_task,
-    merge_docx_task,
-    merge_pptx_task,
-    pptx_to_images_task,
-    pptx_to_pdf_task,
-)
-from app.tasks.pdf import (
-    add_page_numbers_task,
-    apply_redaction_task,
-    compare_text_task,
-    compare_visual_task,
-    compress_pdf_task,
-    detect_pii_task,
-    create_page_number_pdf,
-    create_watermark_pdf,
-    docx_to_pdf_task,
-    extract_text_task,
-    html_to_pdf_task,
-    images_to_pdf_task,
-    markdown_to_pdf_task,
-    merge_pdfs_task,
-    ocr_pdf_task,
-    organize_pdf_task,
-    pdf_to_docx_task,
-    pdf_to_images_task,
-    pdf_to_markdown_task,
-    rotate_pdf_task,
-    sign_pdf_task,
-    split_pdf_task,
-    watermark_pdf_task,
-    workflow_task,
-)
+from __future__ import annotations
+
+from importlib import import_module
+
+# Import on first use. A worker that only needs one task must not pay for the rest: before this
+# was lazy, `import app.tasks.pdf.markdown.engine` executed this package's __init__, which loaded
+# every PDF task — including pdf2docx and OpenCV (~1 s and ~100 MB per worker start).
+_LAZY = {
+    "add_page_numbers_task": "app.tasks.pdf",
+    "apply_redaction_task": "app.tasks.pdf",
+    "compare_text_task": "app.tasks.pdf",
+    "compare_visual_task": "app.tasks.pdf",
+    "compress_image_task": "app.tasks.image_tasks",
+    "compress_pdf_task": "app.tasks.pdf",
+    "convert_image_task": "app.tasks.image_tasks",
+    "create_page_number_pdf": "app.tasks.pdf",
+    "create_watermark_pdf": "app.tasks.pdf",
+    "crop_image_task": "app.tasks.image_tasks",
+    "detect_pii_task": "app.tasks.pdf",
+    "docx_to_images_task": "app.tasks.office_tasks",
+    "docx_to_pdf_task": "app.tasks.pdf",
+    "extract_text_task": "app.tasks.pdf",
+    "html_to_pdf_task": "app.tasks.pdf",
+    "images_to_pdf_task": "app.tasks.pdf",
+    "markdown_to_pdf_task": "app.tasks.pdf",
+    "merge_docx_task": "app.tasks.office_tasks",
+    "merge_pdfs_task": "app.tasks.pdf",
+    "merge_pptx_task": "app.tasks.office_tasks",
+    "ocr_pdf_task": "app.tasks.pdf",
+    "organize_pdf_task": "app.tasks.pdf",
+    "pdf_to_docx_task": "app.tasks.pdf",
+    "pdf_to_images_task": "app.tasks.pdf",
+    "pdf_to_markdown_task": "app.tasks.pdf",
+    "pptx_to_images_task": "app.tasks.office_tasks",
+    "pptx_to_pdf_task": "app.tasks.office_tasks",
+    "resize_image_task": "app.tasks.image_tasks",
+    "rotate_image_task": "app.tasks.image_tasks",
+    "rotate_pdf_task": "app.tasks.pdf",
+    "sign_pdf_task": "app.tasks.pdf",
+    "split_pdf_task": "app.tasks.pdf",
+    "watermark_image_task": "app.tasks.image_tasks",
+    "watermark_pdf_task": "app.tasks.pdf",
+    "workflow_task": "app.tasks.pdf",
+}
 
 __all__ = [
     "add_page_numbers_task",
     "apply_redaction_task",
-    "compress_image_task",
-    "compress_pdf_task",
     "compare_text_task",
     "compare_visual_task",
+    "compress_image_task",
+    "compress_pdf_task",
     "convert_image_task",
     "create_page_number_pdf",
     "create_watermark_pdf",
@@ -83,3 +86,17 @@ __all__ = [
     "watermark_pdf_task",
     "workflow_task",
 ]
+
+
+def __getattr__(name: str):
+    try:
+        module_path = _LAZY[name]
+    except KeyError:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None
+    value = getattr(import_module(module_path), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))

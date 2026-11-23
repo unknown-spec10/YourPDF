@@ -3,9 +3,11 @@
 import { useState, useEffect, useRef } from 'react'
 import { Crop as CropIcon } from 'lucide-react'
 import ReactCrop, { type Crop } from 'react-image-crop'
+import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
+import { formatBytes } from '@/lib/format'
 
 import 'react-image-crop/dist/ReactCrop.css'
 
@@ -103,12 +105,14 @@ export default function CropImagePage() {
       doneTitle="Cropping complete"
       doneBody="Your cropped image is ready. Preview it below, then download."
       downloadLabel="Download image"
-      doneMedia={
-        job.downloadUrl ? (
-          <img
-            src={job.downloadUrl}
-            alt="Processed image"
-            className="max-h-[40vh] w-auto max-w-full rounded-lg border border-border object-contain"
+      doneCompare={
+        file && job.resultBlob ? (
+          <ImageBeforeAfter
+            beforeFile={file}
+            afterBlob={job.resultBlob}
+            beforeLabel={`Before • ${formatBytes(file.size)}`}
+            afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
+            alt="Cropped image"
           />
         ) : null
       }

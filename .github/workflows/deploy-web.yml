@@ -232,10 +232,11 @@ jobs:
             exit 1
           fi
 
-      - name: Verify the live service and the sign-in gate
-        # The service is IAP-protected, so an unauthenticated request never returns 200: it is
-        # answered with a 302 to accounts.google.com. That redirect IS the success condition here.
-        # Never grant allUsers roles/run.invoker — it would make the IAP gate cosmetic.
+      - name: Verify the live service
+        # Access mode is a choice, not an invariant: with IAP on, an unauthenticated request gets a
+        # 302 to accounts.google.com; with IAP off the service answers 200. Both mean "up"; a 5xx or
+        # no answer means the revision is not serving. Accept either and record which one, so
+        # flipping IAP does not turn a healthy deploy into a red run.
         run: |
           URL=$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format 'value(status.url)')
           REV=$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format 'value(status.latestReadyRevisionName)')
@@ -245,25 +246,27 @@ jobs:
             exit 1
           fi
 
-          gate=""
+          mode=""
+          code="none"
           for i in $(seq 1 24); do
-            loc=$(curl -sS -o /dev/null -D - -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/141.0 Safari/537.36" \
-                    -H "Accept: text/html" "$URL/" 2>/dev/null | tr -d '\r' | awk 'BEGIN{IGNORECASE=1} /^location:/{print $2; exit}')
-            case "$loc" in
-              https://accounts.google.com/*) gate="$loc"; break ;;
-            esac
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/141.0 Safari/537.36" -H "Accept: text/html" "$URL/" 2>/dev/null || echo "000")
+            if [ "$code" = "200" ]; then mode="public (200)"; break; fi
+            if [ "$code" = "401" ] || [ "$code" = "403" ]; then mode="gated ($code)"; break; fi
+            if [ "$code" = "302" ]; then
+              loc=$(curl -sS -o /dev/null -D - -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/141.0 Safari/537.36" -H "Accept: text/html" "$URL/" 2>/dev/null | tr -d '\r' | awk 'BEGIN{IGNORECASE=1} /^location:/{print $2; exit}')
+              if [ "${loc#https://accounts.google.com/}" != "$loc" ]; then mode="IAP gate (302)"; break; fi
+            fi
             sleep 5
           done
-          if [ -z "$gate" ]; then
-            echo "$URL did not redirect to accounts.google.com — the IAP gate is not enforcing" >&2
+          if [ -z "$mode" ]; then
+            echo "$URL is not serving: last status $code" >&2
             exit 1
           fi
-
           {
             echo "### Deployed $SERVICE"
             echo "- URL: $URL"
             echo "- Revision: $REV"
             echo "- Image: $IMAGE_TAG"
             echo "- Digest: $IMAGE_REPO@$DEPLOY_DIGEST"
-            echo "- IAP gate: ok (302 → accounts.google.com)"
+            echo "- Access: $mode"
           } >> "$GITHUB_STEP_SUMMARY"

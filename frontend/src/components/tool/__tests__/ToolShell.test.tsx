@@ -141,3 +141,21 @@ describe('ToolShell batch mode', () => {
     expect(screen.getByTestId('batch-queue').children).toHaveLength(20)
   })
 })
+
+describe('ToolShell result screen', () => {
+  it('renders the optional before/after panel above the actions', () => {
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:result',
+        fileName: 'compressed_doc.pdf',
+      },
+      doneCompare: <div data-testid="compare-panel">Before / after</div>,
+    })
+
+    expect(screen.getByTestId('compare-panel')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Download PDF/ })).toBeInTheDocument()
+  })
+})

@@ -4,9 +4,11 @@ import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { Type, Settings, ZoomIn } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
+import ResultCompare from '@/components/compare/ResultCompare'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
+import { formatBytes } from '@/lib/format'
 import { pdfPageCount, submitJob, buildSingleFileFormData } from '@/lib/api'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
@@ -14,6 +16,14 @@ import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 type WatermarkArgs = { file: File; text: string; color: string; opacity: number; rotation: number; font_size: number; pages: string }
+
+// The backend stamps the watermark on a Letter-sized page (612 pt wide), so a `font_size` of
+// N pt is N / 612 of the page width. In the previews the page is whatever the frame is wide,
+// so `cqw` against the frame turns that ratio back into px — the inline pane and the zoom
+// dialog then show the same fraction of the page, and both match the stamped PDF.
+const WATERMARK_PAGE_WIDTH_PT = 612
+
+const previewFontSize = (pt: number) => `${((pt / WATERMARK_PAGE_WIDTH_PT) * 100).toFixed(3)}cqw`
 
 const watermarkSubmitter = ({ file, text, color, opacity, rotation, font_size, pages }: WatermarkArgs) =>
   submitJob('/api/watermark', buildSingleFileFormData(file, { text, color, opacity, rotation, font_size, pages }))
@@ -167,6 +177,16 @@ export default function WatermarkPage() {
         doneBody="Your watermarked PDF is ready. Click below to download."
         downloadLabel="Download PDF"
         doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
+        doneCompare={
+          file && job.resultBlob ? (
+            <ResultCompare
+              beforeFile={file}
+              afterBlob={job.resultBlob}
+              beforeLabel={`Before • ${formatBytes(file.size)}`}
+              afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
+            />
+          ) : null
+        }
         errorTitle="Watermarking Failed"
         settings={
           <>
@@ -285,6 +305,7 @@ export default function WatermarkPage() {
             <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
               <div
                 onClick={() => fileUrl && setIsZoomOpen(true)}
+                style={{ containerType: 'inline-size' }}
                 className={`relative w-full max-w-[560px] aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden group transition-colors ${fileUrl ? 'cursor-pointer hover:border-accent' : ''}`}
               >
                 {fileUrl ? (
@@ -305,7 +326,7 @@ export default function WatermarkPage() {
                                    color.toLowerCase() === 'green' ? '#16A34A' :
                                    color.toLowerCase() === 'blue' ? '#2563EB' : '#808080',
                             opacity: opacity,
-                            fontSize: `${Math.round(fontSize * 0.5)}px`,
+                            fontSize: previewFontSize(fontSize),
                             transform: `rotate(-${rotation}deg)`,
                             transformOrigin: 'center center',
                           }}
@@ -353,7 +374,7 @@ export default function WatermarkPage() {
         subtitle="Inspect watermark placement and transparency details."
       >
         {fileUrl && (
-          <>
+          <div className="relative h-full w-full" style={{ containerType: 'inline-size' }}>
             <iframe
               src={`${fileUrl}#page=1&toolbar=0&navpanes=0`}
               className="w-full h-full border-0"
@@ -369,7 +390,7 @@ export default function WatermarkPage() {
                              color.toLowerCase() === 'green' ? '#16A34A' :
                              color.toLowerCase() === 'blue' ? '#2563EB' : '#808080',
                       opacity: opacity,
-                      fontSize: `${fontSize}px`,
+                      fontSize: previewFontSize(fontSize),
                       transform: `rotate(-${rotation}deg)`,
                       transformOrigin: 'center center',
                     }}
@@ -378,7 +399,7 @@ export default function WatermarkPage() {
                   </span>
                 )}
             </div>
-          </>
+          </div>
         )}
       </ZoomDialog>
     </>

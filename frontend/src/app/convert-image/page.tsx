@@ -2,9 +2,11 @@
 
 import { useState, useEffect } from 'react'
 import { RefreshCw, Image as ImageIcon } from 'lucide-react'
+import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
+import { formatBytes } from '@/lib/format'
 
 type ConvertImageArgs = { file: File; target_format: ImageFormat; render_width?: string }
 
@@ -85,14 +87,20 @@ export default function ConvertImagePage() {
       submitLabel={`Convert to ${targetFormat.toUpperCase()}`}
       busyMessage="Converting image format..."
       doneTitle="Conversion complete"
-      doneBody={`Your image is ready in ${targetFormat.toUpperCase()}. Preview it below, then download.`}
+      doneBody={`Your image is ready in ${targetFormat.toUpperCase()}. ${
+        targetFormat === 'tiff'
+          ? 'Browsers cannot preview TIFF; download it to inspect the result.'
+          : 'Preview it below, then download.'
+      }`}
       downloadLabel="Download image"
-      doneMedia={
-        job.downloadUrl ? (
-          <img
-            src={job.downloadUrl}
-            alt="Processed image"
-            className="max-h-[40vh] w-auto max-w-full rounded-lg border border-border object-contain"
+      doneCompare={
+        file && job.resultBlob && targetFormat !== 'tiff' ? (
+          <ImageBeforeAfter
+            beforeFile={file}
+            afterBlob={job.resultBlob}
+            beforeLabel={`Before • ${formatBytes(file.size)}`}
+            afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
+            alt={`${targetFormat.toUpperCase()} conversion`}
           />
         ) : null
       }

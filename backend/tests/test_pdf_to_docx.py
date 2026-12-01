@@ -104,10 +104,11 @@ def _docx_text(data: bytes) -> str:
     return "\n".join(p.text for p in Document(io.BytesIO(data)).paragraphs)
 
 
-def _post(client, pdf_bytes: bytes, name: str = "doc.pdf"):
+def _post(client, pdf_bytes: bytes, name: str = "doc.pdf", data=None):
     return client.post(
         "/api/pdf-to-docx",
         files={"file": (name, pdf_bytes, "application/pdf")},
+        data=data,
     )
 
 
@@ -184,6 +185,93 @@ def test_raw_scan_is_ocred_automatically(client):
     assert len(text) > 0
     assert response.headers["x-ocr-applied"] == "1"
     assert response.headers["x-job-notice"]
+
+
+@requires_ocr
+def test_raw_scan_preprocess_returns_cleanup_metrics(client):
+    response = _post(
+        client,
+        _make_scan_pdf(),
+        name="scan.pdf",
+        data={"preprocess": "true"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "1"
+    assert response.headers["x-enhance-mode"] == "ocr_clean"
+    assert response.headers["x-pages-processed"] == "1"
+    assert response.headers["x-pages-skipped-digital"] == "0"
+    assert response.headers["x-max-deskew-deg"] == "0.00"
+    assert len(_docx_text(response.content)) > 0
+
+
+def test_preprocess_passes_lossless_flag_to_ocr(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import app.tasks.pdf.enhance_scan.task as enhance_task
+    from app.tasks.pdf import ocr as ocr_tasks
+    from app.tasks.pdf import text as text_tasks
+    from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
+
+    scan_path = tmp_path / "scan.pdf"
+    scan_path.write_bytes(_make_scan_pdf())
+    seen = {}
+
+    def fake_enhance(path, *, options, keep_input=False):
+        return EnhanceScanResult(
+            data=_make_digital_pdf("cleaned scan"),
+            mode="ocr_clean",
+            pages_processed=1,
+            pages_skipped_digital=0,
+            max_deskew_deg=0.0,
+            signatures_invalidated=False,
+        )
+
+    def fake_ocr(input_path, output_path, language="eng", *, lossless=False):
+        seen["lossless"] = lossless
+        Path(output_path).write_bytes(_make_digital_pdf("OCR output"))
+
+    class FakeConverter:
+        def __init__(self, source):
+            self.source = source
+
+        def convert(self, output_path, **kwargs):
+            from docx import Document
+
+            document = Document()
+            document.add_paragraph("OCR output")
+            document.save(output_path)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(enhance_task, "enhance_scan_task", fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
+    monkeypatch.setattr(text_tasks, "Converter", FakeConverter)
+
+    result = text_tasks.pdf_to_docx_task(str(scan_path), preprocess=True)
+
+    assert result.cleanup_applied is True
+    assert result.pages_processed == 1
+    assert seen["lossless"] is True
+
+
+def test_digital_pdf_ignores_preprocess(client):
+    response = _post(
+        client,
+        _make_digital_pdf(),
+        data={"preprocess": "true"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["x-ocr-applied"] == "0"
+    assert "x-enhance-mode" not in response.headers
+
+
+def test_invalid_preprocess_flag_is_400(client):
+    response = _post(client, _make_digital_pdf(), data={"preprocess": "maybe"})
+
+    assert response.status_code == 400
 
 
 @requires_ocr

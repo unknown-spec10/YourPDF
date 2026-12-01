@@ -127,7 +127,9 @@ pages) are copied through unchanged. The cleaned PDF is then handed to ocrmypdf 
 rasters are not JPEG-recompressed before recognition. The response carries
 `X-Enhance-Mode`, `X-Pages-Processed`, `X-Pages-Skipped-Digital` and `X-Max-Deskew-Deg`.
 The worker caps a job at 40 cleaned pages, 16 MP per rendered page and a 45-second cooperative
-budget under the 60-second hard deadline.
+budget under the 60-second hard deadline. PDF→Word reuses the same cleanup worker immediately
+before its automatic OCR pass when `preprocess=true` is set; digital, OCR-layer and mixed PDFs
+keep their existing conversion path.
 
 ### Custom workflows
 

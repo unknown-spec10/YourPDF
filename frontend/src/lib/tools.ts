@@ -115,7 +115,7 @@ export const PDF_TOOLS: Tool[] = [
   },
   {
     name: 'PDF to Word',
-    description: 'Convert PDF pages to clean, editable DOCX files.',
+    description: 'Convert PDF pages to editable DOCX, with automatic scan cleanup.',
     href: '/pdf-to-docx',
     tone: 'convert',
     icon: FileText,

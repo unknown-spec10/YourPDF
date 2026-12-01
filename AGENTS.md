@@ -141,6 +141,7 @@ same base image if a dependency changes.
   `--skip-text` because cleanup preserves digital pages; preprocessing also needs the 120-second
   workflow deadline. Do not reintroduce a standalone enhance-scan endpoint or tool page.
 - PDF→Word classifies the text layer and **auto-OCRs scans**; an unreadable scan returns 422.
+  Its optional `preprocess=true` runs the OCR cleanup worker before that automatic OCR pass.
   `X-OCR-Applied` / `X-Job-Notice` drive the UI notice.
 - **Cancelling a job only aborts the browser's fetch.** The server keeps working; there is no
   cross-instance cancellation channel. Do not advertise server-side cancel without building it.

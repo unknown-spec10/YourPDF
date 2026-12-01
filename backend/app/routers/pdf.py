@@ -496,14 +496,31 @@ def pdf_to_markdown(
 
 @router.post("/pdf-to-docx")
 def pdf_to_docx(
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
+    preprocess: str | None = Form(None),
 ):
     validate_pdf_upload(file)
+    preprocess_scans = parse_bool(preprocess, "preprocess", False)
 
     relative_path = save_upload_file(file, ".pdf")
-    result = pdf_to_docx_task(relative_path, original_filename=file.filename)
+    result = pdf_to_docx_task(
+        relative_path,
+        original_filename=file.filename,
+        preprocess=preprocess_scans,
+    )
     headers = {"X-OCR-Applied": "1" if result.ocr_applied else "0"}
-    if result.notice:
+    if result.cleanup_applied:
+        headers.update(
+            {
+                "X-Enhance-Mode": result.enhance_mode or "",
+                "X-Pages-Processed": str(result.pages_processed),
+                "X-Pages-Skipped-Digital": str(result.pages_skipped_digital),
+                "X-Max-Deskew-Deg": f"{result.max_deskew_deg:.2f}",
+            }
+        )
+    if result.signatures_invalidated:
+        headers.update(notices.headers(notices.SIGNATURES_INVALIDATED))
+    elif result.notice:
         headers[notices.NOTICE_HEADER] = result.notice
         if result.ocr_applied:
             headers[notices.CODE_HEADER] = notices.OCR_APPLIED

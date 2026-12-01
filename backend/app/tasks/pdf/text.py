@@ -28,6 +28,7 @@ from app.tasks.common import (
     read_bytes,
     resolve_path,
     run_tool,
+    write_bytes,
 )
 
 from app.tasks.pdf import ocr as ocr_tasks
@@ -107,6 +108,12 @@ class PdfToDocxResult(NamedTuple):
     download_name: str
     ocr_applied: bool
     notice: str | None
+    cleanup_applied: bool = False
+    enhance_mode: str | None = None
+    pages_processed: int = 0
+    pages_skipped_digital: int = 0
+    max_deskew_deg: float = 0.0
+    signatures_invalidated: bool = False
 
 def _page_text_flags(page) -> tuple[bool, bool]:
     """Return ``(displayed, hidden)`` for one PyMuPDF page.
@@ -159,8 +166,17 @@ def _docx_has_text(file_path: str) -> bool:
     body = Document(file_path).element.body
     return any(t.text.strip() for t in body.iter(qn("w:t")) if t.text)
 
-def pdf_to_docx_task(file_path: str, original_filename: str = None) -> PdfToDocxResult:
-    """Convert a PDF to DOCX, OCR-ing scans and honouring an existing OCR layer."""
+def pdf_to_docx_task(
+    file_path: str,
+    original_filename: str = None,
+    *,
+    preprocess: bool = False,
+) -> PdfToDocxResult:
+    """Convert a PDF to DOCX, OCR-ing scans and honouring an existing OCR layer.
+
+    ``preprocess`` applies scan cleanup only to the full-scan branch, immediately before the
+    automatic OCR pass. Digital, OCR-layer and mixed PDFs keep their existing conversion path.
+    """
     logger.info(f"Starting PDF to DOCX task for {file_path}")
 
     file_path = resolve_path(file_path)
@@ -174,6 +190,13 @@ def pdf_to_docx_task(file_path: str, original_filename: str = None) -> PdfToDocx
     output_filename = f"converted_{uuid.uuid4()}.docx"
     output_path = os.path.join(output_dir, output_filename)
     ocr_path = None
+    enhanced_path = None
+    cleanup_applied = False
+    enhance_mode = None
+    pages_processed = 0
+    pages_skipped_digital = 0
+    max_deskew_deg = 0.0
+    signatures_invalidated = False
 
     try:
         layout = _pdf_text_layout(file_path)
@@ -187,8 +210,33 @@ def pdf_to_docx_task(file_path: str, original_filename: str = None) -> PdfToDocx
             ocr_mode = 2
         elif layout == "scan":
             ocr_path = os.path.join(output_dir, f"ocr_{uuid.uuid4()}.pdf")
+            ocr_source = file_path
+            if preprocess:
+                from app.tasks.pdf.enhance_scan.spec import default_ocr_options
+                from app.tasks.pdf.enhance_scan.task import enhance_scan_task
+
+                cleaned = enhance_scan_task(
+                    file_path,
+                    options=default_ocr_options(),
+                    keep_input=True,
+                )
+                enhanced_path = os.path.join(
+                    output_dir, f"enhanced_{uuid.uuid4()}.pdf"
+                )
+                write_bytes(enhanced_path, cleaned.data)
+                ocr_source = enhanced_path
+                cleanup_applied = True
+                enhance_mode = cleaned.mode
+                pages_processed = cleaned.pages_processed
+                pages_skipped_digital = cleaned.pages_skipped_digital
+                max_deskew_deg = cleaned.max_deskew_deg
+                signatures_invalidated = cleaned.signatures_invalidated
             try:
-                ocr_tasks._run_ocrmypdf(file_path, ocr_path)
+                ocr_tasks._run_ocrmypdf(
+                    ocr_source,
+                    ocr_path,
+                    lossless=cleanup_applied,
+                )
             except FileNotFoundError as e:
                 logger.error(f"OCR could not run for {file_path}: {e!r}")
                 raise InvalidRequest(
@@ -239,14 +287,25 @@ def pdf_to_docx_task(file_path: str, original_filename: str = None) -> PdfToDocx
         download_name = output_name(
             "converted", original_filename, extension=".docx"
         )
-        return PdfToDocxResult(data, download_name, ocr_applied, notice)
+        return PdfToDocxResult(
+            data,
+            download_name,
+            ocr_applied,
+            notice,
+            cleanup_applied,
+            enhance_mode,
+            pages_processed,
+            pages_skipped_digital,
+            max_deskew_deg,
+            signatures_invalidated,
+        )
     except DomainError:
         raise
     except Exception as e:
         logger.error(f"PDF to DOCX conversion failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path, ocr_path)
+        cleanup_paths(file_path, output_path, ocr_path, enhanced_path)
 
 def docx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[bytes, str]:
     """Convert a DOCX to PDF via LibreOffice and return bytes.

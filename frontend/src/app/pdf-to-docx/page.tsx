@@ -11,23 +11,27 @@ import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
-const pdfToDocxSubmitter = (file: File) =>
-  submitJob('/api/pdf-to-docx', buildSingleFileFormData(file))
+type PdfToDocxArgs = { file: File; preprocess: boolean }
+
+const pdfToDocxSubmitter = ({ file, preprocess }: PdfToDocxArgs) =>
+  submitJob('/api/pdf-to-docx', buildSingleFileFormData(file, { preprocess }))
 
 export default function PdfToDocxPage() {
   const [file, setFile] = useState<File | null>(null)
+  const [preprocess, setPreprocess] = useState(true)
 
   const fileUrl = useObjectUrl(file)
 
-  const job = useFileJob<File>(pdfToDocxSubmitter)
+  const job = useFileJob<PdfToDocxArgs>(pdfToDocxSubmitter)
 
   const handleSubmit = async () => {
     if (!file) return
-    await job.submit(file)
+    await job.submit({ file, preprocess })
   }
 
   const handleReset = () => {
     setFile(null)
+    setPreprocess(true)
     job.reset()
   }
 
@@ -42,13 +46,14 @@ export default function PdfToDocxPage() {
         supportsBatch
         batch={{
           endpoint: '/api/pdf-to-docx',
-          buildFormData: (forFile) => buildSingleFileFormData(forFile),
+          buildFormData: (forFile) =>
+            buildSingleFileFormData(forFile, { preprocess }),
           concurrency: BATCH_CONCURRENCY,
           operation: 'converted',
         }}
         onReset={handleReset}
         onRetry={job.reset}
-        fileMeta='converts to .docx'
+        fileMeta={`${preprocess ? 'Clean scans + ' : ''}converts to .docx`}
         job={job}
         onSubmit={handleSubmit}
         submitLabel='Convert to Word'
@@ -71,12 +76,28 @@ export default function PdfToDocxPage() {
         }
         errorTitle='Conversion Failed'
         settings={
-          <>
+          <div className="flex flex-col gap-2">
             <span className="text-[13px] font-semibold">01 — Convert</span>
+            <label className="flex items-start gap-2 rounded-lg border border-border bg-surface px-3 py-2.5 text-[13px] font-semibold">
+              <input
+                type="checkbox"
+                aria-label="Clean up scans before PDF to Word"
+                checked={preprocess}
+                onChange={(event) => setPreprocess(event.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-accent"
+              />
+              <span>
+                Clean up scans before OCR
+                <span className="mt-0.5 block text-xs font-normal text-muted leading-relaxed">
+                  Deskews crooked pages and removes phone-camera shadows before the automatic
+                  OCR pass. Digital PDFs are unchanged.
+                </span>
+              </span>
+            </label>
             <p className="text-xs text-muted leading-relaxed">
-              One click, no options. Layout and text flow are preserved as editable Word content.
+              Layout and text flow are preserved as editable Word content.
             </p>
-          </>
+          </div>
         }
         preview={{
           title: '02 — Source preview',

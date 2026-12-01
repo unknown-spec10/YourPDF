@@ -13,9 +13,12 @@ pdf2docx>=0.5.8
 # Direct use by the native PDF→Markdown converter. It is currently a transitive dependency of
 # pdf2docx, but the converter imports it itself, so keep the pin explicit.
 pymupdf>=1.27,<2
-# Direct use by the compare worker's pixel diff. Also transitive via pdf2docx, but the worker
-# imports it itself.
+# Direct use by the compare worker's pixel diff and OCR scan cleanup. Also transitive via
+# pdf2docx, but the workers import it themselves.
 numpy>=2.0,<3
+# Direct use by OCR scan cleanup. The headless wheel is already pulled in by pdf2docx; declaring
+# it keeps a future pdf2docx change from silently removing the cleanup engine.
+opencv-python-headless>=4.10,<5
 # Markdown/HTML → PDF. WeasyPrint's native Pango/Cairo stack comes from the OS (see web/Dockerfile).
 weasyprint>=66,<68
 nh3>=0.2.18,<0.3

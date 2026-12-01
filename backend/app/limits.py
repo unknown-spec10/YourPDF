@@ -36,6 +36,23 @@ MAX_PII_MATCHES = 500
 # render_width ceiling; an unbounded resize can allocate tens of GB before Pillow raises.
 MAX_IMAGE_DIMENSION = 8000
 
+# Scan cleanup used by OCR. A4/Letter at 300 DPI is ~8.7 MP and Legal is ~10.7 MP, so 16 MP
+# leaves room for common page sizes without allowing the 64 MP an 8000x8000 source could create.
+MAX_ENHANCE_PIXELS = 16_000_000
+MAX_SCANNED_PAGES = 40
+
+
+def validate_enhance_pixels(
+    width: int, height: int, *, max_pixels: int = MAX_ENHANCE_PIXELS
+) -> None:
+    """Reject a page before a full-resolution raster allocation."""
+    pixels = max(0, int(width)) * max(0, int(height))
+    if max_pixels > 0 and pixels > max_pixels:
+        raise RenderBudgetExceeded(
+            f"This page would render {pixels:,} pixels for scan cleanup, but the limit is "
+            f"{max_pixels:,}. Reduce its size or use a lower DPI."
+        )
+
 # Target-size compression: the UI offers quick chips and a custom field; this is the accepted
 # range. Upper bound is below the 30 MB upload cap so the target is always meaningful.
 TARGET_KB_MIN = 10

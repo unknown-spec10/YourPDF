@@ -275,6 +275,30 @@ def test_encrypted_pdf_cannot_be_protected_without_unlocking(client: TestClient)
 # --- timeout and cleanup ---------------------------------------------------------------
 
 
+def test_ocr_preprocess_extends_the_workflow_deadline(monkeypatch):
+    import app.tasks.pdf.workflow as workflow_module
+    from app.tasks.pdf.enhance_scan.spec import ENHANCE_OCR_WORKFLOW_TIMEOUT_SEC
+
+    seen = {}
+
+    class FakeRun:
+        files = {"pdf": b"%PDF-1.4"}
+        payload = {}
+
+    def fake_worker(module, request, *, timeout_sec, prefix="worker_"):
+        seen["timeout"] = timeout_sec
+        return FakeRun()
+
+    monkeypatch.setattr(workflow_module, "run_json_worker", fake_worker)
+
+    workflow_module.workflow_task(
+        ["tmp/does-not-exist.pdf"],
+        steps=[{"tool": "ocr", "options": {"language": "eng", "preprocess": True}}],
+    )
+
+    assert seen["timeout"] >= ENHANCE_OCR_WORKFLOW_TIMEOUT_SEC
+
+
 def test_workflow_timeout_is_504(client: TestClient, monkeypatch):
     import app.routers.pdf as pdf_router
     from app.tasks.common import cleanup_paths

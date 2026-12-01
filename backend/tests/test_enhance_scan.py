@@ -1,0 +1,411 @@
+"""Scan cleanup used by OCR: geometry, modes, mixed PDFs and the OCR contract."""
+
+from __future__ import annotations
+
+import io
+import json
+import time
+
+import numpy as np
+import pymupdf
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+
+from app.errors import InvalidRequest
+from app.tasks.pdf.enhance_scan import engine
+from app.tasks.pdf.enhance_scan.spec import (
+    EnhanceOptions,
+    parse_bool,
+    parse_dpi,
+    parse_options,
+)
+from app.tasks.pdf.encrypted import EncryptedPdf
+
+
+def _clean_text_page(text: str = "The quick brown fox jumps over the lazy dog 0123456789"):
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((72, 100), text, fontsize=24)
+    return doc
+
+
+def _raster_text(
+    text: str = "The quick brown fox jumps over the lazy dog 0123456789",
+    *,
+    skew: float = 0.0,
+    shadow: bool = False,
+    speckles: bool = False,
+) -> bytes:
+    doc = _clean_text_page(text)
+    try:
+        pix = doc[0].get_pixmap(dpi=300)
+        image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    finally:
+        doc.close()
+
+    if skew:
+        image = image.rotate(
+            skew, resample=Image.Resampling.BICUBIC, expand=False, fillcolor="white"
+        )
+    if shadow:
+        array = np.asarray(image).astype(np.float32)
+        gradient = np.linspace(0.35, 1.0, array.shape[1], dtype=np.float32)[None, :, None]
+        image = Image.fromarray(np.clip(array * gradient, 0, 255).astype(np.uint8))
+    if speckles:
+        array = np.asarray(image).copy()
+        array[::37, ::53] = 0
+        image = Image.fromarray(array)
+
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _scan_pdf(image_png: bytes, *, pages: int = 1) -> bytes:
+    doc = pymupdf.open()
+    try:
+        for _ in range(pages):
+            page = doc.new_page(width=595, height=842)
+            page.insert_image(page.rect, stream=image_png)
+        buffer = io.BytesIO()
+        doc.save(buffer, garbage=3, deflate=True)
+        return buffer.getvalue()
+    finally:
+        doc.close()
+
+
+def _pdf_with_digital_and_scan() -> bytes:
+    doc = pymupdf.open()
+    try:
+        digital = doc.new_page(width=595, height=842)
+        digital.insert_text((72, 100), "DIGITAL PAGE STAYS SELECTABLE", fontsize=18)
+        scan = doc.new_page(width=595, height=842)
+        scan.insert_image(scan.rect, stream=_raster_text("SCANNED PAGE", skew=3.0))
+        buffer = io.BytesIO()
+        doc.save(buffer, garbage=3, deflate=True)
+        return buffer.getvalue()
+    finally:
+        doc.close()
+
+
+def test_deskew_detects_known_rotation(tmp_path):
+    source = tmp_path / "skewed.pdf"
+    output = tmp_path / "enhanced.pdf"
+    source.write_bytes(_scan_pdf(_raster_text(skew=4.5, shadow=True, speckles=True)))
+
+    metrics = engine.enhance_scan_path(
+        str(source), str(output), options=EnhanceOptions()
+    )
+
+    assert metrics["pages_processed"] == 1
+    assert abs(abs(metrics["max_deskew_deg"]) - 4.5) <= 0.6
+    with pymupdf.open(output) as result:
+        assert result.page_count == 1
+
+
+def test_straight_page_uses_the_no_op_guard(tmp_path):
+    source = tmp_path / "straight.pdf"
+    output = tmp_path / "enhanced.pdf"
+    source.write_bytes(_scan_pdf(_raster_text()))
+
+    metrics = engine.enhance_scan_path(
+        str(source), str(output), options=EnhanceOptions()
+    )
+
+    assert metrics["max_deskew_deg"] == 0.0
+
+
+def test_shadow_removal_flattens_the_background():
+    width, height = 1600, 2200
+    font = ImageFont.load_default(size=48)
+    image = Image.new("L", (width, height), 245)
+    draw = ImageDraw.Draw(image)
+    for row in range(12):
+        draw.text((120, 180 + row * 140), "Shadow removal sample", font=font, fill=20)
+
+    gray = np.asarray(image).astype(np.float32)
+    gradient = np.linspace(0.35, 1.0, width, dtype=np.float32)[None, :]
+    shadowed = np.clip(gray * gradient, 0, 255).astype(np.uint8)
+
+    normalized = engine._normalize_illumination(shadowed)
+    before = shadowed[:, -250:]
+    after = normalized[:, -250:]
+
+    assert after.std() < before.std() * 0.5
+    assert after.mean() > 245
+
+
+def test_blank_scan_is_flattened_to_white():
+    rng = np.random.default_rng(0)
+    gray = np.clip(250 + rng.normal(0, 1.0, (300, 300)), 0, 255).astype(np.uint8)
+    rgb = np.repeat(gray[:, :, None], 3, axis=2)
+
+    enhanced, angle, blank = engine._enhance_array(
+        rgb, gray, EnhanceOptions(), time.monotonic() + 5
+    )
+
+    assert blank is True
+    assert angle == 0.0
+    assert enhanced.min() == 255
+
+
+def test_mode_contracts():
+    rgb = np.asarray(Image.open(io.BytesIO(_raster_text("MODE CHECK"))).convert("RGB"))
+    gray = engine.cv2.cvtColor(rgb, engine.cv2.COLOR_RGB2GRAY)
+
+    bw, _, _ = engine._enhance_array(
+        rgb, gray, EnhanceOptions(mode="bw_print"), time.monotonic() + 10
+    )
+    assert bw.ndim == 2
+    assert set(np.unique(bw)).issubset({0, 255})
+
+    clean, _, _ = engine._enhance_array(
+        rgb, gray, EnhanceOptions(mode="ocr_clean"), time.monotonic() + 10
+    )
+    assert clean.dtype == np.uint8
+    assert clean.ndim == 2
+    assert len(np.unique(clean)) > 2
+
+    color_source = np.full((300, 300, 3), 255, dtype=np.uint8)
+    color_source[100:180, 100:180] = (210, 20, 30)
+    color_gray = engine.cv2.cvtColor(color_source, engine.cv2.COLOR_RGB2GRAY)
+    color, _, _ = engine._enhance_array(
+        color_source, color_gray, EnhanceOptions(mode="color_clean"), time.monotonic() + 5
+    )
+    assert color.ndim == 3
+    assert np.any(color[:, :, 0].astype(int) > color[:, :, 1].astype(int) + 40)
+
+
+def test_mixed_pdf_skips_digital_page_and_preserves_text(tmp_path):
+    source = tmp_path / "mixed.pdf"
+    output = tmp_path / "enhanced.pdf"
+    original = _pdf_with_digital_and_scan()
+    source.write_bytes(original)
+
+    metrics = engine.enhance_scan_path(
+        str(source),
+        str(output),
+        options=EnhanceOptions(only_scanned_pages=True),
+    )
+
+    assert metrics["pages_processed"] == 1
+    assert metrics["pages_skipped_digital"] == 1
+    with pymupdf.open(output) as result:
+        assert result.page_count == 2
+        assert "DIGITAL PAGE STAYS SELECTABLE" in result[0].get_text()
+
+
+def test_all_digital_pdf_returns_original_bytes(tmp_path):
+    source = tmp_path / "digital.pdf"
+    output = tmp_path / "enhanced.pdf"
+    doc = _clean_text_page("ONLY DIGITAL TEXT")
+    try:
+        source.write_bytes(doc.tobytes(garbage=3, deflate=True))
+    finally:
+        doc.close()
+
+    metrics = engine.enhance_scan_path(
+        str(source), str(output), options=EnhanceOptions()
+    )
+
+    assert metrics["pages_processed"] == 0
+    assert metrics["pages_skipped_digital"] == 1
+    assert output.read_bytes() == source.read_bytes()
+
+
+def test_page_pixel_budget_rejects_before_rendering(tmp_path, monkeypatch):
+    source = tmp_path / "large.pdf"
+    output = tmp_path / "enhanced.pdf"
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=1190, height=1684)  # A3 at 300 DPI is ~17.3 MP
+        page.insert_image(page.rect, stream=_raster_text())
+        source.write_bytes(doc.tobytes())
+    finally:
+        doc.close()
+
+    with pytest.raises(Exception) as excinfo:
+        engine.enhance_scan_path(
+            str(source), str(output), options=EnhanceOptions(), max_page_pixels=16_000_000
+        )
+    assert "pixels" in str(excinfo.value).lower()
+
+
+def test_encrypted_pdf_is_refused(tmp_path):
+    from pypdf import PdfReader, PdfWriter
+
+    source = tmp_path / "locked.pdf"
+    output = tmp_path / "enhanced.pdf"
+    reader = PdfReader(io.BytesIO(_pdf_with_digital_and_scan()))
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    writer.encrypt("secret")
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    source.write_bytes(buffer.getvalue())
+
+    with pytest.raises(EncryptedPdf):
+        engine.enhance_scan_path(str(source), str(output), options=EnhanceOptions())
+
+
+def test_option_parsing_handles_empty_and_invalid_values():
+    assert parse_bool("", "deskew", True) is True
+    assert parse_bool("false", "deskew", True) is False
+    assert parse_dpi("", 300) == 300
+    with pytest.raises(InvalidRequest):
+        parse_dpi(301)
+    with pytest.raises(InvalidRequest):
+        parse_bool("yes", "deskew", True, strict=True)
+    options = parse_options(deskew="", remove_shadows="0", dpi="200")
+    assert options.deskew is True
+    assert options.remove_shadows is False
+    assert options.dpi == 200
+
+
+def test_standalone_ocr_budget_covers_cleanup_plus_ocr():
+    """Standalone OCR is not bounded by the 120-second workflow chain deadline.
+
+    Cleanup runs in its own worker (heavy-task hard timeout) and then ocrmypdf runs under the
+    external-tool timeout. Both together must still fit inside Cloud Run's 900-second request
+    ceiling, otherwise a 30–40 page scan could be cut off before either subprocess reports.
+    """
+    from app.config import settings
+    from app.tasks.common import SUBPROCESS_TIMEOUT
+    from app.tasks.pdf.enhance_scan.spec import ENHANCE_TIME_BUDGET_SEC
+
+    assert ENHANCE_TIME_BUDGET_SEC < settings.heavy_task_timeout_sec
+    assert settings.heavy_task_timeout_sec + SUBPROCESS_TIMEOUT < 900
+
+
+def test_ocr_command_adds_lossless_flags_only_for_workflow():
+    from app.tasks.pdf import ocr
+
+    plain = ocr._ocr_command("in.pdf", "out.pdf", "eng")
+    lossless = ocr._ocr_command("in.pdf", "out.pdf", "eng", lossless=True)
+
+    assert "--output-type" not in plain
+    assert "--optimize" not in plain
+    assert lossless[lossless.index("--output-type") + 1] == "pdf"
+    assert lossless[lossless.index("--optimize") + 1] == "0"
+    assert "--skip-text" in lossless
+
+
+def test_ocr_endpoint_preprocess_returns_metrics_and_headers(client, monkeypatch):
+    import app.routers.pdf as pdf_router
+    from app.tasks.pdf.ocr import PreprocessedOcrResult
+
+    seen = {}
+
+    def fake_preprocess(path, language, original_filename=None, *, options=None):
+        seen.update(
+            path=path,
+            language=language,
+            original_filename=original_filename,
+            options=options,
+        )
+        return PreprocessedOcrResult(
+            data=b"%PDF-1.4 enhanced",
+            download_name="ocr_scan.pdf",
+            mode="ocr_clean",
+            pages_processed=2,
+            pages_skipped_digital=3,
+            max_deskew_deg=4.5,
+            signatures_invalidated=False,
+        )
+
+    monkeypatch.setattr(pdf_router, "preprocess_ocr_task", fake_preprocess)
+
+    response = client.post(
+        "/api/v1/ocr",
+        files={"file": ("scan.pdf", _pdf_with_digital_and_scan(), "application/pdf")},
+        data={
+            "language": "eng",
+            "preprocess": "true",
+            "deskew": "false",
+            "dpi": "200",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["x-enhance-mode"] == "ocr_clean"
+    assert response.headers["x-pages-processed"] == "2"
+    assert response.headers["x-pages-skipped-digital"] == "3"
+    assert response.headers["x-max-deskew-deg"] == "4.50"
+    assert seen["language"] == "eng"
+    assert seen["options"].dpi == 200
+    assert seen["options"].deskew is False
+    assert seen["options"].mode == "ocr_clean"
+
+
+def test_ocr_endpoint_preprocess_emits_signature_notice(client, monkeypatch):
+    import app.routers.pdf as pdf_router
+    from app.tasks.pdf.ocr import PreprocessedOcrResult
+
+    monkeypatch.setattr(
+        pdf_router,
+        "preprocess_ocr_task",
+        lambda *args, **kwargs: PreprocessedOcrResult(
+            data=b"%PDF-1.4 enhanced",
+            download_name="ocr_scan.pdf",
+            mode="ocr_clean",
+            pages_processed=1,
+            pages_skipped_digital=0,
+            max_deskew_deg=0.0,
+            signatures_invalidated=True,
+        ),
+    )
+
+    response = client.post(
+        "/api/v1/ocr",
+        files={"file": ("scan.pdf", _pdf_with_digital_and_scan(), "application/pdf")},
+        data={"language": "eng", "preprocess": "true"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["x-job-code"] == "SIGNATURES_INVALIDATED"
+
+
+def test_workflow_ocr_preprocess_is_validated_and_forwards_boolean(client, monkeypatch):
+    import app.routers.pdf as pdf_router
+    from app.tasks.pdf.workflow import WorkflowResult
+
+    seen = {}
+
+    def fake_workflow(paths, *, steps, original_filename=None):
+        seen["steps"] = steps
+        return WorkflowResult(data=b"%PDF-1.4 workflow", download_name="workflow_scan.pdf")
+
+    monkeypatch.setattr(pdf_router, "workflow_task", fake_workflow)
+
+    response = client.post(
+        "/api/v1/workflow/run",
+        files=[("files", ("scan.pdf", _pdf_with_digital_and_scan(), "application/pdf"))],
+        data={
+            "steps": json.dumps(
+                [{"tool": "ocr", "options": {"language": "eng", "preprocess": True}}]
+            )
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert seen["steps"][0]["options"] == {
+        "language": "eng",
+        "preprocess": True,
+        "mode": "ocr_clean",
+        "deskew": True,
+        "remove_shadows": True,
+        "only_scanned_pages": True,
+        "dpi": 300,
+    }
+
+    bad = client.post(
+        "/api/v1/workflow/run",
+        files=[("files", ("scan.pdf", _pdf_with_digital_and_scan(), "application/pdf"))],
+        data={
+            "steps": json.dumps(
+                [{"tool": "ocr", "options": {"language": "eng", "preprocess": "yes"}}]
+            )
+        },
+    )
+    assert bad.status_code == 400

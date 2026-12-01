@@ -81,8 +81,26 @@ describe('OCR page language selection', () => {
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
     expect(endpoint).toBe('/api/ocr')
     expect((form as FormData).get('language')).toBe('eng+hin')
+    expect((form as FormData).get('preprocess')).toBe('true')
 
     expect(await screen.findByText('Download Searchable PDF')).toBeInTheDocument()
+  })
+
+  it('preprocesses scans by default and can be turned off', async () => {
+    render(<OcrPage />)
+    selectFile()
+
+    const cleanup = (await screen.findByLabelText(
+      'Clean up scans before OCR',
+    )) as HTMLInputElement
+    expect(cleanup.checked).toBe(true)
+
+    fireEvent.click(cleanup)
+    fireEvent.click(screen.getByRole('button', { name: 'Make Searchable' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    expect(form.get('preprocess')).toBe('false')
   })
 
   it('submits a standalone Bengali pack', async () => {

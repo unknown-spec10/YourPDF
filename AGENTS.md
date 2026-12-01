@@ -21,7 +21,7 @@ it, and do not add desktop-only branches, tokens or packaging.
 | `backend/app/storage.py` | `tmp_root()` / `ensure_tmp_dir()` — the single answer to where files live |
 | `backend/app/validation.py` | `validate_pdf_upload()` / `validate_pdf_pair()` — the only upload gate; `test_architecture.py` fails if a PDF endpoint bypasses it |
 | `backend/app/notices.py` | Every advisory code and its prose; routers emit `X-Job-Notice` **and** `X-Job-Code`. The UI branches on the code, never on the sentence |
-| `backend/app/workers/protocol.py` | `serve(handler)` — the child-process protocol (argv, request, `version: 1` envelope, memory cap) shared by all five workers |
+| `backend/app/workers/protocol.py` | `serve(handler)` — the child-process protocol (argv, request, `version: 1` envelope, memory cap) shared by all six workers |
 | `backend/app/config.py` | Settings incl. `MAX_FILE_SIZE_MB`, `MAX_TOTAL_UPLOAD_MB`, `MAX_RENDER_PAGES`, `MAX_SOURCE_PAGES`, `HEAVY_TASK_TIMEOUT_SEC`, `WORKFLOW_TIMEOUT_SEC`, `LOG_FILE` |
 | `web/serve.py` | Deployment entrypoint: static export at `/`, API at `/api*`, `$PORT` |
 | `frontend/src/app/<tool>/page.tsx` | 33 client-component tool pages using `useFileJob` + `submitJob` |
@@ -33,7 +33,7 @@ it, and do not add desktop-only branches, tokens or packaging.
 **Backend** (from `backend/`, venv at repo-root `myenv`):
 ```powershell
 ..\myenv\Scripts\python.exe -m pip install -r requirements-dev.txt     # runtime + pytest
-..\myenv\Scripts\python.exe -m pytest -q tests                          # 405 tests
+..\myenv\Scripts\python.exe -m pytest -q tests                          # 497 tests
 ..\myenv\Scripts\python.exe -m pytest tests/test_service_limits.py -q   # limits only
 ```
 OCR tests need Tesseract + ocrmypdf, `pdf2image` tests need Poppler, Office tests need
@@ -136,6 +136,10 @@ same base image if a dependency changes.
   Tesseract packs and returns an actionable 400 before spawning `ocrmypdf`; the image installs
   the Hindi/Bengali packs. Run ocrmypdf as `[sys.executable, "-m", "ocrmypdf"]` — the venv
   console script is not on PATH when the service is started through `python -m`.
+- **OCR scan cleanup is opt-in (`preprocess=true`), not a separate tool.** It runs in
+  `app.workers.pdf_enhance_scan_worker` (OpenCV/PyMuPDF), then ocrmypdf. Workflow OCR must keep
+  `--skip-text` because cleanup preserves digital pages; preprocessing also needs the 120-second
+  workflow deadline. Do not reintroduce a standalone enhance-scan endpoint or tool page.
 - PDF→Word classifies the text layer and **auto-OCRs scans**; an unreadable scan returns 422.
   `X-OCR-Applied` / `X-Job-Notice` drive the UI notice.
 - **Cancelling a job only aborts the browser's fetch.** The server keeps working; there is no

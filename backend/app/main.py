@@ -49,6 +49,10 @@ app.add_middleware(
         "X-Target-Bytes",
         "X-Target-Reached",
         "X-Compression-Strategy",
+        "X-Enhance-Mode",
+        "X-Pages-Processed",
+        "X-Pages-Skipped-Digital",
+        "X-Max-Deskew-Deg",
     ],
 )
 

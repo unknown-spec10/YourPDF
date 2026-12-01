@@ -15,6 +15,7 @@ from app.config import settings
 from app.tasks.common import cleanup_paths, resolve_path
 from app.tasks.common import output_filename as output_name
 from app.tasks.pdf.encrypted import EncryptedPdf
+from app.tasks.pdf.enhance_scan.spec import ENHANCE_OCR_WORKFLOW_TIMEOUT_SEC
 from app.workers.runner import run_json_worker
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,16 @@ def workflow_task(
     original_filename: str | None = None,
 ) -> WorkflowResult:
     resolved = [resolve_path(path) for path in file_paths]
+    timeout = settings.workflow_timeout_sec or settings.heavy_task_timeout_sec
+    # Scan cleanup plus OCR is two passes over the document. The default 60-second chain
+    # deadline is too tight; Cloud Run's own request timeout is 900 seconds.
+    if any(
+        step.get("tool") == "ocr"
+        and bool((step.get("options") or {}).get("preprocess"))
+        for step in steps
+        if isinstance(step, dict)
+    ):
+        timeout = max(timeout, ENHANCE_OCR_WORKFLOW_TIMEOUT_SEC)
     try:
         run = run_json_worker(
             "app.workers.workflow_worker",
@@ -41,7 +52,7 @@ def workflow_task(
                 "input_paths": resolved,
                 "steps": steps,
             },
-            timeout_sec=settings.workflow_timeout_sec or settings.heavy_task_timeout_sec,
+            timeout_sec=timeout,
         )
         pdf = run.files.get("pdf")
         if not pdf:

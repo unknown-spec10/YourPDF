@@ -51,7 +51,7 @@ downloads the result as a blob.
 - **Organize** — reorder/delete pages.
 - **Watermark** — text overlay with colour, opacity, rotation, font size and per-page targeting.
 - **Add Page Numbers** — stamp page numbers at a position.
-- **OCR** — via ocrmypdf/Tesseract; English, Hindi, Bengali and English + Hindi/Bengali (`language`, default `eng`).
+- **OCR** — via ocrmypdf/Tesseract; English, Hindi, Bengali and English + Hindi/Bengali (`language`, default `eng`). Optional scan cleanup (`preprocess`) deskews, removes shadows, and preserves digital pages before recognition.
 - **Sign** — draw, type or upload a signature; drag, resize, any-angle rotation, optional date line.
 - **PDF Info** — `{ num_pages }`, used by the merge/watermark pages.
 

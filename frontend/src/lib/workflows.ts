@@ -66,7 +66,7 @@ export function defaultOptions(tool: WorkflowTool): WorkflowStep['options'] {
     case 'page_numbers':
       return { position: 'bottom-center' }
     case 'ocr':
-      return { language: 'eng' }
+      return { language: 'eng', preprocess: true }
     case 'unlock':
     case 'protect':
       return { password: '' }
@@ -286,7 +286,7 @@ export const BUILTIN_RECIPES: WorkflowRecipe[] = [
     name: 'OCR English & Compress',
     builtin: true,
     steps: [
-      { id: 'b2-ocr', tool: 'ocr', options: { language: 'eng' } },
+      { id: 'b2-ocr', tool: 'ocr', options: { language: 'eng', preprocess: true } },
       { id: 'b2-compress', tool: 'compress', options: { level: 'medium' } },
     ],
   },

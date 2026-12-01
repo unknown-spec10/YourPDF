@@ -112,7 +112,7 @@ function StepOptions({
   onChange,
 }: {
   step: WorkflowStep
-  onChange: (key: string, value: string | number) => void
+  onChange: (key: string, value: string | number | boolean) => void
 }) {
   if (step.tool === 'merge') {
     return (
@@ -245,21 +245,33 @@ function StepOptions({
 
   if (step.tool === 'ocr') {
     return (
-      <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
-        <span>Language</span>
-        <select
-          aria-label="OCR language"
-          value={String(step.options.language ?? 'eng')}
-          onChange={(event) => onChange('language', event.target.value)}
-          className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
-        >
-          {OCR_LANGUAGE_OPTIONS.map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div className="flex flex-col gap-1.5">
+        <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
+          <span>Language</span>
+          <select
+            aria-label="OCR language"
+            value={String(step.options.language ?? 'eng')}
+            onChange={(event) => onChange('language', event.target.value)}
+            className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+          >
+            {OCR_LANGUAGE_OPTIONS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex items-center gap-2 text-[11px] text-muted">
+          <input
+            type="checkbox"
+            aria-label="Clean scans before workflow OCR"
+            checked={step.options.preprocess !== false}
+            onChange={(event) => onChange('preprocess', event.target.checked)}
+            className="h-3.5 w-3.5 accent-accent"
+          />
+          <span>Deskew and remove shadows first</span>
+        </label>
+      </div>
     )
   }
 
@@ -446,7 +458,7 @@ export default function WorkflowsPage() {
     job.reset()
   }
 
-  const updateOption = (index: number, key: string, value: string | number) => {
+  const updateOption = (index: number, key: string, value: string | number | boolean) => {
     setSteps((current) =>
       current.map((step, item) => {
         if (item !== index) return step

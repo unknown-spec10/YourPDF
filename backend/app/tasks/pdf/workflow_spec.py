@@ -12,6 +12,7 @@ from typing import Any
 
 from app.errors import InvalidRequest
 from app.limits import TARGET_KB_MAX, TARGET_KB_MIN
+from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
 from app.tasks.pdf.ocr_languages import validate_ocr_language
 
 MAX_STEPS = 5
@@ -185,12 +186,46 @@ def _normalize_step(step: Any, index: int) -> dict:
         return {"tool": tool, "options": {"position": position}}
 
     if tool == "ocr":
-        _reject_unknown(options, {"language"}, tool)
+        _reject_unknown(
+            options,
+            {
+                "language",
+                "preprocess",
+                "mode",
+                "deskew",
+                "remove_shadows",
+                "only_scanned_pages",
+                "dpi",
+            },
+            tool,
+        )
         raw_language = options.get("language", "eng")
         if not isinstance(raw_language, str) or not raw_language.strip():
             _fail("ocr.language must be a language name.")
         language = validate_ocr_language(raw_language)
-        return {"tool": tool, "options": {"language": language}}
+        preprocess = parse_bool(
+            options.get("preprocess"), "ocr.preprocess", False, strict=True
+        )
+        cleanup = parse_options(
+            mode=options.get("mode"),
+            deskew=options.get("deskew"),
+            remove_shadows=options.get("remove_shadows"),
+            only_scanned_pages=options.get("only_scanned_pages"),
+            dpi=options.get("dpi"),
+            strict_bools=True,
+        )
+        return {
+            "tool": tool,
+            "options": {
+                "language": language,
+                "preprocess": preprocess,
+                "mode": cleanup.mode,
+                "deskew": cleanup.deskew,
+                "remove_shadows": cleanup.remove_shadows,
+                "only_scanned_pages": cleanup.only_scanned_pages,
+                "dpi": cleanup.dpi,
+            },
+        }
 
     # unlock / protect
     _reject_unknown(options, {"password"}, tool)

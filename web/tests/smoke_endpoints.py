@@ -369,6 +369,7 @@ def build_cases(pdf: bytes) -> list[Case]:
         ),
         Case("pdf/add-page-numbers", "/api/v1/add-page-numbers", pdf_file, {"position": "bottom-center"}, expect_type=PDF),
         Case("pdf/ocr", "/api/v1/ocr", scanned_pdf_file, {"language": "eng"}, expect_type=PDF, requires=("ocrmypdf", "tesseract", "gs", "tess_eng")),
+        Case("pdf/ocr (clean scan)", "/api/v1/ocr", scanned_pdf_file, {"language": "eng", "preprocess": "true"}, expect_type=PDF, requires=("ocrmypdf", "tesseract", "gs", "tess_eng")),
         Case("pdf/ocr (eng+hin)", "/api/v1/ocr", scanned_pdf_file, {"language": "eng+hin"}, expect_type=PDF, requires=("ocrmypdf", "tesseract", "gs", "tess_eng", "tess_hin")),
         Case("pdf/ocr (eng+ben)", "/api/v1/ocr", scanned_pdf_file, {"language": "eng+ben"}, expect_type=PDF, requires=("ocrmypdf", "tesseract", "gs", "tess_eng", "tess_ben")),
         Case("pdf/pdf-info", "/api/v1/pdf-info", pdf_file, expect_type="application/json"),

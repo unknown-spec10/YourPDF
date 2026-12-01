@@ -116,6 +116,19 @@ then right column inside each band; it falls back to top-to-bottom when the two-
 is weak. Both modules are dependency-free and unit-tested with synthetic geometry plus a real
 PyMuPDF fixture.
 
+### OCR scan cleanup
+
+`POST /ocr` accepts an optional `preprocess=true` (plus `mode`, `deskew`, `remove_shadows`,
+`only_scanned_pages` and `dpi`; defaults are `ocr_clean`, true, true, true and 300). When set,
+the upload first goes through `app.workers.pdf_enhance_scan_worker`: scanned pages are deskewed,
+illumination-normalized and denoised, while pages with a text layer (and vector-only/blank
+pages) are copied through unchanged. The cleaned PDF is then handed to ocrmypdf with `--skip-text --output-type pdf
+--optimize 0`, so preserved digital pages do not raise `PriorOcrFoundError` and the cleaned
+rasters are not JPEG-recompressed before recognition. The response carries
+`X-Enhance-Mode`, `X-Pages-Processed`, `X-Pages-Skipped-Digital` and `X-Max-Deskew-Deg`.
+The worker caps a job at 40 cleaned pages, 16 MP per rendered page and a 45-second cooperative
+budget under the 60-second hard deadline.
+
 ### Custom workflows
 
 `POST /workflow/run` takes one upload set plus a JSON `steps` array and runs up to five
@@ -123,7 +136,8 @@ allowlisted steps (`merge`, `compress`, `rotate`, `watermark`, `page_numbers`, `
 `protect`) in order. `merge` may only be first and `protect` only last. The router validates the
 recipe, per-file and aggregate sizes; the chain itself runs in `app.workers.workflow_worker`
 under `WORKFLOW_TIMEOUT_SEC`, so one slow step consumes the whole chain's budget and the runner
-answers **504**. Intermediate PDFs stay in the worker's temp root and are deleted with it; only
+answers **504**. An OCR step with `preprocess: true` raises that chain deadline to 120 seconds,
+because it is a cleanup pass plus recognition. Intermediate PDFs stay in the worker's temp root and are deleted with it; only
 the final PDF crosses the wire. Recipes and share links are a browser concern (`localStorage`
 and `#r=<base64url>`), and passwords are stripped from both.
 
@@ -183,10 +197,11 @@ backend/app/
 │   ├── pdf/redact/    # PII detection + irreversible redaction (worker-only PyMuPDF)
 │   ├── pdf/compare/   # page alignment + word diff; 150 DPI pixel diff (worker-only PyMuPDF/NumPy)
 │   ├── pdf/web_to_pdf/ # Markdown/HTML → PDF; nh3 sanitizer, presets, SSRF-safe fetcher (worker-only WeasyPrint)
+│   ├── pdf/enhance_scan/ # OCR scan cleanup: pure options, parent task and worker-only OpenCV engine
 │   ├── pdf/workflow_spec.py # allowlist, ordering and per-step options for custom workflows
 │   ├── pdf/workflow.py # parent: spawns the worker, names the result (no task imports)
 │   └── pdf/workflow_engine.py # child: the chain engine, the only module importing the other tasks
-└── workers/           # protocol.py (shared child contract) + five entrypoints + timeout/result runner
+└── workers/           # protocol.py (shared child contract) + six entrypoints + timeout/result runner
 
 frontend/src/
 ├── app/               # 33 tool pages + tools index + how-it-works (all client components)

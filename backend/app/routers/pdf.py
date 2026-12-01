@@ -37,11 +37,13 @@ from app.tasks import (
     html_to_pdf_task,
     markdown_to_pdf_task,
     ocr_pdf_task,
+    preprocess_ocr_task,
     pdf_to_markdown_task,
     sign_pdf_task,
     workflow_task,
 )
 from app.tasks.pdf.markdown.warnings import notice_for
+from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
 from app.tasks.pdf.ocr_languages import validate_ocr_language
 from app.tasks.pdf.redact.pii import parse_hex_color
 from app.tasks.pdf.redact.spec import parse_categories, parse_redactions
@@ -737,14 +739,47 @@ def sign_pdf(
 @router.post("/ocr")
 def ocr_pdf(
     file: UploadFile = File(...),
-    language: str = Form("eng")
+    language: str = Form("eng"),
+    preprocess: str | None = Form(None),
+    mode: str | None = Form(None),
+    deskew: str | None = Form(None),
+    remove_shadows: str | None = Form(None),
+    only_scanned_pages: str | None = Form(None),
+    dpi: str | None = Form(None),
 ):
     language = validate_ocr_language(language)
+    preprocess_scans = parse_bool(preprocess, "preprocess", False)
     validate_pdf_upload(file)
 
     relative_path = save_upload_file(file, ".pdf")
-    data, download_name = ocr_pdf_task(relative_path, language, original_filename=file.filename)
-    return file_response(data, download_name)
+    if not preprocess_scans:
+        data, download_name = ocr_pdf_task(
+            relative_path, language, original_filename=file.filename
+        )
+        return file_response(data, download_name)
+
+    cleanup_options = parse_options(
+        mode=mode,
+        deskew=deskew,
+        remove_shadows=remove_shadows,
+        only_scanned_pages=only_scanned_pages,
+        dpi=dpi,
+    )
+    result = preprocess_ocr_task(
+        relative_path,
+        language,
+        original_filename=file.filename,
+        options=cleanup_options,
+    )
+    headers = {
+        "X-Enhance-Mode": result.mode,
+        "X-Pages-Processed": str(result.pages_processed),
+        "X-Pages-Skipped-Digital": str(result.pages_skipped_digital),
+        "X-Max-Deskew-Deg": f"{result.max_deskew_deg:.2f}",
+    }
+    if result.signatures_invalidated:
+        headers.update(notices.headers(notices.SIGNATURES_INVALIDATED))
+    return file_response(result.data, result.download_name, headers=headers)
 
 
 @router.post("/pdf-info")

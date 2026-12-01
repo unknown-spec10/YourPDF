@@ -15,9 +15,12 @@ from pypdf import PdfReader
 
 from app.errors import DomainError, InvalidRequest
 from app.pdf_security import protect_pdf_bytes, unlock_pdf_bytes
+from app.tasks.common import cleanup_paths
 from app.tasks.pdf.annotate import add_page_numbers_task, watermark_pdf_task
 from app.tasks.pdf.compress import compress_pdf_task
 from app.tasks.pdf.encrypted import EncryptedPdf
+from app.tasks.pdf.enhance_scan.engine import enhance_scan_path
+from app.tasks.pdf.enhance_scan.spec import EnhanceOptions
 from app.tasks.pdf.merge_split import merge_pdfs_task
 from app.tasks.pdf.ocr import ocr_pdf_task
 from app.tasks.pdf.transform import rotate_pdf_task
@@ -94,8 +97,40 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> bytes:
         )
         return data
     if tool == "ocr":
+        # The workflow worker is already a child process, so run the enhancement engine
+        # directly instead of spawning a second worker. `--skip-text` keeps preserved digital
+        # pages from tripping ocrmypdf, and the lossless output flags preserve the cleaned
+        # raster before recognition.
+        if options.get("preprocess"):
+            source = Path(input_path)
+            enhanced_path = source.with_name(f"{source.stem}_enhanced.pdf")
+            try:
+                enhance_scan_path(
+                    input_path,
+                    str(enhanced_path),
+                    options=EnhanceOptions(
+                        mode=options.get("mode", "ocr_clean"),
+                        deskew=bool(options.get("deskew", True)),
+                        remove_shadows=bool(options.get("remove_shadows", True)),
+                        only_scanned_pages=bool(options.get("only_scanned_pages", True)),
+                        dpi=int(options.get("dpi", 300)),
+                        lossless_pdf=True,
+                    ),
+                )
+                data, _ = ocr_pdf_task(
+                    str(enhanced_path),
+                    language=options["language"],
+                    original_filename=None,
+                    lossless=True,
+                )
+                return data
+            finally:
+                cleanup_paths(str(enhanced_path))
         data, _ = ocr_pdf_task(
-            input_path, language=options["language"], original_filename=None
+            input_path,
+            language=options["language"],
+            original_filename=None,
+            lossless=True,
         )
         return data
     # Unreachable: `validate_steps` rejects an unknown tool before this runs.

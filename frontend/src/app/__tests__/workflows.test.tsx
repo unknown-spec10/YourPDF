@@ -87,7 +87,7 @@ describe('Custom Workflows page', () => {
     const [url, form] = mocks.submitJob.mock.calls[0]
     expect(url).toBe('/api/workflow/run')
     expect(JSON.parse((form as FormData).get('steps') as string)).toEqual([
-      { tool: 'ocr', options: { language: 'eng' } },
+      { tool: 'ocr', options: { language: 'eng', preprocess: true } },
       { tool: 'compress', options: { level: 'medium' } },
     ])
     expect((form as FormData).getAll('files')).toHaveLength(1)

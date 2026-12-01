@@ -178,7 +178,7 @@ export const PDF_TOOLS: Tool[] = [
   },
   {
     name: 'OCR PDF',
-    description: 'Convert scanned PDF documents into searchable text PDFs.',
+    description: 'Convert scanned PDFs into searchable text, with optional deskew and shadow cleanup.',
     href: '/ocr',
     tone: 'convert',
     icon: Eye,

@@ -80,6 +80,8 @@ gcloud run services remove-iam-policy-binding yourpdf-web \
 Why each flag: `--concurrency 1` because every tool shells out to single-threaded CPU work
 (Ghostscript, Tesseract, ocrmypdf, LibreOffice) and the platform default of 80 would thrash one
 vCPU and OOM `soffice`; `--timeout 900` is the outer bound and must exceed the app's own
+120-second OCR-cleanup workflow chain (the default `WORKFLOW_TIMEOUT_SEC` remains 60 for other
+chains).
 `SUBPROCESS_TIMEOUT` (600 s), which is what the in-process tools use; `--memory 4Gi` because
 `/tmp` is in-memory and counts against the limit; `--cpu-boost` and `--execution-environment
 gen2` cut cold start.

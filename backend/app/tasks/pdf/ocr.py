@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import uuid
+from dataclasses import dataclass
 
 
 from app.errors import InvalidRequest
@@ -20,11 +21,13 @@ from app.tasks.common import (
     read_bytes,
     resolve_path,
     run_tool,
+    write_bytes,
 )
 
 from app.tasks.common import output_filename as output_name
 logger = logging.getLogger(__name__)
 
+from app.tasks.pdf.enhance_scan.spec import EnhanceOptions
 from app.tasks.pdf.ocr_languages import ensure_ocr_languages, validate_ocr_language
 
 
@@ -97,11 +100,26 @@ def _ocrmypdf_argv() -> list[str]:
     """
     return [sys.executable, "-m", "ocrmypdf"]
 
-def _ocr_command(input_path: str, output_path: str, language: str) -> list[str]:
-    """Build the ocrmypdf argv from an already-validated language value."""
+def _ocr_command(
+    input_path: str,
+    output_path: str,
+    language: str,
+    *,
+    lossless: bool = False,
+) -> list[str]:
+    """Build the ocrmypdf argv from an already-validated language value.
+
+    Workflow OCR runs after scan cleanup. ``--skip-text`` is mandatory there because the cleanup
+    intentionally preserves digital pages; without it ocrmypdf raises ``PriorOcrFoundError`` as
+    soon as it meets one. ``--output-type pdf --optimize 0`` prevents the enhanced scan images
+    from being recompressed before recognition.
+    """
+    flags = ["--skip-text"]
+    if lossless:
+        flags.extend(["--output-type", "pdf", "--optimize", "0"])
     return [
         *_ocrmypdf_argv(),
-        "--skip-text",
+        *flags,
         "-l",
         language,
         input_path,
@@ -109,11 +127,17 @@ def _ocr_command(input_path: str, output_path: str, language: str) -> list[str]:
     ]
 
 
-def _run_ocrmypdf(input_path: str, output_path: str, language: str = "eng") -> None:
+def _run_ocrmypdf(
+    input_path: str,
+    output_path: str,
+    language: str = "eng",
+    *,
+    lossless: bool = False,
+) -> None:
     """Run ocrmypdf on ``input_path`` into ``output_path`` and require the output file."""
     language = validate_ocr_language(language)
     ensure_ocr_languages(language)
-    cmd = _ocr_command(input_path, output_path, language)
+    cmd = _ocr_command(input_path, output_path, language, lossless=lossless)
     logger.info(f"Running OCR command: {' '.join(cmd)}")
     try:
         proc = run_tool(cmd, timeout=SUBPROCESS_TIMEOUT, check=False)
@@ -138,7 +162,13 @@ def _run_ocrmypdf(input_path: str, output_path: str, language: str = "eng") -> N
             raise InvalidRequest(reason)
         raise Exception(_ocr_error_summary(tail))
 
-def ocr_pdf_task(file_path: str, language: str = "eng", original_filename: str = None) -> tuple[bytes, str]:
+def ocr_pdf_task(
+    file_path: str,
+    language: str = "eng",
+    original_filename: str = None,
+    *,
+    lossless: bool = False,
+) -> tuple[bytes, str]:
     """Run OCR via ocrmypdf and return the processed PDF bytes."""
     language = validate_ocr_language(language)
     logger.info(f"Starting OCR task for {file_path}. Language: {language}")
@@ -153,7 +183,7 @@ def ocr_pdf_task(file_path: str, language: str = "eng", original_filename: str =
     output_path = os.path.join(output_dir, output_filename)
 
     try:
-        _run_ocrmypdf(file_path, output_path, language)
+        _run_ocrmypdf(file_path, output_path, language, lossless=lossless)
 
         data = read_bytes(output_path)
         download_name = output_name("ocr", original_filename, extension=".pdf")
@@ -172,3 +202,60 @@ def ocr_pdf_task(file_path: str, language: str = "eng", original_filename: str =
         raise e
     finally:
         cleanup_paths(file_path, output_path)
+
+
+@dataclass(frozen=True)
+class PreprocessedOcrResult:
+    data: bytes
+    download_name: str
+    mode: str
+    pages_processed: int
+    pages_skipped_digital: int
+    max_deskew_deg: float
+    signatures_invalidated: bool
+
+
+def preprocess_ocr_task(
+    file_path: str,
+    language: str = "eng",
+    original_filename: str = None,
+    *,
+    options: EnhanceOptions | None = None,
+) -> PreprocessedOcrResult:
+    """Clean scanned pages, then run OCR with lossless page embedding.
+
+    The cleanup worker is a separate child process. It owns PyMuPDF/OpenCV; this parent keeps
+    the upload alive until OCR has consumed the enhanced copy.
+    """
+    from app.tasks.pdf.enhance_scan.spec import default_ocr_options
+    from app.tasks.pdf.enhance_scan.task import enhance_scan_task
+
+    resolved = resolve_path(file_path)
+    enhanced_path = ""
+    try:
+        enhanced = enhance_scan_task(
+            resolved,
+            options=options or default_ocr_options(),
+            keep_input=True,
+        )
+        enhanced_path = os.path.join(
+            os.path.dirname(resolved), f"enhanced_{uuid.uuid4()}.pdf"
+        )
+        write_bytes(enhanced_path, enhanced.data)
+        data, download_name = ocr_pdf_task(
+            enhanced_path,
+            language,
+            original_filename=original_filename,
+            lossless=True,
+        )
+        return PreprocessedOcrResult(
+            data=data,
+            download_name=download_name,
+            mode=enhanced.mode,
+            pages_processed=enhanced.pages_processed,
+            pages_skipped_digital=enhanced.pages_skipped_digital,
+            max_deskew_deg=enhanced.max_deskew_deg,
+            signatures_invalidated=enhanced.signatures_invalidated,
+        )
+    finally:
+        cleanup_paths(enhanced_path, resolved)

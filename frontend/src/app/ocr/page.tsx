@@ -13,14 +13,15 @@ import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
-type OcrArgs = { file: File; language: string }
+type OcrArgs = { file: File; language: string; preprocess: boolean }
 
-const ocrSubmitter = ({ file, language }: OcrArgs) =>
-  submitJob('/api/ocr', buildSingleFileFormData(file, { language }))
+const ocrSubmitter = ({ file, language, preprocess }: OcrArgs) =>
+  submitJob('/api/ocr', buildSingleFileFormData(file, { language, preprocess }))
 
 export default function OcrPage() {
   const [file, setFile] = useState<File | null>(null)
   const [language, setLanguage] = useState('eng')
+  const [preprocess, setPreprocess] = useState(true)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
 
   const fileUrl = useObjectUrl(file)
@@ -29,12 +30,13 @@ export default function OcrPage() {
 
   const handleSubmit = async () => {
     if (!file) return
-    await job.submit({ file, language })
+    await job.submit({ file, language, preprocess })
   }
 
   const handleReset = () => {
     setFile(null)
     setLanguage('eng')
+    setPreprocess(true)
     setIsPreviewOpen(false)
     job.reset()
   }
@@ -50,13 +52,14 @@ export default function OcrPage() {
         supportsBatch
         batch={{
           endpoint: '/api/ocr',
-          buildFormData: (forFile) => buildSingleFileFormData(forFile, { language }),
+          buildFormData: (forFile) =>
+            buildSingleFileFormData(forFile, { language, preprocess }),
           concurrency: BATCH_CONCURRENCY,
           operation: 'ocr',
         }}
         onReset={handleReset}
         onRetry={job.reset}
-        fileMeta={OCR_LANGUAGE_LABELS[language] ?? language}
+        fileMeta={`${preprocess ? 'Clean + ' : ''}${OCR_LANGUAGE_LABELS[language] ?? language}`}
         job={job}
         onSubmit={handleSubmit}
         submitLabel='Make Searchable'
@@ -83,6 +86,22 @@ export default function OcrPage() {
                   </option>
                 ))}
               </select>
+            </label>
+            <label className='flex items-start gap-2 rounded-lg border border-border bg-surface px-3 py-2.5 text-[13px] font-semibold'>
+              <input
+                type='checkbox'
+                aria-label='Clean up scans before OCR'
+                checked={preprocess}
+                onChange={(event) => setPreprocess(event.target.checked)}
+                className='mt-0.5 h-4 w-4 accent-accent'
+              />
+              <span>
+                Clean up scans before OCR
+                <span className='mt-0.5 block text-xs font-normal text-muted leading-relaxed'>
+                  Deskews crooked pages, removes phone-camera shadows, and keeps digital pages
+                  untouched.
+                </span>
+              </span>
             </label>
             <p className='text-xs text-muted leading-relaxed'>
               Choose the language of the scanned text. English is always available; Hindi and

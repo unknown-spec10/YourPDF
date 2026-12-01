@@ -401,6 +401,9 @@ def run_pdf(rows, client, base, path: pathlib.Path, signature: pathlib.Path | No
         check(rows, client, base, name, "ocr", "/api/v1/ocr", pdf(),
               {"language": "eng"}, expect_type=PDF, expect_pages=total, timeout=900.0,
               soft=signed)
+        check(rows, client, base, name, "ocr (clean scan)", "/api/v1/ocr", pdf(),
+              {"language": "eng", "preprocess": "true"}, expect_type=PDF,
+              expect_pages=total, timeout=900.0, soft=signed)
 
     # An unknown mode used to come back as 200 with a zero-page PDF. Assert the contract so the
     # next regression shows up here rather than on a user's screen.

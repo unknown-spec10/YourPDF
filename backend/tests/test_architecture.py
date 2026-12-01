@@ -254,12 +254,32 @@ WORKER_BOUNDARIES = [
         [r"^\s*(from|import)\s+(pymupdf|fitz)\b", r"markdown\.engine", r"markdown import engine"],
     ),
     (
+        # OCR scan cleanup: the parent task spawns the enhancement worker and must not load the
+        # PyMuPDF/OpenCV engine itself.
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/enhance_scan/task.py",
+        [
+            r"^\s*(from|import)\s+(pymupdf|fitz|numpy|cv2)\b",
+            r"enhance_scan\.engine",
+        ],
+    ),
+    (
+        # The OCR task may import the enhancement parent, but not its engine.
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/ocr.py",
+        [
+            r"^\s*(from|import)\s+(pymupdf|fitz|numpy|cv2)\b",
+            r"enhance_scan\.engine",
+        ],
+    ),
+    (
         # The workflow parent spawns a worker; the chain engine imports the other PDF tasks.
         "backend/app/routers/pdf.py",
         "backend/app/tasks/pdf/workflow.py",
         [
             r"app\.tasks\.pdf\.(compress|merge_split|ocr|transform|annotate)\b",
             r"app\.tasks\.pdf\.workflow_engine",
+            r"enhance_scan\.engine",
         ],
     ),
 ]

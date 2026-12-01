@@ -35,6 +35,9 @@ REDACTION_SOME_MATCHES_SKIPPED = "REDACTION_SOME_MATCHES_SKIPPED"
 # Scanned PDFs -----------------------------------------------------------------------------
 OCR_APPLIED = "OCR_APPLIED"
 
+# Rewriting tools --------------------------------------------------------------------------
+SIGNATURES_INVALIDATED = "SIGNATURES_INVALIDATED"
+
 _MESSAGES: dict[str, str] = {
     ALREADY_OPTIMIZED: "This PDF is already optimized; original file returned.",
     TARGET_ALREADY_MET: "The file is already at or below the target size; original returned.",
@@ -45,6 +48,7 @@ _MESSAGES: dict[str, str] = {
     PII_TRUNCATED: f"Only the first {MAX_PII_MATCHES} PII matches are shown.",
     REDACTION_SOME_MATCHES_SKIPPED: "Some matches were skipped because they fell outside the page.",
     OCR_APPLIED: "This PDF had no text layer, so it was OCR'd automatically.",
+    SIGNATURES_INVALIDATED: "This PDF was digitally signed. Rewriting it invalidated the signature - keep the original if you need the signed version.",
 }
 
 

@@ -179,6 +179,7 @@ def test_compress_warns_when_it_invalidates_a_signature(client):
         assert response.content == signed
     else:
         assert "signed" in notice
+        assert response.headers.get("x-job-code") == "SIGNATURES_INVALIDATED"
 
 
 def test_unsigned_pdf_gets_no_signature_warning(client):

@@ -22,11 +22,10 @@ import io
 from pypdf import PdfReader
 from pypdf.generic import IndirectObject
 
+from app import notices
+
 # ASCII only: HTTP header values are latin-1, and an em dash made the whole response 500.
-NOTICE = (
-    "This PDF was digitally signed. Rewriting it invalidated the signature - "
-    "keep the original if you need the signed version."
-)
+NOTICE = notices.message_for(notices.SIGNATURES_INVALIDATED) or ""
 
 
 def _field_is_signature(field: object) -> bool:
@@ -92,7 +91,7 @@ def has_digital_signature(path: str) -> bool:
 
 
 def _headers(signed: bool) -> dict[str, str]:
-    return {"X-Job-Notice": NOTICE} if signed else {}
+    return notices.headers(notices.SIGNATURES_INVALIDATED) if signed else {}
 
 
 def signature_headers(paths: list[str] | str | None) -> dict[str, str]:

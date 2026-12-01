@@ -82,6 +82,9 @@ export function useFileJob<TArgs>(
   const [isDone, setIsDone] = useState(false)
   const [isError, setIsError] = useState(false)
   const urlRef = useRef<string | null>(null)
+  // React state updates are async: two clicks inside one batch can both see isSubmitting=false.
+  // The ref closes that window without changing the public hook API.
+  const inFlightRef = useRef(false)
   const onDoneRef = useRef(options?.onDone)
   // Updated in an effect, not during render: React forbids writing refs while rendering, and
   // the callback is only read after an async job resolves, so effect timing is fine.
@@ -100,6 +103,8 @@ export function useFileJob<TArgs>(
 
   const submit = useCallback(
     async (args: TArgs): Promise<boolean> => {
+      if (inFlightRef.current) return false
+      inFlightRef.current = true
       setIsSubmitting(true)
       setSubmitError(null)
       setNotice(null)
@@ -163,6 +168,7 @@ export function useFileJob<TArgs>(
         setIsError(true)
         return false
       } finally {
+        inFlightRef.current = false
         setIsSubmitting(false)
       }
     },

@@ -77,7 +77,7 @@ export default function MergePptxPage() {
       job={job}
       validationError={formError}
       onSubmit={handleSubmit}
-      submitLabel={`Merge ${files.length} PowerPoint presentations`}
+      submitLabel={`Merge ${files.length} PowerPoint presentation${files.length === 1 ? '' : 's'}`}
       submitDisabled={!canMerge}
       submitHint={canMerge ? undefined : 'Add at least one more deck to enable merging.'}
       dropzoneText="Drop your PowerPoint files here (PPTX)"
@@ -94,7 +94,7 @@ export default function MergePptxPage() {
       }
       preview={{
         title: 'Merge order',
-        aside: `${files.length} files`,
+        aside: `${files.length} file${files.length === 1 ? '' : 's'}`,
         children: (
           <div className="flex flex-col gap-2 min-w-0">
             {files.map((file, index) => (

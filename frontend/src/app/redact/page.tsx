@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
 import {
   AlertTriangle,
@@ -18,15 +19,25 @@ import {
 
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ResultCompare from '@/components/compare/ResultCompare'
-import PdfCanvasViewer, {
-  type NormalizedRect,
-  type PdfViewerMode,
-} from '@/components/pdf/PdfCanvasViewer'
+import type { NormalizedRect, PdfViewerMode } from '@/components/pdf/PdfCanvasViewer'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { stashFile } from '@/lib/handoff'
+
+// PDF.js and its viewer CSS are ~600 KB. The editor only exists after a file is chosen, so the
+// viewer chunk is loaded then instead of on the route's first paint.
+const PdfCanvasViewer = dynamic(() => import('@/components/pdf/PdfCanvasViewer'), {
+  ssr: false,
+  loading: () => (
+    <div className="relative min-h-[280px] min-w-0 overflow-x-auto">
+      <div className="flex min-h-[240px] items-center justify-center text-xs text-muted">
+        Loading PDF…
+      </div>
+    </div>
+  ),
+})
 
 interface RedactionBox extends NormalizedRect {
   id: string

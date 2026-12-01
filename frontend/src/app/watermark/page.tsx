@@ -11,16 +11,18 @@ import { outputFileName } from '@/lib/filenames'
 import { formatBytes } from '@/lib/format'
 import { pdfPageCount, submitJob, buildSingleFileFormData } from '@/lib/api'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import { parsePageSpec } from '@/lib/pageRanges'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 type WatermarkArgs = { file: File; text: string; color: string; opacity: number; rotation: number; font_size: number; pages: string }
 
-// The backend stamps the watermark on a Letter-sized page (612 pt wide), so a `font_size` of
-// N pt is N / 612 of the page width. In the previews the page is whatever the frame is wide,
-// so `cqw` against the frame turns that ratio back into px — the inline pane and the zoom
-// dialog then show the same fraction of the page, and both match the stamped PDF.
+// The backend draws the mark at `font_size` points on the page's own size, so in the output
+// N pt is N / page-width of the page. The preview only knows its frame's width, not the PDF's
+// point width, so it anchors the ratio to Letter (612 pt): exact for Letter, ~3% off for A4,
+// and a landscape page is already letterboxed by the frame. Long text is also shrunk
+// server-side to fit, which this live overlay cannot mirror.
 const WATERMARK_PAGE_WIDTH_PT = 612
 
 const previewFontSize = (pt: number) => `${((pt / WATERMARK_PAGE_WIDTH_PT) * 100).toFixed(3)}cqw`
@@ -57,52 +59,13 @@ export default function WatermarkPage() {
     }
   }, [file])
 
-  // Parse pages to a Set of 1-based page numbers that will be stamped.
-  // 'all' (case insensitive) selects every page; otherwise split-style
-  // ranges like 1-3, 5 with open-ended 3- supported.
-  const getSelectedPages = (): Set<number> => {
-    const selected = new Set<number>()
-    if (!numPages) return selected
-    const trimmedAll = pages.trim()
-    if (!trimmedAll) return selected
-    if (trimmedAll.toLowerCase() === 'all') {
-      for (let i = 1; i <= numPages; i++) selected.add(i)
-      return selected
-    }
-    const parts = trimmedAll.split(',')
-    for (const part of parts) {
-      const trimmed = part.trim()
-      if (!trimmed) continue
-      if (trimmed.includes('-')) {
-        const dashIdx = trimmed.indexOf('-')
-        const startRaw = trimmed.slice(0, dashIdx).trim()
-        const endRaw = trimmed.slice(dashIdx + 1).trim()
-        const start = startRaw === '' ? 1 : parseInt(startRaw, 10)
-        const end = endRaw === '' ? numPages : parseInt(endRaw, 10)
-        if (isNaN(start) || isNaN(end)) continue
-        const actualStart = Math.min(start, end)
-        const actualEnd = Math.max(start, end)
-        for (let i = actualStart; i <= actualEnd; i++) {
-          if (i >= 1 && i <= numPages) {
-            selected.add(i)
-          }
-        }
-      } else {
-        const page = parseInt(trimmed, 10)
-        if (!isNaN(page) && page >= 1 && page <= numPages) {
-          selected.add(page)
-        }
-      }
-    }
-    return selected
-  }
-
-  const selectedPages = getSelectedPages()
+  // One parser drives the preview, the submit gate and the error copy. The previous local
+  // parser swapped min/max, so a reversed range like 5-3 previewed as valid and then 400'd.
   const pagesTrimmed = pages.trim()
   const isPagesAll = pagesTrimmed.toLowerCase() === 'all'
-  const pagesValid =
-    isPagesAll ||
-    (pagesTrimmed !== '' && (numPages === null ? true : selectedPages.size > 0))
+  const parsedPages = parsePageSpec(pagesTrimmed, numPages ?? undefined)
+  const selectedPages = new Set(parsedPages.pages)
+  const pagesValid = numPages === null ? true : parsedPages.valid
 
   const job = useFileJob<WatermarkArgs>(watermarkSubmitter)
   const { submit, reset, isDone, downloadUrl } = job
@@ -219,7 +182,7 @@ export default function WatermarkPage() {
               </p>
               {numPages !== null && pagesTrimmed !== '' && !pagesValid && (
                 <p className="text-xs text-danger leading-relaxed">
-                  No valid pages selected. Check the range against this file&apos;s {numPages} pages.
+                  {parsedPages.error ?? `No valid pages selected. Check the range against this file's ${numPages} pages.`}
                 </p>
               )}
             </div>

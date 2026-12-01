@@ -11,7 +11,16 @@ from app.tasks import (
     watermark_image_task,
 )
 from app.uploads import save_uploaded_image
-from app.validation import validate_extension, validate_file_size, validate_image_file
+from app.validation import (
+    MAX_IMAGE_DIMENSION,
+    validate_choice,
+    validate_dimension,
+    validate_extension,
+    validate_file_size,
+    validate_image_content,
+    validate_image_file,
+    validate_opacity,
+)
 
 router = APIRouter()
 
@@ -22,6 +31,7 @@ def compress_image(
     quality: int = Form(75)
 ):
     validate_image_file(file)
+    validate_image_content(file)
     if not (1 <= quality <= 100):
         raise HTTPException(status_code=400, detail="Quality must be between 1 and 100.")
     _, relative_path = save_uploaded_image(file, "compress")
@@ -38,8 +48,14 @@ def resize_image(
     maintain_aspect: bool = Form(True)
 ):
     validate_image_file(file)
+    validate_image_content(file)
     if percentage is None and width is None and height is None:
         raise HTTPException(status_code=400, detail="Must specify either width, height, or percentage.")
+    validate_dimension(width, "Width")
+    validate_dimension(height, "Height")
+    # Percentage is bounded at the router; the resulting pixel dimensions are bounded in the
+    # task, where the source size is known.
+    validate_dimension(percentage, "Percentage", maximum=1000)
     _, relative_path = save_uploaded_image(file, "resize")
     data, download_name = resize_image_task(relative_path, width, height, percentage, maintain_aspect, original_filename=file.filename)
     return file_response(data, download_name)
@@ -54,8 +70,11 @@ def crop_image(
     height: int = Form(...)
 ):
     validate_image_file(file)
-    if width <= 0 or height <= 0:
-        raise HTTPException(status_code=400, detail="Width and height must be greater than 0.")
+    validate_image_content(file)
+    validate_dimension(x, "x", minimum=0)
+    validate_dimension(y, "y", minimum=0)
+    validate_dimension(width, "Width")
+    validate_dimension(height, "Height")
     _, relative_path = save_uploaded_image(file, "crop")
     data, download_name = crop_image_task(relative_path, x, y, width, height, original_filename=file.filename)
     return file_response(data, download_name)
@@ -73,7 +92,8 @@ def convert_image(
         (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff", ".tif", ".gif", ".svg"),
         "Only JPG, JPEG, PNG, WEBP, BMP, TIFF, TIF, GIF, and SVG image files are supported.",
     )
-    if render_width is not None and not (64 <= render_width <= 8000):
+    validate_image_content(file, allow_svg=True)
+    if render_width is not None and not (64 <= render_width <= MAX_IMAGE_DIMENSION):
         raise HTTPException(status_code=400, detail="Invalid render_width. Must be between 64 and 8000 pixels.")
     target_format = target_format.lower()
     if target_format not in ["jpg", "jpeg", "png", "webp", "bmp", "tiff", "svg"]:
@@ -89,6 +109,7 @@ def rotate_image(
     angle: int = Form(...)
 ):
     validate_image_file(file)
+    validate_image_content(file)
     if angle not in [90, 180, 270]:
         raise HTTPException(status_code=400, detail="Invalid rotation angle. Must be 90, 180, or 270.")
     _, relative_path = save_uploaded_image(file, "rotate")
@@ -105,10 +126,20 @@ def watermark_image(
     position: str = Form("center")
 ):
     validate_image_file(file)
+    validate_image_content(file)
     if not text:
         raise HTTPException(status_code=400, detail="Watermark text cannot be empty.")
-    if position not in ["center", "top-left", "top-right", "bottom-left", "bottom-right", "tile"]:
-        raise HTTPException(status_code=400, detail="Invalid position specification.")
+    validate_opacity(opacity)
+    validate_choice(
+        color.lower(),
+        {"red", "green", "blue", "gray", "black", "white"},
+        "Invalid color. Choose red, green, blue, gray, black or white.",
+    )
+    validate_choice(
+        position,
+        {"center", "top-left", "top-right", "bottom-left", "bottom-right", "tile"},
+        "Invalid position specification.",
+    )
     _, relative_path = save_uploaded_image(file, "watermark")
     data, download_name = watermark_image_task(relative_path, text, color, opacity, position, original_filename=file.filename)
     return file_response(data, download_name)

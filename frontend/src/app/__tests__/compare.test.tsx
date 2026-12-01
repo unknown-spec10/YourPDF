@@ -19,8 +19,11 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return { ...actual, submitJob: mocks.submitJob }
 })
 
-vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
+vi.mock('@/components/pdf/usePdfDocument', () => ({
   usePdfDocument: () => ({ doc: {}, pageCount: 3, error: null, loading: false }),
+}))
+
+vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
   PdfPageCanvas: ({ pageIndex }: { pageIndex: number }) => (
     <div data-testid={`page-${pageIndex}`}>page {pageIndex + 1}</div>
   ),
@@ -123,6 +126,8 @@ describe('Compare page', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
 
     expect(await screen.findByText('+2 added')).toBeInTheDocument()
+    // The canvas viewer is a `next/dynamic` boundary, so both columns mount a tick later.
+    expect(await screen.findAllByTestId('page-0')).toHaveLength(2)
     expect(screen.getByText('-1 removed')).toBeInTheDocument()
     expect(screen.getByText(/1 inserted page/)).toBeInTheDocument()
 

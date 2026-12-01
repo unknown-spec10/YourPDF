@@ -134,6 +134,31 @@ export default function SplitPage() {
 
   const selectedPagesList = getSelectedPagesList()
 
+  // The preview parsers above skip malformed tokens, which used to let `1-x` through to the API
+  // where it became a 500. Validate the whole string strictly before offering the submit button.
+  const rangeError =
+    mode !== 'custom' || !pagesSpec.trim()
+      ? null
+      : (() => {
+          for (const part of pagesSpec.split(',')) {
+            const token = part.trim()
+            if (!token) continue
+            const match = /^(\d+)(?:-(\d+))?$/.exec(token)
+            if (!match) {
+              return `Invalid page range "${token}". Use numbers or ranges like 1-3, 5.`
+            }
+            const start = Number(match[1])
+            const end = match[2] ? Number(match[2]) : start
+            if (start < 1 || end < 1 || start > end) {
+              return `Invalid page range "${token}". Page numbers must start at 1 and increase.`
+            }
+            if (numPages !== null && (start > numPages || end > numPages)) {
+              return `Page range "${token}" is outside the document (1-${numPages}).`
+            }
+          }
+          return null
+        })()
+
   // Each tile mounts a PDF viewer over the same blob URL, so only the first few are rendered;
   // the overflow tile reports the rest. Lengths (not the slices) drive the counts below.
   const previewPages = selectedPagesList.slice(0, PREVIEW_TILE_LIMIT)
@@ -152,6 +177,10 @@ export default function SplitPage() {
     if (!file) return
     if (mode === 'custom' && !pagesSpec.trim()) {
       setFormError('Please enter page ranges to extract (e.g. 1-3, 5).')
+      return
+    }
+    if (rangeError) {
+      setFormError(rangeError)
       return
     }
     await submit({ file, mode, pages_spec: mode === 'custom' ? pagesSpec.trim() : '' })
@@ -180,8 +209,9 @@ export default function SplitPage() {
           mode === 'custom' && selectedPages.size > 0 ? ` · ${selectedPages.size} selected` : ''
         }`}
         job={job}
-        validationError={formError}
+        validationError={formError ?? rangeError}
         onSubmit={handleSubmit}
+        submitDisabled={mode === 'custom' && Boolean(rangeError)}
         submitLabel={mode === 'custom' ? 'Extract pages' : 'Split all pages'}
         dropzoneHint="Page count is detected automatically after upload. Ranges like 1-3, 5 are validated live."
         busyMessage="Splitting PDF..."

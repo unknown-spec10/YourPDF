@@ -24,9 +24,17 @@ from app.errors import DomainError
 # `frontend/src/lib/limits.ts`.
 WEB_CONTENT_MAX_MB = 5
 
+# A single pathological line (e.g. 5 MB of "A") renders for minutes and hits the worker
+# deadline even though the document is under the byte cap. Reject it with actionable copy.
+WEB_CONTENT_MAX_LINE_CHARS = 100_000
+
 # PII redaction stops after this many matches; the API mutates the number into its notice, so
 # the cap and the sentence share one definition.
 MAX_PII_MATCHES = 500
+
+# Image geometry is bounded on input and output. 8000 px matches /image/convert's long-standing
+# render_width ceiling; an unbounded resize can allocate tens of GB before Pillow raises.
+MAX_IMAGE_DIMENSION = 8000
 
 # Target-size compression: the UI offers quick chips and a custom field; this is the accepted
 # range. Upper bound is below the 30 MB upload cap so the target is always meaningful.

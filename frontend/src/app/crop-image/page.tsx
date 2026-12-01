@@ -60,6 +60,32 @@ export default function CropImagePage() {
     })
   }
 
+  // react-image-crop can report pixel units or drag beyond the image. Keep one '%' model and
+  // constrain every selection to the image; the server now refuses out-of-bounds rectangles.
+  const normalizeCrop = (c: Crop): Crop => {
+    let pct = c
+    if (c.unit === 'px' && naturalDimensions.width && naturalDimensions.height) {
+      pct = {
+        unit: '%',
+        x: ((c.x ?? 0) / naturalDimensions.width) * 100,
+        y: ((c.y ?? 0) / naturalDimensions.height) * 100,
+        width: ((c.width ?? 0) / naturalDimensions.width) * 100,
+        height: ((c.height ?? 0) / naturalDimensions.height) * 100,
+      }
+    } else if (c.unit !== '%') {
+      return crop
+    }
+    const width = Math.max(0, Math.min(100, pct.width ?? 0))
+    const height = Math.max(0, Math.min(100, pct.height ?? 0))
+    return {
+      unit: '%',
+      x: Math.max(0, Math.min(100 - width, pct.x ?? 0)),
+      y: Math.max(0, Math.min(100 - height, pct.y ?? 0)),
+      width,
+      height,
+    }
+  }
+
   const handleSubmit = async () => {
     if (!file || !imgRef.current || !crop.width || !crop.height) return
     if (!naturalDimensions.width || !naturalDimensions.height) return
@@ -69,6 +95,11 @@ export default function CropImagePage() {
     const scaledY = Math.round((crop.y / 100) * naturalDimensions.height)
     const scaledW = Math.round((crop.width / 100) * naturalDimensions.width)
     const scaledH = Math.round((crop.height / 100) * naturalDimensions.height)
+
+    if (scaledX < 0 || scaledY < 0 || scaledW < 1 || scaledH < 1 ||
+        scaledX + scaledW > naturalDimensions.width || scaledY + scaledH > naturalDimensions.height) {
+      return
+    }
 
     await job.submit({ file, x: scaledX, y: scaledY, width: scaledW, height: scaledH })
   }
@@ -141,7 +172,7 @@ export default function CropImagePage() {
         children: (
           <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-auto flex justify-center items-start bg-background rounded-lg border border-border p-3">
             {imgSrc ? (
-              <ReactCrop crop={crop} onChange={(c) => setCrop(c)} className="max-w-full">
+              <ReactCrop crop={crop} onChange={(c) => setCrop(normalizeCrop(c))} className="max-w-full">
                 <img
                   src={imgSrc}
                   onLoad={handleImageLoad}

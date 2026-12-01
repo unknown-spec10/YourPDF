@@ -337,3 +337,6 @@ def test_unexpected_errors_are_logged_not_leaked():
     assert "secret path" not in body["detail"]
     assert "gs banner" not in body["detail"]
     assert body["request_id"]
+    # ServerErrorMiddleware is outside our request-id middleware, so the handler must add it.
+    assert response.headers["x-request-id"] == body["request_id"]
+    assert len(response.headers.get_list("x-request-id")) == 1

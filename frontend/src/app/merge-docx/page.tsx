@@ -149,7 +149,7 @@ export default function MergeDocxPage() {
       job={job}
       validationError={formError}
       onSubmit={handleSubmit}
-      submitLabel={`Merge ${files.length} Word Documents`}
+      submitLabel={`Merge ${files.length} Word Document${files.length === 1 ? '' : 's'}`}
       submitDisabled={!canMerge}
       submitHint={canMerge ? undefined : 'Add at least one more file to enable merging.'}
       dropzoneText="Drop your Word files here (DOCX)"
@@ -166,7 +166,7 @@ export default function MergeDocxPage() {
       }
       preview={{
         title: 'Merge order',
-        aside: `${files.length} files`,
+        aside: `${files.length} file${files.length === 1 ? '' : 's'}`,
         children: (
           <div className="flex flex-col gap-2 min-w-0">
             {files.map((file, index) => (

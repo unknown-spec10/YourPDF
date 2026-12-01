@@ -8,6 +8,7 @@ import sys
 import uuid
 
 from app.errors import DomainError, InvalidRequest
+from app.limits import MAX_IMAGE_DIMENSION
 from PIL import Image, ImageDraw, ImageFont
 
 from app.tasks.common import cleanup_paths, output_filename as output_name, read_bytes, resolve_path
@@ -104,8 +105,10 @@ def resize_image_task(
                 else:
                     new_w, new_h = orig_w, orig_h
 
-            new_w = max(1, new_w)
-            new_h = max(1, new_h)
+            if not (1 <= new_w <= MAX_IMAGE_DIMENSION and 1 <= new_h <= MAX_IMAGE_DIMENSION):
+                raise InvalidRequest(
+                    f"Resized dimensions must be between 1 and {MAX_IMAGE_DIMENSION} pixels on each side."
+                )
 
             resized_img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
             resized_img.save(output_path, save_all=True if ext == ".gif" else False)
@@ -141,10 +144,10 @@ def crop_image_task(
         with Image.open(file_path) as img:
             orig_w, orig_h = img.size
 
-            x = max(0, min(x, orig_w))
-            y = max(0, min(y, orig_h))
-            width = max(1, min(width, orig_w - x))
-            height = max(1, min(height, orig_h - y))
+            if x < 0 or y < 0 or x + width > orig_w or y + height > orig_h:
+                raise InvalidRequest(
+                    f"Crop rectangle must fit inside the {orig_w} x {orig_h} image."
+                )
 
             box = (x, y, x + width, y + height)
             cropped_img = img.crop(box)

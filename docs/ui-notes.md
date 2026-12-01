@@ -35,6 +35,9 @@ Three columns pushed the last card below the 900 px fold. Four columns at `xl` w
 the title's line keep the directory compact. The catalog keeps growing, so do not pin a pixel
 height here — check the fold at the current `TOOL_COUNT` instead.
 Cards are tinted by intent: amber = organise, sage = convert, plum = security.
+Next prefetched all 33 route chunks on viewport entry (2.4 MB, 186 requests) before a click, so
+only the first eight cards prefetch; the rest load on click. `prefetch={false}` also disables
+hover prefetch, which is why the cap is positional rather than a `Link` variant.
 
 ![Tool directory](preview-tools-directory.png)
 

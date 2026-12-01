@@ -8,6 +8,7 @@ back as a ``Response``. ``extract_text`` is the exception: with
 with JSON.
 """
 
+import io
 import logging
 import math
 import os
@@ -29,13 +30,54 @@ logger = logging.getLogger(__name__)
 
 
 
-def create_watermark_pdf(output_path, text, color="gray", opacity=0.3, rotation=45, font_size=48):
+# Fraction of the page kept clear around the rotated text box.
+WATERMARK_MARGIN = 0.05
+# Below this the mark is unreadable, so oversized text is allowed to clip instead.
+MIN_WATERMARK_FONT_SIZE = 6.0
+
+
+def _watermark_font_size(text, font_size, width, height, rotation):
+    """Largest size <= ``font_size`` whose rotated text box fits inside the page.
+
+    ``drawCentredString`` has no layout of its own: a long mark at 48 pt runs past the
+    page edge and the viewer clips it. A watermark is decorative, so shrinking beats
+    clipping.
+    """
+    if not text:
+        return font_size
+
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    angle = math.radians(rotation % 360)
+    cos_a, sin_a = abs(math.cos(angle)), abs(math.sin(angle))
+    text_width = stringWidth(text, "Helvetica", font_size)
+    # Helvetica ascender + descender is roughly 1.2 em; the baseline sits at the centre.
+    text_height = font_size * 1.2
+    box_width = text_width * cos_a + text_height * sin_a
+    box_height = text_width * sin_a + text_height * cos_a
+    available_width = max(1.0, width * (1.0 - 2 * WATERMARK_MARGIN))
+    available_height = max(1.0, height * (1.0 - 2 * WATERMARK_MARGIN))
+    scale = min(1.0, available_width / box_width, available_height / box_height)
+    return max(MIN_WATERMARK_FONT_SIZE, round(font_size * scale, 2))
+
+
+def create_watermark_pdf(
+    output_path,
+    text,
+    page_size,
+    color="gray",
+    opacity=0.3,
+    rotation=45,
+    font_size=48,
+):
+    """Draw one watermark overlay sized and centred for ``page_size`` (points)."""
     from reportlab.pdfgen import canvas
     from reportlab.lib.colors import HexColor
-    from reportlab.lib.pagesizes import letter
 
-    c = canvas.Canvas(output_path, pagesize=letter)
-    width, height = letter
+    width, height = page_size
+    effective_size = _watermark_font_size(text, font_size, width, height, rotation)
+
+    c = canvas.Canvas(output_path, pagesize=(width, height))
     c.translate(width / 2.0, height / 2.0)
     c.rotate(rotation)
     c.setFillAlpha(opacity)
@@ -49,7 +91,7 @@ def create_watermark_pdf(output_path, text, color="gray", opacity=0.3, rotation=
     }
     hex_color = colors_map.get(color.lower(), "#808080")
     c.setFillColor(HexColor(hex_color))
-    c.setFont("Helvetica", font_size)
+    c.setFont("Helvetica", effective_size)
     c.drawCentredString(0, 0, text)
     c.save()
 
@@ -110,16 +152,11 @@ def watermark_pdf_task(
     output_path = os.path.join(output_dir, output_filename)
 
     try:
-        temp_watermark_pdf = os.path.join(output_dir, f"temp_wm_{uuid.uuid4()}.pdf")
-        create_watermark_pdf(temp_watermark_pdf, text, color, opacity, rotation, font_size)
-
         reader = PdfReader(file_path)
         # pypdf raises deep inside page access for encrypted input, which surfaced as an opaque
         # 500 instead of telling the user to unlock the file first.
         if reader.is_encrypted:
             raise InvalidRequest("This PDF is password-protected. Unlock it first, then watermark it.")
-        wm_reader = PdfReader(temp_watermark_pdf)
-        wm_page = wm_reader.pages[0]
 
         total_pages = len(reader.pages)
         target_indices = set(_parse_watermark_pages(pages, total_pages))
@@ -127,14 +164,49 @@ def watermark_pdf_task(
         writer = PdfWriter()
         for idx, page in enumerate(reader.pages):
             if idx in target_indices:
-                page.merge_page(wm_page)
+                # The overlay used to be a Letter page merged with no transform. That put the
+                # mark 25 pt below centre on A4 and left it in Letter's centre on larger or
+                # landscape pages. Build one overlay per page instead, and un-rotate it for
+                # pages carrying /Rotate (same corner math as sign_pdf_task).
+                rotation_deg = float(page.rotation or 0) % 360
+                box = page.cropbox if "/CropBox" in page else page.mediabox
+                x0, y0 = float(box.left), float(box.bottom)
+                page_width, page_height = float(box.width), float(box.height)
+                if rotation_deg % 180 == 90:
+                    disp_w, disp_h = page_height, page_width
+                else:
+                    disp_w, disp_h = page_width, page_height
+
+                overlay_buffer = io.BytesIO()
+                create_watermark_pdf(
+                    overlay_buffer,
+                    text,
+                    (disp_w, disp_h),
+                    color,
+                    opacity,
+                    rotation,
+                    font_size,
+                )
+                overlay_buffer.seek(0)
+                overlay_page = PdfReader(overlay_buffer).pages[0]
+
+                if rotation_deg == 0:
+                    page.merge_page(overlay_page)
+                else:
+                    rad = math.radians(rotation_deg)
+                    cos_a = math.cos(rad)
+                    sin_a = math.sin(rad)
+                    corners = ((0, 0), (disp_w, 0), (disp_w, disp_h), (0, disp_h))
+                    xs = [x * cos_a - y * sin_a for x, y in corners]
+                    ys = [x * sin_a + y * cos_a for x, y in corners]
+                    transform = Transformation().rotate(rotation_deg).translate(
+                        x0 - min(xs), y0 - min(ys)
+                    )
+                    page.merge_transformed_page(overlay_page, transform)
             writer.add_page(page)
 
         with open(output_path, "wb") as f:
             writer.write(f)
-
-        if os.path.exists(temp_watermark_pdf):
-            os.remove(temp_watermark_pdf)
 
         data = read_bytes(output_path)
         download_name = output_name(
@@ -174,7 +246,6 @@ def sign_pdf_task(
     Pages with a non-zero ``/Rotate`` get a corner-math un-rotation transform
     (same approach as ``rotate_pdf_task``); ``/Rotate`` 0 uses direct merge.
     """
-    import io
     from datetime import datetime
 
     logger.info(f"Starting PDF signing task for {file_path}")

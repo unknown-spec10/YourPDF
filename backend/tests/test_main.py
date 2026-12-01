@@ -230,6 +230,63 @@ def test_watermark_pdf_roundtrip(client):
     assert len(PdfReader(io.BytesIO(response.content)).pages) == 1
 
 
+def test_watermark_overlay_matches_the_page_size():
+    """The overlay used to be a hard-coded Letter page regardless of the document."""
+    from app.tasks.pdf.annotate import create_watermark_pdf
+
+    buf = io.BytesIO()
+    create_watermark_pdf(buf, "CONFIDENTIAL", (595.28, 841.89))
+    buf.seek(0)
+
+    page = PdfReader(buf).pages[0]
+    assert abs(float(page.mediabox.width) - 595.28) < 0.01
+    assert abs(float(page.mediabox.height) - 841.89) < 0.01
+
+
+def test_watermark_is_centred_on_a4(client):
+    """A Letter overlay merged unscaled put the mark 25 pt below centre on A4."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=595.28, height=841.89)
+    source = io.BytesIO()
+    writer.write(source)
+
+    response = client.post(
+        "/api/watermark",
+        files={"file": ("a4.pdf", source.getvalue(), "application/pdf")},
+        data={"text": "CONFIDENTIAL", "rotation": "0", "font_size": "48", "opacity": "1"},
+    )
+    assert response.status_code == 200
+
+    positions = []
+
+    def visit(text, cm, tm, font_dict, size):
+        if text.strip():
+            # pypdf hands back the text matrix and the CTM separately.
+            positions.append(
+                (
+                    tm[4] * cm[0] + tm[5] * cm[2] + cm[4],
+                    tm[4] * cm[1] + tm[5] * cm[3] + cm[5],
+                    size,
+                )
+            )
+
+    page = PdfReader(io.BytesIO(response.content)).pages[0]
+    page.extract_text(visitor_text=visit)
+
+    assert positions, "the watermark text is missing from the output"
+    _, y, size = positions[0]
+    assert abs(y - 841.89 / 2) < 1.0
+    assert abs(size - 48) < 0.5
+
+
+def test_watermark_shrinks_long_text_to_fit_the_page():
+    """Long marks used to run past the page edge and get clipped by the viewer."""
+    from app.tasks.pdf.annotate import _watermark_font_size
+
+    size = _watermark_font_size("X" * 60, 200, 595.28, 841.89, 45)
+    assert 6.0 <= size < 200
+
+
 def test_add_page_numbers_roundtrip(client):
     response = client.post(
         "/api/add-page-numbers", files=_pdf_file(), data={"position": "bottom-right"}

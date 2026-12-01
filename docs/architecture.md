@@ -73,6 +73,13 @@ constrain the design:
   ceiling is instance memory and the browser's blob buffer — which is why the render budget
   exists.
 
+Content is validated as well as size: `validate_image_content` actually decodes an upload and
+caps each side at 8000 px, `validate_office_content` requires the DOCX/PPTX package markers,
+and `require_pypdf_unlocked` refuses encrypted input before a pypdf-based task touches it. All
+three raise `InvalidRequest`, so malformed input answers 400/422 with actionable detail instead
+of a generic 500. Image geometry and watermark opacity are bounded at the same gate. Editor
+text additionally rejects a single line over 100,000 characters before the 60 s worker deadline.
+
 **Compression has two modes.** `quality` keeps the original Ghostscript presets
 (low/medium/high). `target_kb` searches a short resolution ladder (150 → 45 DPI) with
 Ghostscript and stops at the first output at or below the target, refining by at most two

@@ -20,6 +20,7 @@ from app.errors import DomainError, InvalidRequest
 from pdf2docx import Converter
 from pypdf import PdfReader
 
+from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
@@ -166,6 +167,8 @@ def pdf_to_docx_task(file_path: str, original_filename: str = None) -> PdfToDocx
 
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"Input file not found: {file_path}")
+
+    require_pypdf_unlocked(file_path, "Unlock this PDF before converting it to Word.")
 
     output_dir = os.path.dirname(file_path)
     output_filename = f"converted_{uuid.uuid4()}.docx"

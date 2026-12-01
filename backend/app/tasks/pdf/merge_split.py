@@ -23,6 +23,8 @@ from app.tasks.common import (
     resolve_paths,
 )
 
+from app.tasks.pdf.encrypted import require_pypdf_unlocked
+from app.tasks.pdf.pages_spec import parse_page_selection
 from app.tasks.pdf.pages_spec import _parse_merge_pages_spec
 from app.tasks.pdf.pages_spec import _parse_merge_plan
 from app.tasks.common import output_filename as output_name
@@ -111,6 +113,8 @@ def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File to split not found: {file_path}")
 
+    require_pypdf_unlocked(file_path, "Unlock this PDF before splitting it.")
+
     tmp_dir = ensure_tmp_dir()
 
     output_filename = ""
@@ -143,16 +147,10 @@ def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename
             if mode.lower() == "all":
                 pages_to_extract = [0]
             else:
-                pages_to_extract = []
-                for part in pages_spec.split(","):
-                    part = part.strip()
-                    if not part:
-                        continue
-                    if "-" in part:
-                        start_str, end_str = part.split("-")
-                        pages_to_extract.extend(range(int(start_str) - 1, int(end_str)))
-                    else:
-                        pages_to_extract.append(int(part) - 1)
+                # Validate the whole selection before any output file is opened.
+                # Malformed specs now raise InvalidRequest (400) instead of a
+                # bare ValueError falling through to the generic 500 handler.
+                pages_to_extract = parse_page_selection(pages_spec, total_pages)
 
             writer = PdfWriter()
             for page_num in pages_to_extract:

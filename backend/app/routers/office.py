@@ -12,7 +12,12 @@ from app.tasks import (
     merge_pptx_task,
 )
 from app.uploads import save_multi_upload, save_upload_file
-from app.validation import validate_dpi, validate_extension, validate_file_size
+from app.validation import (
+    validate_dpi,
+    validate_extension,
+    validate_file_size,
+    validate_office_content,
+)
 
 router = APIRouter()
 
@@ -28,6 +33,8 @@ def merge_docx(
     validate_total_size(files)
     for file in files:
         validate_extension(file.filename, (".docx",), f"File {file.filename} is not a valid DOCX document.")
+    for file in files:
+        validate_office_content(file, "docx")
 
     saved_paths = save_multi_upload(files, ".docx")
 
@@ -44,6 +51,7 @@ def docx_to_images(
 ):
     validate_file_size(file)
     validate_extension(file.filename, (".docx",), "Only DOCX files are supported.")
+    validate_office_content(file, "docx")
     if format.lower() not in ["png", "jpg", "jpeg"]:
         raise HTTPException(status_code=400, detail="Invalid format preference. Choose PNG, JPG, or JPEG.")
 
@@ -60,6 +68,7 @@ def pptx_to_pdf(
 ):
     validate_file_size(file)
     validate_extension(file.filename, (".pptx",), "Only PPTX files are supported.")
+    validate_office_content(file, "pptx")
 
     relative_path = save_upload_file(file, ".pptx")
 
@@ -76,6 +85,7 @@ def pptx_to_images(
 ):
     validate_file_size(file)
     validate_extension(file.filename, (".pptx",), "Only PPTX files are supported.")
+    validate_office_content(file, "pptx")
     if format.lower() not in ["png", "jpg", "jpeg"]:
         raise HTTPException(status_code=400, detail="Invalid format preference. Choose PNG, JPG, or JPEG.")
 
@@ -97,6 +107,8 @@ def merge_pptx(
     validate_total_size(files)
     for file in files:
         validate_extension(file.filename, (".pptx",), f"File {file.filename} is not a valid PPTX document.")
+    for file in files:
+        validate_office_content(file, "pptx")
 
     saved_paths = save_multi_upload(files, ".pptx")
 

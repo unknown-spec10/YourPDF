@@ -71,6 +71,26 @@ export default function OrganizePage() {
 
   const parsedSequence = getParsedSequence()
 
+  // The tile parser skips tokens it cannot parse; validate them strictly so a bad order is
+  // refused here rather than reaching the API and returning a 500.
+  const orderError = !pageOrder.trim()
+    ? null
+    : (() => {
+        for (const part of pageOrder.split(',')) {
+          const token = part.trim()
+          if (!token) continue
+          if (!/^\d+$/.test(token)) {
+            return `Invalid page number "${token}". Use comma-separated numbers like 2, 1, 4.`
+          }
+          const page = Number(token)
+          if (page < 1) return 'Page numbers must start at 1.'
+          if (numPages !== null && page > numPages) {
+            return `Page ${page} is outside the document (1-${numPages}).`
+          }
+        }
+        return null
+      })()
+
   // One iframe per output position would freeze the tab on a long sequence; render a capped
   // prefix and let the overflow tile report the true total shown in the aside.
   const previewSequence = parsedSequence.slice(0, PREVIEW_TILE_LIMIT)
@@ -94,7 +114,7 @@ export default function OrganizePage() {
   const job = useFileJob<OrganizeArgs>(organizeSubmitter)
 
   const handleSubmit = async () => {
-    if (!file || !pageOrder.trim()) return
+    if (!file || !pageOrder.trim() || orderError) return
     await job.submit({ file, page_order: pageOrder })
   }
 
@@ -122,8 +142,9 @@ export default function OrganizePage() {
         }`}
         job={job}
         onSubmit={handleSubmit}
+        validationError={orderError}
         submitLabel="Organize PDF"
-        submitDisabled={!pageOrder.trim()}
+        submitDisabled={!pageOrder.trim() || Boolean(orderError)}
         dropzoneHint="Page count is detected automatically. Comma-separated order like 2, 1, 4 is validated live."
         busyMessage="Organizing PDF pages..."
         doneTitle="PDF Reorganized!"

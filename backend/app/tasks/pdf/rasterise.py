@@ -28,6 +28,7 @@ from app.tasks.common import (
 )
 
 from app.limits import validate_render_budget
+from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.pages_spec import _parse_watermark_pages
 from app.tasks.common import output_filename as output_name
 logger = logging.getLogger(__name__)
@@ -51,6 +52,8 @@ def pdf_to_images_task(
 
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
+
+    require_pypdf_unlocked(file_path, "Unlock this PDF before converting it to images.")
 
     if pages is None:
         pages = "all"

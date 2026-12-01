@@ -4,13 +4,13 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   TextLayer,
-  getDocument,
   type PDFDocumentProxy,
   type PDFPageProxy,
   type RenderTask,
 } from 'pdfjs-dist'
 import 'pdfjs-dist/web/pdf_viewer.css'
 import '@/lib/pdfjs'
+import { usePdfDocument } from './usePdfDocument'
 
 export interface NormalizedRect {
   x0: number
@@ -41,13 +41,6 @@ export interface PdfPageCanvasProps {
   renderOverlay?: PdfCanvasViewerProps['renderOverlay']
   onDrawBox?: PdfCanvasViewerProps['onDrawBox']
   onTextSelection?: PdfCanvasViewerProps['onTextSelection']
-}
-
-export interface PdfDocumentState {
-  doc: PDFDocumentProxy | null
-  pageCount: number
-  error: string | null
-  loading: boolean
 }
 
 function clamp01(value: number): number {
@@ -258,68 +251,6 @@ export function PdfPageCanvas({
       </span>
     </div>
   )
-}
-
-/**
- * Load a PDF once and expose it to any number of page components.
- *
- * `PdfCanvasViewer` uses this for a single scroll view; the compare page uses the same
- * document handle to render two aligned columns without parsing either file twice.
- */
-export function usePdfDocument(
-  file: File | null,
-  onDocumentLoaded?: (pageCount: number) => void,
-): PdfDocumentState {
-  const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
-  const [pageCount, setPageCount] = useState(0)
-  const [error, setError] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
-  const loadedCallback = useRef(onDocumentLoaded)
-
-  useEffect(() => {
-    loadedCallback.current = onDocumentLoaded
-  }, [onDocumentLoaded])
-
-  useEffect(() => {
-    if (!file) {
-      setDoc(null)
-      setPageCount(0)
-      setError(null)
-      setLoading(false)
-      return
-    }
-
-    let cancelled = false
-    let loadingTask: ReturnType<typeof getDocument> | null = null
-    setLoading(true)
-    setError(null)
-    setDoc(null)
-    setPageCount(0)
-
-    const load = async () => {
-      const data = new Uint8Array(await file.arrayBuffer())
-      loadingTask = getDocument({ data })
-      const loaded = await loadingTask.promise
-      if (cancelled) return
-      setDoc(loaded)
-      setPageCount(loaded.numPages)
-      loadedCallback.current?.(loaded.numPages)
-      setLoading(false)
-    }
-    load().catch((reason) => {
-      if (!cancelled) {
-        setError((reason as Error)?.message || 'Could not open this PDF.')
-        setLoading(false)
-      }
-    })
-
-    return () => {
-      cancelled = true
-      void loadingTask?.destroy()
-    }
-  }, [file])
-
-  return { doc, pageCount, error, loading }
 }
 
 export default function PdfCanvasViewer({

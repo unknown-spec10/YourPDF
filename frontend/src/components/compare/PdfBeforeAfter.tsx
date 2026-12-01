@@ -5,7 +5,7 @@ import type { UIEvent } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 
-import { usePdfDocument } from '@/components/pdf/PdfCanvasViewer'
+import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import BeforeAfterSlider from './BeforeAfterSlider'
 
 const DEFAULT_PAGE_WIDTH = 612

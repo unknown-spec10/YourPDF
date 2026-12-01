@@ -227,7 +227,9 @@ export function useBatchJob({
       const parts: string[] = []
       if (added > 0) parts.push(`Added ${added} file${added === 1 ? '' : 's'}.`)
       if (overCap > 0) {
-        parts.push(`Only ${MAX_BATCH_FILES} files fit in one batch; ${overCap} were not added.`)
+        parts.push(
+          `Only ${MAX_BATCH_FILES} files fit in one batch; ${overCap === 1 ? '1 was' : `${overCap} were`} not added.`,
+        )
       }
       if (tooLarge > 0) {
         parts.push(

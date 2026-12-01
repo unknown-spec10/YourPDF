@@ -11,6 +11,7 @@ import json
 from typing import Any
 
 from app.errors import InvalidRequest
+from app.limits import TARGET_KB_MAX, TARGET_KB_MIN
 from app.tasks.pdf.ocr_languages import validate_ocr_language
 
 MAX_STEPS = 5
@@ -99,7 +100,18 @@ def _normalize_step(step: Any, index: int) -> dict:
         return {"tool": tool, "options": {}}
 
     if tool == "compress":
-        _reject_unknown(options, {"level"}, tool)
+        _reject_unknown(options, {"level", "target_kb"}, tool)
+        if "target_kb" in options:
+            if "level" in options:
+                _fail("compress uses either level or target_kb, not both.")
+            target_kb = _number(
+                options.get("target_kb"),
+                "compress.target_kb",
+                minimum=TARGET_KB_MIN,
+                maximum=TARGET_KB_MAX,
+                integer=True,
+            )
+            return {"tool": tool, "options": {"target_kb": target_kb}}
         level = _string(options.get("level"), "compress.level", maximum=10, default="medium").lower()
         if level not in COMPRESS_LEVELS:
             _fail("compress.level must be low, medium or high.")

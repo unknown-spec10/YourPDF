@@ -12,6 +12,7 @@ from app.limits import (
     TARGET_KB_MIN,
     UploadTooLarge,
     validate_total_size,
+    WEB_CONTENT_MAX_LINE_CHARS,
     WEB_CONTENT_MAX_MB,
 )
 from app.pdf_security import protect_pdf_bytes, unlock_pdf_bytes
@@ -51,9 +52,13 @@ from app.tasks.pdf.workflow_spec import (
 )
 from app.uploads import save_multi_upload, save_upload_file, save_uploaded_image
 from app.validation import (
+    validate_choice,
     validate_dpi,
     validate_extension,
     validate_file_size,
+    validate_image_content,
+    validate_office_content,
+    validate_opacity,
     validate_pdf_pair,
     validate_pdf_upload,
 )
@@ -217,6 +222,11 @@ def _web_content(content: str | None, file: UploadFile | None) -> tuple[str, str
         raise UploadTooLarge(
             f"Content exceeds the maximum limit of {WEB_CONTENT_MAX_MB}MB."
         )
+    if any(len(line) > WEB_CONTENT_MAX_LINE_CHARS for line in text.splitlines()):
+        raise InvalidRequest(
+            f"A single line is longer than {WEB_CONTENT_MAX_LINE_CHARS:,} characters. "
+            "Break long lines into paragraphs before rendering."
+        )
     return text, original_filename
 
 
@@ -300,6 +310,12 @@ def compress_pdf(
             raise InvalidRequest(
                 f"Target size must be between {TARGET_KB_MIN} KB and {TARGET_KB_MAX} KB."
             )
+    else:
+        validate_choice(
+            quality.lower(),
+            {"low", "medium", "high"},
+            "Invalid compression quality. Choose low, medium or high.",
+        )
 
     relative_path = save_upload_file(file, ".pdf")
 
@@ -410,6 +426,8 @@ def images_to_pdf(
     valid_exts = [".png", ".jpg", ".jpeg"]
     for file in files:
         validate_extension(file.filename, valid_exts, f"File {file.filename} is not a supported image format (PNG/JPG).")
+    for file in files:
+        validate_image_content(file)
 
     saved_paths = save_multi_upload(files, preserve_extension=True, error_prefix="Failed to save image uploads")
     data, download_name = images_to_pdf_task(saved_paths, original_filename=files[0].filename)
@@ -496,6 +514,7 @@ def docx_to_pdf(
 ):
     validate_file_size(file)
     validate_extension(file.filename, (".docx",), "Only DOCX files are supported.")
+    validate_office_content(file, "docx")
 
     relative_path = save_upload_file(file, ".docx")
     data, download_name = docx_to_pdf_task(relative_path, original_filename=file.filename)
@@ -607,6 +626,14 @@ def watermark_pdf(
 ):
     validate_pdf_upload(file)
 
+    if not text.strip():
+        raise InvalidRequest("Watermark text cannot be empty.")
+    validate_opacity(opacity)
+    validate_choice(
+        color.lower(),
+        {"red", "green", "blue", "gray", "black"},
+        "Invalid color. Choose red, green, blue, gray or black.",
+    )
     if rotation < 0 or rotation > 359:
         raise InvalidRequest("Invalid rotation angle. Must be between 0 and 359 degrees.")
     if font_size < 12 or font_size > 200:
@@ -627,6 +654,11 @@ def add_page_numbers(
     position: str = Form("bottom-center")
 ):
     validate_pdf_upload(file)
+    validate_choice(
+        position,
+        {"bottom-left", "bottom-center", "bottom-right", "top-left", "top-center", "top-right"},
+        "Invalid page number position.",
+    )
 
     relative_path = save_upload_file(file, ".pdf")
 

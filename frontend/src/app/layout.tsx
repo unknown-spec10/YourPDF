@@ -7,10 +7,12 @@ import { TOOL_COUNT } from "@/lib/tools";
 
 // Absolute URLs are required for og:image/twitter. The static export bakes this at build time,
 // so production sets NEXT_PUBLIC_SITE_URL (the Cloud Run URL, or the custom domain behind IAP).
-const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
+// Without it Next falls back to http://localhost:3000 — a different app in single-origin
+// deployments — so the local default is the single-origin port used by `web.serve`.
+const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:8080"
 
 export const metadata: Metadata = {
-  metadataBase: siteUrl ? new URL(siteUrl) : undefined,
+  metadataBase: new URL(siteUrl),
   title: "YourPDF — Free & Private PDF, Image and Office Tools",
   description: "A production-grade, privacy-first, open-source PDF processing platform. All processing runs server-side, and files are hard-deleted immediately after processing.",
   applicationName: "YourPDF",
@@ -52,7 +54,20 @@ export default function RootLayout({
     <html
       lang="en"
       className="dark antialiased"
+      suppressHydrationWarning
     >
+      <head>
+        {/* Apply the saved theme before first paint. Navbar's effect still owns runtime
+            toggles and the favicon; this script only prevents the dark→light flash. */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "try{var t=localStorage.getItem('yourpdf-theme');" +
+              "if(t==='light')document.documentElement.classList.remove('dark');" +
+              "else document.documentElement.classList.add('dark')}catch(e){}",
+          }}
+        />
+      </head>
       <body className="min-h-screen flex flex-col bg-background text-foreground transition-colors duration-200 relative">
         <Providers>
           {/* Floating Ambient Mesh */}

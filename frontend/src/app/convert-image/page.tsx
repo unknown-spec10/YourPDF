@@ -87,11 +87,16 @@ export default function ConvertImagePage() {
       submitLabel={`Convert to ${targetFormat.toUpperCase()}`}
       busyMessage="Converting image format..."
       doneTitle="Conversion complete"
-      doneBody={`Your image is ready in ${targetFormat.toUpperCase()}. ${
-        targetFormat === 'tiff'
-          ? 'Browsers cannot preview TIFF; download it to inspect the result.'
-          : 'Preview it below, then download.'
-      }`}
+      doneBody={
+        <>
+          Your image is ready in {targetFormat.toUpperCase()}.{' '}
+          {file && job.resultBlob && job.resultBlob.size > file.size
+            ? `This file is larger than the original (${formatBytes(file.size)} → ${formatBytes(job.resultBlob.size)}). Try PNG or Compress Image if you need a smaller file.`
+            : targetFormat === 'tiff'
+              ? 'Browsers cannot preview TIFF; download it to inspect the result.'
+              : 'Preview it below, then download.'}
+        </>
+      }
       downloadLabel="Download image"
       doneCompare={
         file && job.resultBlob && targetFormat !== 'tiff' ? (

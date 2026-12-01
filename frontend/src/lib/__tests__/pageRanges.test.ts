@@ -45,6 +45,12 @@ describe('parsePageSpec', () => {
     ['1--2', /Could not parse range/],
     ['-', /Could not parse range/],
     ['abc', /Could not parse/],
+    // Python-style integers are accepted by the backend's old bare int() but not by this
+    // parser any more; keep both layers strict and in sync.
+    ['+1', /Could not parse/],
+    ['١', /Could not parse/],
+    ['１', /Could not parse/],
+    ['1_0', /Could not parse/],
     [', ', /No pages selected/],
   ])('rejects %j', (spec, message) => {
     const result = parsePageSpec(spec, 5)

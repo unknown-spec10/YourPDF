@@ -1,6 +1,7 @@
 'use client'
 
 import { useDeferredValue, useMemo, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { motion } from 'framer-motion'
 import { FileText, Settings, RefreshCw, Copy, Check, Search } from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
@@ -9,13 +10,18 @@ import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { stashFile } from '@/lib/handoff'
 
 type ExtractTextArgs = { file: File; export_txt: boolean }
 
 const extractTextSubmitter = ({ file, export_txt }: ExtractTextArgs) =>
   submitJob('/api/extract-text', buildSingleFileFormData(file, { export_txt }))
 
+const HIGHLIGHT_LIMIT = 200
+const NO_TEXT_SENTINEL = 'No text could be extracted from this document.'
+
 export default function ExtractTextPage() {
+  const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
   const [exportTxt, setExportTxt] = useState(false)
   const [showAdvanced, setShowAdvanced] = useState(true)
@@ -36,6 +42,16 @@ export default function ExtractTextPage() {
       : typeof job.data?.extracted_text === 'string'
         ? job.data.extracted_text
         : ''
+
+  // The backend returns a sentence explaining that no text was found. Counting its words as
+  // "extracted content" produced 8 words / 46 characters for a scan. Treat it as a zero result.
+  const hasText = extractedText.trim().length > 0 && extractedText.trim() !== NO_TEXT_SENTINEL
+
+  const handleOcrHandoff = async () => {
+    if (!file) return
+    await stashFile('/ocr', file)
+    router.push('/ocr')
+  }
 
   const handleSubmit = async () => {
     if (!file) return
@@ -77,23 +93,38 @@ export default function ExtractTextPage() {
 
   const highlighted = useMemo(() => {
     if (!searchLower || !extractedText) return extractedText
-    const escaped = deferredQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    return extractedText
-      .split(new RegExp(`(${escaped})`, 'gi'))
-      .map((part, index) =>
-        part.toLowerCase() === searchLower ? (
-          <mark key={index} className="bg-accent/30 text-foreground rounded-sm px-0.5">
+    const escaped = searchLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const parts = extractedText.split(new RegExp(`(${escaped})`, 'gi'))
+
+    // A 120-page dump can hold thousands of matches; one element per segment made the
+    // whole result a 93 ms long task. Wrap only the first HIGHLIGHT_LIMIT matches and
+    // fold every later segment into one trailing <span> so node count is ~2×200.
+    const nodes: React.ReactNode[] = []
+    let plain = ''
+    let wrapped = 0
+    for (const part of parts) {
+      if (wrapped < HIGHLIGHT_LIMIT && part.toLowerCase() === searchLower) {
+        if (plain) {
+          nodes.push(<span key={nodes.length}>{plain}</span>)
+          plain = ''
+        }
+        nodes.push(
+          <mark key={nodes.length} className="bg-accent/30 text-foreground rounded-sm px-0.5">
             {part}
-          </mark>
-        ) : (
-          <span key={index}>{part}</span>
-        ),
-      )
-  }, [extractedText, deferredQuery, searchLower])
+          </mark>,
+        )
+        wrapped += 1
+      } else {
+        plain += part
+      }
+    }
+    if (plain) nodes.push(<span key={nodes.length}>{plain}</span>)
+    return nodes
+  }, [extractedText, searchLower])
 
   const textResult =
     job.isDone && !exportTxt ? (
-      extractedText ? (
+      hasText ? (
         <div className="mx-auto w-full max-w-[1400px] min-w-0 text-left">
           <div className="min-w-0 rounded-xl border border-card-border bg-surface shadow-sm overflow-hidden">
             <div className="flex items-center justify-between gap-3 min-w-0 px-3.5 sm:px-4 py-3 border-b border-border">
@@ -146,6 +177,9 @@ export default function ExtractTextPage() {
                   {matchCount > 0
                     ? `${matchCount.toLocaleString()} ${matchCount === 1 ? 'match' : 'matches'} for "${searchQuery}"`
                     : `No matches for "${searchQuery}"`}
+                  {matchCount > HIGHLIGHT_LIMIT
+                    ? ` · Showing first ${HIGHLIGHT_LIMIT} of ${matchCount.toLocaleString()} matches`
+                    : ''}
                 </p>
               )}
               <div className="h-[min(24rem,55vh)] overflow-y-auto rounded-lg border border-border bg-background p-4 font-mono text-sm leading-relaxed whitespace-pre-wrap break-words select-text selection:bg-accent/30">
@@ -162,6 +196,13 @@ export default function ExtractTextPage() {
               This PDF has no selectable text (it may be scanned images). Try OCR to make it
               searchable, or try another file.
             </p>
+            <button
+              onClick={() => void handleOcrHandoff()}
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover cursor-pointer"
+            >
+              <FileText className="h-4 w-4" />
+              <span>Run OCR first</span>
+            </button>
             <button
               onClick={handleReset}
               className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer"

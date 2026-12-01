@@ -813,7 +813,7 @@ export default function MergePage() {
                     ? 'Initializing...'
                     : mode === 'custom'
                       ? `Merge sequence (${totalOutputPages} pages)`
-                      : `Merge ${files.length} PDFs`}
+                      : `Merge ${files.length} ${files.length === 1 ? 'PDF' : 'PDFs'}`}
                 </button>
                 {files.length < 2 && (
                   <p className="text-xs text-muted text-center leading-relaxed">Add at least 2 PDFs to enable the merge button.</p>

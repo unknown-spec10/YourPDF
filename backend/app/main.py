@@ -108,12 +108,16 @@ async def unhandled_exception_handler(request, exc: Exception):
     """
     request_id = getattr(request.state, "request_id", "-")
     logger.exception("unhandled error rid=%s path=%s", request_id, request.url.path)
+    # Starlette's ServerErrorMiddleware is outermost, so this response bypasses
+    # RequestContextMiddleware's send_with_id. Add the header here or a 500 has the id only
+    # in its body while a screenshot of the response headers cannot be traced to the log.
     return JSONResponse(
         status_code=500,
         content={
             "detail": "The request could not be completed. Please try again.",
             "request_id": request_id,
         },
+        headers={"X-Request-ID": request_id},
     )
 
 

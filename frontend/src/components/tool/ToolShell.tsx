@@ -188,6 +188,8 @@ export default function ToolShell({
   escapeClears = true,
 }: ToolShellProps) {
   const { isSubmitting, isDone, isError, submitError, downloadUrl, fileName, resultBlob, notice } = job
+  const [shareStatus, setShareStatus] = useState<string | null>(null)
+  const [fileNotice, setFileNotice] = useState<string | null>(null)
   const router = useRouter()
   const pathname = usePathname()
   const isMulti = Array.isArray(files)
@@ -207,15 +209,64 @@ export default function ToolShell({
   const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
   const reset = useCallback(() => {
     batchJob.reset()
+    setShareStatus(null)
+    setFileNotice(null)
     void clearHandoff(route)
     onReset()
   }, [batchJob, route, onReset])
   const retry = onRetry ?? reset
 
+  const acceptedExtensions = useMemo(() => {
+    const values = Object.values(accept ?? { 'application/pdf': ['.pdf'] }).flat()
+    const extensions = values.filter((value) => value.startsWith('.'))
+    return (extensions.length ? extensions : values).join(', ').toUpperCase()
+  }, [accept])
+
+  // DropZone calls this for files it refused in a mixed drop, and the two file-picker inputs
+  // below call it too — they used to bypass the accept list entirely. The notice lives here
+  // because the drop zone is unmounted as soon as any valid file is accepted.
+  const rejectFiles = useCallback(
+    (rejected: File[]) => {
+      if (rejected.length === 0) return
+      const name = rejected[0].name
+      setFileNotice(
+        `${rejected.length} file${rejected.length === 1 ? '' : 's'} not added${
+          rejected.length === 1 ? ` (${name})` : ''
+        } — only ${acceptedExtensions} files are supported.`,
+      )
+    },
+    [acceptedExtensions],
+  )
+
+  // react-dropzone validates its own drops, but the "Add files"/"Replace" inputs call these
+  // callbacks directly. Apply the same accept list here so no path can queue an alien file.
+  const matchesAccept = useCallback(
+    (file: File): boolean =>
+      Object.entries(accept ?? { 'application/pdf': ['.pdf'] }).some(([mime, patterns]) => {
+        const list: readonly string[] = Array.isArray(patterns) ? patterns : [patterns]
+        const extension = `.${file.name.split('.').pop()?.toLowerCase() ?? ''}`
+        if (list.some((pattern) => pattern.toLowerCase() === extension)) return true
+        if (mime.endsWith('/*')) return file.type.startsWith(mime.slice(0, -1))
+        return file.type === mime
+      }),
+    [accept],
+  )
+
+  const acceptedOnly = useCallback(
+    (incoming: File[]) => {
+      const accepted = incoming.filter(matchesAccept)
+      rejectFiles(incoming.filter((file) => !matchesAccept(file)))
+      return accepted
+    },
+    [matchesAccept, rejectFiles],
+  )
+
   // The shell owns the batch queue so a >1 drop never reaches a single-file page hook. A
   // one-file drop still calls the page's existing `onFileAccepted`, preserving preview/chaining.
   const addIncoming = useCallback(
-    (incoming: File[]) => {
+    (raw: File[]) => {
+      setFileNotice(null)
+      const incoming = acceptedOnly(raw)
       if (incoming.length === 0) return
       if (!batchEnabled || incoming.length === 1) {
         if (onFileAccepted) onFileAccepted(incoming[0])
@@ -224,7 +275,7 @@ export default function ToolShell({
       }
       batchJob.addFiles(incoming)
     },
-    [batchEnabled, batchJob, onFileAccepted, onFilesAccepted],
+    [acceptedOnly, batchEnabled, batchJob, onFileAccepted, onFilesAccepted],
   )
 
   const batchZipName = outputFileName(
@@ -238,7 +289,10 @@ export default function ToolShell({
   // request budget and say so, instead of accepting them and failing later.
   const [budgetNotice, setBudgetNotice] = useState<string | null>(null)
   const addFiles = useCallback(
-    (incoming: File[]) => {
+    (raw: File[]) => {
+      setFileNotice(null)
+      const incoming = acceptedOnly(raw)
+      if (incoming.length === 0) return
       if (!isMulti || !onFilesAccepted) {
         if (incoming[0] && onFileAccepted) onFileAccepted(incoming[0])
         return
@@ -253,7 +307,7 @@ export default function ToolShell({
           : null,
       )
     },
-    [isMulti, onFilesAccepted, onFileAccepted, selected],
+    [acceptedOnly, isMulti, onFilesAccepted, onFileAccepted, selected],
   )
 
   // Keep the latest `addFiles` reachable from a stable listener without re-binding it. The dep
@@ -286,10 +340,18 @@ export default function ToolShell({
   const shareResult = async () => {
     const file = asFile()
     if (!file) return
+    setShareStatus(null)
     try {
       await navigator.share({ files: [file], title: fileName ?? 'YourPDF result' })
-    } catch {
-      // The user dismissed the share sheet; nothing to report.
+      setShareStatus('Shared successfully.')
+    } catch (error) {
+      // A native share sheet can be cancelled by the user. Desktop browsers that expose
+      // canShare() but cannot actually share leave the user with no feedback otherwise.
+      setShareStatus(
+        error instanceof DOMException && error.name === 'AbortError'
+          ? 'Sharing cancelled.'
+          : 'Sharing is unavailable here — use Download instead.',
+      )
     }
   }
 
@@ -326,15 +388,20 @@ export default function ToolShell({
   //   Enter      — run the tool when focus is not in a field or on a button
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // A native <dialog> owns Escape, Ctrl/Cmd+S and Enter while it is open. This listener runs
+      // in the capture phase so it sees the open dialog *before* the dialog's own bubble handler
+      // closes it — checking `dialog[open]` on the bubble phase was too late (the lightbox's Escape
+      // handler closed the dialog first, so the guard saw no dialog and wiped the finished job).
+      if (event.defaultPrevented || document.querySelector('dialog[open]')) return
+
       const target = event.target as HTMLElement | null
       const typing =
         target?.tagName === 'INPUT' ||
         target?.tagName === 'TEXTAREA' ||
         target?.tagName === 'SELECT' ||
         Boolean(target?.isContentEditable)
-      const dialogOpen = document.querySelector('dialog[open]')
 
-      if (event.key === 'Escape' && !typing && !dialogOpen && hasFiles && !isSubmitting && escapeClears) {
+      if (event.key === 'Escape' && !typing && hasFiles && !isSubmitting && escapeClears) {
         reset()
         return
       }
@@ -351,7 +418,6 @@ export default function ToolShell({
       if (
         event.key === 'Enter' &&
         !typing &&
-        !dialogOpen &&
         hasFiles &&
         !isSubmitting &&
         !isDone &&
@@ -364,8 +430,8 @@ export default function ToolShell({
       }
     }
 
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [hasFiles, isSubmitting, isDone, downloadUrl, fileName, reset, onSubmit, overBudget, escapeClears])
 
   // Paste a screenshot or a copied file straight into the tool.
@@ -399,6 +465,7 @@ export default function ToolShell({
                   : (onFileAccepted ?? (() => undefined))
               }
               onFilesAccepted={batchEnabled ? addIncoming : addFiles}
+              onFilesRejected={rejectFiles}
               multiple={isMulti || batchEnabled}
               accept={accept}
               placeholderText={
@@ -519,6 +586,7 @@ export default function ToolShell({
             </div>
 
             {validationError && <AlertBanner>{validationError}</AlertBanner>}
+            {fileNotice && <AlertBanner>{fileNotice}</AlertBanner>}
 
             {(budgetNotice || overBudget) && (
               <AlertBanner>{budgetNotice ?? UPLOAD_LIMIT_MESSAGE}</AlertBanner>
@@ -539,9 +607,9 @@ export default function ToolShell({
                   The column gets its own scrollport so a tall settings panel is still reachable.
                   No `overscroll-contain`: when the panel reaches its end the wheel must carry on
                   to the page, otherwise the page appears frozen while the cursor is over it. */}
-              <div className="flex flex-col gap-4 min-w-0 order-1 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1 lg:[scrollbar-gutter:stable]">
+              <div className="flex flex-col gap-4 min-w-0 order-1 pb-16 [scroll-padding-block-end:4.5rem] lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1 lg:pb-14 lg:[scrollbar-gutter:stable]">
                 {settings}
-                <div className="sticky bottom-3 lg:bottom-0 lg:-mx-1 lg:px-1 lg:pb-1 lg:bg-background/90 lg:backdrop-blur-sm">
+                <div className="sticky bottom-3 [@media(max-height:800px)]:static lg:bottom-0 lg:-mx-1 lg:px-1 lg:pb-1 lg:bg-background/90 lg:backdrop-blur-sm">
                   <button
                     onClick={onSubmit}
                     disabled={isSubmitting || submitDisabled || overBudget}
@@ -646,6 +714,11 @@ export default function ToolShell({
                     <span>Start over</span>
                   </button>
                 </div>
+                {shareStatus && (
+                  <p role="status" className="mt-1 text-center text-xs text-muted">
+                    {shareStatus}
+                  </p>
+                )}
 
                 {/* Post-action chaining: the usual next step on the same file, without
                     re-importing it from disk. Only offered for PDF results and never for the

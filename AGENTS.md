@@ -33,7 +33,7 @@ it, and do not add desktop-only branches, tokens or packaging.
 **Backend** (from `backend/`, venv at repo-root `myenv`):
 ```powershell
 ..\myenv\Scripts\python.exe -m pip install -r requirements-dev.txt     # runtime + pytest
-..\myenv\Scripts\python.exe -m pytest -q tests                          # 402 tests
+..\myenv\Scripts\python.exe -m pytest -q tests                          # 405 tests
 ..\myenv\Scripts\python.exe -m pytest tests/test_service_limits.py -q   # limits only
 ```
 OCR tests need Tesseract + ocrmypdf, `pdf2image` tests need Poppler, Office tests need

@@ -18,7 +18,7 @@ from markdown_it import MarkdownIt
 from mdit_py_plugins.tasklists import tasklists_plugin
 
 from app.errors import DomainError
-from app.limits import WEB_CONTENT_MAX_MB
+from app.limits import WEB_CONTENT_MAX_LINE_CHARS, WEB_CONTENT_MAX_MB
 from app.tasks.pdf.web_to_pdf import presets
 from app.tasks.pdf.web_to_pdf.ssrf import SafeUrlFetcher, SsrfError
 
@@ -217,6 +217,11 @@ def render_to_pdf(
     """Render one document to ``output_path``. Raises DomainError for bad input."""
     if len(content.encode("utf-8")) > MAX_CONTENT_BYTES:
         raise DomainError("Content exceeds the 5 MB limit.")
+    if any(len(line) > WEB_CONTENT_MAX_LINE_CHARS for line in content.splitlines()):
+        raise DomainError(
+            f"A single line is longer than {WEB_CONTENT_MAX_LINE_CHARS:,} characters. "
+            "Break long lines into paragraphs before rendering."
+        )
 
     if mode == "markdown":
         html = render_markdown(

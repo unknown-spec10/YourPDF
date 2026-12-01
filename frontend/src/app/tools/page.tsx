@@ -161,12 +161,17 @@ export default function ToolsPage() {
               animate="show"
               className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
             >
-              {displayedTools.map((tool) => {
+              {displayedTools.map((tool, index) => {
                 const Icon = tool.icon
                 return (
                   <motion.div key={tool.name} variants={itemVariants}>
                     <Link
                       href={tool.href}
+                      // 33 route prefetches on viewport entry pulled ~1.5 MB of JS before a click.
+                      // Cap to the first 8 cards; the rest load on click. /compare is 9th in
+                      // PDF_TOOLS, so this also keeps the pdf.js chunk off this page.
+                      // prefetch={false} skips hover prefetching too.
+                      prefetch={index < 8}
                       // Drop a file straight on the card: it is stashed in IndexedDB and picked up
                       // by the destination page, so the user skips the empty upload state.
                       onDragOver={(event) => {

@@ -16,6 +16,7 @@ import uuid
 from pypdf import PdfReader, PdfWriter, Transformation
 from pypdf.generic import RectangleObject
 
+from app.errors import InvalidRequest
 from app.tasks.common import (
     cleanup_paths,
     read_bytes,
@@ -23,6 +24,7 @@ from app.tasks.common import (
 )
 
 from app.tasks.common import output_filename as output_name
+from app.tasks.pdf.pages_spec import parse_page_selection
 logger = logging.getLogger(__name__)
 
 
@@ -111,8 +113,12 @@ def organize_pdf_task(file_path: str, page_order: str, original_filename: str = 
         reader = PdfReader(file_path)
         writer = PdfWriter()
 
-        indices = [int(p.strip()) - 1 for p in page_order.split(",") if p.strip()]
         total_pages = len(reader.pages)
+        # Validate before opening any output; malformed tokens raise
+        # InvalidRequest (400), and duplicates / omissions are preserved.
+        indices = parse_page_selection(page_order, total_pages)
+        if not indices:
+            raise InvalidRequest("Page order specification is required.")
 
         for idx in indices:
             if 0 <= idx < total_pages:

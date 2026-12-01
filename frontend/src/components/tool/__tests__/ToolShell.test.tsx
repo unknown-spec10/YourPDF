@@ -159,3 +159,55 @@ describe('ToolShell result screen', () => {
     expect(screen.getByRole('link', { name: /Download PDF/ })).toBeInTheDocument()
   })
 })
+
+describe('ToolShell file picker', () => {
+  it('rejects unsupported files added through the Replace input', async () => {
+    const onFilesAccepted = vi.fn()
+    renderShell({
+      files: [new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' })],
+      onFilesAccepted,
+      supportsBatch: false,
+      batch: undefined,
+    })
+
+    const input = [...document.querySelectorAll('input[type="file"]')].at(-1) as HTMLInputElement
+    fireEvent.change(input, {
+      target: { files: [new File(['notes'], 'notes.txt', { type: 'text/plain' })] },
+    })
+
+    await waitFor(() =>
+      expect(screen.getByText(/only \.PDF files are supported/i)).toBeInTheDocument(),
+    )
+    expect(onFilesAccepted).not.toHaveBeenCalled()
+  })
+})
+
+describe('ToolShell keyboard shortcuts', () => {
+  it('leaves the job alone when Escape dismisses a native dialog', () => {
+    const onReset = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onReset,
+    })
+
+    const dialog = document.createElement('dialog')
+    dialog.setAttribute('open', '')
+    document.body.appendChild(dialog)
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    expect(onReset).not.toHaveBeenCalled()
+    dialog.remove()
+  })
+
+  it('still clears the files with Escape when no dialog is open', () => {
+    const onReset = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onReset,
+    })
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    expect(onReset).toHaveBeenCalledTimes(1)
+  })
+})

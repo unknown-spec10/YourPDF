@@ -10,13 +10,132 @@ with JSON.
 
 import json
 import logging
+import re
 
 from app.errors import InvalidRequest
 
 
 logger = logging.getLogger(__name__)
 
+_PAGE_NUMBER_RE = re.compile(r"[0-9]+")
 
+
+def _page_number(text: str) -> int:
+    """Parse a page number using only ASCII digits.
+
+    Python's ``int()`` also accepts Unicode digits, a leading ``+`` and underscore
+    separators. Those strings are rejected by the UI preview, so the API must reject them too.
+    Raising ``ValueError`` keeps the existing, more specific error messages in each parser.
+    """
+    value = text.strip()
+    if not _PAGE_NUMBER_RE.fullmatch(value):
+        raise ValueError(f"not an ASCII page number: {value!r}")
+    return int(value)
+
+
+def parse_page_selection(pages: str, total_pages: int) -> list[int]:
+    """Parse a 1-based page selection into zero-based indices.
+
+    Supports ``all`` (case-insensitive), comma-separated numbers, closed
+    ranges (``1-3``), open-ended ranges (``3-`` means 3 to the last page)
+    and repeated numbers. Order and duplicates are preserved so callers
+    that reorder pages (organize) can repeat a page.
+
+    Every malformed token raises ``InvalidRequest`` (400) with an
+    actionable detail rather than leaking a bare ``ValueError``.
+    """
+    if not isinstance(pages, str):
+        raise InvalidRequest(
+            status_code=400,
+            detail="Invalid pages specification: must be a string like '1-3, 5' or 'all'.",
+        )
+    s = pages.strip()
+    if not s:
+        raise InvalidRequest(
+            status_code=400,
+            detail="Invalid pages specification: no pages selected. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        )
+    if s.lower() == "all":
+        return list(range(total_pages))
+
+    result: list[int] = []
+    for part in s.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        # A leading '-' is a negative page number, not an open-start range.
+        # The only open end this grammar supports is the trailing `3-`.
+        if "-" in part and not part.startswith("-"):
+            if part.count("-") != 1:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}': could not parse range "
+                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
+                )
+            start_str, end_str = part.split("-", 1)
+            start_str = start_str.strip()
+            end_str = end_str.strip()
+            if not start_str and not end_str:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}': could not parse range "
+                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
+                )
+            try:
+                start = 1 if not start_str else _page_number(start_str)
+                end = total_pages if not end_str else _page_number(end_str)
+            except ValueError:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}': could not parse range "
+                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
+                )
+            if start < 1 or end < 1:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}': page numbers must be >= 1.",
+                )
+            if start > end:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}': start page {start} exceeds "
+                    f"end page {end} in range '{part}'.",
+                )
+            for p in range(start, end + 1):
+                if p > total_pages:
+                    raise InvalidRequest(
+                        status_code=400,
+                        detail=f"Page {p} out of range: file has {total_pages} pages.",
+                    )
+                result.append(p - 1)
+        else:
+            try:
+                p = _page_number(part)
+            except ValueError:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}': could not parse '{part}'. "
+                    "Expected formats like '1-3', '5', '3-' or 'all'.",
+                )
+            if p < 1:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}': page numbers must be >= 1.",
+                )
+            if p > total_pages:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Page {p} out of range: file has {total_pages} pages.",
+                )
+            result.append(p - 1)
+    if not result:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"Invalid pages specification '{pages}': no pages selected. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        )
+    return result
 
 
 def _parse_merge_plan(plan, num_files: int) -> list | None:
@@ -138,8 +257,8 @@ def _parse_merge_pages_spec(pages_spec: str, total_pages: int, file_index: int) 
                     "Expected formats like '1-3', '5', '3-' or 'all'.",
                 )
             try:
-                start = 1 if not start_str else int(start_str)
-                end = total_pages if not end_str else int(end_str)
+                start = 1 if not start_str else _page_number(start_str)
+                end = total_pages if not end_str else _page_number(end_str)
             except ValueError:
                 raise InvalidRequest(
                     status_code=400,
@@ -169,7 +288,7 @@ def _parse_merge_pages_spec(pages_spec: str, total_pages: int, file_index: int) 
                 pages.append(p - 1)
         else:
             try:
-                p = int(part)
+                p = _page_number(part)
             except ValueError:
                 raise InvalidRequest(
                     status_code=400,
@@ -243,8 +362,8 @@ def _parse_watermark_pages(pages: str, total_pages: int) -> list[int]:
                     "Expected formats like '1-3', '5', '3-' or 'all'.",
                 )
             try:
-                start = 1 if not start_str else int(start_str)
-                end = total_pages if not end_str else int(end_str)
+                start = 1 if not start_str else _page_number(start_str)
+                end = total_pages if not end_str else _page_number(end_str)
             except ValueError:
                 raise InvalidRequest(
                     status_code=400,
@@ -271,7 +390,7 @@ def _parse_watermark_pages(pages: str, total_pages: int) -> list[int]:
                 result.append(p - 1)
         else:
             try:
-                p = int(part)
+                p = _page_number(part)
             except ValueError:
                 raise InvalidRequest(
                     status_code=400,

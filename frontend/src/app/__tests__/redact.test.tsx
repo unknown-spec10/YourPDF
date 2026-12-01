@@ -123,7 +123,7 @@ describe('Redact page', () => {
     selectFile()
     await screen.findByRole('button', { name: /Apply Redaction/ })
 
-    fireEvent.click(screen.getByRole('button', { name: 'mock draw' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'mock draw' }))
     expect(screen.getByText(/1\/500 boxes/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /Apply Redaction/ }))
@@ -142,7 +142,7 @@ describe('Redact page', () => {
     selectFile()
     await screen.findByRole('button', { name: /Apply Redaction/ })
 
-    fireEvent.click(screen.getByRole('button', { name: 'mock draw' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'mock draw' }))
     fireEvent.click(screen.getByRole('button', { name: 'mock text selection' }))
     expect(screen.getByText(/2\/500 boxes/)).toBeInTheDocument()
 

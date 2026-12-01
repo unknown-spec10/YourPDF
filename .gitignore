@@ -24,6 +24,10 @@ frontend/.next/
 node_modules/
 .DS_Store
 
+# Local QA evidence: screenshots, reports, request dumps and server logs are not source.
+dogfood-output/
+web_serve.log
+
 # Local OpenCode config: skills are personal notes, but the project's health agents and the
 # sweep command encode rules the repo depends on, so they are shared.
 .opencode/*

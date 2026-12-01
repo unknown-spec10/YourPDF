@@ -7,6 +7,8 @@ class here, imported by every engine and by the worker protocol.
 
 from __future__ import annotations
 
+from app.errors import InvalidRequest
+
 
 class EncryptedPdf(Exception):
     """Raised when a document needs a password we were not given.
@@ -29,3 +31,16 @@ def open_unlocked(path_or_bytes):
         doc.close()
         raise EncryptedPdf("Unlock this PDF before processing.")
     return doc
+
+
+def require_pypdf_unlocked(file_path: str, message: str) -> None:
+    """Parent-side counterpart of ``open_unlocked`` for pypdf-based tools.
+
+    These tools run in request threads, not workers, so they cannot rely on the worker envelope
+    to translate ``FileNotDecryptedError``. Refuse early with the same 422/code as the worker
+    path, before any native converter sees a locked document.
+    """
+    from pypdf import PdfReader
+
+    if PdfReader(file_path).is_encrypted:
+        raise InvalidRequest(message, status_code=422, code="ENCRYPTED_PDF")

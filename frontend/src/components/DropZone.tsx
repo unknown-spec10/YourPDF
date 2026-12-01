@@ -10,6 +10,8 @@ interface DropZoneProps {
   onFileAccepted: (file: File) => void
   /** Multi-file tools add every accepted file instead of only the first. */
   onFilesAccepted?: (files: File[]) => void
+  /** Files refused by `accept`/`maxSize`, even when other files in the same drop were accepted. */
+  onFilesRejected?: (files: File[]) => void
   multiple?: boolean
   accept?: Accept
   maxSize?: number // In bytes
@@ -23,6 +25,7 @@ interface DropZoneProps {
 export default function DropZone({
   onFileAccepted,
   onFilesAccepted,
+  onFilesRejected,
   multiple = false,
   accept = { 'application/pdf': ['.pdf'] },
   // Defaults to the service budget rather than a rounder number: the old 50 MB default let a
@@ -43,24 +46,33 @@ export default function DropZone({
       if (disabled) return
 
       if (acceptedFiles.length > 0) {
-        setLocalError(null)
         if (multiple && onFilesAccepted) onFilesAccepted(acceptedFiles)
         else onFileAccepted(acceptedFiles[0])
-      } else if (rejectedFiles.length > 0) {
+      }
+
+      // A mixed drop used to clear the error as soon as one file was accepted, so the
+      // unsupported files vanished silently. Report both outcomes: the good files are still
+      // queued, and the user is told exactly what was left out.
+      if (rejectedFiles.length > 0) {
         const rejection = rejectedFiles[0].errors[0]
         if (rejection.code === 'file-too-large') {
           setLocalError(`File is too large. The limit is ${limitLabel}.`)
         } else if (rejection.code === 'file-invalid-type') {
-          const extensions = Object.values(accept).flat().join(', ').toUpperCase()
+          const extensions = Object.values(accept)
+            .flat()
+            .filter((value) => value.startsWith('.'))
+            .join(', ')
+            .toUpperCase()
           setLocalError(`Invalid file type. Only ${extensions} files are supported.`)
         } else {
           setLocalError(rejection.message || 'Error uploading file.')
         }
-      } else {
+        onFilesRejected?.(rejectedFiles.map((item: any) => item.file).filter(Boolean))
+      } else if (acceptedFiles.length === 0) {
         setLocalError(null)
       }
     },
-    [onFileAccepted, onFilesAccepted, multiple, disabled, accept, limitLabel]
+    [onFileAccepted, onFilesAccepted, onFilesRejected, multiple, disabled, accept, limitLabel]
   )
 
   const { getRootProps, getInputProps, isDragActive, isDragReject } = useDropzone({

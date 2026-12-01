@@ -3,14 +3,30 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { ChevronLeft, ChevronRight, Loader2, Minus, Plus, X } from 'lucide-react'
-import { getDocument, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist'
-import '@/lib/pdfjs'
+import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 
 interface PdfPreviewModalProps {
   isOpen: boolean
   onClose: () => void
   pdfUrl: string
   fileName?: string
+}
+
+type PdfjsModule = typeof import('pdfjs-dist')
+
+// PDF.js is ~440 KB and this lightbox opens only after a job finishes, yet seventeen tool pages
+// import this component. Loading the library statically meant every one of those pages paid for
+// it on first paint. The import is deferred until a preview actually opens; the static CSS entry
+// is gone with it (the viewer styles live in `components/pdf/PdfCanvasViewer`).
+let pdfjsPromise: Promise<PdfjsModule> | null = null
+
+function loadPdfjs(): Promise<PdfjsModule> {
+  pdfjsPromise ??= import('pdfjs-dist').then((module) => {
+    // Same worker URL as `lib/pdfjs`; set here so this chunk stays self-contained.
+    module.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
+    return module
+  })
+  return pdfjsPromise
 }
 
 const MIN_ZOOM = 50
@@ -89,7 +105,8 @@ export default function PdfPreviewModal({
     }
 
     let disposed = false
-    let loadingTask: ReturnType<typeof getDocument> | null = null
+    let loadingTask: { promise: Promise<PDFDocumentProxy>; destroy: () => Promise<void> } | null =
+      null
 
     setPdfDoc(null)
     setPageCount(0)
@@ -102,6 +119,8 @@ export default function PdfPreviewModal({
 
     const load = async () => {
       try {
+        const { getDocument } = await loadPdfjs()
+        if (disposed) return
         loadingTask = getDocument({ url: pdfUrl })
         const doc = await loadingTask.promise
         if (disposed) return

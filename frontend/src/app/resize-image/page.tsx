@@ -7,6 +7,7 @@ import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
+import { MAX_IMAGE_DIMENSION } from '@/lib/limits'
 
 type ResizeImageArgs = { file: File; mode: 'pixels' | 'percentage'; width: string; height: string; maintain_aspect: boolean; percentage: number }
 
@@ -62,6 +63,9 @@ export default function ResizeImagePage() {
   }
 
   const missingDimensions = mode === 'pixels' && !width && !height
+  const invalidPixels = [width, height].some(
+    (value) => value !== '' && (!/^[0-9]+$/.test(value) || Number(value) < 1 || Number(value) > MAX_IMAGE_DIMENSION),
+  )
 
   return (
     <ToolShell
@@ -80,7 +84,12 @@ export default function ResizeImagePage() {
       job={job}
       onSubmit={handleSubmit}
       submitLabel="Resize image"
-      submitDisabled={missingDimensions}
+      submitDisabled={missingDimensions || invalidPixels}
+      validationError={
+        invalidPixels
+          ? `Width and height must be whole numbers between 1 and ${MAX_IMAGE_DIMENSION} px.`
+          : undefined
+      }
       busyMessage="Resizing image..."
       doneTitle="Resizing complete"
       doneBody="Your resized image is ready. Preview it below, then download."
@@ -139,6 +148,8 @@ export default function ResizeImagePage() {
                   <input
                     id="resize-width"
                     type="number"
+                    min={1}
+                    max={MAX_IMAGE_DIMENSION}
                     placeholder="Auto"
                     value={width}
                     onChange={(e) => setWidth(e.target.value)}
@@ -150,6 +161,8 @@ export default function ResizeImagePage() {
                   <input
                     id="resize-height"
                     type="number"
+                    min={1}
+                    max={MAX_IMAGE_DIMENSION}
                     placeholder="Auto"
                     value={height}
                     onChange={(e) => setHeight(e.target.value)}

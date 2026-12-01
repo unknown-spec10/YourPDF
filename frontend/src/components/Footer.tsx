@@ -10,14 +10,7 @@ export default function Footer() {
           <div className="max-w-xs">
             <p className="text-[15px] font-semibold tracking-tight text-foreground">YourPDF</p>
             <p className="mt-2 text-sm leading-relaxed text-muted">
-              Free, open-source PDF utilities. Google sign-in, no tracking, no data stored.
-            </p>
-            <p className="mt-4 inline-flex items-center gap-2 text-xs font-medium text-muted">
-              <span className="relative flex h-2 w-2">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-50" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-success" />
-              </span>
-              All systems operational
+              Free, open-source PDF utilities. No sign-in, no tracking, no data stored.
             </p>
             <p className="mt-3 text-xs text-muted">
               Developed by <span className="font-medium text-foreground">Deep Podder</span>

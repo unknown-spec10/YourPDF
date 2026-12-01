@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import dynamic from 'next/dynamic'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -17,7 +18,7 @@ import {
 
 import PdfBeforeAfter from '@/components/compare/PdfBeforeAfter'
 import DropZone from '@/components/DropZone'
-import { PdfPageCanvas, usePdfDocument } from '@/components/pdf/PdfCanvasViewer'
+import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import ToolHeader from '@/components/tool/ToolHeader'
 import { errorMessageFor } from '@/lib/job-errors'
 import { submitJob } from '@/lib/api'
@@ -60,6 +61,20 @@ interface CompareResponse {
 
 const PAGE_WINDOW = 50
 const EMPTY_PAIRS: ComparePair[] = []
+
+// PDF.js and its viewer CSS stay out of the route's first paint: the canvas only mounts once a
+// comparison result exists, so the whole viewer chunk loads then.
+const PdfPageCanvas = dynamic(
+  () => import('@/components/pdf/PdfCanvasViewer').then((module) => module.PdfPageCanvas),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+        Loading page…
+      </div>
+    ),
+  },
+)
 
 function buildTextForm(fileA: File, fileB: File, offset: number): FormData {
   const form = new FormData()

@@ -16,6 +16,8 @@ export const MAX_SOURCE_PAGES = 300
 export const MAX_FILE_SIZE_MB = 30
 export const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
 export const MAX_BATCH_FILES = 20
+/** Mirrors backend/app/limits.py: image width/height bounds on input and output. */
+export const MAX_IMAGE_DIMENSION = 8000
 
 /** Target-size compression range, mirrored from backend/app/limits.py. */
 export const TARGET_KB_MIN = 10

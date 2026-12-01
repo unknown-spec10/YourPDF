@@ -66,7 +66,10 @@ def _step_failure(index: int, tool: str, exc: Exception) -> InvalidRequest:
 def _run_path_step(tool: str, options: dict, input_path: str) -> bytes:
     if tool == "compress":
         return compress_pdf_task(
-            input_path, options["level"], original_filename=None
+            input_path,
+            options.get("level", "medium"),
+            original_filename=None,
+            target_kb=options.get("target_kb"),
         ).data
     if tool == "rotate":
         data, _ = rotate_pdf_task(

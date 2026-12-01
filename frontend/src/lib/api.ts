@@ -88,13 +88,19 @@ export async function cancelActiveJob(): Promise<void> {
 
 /** Extract the filename from a Content-Disposition header, if present. */
 export function parseFilenameFromDisposition(header: string | null): string | null {
-  const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(header ?? '')
-  if (!match) return null
-  try {
-    return decodeURIComponent(match[1].trim())
-  } catch {
-    return match[1].trim()
+  const value = header ?? ''
+  // RFC 5987 wins over the ASCII fallback regardless of parameter order.
+  const encoded = /(?:^|;)\s*filename\*\s*=\s*([^']+)'[^']*'([^;]+)/i.exec(value)
+  if (encoded) {
+    const raw = encoded[2].trim().replace(/^"|"$/g, '')
+    try {
+      return decodeURIComponent(raw)
+    } catch {
+      return raw
+    }
   }
+  const plain = /(?:^|;)\s*filename\s*=\s*"?([^";]+)"?/i.exec(value)
+  return plain ? plain[1].trim() : null
 }
 
 /**

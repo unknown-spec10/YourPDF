@@ -18,6 +18,13 @@ export interface ParsedPageSpec {
 
 const EMPTY: ParsedPageSpec = { pages: [], valid: false, error: null }
 
+// Number()/parseInt() accept Unicode digits, a leading '+' and underscores. The backend
+// parser accepts plain ASCII digits only; keep the UI preview in lockstep with it.
+const ASCII_NUMBER = /^[0-9]+$/
+function asciiNumber(text: string): number {
+  return ASCII_NUMBER.test(text) ? Number(text) : Number.NaN
+}
+
 /**
  * Parse a page spec against a known page count.
  *
@@ -57,8 +64,8 @@ export function parsePageSpec(spec: string, total: number | undefined): ParsedPa
         return fail(`Could not parse range '${part}'. Use 1-3, 5, 3- or all.`)
       }
 
-      const start = startText === '' ? 1 : Number(startText)
-      const end = endText === '' ? total : Number(endText)
+      const start = startText === '' ? 1 : asciiNumber(startText)
+      const end = endText === '' ? total : asciiNumber(endText)
       if (!Number.isInteger(start) || !Number.isInteger(end)) {
         return fail(`Could not parse range '${part}'. Use numbers like 1-3.`)
       }
@@ -75,7 +82,7 @@ export function parsePageSpec(spec: string, total: number | undefined): ParsedPa
       continue
     }
 
-    const page = Number(part)
+    const page = asciiNumber(part)
     if (!Number.isInteger(page)) {
       return fail(`Could not parse '${part}'. Use numbers like 1-3, 5.`)
     }

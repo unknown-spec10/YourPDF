@@ -1,0 +1,91 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import type { PDFDocumentProxy } from 'pdfjs-dist'
+
+export interface PdfDocumentState {
+  doc: PDFDocumentProxy | null
+  pageCount: number
+  error: string | null
+  loading: boolean
+}
+
+type PdfjsModule = typeof import('pdfjs-dist')
+
+// PDF.js is ~440 KB. Pages import this hook at first paint (compare opens with two empty
+// document handles), so the library is fetched only when a file actually has to be parsed.
+// The promise is cached: two files, or two components, share one load.
+let pdfjsPromise: Promise<PdfjsModule> | null = null
+
+function loadPdfjs(): Promise<PdfjsModule> {
+  pdfjsPromise ??= import('pdfjs-dist').then((module) => {
+    // Same worker URL as `lib/pdfjs`; set here so this chunk stays self-contained.
+    module.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
+    return module
+  })
+  return pdfjsPromise
+}
+
+/**
+ * Load a PDF once and expose it to any number of page components.
+ *
+ * `PdfCanvasViewer` uses this for a single scroll view; the compare page uses the same
+ * document handle to render two aligned columns without parsing either file twice.
+ */
+export function usePdfDocument(
+  file: File | null,
+  onDocumentLoaded?: (pageCount: number) => void,
+): PdfDocumentState {
+  const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
+  const [pageCount, setPageCount] = useState(0)
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const loadedCallback = useRef(onDocumentLoaded)
+
+  useEffect(() => {
+    loadedCallback.current = onDocumentLoaded
+  }, [onDocumentLoaded])
+
+  useEffect(() => {
+    if (!file) {
+      setDoc(null)
+      setPageCount(0)
+      setError(null)
+      setLoading(false)
+      return
+    }
+
+    let cancelled = false
+    let loadingTask: ReturnType<PdfjsModule['getDocument']> | null = null
+    setLoading(true)
+    setError(null)
+    setDoc(null)
+    setPageCount(0)
+
+    const load = async () => {
+      const data = new Uint8Array(await file.arrayBuffer())
+      const { getDocument } = await loadPdfjs()
+      if (cancelled) return
+      loadingTask = getDocument({ data })
+      const loaded = await loadingTask.promise
+      if (cancelled) return
+      setDoc(loaded)
+      setPageCount(loaded.numPages)
+      loadedCallback.current?.(loaded.numPages)
+      setLoading(false)
+    }
+    load().catch((reason) => {
+      if (!cancelled) {
+        setError((reason as Error)?.message || 'Could not open this PDF.')
+        setLoading(false)
+      }
+    })
+
+    return () => {
+      cancelled = true
+      void loadingTask?.destroy()
+    }
+  }, [file])
+
+  return { doc, pageCount, error, loading }
+}

@@ -37,6 +37,7 @@ OCR_APPLIED = "OCR_APPLIED"
 
 # Rewriting tools --------------------------------------------------------------------------
 SIGNATURES_INVALIDATED = "SIGNATURES_INVALIDATED"
+CLEANUP_SKIPPED = "CLEANUP_SKIPPED"
 
 _MESSAGES: dict[str, str] = {
     ALREADY_OPTIMIZED: "This PDF is already optimized; original file returned.",
@@ -49,6 +50,7 @@ _MESSAGES: dict[str, str] = {
     REDACTION_SOME_MATCHES_SKIPPED: "Some matches were skipped because they fell outside the page.",
     OCR_APPLIED: "This PDF had no text layer, so it was OCR'd automatically.",
     SIGNATURES_INVALIDATED: "This PDF was digitally signed. Rewriting it invalidated the signature - keep the original if you need the signed version.",
+    CLEANUP_SKIPPED: "Scan cleanup was skipped because the document was too large or took too long. OCR ran on the original pages.",
 }
 
 

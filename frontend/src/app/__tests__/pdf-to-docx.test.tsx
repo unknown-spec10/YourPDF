@@ -69,15 +69,15 @@ describe('PDF to Word scan cleanup', () => {
     URL.revokeObjectURL = vi.fn()
   })
 
-  it('sends scan cleanup by default', async () => {
+  it('cleans scans automatically without a checkbox', async () => {
     render(<PdfToDocxPage />)
     selectFile()
 
-    const cleanup = (await screen.findByLabelText(
-      'Clean up scans before PDF to Word',
-    )) as HTMLInputElement
-    expect(cleanup.checked).toBe(true)
+    expect(
+      screen.queryByLabelText('Clean up scans before PDF to Word'),
+    ).not.toBeInTheDocument()
 
+    await screen.findByText('scan.pdf')
     fireEvent.click(screen.getByRole('button', { name: 'Convert to Word' }))
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
@@ -85,20 +85,5 @@ describe('PDF to Word scan cleanup', () => {
     expect(endpoint).toBe('/api/pdf-to-docx')
     expect((form as FormData).get('preprocess')).toBe('true')
     expect(await screen.findByText('Download Word File')).toBeInTheDocument()
-  })
-
-  it('can disable cleanup', async () => {
-    render(<PdfToDocxPage />)
-    selectFile()
-
-    const cleanup = (await screen.findByLabelText(
-      'Clean up scans before PDF to Word',
-    )) as HTMLInputElement
-    fireEvent.click(cleanup)
-    fireEvent.click(screen.getByRole('button', { name: 'Convert to Word' }))
-
-    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
-    const form = mocks.submitJob.mock.calls[0][1] as FormData
-    expect(form.get('preprocess')).toBe('false')
   })
 })

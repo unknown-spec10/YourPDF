@@ -33,7 +33,7 @@ it, and do not add desktop-only branches, tokens or packaging.
 **Backend** (from `backend/`, venv at repo-root `myenv`):
 ```powershell
 ..\myenv\Scripts\python.exe -m pip install -r requirements-dev.txt     # runtime + pytest
-..\myenv\Scripts\python.exe -m pytest -q tests                          # 497 tests
+..\myenv\Scripts\python.exe -m pytest -q tests                          # 506 tests
 ..\myenv\Scripts\python.exe -m pytest tests/test_service_limits.py -q   # limits only
 ```
 OCR tests need Tesseract + ocrmypdf, `pdf2image` tests need Poppler, Office tests need
@@ -136,13 +136,15 @@ same base image if a dependency changes.
   Tesseract packs and returns an actionable 400 before spawning `ocrmypdf`; the image installs
   the Hindi/Bengali packs. Run ocrmypdf as `[sys.executable, "-m", "ocrmypdf"]` — the venv
   console script is not on PATH when the service is started through `python -m`.
-- **OCR scan cleanup is opt-in (`preprocess=true`), not a separate tool.** It runs in
-  `app.workers.pdf_enhance_scan_worker` (OpenCV/PyMuPDF), then ocrmypdf. Workflow OCR must keep
-  `--skip-text` because cleanup preserves digital pages; preprocessing also needs the 120-second
-  workflow deadline. Do not reintroduce a standalone enhance-scan endpoint or tool page.
+- **OCR scan cleanup is a checkbox-controlled layer (`preprocess=true`), not a separate tool.**
+  It runs in `app.workers.pdf_enhance_scan_worker` (OpenCV/PyMuPDF), then ocrmypdf. Workflow OCR
+  must keep `--skip-text` because cleanup preserves digital pages; preprocessing also needs the
+  120-second workflow deadline. If cleanup hits a cap/timeout, OCR falls back to the original and
+  emits `CLEANUP_SKIPPED`; do not turn that optimization into a hard failure. Do not reintroduce
+  a standalone enhance-scan endpoint or tool page.
 - PDF→Word classifies the text layer and **auto-OCRs scans**; an unreadable scan returns 422.
-  Its optional `preprocess=true` runs the OCR cleanup worker before that automatic OCR pass.
-  `X-OCR-Applied` / `X-Job-Notice` drive the UI notice.
+  It cleans the full-scan branch automatically before that OCR (no UI toggle), with the same
+  `CLEANUP_SKIPPED` fallback. `X-OCR-Applied` / `X-Job-Notice` drive the UI notice.
 - **Cancelling a job only aborts the browser's fetch.** The server keeps working; there is no
   cross-instance cancellation channel. Do not advertise server-side cancel without building it.
 - **Do not cap worker address space.** `WORKER_MEMORY_LIMIT_MB` is unset by default, and that is

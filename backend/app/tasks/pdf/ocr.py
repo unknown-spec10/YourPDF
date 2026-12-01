@@ -13,7 +13,7 @@ import uuid
 from dataclasses import dataclass
 
 
-from app.errors import InvalidRequest
+from app.errors import DomainError, InvalidRequest
 from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
@@ -213,6 +213,8 @@ class PreprocessedOcrResult:
     pages_skipped_digital: int
     max_deskew_deg: float
     signatures_invalidated: bool
+    cleanup_applied: bool = True
+    cleanup_skipped: bool = False
 
 
 def preprocess_ocr_task(
@@ -232,22 +234,45 @@ def preprocess_ocr_task(
 
     resolved = resolve_path(file_path)
     enhanced_path = ""
+    cleanup_skipped = False
+    ocr_source = resolved
     try:
-        enhanced = enhance_scan_task(
-            resolved,
-            options=options or default_ocr_options(),
-            keep_input=True,
-        )
-        enhanced_path = os.path.join(
-            os.path.dirname(resolved), f"enhanced_{uuid.uuid4()}.pdf"
-        )
-        write_bytes(enhanced_path, enhanced.data)
+        try:
+            enhanced = enhance_scan_task(
+                resolved,
+                options=options or default_ocr_options(),
+                keep_input=True,
+            )
+        except DomainError:
+            # Cleanup is an optimization, not a gate. A 41-page scan or a slow page must still
+            # get OCR on the original instead of a 400/504.
+            logger.warning("Scan cleanup skipped for %s", resolved)
+            cleanup_skipped = True
+        else:
+            enhanced_path = os.path.join(
+                os.path.dirname(resolved), f"enhanced_{uuid.uuid4()}.pdf"
+            )
+            write_bytes(enhanced_path, enhanced.data)
+            ocr_source = enhanced_path
+
         data, download_name = ocr_pdf_task(
-            enhanced_path,
+            ocr_source,
             language,
             original_filename=original_filename,
             lossless=True,
         )
+        if cleanup_skipped:
+            return PreprocessedOcrResult(
+                data=data,
+                download_name=download_name,
+                mode="ocr_clean",
+                pages_processed=0,
+                pages_skipped_digital=0,
+                max_deskew_deg=0.0,
+                signatures_invalidated=False,
+                cleanup_applied=False,
+                cleanup_skipped=True,
+            )
         return PreprocessedOcrResult(
             data=data,
             download_name=download_name,

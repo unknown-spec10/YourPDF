@@ -94,6 +94,9 @@ describe('OCR page language selection', () => {
       'Clean up scans before OCR',
     )) as HTMLInputElement
     expect(cleanup.checked).toBe(true)
+    expect(
+      screen.getByLabelText(/Scan cleanup deskews crooked pages/),
+    ).toBeInTheDocument()
 
     fireEvent.click(cleanup)
     fireEvent.click(screen.getByRole('button', { name: 'Make Searchable' }))

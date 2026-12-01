@@ -96,10 +96,20 @@ export default function OcrPage() {
                 className='mt-0.5 h-4 w-4 accent-accent'
               />
               <span>
-                Clean up scans before OCR
+                <span className='inline-flex items-center gap-1.5'>
+                  Clean up scans before OCR
+                  <span
+                    role='img'
+                    aria-label='Scan cleanup deskews crooked pages, removes phone-camera shadows, and leaves digital pages untouched. It changes scanned pages to clean grayscale, so turn it off if you need the original scan appearance.'
+                    title='Deskews crooked pages, removes phone-camera shadows, and leaves digital pages untouched. It changes scanned pages to clean grayscale, so turn it off if you need the original scan appearance.'
+                    className='inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-border text-[10px] font-bold text-muted'
+                  >
+                    ?
+                  </span>
+                </span>
                 <span className='mt-0.5 block text-xs font-normal text-muted leading-relaxed'>
                   Deskews crooked pages, removes phone-camera shadows, and keeps digital pages
-                  untouched.
+                  untouched. Turn it off to keep the original scan appearance.
                 </span>
               </span>
             </label>

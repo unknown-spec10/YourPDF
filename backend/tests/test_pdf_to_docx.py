@@ -256,6 +256,76 @@ def test_preprocess_passes_lossless_flag_to_ocr(tmp_path, monkeypatch):
     assert seen["lossless"] is True
 
 
+def test_cleanup_limit_falls_back_to_original(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import app.tasks.pdf.enhance_scan.task as enhance_task
+    from app.errors import DomainError
+    from app.tasks.pdf import ocr as ocr_tasks
+    from app.tasks.pdf import text as text_tasks
+
+    scan_path = tmp_path / "scan.pdf"
+    scan_path.write_bytes(_make_scan_pdf())
+    seen = {}
+
+    def fake_enhance(path, *, options, keep_input=False):
+        raise DomainError("too many scanned pages", status_code=400)
+
+    def fake_ocr(input_path, output_path, language="eng", *, lossless=False):
+        seen["input"] = input_path
+        seen["lossless"] = lossless
+        Path(output_path).write_bytes(_make_digital_pdf("OCR output"))
+
+    class FakeConverter:
+        def __init__(self, source):
+            self.source = source
+
+        def convert(self, output_path, **kwargs):
+            from docx import Document
+
+            document = Document()
+            document.add_paragraph("OCR output")
+            document.save(output_path)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(enhance_task, "enhance_scan_task", fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
+    monkeypatch.setattr(text_tasks, "Converter", FakeConverter)
+
+    result = text_tasks.pdf_to_docx_task(str(scan_path))
+
+    assert result.cleanup_skipped is True
+    assert result.cleanup_applied is False
+    assert Path(seen["input"]).resolve() == scan_path.resolve()
+    assert seen["lossless"] is False
+
+
+def test_cleanup_skipped_emits_notice(client, monkeypatch):
+    import app.routers.pdf as pdf_router
+    from app.tasks.pdf.text import PdfToDocxResult
+
+    monkeypatch.setattr(
+        pdf_router,
+        "pdf_to_docx_task",
+        lambda *args, **kwargs: PdfToDocxResult(
+            data=b"PK fake docx",
+            download_name="converted_scan.docx",
+            ocr_applied=True,
+            notice="OCR ran automatically.",
+            cleanup_skipped=True,
+        ),
+    )
+
+    response = _post(client, _make_scan_pdf(), name="scan.pdf")
+
+    assert response.status_code == 200
+    assert response.headers["x-ocr-applied"] == "1"
+    assert response.headers["x-job-code"] == "CLEANUP_SKIPPED"
+    assert "x-enhance-mode" not in response.headers
+
+
 def test_digital_pdf_ignores_preprocess(client):
     response = _post(
         client,

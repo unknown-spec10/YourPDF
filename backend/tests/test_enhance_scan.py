@@ -338,6 +338,69 @@ def test_ocr_endpoint_preprocess_returns_metrics_and_headers(client, monkeypatch
     assert seen["options"].mode == "ocr_clean"
 
 
+def test_cleanup_limit_falls_back_to_original_ocr(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import app.tasks.pdf.enhance_scan.task as enhance_task
+    from app.errors import DomainError
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    scan_path = tmp_path / "scan.pdf"
+    scan_path.write_bytes(_scan_pdf(_raster_text()))
+    seen = {}
+
+    def fake_enhance(path, *, options, keep_input=False):
+        raise DomainError("too many scanned pages", status_code=400)
+
+    def fake_ocr(input_path, language, original_filename=None, *, lossless=False):
+        seen["input"] = input_path
+        seen["lossless"] = lossless
+        return b"%PDF-1.4", "ocr_scan.pdf"
+
+    monkeypatch.setattr(enhance_task, "enhance_scan_task", fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "ocr_pdf_task", fake_ocr)
+
+    result = ocr_tasks.preprocess_ocr_task(
+        str(scan_path), "eng", original_filename="scan.pdf"
+    )
+
+    assert result.cleanup_skipped is True
+    assert result.cleanup_applied is False
+    assert Path(seen["input"]).resolve() == scan_path.resolve()
+    assert seen["lossless"] is True
+
+
+def test_ocr_endpoint_cleanup_skipped_emits_notice(client, monkeypatch):
+    import app.routers.pdf as pdf_router
+    from app.tasks.pdf.ocr import PreprocessedOcrResult
+
+    monkeypatch.setattr(
+        pdf_router,
+        "preprocess_ocr_task",
+        lambda *args, **kwargs: PreprocessedOcrResult(
+            data=b"%PDF-1.4 original",
+            download_name="ocr_scan.pdf",
+            mode="ocr_clean",
+            pages_processed=0,
+            pages_skipped_digital=0,
+            max_deskew_deg=0.0,
+            signatures_invalidated=False,
+            cleanup_applied=False,
+            cleanup_skipped=True,
+        ),
+    )
+
+    response = client.post(
+        "/api/v1/ocr",
+        files={"file": ("scan.pdf", _pdf_with_digital_and_scan(), "application/pdf")},
+        data={"language": "eng", "preprocess": "true"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["x-job-code"] == "CLEANUP_SKIPPED"
+    assert "x-enhance-mode" not in response.headers
+
+
 def test_ocr_endpoint_preprocess_emits_signature_notice(client, monkeypatch):
     import app.routers.pdf as pdf_router
     from app.tasks.pdf.ocr import PreprocessedOcrResult

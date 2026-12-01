@@ -500,7 +500,7 @@ def pdf_to_docx(
     preprocess: str | None = Form(None),
 ):
     validate_pdf_upload(file)
-    preprocess_scans = parse_bool(preprocess, "preprocess", False)
+    preprocess_scans = parse_bool(preprocess, "preprocess", True)
 
     relative_path = save_upload_file(file, ".pdf")
     result = pdf_to_docx_task(
@@ -518,7 +518,9 @@ def pdf_to_docx(
                 "X-Max-Deskew-Deg": f"{result.max_deskew_deg:.2f}",
             }
         )
-    if result.signatures_invalidated:
+    if result.cleanup_skipped:
+        headers.update(notices.headers(notices.CLEANUP_SKIPPED))
+    elif result.signatures_invalidated:
         headers.update(notices.headers(notices.SIGNATURES_INVALIDATED))
     elif result.notice:
         headers[notices.NOTICE_HEADER] = result.notice
@@ -788,13 +790,19 @@ def ocr_pdf(
         original_filename=file.filename,
         options=cleanup_options,
     )
-    headers = {
-        "X-Enhance-Mode": result.mode,
-        "X-Pages-Processed": str(result.pages_processed),
-        "X-Pages-Skipped-Digital": str(result.pages_skipped_digital),
-        "X-Max-Deskew-Deg": f"{result.max_deskew_deg:.2f}",
-    }
-    if result.signatures_invalidated:
+    headers = {}
+    if result.cleanup_applied:
+        headers.update(
+            {
+                "X-Enhance-Mode": result.mode,
+                "X-Pages-Processed": str(result.pages_processed),
+                "X-Pages-Skipped-Digital": str(result.pages_skipped_digital),
+                "X-Max-Deskew-Deg": f"{result.max_deskew_deg:.2f}",
+            }
+        )
+    if result.cleanup_skipped:
+        headers.update(notices.headers(notices.CLEANUP_SKIPPED))
+    elif result.signatures_invalidated:
         headers.update(notices.headers(notices.SIGNATURES_INVALIDATED))
     return file_response(result.data, result.download_name, headers=headers)
 

@@ -114,6 +114,7 @@ class PdfToDocxResult(NamedTuple):
     pages_skipped_digital: int = 0
     max_deskew_deg: float = 0.0
     signatures_invalidated: bool = False
+    cleanup_skipped: bool = False
 
 def _page_text_flags(page) -> tuple[bool, bool]:
     """Return ``(displayed, hidden)`` for one PyMuPDF page.
@@ -170,7 +171,7 @@ def pdf_to_docx_task(
     file_path: str,
     original_filename: str = None,
     *,
-    preprocess: bool = False,
+    preprocess: bool = True,
 ) -> PdfToDocxResult:
     """Convert a PDF to DOCX, OCR-ing scans and honouring an existing OCR layer.
 
@@ -197,6 +198,7 @@ def pdf_to_docx_task(
     pages_skipped_digital = 0
     max_deskew_deg = 0.0
     signatures_invalidated = False
+    cleanup_skipped = False
 
     try:
         layout = _pdf_text_layout(file_path)
@@ -215,22 +217,29 @@ def pdf_to_docx_task(
                 from app.tasks.pdf.enhance_scan.spec import default_ocr_options
                 from app.tasks.pdf.enhance_scan.task import enhance_scan_task
 
-                cleaned = enhance_scan_task(
-                    file_path,
-                    options=default_ocr_options(),
-                    keep_input=True,
-                )
-                enhanced_path = os.path.join(
-                    output_dir, f"enhanced_{uuid.uuid4()}.pdf"
-                )
-                write_bytes(enhanced_path, cleaned.data)
-                ocr_source = enhanced_path
-                cleanup_applied = True
-                enhance_mode = cleaned.mode
-                pages_processed = cleaned.pages_processed
-                pages_skipped_digital = cleaned.pages_skipped_digital
-                max_deskew_deg = cleaned.max_deskew_deg
-                signatures_invalidated = cleaned.signatures_invalidated
+                try:
+                    cleaned = enhance_scan_task(
+                        file_path,
+                        options=default_ocr_options(),
+                        keep_input=True,
+                    )
+                except DomainError:
+                    # Cleanup is best-effort: a 41-page scan or a slow page must still convert
+                    # with OCR on the original rather than failing the whole request.
+                    logger.warning("Scan cleanup skipped for %s", file_path)
+                    cleanup_skipped = True
+                else:
+                    enhanced_path = os.path.join(
+                        output_dir, f"enhanced_{uuid.uuid4()}.pdf"
+                    )
+                    write_bytes(enhanced_path, cleaned.data)
+                    ocr_source = enhanced_path
+                    cleanup_applied = True
+                    enhance_mode = cleaned.mode
+                    pages_processed = cleaned.pages_processed
+                    pages_skipped_digital = cleaned.pages_skipped_digital
+                    max_deskew_deg = cleaned.max_deskew_deg
+                    signatures_invalidated = cleaned.signatures_invalidated
             try:
                 ocr_tasks._run_ocrmypdf(
                     ocr_source,
@@ -298,6 +307,7 @@ def pdf_to_docx_task(
             pages_skipped_digital,
             max_deskew_deg,
             signatures_invalidated,
+            cleanup_skipped,
         )
     except DomainError:
         raise

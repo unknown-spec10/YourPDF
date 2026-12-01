@@ -58,6 +58,9 @@ Block = Union[TextBlock, TableBlock]
 class ImageLink:
     arcname: str
     alt: str
+    # Placement rect on the page, when PyMuPDF can resolve it. None keeps the legacy
+    # "append after the page body" behaviour.
+    bbox: BBox | None = None
 
 
 @dataclass
@@ -67,6 +70,8 @@ class PageModel:
     tables: list[TableBlock] = field(default_factory=list)
     images: list[ImageLink] = field(default_factory=list)
     scanned: bool = False
+    # Page height in PDF points; used by cross-page margin detection. 0 disables it.
+    height: float = 0.0
 
 
 @dataclass

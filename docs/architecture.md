@@ -108,6 +108,14 @@ worker for PDF→Markdown, redaction and comparison, after the document is opene
 page count is known. Comparison renders only one page pair per visual request, so that endpoint
 checks page bounds instead of a document-wide budget.
 
+PDF→Markdown uses pure geometry over the PyMuPDF text dict. `margins.py` detects running
+headers/footers across the selected pages (top/bottom 10% bands, normalised page numbers,
+alternating odd/even heads, table-excluded lines) and drops them at line level. `order.py`
+treats full-width text, tables and placed images as horizontal barriers and emits left column
+then right column inside each band; it falls back to top-to-bottom when the two-column evidence
+is weak. Both modules are dependency-free and unit-tested with synthetic geometry plus a real
+PyMuPDF fixture.
+
 ### Custom workflows
 
 `POST /workflow/run` takes one upload set plus a JSON `steps` array and runs up to five

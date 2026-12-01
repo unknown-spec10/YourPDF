@@ -11,7 +11,7 @@ import pymupdf
 from app.limits import validate_source_pages
 from app.tasks.pdf.encrypted import EncryptedPdf
 from app.tasks.pdf.legacy_fonts import has_legacy_indic_font
-from app.tasks.pdf.markdown import emit, warnings
+from app.tasks.pdf.markdown import emit, margins, warnings
 from app.tasks.pdf.markdown.images import extract_page_images
 from app.tasks.pdf.markdown.model import (
     BBox,
@@ -22,7 +22,7 @@ from app.tasks.pdf.markdown.model import (
     TableBlock,
     TextBlock,
 )
-from app.tasks.pdf.markdown.order import order_items
+from app.tasks.pdf.markdown.order import LayoutItem, order_layout
 from app.tasks.pdf.markdown.tables import table_to_gfm
 from app.tasks.pdf.pages_spec import _parse_watermark_pages
 from app.tasks.pdf.textlayer import page_is_scanned
@@ -223,26 +223,44 @@ def _page_markdown(
         )
         warnings_for_page.extend(image_warnings)
 
-    items: list[tuple[BBox, TextBlock | TableBlock]] = [
-        (block.bbox, block) for block in model.text_blocks
+    layout: list[LayoutItem] = [
+        LayoutItem(id=f"t{index}", bbox=block.bbox, kind="text", payload=block)
+        for index, block in enumerate(model.text_blocks)
     ]
-    items.extend((table.bbox, table) for table in model.tables)
+    layout.extend(
+        LayoutItem(id=f"b{index}", bbox=table.bbox, kind="table", payload=table)
+        for index, table in enumerate(model.tables)
+    )
+    # Images with a placement rect join the layout so a full-width figure acts as a barrier;
+    # images without a rect keep the old "append after the page body" behaviour.
+    trailing_images = []
+    for index, link in enumerate(image_links):
+        if link.bbox is None:
+            trailing_images.append(link)
+        else:
+            layout.append(
+                LayoutItem(id=f"i{index}", bbox=link.bbox, kind="image", payload=link)
+            )
 
-    base_x0 = min((bbox[0] for bbox, _ in items), default=0.0)
+    base_x0 = min((item.bbox[0] for item in layout), default=0.0)
     parts: list[str] = []
-    for block in order_items(items, page.rect.width):
-        if isinstance(block, TableBlock):
+    for item in order_layout(layout):
+        if item.kind == "table":
             # Rendered once when the table was detected; re-rendering it here doubled the
             # escaping/alignment work for every table on every page.
-            table = block.markdown or table_to_gfm(block.rows)
-            if table:
-                parts.append(table)
+            table = item.payload
+            markdown = table.markdown or table_to_gfm(table.rows)
+            if markdown:
+                parts.append(markdown)
+        elif item.kind == "image":
+            link = item.payload
+            parts.append(f"![{link.alt}](./{link.arcname})")
         else:
-            text = emit.emit_text_block(block, median, base_x0)
+            text = emit.emit_text_block(item.payload, median, base_x0)
             if text:
                 parts.append(text)
 
-    for link in image_links:
+    for link in trailing_images:
         parts.append(f"![{link.alt}](./{link.arcname})")
 
     return "\n\n".join(parts), warnings_for_page, truncated
@@ -290,8 +308,15 @@ def convert(request: dict) -> Conversion:
                 text_blocks=blocks,
                 tables=tables,
                 scanned=page_is_scanned(page),
+                height=float(page.rect.height),
             )
             models.append(model)
+
+        if bool(request.get("strip_headers_footers", True)):
+            page_lines = margins.collect_page_lines(models)
+            suppressed = margins.detect_repeating_margins(page_lines)
+            if suppressed:
+                models = margins.suppress_margins(models, suppressed)
 
         scanned_pages = [model.index for model in models if model.scanned]
         all_scanned = bool(models) and len(scanned_pages) == len(models)

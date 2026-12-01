@@ -52,10 +52,20 @@ def extract_page_images(
             name = f"p{page_index + 1}_{len(seen_xrefs) + 1}.{ext}"
             (images_dir / name).write_bytes(payload)
             seen_xrefs.add(xref)
+            try:
+                rects = page.get_image_rects(xref)
+                bbox = (
+                    (float(rects[0].x0), float(rects[0].y0), float(rects[0].x1), float(rects[0].y1))
+                    if rects
+                    else None
+                )
+            except Exception:
+                bbox = None
             links.append(
                 ImageLink(
                     arcname=f"images/{name}",
                     alt=f"Page {page_index + 1} image {len(links) + 1}",
+                    bbox=bbox,
                 )
             )
         except Exception:

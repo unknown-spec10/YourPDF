@@ -68,7 +68,13 @@ def _raise_worker_error(payload: dict, log_path: Path | None = None) -> None:
             code="ENCRYPTED_PDF",
         )
     if kind == "invalid":
-        raise InvalidRequest(message or "The document could not be processed.")
+        status = error.get("status")
+        code = error.get("code")
+        raise InvalidRequest(
+            message or "The document could not be processed.",
+            status_code=int(status) if status else None,
+            code=str(code) if code else None,
+        )
     if kind == "internal" and log_path is not None:
         # The worker prints its traceback to this log. It stays in the server log: `main.py`
         # turns the RuntimeError into a generic 500, so no path or library banner reaches the

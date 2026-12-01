@@ -27,6 +27,25 @@ def test_describe_error_names_the_type_when_the_message_is_empty():
     assert describe_error(RuntimeError("boom")) == "boom"
 
 
+def test_domain_error_keeps_status_and_code():
+    from app.errors import InvalidRequest
+
+    with pytest.raises(InvalidRequest) as raised:
+        _raise_worker_error(
+            {
+                "error": {
+                    "kind": "invalid",
+                    "message": "too many scanned pages",
+                    "status": 413,
+                    "code": "SCAN_TOO_LARGE",
+                }
+            }
+        )
+
+    assert raised.value.http_status == 413
+    assert raised.value.code == "SCAN_TOO_LARGE"
+
+
 def test_internal_worker_error_appends_the_worker_log(tmp_path):
     log = tmp_path / "worker.log"
     log.write_text(

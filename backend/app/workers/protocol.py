@@ -90,8 +90,19 @@ def describe_error(exc: BaseException) -> str:
     return message or type(exc).__name__
 
 
-def _error(kind: str, message: str) -> dict:
-    return {"version": 1, "ok": False, "error": {"kind": kind, "message": message}}
+def _error(
+    kind: str,
+    message: str,
+    *,
+    status: int | None = None,
+    code: str | None = None,
+) -> dict:
+    error = {"kind": kind, "message": message}
+    if status is not None:
+        error["status"] = status
+    if code:
+        error["code"] = code
+    return {"version": 1, "ok": False, "error": error}
 
 
 def serve(handler: Handler) -> int:
@@ -114,7 +125,15 @@ def serve(handler: Handler) -> int:
         write_result(result_path, _error("encrypted", describe_error(exc)))
         return 0
     except DomainError as exc:
-        write_result(result_path, _error("invalid", exc.detail or describe_error(exc)))
+        write_result(
+            result_path,
+            _error(
+                "invalid",
+                exc.detail or describe_error(exc),
+                status=exc.http_status,
+                code=exc.code,
+            ),
+        )
         return 0
     except Exception as exc:  # noqa: BLE001 - the envelope is the only way to report it
         # The traceback goes to the worker log, which the runner appends to its own error for

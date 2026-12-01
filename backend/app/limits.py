@@ -28,6 +28,11 @@ WEB_CONTENT_MAX_MB = 5
 # the cap and the sentence share one definition.
 MAX_PII_MATCHES = 500
 
+# Target-size compression: the UI offers quick chips and a custom field; this is the accepted
+# range. Upper bound is below the 30 MB upload cap so the target is always meaningful.
+TARGET_KB_MIN = 10
+TARGET_KB_MAX = 20_480
+
 
 class LimitExceeded(DomainError):
     """Base for a request that is valid but too large to serve."""

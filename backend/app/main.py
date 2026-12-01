@@ -37,7 +37,19 @@ app.add_middleware(
     allow_headers=["*"],
     # Cross-origin JS cannot read these unless they are explicitly exposed, and without
     # them the client cannot name the downloaded file or show the job notice.
-    expose_headers=["Content-Disposition", "X-Job-Notice", "X-Job-Code", "X-OCR-Applied", "X-Request-ID", "X-Changed-Percent"],
+    expose_headers=[
+        "Content-Disposition",
+        "X-Job-Notice",
+        "X-Job-Code",
+        "X-OCR-Applied",
+        "X-Request-ID",
+        "X-Changed-Percent",
+        "X-Original-Bytes",
+        "X-Compressed-Bytes",
+        "X-Target-Bytes",
+        "X-Target-Reached",
+        "X-Compression-Strategy",
+    ],
 )
 
 # One id per request, echoed as X-Request-ID and included in every access log line.

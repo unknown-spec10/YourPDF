@@ -20,6 +20,8 @@ CODE_HEADER = "X-Job-Code"
 
 # Compress ---------------------------------------------------------------------------------
 ALREADY_OPTIMIZED = "ALREADY_OPTIMIZED"
+TARGET_ALREADY_MET = "TARGET_ALREADY_MET"
+TARGET_NOT_REACHED = "TARGET_NOT_REACHED"
 
 # Compare ----------------------------------------------------------------------------------
 COMPARE_TIMED_OUT = "COMPARE_TIMED_OUT"
@@ -35,6 +37,8 @@ OCR_APPLIED = "OCR_APPLIED"
 
 _MESSAGES: dict[str, str] = {
     ALREADY_OPTIMIZED: "This PDF is already optimized; original file returned.",
+    TARGET_ALREADY_MET: "The file is already at or below the target size; original returned.",
+    TARGET_NOT_REACHED: "The target size could not be reached; the smallest result is returned.",
     COMPARE_TIMED_OUT: "Comparison stopped early; showing partial results.",
     COMPARE_TRUNCATED: "Some change highlights were omitted because there were too many.",
     PII_SCAN_TIMED_OUT: "PII scan stopped early; showing partial results.",

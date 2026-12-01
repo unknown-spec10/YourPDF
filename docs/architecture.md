@@ -73,6 +73,15 @@ constrain the design:
   ceiling is instance memory and the browser's blob buffer — which is why the render budget
   exists.
 
+**Compression has two modes.** `quality` keeps the original Ghostscript presets
+(low/medium/high). `target_kb` searches a short resolution ladder (150 → 45 DPI) with
+Ghostscript and stops at the first output at or below the target, refining by at most two
+attempts. Every attempt re-reads the original upload, never the previous output, so JPEG
+artifacts cannot compound. The search is bounded to ~35 s and returns the smallest attempt with
+`X-Target-Reached: false` plus the `TARGET_NOT_REACHED` notice when the PDF has a physical floor
+(for example a text-only file). The response also carries `X-Original-Bytes`,
+`X-Compressed-Bytes`, `X-Target-Bytes` and `X-Compression-Strategy`.
+
 ## 5. Render budget
 
 `validate_render_budget` (default 100 pages/slides per job, `MAX_RENDER_PAGES`) is enforced at

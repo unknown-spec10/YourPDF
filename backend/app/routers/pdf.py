@@ -7,7 +7,13 @@ from fastapi.responses import JSONResponse
 from app.http_io import file_response
 from app.errors import DomainError, InvalidRequest
 from app import notices
-from app.limits import UploadTooLarge, validate_total_size, WEB_CONTENT_MAX_MB
+from app.limits import (
+    TARGET_KB_MAX,
+    TARGET_KB_MIN,
+    UploadTooLarge,
+    validate_total_size,
+    WEB_CONTENT_MAX_MB,
+)
 from app.pdf_security import protect_pdf_bytes, unlock_pdf_bytes
 from app.tasks.common import output_filename
 from app.tasks import (
@@ -285,17 +291,38 @@ def run_workflow(
 @router.post("/compress")
 def compress_pdf(
     file: UploadFile = File(...),
-    quality: str = Form("medium")
+    quality: str = Form("medium"),
+    target_kb: int | None = Form(None),
 ):
     validate_pdf_upload(file)
+    if target_kb is not None:
+        if not (TARGET_KB_MIN <= target_kb <= TARGET_KB_MAX):
+            raise InvalidRequest(
+                f"Target size must be between {TARGET_KB_MIN} KB and {TARGET_KB_MAX} KB."
+            )
 
     relative_path = save_upload_file(file, ".pdf")
 
     # Computed before the task runs: the task deletes its input in a finally block.
 
     sig_headers = signature_headers(relative_path)
-    result = compress_pdf_task(relative_path, quality, original_filename=file.filename)
+    result = compress_pdf_task(
+        relative_path,
+        quality,
+        original_filename=file.filename,
+        target_kb=target_kb,
+    )
     headers = {**sig_headers, **notices.headers(result.notice_code)}
+    if result.target_bytes is not None:
+        headers.update(
+            {
+                "X-Original-Bytes": str(result.original_size),
+                "X-Compressed-Bytes": str(result.output_size),
+                "X-Target-Bytes": str(result.target_bytes),
+                "X-Target-Reached": "true" if result.target_reached else "false",
+                "X-Compression-Strategy": result.strategy or "",
+            }
+        )
     return file_response(result.data, result.download_name, headers=headers)
 
 

@@ -85,7 +85,7 @@ def test_compress_endpoint_sets_the_notice_header(client: TestClient, monkeypatc
 
     original = _pdf()
 
-    def fake_task(path, quality, original_filename=None):
+    def fake_task(path, quality, original_filename=None, target_kb=None):
         return CompressResult(
             data=original,
             download_name="compressed_report.pdf",
@@ -110,3 +110,161 @@ def test_compress_endpoint_sets_the_notice_header(client: TestClient, monkeypatc
         == "This PDF is already optimized; original file returned."
     )
     assert response.headers["x-job-code"] == "ALREADY_OPTIMIZED"
+
+
+def test_target_already_met_returns_original(tmp_path: Path):
+    source = tmp_path / "small.pdf"
+    original = _pdf()
+    source.write_bytes(original)
+
+    result = compress_pdf_task(
+        str(source), "medium", original_filename="report.pdf", target_kb=10_000
+    )
+
+    assert result.data == original
+    assert result.target_reached is True
+    assert result.notice_code == "TARGET_ALREADY_MET"
+    assert result.target_bytes == 10_000 * 1024
+
+
+def test_target_ladder_returns_first_output_under_target(tmp_path: Path, monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    source = tmp_path / "big.pdf"
+    original = b"%PDF-1.4\n" + b"x" * 100_000
+    source.write_bytes(original)
+    sizes = {150: 90_000, 110: 45_000, 80: 20_000, 95: 25_000, 102: 35_000}
+    seen: list[int] = []
+
+    def fake_attempt(file_path, output_dir, resolution, preset, timeout, **kwargs):
+        seen.append(resolution)
+        output = tmp_path / f"attempt-{resolution}.pdf"
+        output.write_bytes(b"%PDF-1.4\n" + b"x" * sizes[resolution])
+        return str(output), sizes[resolution]
+
+    monkeypatch.setattr(compress, "_target_attempt", fake_attempt)
+
+    result = compress_pdf_task(
+        str(source), "medium", original_filename="report.pdf", target_kb=30
+    )
+
+    assert result.target_reached is True
+    assert result.output_size <= 30 * 1024
+    assert "dpi=95" in (result.strategy or "")
+    # Coarse ladder stops at the first hit, then two refinement attempts improve sharpness.
+    assert seen == [150, 110, 80, 95, 102]
+    assert not source.exists()
+
+
+def test_target_unreachable_returns_smallest_effort(tmp_path: Path, monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    source = tmp_path / "floor.pdf"
+    original = b"%PDF-1.4\n" + b"x" * 50_000
+    source.write_bytes(original)
+
+    def fake_attempt(file_path, output_dir, resolution, preset, timeout, **kwargs):
+        output = tmp_path / f"attempt-{resolution}.pdf"
+        # Every attempt is smaller than the original but still above the 10 KB target.
+        size = 40_000
+        output.write_bytes(b"%PDF-1.4\n" + b"x" * size)
+        return str(output), size
+
+    monkeypatch.setattr(compress, "_target_attempt", fake_attempt)
+
+    result = compress_pdf_task(
+        str(source), "medium", original_filename="report.pdf", target_kb=10
+    )
+
+    assert result.target_reached is False
+    assert result.notice_code == "TARGET_NOT_REACHED"
+    assert result.output_size < len(original)
+
+
+def test_target_never_returns_a_larger_file(tmp_path: Path, monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    source = tmp_path / "grow.pdf"
+    original = b"%PDF-1.4\n" + b"x" * 50_000
+    source.write_bytes(original)
+
+    def fake_attempt(file_path, output_dir, resolution, preset, timeout, **kwargs):
+        output = tmp_path / f"attempt-{resolution}.pdf"
+        size = 60_000  # Ghostscript "grew" a compact file.
+        output.write_bytes(b"%PDF-1.4\n" + b"x" * size)
+        return str(output), size
+
+    monkeypatch.setattr(compress, "_target_attempt", fake_attempt)
+
+    result = compress_pdf_task(
+        str(source), "medium", original_filename="report.pdf", target_kb=10
+    )
+
+    assert result.data == original
+    assert result.output_size == len(original)
+    assert result.target_reached is False
+    assert result.notice_code == "TARGET_NOT_REACHED"
+
+
+def test_identical_rungs_force_jpeg_reencode(tmp_path: Path, monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    source = tmp_path / "identical.pdf"
+    original = b"%PDF-1.4\n" + b"x" * 100_000
+    source.write_bytes(original)
+    sizes = {150: 90_000, 110: 90_000, 80: 50_000}
+    flags: list[bool] = []
+
+    def fake_attempt(file_path, output_dir, resolution, preset, timeout, force_reencode=False):
+        flags.append(force_reencode)
+        output = tmp_path / f"attempt-{resolution}.pdf"
+        size = sizes.get(resolution, 100_000)
+        output.write_bytes(b"%PDF-1.4\n" + b"x" * size)
+        return str(output), size
+
+    monkeypatch.setattr(compress, "_target_attempt", fake_attempt)
+
+    result = compress_pdf_task(
+        str(source), "medium", original_filename="report.pdf", target_kb=60
+    )
+
+    # First two rungs are identical, so every lower rung must force JPEG re-encoding.
+    assert flags[:3] == [False, False, True]
+    assert result.target_reached is True
+
+
+def test_target_size_endpoint_validates_and_sets_headers(client: TestClient, monkeypatch):
+    import app.routers.pdf as pdf_router
+
+    original = _pdf()
+
+    def fake_task(path, quality, original_filename=None, target_kb=None):
+        return CompressResult(
+            data=original,
+            download_name="compressed_report.pdf",
+            original_size=len(original),
+            output_size=len(original) - 1,
+            target_bytes=(target_kb or 0) * 1024,
+            target_reached=True,
+            strategy="target dpi=110, attempts=2",
+        )
+
+    monkeypatch.setattr(pdf_router, "compress_pdf_task", fake_task)
+
+    bad = client.post(
+        "/api/compress",
+        files={"file": ("report.pdf", original, "application/pdf")},
+        data={"target_kb": "5"},
+    )
+    assert bad.status_code == 400
+
+    response = client.post(
+        "/api/compress",
+        files={"file": ("report.pdf", original, "application/pdf")},
+        data={"target_kb": "200"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-target-bytes"] == str(200 * 1024)
+    assert response.headers["x-target-reached"] == "true"
+    assert response.headers["x-compressed-bytes"] == str(len(original) - 1)
+    assert "dpi=110" in response.headers["x-compression-strategy"]

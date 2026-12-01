@@ -5,6 +5,8 @@
  * localStorage or encoded into `#r=...`; the runner asks for them again in the builder.
  */
 
+import { TARGET_KB_MAX, TARGET_KB_MIN } from '@/lib/limits'
+
 export type WorkflowTool =
   | 'merge'
   | 'compress'
@@ -90,6 +92,12 @@ export function validateSteps(steps: WorkflowStep[]): string | null {
     if (!TOOLS.has(step.tool)) return 'A workflow contains an unknown step.'
     if (step.tool === 'watermark' && !String(step.options.text ?? '').trim()) {
       return 'Watermark needs some text.'
+    }
+    if (step.tool === 'compress' && step.options.target_kb !== undefined) {
+      const target = Number(step.options.target_kb)
+      if (!Number.isInteger(target) || target < TARGET_KB_MIN || target > TARGET_KB_MAX) {
+        return `Target size must be between ${TARGET_KB_MIN} and ${TARGET_KB_MAX} KB.`
+      }
     }
   }
   return null

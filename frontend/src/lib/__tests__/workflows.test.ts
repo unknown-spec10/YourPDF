@@ -40,6 +40,15 @@ describe('workflow validation', () => {
     ).toMatch(/Protect PDF must be the final/)
   })
 
+  it('validates a target-size compression step', () => {
+    const target = makeStep('compress')
+    target.options = { target_kb: 200 }
+    expect(validateSteps([target])).toBeNull()
+
+    target.options = { target_kb: 5 }
+    expect(validateSteps([target])).toMatch(/between 10 and 20480/)
+  })
+
   it('requires watermark text but not a password until run', () => {
     expect(validateSteps([makeStep('watermark')])).toBeNull()
     expect(

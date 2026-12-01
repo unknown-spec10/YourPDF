@@ -95,6 +95,27 @@ def test_merge_compress_page_numbers_chain(client: TestClient):
     assert "Page 2 of 2" in reader.pages[1].extract_text()
 
 
+def test_compress_step_accepts_target_kb(client: TestClient):
+    response = _post(
+        client,
+        _steps({"tool": "compress", "options": {"target_kb": 200}}),
+        _one(),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/pdf"
+
+
+def test_compress_step_rejects_level_and_target_together(client: TestClient):
+    response = _post(
+        client,
+        _steps({"tool": "compress", "options": {"level": "medium", "target_kb": 200}}),
+        _one(),
+    )
+
+    assert response.status_code == 400
+
+
 def test_legacy_api_mount_serves_the_same_workflow(client: TestClient):
     response = client.post(
         "/api/workflow/run",

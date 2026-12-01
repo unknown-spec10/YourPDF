@@ -25,7 +25,14 @@ import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob } from '@/lib/api'
 import { takeFile } from '@/lib/handoff'
-import { MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_MB, fitToBudget, totalBytes } from '@/lib/limits'
+import {
+  MAX_TOTAL_UPLOAD_BYTES,
+  MAX_TOTAL_UPLOAD_MB,
+  TARGET_KB_MAX,
+  TARGET_KB_MIN,
+  fitToBudget,
+  totalBytes,
+} from '@/lib/limits'
 import { formatBytes } from '@/lib/format'
 import { OCR_LANGUAGE_OPTIONS } from '@/lib/ocr'
 import {
@@ -86,7 +93,16 @@ const submitter = ({ files, steps }: RunArgs) => {
   for (const file of files) form.append('files', file)
   form.append(
     'steps',
-    JSON.stringify(steps.map(({ tool, options }) => ({ tool, options }))),
+    JSON.stringify(
+      steps.map(({ tool, options }) => {
+        const normalized: Record<string, string | number | boolean> = { ...options }
+        if (tool === 'compress' && normalized.target_kb !== undefined) {
+          // The input keeps raw text while editing; the API contract expects a number.
+          normalized.target_kb = Number(normalized.target_kb)
+        }
+        return { tool, options: normalized }
+      }),
+    ),
   )
   return submitJob('/api/workflow/run', form)
 }
@@ -107,20 +123,50 @@ function StepOptions({
   }
 
   if (step.tool === 'compress') {
+    const isTarget = step.options.target_kb !== undefined
     return (
-      <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
-        <span>Compression</span>
-        <select
-          aria-label={`Step compression level`}
-          value={String(step.options.level ?? 'medium')}
-          onChange={(event) => onChange('level', event.target.value)}
-          className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
-        >
-          <option value="low">Low</option>
-          <option value="medium">Medium</option>
-          <option value="high">High</option>
-        </select>
-      </label>
+      <div className="flex flex-col gap-1.5">
+        <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
+          <span>Compression</span>
+          <select
+            aria-label="Step compression mode"
+            value={isTarget ? 'target' : 'level'}
+            onChange={(event) => onChange('__compress_mode', event.target.value)}
+            className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+          >
+            <option value="level">Quality preset</option>
+            <option value="target">Target size</option>
+          </select>
+        </label>
+        {isTarget ? (
+          <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
+            <span>Target (KB)</span>
+            <input
+              type="number"
+              aria-label="Step target size (KB)"
+              min={TARGET_KB_MIN}
+              max={TARGET_KB_MAX}
+              value={step.options.target_kb === undefined ? '' : String(step.options.target_kb)}
+              onChange={(event) => onChange('target_kb', event.target.value)}
+              className="h-8 w-24 rounded-md border border-border bg-background px-2 text-xs text-foreground tabular-nums"
+            />
+          </label>
+        ) : (
+          <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
+            <span>Level</span>
+            <select
+              aria-label="Step compression level"
+              value={String(step.options.level ?? 'medium')}
+              onChange={(event) => onChange('level', event.target.value)}
+              className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+            >
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+            </select>
+          </label>
+        )}
+      </div>
     )
   }
 
@@ -402,9 +448,17 @@ export default function WorkflowsPage() {
 
   const updateOption = (index: number, key: string, value: string | number) => {
     setSteps((current) =>
-      current.map((step, item) =>
-        item === index ? { ...step, options: { ...step.options, [key]: value } } : step,
-      ),
+      current.map((step, item) => {
+        if (item !== index) return step
+        if (key === '__compress_mode') {
+          // Level and target_kb are mutually exclusive in the backend contract.
+          return {
+            ...step,
+            options: value === 'target' ? { target_kb: 200 } : { level: 'medium' },
+          }
+        }
+        return { ...step, options: { ...step.options, [key]: value } }
+      }),
     )
   }
 

@@ -235,6 +235,15 @@ def build_cases(pdf: bytes) -> list[Case]:
     return [
         # --- PDF ---
         Case("pdf/compress", "/api/v1/compress", pdf_file, {"quality": "medium"}, expect_type=PDF, requires=("gs",)),
+        Case(
+            "pdf/compress(target)",
+            "/api/v1/compress",
+            pdf_file,
+            {"target_kb": "200"},
+            expect_type=PDF,
+            requires=("gs",),
+            note="target-size mode accepts the parameter and returns a PDF",
+        ),
         Case("pdf/merge", "/api/v1/merge", pdf_pair, {"plan": ""}, expect_type=PDF),
         Case("pdf/split", "/api/v1/split", pdf_file, {"mode": "custom", "pages_spec": "1-2"}),
         Case(

@@ -307,17 +307,18 @@ def compress_pdf(
     target_kb: int | None = Form(None),
 ):
     validate_pdf_upload(file)
+    # quality is validated in both modes: the target path ignores it, but a silently
+    # swallowed invalid enum is a contract lie (and the UI keeps sending it).
+    validate_choice(
+        quality.lower(),
+        {"low", "medium", "high"},
+        "Invalid compression quality. Choose low, medium or high.",
+    )
     if target_kb is not None:
         if not (TARGET_KB_MIN <= target_kb <= TARGET_KB_MAX):
             raise InvalidRequest(
                 f"Target size must be between {TARGET_KB_MIN} KB and {TARGET_KB_MAX} KB."
             )
-    else:
-        validate_choice(
-            quality.lower(),
-            {"low", "medium", "high"},
-            "Invalid compression quality. Choose low, medium or high.",
-        )
 
     relative_path = save_upload_file(file, ".pdf")
 
@@ -330,7 +331,14 @@ def compress_pdf(
         original_filename=file.filename,
         target_kb=target_kb,
     )
-    headers = {**sig_headers, **notices.headers(result.notice_code)}
+    # Notice precedence: when the bytes handed back are a rewrite of a signed input, the
+    # signature advisory outranks the compression notice (a TARGET_NOT_REACHED rewrite really
+    # did invalidate the signature). When the original is returned unchanged the compression
+    # notice is the honest one and the signature advisory is suppressed, as before.
+    if result.returned_original:
+        headers = {**sig_headers, **notices.headers(result.notice_code)}
+    else:
+        headers = {**notices.headers(result.notice_code), **sig_headers}
     if result.target_bytes is not None:
         headers.update(
             {
@@ -571,12 +579,12 @@ async def protect_pdf(
 @router.post("/unlock")
 async def unlock_pdf(
     file: UploadFile = File(...),
-    password: str = Form(...)
+    # Optional: restriction-only files (owner password, no open password) open with an
+    # empty user password, and an empty form field is unrepresentable over multipart, so
+    # omitting the password tries the empty one before refusing.
+    password: str | None = Form(None)
 ):
     validate_pdf_upload(file)
-
-    if not password:
-        raise InvalidRequest("Password is required.")
 
     data = await file.read()
 
@@ -602,6 +610,10 @@ def rotate_pdf(
 ):
     validate_pdf_upload(file)
 
+    # FastAPI's float parser accepts 'nan'/'inf', and `abs(nan) > 360` is False, so NaN
+    # used to reach pypdf and surface as a 500 ("cannot convert float NaN to integer").
+    if rotation != rotation or rotation in (float("inf"), float("-inf")):
+        raise InvalidRequest("Rotation angle must be a finite number.")
     if rotation == 0:
         raise InvalidRequest("Rotation angle must be non-zero.")
     if abs(rotation) > 360:
@@ -712,6 +724,9 @@ def sign_pdf(
         (".png", ".jpg", ".jpeg"),
         "Only PNG, JPG, and JPEG signature images are supported.",
     )
+    # Decode it like every other image upload: a bomb or a text file named .png would
+    # otherwise be decoded uncapped inside the task.
+    validate_image_content(signature)
 
     # Both files travel in one multipart body, so the aggregate matters here too: a 30 MB PDF
     # plus a 5 MB signature would pass the per-file checks and then be rejected by the host.

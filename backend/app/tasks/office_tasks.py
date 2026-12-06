@@ -22,7 +22,7 @@ from app.tasks.common import (
     resolve_paths,
     run_tool,
 )
-from app.errors import DomainError
+from app.errors import DomainError, InvalidRequest
 from app.limits import validate_render_budget
 
 logger = logging.getLogger(__name__)
@@ -59,12 +59,23 @@ def _convert_docx_or_pptx_to_pdf(file_path: str, output_dir: str) -> str:
         run_tool(cmd, timeout=SUBPROCESS_TIMEOUT)
     except subprocess.TimeoutExpired:
         logger.error("LibreOffice conversion timed out after %s seconds", SUBPROCESS_TIMEOUT)
-        raise Exception(SUBPROCESS_TIMEOUT_MESSAGE)
+        raise DomainError(SUBPROCESS_TIMEOUT_MESSAGE, status_code=504)
+    except subprocess.CalledProcessError:
+        # A package that passes the marker gate can still be unconvertible (a hand-built or
+        # truncated zip). That is a property of the upload, so it answers 400 with copy a
+        # user can act on, not a request-id-less 500.
+        raise InvalidRequest(
+            "This document could not be converted. The file may be corrupt or use "
+            "unsupported features."
+        )
 
     base_name = os.path.splitext(os.path.basename(file_path))[0]
     generated_pdf = os.path.join(output_dir, f"{base_name}.pdf")
     if not os.path.exists(generated_pdf):
-        raise FileNotFoundError(f"LibreOffice execution completed, but output PDF was not found at {generated_pdf}")
+        raise InvalidRequest(
+            "This document could not be converted. The file may be corrupt or use "
+            "unsupported features."
+        )
 
     return generated_pdf
 
@@ -106,7 +117,11 @@ def merge_docx_task(file_paths: list[str], original_filename: str = None) -> tup
         raise
     except Exception as e:
         logger.error(f"DOCX merge task failed: {e}")
-        raise e
+        # A package that passes the marker gate can still be unopenable by python-docx;
+        # that is a property of the upload, so it answers 400, not a bare 500.
+        raise InvalidRequest(
+            "One of these Word documents could not be opened. It may be corrupt."
+        ) from e
     finally:
         for fp in resolved_paths:
             if fp and os.path.exists(fp):
@@ -329,7 +344,9 @@ def merge_pptx_task(file_paths: list[str], original_filename: str = None) -> tup
         raise
     except Exception as e:
         logger.error(f"PPTX merge task failed: {e}")
-        raise e
+        raise InvalidRequest(
+            "One of these presentations could not be opened. It may be corrupt."
+        ) from e
     finally:
         for fp in resolved_paths:
             if fp and os.path.exists(fp):

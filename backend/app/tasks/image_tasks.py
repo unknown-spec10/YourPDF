@@ -6,18 +6,61 @@ import logging
 import os
 import sys
 import uuid
+from dataclasses import dataclass
 
 from app.errors import DomainError, InvalidRequest
 from app.limits import MAX_IMAGE_DIMENSION
-from PIL import Image, ImageDraw, ImageFont
+from app.notices import IMAGE_ALREADY_OPTIMIZED
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from app.tasks.common import cleanup_paths, output_filename as output_name, read_bytes, resolve_path
 
 logger = logging.getLogger(__name__)
 
+# PNG has no quality knob, so the presets map to a palette size. Below the medium cut-off the
+# image is reduced to an indexed palette (still lossless PNG encoding, genuinely fewer colours);
+# at or above it the original pixels are kept and only the encoder is asked to work harder.
+_PNG_PALETTE_CUTOFF = 80
+# Modes Pillow can reduce to a palette. LA/PA have no direct palette path, so they are widened
+# to RGBA first; anything else (I;16, F, …) keeps its pixels and only gets PNG optimisation.
+_PNG_PALETTE_MODES = {"P", "PA", "RGB", "RGBA", "L", "LA"}
 
-def compress_image_task(file_path: str, quality: int, original_filename: str = None) -> tuple[bytes, str]:
-    """Compress an image (JPEG, PNG, WEBP) and return the bytes."""
+
+def _apply_exif_orientation(img: Image.Image) -> Image.Image:
+    """Bake EXIF orientation into the pixels before re-encoding.
+
+    Pillow opens phone photos in their stored pixel order and leaves the tag in ``info``; our
+    saves do not copy EXIF metadata back, so without this the download appears rotated relative
+    to the preview (the browser honours the tag). Animated images are left alone: transposing
+    would only move the current frame.
+    """
+    if getattr(img, "is_animated", False):
+        return img
+    return ImageOps.exif_transpose(img)
+
+
+@dataclass(frozen=True)
+class ImageCompressResult:
+    """Compressed bytes plus the size facts the router reports back."""
+
+    data: bytes
+    download_name: str
+    original_size: int
+    output_size: int
+    notice_code: str | None = None
+    already_optimized: bool = False
+
+
+def compress_image_task(
+    file_path: str, quality: int, original_filename: str = None
+) -> ImageCompressResult:
+    """Compress an image (JPEG, PNG, WEBP), never returning a larger file than the input.
+
+    Re-encoding is not guaranteed to shrink: a PNG that is already palette-optimised grows when
+    it is expanded to RGBA, and a JPEG re-encoded above its source quality grows as well. When
+    the encoder cannot beat the upload, the original bytes are returned with
+    ``IMAGE_ALREADY_OPTIMIZED`` so the UI never claims a compression that did not happen.
+    """
     logger.info(f"Starting image compression task for {file_path} with quality={quality}")
 
     file_path = resolve_path(file_path)
@@ -28,33 +71,84 @@ def compress_image_task(file_path: str, quality: int, original_filename: str = N
     if ext not in [".jpg", ".jpeg", ".png", ".webp"]:
         raise ValueError(f"Unsupported image format: {ext}")
 
+    original_size = os.path.getsize(file_path)
+    download_name = output_name("compressed", original_filename, extension=ext)
     output_filename = f"compressed_{uuid.uuid4()}{ext}"
     output_dir = os.path.dirname(file_path)
     output_path = os.path.join(output_dir, output_filename)
 
     try:
         with Image.open(file_path) as img:
-            if ext in [".jpg", ".jpeg"] and img.mode in ("RGBA", "LA"):
-                img = img.convert("RGB")
-
+            if ext in [".jpg", ".jpeg"] and img.mode == "RGB":
+                # Decode oversized phone photos at a reduced DCT scale instead of allocating the
+                # full raster. No-op for images already inside the working size.
+                img.draft("RGB", (MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION))
+            img = _apply_exif_orientation(img)
+            if max(img.size) > MAX_IMAGE_DIMENSION and not getattr(img, "is_animated", False):
+                # The router admits larger photos for this tool only; clamp the output to the
+                # normal working size so the result is genuinely smaller.
+                img.thumbnail((MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION), Image.Resampling.LANCZOS)
             if ext in [".jpg", ".jpeg"]:
+                if img.mode not in ("RGB", "L", "CMYK"):
+                    img = img.convert("RGB")
                 img.save(output_path, "JPEG", quality=quality, optimize=True)
             elif ext == ".webp":
-                img.save(output_path, "WEBP", quality=quality, optimize=True)
+                save_options = {"quality": quality, "optimize": True}
+                if getattr(img, "is_animated", False):
+                    # Without save_all Pillow writes only the first frame and the animation is
+                    # silently lost — a much worse outcome than a slightly larger file.
+                    save_options["save_all"] = True
+                img.save(output_path, "WEBP", **save_options)
             elif ext == ".png":
-                if quality < 50:
-                    img = img.quantize(colors=128).convert("RGBA")
-                elif quality < 80:
-                    img = img.quantize(colors=256).convert("RGBA")
+                if (
+                    quality < _PNG_PALETTE_CUTOFF
+                    and img.mode in _PNG_PALETTE_MODES
+                    and not getattr(img, "is_animated", False)
+                ):
+                    # Keep the quantised image in P mode. Converting it back to RGBA stores
+                    # four bytes per pixel and can make the "compressed" file several times
+                    # larger than the upload.
+                    palette_source = img.convert("RGBA") if img.mode in ("LA", "PA") else img
+                    try:
+                        img = palette_source.quantize(colors=128 if quality < 50 else 256)
+                    except ValueError:
+                        # A mode Pillow cannot palette-reduce: keep the pixels rather than
+                        # failing the request; PNG optimisation still applies.
+                        logger.warning("PNG palette reduction skipped for mode %s", img.mode)
                 img.save(output_path, "PNG", optimize=True)
 
+        if os.path.getsize(output_path) >= original_size:
+            logger.info(
+                "Image compression made no size improvement (%s -> %s bytes); returning original.",
+                original_size,
+                os.path.getsize(output_path),
+            )
+            return ImageCompressResult(
+                data=read_bytes(file_path),
+                download_name=download_name,
+                original_size=original_size,
+                output_size=original_size,
+                notice_code=IMAGE_ALREADY_OPTIMIZED,
+                already_optimized=True,
+            )
+
         data = read_bytes(output_path)
-        download_name = output_name(
-            "compressed", original_filename, extension=ext
+        return ImageCompressResult(
+            data=data,
+            download_name=download_name,
+            original_size=original_size,
+            output_size=len(data),
         )
-        return data, download_name
     except Exception as e:
         logger.error(f"Image compression failed: {e}")
+        # The gate skips its full decode above MAX_GATE_DECODE_PIXELS, so a truncated or
+        # lying header can first fail here. That is the upload's fault: answer 400 while
+        # nothing has been written, and keep genuine infra errors (a failed save) as 500s.
+        if not os.path.exists(output_path):
+            raise InvalidRequest(
+                status_code=400,
+                detail="This image could not be read. It may be corrupt or truncated.",
+            ) from e
         raise e
     finally:
         cleanup_paths(file_path, output_path)
@@ -82,6 +176,7 @@ def resize_image_task(
 
     try:
         with Image.open(file_path) as img:
+            img = _apply_exif_orientation(img)
             orig_w, orig_h = img.size
 
             if percentage is not None:
@@ -142,6 +237,11 @@ def crop_image_task(
 
     try:
         with Image.open(file_path) as img:
+            # Transpose first: the crop rectangle arrives orientation-relative. Since
+            # image-orientation: from-image became the browser default, naturalWidth/
+            # naturalHeight report the *oriented* dimensions, so the box the user drew on a
+            # rotated phone photo only lines up with the pixels after the same transpose.
+            img = _apply_exif_orientation(img)
             orig_w, orig_h = img.size
 
             if x < 0 or y < 0 or x + width > orig_w or y + height > orig_h:
@@ -194,6 +294,7 @@ def convert_image_task(
                 data = read_bytes(file_path)
             else:
                 with Image.open(file_path) as img:
+                    img = _apply_exif_orientation(img)
                     if img.mode in ("RGBA", "LA", "PA"):
                         img = img.convert("RGBA")
                     elif img.mode == "P":
@@ -234,8 +335,36 @@ def convert_image_task(
             try:
                 import resvg_py
 
-                png_bytes = resvg_py.svg_to_bytes(svg_string=svg_text, width=render_width or None)
+                # Render at explicit, budget-checked dimensions. With no render_width resvg
+                # uses the SVG's declared intrinsic size, which the upload controls: a tiny
+                # file declaring width="120000" was a single-request OOM. The height follows
+                # the aspect ratio, so an extreme intrinsic aspect can still produce a
+                # skyscraper even under a small render_width — both sides are capped.
+                from app.svg_size import svg_intrinsic_size, svg_render_dimensions
+
+                intrinsic = svg_intrinsic_size(svg_text)
+                render_dims = svg_render_dimensions(intrinsic, render_width)
+                if render_dims is None:
+                    raise InvalidRequest(
+                        status_code=400,
+                        detail="SVG could not be rendered. Check that the file is a valid SVG.",
+                    )
+                render_w, render_h = render_dims
+                if render_w > MAX_IMAGE_DIMENSION or render_h > MAX_IMAGE_DIMENSION:
+                    raise InvalidRequest(
+                        status_code=400,
+                        detail=(
+                            f"This SVG would render at {render_w} x {render_h} pixels, over the "
+                            f"{MAX_IMAGE_DIMENSION}-pixel per-side limit. Use a smaller custom "
+                            "render width or a smaller SVG."
+                        ),
+                    )
+                png_bytes = resvg_py.svg_to_bytes(
+                    svg_string=svg_text, width=render_w, height=render_h
+                )
             except DomainError:
+                raise
+            except InvalidRequest:
                 raise
             except Exception:
                 raise InvalidRequest(status_code=400, detail="SVG could not be rendered. Check that the file is a valid SVG.")
@@ -248,6 +377,7 @@ def convert_image_task(
                 img.save(output_path, pillow_format.upper())
         else:
             with Image.open(file_path) as img:
+                img = _apply_exif_orientation(img)
                 if pillow_format == "jpeg" and img.mode in ("RGBA", "LA"):
                     img = img.convert("RGB")
                 elif img.mode == "P" and pillow_format not in ("png", "gif"):
@@ -282,6 +412,7 @@ def rotate_image_task(file_path: str, angle: int, original_filename: str = None)
 
     try:
         with Image.open(file_path) as img:
+            img = _apply_exif_orientation(img)
             if angle == 90:
                 rotated_img = img.transpose(Image.Transpose.ROTATE_270)
             elif angle == 180:
@@ -314,7 +445,7 @@ def watermark_image_task(
     original_filename: str = None,
 ) -> tuple[bytes, str]:
     """Overlay a text watermark on an image and return the bytes."""
-    logger.info(f"Starting image watermark task for {file_path} with text='{text}'")
+    logger.info("Starting image watermark task for %s with %d-character text", file_path, len(text))
 
     file_path = resolve_path(file_path)
     if not os.path.exists(file_path):
@@ -327,6 +458,7 @@ def watermark_image_task(
 
     try:
         with Image.open(file_path) as img:
+            img = _apply_exif_orientation(img)
             watermark_layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
             draw = ImageDraw.Draw(watermark_layer)
 

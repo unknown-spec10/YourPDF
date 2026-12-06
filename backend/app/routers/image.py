@@ -2,6 +2,7 @@
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 
 from app.http_io import file_response
+from app.notices import headers as notice_headers
 from app.tasks import (
     compress_image_task,
     resize_image_task,
@@ -12,6 +13,7 @@ from app.tasks import (
 )
 from app.uploads import save_uploaded_image
 from app.validation import (
+    MAX_COMPRESS_IMAGE_DIMENSION,
     MAX_IMAGE_DIMENSION,
     validate_choice,
     validate_dimension,
@@ -31,12 +33,22 @@ def compress_image(
     quality: int = Form(75)
 ):
     validate_image_file(file)
-    validate_image_content(file)
+    # Compression accepts photos above the normal working size and downscales them; every
+    # other tool needs the stricter gate because its output geometry follows the input.
+    validate_image_content(file, max_dimension=MAX_COMPRESS_IMAGE_DIMENSION)
     if not (1 <= quality <= 100):
         raise HTTPException(status_code=400, detail="Quality must be between 1 and 100.")
     _, relative_path = save_uploaded_image(file, "compress")
-    data, download_name = compress_image_task(relative_path, quality, original_filename=file.filename)
-    return file_response(data, download_name)
+    result = compress_image_task(relative_path, quality, original_filename=file.filename)
+    return file_response(
+        result.data,
+        result.download_name,
+        headers={
+            **notice_headers(result.notice_code),
+            "X-Original-Bytes": str(result.original_size),
+            "X-Compressed-Bytes": str(result.output_size),
+        },
+    )
 
 
 @router.post("/image/resize")

@@ -38,9 +38,17 @@ def require_pypdf_unlocked(file_path: str, message: str) -> None:
 
     These tools run in request threads, not workers, so they cannot rely on the worker envelope
     to translate ``FileNotDecryptedError``. Refuse early with the same 422/code as the worker
-    path, before any native converter sees a locked document.
+    path, before any native converter sees a locked document. Unreadable bytes are refused here
+    too: this is the first pypdf touch in most tools, and a bare ``PdfStreamError`` from it used
+    to surface as a 500.
     """
     from pypdf import PdfReader
 
-    if PdfReader(file_path).is_encrypted:
+    try:
+        reader = PdfReader(file_path)
+    except Exception:
+        raise InvalidRequest(
+            "This file could not be read as a PDF. It may be corrupt or truncated."
+        )
+    if reader.is_encrypted:
         raise InvalidRequest(message, status_code=422, code="ENCRYPTED_PDF")

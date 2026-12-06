@@ -23,6 +23,9 @@ from app.tasks.common import (
     resolve_paths,
 )
 
+from app.errors import InvalidRequest
+from app.limits import MAX_MERGE_PLAN_PAGES
+
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.pages_spec import parse_page_selection
 from app.tasks.pdf.pages_spec import _parse_merge_pages_spec
@@ -64,6 +67,7 @@ def merge_pdfs_task(
                     raise FileNotFoundError(f"File to merge not found: {fp}")
         else:
             readers: list[PdfReader] = []
+            planned_pages = 0
             for fp in resolved_paths:
                 if not os.path.exists(fp):
                     logger.error(f"Merge file not found: {fp}")
@@ -73,7 +77,18 @@ def merge_pdfs_task(
                 file_index = block["file"]
                 pages_spec = block["pages"]
                 total_pages = len(readers[file_index].pages)
-                for page_num in _parse_merge_pages_spec(pages_spec, total_pages, file_index):
+                block_pages = _parse_merge_pages_spec(pages_spec, total_pages, file_index)
+                # Budget the whole plan before cloning: blocks x 'all' on large files is the
+                # one merge shape whose cost is chosen by the request, not the upload.
+                if planned_pages + len(block_pages) > MAX_MERGE_PLAN_PAGES:
+                    raise InvalidRequest(
+                        status_code=400,
+                        detail=f"This merge plan would produce more than "
+                        f"{MAX_MERGE_PLAN_PAGES} pages and was refused. Fewer blocks or "
+                        "narrower page ranges will fit.",
+                    )
+                planned_pages += len(block_pages)
+                for page_num in block_pages:
                     merger.add_page(readers[file_index].pages[page_num])
 
         with open(output_path, "wb") as f:

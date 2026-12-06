@@ -12,9 +12,21 @@ from fastapi import UploadFile
 from PIL import Image
 
 from app.errors import InvalidRequest
-from app.limits import MAX_IMAGE_DIMENSION, UploadTooLarge, validate_file_size, validate_total_size
+from app.limits import (
+    MAX_COMPRESS_IMAGE_DIMENSION,
+    MAX_GATE_DECODE_PIXELS,
+    MAX_IMAGE_DIMENSION,
+    MAX_OFFICE_ENTRIES,
+    MAX_OFFICE_PART_MB,
+    MAX_OFFICE_TOTAL_MB,
+    UploadTooLarge,
+    validate_file_size,
+    validate_total_size,
+)
+from app.svg_size import svg_intrinsic_size
 
 __all__ = [
+    "MAX_COMPRESS_IMAGE_DIMENSION",
     "MAX_IMAGE_DIMENSION",
     "validate_extension",
     "validate_image_file",
@@ -115,7 +127,12 @@ def validate_image_file(file: UploadFile) -> None:
         raise InvalidRequest("Only JPG, JPEG, PNG, and WEBP image files are supported.")
 
 
-def validate_image_content(file: UploadFile, *, allow_svg: bool = False) -> None:
+def validate_image_content(
+    file: UploadFile,
+    *,
+    allow_svg: bool = False,
+    max_dimension: int = MAX_IMAGE_DIMENSION,
+) -> None:
     """Decode the upload once at the gate so a bad image cannot reach a task as a 500.
 
     Pillow is already a parent-side dependency (image_tasks imports it at module level), so
@@ -126,20 +143,39 @@ def validate_image_content(file: UploadFile, *, allow_svg: bool = False) -> None
     name = (file.filename or "").lower()
     if allow_svg and name.endswith(".svg"):
         file.file.seek(0)
-        head = file.file.read(4096).lower()
+        # The whole buffer, not a 4 KiB window: a legal SVG can carry a long DOCTYPE or
+        # comment header before the root element.
+        raw = file.file.read()
         file.file.seek(0)
-        if b"<svg" not in head:
+        if b"<svg" not in raw.lower():
             raise InvalidRequest(IMAGE_CONTENT_DETAIL)
+        # resvg renders at the declared intrinsic size, which the upload controls: a
+        # ~120-byte SVG declaring width="120000" used to become a 14.4 Gpx allocation in
+        # the request process. Refuse it here, before any raster allocation.
+        intrinsic = svg_intrinsic_size(raw.decode("utf-8", errors="ignore"))
+        if intrinsic is None:
+            raise InvalidRequest(
+                "This SVG does not declare a readable size. Set explicit width and height "
+                "attributes in pixels."
+            )
+        if intrinsic[0] > max_dimension or intrinsic[1] > max_dimension:
+            raise InvalidRequest(
+                f"SVG dimensions must be at most {max_dimension} pixels on each side. "
+                "Upload a smaller SVG or use a custom render width."
+            )
         return
     try:
         file.file.seek(0)
         with Image.open(file.file) as image:
             width, height = image.size
-            if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
+            if width > max_dimension or height > max_dimension:
                 raise InvalidRequest(
-                    f"Image dimensions must be at most {MAX_IMAGE_DIMENSION} pixels on each side."
+                    f"Image dimensions must be at most {max_dimension} pixels on each side."
                 )
-            image.load()
+            if width * height <= MAX_GATE_DECODE_PIXELS:
+                image.load()
+            # Above the budget the header is the proof: the task is the one full decode and
+            # downscales while decoding, so the gate must not allocate the raster twice.
     except InvalidRequest:
         raise
     except Exception:
@@ -162,6 +198,21 @@ def validate_office_content(file: UploadFile, kind: str) -> None:
             raise InvalidRequest(detail)
         file.file.seek(0)
         with zipfile.ZipFile(file.file) as archive:
+            infos = archive.infolist()
+            if len(infos) > MAX_OFFICE_ENTRIES:
+                raise InvalidRequest(f"This {kind.upper()} has too many parts to process.")
+            total_uncompressed = sum(info.file_size for info in infos)
+            if total_uncompressed > MAX_OFFICE_TOTAL_MB * 1024 * 1024:
+                raise InvalidRequest(
+                    f"This {kind.upper()} would unpack to more than "
+                    f"{MAX_OFFICE_TOTAL_MB} MB and was refused."
+                )
+            for info in infos:
+                if info.file_size > MAX_OFFICE_PART_MB * 1024 * 1024:
+                    raise InvalidRequest(
+                        f"Part '{info.filename}' of this {kind.upper()} would unpack to more "
+                        f"than {MAX_OFFICE_PART_MB} MB and was refused."
+                    )
             main_part = "word/document.xml" if kind == "docx" else "ppt/presentation.xml"
             if "[Content_Types].xml" not in archive.namelist() or main_part not in archive.namelist():
                 raise InvalidRequest(detail)

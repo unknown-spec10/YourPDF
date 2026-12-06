@@ -41,8 +41,14 @@ class RequestContextMiddleware:
             await self.app(scope, receive, send)
             return
 
-        # Trust an upstream id (Cloud Run can supply one) so tracing crosses the boundary.
-        request_id = _header(scope, b"x-request-id") or uuid.uuid4().hex[:12]
+        # Trust an upstream id (Cloud Run can supply one) so tracing crosses the boundary,
+        # but only a printable ASCII token: the id is echoed as a header (encoding it as
+        # ASCII crashed the send wrapper on a Latin-1 value) and written to the log (a
+        # newline would forge lines). Anything else gets a fresh id.
+        request_id = _header(scope, b"x-request-id")
+        if not request_id or not all(" " <= ch <= "~" for ch in request_id[:128]):
+            request_id = uuid.uuid4().hex[:12]
+        request_id = request_id[:128]
         scope.setdefault("state", {})["request_id"] = request_id
 
         started = time.perf_counter()
@@ -60,7 +66,12 @@ class RequestContextMiddleware:
         try:
             await self.app(scope, receive, send_with_id)
         finally:
-            path = scope.get("path", "?")
+            # Control characters are stripped: a percent-encoded newline in the path would
+            # otherwise forge extra lines in the access log.
+            path = "".join(
+                ch if " " <= ch <= "~" else "?"
+                for ch in scope.get("path", "?")
+            )[:512]
             # Static assets are not app requests, and one page load is dozens of them. Logging
             # each one twice (stdout + the rotating file) filled the 20 MB of retained log with
             # asset hits and rolled away the 500 tracebacks the file exists to keep.

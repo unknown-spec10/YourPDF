@@ -1,12 +1,16 @@
 """Persist uploads to the tmp dir and return backend-relative paths."""
 
+import logging
 import os
 import shutil
 import uuid
 
-from fastapi import HTTPException, UploadFile
+from fastapi import UploadFile
 
+from app.errors import DomainError
 from app.storage import ensure_tmp_dir
+
+logger = logging.getLogger(__name__)
 
 
 def get_tmp_dir() -> str:
@@ -22,8 +26,11 @@ def save_upload_file(file: UploadFile, extension: str, prefix: str = "upload") -
     try:
         with open(host_file_path, "wb") as f:
             shutil.copyfileobj(file.file, f)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save uploaded file: {str(e)}")
+    except OSError:
+        # Fixed copy, full traceback in the log: the raw OSError text contains the server
+        # path and bypasses the unhandled-500 handler that scrubs detail and adds the id.
+        logger.exception("Failed to save uploaded file")
+        raise DomainError("Could not store the upload. Try again.")
 
     return os.path.join("tmp", filename)
 
@@ -35,7 +42,7 @@ def save_multi_upload(
     preserve_extension: bool = False,
     error_prefix: str = "Failed to save upload files",
 ) -> list[str]:
-    """Persist multiple uploads; on failure remove the partial files and raise 500."""
+    """Persist multiple uploads; on failure remove the partial files and refuse the request."""
     tmp_dir = get_tmp_dir()
     saved_paths: list[str] = []
     try:
@@ -46,7 +53,7 @@ def save_multi_upload(
             with open(host_file_path, "wb") as f:
                 shutil.copyfileobj(file.file, f)
             saved_paths.append(os.path.join("tmp", filename))
-    except Exception as e:
+    except Exception:
         # Roll back against the *tmp root*, not the backend root: with YOURPDF_TMP set the two
         # differ, and the old code left the partial uploads behind.
         for saved in saved_paths:
@@ -56,7 +63,8 @@ def save_multi_upload(
                     os.remove(abs_path)
                 except OSError:
                     pass
-        raise HTTPException(status_code=500, detail=f"{error_prefix}: {str(e)}")
+        logger.exception(error_prefix)
+        raise DomainError("Could not store the uploads. Try again.")
     return saved_paths
 
 
@@ -70,7 +78,10 @@ def save_uploaded_image(file: UploadFile, prefix: str = "image_upload") -> tuple
     try:
         with open(host_file_path, "wb") as f:
             shutil.copyfileobj(file.file, f)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save uploaded file: {str(e)}")
+    except OSError:
+        # Fixed copy, full traceback in the log: the raw OSError text contains the server
+        # path and bypasses the unhandled-500 handler that scrubs detail and adds the id.
+        logger.exception("Failed to save uploaded file")
+        raise DomainError("Could not store the upload. Try again.")
 
     return filename, os.path.join("tmp", filename)

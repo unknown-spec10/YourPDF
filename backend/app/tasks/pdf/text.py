@@ -223,9 +223,10 @@ def pdf_to_docx_task(
                         options=default_ocr_options(),
                         keep_input=True,
                     )
-                except DomainError:
-                    # Cleanup is best-effort: a 41-page scan or a slow page must still convert
-                    # with OCR on the original rather than failing the whole request.
+                except (DomainError, RuntimeError):
+                    # Cleanup is best-effort: a 41-page scan, a slow page or a crashed cleanup
+                    # worker must still convert with OCR on the original rather than failing
+                    # the whole request (RuntimeError is how the worker reports a crash).
                     logger.warning("Scan cleanup skipped for %s", file_path)
                     cleanup_skipped = True
                 else:
@@ -362,7 +363,14 @@ def docx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[byt
                 run_tool(cmd, timeout=SUBPROCESS_TIMEOUT)
             except subprocess.TimeoutExpired:
                 logger.error("LibreOffice conversion timed out after %s seconds", SUBPROCESS_TIMEOUT)
-                raise Exception(SUBPROCESS_TIMEOUT_MESSAGE)
+                raise DomainError(SUBPROCESS_TIMEOUT_MESSAGE, status_code=504)
+            except subprocess.CalledProcessError:
+                # A package that passed the marker gate can still be unconvertible. That is
+                # a property of the upload: 400, not a request-id-less 500.
+                raise InvalidRequest(
+                    "This Word document could not be converted. It may be corrupt or use "
+                    "unsupported features."
+                )
 
             base_name = os.path.splitext(os.path.basename(file_path))[0]
             generated_pdf = os.path.join(output_dir, f"{base_name}.pdf")
@@ -372,9 +380,14 @@ def docx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[byt
                 converted = True
 
         if not converted:
-            raise Exception(
-                "Could not convert DOCX to PDF. LibreOffice headless is not installed or "
-                "could not open this file."
+            if not soffice_cmd:
+                # A deployment fault, not the user's: keep it a 500 with the tool named.
+                raise Exception(
+                    "Could not convert DOCX to PDF. LibreOffice headless is not installed."
+                )
+            raise InvalidRequest(
+                "This Word document could not be converted. It may be corrupt, or its "
+                "formatting may use features the converter does not support."
             )
 
         data = read_bytes(output_path)

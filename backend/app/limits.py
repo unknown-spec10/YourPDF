@@ -35,6 +35,16 @@ MAX_PII_MATCHES = 500
 # Image geometry is bounded on input and output. 8000 px matches /image/convert's long-standing
 # render_width ceiling; an unbounded resize can allocate tens of GB before Pillow raises.
 MAX_IMAGE_DIMENSION = 8000
+# Compression is the one tool where a larger-than-working-size photo is a legitimate input: a
+# 48 MP phone photo is 8064x6048, just over the working ceiling. Accept up to this and downscale
+# the output back to MAX_IMAGE_DIMENSION, so decoded memory stays bounded (~430 MB RGBA at the
+# cap) without rejecting the file the user actually wanted to shrink.
+MAX_COMPRESS_IMAGE_DIMENSION = 12_000
+
+# The upload gate fully decodes an image to prove it is readable. Above this many pixels it
+# only reads the header and leaves the one decode to the task (which downscales as it decodes),
+# because decoding a 12 000 px image twice peaks at ~830 MB in the request process.
+MAX_GATE_DECODE_PIXELS = MAX_IMAGE_DIMENSION * MAX_IMAGE_DIMENSION
 
 # Scan cleanup used by OCR. A4/Letter at 300 DPI is ~8.7 MP and Legal is ~10.7 MP, so 16 MP
 # leaves room for common page sizes without allowing the 64 MP an 8000x8000 source could create.
@@ -57,6 +67,27 @@ def validate_enhance_pixels(
 # range. Upper bound is below the 30 MB upload cap so the target is always meaningful.
 TARGET_KB_MIN = 10
 TARGET_KB_MAX = 20_480
+
+# Office packages are zips, and the 30 MB cap counts only the *compressed* upload. Deflate can
+# expand ~1000:1, so the gate refuses an archive whose declared contents exceed these budgets
+# before any entry is decompressed: per part, in total, and in part count. A legitimate
+# DOCX/PPTX has well under 100 parts and unpacks to little more than its compressed size.
+MAX_OFFICE_PART_MB = 200
+MAX_OFFICE_TOTAL_MB = 400
+MAX_OFFICE_ENTRIES = 4_096
+
+# In-request pypdf work is bounded by what a request asks for, not only by what it uploads: a
+# ~200 KB form field could name 100,000 organize outputs (a 49 MB answer from a 2 KB PDF) or a
+# merge plan with unbounded blocks. Page selections are capped by the source-page limit (see
+# source_page_cap and parse_page_selection); a merge plan gets its own block and output-page
+# budgets.
+MAX_MERGE_PLAN_BLOCKS = 200
+MAX_MERGE_PLAN_PAGES = 3_000
+
+
+def source_page_cap() -> int:
+    """The configured source-page cap shared by selections and text jobs (0 = disabled)."""
+    return int(settings.max_source_pages)
 
 
 class LimitExceeded(DomainError):

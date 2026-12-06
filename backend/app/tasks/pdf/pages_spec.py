@@ -13,6 +13,7 @@ import logging
 import re
 
 from app.errors import InvalidRequest
+from app.limits import MAX_MERGE_PLAN_BLOCKS, source_page_cap
 
 
 logger = logging.getLogger(__name__)
@@ -135,6 +136,16 @@ def parse_page_selection(pages: str, total_pages: int) -> list[int]:
             detail=f"Invalid pages specification '{pages}': no pages selected. "
             "Expected formats like '1-3', '5', '3-' or 'all'.",
         )
+    # One selection may not name more pages than the largest document the service accepts.
+    # Without this, a ~200 KB 'pages'/'page_order' field could request a 100,000-page output
+    # from a 2 KB upload and pin the request thread for minutes.
+    cap = source_page_cap()
+    if cap > 0 and len(result) > cap:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"This selection names {len(result)} pages in total; the limit is "
+            f"{cap} per request.",
+        )
     return result
 
 
@@ -169,6 +180,14 @@ def _parse_merge_plan(plan, num_files: int) -> list | None:
         raise InvalidRequest(
             status_code=400,
             detail="Invalid merge plan: must be a JSON array of {file, pages} blocks.",
+        )
+    # A plan is a short recipe; without a block cap a ~60 KB plan of 'all' blocks could ask
+    # for hundreds of thousands of page clones in the request thread.
+    if len(parsed) > MAX_MERGE_PLAN_BLOCKS:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"A merge plan may contain at most {MAX_MERGE_PLAN_BLOCKS} blocks; "
+            f"this one has {len(parsed)}.",
         )
     for i, block in enumerate(parsed):
         if not isinstance(block, dict):
@@ -413,5 +432,15 @@ def _parse_watermark_pages(pages: str, total_pages: int) -> list[int]:
             status_code=400,
             detail=f"Invalid pages specification '{pages}': no pages selected. "
             "Expected formats like '1-3', '5', '3-' or 'all'.",
+        )
+    # One selection may not name more pages than the largest document the service accepts.
+    # Without this, a ~200 KB 'pages'/'page_order' field could request a 100,000-page output
+    # from a 2 KB upload and pin the request thread for minutes.
+    cap = source_page_cap()
+    if cap > 0 and len(result) > cap:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"This selection names {len(result)} pages in total; the limit is "
+            f"{cap} per request.",
         )
     return result

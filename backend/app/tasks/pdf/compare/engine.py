@@ -10,6 +10,7 @@ import time
 
 import pymupdf
 
+from app.errors import InvalidRequest
 from app.limits import validate_source_pages
 from app.tasks.pdf.compare import align
 from app.tasks.pdf.encrypted import EncryptedPdf
@@ -21,7 +22,14 @@ MAX_DIFF_RECTS = 20_000
 
 
 def _open_unlocked(path: str) -> pymupdf.Document:
-    doc = pymupdf.open(path)
+    try:
+        doc = pymupdf.open(path)
+    except Exception:
+        # Corrupt bytes reached the worker as an unhandled FileDataError and returned a 500;
+        # match the in-request siblings that answer 400 for the same upload.
+        raise InvalidRequest(
+            "This file could not be read as a PDF. It may be corrupt or truncated."
+        )
     if doc.needs_pass and not doc.authenticate(""):
         doc.close()
         raise EncryptedPdf("Unlock this PDF before comparing it.")

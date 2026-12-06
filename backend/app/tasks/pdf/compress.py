@@ -19,12 +19,12 @@ from app.notices import ALREADY_OPTIMIZED, TARGET_ALREADY_MET, TARGET_NOT_REACHE
 from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
+    output_filename as output_name,
     read_bytes,
     resolve_path,
     run_tool,
 )
-
-from app.tasks.common import output_filename as output_name
+from app.tasks.pdf.encrypted import require_pypdf_unlocked
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +115,10 @@ class CompressResult:
     target_bytes: int | None = None
     target_reached: bool | None = None
     strategy: str | None = None
+    # True when the returned bytes are the untouched upload. The router uses it to decide
+    # which advisory wins: a rewrite of a signed PDF invalidates the signature, the original
+    # returned unchanged does not.
+    returned_original: bool = True
 
 
 def _gs_command(
@@ -158,16 +162,25 @@ def _target_attempt(
     resolution: int,
     preset: str,
     timeout: int,
+    outputs: list[str],
     *,
     force_reencode: bool = False,
 ) -> tuple[str, int]:
     output_path = os.path.join(output_dir, f"target_{uuid.uuid4()}.pdf")
+    # Registered before the tool runs: a timed-out or failing rung leaves a partial file on
+    # disk, and only pre-registered paths reach the finally-block cleanup. Registering after
+    # the run (as this used to) leaked every partial output in tmp, which is in-memory on
+    # Cloud Run.
+    outputs.append(output_path)
     run_tool(
         _gs_command(file_path, output_path, resolution, preset, force_reencode=force_reencode),
         timeout=timeout,
     )
-    size = os.path.getsize(output_path) if os.path.exists(output_path) else 0
-    return output_path, size
+    # An empty rung is a failed run, not a "miss": without this the ladder kept searching and
+    # answered TARGET_NOT_REACHED ("smallest result returned") when nothing was ever produced.
+    if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+        raise DomainError("Ghostscript ran but produced no output.")
+    return output_path, os.path.getsize(output_path)
 
 
 def _compress_to_target(
@@ -205,9 +218,9 @@ def _compress_to_target(
                 dpi,
                 preset,
                 min(60, max(5, budget)),
+                outputs,
                 force_reencode=force_reencode,
             )
-            outputs.append(out)
             attempts += 1
             if size and last_size and size == last_size:
                 # Two rungs produced the same bytes: pass-through is hiding the resolution
@@ -238,9 +251,9 @@ def _compress_to_target(
                     mid,
                     "/ebook" if mid >= 90 else "/screen",
                     min(60, max(5, budget)),
+                    outputs,
                     force_reencode=force_reencode,
                 )
-                outputs.append(out)
                 attempts += 1
                 if size and last_size and size == last_size:
                     force_reencode = True
@@ -286,6 +299,29 @@ def _compress_to_target(
                     logger.warning("Failed to remove %s: %s", path, cleanup_err)
 
 
+def _require_readable_pdf(file_path: str) -> None:
+    """Refuse an input compress cannot honestly answer for.
+
+    A corrupt file used to flow straight into the "already optimized / already below target"
+    short-circuits and come back as a 200 carrying the broken bytes; an encrypted one made
+    Ghostscript fail late. One cheap read here makes both a 4xx before any subprocess runs.
+    """
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(file_path)
+        if reader.is_encrypted:
+            require_pypdf_unlocked(file_path, "Unlock this PDF before compressing it.")
+        elif len(reader.pages) == 0:
+            raise InvalidRequest("This PDF has no pages to compress.")
+    except InvalidRequest:
+        raise
+    except Exception:
+        raise InvalidRequest(
+            "This file could not be read as a PDF. It may be corrupt or truncated."
+        )
+
+
 def compress_pdf_task(
     file_path: str,
     quality: str,
@@ -309,6 +345,11 @@ def compress_pdf_task(
         logger.error("Input file not found: %s", file_path)
         raise FileNotFoundError(f"Input file not found: {file_path}")
 
+    # Compress answers with the upload's own bytes when nothing beats them, so an unreadable
+    # input used to come back as a 200 with an "already optimized" notice. Refuse it here:
+    # encrypted through the shared seam, corrupt/truncated as a plain 400.
+    _require_readable_pdf(file_path)
+
     original_size = os.path.getsize(file_path)
     download_name = output_name("compressed", original_filename, extension=".pdf")
 
@@ -330,6 +371,7 @@ def compress_pdf_task(
                     target_bytes=target_bytes,
                     target_reached=True,
                     strategy="already_below_target",
+                    returned_original=True,
                 )
 
             data, reached, strategy, notice_code = _compress_to_target(
@@ -357,6 +399,9 @@ def compress_pdf_task(
                 target_bytes=target_bytes,
                 target_reached=reached,
                 strategy=strategy,
+                # "no_improvement" means the ladder never beat the upload, so the bytes
+                # handed back are the original file, signature and all.
+                returned_original=strategy == "no_improvement",
             )
         except subprocess.TimeoutExpired:
             logger.error("Target compression timed out")
@@ -417,6 +462,7 @@ def compress_pdf_task(
             output_size=len(data),
             already_optimized=already_optimized,
             notice_code=notice_code,
+            returned_original=already_optimized,
         )
 
     except subprocess.TimeoutExpired:

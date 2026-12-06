@@ -12,6 +12,9 @@ from typing import Literal
 from app.errors import InvalidRequest
 from app.limits import MAX_ENHANCE_PIXELS, MAX_SCANNED_PAGES
 
+# Re-exported by enhance_scan/__init__ so callers read the caps from the package.
+__all__ = ["MAX_ENHANCE_PIXELS", "MAX_SCANNED_PAGES"]
+
 EnhanceMode = Literal["ocr_clean", "bw_print", "color_clean"]
 
 ENHANCE_MODES: tuple[EnhanceMode, ...] = ("ocr_clean", "bw_print", "color_clean")

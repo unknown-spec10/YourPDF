@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pymupdf
 
+from app.errors import InvalidRequest
 from app.limits import validate_source_pages
 from app.tasks.pdf.encrypted import EncryptedPdf
 from app.tasks.pdf.legacy_fonts import has_legacy_indic_font
@@ -275,7 +276,15 @@ def convert(request: dict) -> Conversion:
     max_images = int(request.get("max_images", 200) or 0)
     raw_pages = str(request.get("pages", "all"))
 
-    doc = pymupdf.open(input_path)
+    try:
+        doc = pymupdf.open(input_path)
+    except Exception:
+        # Corrupt/truncated bytes reached the worker as an unhandled FileDataError and came
+        # back a 500; the in-request siblings (pdf-info, extract-text) answer 400, so match
+        # them. The worker envelope preserves InvalidRequest's status and code.
+        raise InvalidRequest(
+            "This file could not be read as a PDF. It may be corrupt or truncated."
+        )
     try:
         if doc.needs_pass and not doc.authenticate(""):
             raise EncryptedPdf("Unlock this PDF before processing.")

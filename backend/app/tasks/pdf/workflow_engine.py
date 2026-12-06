@@ -55,15 +55,18 @@ def _refuse_encrypted_inputs(input_paths: list[str], first_tool: str) -> None:
 
 
 def _step_failure(index: int, tool: str, exc: Exception) -> InvalidRequest:
+    status = 400
     if isinstance(exc, DomainError):
         detail = exc.detail or str(exc)
+        # A timeout is a 504 on the direct routes; the chain must not relabel it 400.
+        status = exc.http_status
     elif isinstance(exc, ValueError):
         # pdf_security uses ValueError with user-facing copy for wrong/empty passwords.
         detail = str(exc)
     else:
         logger.exception("Workflow step %s (%s) failed", index + 1, tool)
         detail = "The document may be unsupported or the tool may be unavailable."
-    return InvalidRequest(f"Step {index + 1} ({tool}) failed: {detail}")
+    return InvalidRequest(f"Step {index + 1} ({tool}) failed: {detail}", status_code=status)
 
 
 def _run_path_step(tool: str, options: dict, input_path: str) -> bytes:
@@ -105,18 +108,34 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> bytes:
             source = Path(input_path)
             enhanced_path = source.with_name(f"{source.stem}_enhanced.pdf")
             try:
-                enhance_scan_path(
-                    input_path,
-                    str(enhanced_path),
-                    options=EnhanceOptions(
-                        mode=options.get("mode", "ocr_clean"),
-                        deskew=bool(options.get("deskew", True)),
-                        remove_shadows=bool(options.get("remove_shadows", True)),
-                        only_scanned_pages=bool(options.get("only_scanned_pages", True)),
-                        dpi=int(options.get("dpi", 300)),
-                        lossless_pdf=True,
-                    ),
-                )
+                try:
+                    enhance_scan_path(
+                        input_path,
+                        str(enhanced_path),
+                        options=EnhanceOptions(
+                            mode=options.get("mode", "ocr_clean"),
+                            deskew=bool(options.get("deskew", True)),
+                            remove_shadows=bool(options.get("remove_shadows", True)),
+                            only_scanned_pages=bool(options.get("only_scanned_pages", True)),
+                            dpi=int(options.get("dpi", 300)),
+                            lossless_pdf=True,
+                        ),
+                    )
+                except (DomainError, RuntimeError):
+                    # Cleanup is an optimization, not a gate: a >40-page scan, an oversized
+                    # page, a slow cleanup or a crashed cleanup worker must still get OCR on
+                    # the original, exactly as the standalone /ocr route does. Without this
+                    # the whole workflow died on a 400/504 where /ocr succeeded.
+                    logger.warning(
+                        "Workflow scan cleanup skipped; OCR continues on the original"
+                    )
+                    data, _ = ocr_pdf_task(
+                        input_path,
+                        language=options["language"],
+                        original_filename=None,
+                        lossless=True,
+                    )
+                    return data
                 data, _ = ocr_pdf_task(
                     str(enhanced_path),
                     language=options["language"],

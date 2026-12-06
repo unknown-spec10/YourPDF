@@ -14,8 +14,9 @@ import uuid
 import zipfile
 
 import img2pdf
-from app.errors import DomainError
+from app.errors import DomainError, InvalidRequest
 from pdf2image import convert_from_path
+from pdf2image.exceptions import PDFInfoNotInstalledError
 from pypdf import PdfReader
 
 from app.tasks.common import (
@@ -64,55 +65,94 @@ def pdf_to_images_task(
     output_path = ""
 
     try:
-        reader = PdfReader(file_path)
-        total_pages = len(reader.pages)
+        try:
+            reader = PdfReader(file_path)
+            total_pages = len(reader.pages)
+        except Exception:
+            # A truncated/malformed upload used to surface as an unhandled PdfReadError
+            # (500); /pdf-info answers the same bytes with a 400, so this route matches it.
+            raise InvalidRequest(
+                "This file could not be read as a PDF. It may be corrupt or password-protected."
+            )
         target_indices = _parse_watermark_pages(pages, total_pages)
 
         is_all = isinstance(pages, str) and pages.strip().lower() == "all"
 
         # Budget the *selection*, not the document: rendering pages 1-2 of a 500-page file is
         # fine, rendering all 500 is what exhausts an instance and the browser's download.
-        validate_render_budget(total_pages if is_all else len(target_indices), "pages")
+        selected = list(range(total_pages)) if is_all else target_indices
+        validate_render_budget(len(selected), "pages")
 
-        images = []
-        # Original page numbers for sensible ZIP entry names on subsets.
-        rendered_page_numbers: list[int] = []
-        if is_all:
-            images = convert_from_path(file_path, dpi=dpi)
-            rendered_page_numbers = list(range(1, len(images) + 1))
-        else:
-            for idx in target_indices:
-                # Render ONLY the selected page (1-based for poppler).
-                single = convert_from_path(file_path, dpi=dpi, first_page=idx + 1, last_page=idx + 1)
-                images.extend(single)
-                rendered_page_numbers.extend([idx + 1] * len(single))
-
-        if len(images) == 1:
+        # Render in small chunks and write each page into the output as it arrives. Holding
+        # every rendered page (a 300 DPI A4 page is ~26 MB in RGB) plus the finished ZIP was
+        # how 100 pages at 300 DPI reached multi-GB peaks; chunking keeps the peak at one
+        # chunk and keeps the same bytes on disk.
+        # Contiguous runs of the selection: a chunk must never render pages the user did
+        # not select (a sparse '1, 100' would otherwise rasterise 100 pages and mislabel them).
+        runs: list[list[int]] = []
+        for idx in selected:
+            if runs and idx == runs[-1][-1] + 1:
+                runs[-1].append(idx)
+            else:
+                runs.append([idx])
+        chunk_size = 10
+        single = len(selected) == 1
+        if single:
             output_filename = f"image_{uuid.uuid4()}.{img_format.lower()}"
             output_path = os.path.join(tmp_dir, output_filename)
-            images[0].save(output_path, format=img_format.upper())
-
-            download_name = output_name(
-                "image",
-                original_filename,
-                extension=f".{img_format.lower()}",
-            )
         else:
             output_filename = f"images_{uuid.uuid4()}.zip"
             output_path = os.path.join(tmp_dir, output_filename)
-            with zipfile.ZipFile(output_path, "w") as zipf:
-                for pos, img in enumerate(images):
-                    page_no = rendered_page_numbers[pos] if pos < len(rendered_page_numbers) else pos + 1
-                    img_name = f"page_{page_no}.{img_format.lower()}"
-                    temp_img_path = os.path.join(tmp_dir, f"tmpimg_{uuid.uuid4()}_{pos}.{img_format.lower()}")
+            zipf = zipfile.ZipFile(output_path, "w")
+        try:
+            for run in runs:
+                for start in range(0, len(run), chunk_size):
+                    chunk = run[start : start + chunk_size]
+                    try:
+                        imgs = convert_from_path(
+                            file_path,
+                            dpi=dpi,
+                            first_page=chunk[0] + 1,
+                            last_page=chunk[-1] + 1,
+                        )
+                    except PDFInfoNotInstalledError:
+                        raise
+                    except Exception:
+                        # Poppler refuses malformed bytes that pypdf accepted (a truncated
+                        # xref, a broken page tree): that is the upload's fault, so 400.
+                        raise InvalidRequest(
+                            "This PDF could not be rendered. It may be corrupt or "
+                            "password-protected."
+                        )
+                    for offset, img in enumerate(imgs):
+                        page_index = chunk[0] + offset
+                        if page_index not in chunk:
+                            img.close()
+                            continue
+                        if single:
+                            img.save(output_path, format=img_format.upper())
+                        else:
+                            img_name = f"page_{page_index + 1}.{img_format.lower()}"
+                            temp_img_path = os.path.join(
+                                tmp_dir, f"tmpimg_{uuid.uuid4()}_{page_index}.{img_format.lower()}"
+                            )
+                            try:
+                                img.save(temp_img_path, format=img_format.upper())
+                                zipf.write(temp_img_path, img_name)
+                            finally:
+                                if os.path.exists(temp_img_path):
+                                    os.remove(temp_img_path)
+                        img.close()
+                    del imgs
+        finally:
+            if not single:
+                zipf.close()
 
-                    img.save(temp_img_path, format=img_format.upper())
-                    zipf.write(temp_img_path, img_name)
-                    os.remove(temp_img_path)
-
-            download_name = output_name(
-                "images", original_filename, extension=".zip"
-            )
+        download_name = output_name(
+            "image" if single else "images",
+            original_filename,
+            extension=f".{img_format.lower()}" if single else ".zip",
+        )
 
         data = read_bytes(output_path)
         return data, download_name

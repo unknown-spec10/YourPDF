@@ -243,9 +243,10 @@ def preprocess_ocr_task(
                 options=options or default_ocr_options(),
                 keep_input=True,
             )
-        except DomainError:
-            # Cleanup is an optimization, not a gate. A 41-page scan or a slow page must still
-            # get OCR on the original instead of a 400/504.
+        except (DomainError, RuntimeError):
+            # Cleanup is an optimization, not a gate. A 41-page scan, a slow page or a
+            # crashed/unreadable cleanup worker must still get OCR on the original instead
+            # of a 400/504 (RuntimeError is how the worker reports a crash).
             logger.warning("Scan cleanup skipped for %s", resolved)
             cleanup_skipped = True
         else:

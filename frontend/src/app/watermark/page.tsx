@@ -13,6 +13,8 @@ import { pdfPageCount, submitJob, buildSingleFileFormData } from '@/lib/api'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { parsePageSpec } from '@/lib/pageRanges'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import PdfFirstPage from '@/components/pdf/PdfFirstPage'
+import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
@@ -266,19 +268,15 @@ export default function WatermarkPage() {
           aside: `${color} · ${Math.round(opacity * 100)}% · ${rotation}° · ${fontSize}pt`,
           children: (
             <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
-              <div
+              <PdfFirstPage
+                url={fileUrl}
+                title="Watermark Preview Viewport"
                 onClick={() => fileUrl && setIsZoomOpen(true)}
                 style={{ containerType: 'inline-size' }}
-                className={`relative w-full max-w-[560px] aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden group transition-colors ${fileUrl ? 'cursor-pointer hover:border-accent' : ''}`}
+                className={`group transition-colors ${fileUrl ? 'cursor-pointer hover:border-accent' : ''}`}
               >
-                {fileUrl ? (
+                {fileUrl && (
                   <>
-                    <iframe
-                      loading="lazy"
-                      src={`${fileUrl}#page=1&toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
-                      className="absolute inset-0 h-full w-full border-0 pointer-events-none"
-                      title="Watermark Preview Viewport"
-                    />
                     <div className="absolute inset-0 flex items-center justify-center pointer-events-none overflow-hidden p-6">
                       {text && (
                         <span
@@ -304,10 +302,8 @@ export default function WatermarkPage() {
                       </div>
                     </div>
                   </>
-                ) : (
-                  <div className="flex h-full items-center justify-center text-xs text-muted">No document loaded</div>
                 )}
-              </div>
+              </PdfFirstPage>
               <p className="mt-2.5 text-center text-xs text-muted max-w-[40ch]">
                 {text
                   ? isPagesAll
@@ -338,11 +334,7 @@ export default function WatermarkPage() {
       >
         {fileUrl && (
           <div className="relative h-full w-full" style={{ containerType: 'inline-size' }}>
-            <iframe
-              src={`${fileUrl}#page=1&toolbar=0&navpanes=0`}
-              className="w-full h-full border-0"
-              title="Watermark Zoom Preview Frame"
-            />
+            <PdfPagePreview source={fileUrl} title="Watermark Zoom Preview Frame" />
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none overflow-hidden p-12">
                 {text && (
                   <span

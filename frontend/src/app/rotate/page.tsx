@@ -3,9 +3,11 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { RotateCw, ZoomIn } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
@@ -66,10 +68,7 @@ function RotatedStage({
   fit,
   frameClassName = '',
   frameStyle,
-  iframeQuery,
-  iframeTitle,
-  iframeLoading,
-  iframeInteractive = false,
+  previewTitle,
   onClick,
   children,
 }: {
@@ -78,10 +77,7 @@ function RotatedStage({
   fit: RotationFit
   frameClassName?: string
   frameStyle?: CSSProperties
-  iframeQuery: string
-  iframeTitle: string
-  iframeLoading?: 'eager' | 'lazy'
-  iframeInteractive?: boolean
+  previewTitle: string
   onClick?: () => void
   children?: ReactNode
 }) {
@@ -95,17 +91,10 @@ function RotatedStage({
     >
       <div className="absolute inset-0 flex items-center justify-center">
         <div
-          className="aspect-[3/4] w-full transition-transform duration-500 ease-out"
+          className="relative aspect-[3/4] w-full transition-transform duration-500 ease-out"
           style={{ transform: `scale(${fit.scale}) rotate(${angle}deg)` }}
         >
-          <iframe
-            loading={iframeLoading}
-            src={`${fileUrl}${iframeQuery}`}
-            title={iframeTitle}
-            className={`absolute inset-0 h-full w-full rounded border-0 ${
-              iframeInteractive ? '' : 'pointer-events-none'
-            }`}
-          />
+          <PdfPagePreview source={fileUrl} title={previewTitle} />
         </div>
       </div>
       {children}
@@ -117,19 +106,10 @@ export default function RotatePage() {
   const [file, setFile] = useState<File | null>(null)
   const [rotation, setRotation] = useState<number | ''>(90)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
-  const [fileUrl, setFileUrl] = useState<string | null>(null)
+  const fileUrl = useObjectUrl(file)
   const [isZoomOpen, setIsZoomOpen] = useState(false)
 
   // Local object URL for the live preview; revoked when the file changes or the page unmounts.
-  useEffect(() => {
-    if (!file) {
-      setFileUrl(null)
-      return
-    }
-    const url = URL.createObjectURL(file)
-    setFileUrl(url)
-    return () => URL.revokeObjectURL(url)
-  }, [file])
 
   const job = useFileJob<RotateArgs>(rotateSubmitter)
   const angle = rotation === '' ? 0 : rotation
@@ -242,9 +222,7 @@ export default function RotatePage() {
                   angle={angle}
                   fit={fit}
                   frameClassName="group w-full max-w-[560px] cursor-pointer transition-colors hover:border-accent"
-                  iframeQuery="#page=1&toolbar=0&navpanes=0&scrollbar=0&view=Fit"
-                  iframeTitle="Rotate Preview Viewport"
-                  iframeLoading="lazy"
+                  previewTitle="Rotate Preview Viewport"
                   onClick={() => setIsZoomOpen(true)}
                 >
                   <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
@@ -292,9 +270,7 @@ export default function RotatePage() {
                   ? { width: 'min(100cqw, 133.333cqh)', height: 'min(75cqw, 100cqh)' }
                   : { width: 'min(100cqw, 75cqh)', height: 'min(133.333cqw, 100cqh)' }
               }
-              iframeQuery="#page=1&toolbar=0&navpanes=0"
-              iframeTitle="Rotate Zoom Preview Frame"
-              iframeInteractive
+              previewTitle="Rotate Zoom Preview Frame"
             />
           </div>
         )}

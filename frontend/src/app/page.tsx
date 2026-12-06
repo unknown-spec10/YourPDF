@@ -96,7 +96,7 @@ export default function Home() {
             href="/tools"
             className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-accent px-6 text-sm font-semibold text-accent-foreground shadow-md transition-all duration-150 hover:bg-accent-hover active:scale-[0.98]"
           >
-            <span>Get started — all tools</span>
+            <span>Get started</span>
             <ArrowRight className="h-4 w-4" />
           </Link>
           <Link

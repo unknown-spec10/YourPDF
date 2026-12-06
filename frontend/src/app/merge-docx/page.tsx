@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { ArrowDown, ArrowUp, FileText, X } from 'lucide-react'
+import DOMPurify from 'dompurify'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildMultiFileFormData, submitJob } from '@/lib/api'
@@ -30,7 +31,9 @@ function DocxHtmlPreview({ file }: { file: File }) {
           const mammothModule = await import('mammoth')
           const result = await mammothModule.default.convertToHtml({ arrayBuffer: buffer })
           if (!cancelled) {
-            setHtml(result.value)
+            // The document is untrusted input; strip anything script-like before it is
+            // injected. DOMPurify keeps <img> (mammoth embeds images as data URIs).
+            setHtml(DOMPurify.sanitize(result.value, { USE_PROFILES: { html: true } }))
             setIsLoading(false)
           }
         } catch {

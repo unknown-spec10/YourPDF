@@ -3,10 +3,13 @@
 import { useState, useEffect } from 'react'
 import { Image as ImageIcon } from 'lucide-react'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
+import { IMAGE_PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
+import { IMAGE_ACCEPT } from '@/lib/uploads'
 
 type CompressImageArgs = { file: File; quality: number }
 
@@ -16,21 +19,10 @@ const compressImageSubmitter = ({ file, quality }: CompressImageArgs) =>
 export default function CompressImagePage() {
   const [file, setFile] = useState<File | null>(null)
   const [qualityPreset, setQualityPreset] = useState<'low' | 'medium' | 'high'>('medium')
-  const [imgSrc, setImgSrc] = useState<string | null>(null)
+  const imgSrc = useObjectUrl(file)
 
   const job = useFileJob<CompressImageArgs>(compressImageSubmitter)
 
-  useEffect(() => {
-    if (!file) {
-      setImgSrc(null)
-      return
-    }
-    const url = URL.createObjectURL(file)
-    setImgSrc(url)
-    return () => {
-      URL.revokeObjectURL(url)
-    }
-  }, [file])
 
   const handleSubmit = async () => {
     if (!file) return
@@ -56,7 +48,7 @@ export default function CompressImagePage() {
       icon={<ImageIcon className="h-5 w-5" />}
       title="Compress Image"
       subtitle="Reduce image file size for JPG, PNG, and WEBP while preserving quality."
-      accept={{ 'image/*': ['.jpg', '.jpeg', '.png', '.webp'] }}
+      accept={IMAGE_ACCEPT}
       dropzoneText="Drop your image here (JPG, PNG, or WEBP)"
       dropzoneHint="Balanced mode keeps visual quality while shrinking the file. Max compression is best for sharing."
       replaceAccept=".jpg,.jpeg,.png,.webp"
@@ -126,7 +118,7 @@ export default function CompressImagePage() {
         title: 'Source preview',
         aside: file ? `${formatBytes(file.size)}` : undefined,
         children: (
-          <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-auto flex items-center justify-center bg-background rounded-lg border border-border">
+          <div className={`${IMAGE_PREVIEW_PANE_CLASS} flex items-center justify-center bg-background rounded-lg border border-border`}>
             {imgSrc ? (
               <img
                 src={imgSrc}

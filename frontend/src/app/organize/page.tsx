@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { LayoutGrid, ZoomIn } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { pdfPageCount, buildSingleFileFormData, submitJob } from '@/lib/api'
@@ -198,10 +199,9 @@ export default function OrganizePage() {
                         <div className="relative w-full flex-1 min-h-0 rounded border border-card-border bg-surface overflow-hidden mb-1.5">
                           {item.isValid && fileUrl ? (
                             <>
-                              <iframe
-                                loading="lazy"
-                                src={`${fileUrl}#page=${item.pageNum}&toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
-                                className="absolute -top-1 -right-[24px] w-[calc(100%+24px)] h-[calc(100%+4px)] border-0 pointer-events-none"
+                              <PdfPagePreview
+                                source={fileUrl}
+                                page={item.pageNum}
                                 title={`Page ${item.pageNum}`}
                               />
                               <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
@@ -273,9 +273,9 @@ export default function OrganizePage() {
         subtitle="Inspect layout and content in high resolution."
       >
         {fileUrl && (
-          <iframe
-            src={`${fileUrl}#page=${zoomPage}&toolbar=1&navpanes=0`}
-            className="w-full h-full border-0"
+          <PdfPagePreview
+            source={fileUrl}
+            page={zoomPage ?? 1}
             title={`Page ${zoomPage} Zoom Preview`}
           />
         )}

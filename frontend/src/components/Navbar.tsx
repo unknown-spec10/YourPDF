@@ -88,7 +88,7 @@ export default function Navbar() {
   }, [pathname])
 
   const navLinks = [
-    { name: 'All Tools', href: '/tools' },
+    { name: 'Tools', href: '/tools' },
     { name: 'How It Works', href: '/how-it-works' },
   ]
 

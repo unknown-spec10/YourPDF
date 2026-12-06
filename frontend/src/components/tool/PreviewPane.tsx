@@ -13,10 +13,22 @@
 export const PREVIEW_PANE_CLASS = 'max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden'
 
 /**
+ * The image-tool variant of the preview pane: the same height cap, with no minimum height.
+ *
+ * The old copies combined `min-h-[520px]` with this cap, so below a ~765 px viewport the
+ * minimum beat the cap and pushed the primary action out of the workspace scrollport. There
+ * is no minimum here on purpose: the pane centres an `<img>` that sizes itself, and an
+ * empty pane is a plain bordered box, so a floor buys nothing and reintroduces that bug.
+ * `overflow-auto` (both axes) rather than `overflow-y-auto` because an oversized source
+ * image must scroll horizontally inside the frame instead of clipping.
+ */
+export const IMAGE_PREVIEW_PANE_CLASS = 'max-h-[52vh] lg:max-h-[68vh] overflow-auto'
+
+/**
  * How many page tiles a preview grid may mount at once.
  *
- * Every tile is a PDF-viewer iframe pointed at the same blob URL, so "split every page" on a
- * 100-page document mounted 100 viewers and froze the tab; `loading="lazy"` does not help when
+ * Every tile renders one page of the same PDF with PDF.js, so "split every page" on a 100-page
+ * document is a capped grid rather than 100 mounted viewers; `loading="lazy"` does not help when
  * they all sit in one scroll container near the viewport. Grids render the first
  * `PREVIEW_TILE_LIMIT` tiles and close with a `PreviewOverflowTile`, so the count stays honest.
  * This caps the *preview only*; the request still asks the server for every page.

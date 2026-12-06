@@ -6,8 +6,11 @@ import ReactCrop, { type Crop } from 'react-image-crop'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
+import { IMAGE_ACCEPT } from '@/lib/uploads'
+import { IMAGE_PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 
 import 'react-image-crop/dist/ReactCrop.css'
 
@@ -18,7 +21,7 @@ const cropImageSubmitter = ({ file, x, y, width, height }: CropImageArgs) =>
 
 export default function CropImagePage() {
   const [file, setFile] = useState<File | null>(null)
-  const [imgSrc, setImgSrc] = useState<string>('')
+  const imgSrc = useObjectUrl(file)
   const [crop, setCrop] = useState<Crop>({
     unit: '%',
     x: 10,
@@ -33,17 +36,6 @@ export default function CropImagePage() {
   const job = useFileJob<CropImageArgs>(cropImageSubmitter)
 
   // Create local Object URL when file is selected
-  useEffect(() => {
-    if (!file) {
-      setImgSrc('')
-      return
-    }
-    const url = URL.createObjectURL(file)
-    setImgSrc(url)
-    return () => {
-      URL.revokeObjectURL(url)
-    }
-  }, [file])
 
   const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
     const { naturalWidth, naturalHeight } = e.currentTarget
@@ -115,7 +107,7 @@ export default function CropImagePage() {
       icon={<CropIcon className="h-5 w-5" />}
       title="Crop Image"
       subtitle="Drag on the image to select the area to keep."
-      accept={{ 'image/*': ['.jpg', '.jpeg', '.png', '.webp'] }}
+      accept={IMAGE_ACCEPT}
       dropzoneText="Drop your image here to crop"
       dropzoneHint="Drag a box on the full-size preview. The crop is applied at original resolution."
       replaceAccept=".jpg,.jpeg,.png,.webp"
@@ -170,7 +162,7 @@ export default function CropImagePage() {
               )} px`
             : '—',
         children: (
-          <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-auto flex justify-center items-start bg-background rounded-lg border border-border p-3">
+          <div className={`${IMAGE_PREVIEW_PANE_CLASS} flex justify-center items-start bg-background rounded-lg border border-border p-3`}>
             {imgSrc ? (
               <ReactCrop crop={crop} onChange={(c) => setCrop(normalizeCrop(c))} className="max-w-full">
                 <img

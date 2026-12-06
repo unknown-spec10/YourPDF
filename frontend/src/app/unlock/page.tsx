@@ -25,7 +25,9 @@ export default function UnlockPage() {
   const downloadFileName = outputFileName('unlocked', file?.name)
 
   const handleSubmit = async () => {
-    if (!file || !password) return
+    // The password is optional: restriction-only PDFs (an owner password but no open
+    // password) unlock without one, and an empty field is unrepresentable over multipart.
+    if (!file) return
     await job.submit({ file, password })
   }
 
@@ -58,8 +60,7 @@ export default function UnlockPage() {
         job={job}
         onSubmit={handleSubmit}
         submitLabel="Unlock PDF"
-        submitDisabled={!password}
-        dropzoneHint="Enter the current password to decrypt. Encrypted files cannot be previewed until unlocked."
+        dropzoneHint="Enter the current password to decrypt. If the PDF only restricts editing or printing, it opens without one."
         busyMessage="Decrypting PDF..."
         doneTitle="PDF Unlocked!"
         doneBody="Your decrypted PDF is ready and has no password locks. Click below to download."

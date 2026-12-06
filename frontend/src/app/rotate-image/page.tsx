@@ -5,8 +5,11 @@ import { RotateCw, RotateCcw } from 'lucide-react'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
+import { IMAGE_ACCEPT } from '@/lib/uploads'
+import { IMAGE_PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 
 type RotateImageArgs = { file: File; angle: number }
 
@@ -15,23 +18,12 @@ const rotateImageSubmitter = ({ file, angle }: RotateImageArgs) =>
 
 export default function RotateImagePage() {
   const [file, setFile] = useState<File | null>(null)
-  const [imgSrc, setImgSrc] = useState<string>('')
+  const imgSrc = useObjectUrl(file)
   const [angle, setAngle] = useState<0 | 90 | 180 | 270>(0)
 
   const job = useFileJob<RotateImageArgs>(rotateImageSubmitter)
 
   // Object URL preview
-  useEffect(() => {
-    if (!file) {
-      setImgSrc('')
-      return
-    }
-    const url = URL.createObjectURL(file)
-    setImgSrc(url)
-    return () => {
-      URL.revokeObjectURL(url)
-    }
-  }, [file])
 
   const handleRotateLeft = () => {
     setAngle((prev) => {
@@ -67,7 +59,7 @@ export default function RotateImagePage() {
       icon={<RotateCw className="h-5 w-5" />}
       title="Rotate Image"
       subtitle="Rotate images by 90, 180, or 270 degrees with live visual preview."
-      accept={{ 'image/*': ['.jpg', '.jpeg', '.png', '.webp'] }}
+      accept={IMAGE_ACCEPT}
       dropzoneText="Drop your image file here to rotate"
       dropzoneHint="Use the rotate buttons to preview the result before applying."
       replaceAccept=".jpg,.jpeg,.png,.webp"
@@ -130,7 +122,7 @@ export default function RotateImagePage() {
         title: 'Live preview',
         aside: `${angle}°`,
         children: (
-          <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-auto flex items-center justify-center bg-background rounded-lg border border-border p-4">
+          <div className={`${IMAGE_PREVIEW_PANE_CLASS} flex items-center justify-center bg-background rounded-lg border border-border p-4`}>
             {imgSrc ? (
               <img
                 src={imgSrc}

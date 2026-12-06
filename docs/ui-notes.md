@@ -83,11 +83,19 @@ preview the page refuses to move until the pointer leaves it. Two rules keep tha
   the page never continues. Chaining is the behaviour people expect: the pane scrolls, then the
   page does. Modals keep `contain` (`dialog:modal`, `::backdrop`), because the page behind them is
   inert anyway.
-- **Inline `<iframe>` previews are pointer-transparent** (`iframe:not(dialog iframe):not([data-scrollable-preview])`). The PDF
-  viewer inside an iframe swallows wheel events entirely, so the page cannot scroll at all while
-  the pointer is over one. Making it transparent also means clicks reach the wrapper, which is what
-  opens the zoom dialog. Dialogs opt back in (`dialog iframe`), and the editor live preview opts
-  in with `data-scrollable-preview`, where scrolling the document is the point.
+- **Previews never swallow the wheel.** PDF previews are PDF.js canvases
+  (`components/pdf/PdfPagePreview.tsx`), so the page scrolls normally over one and a click reaches
+  the wrapper that opens the zoom dialog. The one remaining inline iframe is the sandboxed HTML
+  preview in web-to-pdf; it stays pointer-transparent
+  (`iframe:not(dialog iframe):not([data-scrollable-preview])`) for the same reason. Dialogs opt
+  back in (`dialog iframe`), and the editor live preview opts in with `data-scrollable-preview`,
+  where scrolling the document is the point.
+
+PDF previews are a canvas, never an embedded document. A desktop browser has a built-in PDF viewer
+for iframes; a phone browser does not, and substitutes a download card carrying the blob URL's
+UUID and an "Open" button - so every preview pane was blank on mobile. PDF.js draws the page
+itself, which also removed the crop offsets the old tiles used to hide the viewer chrome.
+`pdf-preview.test.ts` fails if a tool page or shared PDF component embeds a PDF again.
 
 Verified by driving a real browser: with the pointer over a PDF preview the page scrolled
 0 -> 500 -> 1000 -> 1500 px; over an image preview it scrolled immediately; with a zoom dialog

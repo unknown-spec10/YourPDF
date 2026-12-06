@@ -3,6 +3,14 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 
+/**
+ * Anything PDF.js can open: a picked file, a blob, or an object URL.
+ *
+ * Preview panes usually hold the object URL (`useObjectUrl`) while the compare page holds the
+ * `File`; accepting both keeps one loader behind every preview.
+ */
+export type PdfSource = File | Blob | string | null
+
 export interface PdfDocumentState {
   doc: PDFDocumentProxy | null
   pageCount: number
@@ -33,7 +41,7 @@ function loadPdfjs(): Promise<PdfjsModule> {
  * document handle to render two aligned columns without parsing either file twice.
  */
 export function usePdfDocument(
-  file: File | null,
+  source: PdfSource,
   onDocumentLoaded?: (pageCount: number) => void,
 ): PdfDocumentState {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
@@ -47,7 +55,7 @@ export function usePdfDocument(
   }, [onDocumentLoaded])
 
   useEffect(() => {
-    if (!file) {
+    if (!source) {
       setDoc(null)
       setPageCount(0)
       setError(null)
@@ -63,10 +71,15 @@ export function usePdfDocument(
     setPageCount(0)
 
     const load = async () => {
-      const data = new Uint8Array(await file.arrayBuffer())
       const { getDocument } = await loadPdfjs()
       if (cancelled) return
-      loadingTask = getDocument({ data })
+      if (typeof source === 'string') {
+        loadingTask = getDocument({ url: source })
+      } else {
+        const data = new Uint8Array(await source.arrayBuffer())
+        if (cancelled) return
+        loadingTask = getDocument({ data })
+      }
       const loaded = await loadingTask.promise
       if (cancelled) return
       setDoc(loaded)
@@ -85,7 +98,7 @@ export function usePdfDocument(
       cancelled = true
       void loadingTask?.destroy()
     }
-  }, [file])
+  }, [source])
 
   return { doc, pageCount, error, loading }
 }

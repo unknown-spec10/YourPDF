@@ -31,6 +31,8 @@ export interface BatchItem {
   /** Object URL for the individual download button. Revoked on remove/reset. */
   downloadUrl?: string
   notice?: string
+  /** Stable code for `notice` (`X-Job-Code`); branch on this, never on the prose. */
+  noticeCode?: string | null
   error?: string
 }
 
@@ -279,6 +281,7 @@ export function useBatchJob({
                 status: 'processing',
                 error: undefined,
                 notice: undefined,
+                noticeCode: null,
                 resultBlob: undefined,
                 resultText: undefined,
                 downloadName: undefined,
@@ -309,6 +312,7 @@ export function useBatchJob({
         if (token !== runTokenRef.current) return
 
         const notice = response.headers.get('x-job-notice') ?? undefined
+        const noticeCode = response.headers.get('x-job-code')
         const contentType = response.headers.get('content-type') ?? ''
         let resultBlob: Blob
         let resultText: string | undefined
@@ -350,6 +354,7 @@ export function useBatchJob({
                   downloadName,
                   downloadUrl,
                   notice,
+                  noticeCode,
                 }
               : candidate,
           ),
@@ -416,7 +421,7 @@ export function useBatchJob({
     commit((current) =>
       current.map((item) =>
         item.status === 'error'
-          ? { ...item, status: 'queued', error: undefined, notice: undefined }
+          ? { ...item, status: 'queued', error: undefined, notice: undefined, noticeCode: null }
           : item,
       ),
     )

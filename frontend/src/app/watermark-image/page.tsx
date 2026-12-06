@@ -5,8 +5,11 @@ import { Type, Image as ImageIcon } from 'lucide-react'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
+import { IMAGE_ACCEPT } from '@/lib/uploads'
+import { IMAGE_PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 
 type WatermarkImageArgs = { file: File; text: string; color: string; opacity: number; position: WatermarkPosition }
 
@@ -21,21 +24,10 @@ export default function WatermarkImagePage() {
   const [color, setColor] = useState<string>('gray')
   const [opacity, setOpacity] = useState<number>(0.3)
   const [position, setPosition] = useState<WatermarkPosition>('center')
-  const [imgSrc, setImgSrc] = useState<string | null>(null)
+  const imgSrc = useObjectUrl(file)
 
   const job = useFileJob<WatermarkImageArgs>(watermarkImageSubmitter)
 
-  useEffect(() => {
-    if (!file) {
-      setImgSrc(null)
-      return
-    }
-    const url = URL.createObjectURL(file)
-    setImgSrc(url)
-    return () => {
-      URL.revokeObjectURL(url)
-    }
-  }, [file])
 
   const handleSubmit = async () => {
     if (!file || !text) return
@@ -84,7 +76,7 @@ export default function WatermarkImagePage() {
       icon={<Type className="h-5 w-5" />}
       title="Watermark Image"
       subtitle="Stamp custom text watermarks onto your image files."
-      accept={{ 'image/*': ['.jpg', '.jpeg', '.png', '.webp'] }}
+      accept={IMAGE_ACCEPT}
       dropzoneText="Drop your image file here to watermark"
       dropzoneHint="Type your text, pick a color and position, then preview it live."
       replaceAccept=".jpg,.jpeg,.png,.webp"
@@ -195,7 +187,7 @@ export default function WatermarkImagePage() {
         title: 'Live preview',
         aside: positionLabel,
         children: (
-          <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-auto flex items-center justify-center bg-background rounded-lg border border-border p-3">
+          <div className={`${IMAGE_PREVIEW_PANE_CLASS} flex items-center justify-center bg-background rounded-lg border border-border p-3`}>
             {imgSrc ? (
               <div className="relative inline-block max-w-full min-w-0">
                 <img

@@ -5,8 +5,11 @@ import { RefreshCw, Image as ImageIcon } from 'lucide-react'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
+import { CONVERT_IMAGE_ACCEPT } from '@/lib/uploads'
+import { IMAGE_PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 
 type ConvertImageArgs = { file: File; target_format: ImageFormat; render_width?: string }
 
@@ -25,21 +28,9 @@ export default function ConvertImagePage() {
   const [file, setFile] = useState<File | null>(null)
   const [targetFormat, setTargetFormat] = useState<ImageFormat>('png')
   const [renderWidth, setRenderWidth] = useState<string>('')
-  const [imgSrc, setImgSrc] = useState<string | null>(null)
+  const imgSrc = useObjectUrl(file)
 
   const job = useFileJob<ConvertImageArgs>(convertImageSubmitter)
-
-  useEffect(() => {
-    if (!file) {
-      setImgSrc(null)
-      return
-    }
-    const url = URL.createObjectURL(file)
-    setImgSrc(url)
-    return () => {
-      URL.revokeObjectURL(url)
-    }
-  }, [file])
 
   const isSvg = file?.name.toLowerCase().endsWith('.svg') ?? false
 
@@ -73,10 +64,10 @@ export default function ConvertImagePage() {
       icon={<RefreshCw className="h-5 w-5" />}
       title="Convert Image"
       subtitle="Convert JPG, PNG, WEBP, BMP, TIFF, GIF, or SVG to PNG, JPG, WEBP, BMP, TIFF, or SVG in one click."
-      accept={{ 'image/*': ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tiff', '.gif', '.svg'] }}
+      accept={CONVERT_IMAGE_ACCEPT}
       dropzoneText="Drop your image file here to convert"
       dropzoneHint="Pick the output format on the next step. Transparency is preserved for PNG and WEBP."
-      replaceAccept=".jpg,.jpeg,.png,.webp,.bmp,.tiff,.gif,.svg"
+      replaceAccept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.gif,.svg"
       file={file}
       onFileAccepted={setFile}
       onReset={handleReset}
@@ -164,7 +155,7 @@ export default function ConvertImagePage() {
         title: 'Source preview',
         aside: `to ${targetFormat.toUpperCase()}`,
         children: (
-          <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[520px] max-h-[52vh] lg:max-h-[68vh] overflow-auto flex items-center justify-center bg-background rounded-lg border border-border">
+          <div className={`${IMAGE_PREVIEW_PANE_CLASS} flex items-center justify-center bg-background rounded-lg border border-border`}>
             {imgSrc ? (
               <img
                 src={imgSrc}

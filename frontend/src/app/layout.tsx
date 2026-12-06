@@ -3,6 +3,7 @@ import "./globals.css";
 import Providers from "@/components/Providers";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
+import RefreshOnHistoryNavigation from "@/components/RefreshOnHistoryNavigation";
 import { TOOL_COUNT } from "@/lib/tools";
 
 // Absolute URLs are required for og:image/twitter. The static export bakes this at build time,
@@ -70,6 +71,7 @@ export default function RootLayout({
       </head>
       <body className="min-h-screen flex flex-col bg-background text-foreground transition-colors duration-200 relative">
         <Providers>
+          <RefreshOnHistoryNavigation />
           {/* Floating Ambient Mesh */}
           <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden opacity-60 select-none dark:opacity-40">
             <div className="absolute top-[-10%] left-[8%] h-[42rem] w-[42rem] rounded-full bg-accent/[0.07] blur-[140px] animate-orb-1" />

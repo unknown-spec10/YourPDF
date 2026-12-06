@@ -18,8 +18,8 @@ interface ZoomDialogProps {
  * It shares the result lightbox's visual shell — frameless dark backdrop, floating title pill,
  * circular close, 150 ms pop-in — so opening a source page and opening a result feel like the
  * same product. It stays a native `<dialog>` for the focus trap, Escape, the back gesture and
- * focus return; the content itself remains whatever the page passes (an iframe or a rotated
- * stage), because those previews have their own overlays.
+ * focus return; the content itself remains whatever the page passes (a PDF.js canvas or a
+ * rotated stage), because those previews have their own overlays.
  */
 export default function ZoomDialog({ open, onClose, title, subtitle, children }: ZoomDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)

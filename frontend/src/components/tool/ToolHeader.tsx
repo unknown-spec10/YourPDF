@@ -25,7 +25,7 @@ export default function ToolHeader({ icon, title, subtitle, compact = false }: T
       <div className="mb-3 flex min-w-0 items-center gap-2.5">
         <Link
           href="/tools"
-          aria-label="Back to all tools"
+          aria-label="Back to tools"
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
         >
           <ArrowLeft className="h-4 w-4" />
@@ -45,7 +45,7 @@ export default function ToolHeader({ icon, title, subtitle, compact = false }: T
         className="inline-flex items-center gap-2 text-sm text-muted hover:text-foreground mb-3 transition-colors"
       >
         <ArrowLeft className="h-4 w-4" />
-        <span>Back to all tools</span>
+        <span>Back to tools</span>
       </Link>
       <div className="flex items-center gap-3 min-w-0">
         <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent/10 text-accent">

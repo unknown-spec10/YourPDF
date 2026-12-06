@@ -54,81 +54,61 @@ export default function ToolsPage() {
   }, [allTools, activeCategory, query])
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-5 py-10 sm:px-6 md:py-12">
-      {/* Title */}
-      <section className="mb-6 md:mb-7">
-        <motion.h1
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.4 }}
-          className="text-3xl font-extrabold tracking-tight text-foreground md:text-4xl"
-        >
-          All tools
-        </motion.h1>
-        <motion.p
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.4, delay: 0.08 }}
-          className="mt-2 max-w-xl text-[15px] leading-relaxed text-muted"
-        >
-          Fast, private utilities for documents and images. Filter by suite or search by name.
-        </motion.p>
-      </section>
+    <div className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-6 md:py-6">
+      {/* The page name lives in the navbar; keep one h1 for the document outline. */}
+      <h1 className="sr-only">Tools</h1>
 
-      {/* Controls: tabs + search */}
-      <div className="mb-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+      {/* Filters, left-aligned: tabs + search share one row from md up */}
+      <div className="mb-5 flex flex-col gap-3 md:flex-row md:items-center">
         <div className="flex gap-1 rounded-xl border border-border bg-surface p-1 sm:w-fit" role="tablist" aria-label="Tool categories">
-          {categories.map((cat) => {
-            const Icon = cat.icon
-            const isActive = activeCategory === cat.id
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => setActiveCategory(cat.id)}
-                className={`relative flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors duration-150 cursor-pointer sm:flex-none ${
-                  isActive ? 'text-foreground' : 'text-muted hover:text-foreground'
-                }`}
-              >
-                {isActive && (
-                  <motion.div
-                    layoutId="activeCategoryPill"
-                    className="absolute inset-0 rounded-lg bg-surface-2 ring-1 ring-border"
-                    transition={{ type: 'spring', stiffness: 400, damping: 34 }}
-                  />
-                )}
-                <span className="relative flex items-center gap-2">
-                  <Icon className="h-4 w-4" />
-                  {cat.label}
-                </span>
-              </button>
-            )
-          })}
-        </div>
+            {categories.map((cat) => {
+              const Icon = cat.icon
+              const isActive = activeCategory === cat.id
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setActiveCategory(cat.id)}
+                  className={`relative flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors duration-150 cursor-pointer sm:flex-none ${
+                    isActive ? 'text-foreground' : 'text-muted hover:text-foreground'
+                  }`}
+                >
+                  {isActive && (
+                    <motion.div
+                      layoutId="activeCategoryPill"
+                      className="absolute inset-0 rounded-lg bg-surface-2 ring-1 ring-border"
+                      transition={{ type: 'spring', stiffness: 400, damping: 34 }}
+                    />
+                  )}
+                  <span className="relative flex items-center gap-2">
+                    <Icon className="h-4 w-4" />
+                    {cat.label}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
 
-        <label className="relative block w-full md:max-w-xs">
-          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-muted" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={`Search ${activeCategory} tools…`}
-            aria-label="Search tools"
-            className="h-10 w-full rounded-lg border border-border bg-surface pr-3 pl-10 text-sm text-foreground placeholder:text-muted/70 focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
-          />
-        </label>
+          <label className="relative block w-full md:w-72 lg:w-80">
+            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-muted" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={`Search ${activeCategory} tools…`}
+              aria-label="Search tools"
+              className="h-10 w-full rounded-lg border border-border bg-surface pr-3 pl-10 text-sm text-foreground placeholder:text-muted/70 focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+            />
+          </label>
       </div>
 
-      {/* Result count */}
-      <p className="mb-4 text-[13px] font-medium text-muted" aria-live="polite">
-        {displayedTools.length} {CATEGORY_LABEL[activeCategory]} {displayedTools.length === 1 ? 'tool' : 'tools'}
-        {query.trim() ? (
-          <>
-            {' '}matching <span className="text-foreground">“{query.trim()}”</span>
-          </>
-        ) : null}
+      {/* The count is no longer shown; keep it announced for screen readers. */}
+      <p className="sr-only" role="status" aria-live="polite">
+        {displayedTools.length} {CATEGORY_LABEL[activeCategory]}{' '}
+        {displayedTools.length === 1 ? 'tool' : 'tools'}
+        {query.trim() ? ` matching “${query.trim()}”` : ''}
       </p>
 
       {/* Grid of Tools with Animated Transition */}

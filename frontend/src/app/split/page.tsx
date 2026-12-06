@@ -9,6 +9,7 @@ import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { pdfPageCount, submitJob, buildSingleFileFormData } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import {
   PREVIEW_PANE_CLASS,
   PREVIEW_TILE_LIMIT,
@@ -312,10 +313,9 @@ export default function SplitPage() {
                           <div className="relative w-full flex-1 min-h-0 rounded border border-card-border bg-surface overflow-hidden mb-1.5">
                             {item.isValid && fileUrl ? (
                               <>
-                                <iframe
-                                  loading="lazy"
-                                  src={`${fileUrl}#page=${item.originalPageNum}&toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
-                                  className="absolute -top-1 -right-[24px] w-[calc(100%+24px)] h-[calc(100%+4px)] border-0 pointer-events-none"
+                                <PdfPagePreview
+                                  source={fileUrl}
+                                  page={item.originalPageNum}
                                   title={`Page ${item.originalPageNum}`}
                                 />
                                 <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
@@ -368,10 +368,9 @@ export default function SplitPage() {
                           <div className="relative w-full flex-1 min-h-0 rounded border border-card-border bg-surface overflow-hidden mb-1.5">
                             {fileUrl ? (
                               <>
-                                <iframe
-                                  loading="lazy"
-                                  src={`${fileUrl}#page=${pageNum}&toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
-                                  className="absolute -top-1 -right-[24px] w-[calc(100%+24px)] h-[calc(100%+4px)] border-0 pointer-events-none"
+                                <PdfPagePreview
+                                  source={fileUrl}
+                                  page={pageNum}
                                   title={`Page ${pageNum}`}
                                 />
                                 <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
@@ -424,9 +423,9 @@ export default function SplitPage() {
         subtitle="Inspect layout and content in high resolution."
       >
         {fileUrl && (
-          <iframe
-            src={`${fileUrl}#page=${zoomPage}&toolbar=1&navpanes=0`}
-            className="w-full h-full border-0"
+          <PdfPagePreview
+            source={fileUrl}
+            page={zoomPage ?? 1}
             title={`Page ${zoomPage} Zoom Preview`}
           />
         )}

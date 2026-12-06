@@ -11,6 +11,8 @@ import { outputFileName } from '@/lib/filenames'
 import { parsePageSpec } from '@/lib/pageRanges'
 import { formatBytes } from '@/lib/format'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import PdfPagePreview from '@/components/pdf/PdfPagePreview'
+import { PREVIEW_TILE_LIMIT, PreviewOverflowTile } from '@/components/tool/PreviewPane'
 
 type MergeArgs = { files: File[]; plan?: string }
 
@@ -303,8 +305,7 @@ export default function MergePage() {
       })
     })
   })
-  const TILE_CAP = 24
-  const visibleTiles = outputTiles.slice(0, TILE_CAP)
+  const visibleTiles = outputTiles.slice(0, PREVIEW_TILE_LIMIT)
   const hiddenCount = Math.max(0, outputTiles.length - visibleTiles.length)
 
   const [formError, setFormError] = useState<string | null>(null)
@@ -482,10 +483,8 @@ export default function MergePage() {
                             >
                               {url ? (
                                 <>
-                                  <iframe
-                                    loading="lazy"
-                                    src={`${url}#page=1&toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
-                                    className="absolute -top-1 -right-[24px] w-[calc(100%+24px)] h-[calc(100%+4px)] border-0 pointer-events-none"
+                                  <PdfPagePreview
+                                    source={url}
                                     title={`${file?.name ?? 'block'} first page`}
                                   />
                                   <span className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
@@ -622,10 +621,8 @@ export default function MergePage() {
                               >
                                 {url ? (
                                   <>
-                                    <iframe
-                                      loading="lazy"
-                                      src={`${url}#page=1&toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
-                                      className="absolute -top-1 -right-[24px] w-[calc(100%+24px)] h-[calc(100%+4px)] border-0 pointer-events-none"
+                                    <PdfPagePreview
+                                      source={url}
                                       title={`${file.name} first page`}
                                     />
                                     <span className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
@@ -751,10 +748,9 @@ export default function MergePage() {
                               <div className="relative w-full flex-1 rounded border border-card-border bg-surface overflow-hidden mb-1.5 shadow-inner">
                                 {url ? (
                                   <>
-                                    <iframe
-                                      loading="lazy"
-                                      src={`${url}#page=${tile.page}&toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
-                                      className="absolute -top-1 -right-[24px] w-[calc(100%+24px)] h-[calc(100%+4px)] border-0 pointer-events-none"
+                                    <PdfPagePreview
+                                      source={url}
+                                      page={tile.page}
                                       title={`Output page ${tile.resultIndex}`}
                                     />
                                     <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
@@ -778,9 +774,8 @@ export default function MergePage() {
                           )
                         })}
                         {hiddenCount > 0 && (
-                          <div className="relative aspect-[3/4] w-24 sm:w-auto shrink-0 p-2 rounded-lg border border-dashed border-border bg-background flex flex-col items-center justify-center text-center gap-1">
-                            <p className="text-lg font-bold text-foreground">+{hiddenCount}</p>
-                            <p className="text-[10px] font-semibold text-muted leading-snug px-2">more pages in the planned output</p>
+                          <div className="w-24 shrink-0 sm:w-auto">
+                            <PreviewOverflowTile count={hiddenCount} label="more pages in the planned output" />
                           </div>
                         )}
                       </div>
@@ -842,9 +837,9 @@ export default function MergePage() {
         subtitle={zoom?.subtitle}
       >
         {zoom && (
-          <iframe
-            src={`${zoom.fileUrl}#page=${zoom.page}&toolbar=1&navpanes=0`}
-            className="w-full h-full border-0"
+          <PdfPagePreview
+            source={zoom.fileUrl}
+            page={zoom.page}
             title={zoom.title}
           />
         )}

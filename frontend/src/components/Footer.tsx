@@ -28,7 +28,7 @@ export default function Footer() {
             <div className="flex flex-col gap-3">
               <p className="text-xs font-semibold uppercase tracking-wider text-muted">Product</p>
               <Link href="/tools" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
-                All tools
+                Tools
               </Link>
               <Link href="/how-it-works" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
                 How it works

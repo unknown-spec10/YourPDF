@@ -4,8 +4,10 @@ import { useEffect, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Lock, Key, Eye, EyeOff } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
@@ -21,20 +23,7 @@ export default function ProtectPage() {
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
-  const [fileUrl, setFileUrl] = useState<string | null>(null)
-
-  // Manage local file URL for preview
-  useEffect(() => {
-    if (file) {
-      const url = URL.createObjectURL(file)
-      setFileUrl(url)
-      return () => {
-        URL.revokeObjectURL(url)
-      }
-    } else {
-      setFileUrl(null)
-    }
-  }, [file])
+  const fileUrl = useObjectUrl(file)
 
   const job = useFileJob<ProtectArgs>(protectSubmitter)
 
@@ -116,18 +105,17 @@ export default function ProtectPage() {
                 The pane is capped at 52vh / 68vh, but a 560 px-wide 3:4 frame is 747 px tall,
                 so the card centred in it fell below the fold on short or landscape viewports.
                 Bounding the width by 0.75 x the pane cap keeps the page shape and keeps the
-                whole frame — and so the secured card and its reveal control — inside the pane.
+                whole frame - and so the secured card and its reveal control - inside the pane.
               */}
-              <div className="relative mx-auto aspect-[3/4] w-full max-w-[min(560px,39vh)] rounded-lg border border-card-border bg-background overflow-hidden lg:max-w-[min(560px,51vh)]">
-                {fileUrl ? (
-                  <>
-                    <iframe
-                      loading="lazy"
-                      src={`${fileUrl}#page=1&toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
-                      className={`absolute inset-0 h-full w-full border-0 pointer-events-none ${password ? 'blur-sm' : ''}`}
-                      title="Original PDF first page"
-                    />
-                    <div className="absolute inset-0 bg-overlay backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center">
+              <PdfFirstPage
+                url={fileUrl}
+                title="Original PDF first page"
+                frameWidthClassName="max-w-[min(560px,39vh)] lg:max-w-[min(560px,51vh)]"
+                previewClassName={password ? 'blur-sm' : ''}
+                placeholder="No document loaded"
+              >
+                {fileUrl && (
+                  <div className="absolute inset-0 bg-overlay backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center">
                       <AnimatePresence mode="wait">
                         {password ? (
                           <motion.div
@@ -176,12 +164,9 @@ export default function ProtectPage() {
                           </motion.div>
                         )}
                       </AnimatePresence>
-                    </div>
-                  </>
-                ) : (
-                  <div className="flex h-full items-center justify-center text-xs text-muted">No document loaded</div>
+                  </div>
                 )}
-              </div>
+              </PdfFirstPage>
             </div>
           ),
         }}

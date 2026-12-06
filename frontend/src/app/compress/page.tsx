@@ -160,6 +160,7 @@ export default function CompressPage() {
               <button
                 type="button"
                 onClick={() => setMode('preset')}
+                aria-pressed={!isTarget}
                 className={`py-2 px-2 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer ${
                   !isTarget ? 'bg-accent/10 border-accent text-accent' : 'border-border hover:border-accent/50'
                 }`}
@@ -169,6 +170,7 @@ export default function CompressPage() {
               <button
                 type="button"
                 onClick={() => setMode('target')}
+                aria-pressed={isTarget}
                 className={`py-2 px-2 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer ${
                   isTarget ? 'bg-accent/10 border-accent text-accent' : 'border-border hover:border-accent/50'
                 }`}
@@ -197,6 +199,7 @@ export default function CompressPage() {
                       key={kb}
                       type="button"
                       onClick={() => setTargetKb(String(kb))}
+                      aria-pressed={targetKbValue === kb}
                       className={`py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                         targetKbValue === kb
                           ? 'bg-accent/10 border-accent text-accent'

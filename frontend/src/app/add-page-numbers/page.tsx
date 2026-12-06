@@ -3,10 +3,13 @@
 import { useEffect, useState } from 'react'
 import { Hash, ZoomIn } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import PdfFirstPage from '@/components/pdf/PdfFirstPage'
+import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import ResultCompare from '@/components/compare/ResultCompare'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { outputFileName } from '@/lib/filenames'
 import { formatBytes } from '@/lib/format'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
@@ -30,21 +33,10 @@ export default function AddPageNumbersPage() {
   const [file, setFile] = useState<File | null>(null)
   const [position, setPosition] = useState('bottom-center')
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
-  const [fileUrl, setFileUrl] = useState<string | null>(null)
+  const fileUrl = useObjectUrl(file)
   const [isZoomOpen, setIsZoomOpen] = useState(false)
 
   // Manage local file URL for preview
-  useEffect(() => {
-    if (file) {
-      const url = URL.createObjectURL(file)
-      setFileUrl(url)
-      return () => {
-        URL.revokeObjectURL(url)
-      }
-    } else {
-      setFileUrl(null)
-    }
-  }, [file])
 
   const job = useFileJob<AddPageNumbersArgs>(addPageNumbersSubmitter)
 
@@ -117,20 +109,14 @@ export default function AddPageNumbersPage() {
           aside: POSITION_LABELS[position] ?? position,
           children: (
             <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
-              <div
+              <PdfFirstPage
+                url={fileUrl}
+                title="Page Numbering Preview Viewport"
                 onClick={() => fileUrl && setIsZoomOpen(true)}
-                className={`relative w-full max-w-[560px] aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden group transition-colors ${
-                  fileUrl ? 'cursor-pointer hover:border-accent' : ''
-                }`}
+                className={`group transition-colors ${fileUrl ? 'cursor-pointer hover:border-accent' : ''}`}
               >
-                {fileUrl ? (
+                {fileUrl && (
                   <>
-                    <iframe
-                      loading="lazy"
-                      src={`${fileUrl}#page=1&toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
-                      className="absolute inset-0 h-full w-full border-0 pointer-events-none"
-                      title="Page Numbering Preview Viewport"
-                    />
                     <div className="absolute inset-0 pointer-events-none p-8">
                       <span
                         className="absolute text-[10px] font-mono font-bold bg-accent/90 text-accent-foreground px-2 py-0.5 rounded shadow-md border border-accent/20 transition-all duration-300 ease-in-out whitespace-nowrap"
@@ -155,12 +141,8 @@ export default function AddPageNumbersPage() {
                       </div>
                     </div>
                   </>
-                ) : (
-                  <div className="flex h-full items-center justify-center text-xs text-muted">
-                    No document loaded
-                  </div>
                 )}
-              </div>
+              </PdfFirstPage>
               <p className="mt-2.5 text-center text-xs text-muted max-w-[40ch]">
                 Showing visual layout preview. Numbers will dynamically scale across all pages.
               </p>
@@ -187,11 +169,7 @@ export default function AddPageNumbersPage() {
       >
         {fileUrl && (
           <>
-            <iframe
-              src={`${fileUrl}#page=1&toolbar=0&navpanes=0`}
-              className="w-full h-full border-0"
-              title="Page Numbering Zoom Preview Frame"
-            />
+            <PdfPagePreview source={fileUrl} title="Page Numbering Zoom Preview Frame" />
             <div className="absolute inset-0 pointer-events-none p-12">
                 <span
                   className="absolute text-xs sm:text-sm font-mono font-bold bg-accent/90 text-accent-foreground px-3 py-1 rounded shadow-lg border border-accent/30 transition-all duration-300 ease-in-out whitespace-nowrap"

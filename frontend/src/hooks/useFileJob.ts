@@ -178,6 +178,7 @@ export function useFileJob<TArgs>(
   const reset = useCallback(() => {
     revokeUrl()
     setDownloadUrl(null)
+    setResultBlob(null)
     setFileName(null)
     setData(null)
     setSubmitError(null)

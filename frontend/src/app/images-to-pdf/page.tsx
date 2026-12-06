@@ -9,6 +9,7 @@ import { outputFileName } from '@/lib/filenames'
 import { buildMultiFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { MAX_TOTAL_UPLOAD_MB } from '@/lib/limits'
+import { IMAGES_TO_PDF_ACCEPT } from '@/lib/uploads'
 
 const imagesToPdfSubmitter = (files: File[]) =>
   submitJob('/api/images-to-pdf', buildMultiFileFormData(files))
@@ -88,7 +89,7 @@ export default function ImagesToPdfPage() {
         icon={<FileImage className="h-5 w-5" />}
         title="Images to PDF"
         subtitle="Convert PNG and JPG images into a single PDF document."
-        accept={{ 'image/png': ['.png'], 'image/jpeg': ['.jpg', '.jpeg'] }}
+        accept={IMAGES_TO_PDF_ACCEPT}
         replaceAccept=".png,.jpg,.jpeg,image/png,image/jpeg"
         dropzoneText="Drop your PNG or JPG images here"
         files={files}

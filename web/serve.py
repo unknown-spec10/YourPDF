@@ -30,7 +30,8 @@ BACKEND = REPO / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from fastapi import FastAPI  # noqa: E402
+from fastapi import FastAPI, Request  # noqa: E402
+from fastapi.responses import JSONResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from app.config import settings  # noqa: E402
@@ -38,6 +39,56 @@ from app.main import app  # noqa: E402
 
 OUT_DIR = Path(os.environ.get("YOURPDF_OUT") or (REPO / "frontend" / "out"))
 SERVE_STATIC = os.environ.get("YOURPDF_SERVE_STATIC", "1") != "0"
+
+
+class StaticCacheHeadersMiddleware:
+    """Explicit cache policy for the exported frontend.
+
+    Starlette's StaticFiles sends ETag/Last-Modified but no Cache-Control, so a browser may
+    apply heuristic freshness to route documents and RSC payloads. After a rebuild an open tab
+    could then keep rendering the previous layout until a hard refresh. Route documents must
+    revalidate; content-hashed build assets can be cached indefinitely.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        if path == "/health" or path.startswith("/api"):
+            await self.app(scope, receive, send)
+            return
+
+        if path.startswith("/_next/static/"):
+            cache = "public, max-age=31536000, immutable"
+        elif path.endswith("/") or path.endswith((".html", ".txt")):
+            # Route documents and their RSC payloads: always revalidate.
+            cache = "no-cache"
+        else:
+            cache = "public, max-age=3600"
+
+        async def send_with_cache(message):
+            if message["type"] == "http.response.start":
+                status = int(message.get("status", 200))
+                headers = [
+                    (key, value)
+                    for key, value in message.get("headers", [])
+                    if key.lower() != b"cache-control"
+                ]
+                if 200 <= status < 400:
+                    headers.append((b"cache-control", cache.encode("ascii")))
+                elif status == 404:
+                    # A route that does not exist yet must not stay cached after the deploy
+                    # that creates it; the one-hour public TTL used to apply to 404s too.
+                    headers.append((b"cache-control", b"no-store"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_cache)
 
 
 class RscPrefetchRewriteMiddleware:
@@ -79,9 +130,43 @@ def prune_tmp() -> None:
                     pass
 
 
+def _api_fallback(request: Request) -> JSONResponse:
+    """Answer under /api when no real route matched.
+
+    The static mount at "/" matches every path, so Starlette preferred it over an API
+    route that matched the path but not the method: ``GET /api/v1/compress`` used to come
+    back as an HTML 404 from the frontend export instead of a 405 naming POST. This route
+    sits between the API and the mount and keeps the API surface JSON.
+    """
+    path = request.url.path
+    allowed: set[str] = set()
+    for route in request.app.routes:
+        methods = getattr(route, "methods", None)
+        regex = getattr(route, "path_regex", None)
+        # Skip this fallback itself, or every unknown path would "allow" its own methods.
+        if getattr(route, "endpoint", None) is _api_fallback:
+            continue
+        if methods and regex is not None and regex.match(path):
+            allowed.update(methods - {"HEAD", "OPTIONS"})
+    if allowed:
+        return JSONResponse(
+            {"detail": "Method not allowed."},
+            status_code=405,
+            headers={"Allow": ", ".join(sorted(allowed))},
+        )
+    return JSONResponse({"detail": "No such API endpoint."}, status_code=404)
+
+
 def build_app() -> FastAPI:
     """Add the static export to the app and return it."""
+    app.add_middleware(StaticCacheHeadersMiddleware)
     app.add_middleware(RscPrefetchRewriteMiddleware)
+
+    app.api_route(
+        "/api/{rest:path}",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"],
+        include_in_schema=False,
+    )(_api_fallback)
 
     if SERVE_STATIC:
         if OUT_DIR.is_dir():

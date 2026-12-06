@@ -16,6 +16,7 @@ Exits 1 if any endpoint FAILs. SKIPs never fail the run but are always printed.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -97,7 +98,13 @@ def probe_capabilities() -> None:
     checks = {
         "gs": ("Ghostscript", bool(gs_command())),
         "poppler": ("Poppler (pdftoppm)", bool(shutil.which("pdftoppm"))),
-        "ocrmypdf": ("ocrmypdf", bool(shutil.which("ocrmypdf"))),
+        "ocrmypdf": (
+            "ocrmypdf",
+            # The app runs `[sys.executable, "-m", "ocrmypdf"]` (AGENTS.md), so probe the
+            # module, not the console script: on a venv invoked through `python -m` the
+            # script is not on PATH and five OCR cases skipped while OCR actually worked.
+            importlib.util.find_spec("ocrmypdf") is not None,
+        ),
         "tesseract": ("Tesseract", bool(shutil.which("tesseract"))),
         "tess_eng": ("Tesseract English", "eng" in langs),
         "tess_hin": ("Tesseract Hindi", "hin" in langs),

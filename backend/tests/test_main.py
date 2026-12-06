@@ -321,6 +321,139 @@ def test_compress_image_bad_quality(client):
     assert response.status_code == 400
 
 
+def _palette_png_bytes() -> bytes:
+    """A palette PNG like an optimised screenshot: the case that used to grow on compress."""
+    img = Image.new("RGB", (240, 160), "white")
+    for i in range(40):
+        x = (i * 37) % 200
+        y = (i * 23) % 120
+        img.paste((31, 41, 55), (x, y, x + 30, y + 20))
+    buf = io.BytesIO()
+    img.convert("P", palette=Image.Palette.ADAPTIVE, colors=16).save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+def test_compress_image_never_returns_a_larger_png(client):
+    original = _palette_png_bytes()
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("shot.png", original, "image/png")},
+        data={"quality": "40"},
+    )
+    assert response.status_code == 200
+    assert len(response.content) <= len(original)
+    # Nothing left to gain: the original comes back and the UI is told so, instead of a file
+    # that is bigger than the upload.
+    assert response.headers["x-job-code"] == "IMAGE_ALREADY_OPTIMIZED"
+    assert response.headers["x-compressed-bytes"] == str(len(original))
+
+
+def test_compress_image_png_keeps_palette_mode(client):
+    img = Image.new("RGB", (600, 400))
+    px = img.load()
+    for y in range(400):
+        for x in range(600):
+            px[x, y] = ((x * 255) // 600, (y * 255) // 400, (x * y * 255) // 240000)
+    buf = io.BytesIO()
+    img.save(buf, "PNG", optimize=True)
+    original = buf.getvalue()
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("photo.png", original, "image/png")},
+        data={"quality": "40"},
+    )
+    assert response.status_code == 200
+    assert len(response.content) < len(original)
+    with Image.open(io.BytesIO(response.content)) as result:
+        # Quantising to a palette and then expanding back to RGBA is what made the old output
+        # several times larger than the upload.
+        assert result.mode == "P"
+
+
+def test_compress_image_jpeg_above_source_quality_returns_original(client):
+    noise = Image.effect_noise((96, 96), 80).convert("RGB")
+    buf = io.BytesIO()
+    noise.save(buf, "JPEG", quality=10)
+    original = buf.getvalue()
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("small.jpg", original, "image/jpeg")},
+        data={"quality": "100"},
+    )
+    assert response.status_code == 200
+    assert response.content == original
+    assert response.headers["x-job-code"] == "IMAGE_ALREADY_OPTIMIZED"
+
+
+def test_compress_image_grayscale_alpha_png(client):
+    # LA has no direct palette path: quantize() raises "image has wrong mode" unless the task
+    # widens it first. This used to be an unhandled 500.
+    img = Image.new("LA", (64, 64), (128, 200))
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("alpha.png", buf.getvalue(), "image/png")},
+        data={"quality": "40"},
+    )
+    assert response.status_code == 200
+    Image.open(io.BytesIO(response.content)).verify()
+
+
+def test_compress_image_downscales_oversized_photo(client):
+    # A 48 MP phone photo is wider than the normal working size; compression should still work
+    # and clamp the output instead of refusing the upload.
+    img = Image.new("RGB", (8500, 100), "white")
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=60)
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("48mp.jpg", buf.getvalue(), "image/jpeg")},
+        data={"quality": "40"},
+    )
+    assert response.status_code == 200
+    with Image.open(io.BytesIO(response.content)) as result:
+        assert max(result.size) <= 8000
+
+
+def test_compress_image_rejects_beyond_the_compress_cap(client):
+    img = Image.new("RGB", (12500, 100), "white")
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=60)
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("huge.jpg", buf.getvalue(), "image/jpeg")},
+        data={"quality": "40"},
+    )
+    assert response.status_code == 400
+    assert "12000" in response.json()["detail"]
+
+
+def test_compress_image_applies_exif_orientation(client):
+    img = Image.effect_noise((120, 80), 90).convert("RGB")
+    exif = Image.Exif()
+    exif[274] = 6  # "rotate 90° clockwise to display" — what a phone writes
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=90, exif=exif)
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("phone.jpg", buf.getvalue(), "image/jpeg")},
+        data={"quality": "40"},
+    )
+    assert response.status_code == 200
+    with Image.open(io.BytesIO(response.content)) as result:
+        # Browsers render the upload rotated, so the saved pixels must be rotated too. Dropping
+        # the tag without transposing would return a sideways image.
+        assert result.size == (80, 120)
+        assert result.getexif().get(274) in (None, 1)
+
+
 def test_resize_image_roundtrip(client):
     response = client.post(
         "/api/image/resize",

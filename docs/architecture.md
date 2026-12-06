@@ -74,11 +74,20 @@ constrain the design:
   exists.
 
 Content is validated as well as size: `validate_image_content` actually decodes an upload and
-caps each side at 8000 px, `validate_office_content` requires the DOCX/PPTX package markers,
-and `require_pypdf_unlocked` refuses encrypted input before a pypdf-based task touches it. All
-three raise `InvalidRequest`, so malformed input answers 400/422 with actionable detail instead
-of a generic 500. Image geometry and watermark opacity are bounded at the same gate. Editor
+caps each side at 8000 px (above the working size it reads the header only, so a 12 000 px
+compress input is decoded once, by the task that downscales it), `validate_office_content`
+requires the DOCX/PPTX package markers and refuses an archive whose declared contents exceed
+the unpack budgets (a 30 MB zip can expand ~1000:1), and `require_pypdf_unlocked` refuses
+encrypted or unreadable input before a pypdf-based task touches it. All three raise
+`InvalidRequest`, so malformed input answers 400/422 with actionable detail instead of a
+generic 500. An SVG's intrinsic size (declared size or viewBox) is capped before resvg
+allocates anything. Image geometry and watermark opacity are bounded at the same gate. Editor
 text additionally rejects a single line over 100,000 characters before the 60 s worker deadline.
+
+`protect` encrypts with AES-256 explicitly - pypdf's default is RC4-128, which PDF 2.0 removed
+and commodity tooling cracks quickly. `unlock`'s password is optional: restriction-only files
+(an owner password but no open password) open without one, since an empty multipart field is
+unrepresentable.
 
 **Compression has two modes.** `quality` keeps the original Ghostscript presets
 (low/medium/high). `target_kb` searches a short resolution ladder (150 → 45 DPI) with
@@ -96,9 +105,13 @@ three places, each at the earliest point the count is knowable:
 
 | Tool | When |
 |---|---|
-| `pdf-to-images` | after parsing the page spec, on the **selection** — rendering 2 of 500 pages is fine |
+| `pdf-to-images` | after parsing the page spec, on the **selection** - rendering 2 of 500 pages is fine |
 | `pptx-to-images` | after LibreOffice conversion, counted from the converted PDF |
-| `docx-to-images` | after LibreOffice conversion — a DOCX has no page count before layout |
+| `docx-to-images` | after LibreOffice conversion - a DOCX has no page count before layout |
+
+`pdf-to-images` renders the selection in contiguous runs of at most 10 pages and writes each
+page into the output as it arrives, so peak memory is one chunk rather than every rendered page
+at 300 DPI (a single A4 page is ~26 MB in RGB).
 
 The rejected job still deletes its upload (`cleanup_paths` runs in `finally`), so a 400 leaves
 no debris.
@@ -209,7 +222,8 @@ backend/app/
 frontend/src/
 ├── app/               # 33 tool pages + tools index + how-it-works (all client components)
 ├── components/tool/   # ToolPageLayout (frame + scrollport), ToolShell, BatchWorkspace, PreviewPane,
-│                      # PdfFirstPage, ChainBar, AlertBanner — compose these, do not copy them
+│                      # ChainBar, AlertBanner — compose these, do not copy them
+├── components/pdf/    # PdfFirstPage (PDF.js page canvas, no embedded viewer) + PdfCanvasViewer
 ├── hooks/useFileJob.ts# POST → branch on content-type → blob URL or JSON
 ├── hooks/useBatchJob.ts# per-file queue, worker pool, cancel, client-side ZIP
 ├── lib/tools.ts       # tool catalog; TOOL_COUNT derived from the arrays
@@ -217,7 +231,7 @@ frontend/src/
 
 web/
 ├── serve.py           # entrypoint: static mount + API + $PORT
-└── tests/smoke_endpoints.py  # live 46-case suite
+└── tests/smoke_endpoints.py  # live 49-case suite
 ```
 
 The HTTP/processing seam is deliberate: a task fails only by raising a `DomainError`, `main.py`

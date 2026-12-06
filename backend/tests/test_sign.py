@@ -123,7 +123,8 @@ def test_sign_unreadable_signature_image(client):
     }
     response = client.post("/api/sign", files=files)
     assert response.status_code == 400
-    assert "Signature image is invalid or unreadable" in response.json()["detail"]
+    # The shared image gate now answers before the task's own check.
+    assert "could not be read" in response.json()["detail"]
 
 
 def test_sign_prerotated_90_page(client):

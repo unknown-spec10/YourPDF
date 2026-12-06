@@ -12,6 +12,27 @@ from app import notices
 from app.tasks.pdf.compress import CompressResult, compress_pdf_task
 
 
+def _big_pdf(min_bytes: int = 100_000) -> bytes:
+    """A readable PDF at least min_bytes long (noise images, so it is genuinely large)."""
+    import os
+
+    from PIL import Image
+    from reportlab.lib.utils import ImageReader
+
+    buffer = io.BytesIO()
+    page = canvas.Canvas(buffer, pagesize=A4)
+    for _ in range(max(1, min_bytes // 150_000 + 1)):
+        img_buf = io.BytesIO()
+        Image.frombytes("RGB", (300, 300), os.urandom(300 * 300 * 3)).save(
+            img_buf, "JPEG", quality=95
+        )
+        img_buf.seek(0)
+        page.drawImage(ImageReader(Image.open(img_buf)), 20, 20, width=400, height=400)
+        page.showPage()
+    page.save()
+    return buffer.getvalue()
+
+
 def _pdf(text: str = "compress me") -> bytes:
     buffer = io.BytesIO()
     page = canvas.Canvas(buffer, pagesize=A4)
@@ -131,12 +152,12 @@ def test_target_ladder_returns_first_output_under_target(tmp_path: Path, monkeyp
     import app.tasks.pdf.compress as compress
 
     source = tmp_path / "big.pdf"
-    original = b"%PDF-1.4\n" + b"x" * 100_000
+    original = _big_pdf(100_000)
     source.write_bytes(original)
     sizes = {150: 90_000, 110: 45_000, 80: 20_000, 95: 25_000, 102: 35_000}
     seen: list[int] = []
 
-    def fake_attempt(file_path, output_dir, resolution, preset, timeout, **kwargs):
+    def fake_attempt(file_path, output_dir, resolution, preset, timeout, outputs, **kwargs):
         seen.append(resolution)
         output = tmp_path / f"attempt-{resolution}.pdf"
         output.write_bytes(b"%PDF-1.4\n" + b"x" * sizes[resolution])
@@ -160,10 +181,10 @@ def test_target_unreachable_returns_smallest_effort(tmp_path: Path, monkeypatch)
     import app.tasks.pdf.compress as compress
 
     source = tmp_path / "floor.pdf"
-    original = b"%PDF-1.4\n" + b"x" * 50_000
+    original = _big_pdf(50_000)
     source.write_bytes(original)
 
-    def fake_attempt(file_path, output_dir, resolution, preset, timeout, **kwargs):
+    def fake_attempt(file_path, output_dir, resolution, preset, timeout, outputs, **kwargs):
         output = tmp_path / f"attempt-{resolution}.pdf"
         # Every attempt is smaller than the original but still above the 10 KB target.
         size = 40_000
@@ -185,12 +206,12 @@ def test_target_never_returns_a_larger_file(tmp_path: Path, monkeypatch):
     import app.tasks.pdf.compress as compress
 
     source = tmp_path / "grow.pdf"
-    original = b"%PDF-1.4\n" + b"x" * 50_000
+    original = _big_pdf(50_000)
     source.write_bytes(original)
 
-    def fake_attempt(file_path, output_dir, resolution, preset, timeout, **kwargs):
+    def fake_attempt(file_path, output_dir, resolution, preset, timeout, outputs, **kwargs):
         output = tmp_path / f"attempt-{resolution}.pdf"
-        size = 60_000  # Ghostscript "grew" a compact file.
+        size = len(original) + 10_000  # Ghostscript "grew" the file.
         output.write_bytes(b"%PDF-1.4\n" + b"x" * size)
         return str(output), size
 
@@ -210,12 +231,12 @@ def test_identical_rungs_force_jpeg_reencode(tmp_path: Path, monkeypatch):
     import app.tasks.pdf.compress as compress
 
     source = tmp_path / "identical.pdf"
-    original = b"%PDF-1.4\n" + b"x" * 100_000
+    original = _big_pdf(100_000)
     source.write_bytes(original)
     sizes = {150: 90_000, 110: 90_000, 80: 50_000}
     flags: list[bool] = []
 
-    def fake_attempt(file_path, output_dir, resolution, preset, timeout, force_reencode=False):
+    def fake_attempt(file_path, output_dir, resolution, preset, timeout, outputs, force_reencode=False):
         flags.append(force_reencode)
         output = tmp_path / f"attempt-{resolution}.pdf"
         size = sizes.get(resolution, 100_000)

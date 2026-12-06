@@ -127,8 +127,8 @@ pdf-toolkit/
 # API + built frontend, one origin (closest to production)
 .\myenv\Scripts\python.exe -m web.serve        # http://127.0.0.1:8080
 
-# Or the usual two-process dev loop
-cd backend && ..\myenv\Scripts\python.exe -m uvicorn app.main:app --port 8000
+# Or the usual two-process dev loop (backend restarts on .py edits)
+cd backend && ..\myenv\Scripts\python.exe -m uvicorn app.main:app --port 8000 --reload
 cd frontend && npm run dev -- --webpack        # http://localhost:3000
 ```
 

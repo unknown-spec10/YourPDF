@@ -33,12 +33,13 @@ it, and do not add desktop-only branches, tokens or packaging.
 **Backend** (from `backend/`, venv at repo-root `myenv`):
 ```powershell
 ..\myenv\Scripts\python.exe -m pip install -r requirements-dev.txt     # runtime + pytest
-..\myenv\Scripts\python.exe -m pytest -q tests                          # 506 tests
+..\myenv\Scripts\python.exe -m pytest -q tests                          # 510 tests
 ..\myenv\Scripts\python.exe -m pytest tests/test_service_limits.py -q   # limits only
 ```
 OCR tests need Tesseract + ocrmypdf, `pdf2image` tests need Poppler, Office tests need
-LibreOffice; they **skip** when missing, so a green run can hide them. Run uvicorn **without**
-`--reload` and restart it after backend edits.
+LibreOffice; they **skip** when missing, so a green run can hide them. Run the dev server with
+`--reload` (command under *Whole app, one origin*); it watches `backend/` and `web/` and
+restarts on `.py` edits.
 
 `requirements.txt` is the **runtime** set (what the container installs);
 `requirements-dev.txt` adds pytest and is what CI and your venv use. Do not put a test-only
@@ -52,11 +53,17 @@ npx tsc --noEmit ; npm run lint ; npm test
 `--webpack` is required: Turbopack dev 404s every sub-route. Open `http://localhost:3000`
 (the CORS allow-list only contains `localhost:3000`), not `127.0.0.1:3000`.
 
-**Whole app, one origin** (closest to production):
+**Whole app, one origin** (from the repo root):
 ```powershell
-..\myenv\Scripts\python.exe -m web.serve          # http://127.0.0.1:8080
-..\myenv\Scripts\python.exe -m web.tests.smoke_endpoints --base http://127.0.0.1:8080
+# dev: same app as production, reloads on backend/ and web/ .py edits
+.\myenv\Scripts\python.exe -m uvicorn web.serve:build_app --factory --host 0.0.0.0 --port 8080 --reload --reload-dir backend --reload-dir web
+
+# closest to production: one entrypoint, no reloader
+.\myenv\Scripts\python.exe -m web.serve          # http://127.0.0.1:8080
+.\myenv\Scripts\python.exe -m web.tests.smoke_endpoints --base http://127.0.0.1:8080
 ```
+`--reload-dir` keeps the watcher out of `myenv/` and `frontend/`. `web.serve` itself has no
+`--reload` flag: reload mode runs the same `build_app` factory through uvicorn.
 
 **Corpus check** (real documents, every tool, needs the app running):
 ```powershell
@@ -93,6 +100,12 @@ same base image if a dependency changes.
   `routers/pdf.py`, and again in the worker). Larger content answers **413**.
 - The upload and render caps are `0`-disablable via env for local experiments; production sets
   30/100. The 5 MB text cap is fixed.
+- **Request-shaped work is capped too, not only uploaded bytes.** One page selection may name at
+  most the source-page cap of pages; a merge plan gets 200 blocks / 3000 output pages; an Office
+  archive may unpack to at most 200 MB per part / 400 MB total / 4096 parts; an SVG's intrinsic
+  size is capped at 8000 px per side before resvg allocates anything (a viewBox counts as an
+  intrinsic size). These live in `app/limits.py`; a ~200 KB request used to be able to pin the
+  request thread for minutes or OOM the instance.
 - Size failures answer **413**; invalid input answers **400**. `tests/test_architecture.py`
   enforces the call sites so a new multi-file endpoint cannot forget the aggregate check.
 

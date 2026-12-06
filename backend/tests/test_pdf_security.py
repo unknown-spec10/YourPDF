@@ -40,8 +40,26 @@ def test_empty_password_rejected_by_protect_and_unlock():
     with pytest.raises(ValueError, match="Password is required"):
         protect_pdf_bytes(raw, "")
     protected = protect_pdf_bytes(raw, "non-empty")
-    with pytest.raises(ValueError, match="Password is required"):
+    # An omitted password tries the empty user password; a user-encrypted file then
+    # answers with the actionable "open password" message instead of a generic refusal.
+    with pytest.raises(ValueError, match="open password"):
         unlock_pdf_bytes(protected, "")
+
+
+def test_owner_only_pdf_unlocks_without_a_password():
+    """Restriction-only files open freely in every reader; no password is needed."""
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    reader = PdfReader(io.BytesIO(_make_pdf_bytes(pages=1)))
+    writer.append(reader)
+    writer.encrypt("", owner_password="owner-secret", algorithm="AES-256")
+    buffer = io.BytesIO()
+    writer.write(buffer)
+
+    unlocked = unlock_pdf_bytes(buffer.getvalue(), None)
+    assert unlocked.startswith(b"%PDF")
+    assert PdfReader(io.BytesIO(unlocked)).is_encrypted is False
 
 
 def test_tampered_bytes_raise():

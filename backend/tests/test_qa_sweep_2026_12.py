@@ -490,6 +490,10 @@ def test_security_headers_on_every_response(client: TestClient):
     csp = response.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in csp
     assert "object-src 'none'" in csp
+    # PDF.js fetches the uploaded file from its blob: URL; without blob: in connect-src
+    # every canvas preview silently fails with "Preview unavailable." (found live, not by
+    # the header test alone).
+    assert "connect-src 'self' blob:" in csp
     # The API carries them too, not only the static export.
     api = client.post("/api/compress", files=_file(), data={"quality": "low"})
     assert api.headers["x-content-type-options"] == "nosniff"

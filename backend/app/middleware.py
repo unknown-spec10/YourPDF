@@ -104,7 +104,7 @@ class SecurityHeadersMiddleware:
         "media-src 'self' blob:; "
         "font-src 'self' data:; "
         "worker-src 'self' blob:; "
-        "connect-src 'self'; "
+        "connect-src 'self' blob:; "
         "object-src 'none'; "
         "base-uri 'self'; "
         "form-action 'self'; "

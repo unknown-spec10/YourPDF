@@ -2,8 +2,8 @@
 
 Each function takes an absolute (or backend-relative) input path, runs the
 same conversion logic the old queued tasks used to run, and returns
-``(output_bytes, download_filename)``. Callers stream the bytes straight
-back as a ``Response``. ``extract_text`` is the exception: with
+``(output_bytes, download_filename)``. The router streams those bytes back
+through ``file_response``. ``extract_text`` is the exception: with
 ``export_txt=False`` it returns ``(text, None)`` and the router replies
 with JSON.
 """

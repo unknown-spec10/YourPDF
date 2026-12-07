@@ -292,7 +292,7 @@ feat(redact): true redaction with PDF.js review UI
 - worker-only PyMuPDF PII detection and redaction
 - page.rect coordinate mapping + widget/scrub handling
 - PDF.js viewer, overlays, PII review, handoff TTL
-- backend and frontend suites green (quote the counts you actually saw), smoke N/46
+- backend and frontend suites green (quote the counts you actually saw), smoke suite green
 ```
 
 ---

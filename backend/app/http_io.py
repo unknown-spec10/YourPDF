@@ -17,8 +17,8 @@ from urllib.parse import quote
 
 from fastapi.responses import Response, StreamingResponse
 
-# Union of every extension a task can produce. Keep it exhaustive: `test_http_io.py` asserts
-# each router's outputs are covered here rather than falling back to octet-stream.
+# Union of every extension a task can produce. Keep it exhaustive: `test_architecture.py`
+# asserts each router's outputs are covered here rather than falling back to octet-stream.
 MEDIA_TYPES: dict[str, str] = {
     ".pdf": "application/pdf",
     ".png": "image/png",

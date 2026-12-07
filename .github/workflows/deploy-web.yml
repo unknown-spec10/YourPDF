@@ -12,15 +12,15 @@ name: Deploy Web
 # with, so the digest lives in the revisions rather than in a pile of registry tags.
 #
 # The deploy job is SKIPPED when GCP credentials are not configured (`vars.GCP_PROJECT_ID`
-# empty). The repo currently has NO GCP variables set, so a push to main builds and smokes
-# the image but does not produce a red build. Set the variables below to enable deploys.
+# empty), so a push to main builds and smokes the image but does not produce a red build.
+# Set the variables below to enable deploys.
 #
 # Required repository *variables* (Settings → Secrets and variables → Actions → Variables):
 #   GCP_PROJECT_ID                 project that hosts the service (gen-lang-client-0977081292)
 #   GCP_REGION                     asia-south1
 #   GCP_SERVICE_NAME               yourpdf-web
 #   GCP_WORKLOAD_IDENTITY_PROVIDER full resource name of the WIF provider
-#   GCP_DEPLOY_SERVICE_ACCOUNT     service account used to deploy (roles/run.developer)
+#   GCP_DEPLOY_SERVICE_ACCOUNT     service account used to deploy (roles/run.admin)
 #   PUBLIC_SITE_URL                absolute origin baked into the Next export as the
 #                                  NEXT_PUBLIC_SITE_URL build arg (og:image/twitter metadata)
 # Nothing is stored as a long-lived key: the deploy job federates via OIDC.
@@ -31,7 +31,8 @@ name: Deploy Web
 # (gcloud alpha iap settings set --resource-type=cloud-run), NOT by this workflow — the deploy
 # command deliberately passes no --iap flag, so the service-level setting persists across
 # revisions. This workflow must NEVER grant allUsers roles/run.invoker: that makes the gate
-# cosmetic. The verify step therefore asserts the 302 to accounts.google.com, not a 200.
+# cosmetic. The verify step accepts 200, 401/403 or a 302 to accounts.google.com (it records
+# which mode it saw), so it stays correct with IAP on or off.
 on:
   workflow_dispatch:
   push:

@@ -6,6 +6,7 @@ The fetcher is deliberately opinionated:
 * HTTP(S) hostnames are resolved once, every address must be globally routable, and the
   connection is pinned to that address (no second DNS lookup / rebinding window);
 * redirects are followed manually, at most three hops, re-validating scheme, DNS and IP;
+* only ports 80 and 443 are reachable (any port made this a port-scanning oracle);
 * each asset is capped at 5 MB and each document at 20 remote assets.
 
 Everything here is pure Python and unit-testable without WeasyPrint.

@@ -25,7 +25,8 @@ it, and do not add desktop-only branches, tokens or packaging.
 | `backend/app/config.py` | Settings incl. `MAX_FILE_SIZE_MB`, `MAX_TOTAL_UPLOAD_MB`, `MAX_RENDER_PAGES`, `MAX_SOURCE_PAGES`, `HEAVY_TASK_TIMEOUT_SEC`, `WORKFLOW_TIMEOUT_SEC`, `LOG_FILE` |
 | `web/serve.py` | Deployment entrypoint: static export at `/`, API at `/api*`, `$PORT` |
 | `frontend/src/app/<tool>/page.tsx` | 33 client-component tool pages using `useFileJob` + `submitJob` |
-| `frontend/src/components/tool/` | `ToolPageLayout` (frame + scrollport), `ToolShell` (file flow), `BatchWorkspace`/`BatchParts` (queue), `PreviewPane`, `PdfFirstPage`, `ChainBar`, `AlertBanner` — new page code should compose these, not re-implement them |
+| `frontend/src/components/tool/` | `ToolPageLayout` (frame + scrollport), `ToolShell` (file flow), `BatchWorkspace`/`BatchParts` (queue), `PreviewPane`, `ChainBar`, `AlertBanner` - new page code should compose these, not re-implement them |
+| `frontend/src/components/pdf/` | `PdfFirstPage` (PDF.js page canvas, never an embedded document), `PdfPagePreview`, `PdfCanvasViewer` |
 | `frontend/src/hooks/useBatchJob.ts` | per-file batch queue for 1-to-1 tools; client-side ZIP, isolation, cancel |
 
 ## Commands
@@ -33,7 +34,7 @@ it, and do not add desktop-only branches, tokens or packaging.
 **Backend** (from `backend/`, venv at repo-root `myenv`):
 ```powershell
 ..\myenv\Scripts\python.exe -m pip install -r requirements-dev.txt     # runtime + pytest
-..\myenv\Scripts\python.exe -m pytest -q tests                          # 510 tests
+..\myenv\Scripts\python.exe -m pytest -q tests                          # full suite (real OCR/Office cases run when the tools are installed)
 ..\myenv\Scripts\python.exe -m pytest tests/test_service_limits.py -q   # limits only
 ```
 OCR tests need Tesseract + ocrmypdf, `pdf2image` tests need Poppler, Office tests need
@@ -169,7 +170,7 @@ same base image if a dependency changes.
 
 ## Keeping it maintainable
 
-Five read-only health subagents live in `.opencode/agents/` (personal, git-ignored):
+Five read-only health subagents live in `.opencode/agents/` (versioned; the `.opencode/skills/` entries stay personal and git-ignored):
 `health-architecture`, `health-frontend`, `health-backend`, `health-docs`, `health-tests`.
 Run `/health-sweep` to launch all five in parallel and get one prioritized plan; each also runs
 alone when you only touched one layer. They report, they do not edit — guards land before

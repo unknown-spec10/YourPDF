@@ -111,7 +111,7 @@ async def unhandled_exception_handler(request, exc: Exception):
 
 # Optional shared API key auth. Rule: when API_KEY is set (non-empty), every
 # request whose path starts with /api/ must present it as X-API-Key. All other
-# paths (notably GET /health, /static/*, /docs) stay open so load balancers
+# paths (notably GET /health and /docs) stay open so load balancers
 # and the interactive docs keep working. The frontend holds the same key and
 # sends it on every API call, so no per-route exemption under /api/* is
 # needed. Wrong or missing key -> 401 with a generic message. The key value is

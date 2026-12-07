@@ -88,8 +88,8 @@ outlive the connection — a deliberate v2 with a known cost, not a workaround.
 - `min-instances 0`, demo traffic: likely inside the free monthly allotment.
 - `min-instances 1`, 1 vCPU / 2 GiB: ~$60–80/month at list rates, billed whether used or not.
 - Storage cost is zero: there is no bucket.
-- The dominant risk is not the average bill but an uncapped public endpoint under abuse —
-  hence `--max-instances` and a budget alert.
+- The dominant risk is not the average bill but an uncapped public endpoint under abuse -
+  hence `--max-instances` and, when the account has billing access, a budget alert.
 
 ## Appendix: why h2c is rejected
 

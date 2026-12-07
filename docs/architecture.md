@@ -36,6 +36,16 @@ Single origin is deliberate: no CORS preflight, no per-launch token, no second s
 in sync. `web/serve.py` imports `app.main:app` unchanged and adds the static mount plus the RSC
 prefetch rewrite the Next.js 16 export needs.
 
+The static layer also owns two policies:
+
+- **Cache-Control** (`StaticCacheHeadersMiddleware`): route documents and RSC payloads
+  (`/x/`, `*.html`, `*.txt`) are `no-cache`, `/_next/static/` is immutable for a year, other
+  assets are public for an hour, 404s are `no-store`, and `/api*` is untouched. Without it
+  Starlette sends no policy and a browser may keep rendering a stale tab after a rebuild.
+- **JSON fallback** (`_api_fallback`): the static mount at `/` matches every path, so an
+  unmatched `/api*` request would otherwise get the export's HTML 404. It answers JSON `405`
+  with `Allow` when the path exists for another method, else JSON `404`.
+
 ## 3. Request flow
 
 ```
@@ -67,6 +77,8 @@ constrain the design:
   multipart framing under the platform ceiling.
 - **Text content:** Markdown/HTML input is capped at 5 MB in the router and again in the
   worker, because the editor text is a form field rather than a file upload.
+- **Remote images** (opt-in, SSRF-filtered): only ports 80/443 on public addresses, 3 redirects
+  re-validated at every hop, 5 MB per asset and 20 assets per document.
 - **Responses:** every file response is a `StreamingResponse` (chunked, no `Content-Length`),
   which the response cap does not apply to. This is what allows a 30 MB PDF to produce a
   300 MB ZIP of page images. The body is still built in memory by the task, so the practical
@@ -110,8 +122,9 @@ three places, each at the earliest point the count is knowable:
 | `docx-to-images` | after LibreOffice conversion - a DOCX has no page count before layout |
 
 `pdf-to-images` renders the selection in contiguous runs of at most 10 pages and writes each
-page into the output as it arrives, so peak memory is one chunk rather than every rendered page
-at 300 DPI (a single A4 page is ~26 MB in RGB).
+page into the output as it arrives, so rendering peak memory is one chunk rather than every
+page at 300 DPI (a single A4 page is ~26 MB in RGB). The finished archive is then read once to
+stream it, so the output itself still lives in memory - the render budget sizes that.
 
 The rejected job still deletes its upload (`cleanup_paths` runs in `finally`), so a 400 leaves
 no debris.
@@ -119,7 +132,9 @@ no debris.
 Text-only jobs use a separate `MAX_SOURCE_PAGES` cap (default 300). It is enforced inside the
 worker for PDF→Markdown, redaction and comparison, after the document is opened and its real
 page count is known. Comparison renders only one page pair per visual request, so that endpoint
-checks page bounds instead of a document-wide budget.
+checks page bounds instead of a document-wide budget. The same number caps one page selection
+(`1,` repeated 100,000 times used to ask for a 100,000-page output from a 2 KB upload) and a
+merge plan (200 blocks / 3000 output pages).
 
 PDF→Markdown uses pure geometry over the PyMuPDF text dict. `margins.py` detects running
 headers/footers across the selected pages (top/bottom 10% bands, normalised page numbers,
@@ -179,6 +194,8 @@ opt in, because their existing multi-file/editor semantics are the point of thos
 | State | Stateless per request; any instance can serve any request; no affinity needed |
 | Cleanup | `cleanup_paths()` in a `finally` block; the entrypoint also prunes `upload_*`/`output_*` debris at startup |
 | Logs | stdout plus a 5 MiB rotating file (`LOG_FILE`, default `<tmp>/yourpdf.log`); a 500's `X-Request-ID` maps to a persisted traceback |
+| Unlock limiter | `/unlock` decrypts with a user password, so it is also a cracking oracle: 20 **failed** attempts per 60 s per client (`rate_limit.py`), keyed on the rightmost `X-Forwarded-For` entry (the leftmost are spoofable). A success clears the window. In-process, so each Cloud Run instance has its own window |
+| Headers | Every response carries CSP (`frame-ancestors 'none'`, `object-src 'none'`, `connect-src 'self' blob:` - PDF.js fetches its blob URL), `X-Content-Type-Options: nosniff`, a referrer policy and `X-Frame-Options: DENY`. `'unsafe-inline'` for script/style is known debt (the static export boots from inline scripts) |
 
 ## 7. Concurrency and sizing
 
@@ -191,11 +208,14 @@ the streamed body are all RAM. Sizing table and cost sketch: `docs/web-cloud-run
 
 ```
 backend/app/
-├── main.py            # wiring: 4 routers × (/api, /api/v1), /health, /static, domain-error handler
+├── main.py            # wiring: 4 routers × (/api, /api/v1), /health, domain-error handler
 ├── config.py          # CORS, API key, MAX_FILE_SIZE_MB, MAX_TOTAL_UPLOAD_MB, MAX_RENDER_PAGES, MAX_SOURCE_PAGES
 ├── errors.py          # DomainError / InvalidRequest → responses, mapped once in main.py
 ├── logging_setup.py   # stdout + 5 MiB rotating file (LOG_FILE); X-Request-ID lookups
-├── middleware.py      # request id + access log
+├── middleware.py      # request id + access log; security headers (CSP, nosniff, referrer, frame)
+├── rate_limit.py      # failed-unlock limiter (per client, per process)
+├── svg_size.py        # SVG intrinsic size (width/height/viewBox), shared by gate and task
+├── pdf_signatures.py  # digital-signature detection for the invalidation notice
 ├── process.py         # subprocess runner: timeout, kill-tree, env
 ├── limits.py          # per-file, aggregate, render budget; raises UploadTooLarge / RenderBudgetExceeded
 ├── http_io.py         # file_response() (streamed) + MEDIA_TYPES — routers never build responses
@@ -221,10 +241,12 @@ backend/app/
 
 frontend/src/
 ├── app/               # 33 tool pages + tools index + how-it-works (all client components)
-├── components/tool/   # ToolPageLayout (frame + scrollport), ToolShell, BatchWorkspace, PreviewPane,
-│                      # ChainBar, AlertBanner — compose these, do not copy them
-├── components/pdf/    # PdfFirstPage (PDF.js page canvas, no embedded viewer) + PdfCanvasViewer
+├── components/tool/   # ToolPageLayout (frame + scrollport), ToolShell, BatchWorkspace, BatchParts,
+│                      # PreviewPane, ZoomDialog, ToolHeader, ChainBar, AlertBanner — compose these
+├── components/pdf/    # PdfFirstPage (PDF.js page canvas, no embedded viewer), PdfPagePreview,
+│                      # PdfCanvasViewer, usePdfDocument
 ├── hooks/useFileJob.ts# POST → branch on content-type → blob URL or JSON
+├── hooks/useObjectUrlMap.ts # keyed blob URLs for list previews, revoked on key removal
 ├── hooks/useBatchJob.ts# per-file queue, worker pool, cancel, client-side ZIP
 ├── lib/tools.ts       # tool catalog; TOOL_COUNT derived from the arrays
 └── lib/api.ts         # API_URL (same origin), resolveApiPath, submitJob, FormData builders
@@ -255,7 +277,17 @@ rewording "this PDF is already optimized" cannot change which result card the us
   `test_architecture.py` guards on the module seams described above.
 - `web/tests/smoke_endpoints.py` — every endpoint against a running server; native-tool cases
   SKIP when the binary is absent.
-- `frontend` — `tsc --noEmit`, ESLint, Vitest.
+- `test_qa_sweep_2026_12.py` - one guard per finding of the 2026-12 sweep (each was red
+  before its fix); `test_rate_limit.py`, `test_svg_size.py`, `test_office_routes.py` and
+  `test_markdown_*_gaps.py` cover the second pass; `test_markdown_margins.py` and
+  `test_markdown_order.py` the extraction heuristics.
+- `frontend` - `tsc --noEmit`, ESLint, Vitest (incl. `limits.test.ts`, `api-routes.test.ts`
+  and `form-fields.test.ts`, which check the frontend's mirror of the backend contract).
+
+A green suite is not a green app when the change concerns headers, the static export or preview
+delivery: a correct CSP header can still break a runtime fetch (it did - `connect-src` without
+`blob:` broke every PDF preview while all tests passed). Drive the built app in a browser for
+those changes; the 2026-12 evidence is in `dogfood-output/adversarial-2026-12-07/regression-check.md`.
 
 ## 10. Retired with the desktop build
 

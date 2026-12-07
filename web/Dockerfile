@@ -92,8 +92,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && fc-cache -f \
     # Documentation, the clip-art gallery, the document templates and the second copy of the
     # LibreOffice registry are never read by a headless conversion. OSD data (11 MB) is only used
-    # for automatic page-rotation detection, which this app never asks for — verified by running
-    # the full 36-case suite after removing each of these.
+    # for automatic page-rotation detection, which this app never asks for - verified by running
+    # the full smoke suite after removing each of these.
     && rm -rf /usr/share/doc/* /usr/share/man/* \
               /usr/lib/libreoffice/share/gallery /usr/lib/libreoffice/share/template \
               /usr/share/libreoffice \

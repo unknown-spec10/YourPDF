@@ -82,11 +82,11 @@ Why each flag: `--concurrency 1` because every tool shells out to single-threade
 vCPU and OOM `soffice`; `--timeout 900` is the outer bound and must exceed the app's own
 120-second OCR-cleanup workflow chain (the default `WORKFLOW_TIMEOUT_SEC` remains 60 for other
 chains).
-`SUBPROCESS_TIMEOUT` (600 s), which is what the in-process tools use; `--memory 4Gi` because
-`/tmp` is in-memory and counts against the limit; `--cpu-boost` and `--execution-environment
+`--timeout 900` also stays above `SUBPROCESS_TIMEOUT` (600 s), the cap the in-process tools put on one
+external command; `--memory 4Gi` because `/tmp` is in-memory and counts against the limit; `--cpu-boost` and `--execution-environment
 gen2` cut cold start.
 
-The four worker-backed tools are different: `HEAVY_TASK_TIMEOUT_SEC=60` and
+The worker-backed tools are different: `HEAVY_TASK_TIMEOUT_SEC=60` and
 `WORKFLOW_TIMEOUT_SEC=60` are their *whole-job* budget, because a spawned worker owns one
 killable process group. 60 s is deliberate — a 300-page DBSCAN-free PyMuPDF pass finishes well
 inside it, and the alternative (a 600 s hung worker holding the only slot) is worse than a clean
@@ -100,6 +100,9 @@ Raise `--max-instances` (and watch CPU/memory) before advertising batch mode to 
 Every unhandled 500 writes its traceback with the request id to
 `/tmp/yourpdf.log` (5 MiB, 3 backups) as well as stdout, so an `X-Request-ID` from a response
 is searchable after Cloud Run rotates its own log view.
+
+The entrypoint also reads `YOURPDF_SERVE_STATIC` (`0` serves the API only), and for local runs
+`WEB_HOST` / `WEB_PORT`; none of them belong in `--set-env-vars` on Cloud Run.
 
 **Never put `PORT` in `--set-env-vars`.** Cloud Run reserves it and the deploy fails with
 `The following reserved env names were provided: PORT`.
@@ -131,18 +134,19 @@ mutable tag, `:latest`**, overwriting the previous build. There are no per-commi
 tags: the registry holds exactly one tag per repo, and the exact bytes of every deploy live in the
 Cloud Run revision, not in a pile of tags. `--provenance=false --sbom=false` are load-bearing: a
 default buildx push produces an OCI index with an attestation entry, and Cloud Run's `mirror.gcr.io`
-rejects that layout with a misleading `Image '...' not found`. Then it pulls the tag back, runs the 46-case smoke suite inside
+rejects that layout with a misleading `Image '...' not found`. Then it pulls the tag back, runs the smoke suite inside
 the container with `--fail-on-skip` (a missing LibreOffice Impress or tessdata pack must fail here,
 not on a user's `.pptx`), and asserts the static export is in the image.
 
 **deploy** — skipped while `vars.GCP_PROJECT_ID` is empty. Otherwise: WIF auth, resolve `:latest` to
 a digest with `docker buildx imagetools inspect`, deploy `repo@sha256:...` (no `--iap` flag: the
 service-level IAP setting persists across revisions), then verify the revision is Ready **and** that
-an unauthenticated request is answered with a `302` to `accounts.google.com` — with IAP on, `/health`
-can never return 200 to CI, so that redirect is the success condition. It never grants `allUsers`.
+CI requests `/` and accepts `200`, `401`/`403` or a `302` to `accounts.google.com`, recording which
+mode it saw - with IAP on, `/health` can never return 200 to CI, so the redirect is the success
+condition there. It never grants `allUsers`.
 URL, revision, digest and gate status go to the run summary.
 
-The deploy retries up to 4 times, 90 s apart, re-resolving the digest on each attempt. That loop
+The deploy retries up to 6 times, 60 s apart, re-resolving the digest on each attempt. That loop
 exists because the Docker Hub mirror lags a fresh push: the first 1–3 attempts answer
 `Image 'mirror.gcr.io/<user>/<repo>:<tag>' not found` even though the tag is live on Docker Hub and
 `hub.docker.com/v2/.../tags/<tag>` returns it. The 2026-11-17 CI run failed attempts 1 and 2 and
@@ -216,8 +220,8 @@ takes `mode` + `pages_spec` (not `pages`). Streaming is expected — a ZIP-produ
 HTTP/1.1 response cap get through.
 
 Limits to spot-check: two 16 MB files → the app's own JSON **413** with a friendly message; two 20 MB
-files → Cloud Run's HTML 413 (the host rejects above 32 MiB before Python runs); `pages=1-999` on a
-small PDF → **400** from the render budget.
+files → Cloud Run's HTML 413 (the host rejects above 32 MiB before Python runs); `pages=all` on a
+PDF over 100 pages → **400** from the render budget (while `pages=1-999` on a small PDF is a 400 from the page-range parser: page 999 does not exist).
 
 ## Switching accounts (IAP)
 

@@ -16,6 +16,7 @@ no result store and no storage bucket.
 | Total upload | **30 MB per request** (all files together) | The host rejects an HTTP/1.1 request above 32 MiB before the app runs, so the app enforces the same ceiling itself and explains it |
 | Text content | **5 MB per request** (Markdown/HTML editor text or a `.md`/`.html` upload) | Keeps one content-first job bounded before WeasyPrint allocates its layout trees |
 | Rendered output | **100 pages/slides per job** | Rasterising turns a small upload into a large download; 100 pages at 150 DPI is roughly 100–150 MB, built in memory before it streams |
+| Source pages | **300 pages per document** | Text-only tools (Markdown, compare, redact) inspect more pages than a rasteriser, but one page selection or merge plan is capped at the same number |
 
 Downloads are streamed (chunked), so a result can be much larger than the file that produced
 it. Non-navigable HTML/JSON responses still carry a length.
@@ -52,8 +53,9 @@ downloads the result as a blob.
 - **Watermark** — text overlay with colour, opacity, rotation, font size and per-page targeting.
 - **Add Page Numbers** — stamp page numbers at a position.
 - **OCR** — via ocrmypdf/Tesseract; English, Hindi, Bengali and English + Hindi/Bengali (`language`, default `eng`). Optional scan cleanup (`preprocess`) deskews, removes shadows, and preserves digital pages before recognition.
-- **Sign** — draw, type or upload a signature; drag, resize, any-angle rotation, optional date line.
-- **PDF Info** — `{ num_pages }`, used by the merge/watermark pages.
+- **Sign** - draw, type or upload a signature; drag, resize, any-angle rotation, optional date line.
+- **True Redact** - auto-detect PII (email, phone, card, SSN, Aadhaar, PAN, IP) or draw boxes, then apply irreversible redaction with metadata stripping.
+- **PDF Info** - `{ num_pages }`, used by the merge/watermark pages.
 
 ### Image tools (`backend/app/routers/image.py`)
 
@@ -85,10 +87,10 @@ Browser ── HTTPS ──► Cloud Run (one container, one origin)
 ## Repository layout
 
 ```
-pdf-toolkit/
+YourPDF/
 ├── backend/
 │   ├── app/
-│   │   ├── main.py            # FastAPI app: routers at /api + /api/v1, /health, /static
+│   │   ├── main.py            # FastAPI app: routers at /api + /api/v1, /health
 │   │   ├── config.py          # settings incl. MAX_TOTAL_UPLOAD_MB, MAX_RENDER_PAGES
 │   │   ├── validation.py      # size caps, extension allowlists, render budget
 │   │   ├── uploads.py         # tmp-dir persistence helpers
@@ -103,8 +105,9 @@ pdf-toolkit/
 ├── web/                       # deployment layer
 │   ├── serve.py               # entrypoint: static export + API on one origin, $PORT
 │   ├── fixtures/              # shared smoke-test fixtures
-│   └── tests/smoke_endpoints.py  # live smoke suite, one case per endpoint
-└── docs/                      # architecture.md, deploy.md (runbook), development-workflow.md, ui-notes.md
+│   └── tests/smoke_endpoints.py  # live smoke suite: every endpoint, plus extra cases
+├── site/                      # static marketing page published to GitHub Pages (pages.yml)
+└── docs/                      # architecture.md, deploy.md (runbook), web-cloud-run.md, development-workflow.md, ui-notes.md
 ```
 
 ## Request flow
@@ -165,7 +168,7 @@ docker run -d -p 8080:8080 yourpdf-web:local
 docker exec <container> python -m web.tests.smoke_endpoints --base http://127.0.0.1:8080 --fail-on-skip
 ```
 
-The workflow builds, pushes to Artifact Registry, runs that same suite **inside the image** and
+The workflow builds, pushes to Docker Hub, runs that same suite **inside the image** and
 refuses to deploy if any case is skipped — a missing LibreOffice Impress module or tessdata pack
 fails there instead of on the first user's `.pptx`. Cloud Run runs it with concurrency **1**,
 2 vCPU / 4 GiB, a 900 s timeout (the app's own subprocess limit is 600 s), `MAX_TOTAL_UPLOAD_MB=30`

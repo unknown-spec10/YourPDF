@@ -30,7 +30,7 @@ def save_upload_file(file: UploadFile, extension: str, prefix: str = "upload") -
         # Fixed copy, full traceback in the log: the raw OSError text contains the server
         # path and bypasses the unhandled-500 handler that scrubs detail and adds the id.
         logger.exception("Failed to save uploaded file")
-        raise DomainError("Could not store the upload. Try again.")
+        raise DomainError("Could not store the upload. Try again.", status_code=500)
 
     return os.path.join("tmp", filename)
 
@@ -64,7 +64,7 @@ def save_multi_upload(
                 except OSError:
                     pass
         logger.exception(error_prefix)
-        raise DomainError("Could not store the uploads. Try again.")
+        raise DomainError("Could not store the uploads. Try again.", status_code=500)
     return saved_paths
 
 
@@ -82,6 +82,6 @@ def save_uploaded_image(file: UploadFile, prefix: str = "image_upload") -> tuple
         # Fixed copy, full traceback in the log: the raw OSError text contains the server
         # path and bypasses the unhandled-500 handler that scrubs detail and adds the id.
         logger.exception("Failed to save uploaded file")
-        raise DomainError("Could not store the upload. Try again.")
+        raise DomainError("Could not store the upload. Try again.", status_code=500)
 
     return filename, os.path.join("tmp", filename)

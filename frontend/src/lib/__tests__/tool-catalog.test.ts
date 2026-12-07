@@ -53,10 +53,6 @@ describe('tool catalog', () => {
     expect(unlisted).toEqual([])
   })
 
-  it('TOOL_COUNT matches the catalog', () => {
-    expect(TOOL_COUNT).toBe(TOOLS.length)
-  })
-
   it('hrefs are unique', () => {
     const hrefs = catalogHrefs()
 

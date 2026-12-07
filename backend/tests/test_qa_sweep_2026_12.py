@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageOps
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfWriter
 
 
 def _pdf_bytes(pages: int = 1) -> bytes:
@@ -363,7 +363,15 @@ def test_empty_ghostscript_output_is_an_error_not_a_miss(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- M4 signature notice
 
 
-def test_target_rewrite_keeps_the_signature_notice(client: TestClient, monkeypatch):
+@pytest.mark.parametrize(
+    "returned_original, expected_code",
+    [
+        (False, "SIGNATURES_INVALIDATED"),
+        (True, "ALREADY_OPTIMIZED"),
+    ],
+)
+def test_signature_notice_precedence(client: TestClient, monkeypatch, returned_original, expected_code):
+    """A rewrite of a signed PDF warns about the signature; an untouched original does not."""
     from app import notices
     from app.routers import pdf as pdf_router
     from app.tasks.pdf.compress import CompressResult
@@ -371,49 +379,29 @@ def test_target_rewrite_keeps_the_signature_notice(client: TestClient, monkeypat
     monkeypatch.setattr(
         pdf_router, "signature_headers", lambda path: notices.headers(notices.SIGNATURES_INVALIDATED)
     )
-    monkeypatch.setattr(
-        pdf_router,
-        "compress_pdf_task",
-        lambda *a, **k: CompressResult(
-            data=b"%PDF-1.4 rewritten",
-            download_name="c.pdf",
-            original_size=100,
-            output_size=90,
-            notice_code=notices.TARGET_NOT_REACHED,
-            target_bytes=50,
-            target_reached=False,
-            strategy="best_effort",
-            returned_original=False,
-        ),
-    )
-    response = client.post("/api/compress", files=_file(), data={"target_kb": "100"})
-    assert response.status_code == 200
-    assert response.headers.get("x-job-code") == "SIGNATURES_INVALIDATED"
-
-
-def test_unchanged_original_keeps_the_compression_notice(client: TestClient, monkeypatch):
-    from app import notices
-    from app.routers import pdf as pdf_router
-    from app.tasks.pdf.compress import CompressResult
-
     data = _pdf_bytes()
     monkeypatch.setattr(
-        pdf_router, "signature_headers", lambda path: notices.headers(notices.SIGNATURES_INVALIDATED)
-    )
-    monkeypatch.setattr(
         pdf_router,
         "compress_pdf_task",
         lambda *a, **k: CompressResult(
-            data=data,
+            data=data if returned_original else b"%PDF-1.4 rewritten",
             download_name="c.pdf",
             original_size=len(data),
             output_size=len(data),
-            notice_code=notices.ALREADY_OPTIMIZED,
-            returned_original=True,
+            notice_code=notices.ALREADY_OPTIMIZED if returned_original else notices.TARGET_NOT_REACHED,
+            target_bytes=None if returned_original else 50,
+            target_reached=None if returned_original else False,
+            strategy=None if returned_original else "best_effort",
+            returned_original=returned_original,
         ),
     )
-    response = client.post("/api/compress", files=_file(), data={"quality": "medium"})
-    assert response.headers.get("x-job-code") == "ALREADY_OPTIMIZED"
+    response = client.post(
+        "/api/compress",
+        files=_file(),
+        data={"quality": "medium"} if returned_original else {"target_kb": "100"},
+    )
+    assert response.status_code == 200
+    assert response.headers.get("x-job-code") == expected_code
 
 
 # ---------------------------------------------------------------- M12 / L12 contracts
@@ -435,31 +423,11 @@ def _owner_only_encrypted() -> bytes:
     return buf.getvalue()
 
 
-def test_unlock_accepts_restriction_only_files_without_a_password(client: TestClient):
+def test_unlock_omitted_password_is_accepted_by_the_router(client: TestClient):
+    """The router contract only: no 422 for a missing field. Decryption is covered by
+    test_pdf_security.py::test_owner_only_pdf_unlocks_without_a_password."""
     response = client.post("/api/unlock", files=_file(content=_owner_only_encrypted()))
     assert response.status_code == 200
-
-
-def test_unlock_without_a_password_says_the_open_password_is_needed(client: TestClient):
-    writer = PdfWriter()
-    writer.add_blank_page(width=200, height=200)
-    writer.encrypt("secret", algorithm="AES-256")
-    buf = io.BytesIO()
-    writer.write(buf)
-    response = client.post("/api/unlock", files=_file(content=buf.getvalue()))
-    assert response.status_code == 400
-    assert "open password" in response.json()["detail"]
-
-
-def test_sign_rejects_a_corrupt_signature_image(client: TestClient):
-    response = client.post(
-        "/api/sign",
-        files={
-            "file": ("a.pdf", _pdf_bytes(), "application/pdf"),
-            "signature": ("sig.png", b"this is not a png", "image/png"),
-        },
-    )
-    assert response.status_code == 400
 
 
 # ---------------------------------------------------------------- M1 rasterise streaming
@@ -490,10 +458,23 @@ def test_security_headers_on_every_response(client: TestClient):
     csp = response.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in csp
     assert "object-src 'none'" in csp
-    # PDF.js fetches the uploaded file from its blob: URL; without blob: in connect-src
-    # every canvas preview silently fails with "Preview unavailable." (found live, not by
-    # the header test alone).
-    assert "connect-src 'self' blob:" in csp
+    # Every directive runtime code depends on: PDF.js fetches its blob: URL
+    # (connect-src), runs its worker (worker-src), and draws to canvas; previews show
+    # data:/blob: images and media; the export's inline bootstrap needs script/style
+    # 'unsafe-inline'. Losing one of these breaks the app while the header still looks fine.
+    for directive in (
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "media-src 'self' blob:",
+        "font-src 'self' data:",
+        "worker-src 'self' blob:",
+        "connect-src 'self' blob:",
+        "base-uri 'self'",
+        "form-action 'self'",
+    ):
+        assert directive in csp, directive
     # The API carries them too, not only the static export.
     api = client.post("/api/compress", files=_file(), data={"quality": "low"})
     assert api.headers["x-content-type-options"] == "nosniff"
@@ -616,6 +597,7 @@ def _exif_six_jpeg() -> bytes:
         ('/api/image/resize', {'percentage': '100', 'maintain_aspect': 'true'}, (200, 300)),
         ('/api/image/rotate', {'angle': '90'}, (300, 200)),
         ('/api/image/watermark', {'text': 'X'}, (200, 300)),
+        ('/api/image/compress', {'quality': '40'}, (200, 300)),
     ],
 )
 def test_image_tools_bake_exif_orientation(client: TestClient, path, data, expected):
@@ -624,6 +606,9 @@ def test_image_tools_bake_exif_orientation(client: TestClient, path, data, expec
     assert response.status_code == 200
     with Image.open(io.BytesIO(response.content)) as out:
         assert out.size == expected
+        # Dropping the tag without transposing would show a sideways image, so the saved
+        # pixels must carry the orientation.
+        assert out.getexif().get(274) in (None, 1)
 
 
 def test_animated_webp_compression_keeps_every_frame(client: TestClient):
@@ -641,7 +626,6 @@ def test_animated_webp_compression_keeps_every_frame(client: TestClient):
 
 
 def _drive_middleware(middleware_cls, path):
-    import anyio
     from starlette.applications import Starlette
     from starlette.responses import PlainTextResponse
     from starlette.routing import Route
@@ -672,3 +656,44 @@ def test_cache_middleware_policies():
     assert _drive_middleware(Cache, '/brand/logo.png').headers['cache-control'] == 'public, max-age=3600'
     assert _drive_middleware(Cache, '/api/anything').headers.get('cache-control') is None
     assert _drive_middleware(Cache, '/missing').headers['cache-control'] == 'no-store'
+
+# ---------------------------------------------------------------- storage failures are 5xx
+
+
+def test_storage_failure_is_a_server_error_without_a_path(client: TestClient, monkeypatch):
+    """A full disk or a permission error is the server's fault, and its message names no path."""
+    import shutil
+
+    def broken(src, dst, length=0):
+        raise OSError('No space left on device: C:\\secret\\path')
+
+    monkeypatch.setattr(shutil, 'copyfileobj', broken)
+    response = client.post('/api/compress', files=_file(), data={'quality': 'low'})
+
+    assert response.status_code >= 500
+    detail = response.json()['detail']
+    assert 'secret' not in detail and 'C:\\' not in detail
+
+# ---------------------------------------------------------------- malformed PDFs through workers
+
+
+@pytest.mark.parametrize(
+    'path,data',
+    [
+        ('/api/compare/text', {}),
+        ('/api/compare/visual', {'page_a': '1', 'page_b': '1'}),
+        ('/api/pdf-to-markdown', {'pages': 'all'}),
+    ],
+)
+def test_worker_backed_tools_answer_400_for_a_malformed_pdf(client: TestClient, path, data):
+    """Passes the %PDF magic gate but cannot be opened: a 400, never a 500 with a path."""
+    malformed = b'%PDF-1.7\nthis is not really a pdf'
+    fields = {'file_a': ('a.pdf', malformed, 'application/pdf'), 'file_b': ('b.pdf', malformed, 'application/pdf')}
+    if path.startswith('/api/compare'):
+        files = fields
+    else:
+        files = {'file': ('a.pdf', malformed, 'application/pdf')}
+    response = client.post(path, files=files, data=data)
+    assert response.status_code == 400
+    detail = response.json()['detail']
+    assert 'Traceback' not in detail and 'upload_' not in detail

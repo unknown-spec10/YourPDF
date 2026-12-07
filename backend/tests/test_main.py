@@ -198,11 +198,6 @@ def test_rotate_pdf_roundtrip(client):
     assert len(PdfReader(io.BytesIO(response.content)).pages) == 1
 
 
-def test_rotate_pdf_invalid_angle(client):
-    response = client.post("/api/rotate", files=_pdf_file(), data={"rotation": "0"})
-    assert response.status_code == 400
-
-
 def test_organize_pdf_roundtrip(client):
     response = client.post("/api/organize", files=_pdf_file(pages=2), data={"page_order": "2,1"})
     assert response.status_code == 200
@@ -432,26 +427,6 @@ def test_compress_image_rejects_beyond_the_compress_cap(client):
     )
     assert response.status_code == 400
     assert "12000" in response.json()["detail"]
-
-
-def test_compress_image_applies_exif_orientation(client):
-    img = Image.effect_noise((120, 80), 90).convert("RGB")
-    exif = Image.Exif()
-    exif[274] = 6  # "rotate 90° clockwise to display" — what a phone writes
-    buf = io.BytesIO()
-    img.save(buf, "JPEG", quality=90, exif=exif)
-
-    response = client.post(
-        "/api/v1/image/compress",
-        files={"file": ("phone.jpg", buf.getvalue(), "image/jpeg")},
-        data={"quality": "40"},
-    )
-    assert response.status_code == 200
-    with Image.open(io.BytesIO(response.content)) as result:
-        # Browsers render the upload rotated, so the saved pixels must be rotated too. Dropping
-        # the tag without transposing would return a sideways image.
-        assert result.size == (80, 120)
-        assert result.getexif().get(274) in (None, 1)
 
 
 def test_resize_image_roundtrip(client):

@@ -68,16 +68,6 @@ def test_split_out_of_range_page_returns_400(client):
     assert "out of range" in response.json()["detail"]
 
 
-def test_split_valid_range_returns_200(client):
-    response = client.post(
-        "/api/split",
-        files=_pdf_file(pages=3),
-        data={"mode": "custom", "pages_spec": "1-2"},
-    )
-    assert response.status_code == 200
-    assert len(PdfReader(io.BytesIO(response.content)).pages) == 2
-
-
 # --- POST /api/organize ----------------------------------------------------
 
 

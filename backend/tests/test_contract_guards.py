@@ -62,11 +62,12 @@ def test_split_rejects_unknown_mode(client, mode):
 
 
 def test_split_still_accepts_the_two_documented_modes(client):
+    # Positive control only: the roundtrip contents are test_main's job, this test makes
+    # sure the rejection list below cannot drift into rejecting a documented mode.
     custom = client.post("/api/split", files=_file(), data={"mode": "custom", "pages_spec": "1"})
     every = client.post("/api/split", files=_file(data=_pdf_bytes(3)), data={"mode": "all"})
 
     assert custom.status_code == 200
-    assert len(PdfReader(io.BytesIO(custom.content)).pages) == 1
     assert every.status_code == 200
 
 

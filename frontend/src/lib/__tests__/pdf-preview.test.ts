@@ -71,7 +71,7 @@ describe('PDF previews', () => {
 
     expect(source).toContain('usePdfDocument')
     expect(source).toContain('<canvas')
-    expect(source).not.toContain('<iframe')
+    // No iframe check here: the directory scan above already covers every PDF component.
   })
 
   it('lets the loader open object URLs as well as files', () => {

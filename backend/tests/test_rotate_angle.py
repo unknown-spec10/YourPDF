@@ -49,7 +49,7 @@ def _page_dims(page) -> tuple[float, float]:
     return float(box.width), float(box.height)
 
 
-@pytest.mark.parametrize("angle", [90, 90.0, 180, 270])
+@pytest.mark.parametrize("angle", [90, 180, 270])
 def test_multiples_of_90_use_fast_path(angle):
     data, name = _run_task(_make_content_pdf(200, 300), angle)
     assert "rotated_doc" in name

@@ -10,7 +10,7 @@ export default function Footer() {
           <div className="max-w-xs">
             <p className="text-[15px] font-semibold tracking-tight text-foreground">YourPDF</p>
             <p className="mt-2 text-sm leading-relaxed text-muted">
-              Free, open-source PDF utilities. No sign-in, no tracking, no data stored.
+              Free, open-source PDF utilities. No account, no tracking, no data stored.
             </p>
             <p className="mt-3 text-xs text-muted">
               Developed by <span className="font-medium text-foreground">Deep Podder</span>

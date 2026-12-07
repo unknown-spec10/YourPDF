@@ -73,7 +73,7 @@ export const PDF_TOOLS: Tool[] = [
   },
   {
     name: 'Images to PDF',
-    description: 'Convert JPG, PNG, and other images into a single PDF document.',
+    description: 'Convert PNG, JPG or JPEG images into a single PDF document.',
     href: '/images-to-pdf',
     tone: 'convert',
     icon: FileImage,

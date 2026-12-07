@@ -92,8 +92,9 @@ export default function OrganizePage() {
         return null
       })()
 
-  // One iframe per output position would freeze the tab on a long sequence; render a capped
-  // prefix and let the overflow tile report the true total shown in the aside.
+  // One PDF.js canvas tile per output position would mount a document per tile and freeze
+  // the tab on a long sequence; render a capped prefix and let the overflow tile report the
+  // true total shown in the aside.
   const previewSequence = parsedSequence.slice(0, PREVIEW_TILE_LIMIT)
   const hiddenPreviewPages = parsedSequence.length - previewSequence.length
 

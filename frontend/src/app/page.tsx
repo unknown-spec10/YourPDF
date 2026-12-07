@@ -83,7 +83,7 @@ export default function Home() {
           transition={{ duration: 0.5, delay: 0.14 }}
           className="mt-5 max-w-xl text-base leading-relaxed text-muted md:text-lg"
         >
-          No sign-in. No trackers. Files are processed on our servers and hard-deleted the moment your task finishes.
+          No account. No subscription. No trackers. Files are processed on our servers and hard-deleted the moment your task finishes.
         </motion.p>
 
         <motion.div
@@ -248,9 +248,9 @@ export default function Home() {
             <EyeOff className="h-5 w-5" strokeWidth={1.8} />
           </div>
           <div>
-            <h3 className="text-[15px] font-semibold tracking-tight text-foreground">No account needed</h3>
+            <h3 className="text-[15px] font-semibold tracking-tight text-foreground">No account, no subscription</h3>
             <p className="mt-1 text-sm leading-relaxed text-muted">
-              Process files immediately — no sign-up, no subscription and zero tracking cookies.
+              Process files immediately - no sign-up, no subscription and zero tracking cookies.
             </p>
           </div>
         </div>

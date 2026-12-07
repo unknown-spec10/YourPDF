@@ -147,7 +147,7 @@ export default function ToolsPage() {
                   <motion.div key={tool.name} variants={itemVariants}>
                     <Link
                       href={tool.href}
-                      // 33 route prefetches on viewport entry pulled ~1.5 MB of JS before a click.
+                      // Prefetching every route chunk on viewport entry pulled megabytes of JS before a click.
                       // Cap to the first 8 cards; the rest load on click. /compare is 9th in
                       // PDF_TOOLS, so this also keeps the pdf.js chunk off this page.
                       // prefetch={false} skips hover prefetching too.

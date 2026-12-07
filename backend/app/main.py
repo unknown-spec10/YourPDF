@@ -1,16 +1,14 @@
-import os
 import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
 import hmac
 
 from app.routers import health_router, image_router, office_router, pdf_router, system_router
 from app.config import settings
 from app.errors import DomainError
 from app.logging_setup import configure_logging
-from app.middleware import RequestContextMiddleware
+from app.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
 
 logger = logging.getLogger(__name__)
 
@@ -58,22 +56,8 @@ app.add_middleware(
 
 # One id per request, echoed as X-Request-ID and included in every access log line.
 app.add_middleware(RequestContextMiddleware)
-
-# Mount local static outputs directory for file download fallback.
-# In the desktop build `backend_root` is inside the install tree — never write there.
-# Use the runtime tmp dir the shell provides, and keep backend/static for tests and
-# plain-browser runs (where YOURPDF_TMP is unset). Writing into the install dir also
-# left empty directories behind after uninstall.
-app_dir = os.path.dirname(os.path.abspath(__file__))
-backend_root = os.path.dirname(app_dir)
-_runtime_tmp = os.environ.get("YOURPDF_TMP")
-static_dir = (
-    os.path.join(_runtime_tmp, "static")
-    if _runtime_tmp
-    else os.path.join(backend_root, "static")
-)
-os.makedirs(os.path.join(static_dir, "outputs"), exist_ok=True)
-app.mount("/static", StaticFiles(directory=static_dir), name="static")
+# Baseline hardening headers (CSP, nosniff, referrer policy, frame denial) on every response.
+app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(health_router)
 # Legacy paths: /api/* (backward compatible).

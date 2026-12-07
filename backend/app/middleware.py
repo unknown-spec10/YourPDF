@@ -85,3 +85,63 @@ class RequestContextMiddleware:
                     elapsed_ms,
                     request_id,
                 )
+
+class SecurityHeadersMiddleware:
+    """Baseline response headers, so the sanitising layers are defence in depth.
+
+    The app already sanitises every dynamic HTML path (DOMPurify, nh3, a sandboxed
+    preview iframe) and ships no server-rendered user HTML, so this is hardening, not a
+    fix for a live XSS. `script-src` keeps `'unsafe-inline'` because the static export
+    boots from inline scripts (the theme script and Next's RSC payload); removing it
+    needs per-build hashes and is a separate change.
+    """
+
+    CSP = (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "media-src 'self' blob:; "
+        "font-src 'self' data:; "
+        "worker-src 'self' blob:; "
+        "connect-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'; "
+        "frame-ancestors 'none'"
+    )
+
+    _MANAGED = {
+        b"content-security-policy",
+        b"x-content-type-options",
+        b"referrer-policy",
+        b"x-frame-options",
+    }
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: Message) -> None:
+            if message.get("type") == "http.response.start":
+                headers = [
+                    (key, value)
+                    for key, value in message.get("headers", [])
+                    if key.lower() not in self._MANAGED
+                ]
+                headers.extend(
+                    [
+                        (b"content-security-policy", self.CSP.encode("ascii")),
+                        (b"x-content-type-options", b"nosniff"),
+                        (b"referrer-policy", b"strict-origin-when-cross-origin"),
+                        (b"x-frame-options", b"DENY"),
+                    ]
+                )
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)

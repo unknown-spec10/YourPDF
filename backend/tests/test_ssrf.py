@@ -106,8 +106,16 @@ def test_https_default_port_and_host_header():
 
 
 def test_explicit_port_is_kept_in_the_host_header():
-    parsed = parse_http_url("http://example.com:8080/a.png", allow_remote=True)
-    assert parsed.host_header == "example.com:8080"
+    # Only web ports are allowed; a non-default one still appears in the Host header.
+    parsed = parse_http_url("http://example.com:443/a.png", allow_remote=True)
+    assert parsed.host_header == "example.com:443"
+
+
+@pytest.mark.parametrize("url", ["http://example.com:8080/a.png", "https://example.com:22/x.png"])
+def test_non_web_ports_are_rejected(url):
+    """Any port made the fetcher a slow port-scanning oracle; web images live on 80/443."""
+    with pytest.raises(SsrfError):
+        parse_http_url(url, allow_remote=True)
 
 
 # --- data: URLs -----------------------------------------------------------------------

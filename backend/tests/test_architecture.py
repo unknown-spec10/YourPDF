@@ -326,6 +326,22 @@ def test_routers_do_not_return_exception_text_or_500s():
     assert not five_hundreds, f"routers building their own 500s: {sorted(five_hundreds)}"
 
 
+def test_the_error_envelope_is_never_built_from_exception_text():
+    """The router-only scan missed uploads.py, which echoed an OSError (a server path).
+
+    Every module under app/ is scanned now. workflow_engine's ValueError branch is the one
+    intended exception: ValueError from pdf_security carries curated, user-facing copy.
+    """
+    allowed = {"workflow_engine.py"}
+    leaky = [
+        path.name
+        for path in APP.rglob("*.py")
+        if path.name not in allowed
+        and re.search(r"detail\s*=\s*(str\(|f\"[^\"]*\{str\()", path.read_text(encoding="utf-8"))
+    ]
+    assert not leaky, f"modules echoing exception text into a response: {sorted(leaky)}"
+
+
 def test_request_id_is_echoed(client):
     """The id is what connects a user's screenshot to a log line."""
     response = client.get("/health")

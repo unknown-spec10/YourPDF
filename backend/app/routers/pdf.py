@@ -1,12 +1,12 @@
 """PDF route handlers (synchronous in-request processing)."""
 import logging
 
-from fastapi import APIRouter, UploadFile, File, Form
+from fastapi import APIRouter, Request, UploadFile, File, Form
 from fastapi.responses import JSONResponse
 
 from app.http_io import file_response
 from app.errors import DomainError, InvalidRequest
-from app import notices
+from app import notices, rate_limit
 from app.limits import (
     TARGET_KB_MAX,
     TARGET_KB_MIN,
@@ -578,6 +578,7 @@ async def protect_pdf(
 
 @router.post("/unlock")
 async def unlock_pdf(
+    request: Request,
     file: UploadFile = File(...),
     # Optional: restriction-only files (owner password, no open password) open with an
     # empty user password, and an empty form field is unrepresentable over multipart, so
@@ -586,16 +587,27 @@ async def unlock_pdf(
 ):
     validate_pdf_upload(file)
 
+    # Only failed attempts count: this endpoint decrypts with a user-supplied password, so
+    # it is also a cracking oracle. A legitimate user unlocking files is never throttled.
+    key = rate_limit.client_key(request)
+    if rate_limit.is_limited(key):
+        raise InvalidRequest(
+            "Too many incorrect passwords. Wait a minute and try again.",
+            status_code=429,
+        )
+
     data = await file.read()
 
     try:
         result = unlock_pdf_bytes(data, password)
     except ValueError as e:
         # A wrong password or an unencrypted file: the message is written for the user.
+        rate_limit.record_failure(key)
         raise InvalidRequest(str(e))
     except Exception:
         logger.exception("unlock failed")
         raise InvalidRequest("Failed to unlock PDF: the file could not be decrypted.")
+    rate_limit.record_success(key)
 
     download_name = output_filename(
         "unlocked", file.filename, extension=".pdf"

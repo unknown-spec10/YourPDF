@@ -71,4 +71,9 @@ describe('PdfPagePreview', () => {
     render(<PdfPagePreview source="blob:broken" placeholder="This page cannot be shown." />)
     expect(await screen.findByText('This page cannot be shown.')).toBeInTheDocument()
   })
+
+  // No success-render test in jsdom: the render effect needs a measured frame
+  // (ResizeObserver reports 0x0 in jsdom), so it would only assert that the loader ran.
+  // A real-browser canvas paint check lives in dogfood-output/adversarial-2026-12-07/
+  // regression-check.md (3200 opaque sampled pixels on all six preview pages).
 })

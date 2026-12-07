@@ -35,17 +35,17 @@ export default function HowItWorksPage() {
     {
       value: '30 MB',
       label: 'per request',
-      detail: 'The total upload cap. The host itself rejects anything above 32 MiB, so the API refuses first with a message you can act on.',
+      detail: 'All files together in one request. The API refuses first, with a message you can act on.',
     },
     {
       value: '100 pages',
       label: 'per rasterising job',
-      detail: 'PDF-to-images and Office-to-images stop at 100 slides or pages, so one request cannot exhaust the instance or your browser tab.',
+      detail: 'PDF-to-images and Office-to-images stop at 100 slides or pages, so one request stays manageable.',
     },
     {
       value: '5 MB',
       label: 'of editor text',
-      detail: 'Markdown and HTML content is a form field, not a file, so it has its own cap — checked in the router and again in the worker.',
+      detail: 'Markdown and HTML content is a form field, not a file, so it has its own cap.',
     },
   ]
 

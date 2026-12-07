@@ -13,6 +13,7 @@ router or endpoint cannot quietly opt out.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -136,10 +137,7 @@ def test_every_multi_file_endpoint_checks_the_aggregate_size():
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            annotations = [ast.unparse(arg.annotation) for arg in node.args.args if arg.annotation]
-            is_multi = any("list[UploadFile]" in annotation for annotation in annotations) or sum(
-                annotation.count("UploadFile") for annotation in annotations
-            ) >= 2
+            is_multi = _is_multi_file_function(node)
             if not is_multi:
                 continue
             checked.append(f"{name}:{node.name}")
@@ -153,6 +151,15 @@ def test_every_multi_file_endpoint_checks_the_aggregate_size():
     # merge, images-to-pdf, sign, compare/text, compare/visual, merge-docx, merge-pptx,
     # workflow/run
     assert len(checked) >= 8, checked
+
+
+def test_multi_file_detection_accepts_typing_list():
+    """`List[UploadFile]` is the same shape as `list[UploadFile]`; a textual check misses it."""
+    node = ast.parse("def f(files: List[UploadFile] = File(...)): pass").body[0]
+    assert _is_multi_file_function(node)
+
+    other = ast.parse("def f(file: UploadFile = File(...)): pass").body[0]
+    assert not _is_multi_file_function(other)
 
     validation_source = (APP / "validation.py").read_text(encoding="utf-8")
     pair_body = validation_source.split("def validate_pdf_pair(", 1)[1].split("\ndef ", 1)[0]
@@ -187,6 +194,22 @@ def test_every_pdf_endpoint_uses_the_shared_upload_gate():
 
     assert not offenders, f"PDF endpoints bypassing validate_pdf_upload: {offenders}"
 
+    # The extension argument must be a literal: a computed extension can dodge the regex
+    # above and silently save a non-PDF upload under a .pdf name.
+    computed = []
+    for name, source in ROUTER_SOURCES.items():
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+                continue
+            if node.func.id not in ("save_upload_file", "save_multi_upload"):
+                continue
+            ext = node.args[1] if len(node.args) > 1 else None
+            if ext is not None and not isinstance(ext, ast.Constant):
+                computed.append(f"{name}:{node.lineno}")
+
+    assert not computed, f"non-literal save extension: {computed}"
+
     # The primitives stay private to `validation.py`; a router calling them directly is how
     # the magic check went missing in the first place.
     direct = [
@@ -215,13 +238,19 @@ def test_tasks_do_not_import_the_web_framework():
     paths = sorted((APP / "tasks").rglob("*.py"))
     assert len(paths) >= 30, f"task package scan found only {len(paths)} modules"
 
+    # The HTTP layer is the framework *and* this app's routers/main, however it is reached.
+    forbidden = re.compile(
+        r"^\s*(from|import)\s+(fastapi|starlette)\b"
+        r"|^\s*(from|import)\s+app\.(routers|main)\b",
+        re.MULTILINE,
+    )
     offenders = [
         str(path.relative_to(APP))
         for path in paths
-        if re.search(r"^\s*(from|import)\s+fastapi", path.read_text(encoding="utf-8"), re.MULTILINE)
+        if forbidden.search(path.read_text(encoding="utf-8"))
     ]
 
-    assert not offenders, f"tasks importing fastapi: {offenders}"
+    assert not offenders, f"tasks importing the HTTP layer: {offenders}"
 
 
 # The parent/child seam: the module that validates a request must not import the engine that
@@ -294,6 +323,42 @@ def test_worker_parents_do_not_import_the_engine(parent, child, forbidden):
             assert not re.search(pattern, source, re.MULTILINE), f"{relative} matches {pattern}"
 
 
+def test_every_worker_engine_has_a_boundary_row():
+    """A new worker must not be able to skip the parent/child seam check.
+
+    The table above is hand-maintained; this derives the engines the workers actually import
+    and requires each to be forbidden by some row, so adding a worker without a row fails
+    here instead of quietly loading native code into the request process.
+    """
+    engines: set[str] = set()
+    for path in (APP / "workers").glob("*_worker.py"):
+        for match in re.finditer(
+            r"^\s*from\s+(app\.tasks\.pdf\.[\w.]+?(?:engine|visual|render|workflow_engine))\b",
+            path.read_text(encoding="utf-8"),
+            re.MULTILINE,
+        ):
+            engines.add(match.group(1))
+
+    assert len(engines) >= 6, f"engine scan found only {sorted(engines)}"
+    uncovered = [
+        engine
+        for engine in sorted(engines)
+        if not any(re.search(pattern, engine) for _, _, forbidden in WORKER_BOUNDARIES for pattern in forbidden)
+    ]
+    assert not uncovered, f"worker engines with no boundary row: {uncovered}"
+
+
+def _is_multi_file_function(node) -> bool:
+    """True when a handler declares more than one file input, or a list of them."""
+    annotations = [ast.unparse(arg.annotation) for arg in node.args.args if arg.annotation]
+    for annotation in annotations:
+        compact = annotation.replace(" ", "")
+        # `UploadFile | None` is one optional file, not a batch.
+        if "UploadFile" in compact and compact not in ("UploadFile", "UploadFile|None"):
+            return True  # list[UploadFile], List[UploadFile], Sequence[UploadFile]
+    return sum(annotation.count("UploadFile") for annotation in annotations) >= 2
+
+
 def test_textlayer_stays_a_leaf_module():
     """The three PyMuPDF engines import `textlayer`; it must not pull `app.tasks` back in.
 
@@ -340,6 +405,21 @@ def test_the_error_envelope_is_never_built_from_exception_text():
         and re.search(r"detail\s*=\s*(str\(|f\"[^\"]*\{str\()", path.read_text(encoding="utf-8"))
     ]
     assert not leaky, f"modules echoing exception text into a response: {sorted(leaky)}"
+
+
+def test_media_types_match_the_extensions_tasks_can_emit():
+    """Derive the extensions from task literals; a new output format must get a media type."""
+    emitted: set[str] = set()
+    for path in (APP / "tasks").rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        for match in re.finditer(r'extension\s*=\s*[f]?["\']([.][a-z0-9]+)', source):
+            emitted.add(match.group(1))
+        for match in re.finditer(r'valid_formats\s*=\s*\{([^}]*)\}', source):
+            for value in re.findall(r'["\']([a-z0-9]+)["\']\s*:', match.group(1)):
+                emitted.add("." + value)
+
+    missing = sorted(emitted - set(MEDIA_TYPES))
+    assert not missing, f"extensions without a media type: {missing}"
 
 
 def test_request_id_is_echoed(client):

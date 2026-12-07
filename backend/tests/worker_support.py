@@ -36,6 +36,12 @@ def main() -> int:
             encoding="utf-8",
         )
         return 0
+    if mode == "garbage":
+        result.write_text("not json at all", encoding="utf-8")
+        return 0
+    if mode == "version":
+        result.write_text('{"version": 99, "ok": true, "artifacts": {}}', encoding="utf-8")
+        return 0
     if mode == "escape":
         result.write_text(
             json.dumps(

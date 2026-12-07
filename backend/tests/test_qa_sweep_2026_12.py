@@ -7,6 +7,7 @@ see dogfood-output/adversarial-2026-12-07/report.md for the evidence.
 import io
 import os
 import subprocess
+import re
 import zipfile
 from pathlib import Path
 
@@ -656,6 +657,23 @@ def test_cache_middleware_policies():
     assert _drive_middleware(Cache, '/brand/logo.png').headers['cache-control'] == 'public, max-age=3600'
     assert _drive_middleware(Cache, '/api/anything').headers.get('cache-control') is None
     assert _drive_middleware(Cache, '/missing').headers['cache-control'] == 'no-store'
+
+# ---------------------------------------------------------------- request id hygiene
+
+
+def test_untrusted_request_id_is_replaced(client: TestClient):
+    """A Latin-1/control-character id is echoed as a header and logged, so it must be fresh."""
+    response = client.post(
+        "/api/compress",
+        files=_file(),
+        data={"quality": "low"},
+        headers={"X-Request-ID": b"abc\xff\x01"},
+    )
+    assert response.status_code == 200
+    echoed = response.headers["x-request-id"]
+    assert echoed != "abc\u00ff\u0001"
+    assert re.fullmatch(r"[0-9a-f]{12}", echoed)
+
 
 # ---------------------------------------------------------------- storage failures are 5xx
 

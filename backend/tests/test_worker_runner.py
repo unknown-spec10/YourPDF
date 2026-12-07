@@ -27,6 +27,17 @@ def test_worker_stdout_noise_does_not_corrupt_result():
     assert run.files["markdown"] == b"still readable"
 
 
+def test_worker_unreadable_result_is_internal():
+    """A truncated/garbage envelope is our bug, not the user's: RuntimeError, no JSON leak."""
+    with pytest.raises(RuntimeError, match="unreadable result"):
+        run_json_worker("tests.worker_support", {"mode": "garbage"}, timeout_sec=10)
+
+
+def test_worker_unknown_version_is_internal():
+    with pytest.raises(RuntimeError, match="unsupported result version"):
+        run_json_worker("tests.worker_support", {"mode": "version"}, timeout_sec=10)
+
+
 def test_worker_timeout_kills_the_child():
     with pytest.raises(WorkerTimeout) as excinfo:
         run_json_worker(

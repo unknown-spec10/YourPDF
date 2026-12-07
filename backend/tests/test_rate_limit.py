@@ -62,6 +62,31 @@ def test_window_expires(monkeypatch):
     assert rate_limit.is_limited("1.2.3.4") is False
 
 
+def test_other_endpoints_do_not_consume_the_unlock_window(client: TestClient):
+    """The limiter belongs to /unlock only: a bad target size must not lock the oracle out."""
+    for _ in range(rate_limit.MAX_FAILURES + 2):
+        response = client.post(
+            "/api/compress",
+            files={"file": ("a.pdf", _protected_pdf(), "application/pdf")},
+            data={"quality": "low", "target_kb": "5"},
+        )
+        assert response.status_code == 400
+
+    # The same client can still make a wrong-password attempt without a 429.
+    assert _attempt(client).status_code == 400
+
+
+def test_expired_windows_are_dropped_above_the_cap(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(rate_limit.time, "monotonic", lambda: now[0])
+    for index in range(1025):
+        rate_limit.record_failure(f"client-{index}")
+    assert len(rate_limit._failures) > 1024
+    now[0] += rate_limit.WINDOW_SECONDS + 1
+    rate_limit.record_failure("fresh")
+    assert len(rate_limit._failures) <= 1024
+
+
 def test_forwarded_for_uses_the_rightmost_entry():
     """The leftmost X-Forwarded-For entries are client-supplied and must not pick the key."""
 

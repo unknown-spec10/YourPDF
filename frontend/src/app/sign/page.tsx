@@ -447,6 +447,8 @@ function UploadStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
       setError('Signature image must be 5 MB or smaller.')
       return
     }
+    // Deliberately not useObjectUrl: this URL exists only until the image loads and is
+    // revoked in both onload and onerror below - it is not a mounted preview.
     const url = URL.createObjectURL(f)
     const img = new Image()
     img.onload = () => {

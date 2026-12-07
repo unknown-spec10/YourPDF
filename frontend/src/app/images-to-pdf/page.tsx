@@ -1,10 +1,11 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { ArrowDown, ArrowUp, FileImage, X } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useObjectUrlMap } from '@/hooks/useObjectUrlMap'
 import { outputFileName } from '@/lib/filenames'
 import { buildMultiFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
@@ -17,28 +18,9 @@ const imagesToPdfSubmitter = (files: File[]) =>
 export default function ImagesToPdfPage() {
   const [files, setFiles] = useState<File[]>([])
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
-  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({})
+  const previewUrls = useObjectUrlMap(files, (file, index) => `${file.name}-${index}`)
 
   const job = useFileJob<File[]>(imagesToPdfSubmitter)
-
-  // Real image thumbnails from object URLs (preview only, submit path unchanged)
-  useEffect(() => {
-    const urls: Record<string, string> = {}
-    files.forEach((file, index) => {
-      const key = `${file.name}-${index}`
-      urls[key] = URL.createObjectURL(file)
-    })
-    setPreviewUrls(urls)
-    return () => {
-      Object.values(urls).forEach((url) => {
-        try {
-          URL.revokeObjectURL(url)
-        } catch {
-          /* noop */
-        }
-      })
-    }
-  }, [files])
 
   const handleRemove = (index: number) => {
     setFiles((prev) => prev.filter((_, i) => i !== index))

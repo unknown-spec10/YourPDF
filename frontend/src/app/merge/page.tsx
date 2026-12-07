@@ -6,6 +6,7 @@ import { Layers, ArrowUp, ArrowDown, X, Plus, ZoomIn, FileText, ArrowLeftRight, 
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useObjectUrlMap } from '@/hooks/useObjectUrlMap'
 import { pdfPageCount, submitJob, buildMultiFileFormData } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { parsePageSpec } from '@/lib/pageRanges'
@@ -43,30 +44,15 @@ export default function MergePage() {
   const [mode, setMode] = useState<MergeMode>('simple')
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [fileKeys, setFileKeys] = useState<string[]>([])
-  const [fileUrls, setFileUrls] = useState<Record<string, string>>({})
+  // URLs follow the file list by key; the hook revokes a departed file's URL and everything
+  // on unmount, so no page-local revoke bookkeeping is needed.
+  const fileUrls = useObjectUrlMap(files, (_, index) => fileKeys[index])
   const [pageCounts, setPageCounts] = useState<Record<string, number>>({})
   const [blocks, setBlocks] = useState<SequenceBlock[]>([])
   const [addFileKey, setAddFileKey] = useState<string>('')
   const [zoom, setZoom] = useState<ZoomTarget | null>(null)
   const keyCounter = useRef(0)
   const blockCounter = useRef(0)
-  const urlsRef = useRef<Record<string, string>>({})
-  // Kept in an effect rather than assigned during render (React forbids the latter).
-  useEffect(() => {
-    urlsRef.current = fileUrls
-  }, [fileUrls])
-
-  useEffect(() => {
-    return () => {
-      Object.values(urlsRef.current).forEach((url) => {
-        try {
-          URL.revokeObjectURL(url)
-        } catch {
-          /* noop */
-        }
-      })
-    }
-  }, [])
 
   const {
     isSubmitting,
@@ -98,34 +84,18 @@ export default function MergePage() {
 
   const handleFileAccepted = (file: File) => {
     const key = `file-${Date.now()}-${keyCounter.current++}`
-    const url = URL.createObjectURL(file)
     setFiles((prev) => [...prev, file])
     setFileKeys((prev) => [...prev, key])
-    setFileUrls((prev) => ({ ...prev, [key]: url }))
     setBlocks((prev) => [...prev, { id: `block-${Date.now()}-${blockCounter.current++}`, fileKey: key, pages: 'all' }])
     fetchPageCount(file, key)
   }
 
   const handleRemove = (index: number) => {
     const key = fileKeys[index]
-    const url = key !== undefined ? fileUrls[key] : undefined
-    if (url) {
-      try {
-        URL.revokeObjectURL(url)
-      } catch {
-        /* noop */
-      }
-    }
     setFiles((prev) => prev.filter((_, i) => i !== index))
     setFileKeys((prev) => prev.filter((_, i) => i !== index))
     if (key !== undefined) {
       setBlocks((prev) => prev.filter((b) => b.fileKey !== key))
-      setFileUrls((prev) => {
-        if (!(key in prev)) return prev
-        const copy = { ...prev }
-        delete copy[key]
-        return copy
-      })
       setPageCounts((prev) => {
         if (!(key in prev)) return prev
         const copy = { ...prev }
@@ -211,30 +181,16 @@ export default function MergePage() {
     }
     const nextBlocks = blocks.filter((b) => b.id !== id)
     setBlocks(nextBlocks)
-    // Dropping the last block of a file drops the file itself,
-    // revoking its object URL just like removing the source file.
+    // Dropping the last block of a file drops the file itself; the URL map follows the
+    // file list, so removal here is just state (the hook revokes the URL).
     const stillUsed = nextBlocks.some((b) => b.fileKey === target.fileKey)
     if (!stillUsed) {
       const fileIndex = fileKeys.indexOf(target.fileKey)
       if (fileIndex >= 0) {
         const key = fileKeys[fileIndex]
-        const url = key !== undefined ? fileUrls[key] : undefined
-        if (url) {
-          try {
-            URL.revokeObjectURL(url)
-          } catch {
-            /* noop */
-          }
-        }
         setFiles((prev) => prev.filter((_, i) => i !== fileIndex))
         setFileKeys((prev) => prev.filter((_, i) => i !== fileIndex))
         if (key !== undefined) {
-          setFileUrls((prev) => {
-            if (!(key in prev)) return prev
-            const copy = { ...prev }
-            delete copy[key]
-            return copy
-          })
           setPageCounts((prev) => {
             if (!(key in prev)) return prev
             const copy = { ...prev }
@@ -343,16 +299,9 @@ export default function MergePage() {
   }
 
   const handleReset = () => {
-    Object.values(fileUrls).forEach((url) => {
-      try {
-        URL.revokeObjectURL(url)
-      } catch {
-        /* noop */
-      }
-    })
+    // Clearing the file list is enough: the URL map follows it and revokes the rest.
     setFiles([])
     setFileKeys([])
-    setFileUrls({})
     setPageCounts({})
     setBlocks([])
     setAddFileKey('')

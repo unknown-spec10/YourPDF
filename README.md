@@ -13,13 +13,15 @@ no result store and no storage bucket.
 
 | Limit | Value | Why |
 |---|---|---|
-| Total upload | **30 MB per request** (all files together) | The host rejects an HTTP/1.1 request above 32 MiB before the app runs, so the app enforces the same ceiling itself and explains it |
-| Text content | **5 MB per request** (Markdown/HTML editor text or a `.md`/`.html` upload) | Keeps one content-first job bounded before WeasyPrint allocates its layout trees |
-| Rendered output | **100 pages/slides per job** | Rasterising turns a small upload into a large download; 100 pages at 150 DPI is roughly 100–150 MB, built in memory before it streams |
-| Source pages | **300 pages per document** | Text-only tools (Markdown, compare, redact) inspect more pages than a rasteriser, but one page selection or merge plan is capped at the same number |
+| Total upload | **30 MB per request** (all files together) | The app refuses before the host's 32 MiB wall, with an explainable error |
+| Text content | **5 MB per request** (Markdown/HTML editor text or a `.md`/`.html` upload) | The editor is a form field, not a file |
+| Rendered output | **100 pages/slides per job** | Keeps a small PDF from producing a giant download |
+| Source pages | **300 pages per document** | Also caps one page selection or merge plan |
 
-Downloads are streamed (chunked), so a result can be much larger than the file that produced
-it. Non-navigable HTML/JSON responses still carry a length.
+Downloads are streamed (chunked), so a result can be much larger than its upload. The
+engineering rationale and every derived cap live in
+[`docs/architecture.md`](docs/architecture.md) §4-5; the platform trade-offs in
+[`docs/web-cloud-run.md`](docs/web-cloud-run.md) §2.
 
 ## Privacy
 

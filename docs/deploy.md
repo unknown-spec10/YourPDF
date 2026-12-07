@@ -77,14 +77,10 @@ gcloud run services remove-iam-policy-binding yourpdf-web \
   --member=allUsers --role=roles/run.invoker --quiet
 ```
 
-Why each flag: `--concurrency 1` because every tool shells out to single-threaded CPU work
-(Ghostscript, Tesseract, ocrmypdf, LibreOffice) and the platform default of 80 would thrash one
-vCPU and OOM `soffice`; `--timeout 900` is the outer bound and must exceed the app's own
-120-second OCR-cleanup workflow chain (the default `WORKFLOW_TIMEOUT_SEC` remains 60 for other
-chains).
-`--timeout 900` also stays above `SUBPROCESS_TIMEOUT` (600 s), the cap the in-process tools put on one
-external command; `--memory 4Gi` because `/tmp` is in-memory and counts against the limit; `--cpu-boost` and `--execution-environment
-gen2` cut cold start.
+Why each flag (full reasoning in [`docs/web-cloud-run.md`](web-cloud-run.md) §4):
+`--concurrency 1` because the tools shell out to single-threaded CPU work; `--timeout 900`
+exceeds both the 600 s in-process command cap and the 120 s OCR-cleanup workflow chain;
+`--memory 4Gi` because `/tmp` is in-memory; `--cpu-boost` and gen2 cut cold start.
 
 The worker-backed tools are different: `HEAVY_TASK_TIMEOUT_SEC=60` and
 `WORKFLOW_TIMEOUT_SEC=60` are their *whole-job* budget, because a spawned worker owns one

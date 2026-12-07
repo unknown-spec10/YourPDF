@@ -74,6 +74,9 @@ outlive the connection — a deliberate v2 with a known cost, not a workaround.
 
 ## 4. Sizing
 
+The limits themselves and their enforcement points are in
+[`architecture.md`](architecture.md) §4-5; this table is only the deployment knobs.
+
 | Knob | Value | Why |
 |---|---|---|
 | CPU / memory | 2 vCPU / 4 GiB | `soffice`, `ocrmypdf` and PyMuPDF workers are memory-hungry |

@@ -100,7 +100,7 @@ same base image if a dependency changes.
 - **5 MB of editor text** for `markdown-to-pdf` / `html-to-pdf` (`_web_content` in
   `routers/pdf.py`, and again in the worker). Larger content answers **413**.
 - The upload and render caps are `0`-disablable via env for local experiments; production sets
-  30/100. The 5 MB text cap is fixed.
+  30/100. The 5 MB text cap is fixed. Rationale and derived caps: `docs/architecture.md` §4-5.
 - **Request-shaped work is capped too, not only uploaded bytes.** One page selection may name at
   most the source-page cap of pages; a merge plan gets 200 blocks / 3000 output pages; an Office
   archive may unpack to at most 200 MB per part / 400 MB total / 4096 parts; an SVG's intrinsic

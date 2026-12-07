@@ -99,6 +99,11 @@ def parse_http_url(url: str, *, allow_remote: bool) -> HttpUrl:
         raise SsrfError("Resource URL has an invalid port.") from exc
     if not (1 <= port <= 65535):
         raise SsrfError("Resource URL has an invalid port.")
+    if port not in (80, 443):
+        # Any port turned the image fetcher into a slow port-scanning oracle against
+        # arbitrary public hosts from this instance's egress address. Web images live on
+        # 80/443; anything else is refused with a message that says so.
+        raise SsrfError("Image URLs must use port 80 or 443.")
 
     try:
         ipaddress.ip_address(hostname)

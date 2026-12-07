@@ -44,7 +44,7 @@ _MESSAGES: dict[str, str] = {
     ALREADY_OPTIMIZED: "This PDF is already optimized; original file returned.",
     IMAGE_ALREADY_OPTIMIZED: "This image is already optimized at this level; the original file was returned.",
     TARGET_ALREADY_MET: "The file is already at or below the target size; original returned.",
-    TARGET_NOT_REACHED: "The target size could not be reached; the smallest result is returned.",
+    TARGET_NOT_REACHED: "The target size could not be reached; the closest result is returned.",
     COMPARE_TIMED_OUT: "Comparison stopped early; showing partial results.",
     COMPARE_TRUNCATED: "Some change highlights were omitted because there were too many.",
     PII_SCAN_TIMED_OUT: "PII scan stopped early; showing partial results.",

@@ -239,6 +239,9 @@ def _normalize_step(step: Any, index: int) -> dict:
 
 def validate_steps(raw: str | list | None) -> list[dict]:
     """Parse and validate the step array. Raises InvalidRequest (400) on any violation."""
+    if raw is None:
+        # An omitted field is a missing step, not a malformed array: say what to do.
+        _fail("Add at least one workflow step.")
     if isinstance(raw, str):
         if not raw.strip():
             _fail("Add at least one workflow step.")

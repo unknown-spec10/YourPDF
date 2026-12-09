@@ -152,19 +152,22 @@ def _overlaps(start: int, end: int, occupied: list[tuple[int, int]]) -> bool:
     return any(start < other_end and end > other_start for other_start, other_end in occupied)
 
 
-def _paragraph_spans(text: str):
-    """Yield (offset, chunk) split on blank lines.
+def _trim_at_line_break(text: str, start: int, end: int, drop: set[str], validate) -> int:
+    """Stop a numeric match at a line break once it already validates.
 
-    A wrapped line continues a number; a new paragraph does not. Without this split a
-    separator-dropped match runs from a phone number straight into the first character of
-    the next heading ("+91 98300 45671" + "1. Summary" reads as ...6711), which puts a
-    one-character redaction box on an unrelated line.
+    Matching runs on text with separators (including newlines) removed, so a phone number at
+    the end of a line absorbs the first digit of the next one ("...45671" + "1. Summary"
+    reads as a 13-digit run) and paints a box on a heading. Trimming at the break keeps
+    genuinely wrapped numbers — a card split over two lines is still invalid at the break and
+    is allowed to continue.
     """
-    start = 0
-    for match in re.finditer(r"\n[ \t]*\n", text):
-        yield start, text[start:match.start()]
-        start = match.end()
-    yield start, text[start:]
+    for index in range(start, end):
+        if text[index] != "\n":
+            continue
+        prefix = "".join(char for char in text[start:index] if char not in drop)
+        if prefix and validate(prefix):
+            return index
+    return end
 
 
 def _find_normalized(
@@ -174,18 +177,19 @@ def _find_normalized(
     validate,
     limit: int = 0,
 ) -> list[tuple[int, int]]:
+    normalized, index_map = normalize_with_map(text, drop)
     found: list[tuple[int, int]] = []
-    for offset, chunk in _paragraph_spans(text):
-        normalized, index_map = normalize_with_map(chunk, drop)
-        for match in pattern.finditer(normalized):
-            value = normalized[match.start():match.end()]
-            if not validate(value):
-                continue
-            original_start = offset + index_map[match.start()]
-            original_end = offset + index_map[match.end() - 1] + 1
-            found.append((original_start, original_end))
-            if limit and len(found) >= limit:
-                return found
+    for match in pattern.finditer(normalized):
+        value = normalized[match.start():match.end()]
+        if not validate(value):
+            continue
+        original_start = index_map[match.start()]
+        original_end = index_map[match.end() - 1] + 1
+        found.append(
+            (original_start, _trim_at_line_break(text, original_start, original_end, drop, validate))
+        )
+        if limit and len(found) >= limit:
+            break
     return found
 
 

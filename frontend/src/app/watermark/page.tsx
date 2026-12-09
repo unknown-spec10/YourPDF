@@ -8,7 +8,7 @@ import ResultCompare from '@/components/compare/ResultCompare'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
-import { formatBytes } from '@/lib/format'
+import { formatBytes, formatPages, pluralize } from '@/lib/format'
 import { pdfPageCount, submitJob, buildSingleFileFormData } from '@/lib/api'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { parsePageSpec } from '@/lib/pageRanges'
@@ -129,7 +129,7 @@ export default function WatermarkPage() {
         onReset={handleReset}
         onRetry={reset}
         fileMeta={`${text ? `“${text.slice(0, 24)}”` : 'no watermark text'}${
-          numPages !== null ? ` · ${numPages} pages` : ' · reading…'
+          numPages !== null ? ` · ${formatPages(numPages)}` : ' · reading…'
         } · ${isPagesAll ? 'stamping all' : `${selectedPages.size} selected`}`}
         job={job}
         validationError={formError}
@@ -169,7 +169,7 @@ export default function WatermarkPage() {
             <div className="flex flex-col gap-1.5 min-w-0">
               <label htmlFor="watermark-pages" className="flex items-baseline justify-between gap-2 text-[13px] font-semibold">
                 <span>Pages to stamp</span>
-                <span className="text-xs text-muted font-normal">{numPages !== null ? `${numPages} pages` : 'e.g. all or 1-3, 5'}</span>
+                <span className="text-xs text-muted font-normal">{numPages !== null ? formatPages(numPages) : 'e.g. all or 1-3, 5'}</span>
               </label>
               <input
                 id="watermark-pages"
@@ -184,7 +184,7 @@ export default function WatermarkPage() {
               </p>
               {numPages !== null && pagesTrimmed !== '' && !pagesValid && (
                 <p className="text-xs text-danger leading-relaxed">
-                  {parsedPages.error ?? `No valid pages selected. Check the range against this file's ${numPages} pages.`}
+                  {parsedPages.error ?? `No valid pages selected. Check the range against this file's ${pluralize(numPages, 'page')}.`}
                 </p>
               )}
             </div>
@@ -264,7 +264,7 @@ export default function WatermarkPage() {
           </>
         }
         preview={{
-          title: `02 — Watermark preview · ${isPagesAll ? (numPages !== null ? `all ${numPages} pages` : 'all pages') : `${selectedPages.size} page${selectedPages.size === 1 ? '' : 's'}`}`,
+          title: `02 — Watermark preview · ${isPagesAll ? (numPages !== null ? `all ${formatPages(numPages)}` : 'all pages') : pluralize(selectedPages.size, 'page')}`,
           aside: `${color} · ${Math.round(opacity * 100)}% · ${rotation}° · ${fontSize}pt`,
           children: (
             <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
@@ -307,7 +307,7 @@ export default function WatermarkPage() {
               <p className="mt-2.5 text-center text-xs text-muted max-w-[40ch]">
                 {text
                   ? isPagesAll
-                    ? `Showing live overlay. Output PDF will be stamped on all ${numPages ?? ''} pages${numPages ? '' : ''}.`.replace('  ', ' ')
+                    ? `Showing live overlay. Output PDF will be stamped on all ${numPages !== null ? pluralize(numPages, 'page') : '…'}.`
                     : `Showing live overlay. Output PDF will be stamped on ${selectedPages.size} page${selectedPages.size === 1 ? '' : 's'} (${[...selectedPages].sort((a, b) => a - b).slice(0, 8).join(', ')}${selectedPages.size > 8 ? ', …' : ''}).`
                   : 'Type watermark text to preview the overlay here.'}
               </p>

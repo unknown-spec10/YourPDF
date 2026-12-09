@@ -16,6 +16,7 @@ import {
   PreviewOverflowTile,
 } from '@/components/tool/PreviewPane'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { formatPages } from '@/lib/format'
 
 type OrganizeArgs = { file: File; page_order: string }
 
@@ -139,7 +140,7 @@ export default function OrganizePage() {
         onFileAccepted={setFile}
         onReset={handleReset}
         onRetry={job.reset}
-        fileMeta={`${numPages !== null ? `${numPages} pages` : 'reading…'}${
+        fileMeta={`${numPages !== null ? formatPages(numPages) : 'reading…'}${
           parsedSequence.length > 0 ? ` · ${parsedSequence.length} in output` : ''
         }`}
         job={job}
@@ -175,7 +176,7 @@ export default function OrganizePage() {
         }
         preview={{
           title: 'Reorganized flow',
-          aside: numPages !== null ? `${parsedSequence.length} pages` : undefined,
+          aside: numPages !== null ? formatPages(parsedSequence.length) : undefined,
           children: (
             <div className={PREVIEW_PANE_CLASS}>
               {parsedSequence.length > 0 ? (

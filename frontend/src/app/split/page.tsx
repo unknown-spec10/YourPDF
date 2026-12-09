@@ -16,6 +16,7 @@ import {
   PreviewOverflowTile,
 } from '@/components/tool/PreviewPane'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { formatPages, pluralize } from '@/lib/format'
 
 type SplitArgs = { file: File; mode: string; pages_spec: string }
 
@@ -206,7 +207,7 @@ export default function SplitPage() {
         onFileAccepted={setFile}
         onReset={handleReset}
         onRetry={reset}
-        fileMeta={`${numPages !== null ? `${numPages} pages` : 'reading…'}${
+        fileMeta={`${numPages !== null ? formatPages(numPages) : 'reading…'}${
           mode === 'custom' && selectedPages.size > 0 ? ` · ${selectedPages.size} selected` : ''
         }`}
         job={job}
@@ -287,8 +288,8 @@ export default function SplitPage() {
           aside:
             numPages !== null
               ? mode === 'custom'
-                ? `${selectedPagesList.length} pages`
-                : `${numPages} files`
+                ? formatPages(selectedPagesList.length)
+                : pluralize(numPages, 'file')
               : undefined,
           children: (
             <div className={PREVIEW_PANE_CLASS}>

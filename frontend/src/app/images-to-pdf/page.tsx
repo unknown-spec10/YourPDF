@@ -8,7 +8,7 @@ import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrlMap } from '@/hooks/useObjectUrlMap'
 import { outputFileName } from '@/lib/filenames'
 import { buildMultiFileFormData, submitJob } from '@/lib/api'
-import { formatBytes } from '@/lib/format'
+import { formatBytes, formatPages } from '@/lib/format'
 import { MAX_TOTAL_UPLOAD_MB } from '@/lib/limits'
 import { IMAGES_TO_PDF_ACCEPT } from '@/lib/uploads'
 
@@ -97,7 +97,7 @@ export default function ImagesToPdfPage() {
         }
         preview={{
           title: 'Page order',
-          aside: `${files.length} pages`,
+          aside: formatPages(files.length),
           children: (
             <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[420px] max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden">
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">

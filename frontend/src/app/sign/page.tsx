@@ -19,7 +19,7 @@ import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import ResultCompare from '@/components/compare/ResultCompare'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
-import { formatBytes } from '@/lib/format'
+import { formatBytes, formatPages, pluralize } from '@/lib/format'
 import { pdfPageCount, submitJob, API_URL, resolveApiPath, apiKeyHeaders } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
@@ -850,7 +850,7 @@ export default function SignPage() {
         }}
         onReset={handleReset}
         onRetry={reset}
-        fileMeta={`${numPages !== null ? `${numPages} pages` : 'reading…'} · ${isPagesAll ? 'signing all' : `${selectedPages.size} selected`}`}
+        fileMeta={`${numPages !== null ? formatPages(numPages) : 'reading…'} · ${isPagesAll ? 'signing all' : `${selectedPages.size} selected`}`}
         job={job}
         validationError={formError}
         onSubmit={handleSubmit}
@@ -951,7 +951,7 @@ export default function SignPage() {
                 <span className="text-xs text-muted font-normal">
                   {numPages !== null
                     ? isPagesAll
-                      ? `${numPages} pages`
+                      ? formatPages(numPages)
                       : `${selectedPages.size} of ${numPages}`
                     : 'e.g. all or 1-3, 5'}
                 </span>
@@ -1257,7 +1257,7 @@ export default function SignPage() {
               )}
               <p className="mt-2.5 text-center text-xs text-muted max-w-[52ch]">
                 {isPagesAll
-                  ? `The signature will be stamped on all ${numPages ?? '…'} pages at this exact position.`
+                  ? `The signature will be stamped on all ${numPages !== null ? pluralize(numPages, 'page') : '…'} at this exact position.`
                   : `The signature will be stamped on ${selectedPages.size} page${selectedPages.size === 1 ? '' : 's'} at this exact position.`}{' '}
                 Drag the box to move it.
               </p>

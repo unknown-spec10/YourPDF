@@ -10,6 +10,7 @@ import { MAX_RENDER_PAGES } from '@/lib/limits'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { formatPages } from '@/lib/format'
 
 type PdfToImagesArgs = { file: File; format: string; dpi: number; pages: string }
 
@@ -126,7 +127,7 @@ export default function PdfToImagesPage() {
                     {countingPages
                       ? 'counting…'
                       : pageCount !== null
-                        ? `${pageCount} pages`
+                        ? formatPages(pageCount)
                         : `up to ${MAX_RENDER_PAGES} per job`}
                   </span>
                 </span>

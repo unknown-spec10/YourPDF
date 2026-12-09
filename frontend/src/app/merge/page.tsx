@@ -10,7 +10,7 @@ import { useObjectUrlMap } from '@/hooks/useObjectUrlMap'
 import { pdfPageCount, submitJob, buildMultiFileFormData } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { parsePageSpec } from '@/lib/pageRanges'
-import { formatBytes } from '@/lib/format'
+import { formatBytes, formatPages } from '@/lib/format'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { PREVIEW_TILE_LIMIT, PreviewOverflowTile } from '@/components/tool/PreviewPane'
@@ -349,7 +349,7 @@ export default function MergePage() {
       fileUrl: url,
       page: 1,
       title: files[index]?.name ?? `File ${index + 1}`,
-      subtitle: total !== undefined ? `First page · ${total} pages total` : 'First page preview',
+      subtitle: total !== undefined ? `First page · ${formatPages(total)} total` : 'First page preview',
     })
   }
 
@@ -381,7 +381,7 @@ export default function MergePage() {
         onReset={handleReset}
         onRetry={reset}
         fileMeta={`${files.length} PDF${files.length === 1 ? '' : 's'} · ${
-          mode === 'custom' ? `${totalOutputPages} pages planned` : 'whole files'
+          mode === 'custom' ? `${formatPages(totalOutputPages)} planned` : 'whole files'
         }`}
         job={jobState}
         validationError={formError}
@@ -458,7 +458,7 @@ export default function MergePage() {
                               </div>
                               <div className="mt-1.5 flex flex-wrap items-center gap-2">
                                 <span className="inline-flex items-center rounded-full bg-accent/10 border border-accent/20 px-2.5 py-0.5 text-xs font-bold text-accent">
-                                  {total !== undefined ? `${total} pages` : 'Reading pages…'}
+                                  {total !== undefined ? formatPages(total) : 'Reading pages…'}
                                 </span>
                                 {file && <span className="text-xs text-muted">{formatBytes(file.size)}</span>}
                               </div>
@@ -475,7 +475,7 @@ export default function MergePage() {
                               className={`min-w-0 flex-1 h-9 px-2.5 rounded-lg border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm ${invalid ? 'border-danger' : 'border-border'}`}
                             />
                             <p className={`text-xs font-semibold shrink-0 ${invalid ? 'text-danger' : 'text-muted'}`}>
-                              {parsed.valid ? `${parsed.pages.length} pages` : 'Invalid'}
+                              {parsed.valid ? formatPages(parsed.pages.length) : 'Invalid'}
                             </p>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <button
@@ -596,7 +596,7 @@ export default function MergePage() {
                                 </div>
                                 <div className="mt-1.5 flex flex-wrap items-center gap-2">
                                   <span className="inline-flex items-center rounded-full bg-accent/10 border border-accent/20 px-2.5 py-0.5 text-xs font-bold text-accent">
-                                    {total !== undefined ? `${total} pages` : 'Reading pages…'}
+                                    {total !== undefined ? formatPages(total) : 'Reading pages…'}
                                   </span>
                                   <span className="text-xs text-muted">{formatBytes(file.size)}</span>
                                   <span className="text-xs font-semibold text-muted">Whole file · all pages</span>
@@ -675,7 +675,7 @@ export default function MergePage() {
                         <div className="flex items-center justify-between gap-2">
                           <p className="text-xs font-bold uppercase tracking-wider text-muted">Live output</p>
                           <p className="text-xs font-semibold text-accent">
-                            {countsLoading ? 'Reading…' : outputTiles.length > 0 ? `${outputTiles.length} pages` : 'No pages yet'}
+                            {countsLoading ? 'Reading…' : outputTiles.length > 0 ? formatPages(outputTiles.length) : 'No pages yet'}
                           </p>
                         </div>
                         <div className="flex flex-col gap-2 sm:gap-3 rounded-xl border border-card-border bg-surface p-3 sm:p-4 lg:border-0 lg:bg-transparent lg:p-0">
@@ -756,7 +756,7 @@ export default function MergePage() {
                   {isSubmitting
                     ? 'Initializing...'
                     : mode === 'custom'
-                      ? `Merge sequence (${totalOutputPages} pages)`
+                      ? `Merge sequence (${formatPages(totalOutputPages)})`
                       : `Merge ${files.length} ${files.length === 1 ? 'PDF' : 'PDFs'}`}
                 </button>
                 {files.length < 2 && (

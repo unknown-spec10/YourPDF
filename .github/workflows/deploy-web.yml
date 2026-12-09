@@ -91,6 +91,9 @@ jobs:
 
       - name: Build and push
         id: build
+        # NEXT_PUBLIC_IAP_ENABLED is "0" because IAP is off on the service (public, no Google
+        # sign-in). With it on "1", the header renders a "Switch account" link next to a hero
+        # that promises "No account". Set it back to "1" only when IAP is re-enabled.
         # --provenance=false --sbom=false are load-bearing: a default buildx push produces
         # an OCI index with an attestation entry, and Cloud Run's mirror.gcr.io rejects that
         # layout with a misleading "Image '...' not found". These flags force a plain Docker
@@ -101,7 +104,7 @@ jobs:
             --provenance=false \
             --sbom=false \
             --build-arg NEXT_PUBLIC_SITE_URL="${{ vars.PUBLIC_SITE_URL }}" \
-            --build-arg NEXT_PUBLIC_IAP_ENABLED="1" \
+            --build-arg NEXT_PUBLIC_IAP_ENABLED="0" \
             -f web/Dockerfile \
             -t "$IMAGE_REPO:latest" \
             --push .

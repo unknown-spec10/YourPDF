@@ -152,6 +152,21 @@ def _overlaps(start: int, end: int, occupied: list[tuple[int, int]]) -> bool:
     return any(start < other_end and end > other_start for other_start, other_end in occupied)
 
 
+def _paragraph_spans(text: str):
+    """Yield (offset, chunk) split on blank lines.
+
+    A wrapped line continues a number; a new paragraph does not. Without this split a
+    separator-dropped match runs from a phone number straight into the first character of
+    the next heading ("+91 98300 45671" + "1. Summary" reads as ...6711), which puts a
+    one-character redaction box on an unrelated line.
+    """
+    start = 0
+    for match in re.finditer(r"\n[ \t]*\n", text):
+        yield start, text[start:match.start()]
+        start = match.end()
+    yield start, text[start:]
+
+
 def _find_normalized(
     text: str,
     pattern: re.Pattern[str],
@@ -159,17 +174,18 @@ def _find_normalized(
     validate,
     limit: int = 0,
 ) -> list[tuple[int, int]]:
-    normalized, index_map = normalize_with_map(text, drop)
     found: list[tuple[int, int]] = []
-    for match in pattern.finditer(normalized):
-        value = normalized[match.start():match.end()]
-        if not validate(value):
-            continue
-        original_start = index_map[match.start()]
-        original_end = index_map[match.end() - 1] + 1
-        found.append((original_start, original_end))
-        if limit and len(found) >= limit:
-            break
+    for offset, chunk in _paragraph_spans(text):
+        normalized, index_map = normalize_with_map(chunk, drop)
+        for match in pattern.finditer(normalized):
+            value = normalized[match.start():match.end()]
+            if not validate(value):
+                continue
+            original_start = offset + index_map[match.start()]
+            original_end = offset + index_map[match.end() - 1] + 1
+            found.append((original_start, original_end))
+            if limit and len(found) >= limit:
+                return found
     return found
 
 

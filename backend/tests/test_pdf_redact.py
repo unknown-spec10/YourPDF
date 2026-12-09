@@ -151,6 +151,18 @@ def test_multi_line_numeric_match_returns_one_rect_per_line():
     assert len(rects) == 2
 
 
+def test_numeric_match_stops_at_a_paragraph_break():
+    # A blank line ends the number: without that boundary the 13-digit run reaches into
+    # the "1" of the next heading and paints a box on a line the value never touched.
+    page = _flat("Contact +91 98300 45671\n\n1. Summary\nbody text")
+    matches, _ = find_matches(page, ["phone"], [])
+    assert len(matches) == 1
+    assert page.text[matches[0].start:matches[0].end] == "+91 98300 45671"
+    rects, _ = rects_for_range(page, matches[0].start, matches[0].end, 600, 800)
+    assert len(rects) == 1
+
+
+
 def test_match_cap_marks_truncated():
     page = _flat("a@example.com b@example.com")
     matches, truncated = find_matches(page, ["email"], [], max_matches=1)

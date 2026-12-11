@@ -27,12 +27,24 @@ import {
 
 export type ToolTone = 'organize' | 'convert' | 'security'
 
+export type ToolCategory = 'pdf' | 'image' | 'office'
+
 export interface Tool {
   name: string
   description: string
   href: string
   tone: ToolTone
   icon: ComponentType<{ className?: string }>
+}
+
+export interface HomepageSuite {
+  id: ToolCategory
+  title: string
+  shortLabel: string
+  description: string
+  href: `/tools?category=${ToolCategory}`
+  toolCount: number
+  featuredTools: Tool[]
 }
 
 export const PDF_TOOLS: Tool[] = [
@@ -292,3 +304,54 @@ export const CHAIN_TARGETS = [
 ] as const
 
 export const TOOL_COUNT = TOOLS.length
+
+function pickTools(catalog: Tool[], hrefs: readonly string[]): Tool[] {
+  const byHref = new Map(catalog.map((tool) => [tool.href, tool]))
+  return hrefs.map((href) => {
+    const tool = byHref.get(href)
+    if (!tool) {
+      throw new Error(`Homepage showcase references unknown tool route: ${href}`)
+    }
+    return tool
+  })
+}
+
+export const HOMEPAGE_SUITES: HomepageSuite[] = [
+  {
+    id: 'pdf',
+    title: 'PDF Suite',
+    shortLabel: 'PDF',
+    description: 'Organize, convert, redact, and sign PDFs.',
+    href: '/tools?category=pdf',
+    toolCount: PDF_TOOLS.length,
+    featuredTools: pickTools(PDF_TOOLS, ['/merge', '/redact', '/sign', '/compare']),
+  },
+  {
+    id: 'image',
+    title: 'Image Suite',
+    shortLabel: 'Image',
+    description: 'Compress, resize, crop, and convert images.',
+    href: '/tools?category=image',
+    toolCount: IMAGE_TOOLS.length,
+    featuredTools: pickTools(IMAGE_TOOLS, [
+      '/compress-image',
+      '/resize-image',
+      '/crop-image',
+      '/convert-image',
+    ]),
+  },
+  {
+    id: 'office',
+    title: 'Office Suite',
+    shortLabel: 'Office',
+    description: 'Merge and convert Word and PowerPoint files.',
+    href: '/tools?category=office',
+    toolCount: OFFICE_TOOLS.length,
+    featuredTools: pickTools(OFFICE_TOOLS, [
+      '/merge-docx',
+      '/pptx-to-pdf',
+      '/docx-to-images',
+      '/merge-pptx',
+    ]),
+  },
+]

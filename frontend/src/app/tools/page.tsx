@@ -1,22 +1,40 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { motion, AnimatePresence } from 'framer-motion'
 import { stashFile } from '@/lib/handoff'
-import { IMAGE_TOOLS, OFFICE_TOOLS, PDF_TOOLS } from '@/lib/tools'
+import { IMAGE_TOOLS, OFFICE_TOOLS, PDF_TOOLS, type ToolCategory } from '@/lib/tools'
 import { ArrowRight, File, Image as ImageIcon, Presentation, Search } from 'lucide-react'
 
-type Category = 'pdf' | 'image' | 'office'
+const CATEGORY_LABEL: Record<ToolCategory, string> = { pdf: 'PDF', image: 'image', office: 'Office' }
 
-const CATEGORY_LABEL: Record<Category, string> = { pdf: 'PDF', image: 'image', office: 'Office' }
+function parseCategoryParam(value: string | null): ToolCategory | null {
+  const normalized = value?.trim().toLowerCase()
+  if (normalized === 'pdf' || normalized === 'image' || normalized === 'office') {
+    return normalized
+  }
+  return null
+}
 
 export default function ToolsPage() {
-  const [activeCategory, setActiveCategory] = useState<Category>('pdf')
+  const [activeCategory, setActiveCategory] = useState<ToolCategory>('pdf')
   const [query, setQuery] = useState('')
   const [dropTarget, setDropTarget] = useState<string | null>(null)
   const router = useRouter()
+
+  useEffect(() => {
+    const syncCategoryFromUrl = () => {
+      const category = parseCategoryParam(new URLSearchParams(window.location.search).get('category'))
+      if (category) {
+        setActiveCategory(category)
+      }
+    }
+    syncCategoryFromUrl()
+    window.addEventListener('popstate', syncCategoryFromUrl)
+    return () => window.removeEventListener('popstate', syncCategoryFromUrl)
+  }, [])
 
   const containerVariants = {
     hidden: { opacity: 0 },
@@ -33,7 +51,7 @@ export default function ToolsPage() {
     show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: 'easeOut' as const } },
   }
 
-  const categories: { id: Category; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  const categories: { id: ToolCategory; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'pdf', label: 'PDF', icon: File },
     { id: 'image', label: 'Image', icon: ImageIcon },
     { id: 'office', label: 'Office', icon: Presentation },

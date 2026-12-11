@@ -101,9 +101,10 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> bytes:
         return data
     if tool == "ocr":
         # The workflow worker is already a child process, so run the enhancement engine
-        # directly instead of spawning a second worker. `--skip-text` keeps preserved digital
-        # pages from tripping ocrmypdf, and the lossless output flags preserve the cleaned
-        # raster before recognition.
+        # directly instead of spawning a second worker. Lossless output flags preserve the
+        # cleaned raster before recognition.
+        ocr_mode = str(options.get("ocr_mode", "skip"))
+        auto_rotate = bool(options.get("auto_rotate", False))
         if options.get("preprocess"):
             source = Path(input_path)
             enhanced_path = source.with_name(f"{source.stem}_enhanced.pdf")
@@ -134,6 +135,8 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> bytes:
                         language=options["language"],
                         original_filename=None,
                         lossless=True,
+                        ocr_mode=ocr_mode,
+                        auto_rotate=auto_rotate,
                     )
                     return data
                 data, _ = ocr_pdf_task(
@@ -141,6 +144,8 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> bytes:
                     language=options["language"],
                     original_filename=None,
                     lossless=True,
+                    ocr_mode=ocr_mode,
+                    auto_rotate=auto_rotate,
                 )
                 return data
             finally:
@@ -150,6 +155,8 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> bytes:
             language=options["language"],
             original_filename=None,
             lossless=True,
+            ocr_mode=ocr_mode,
+            auto_rotate=auto_rotate,
         )
         return data
     # Unreachable: `validate_steps` rejects an unknown tool before this runs.

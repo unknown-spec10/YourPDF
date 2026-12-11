@@ -149,4 +149,35 @@ describe('Custom Workflows page', () => {
 
     expect(merge?.disabled).toBe(true)
   })
+
+  it('forwards chosen OCR languages, mode, and auto-rotate in workflow steps', async () => {
+    render(<WorkflowsPage />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+    const langInput = await screen.findByLabelText('OCR language')
+    fireEvent.focus(langInput)
+    fireEvent.change(langInput, { target: { value: 'German' } })
+    fireEvent.click(await screen.findByRole('button', { name: /German/ }))
+
+    fireEvent.change(screen.getByLabelText('Workflow OCR mode'), {
+      target: { value: 'redo' },
+    })
+    fireEvent.click(screen.getByLabelText('Auto-rotate pages in workflow OCR'))
+
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    expect(JSON.parse(form.get('steps') as string)[0]).toEqual({
+      tool: 'ocr',
+      options: {
+        language: 'eng+deu',
+        preprocess: true,
+        ocr_mode: 'redo',
+        auto_rotate: true,
+      },
+    })
+  })
 })

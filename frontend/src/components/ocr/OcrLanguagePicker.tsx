@@ -1,0 +1,179 @@
+'use client'
+
+import { useMemo, useRef, useState } from 'react'
+import { X } from 'lucide-react'
+
+import {
+  MAX_OCR_LANGUAGES,
+  OCR_LANGUAGE_LABELS,
+  type OcrLanguageOption,
+} from '@/lib/ocr'
+
+export interface OcrLanguagePickerProps {
+  languages: readonly OcrLanguageOption[]
+  selected: readonly string[]
+  onChange: (next: string[]) => void
+  maxLanguages?: number
+  inputId?: string
+  ariaLabel?: string
+  compact?: boolean
+  showServerCount?: boolean
+}
+
+export default function OcrLanguagePicker({
+  languages,
+  selected,
+  onChange,
+  maxLanguages = MAX_OCR_LANGUAGES,
+  inputId = 'ocr-language-search',
+  ariaLabel = 'Add OCR language',
+  compact = false,
+  showServerCount = false,
+}: OcrLanguagePickerProps) {
+  const [query, setQuery] = useState('')
+  const [isOpen, setIsOpen] = useState(false)
+  const containerRef = useRef<HTMLDivElement>(null)
+
+  const labelMap = useMemo(
+    () => new Map(languages.map((item) => [item.code, item.label])),
+    [languages],
+  )
+
+  const selectedSet = useMemo(() => new Set(selected), [selected])
+  const atLimit = selected.length >= maxLanguages
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return languages.filter((item) => {
+      if (selectedSet.has(item.code)) return false
+      if (!q) return true
+      return (
+        item.label.toLowerCase().includes(q) ||
+        item.code.toLowerCase().includes(q)
+      )
+    })
+  }, [languages, selectedSet, query])
+
+  const addLanguage = (code: string) => {
+    if (selectedSet.has(code) || selected.length >= maxLanguages) return
+    onChange([...selected, code])
+    setQuery('')
+    if (selected.length + 1 >= maxLanguages) {
+      setIsOpen(false)
+    }
+  }
+
+  const removeLanguage = (code: string) => {
+    onChange(selected.filter((item) => item !== code))
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative"
+      onBlur={(event) => {
+        if (!containerRef.current?.contains(event.relatedTarget as Node | null)) {
+          setIsOpen(false)
+        }
+      }}
+    >
+      <div
+        className={`rounded-lg border border-border bg-surface transition-colors focus-within:border-accent ${
+          compact ? 'p-1.5' : 'p-2.5'
+        }`}
+      >
+        {selected.length > 0 && (
+          <div className={`flex flex-wrap items-center gap-1.5 ${compact ? 'mb-1' : 'mb-2'}`}>
+            {selected.map((code) => {
+              const label = labelMap.get(code) ?? OCR_LANGUAGE_LABELS[code] ?? code
+              return (
+                <span
+                  key={code}
+                  className="inline-flex items-center gap-1 rounded-md border border-accent-border bg-accent-subtle px-2 py-0.5 text-xs font-medium text-accent"
+                >
+                  <span>{label}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${label}`}
+                    onClick={() => removeLanguage(code)}
+                    className="rounded p-0.5 text-accent/80 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              )
+            })}
+          </div>
+        )}
+
+        <input
+          id={inputId}
+          type="text"
+          role="combobox"
+          aria-label={ariaLabel}
+          aria-expanded={isOpen && !atLimit}
+          aria-controls={`${inputId}-listbox`}
+          aria-autocomplete="list"
+          value={query}
+          disabled={atLimit}
+          placeholder={
+            atLimit
+              ? `Maximum ${maxLanguages} languages selected`
+              : `Add language (up to ${maxLanguages})...`
+          }
+          onFocus={() => {
+            if (!atLimit) setIsOpen(true)
+          }}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            if (!atLimit) setIsOpen(true)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && filtered.length > 0 && !atLimit) {
+              event.preventDefault()
+              addLanguage(filtered[0].code)
+            } else if (event.key === 'Escape') {
+              setIsOpen(false)
+            } else if (event.key === 'Backspace' && !query && selected.length > 0) {
+              removeLanguage(selected[selected.length - 1])
+            }
+          }}
+          className="w-full border-0 bg-transparent p-0 text-xs text-foreground placeholder:text-muted focus:ring-0 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+        />
+      </div>
+
+      {isOpen && !atLimit && (
+        <ul
+          id={`${inputId}-listbox`}
+          role="listbox"
+          aria-label="Available OCR languages"
+          className="absolute left-0 right-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-lg border border-border bg-surface py-1 shadow-md"
+        >
+          {filtered.length === 0 ? (
+            <li className="px-3 py-2 text-xs text-muted">No matching languages</li>
+          ) : (
+            filtered.map((item) => (
+              <li key={item.code} role="option" aria-selected={false}>
+                <button
+                  type="button"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => addLanguage(item.code)}
+                  className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-foreground hover:bg-surface-2 focus:bg-surface-2 focus:outline-none"
+                >
+                  <span>{item.label}</span>
+                  <span className="font-mono text-[11px] text-muted">{item.code}</span>
+                </button>
+              </li>
+            ))
+          )}
+        </ul>
+      )}
+
+      {showServerCount && (
+        <p className="mt-1.5 text-[11px] text-muted">
+          {languages.length} languages installed on server
+        </p>
+      )}
+    </div>
+  )
+}

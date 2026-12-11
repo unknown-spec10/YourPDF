@@ -13,7 +13,11 @@ from typing import Any
 from app.errors import InvalidRequest
 from app.limits import TARGET_KB_MAX, TARGET_KB_MIN
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
-from app.tasks.pdf.ocr_languages import validate_ocr_language
+from app.tasks.pdf.ocr_languages import (
+    validate_ocr_language,
+    validate_ocr_mode,
+    validate_ocr_output_format,
+)
 
 MAX_STEPS = 5
 MAX_STEPS_JSON = 20_000
@@ -196,6 +200,9 @@ def _normalize_step(step: Any, index: int) -> dict:
                 "remove_shadows",
                 "only_scanned_pages",
                 "dpi",
+                "ocr_mode",
+                "auto_rotate",
+                "output_format",
             },
             tool,
         )
@@ -206,6 +213,13 @@ def _normalize_step(step: Any, index: int) -> dict:
         preprocess = parse_bool(
             options.get("preprocess"), "ocr.preprocess", False, strict=True
         )
+        ocr_mode = validate_ocr_mode(options.get("ocr_mode"))
+        auto_rotate = parse_bool(
+            options.get("auto_rotate"), "ocr.auto_rotate", False, strict=True
+        )
+        output_format = validate_ocr_output_format(options.get("output_format"))
+        if output_format != "pdf":
+            _fail("ocr.output_format must be pdf in a workflow.")
         cleanup = parse_options(
             mode=options.get("mode"),
             deskew=options.get("deskew"),
@@ -219,6 +233,9 @@ def _normalize_step(step: Any, index: int) -> dict:
             "options": {
                 "language": language,
                 "preprocess": preprocess,
+                "ocr_mode": ocr_mode,
+                "auto_rotate": auto_rotate,
+                "output_format": output_format,
                 "mode": cleanup.mode,
                 "deskew": cleanup.deskew,
                 "remove_shadows": cleanup.remove_shadows,

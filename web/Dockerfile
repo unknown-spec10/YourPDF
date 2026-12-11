@@ -62,18 +62,19 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # found" while every Word path still works. fonts-liberation supplies the font the image
 # watermark loads by name; DejaVu covers LibreOffice's own rendering. WeasyPrint needs
 # Pango/Cairo, gdk-pixbuf for images, and the Noto text/mono fonts (fonts-noto-core includes
-# Devanagari and Bengali). Tesseract language packs add Hindi and Bengali OCR.
+# Devanagari and Bengali). TESSERACT_LANGS installs a curated tessdata_fast bundle covering
+# Latin, Cyrillic, Arabic, CJK, and Indic scripts; self-hosters can override it at build time.
 #
 # `qpdf` is deliberately absent: nothing shells out to the CLI, and pikepdf (ocrmypdf's engine)
 # bundles libqpdf. ocrmypdf's error text mentions `qpdf --decrypt` as advice to a human, not as
 # a dependency.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+ARG TESSERACT_LANGS="eng deu fra spa ita por nld pol ces rus ukr ara fas heb tur hin ben tam tel mar guj jpn kor chi_sim chi_tra vie tha ind"
+RUN TESS_PKGS=$(for lang in $TESSERACT_LANGS; do printf 'tesseract-ocr-%s ' "$(printf '%s' "$lang" | tr '_' '-')"; done) \
+    && apt-get update && apt-get install -y --no-install-recommends \
       ghostscript \
       poppler-utils \
       tesseract-ocr \
-      tesseract-ocr-eng \
-      tesseract-ocr-hin \
-      tesseract-ocr-ben \
+      $TESS_PKGS \
       libreoffice-writer-nogui \
       libreoffice-impress-nogui \
       fonts-liberation \
@@ -91,13 +92,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
     && fc-cache -f \
     # Documentation, the clip-art gallery, the document templates and the second copy of the
-    # LibreOffice registry are never read by a headless conversion. OSD data (11 MB) is only used
-    # for automatic page-rotation detection, which this app never asks for - verified by running
-    # the full smoke suite after removing each of these.
+    # LibreOffice registry are never read by a headless conversion. OSD data (osd.traineddata)
+    # is deliberately retained so ocrmypdf --rotate-pages works offline.
     && rm -rf /usr/share/doc/* /usr/share/man/* \
               /usr/lib/libreoffice/share/gallery /usr/lib/libreoffice/share/template \
               /usr/share/libreoffice \
-              /usr/share/tesseract-ocr/*/tessdata/osd.traineddata \
     && rm -rf /var/lib/apt/lists/*
 
 # The Linux-resolved lock: the Windows-era lock pinned pikepdf 10.7.3, which ocrmypdf 17 refuses

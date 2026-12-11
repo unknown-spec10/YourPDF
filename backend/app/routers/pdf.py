@@ -44,7 +44,12 @@ from app.tasks import (
 )
 from app.tasks.pdf.markdown.warnings import notice_for
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
-from app.tasks.pdf.ocr_languages import validate_ocr_language
+from app.tasks.pdf.ocr_languages import (
+    list_ocr_languages_payload,
+    validate_ocr_language,
+    validate_ocr_mode,
+    validate_ocr_output_format,
+)
 from app.tasks.pdf.redact.pii import parse_hex_color
 from app.tasks.pdf.redact.spec import parse_categories, parse_redactions
 from app.tasks.pdf.web_to_pdf import presets as web_presets
@@ -782,6 +787,11 @@ def sign_pdf(
     return file_response(data, download_name, headers=sig_headers)
 
 
+@router.get("/ocr/languages")
+def get_ocr_languages():
+    return list_ocr_languages_payload()
+
+
 @router.post("/ocr")
 def ocr_pdf(
     file: UploadFile = File(...),
@@ -792,15 +802,32 @@ def ocr_pdf(
     remove_shadows: str | None = Form(None),
     only_scanned_pages: str | None = Form(None),
     dpi: str | None = Form(None),
+    ocr_mode: str | None = Form(None),
+    auto_rotate: str | None = Form(None),
+    output_format: str | None = Form(None),
 ):
     language = validate_ocr_language(language)
+    resolved_ocr_mode = validate_ocr_mode(ocr_mode)
+    resolved_auto_rotate = parse_bool(auto_rotate, "auto_rotate", False)
+    resolved_output_format = validate_ocr_output_format(output_format)
     preprocess_scans = parse_bool(preprocess, "preprocess", False)
     validate_pdf_upload(file)
+
+    ocr_kwargs: dict[str, object] = {}
+    if resolved_ocr_mode != "skip":
+        ocr_kwargs["ocr_mode"] = resolved_ocr_mode
+    if resolved_auto_rotate:
+        ocr_kwargs["auto_rotate"] = resolved_auto_rotate
+    if resolved_output_format != "pdf":
+        ocr_kwargs["output_format"] = resolved_output_format
 
     relative_path = save_upload_file(file, ".pdf")
     if not preprocess_scans:
         data, download_name = ocr_pdf_task(
-            relative_path, language, original_filename=file.filename
+            relative_path,
+            language,
+            original_filename=file.filename,
+            **ocr_kwargs,
         )
         return file_response(data, download_name)
 
@@ -816,6 +843,7 @@ def ocr_pdf(
         language,
         original_filename=file.filename,
         options=cleanup_options,
+        **ocr_kwargs,
     )
     headers = {}
     if result.cleanup_applied:

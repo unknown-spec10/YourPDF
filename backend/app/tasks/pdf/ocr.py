@@ -28,8 +28,16 @@ from app.tasks.common import output_filename as output_name
 logger = logging.getLogger(__name__)
 
 from app.tasks.pdf.enhance_scan.spec import EnhanceOptions
-from app.tasks.pdf.ocr_languages import ensure_ocr_languages, validate_ocr_language
-
+from app.tasks.pdf.ocr_languages import (
+    DEFAULT_OCR_MODE,
+    DEFAULT_OCR_OUTPUT_FORMAT,
+    OCR_MODE_FLAGS,
+    OCR_OUTPUT_FORMATS,
+    ensure_ocr_languages,
+    validate_ocr_language,
+    validate_ocr_mode,
+    validate_ocr_output_format,
+)
 
 
 # ocrmypdf refuses some inputs for reasons the user can actually act on. Those deserve a 400
@@ -59,8 +67,7 @@ _OCR_USER_ERRORS: tuple[tuple[tuple[str, ...], str], ...] = (
             "failed to load language",
             "could not load any languages",
         ),
-        "The selected OCR language pack is not installed on this server. "
-        "Choose English, or use the server image that includes Hindi and Bengali packs.",
+        "The selected OCR language pack is not installed on this server.",
     ),
 )
 
@@ -106,15 +113,24 @@ def _ocr_command(
     language: str,
     *,
     lossless: bool = False,
+    ocr_mode: str = DEFAULT_OCR_MODE,
+    auto_rotate: bool = False,
+    sidecar_path: str | None = None,
 ) -> list[str]:
-    """Build the ocrmypdf argv from an already-validated language value.
+    """Build the ocrmypdf argv from already-validated parameters.
 
-    Workflow OCR runs after scan cleanup. ``--skip-text`` is mandatory there because the cleanup
-    intentionally preserves digital pages; without it ocrmypdf raises ``PriorOcrFoundError`` as
-    soon as it meets one. ``--output-type pdf --optimize 0`` prevents the enhanced scan images
-    from being recompressed before recognition.
+    ``ocr_mode`` maps to ``--skip-text`` (default), ``--force-ocr``, or ``--redo-ocr``.
+    ``auto_rotate`` adds ``--rotate-pages`` (using ``osd.traineddata``).
+    ``sidecar_path`` adds ``--sidecar <path>`` to emit UTF-8 plain text alongside the PDF.
+    ``--output-type pdf --optimize 0`` prevents enhanced scan images from being recompressed
+    before recognition.
     """
-    flags = ["--skip-text"]
+    mode = validate_ocr_mode(ocr_mode)
+    flags = [OCR_MODE_FLAGS[mode]]
+    if auto_rotate:
+        flags.append("--rotate-pages")
+    if sidecar_path:
+        flags.extend(["--sidecar", sidecar_path])
     if lossless:
         flags.extend(["--output-type", "pdf", "--optimize", "0"])
     return [
@@ -133,11 +149,23 @@ def _run_ocrmypdf(
     language: str = "eng",
     *,
     lossless: bool = False,
+    ocr_mode: str = DEFAULT_OCR_MODE,
+    auto_rotate: bool = False,
+    sidecar_path: str | None = None,
 ) -> None:
     """Run ocrmypdf on ``input_path`` into ``output_path`` and require the output file."""
     language = validate_ocr_language(language)
+    mode = validate_ocr_mode(ocr_mode)
     ensure_ocr_languages(language)
-    cmd = _ocr_command(input_path, output_path, language, lossless=lossless)
+    cmd = _ocr_command(
+        input_path,
+        output_path,
+        language,
+        lossless=lossless,
+        ocr_mode=mode,
+        auto_rotate=auto_rotate,
+        sidecar_path=sidecar_path,
+    )
     logger.info(f"Running OCR command: {' '.join(cmd)}")
     try:
         proc = run_tool(cmd, timeout=SUBPROCESS_TIMEOUT, check=False)
@@ -154,7 +182,8 @@ def _run_ocrmypdf(
         if reason:
             raise InvalidRequest(reason)
         raise Exception(_ocr_error_summary(tail))
-    if not os.path.exists(output_path):
+    expected_path = sidecar_path or output_path
+    if not os.path.exists(expected_path):
         tail = (proc.stderr or proc.stdout or "").strip()
         logger.error(f"OCR produced no output file. ocrmypdf said: {tail[-2000:]}")
         reason = _ocr_user_message(tail)
@@ -168,10 +197,22 @@ def ocr_pdf_task(
     original_filename: str = None,
     *,
     lossless: bool = False,
+    ocr_mode: str = DEFAULT_OCR_MODE,
+    auto_rotate: bool = False,
+    output_format: str = DEFAULT_OCR_OUTPUT_FORMAT,
 ) -> tuple[bytes, str]:
-    """Run OCR via ocrmypdf and return the processed PDF bytes."""
+    """Run OCR via ocrmypdf and return the processed PDF or UTF-8 plain text bytes."""
     language = validate_ocr_language(language)
-    logger.info(f"Starting OCR task for {file_path}. Language: {language}")
+    mode = validate_ocr_mode(ocr_mode)
+    fmt = validate_ocr_output_format(output_format)
+    logger.info(
+        "Starting OCR task for %s. Language: %s, mode: %s, auto_rotate: %s, format: %s",
+        file_path,
+        language,
+        mode,
+        auto_rotate,
+        fmt,
+    )
 
     file_path = resolve_path(file_path)
 
@@ -179,14 +220,27 @@ def ocr_pdf_task(
         raise FileNotFoundError(f"Input file not found: {file_path}")
 
     output_dir = os.path.dirname(file_path)
-    output_filename = f"ocr_{uuid.uuid4()}.pdf"
-    output_path = os.path.join(output_dir, output_filename)
+    run_id = uuid.uuid4()
+    output_path = os.path.join(output_dir, f"ocr_{run_id}.pdf")
+    sidecar_path = os.path.join(output_dir, f"ocr_{run_id}.txt") if fmt == "txt" else None
 
     try:
-        _run_ocrmypdf(file_path, output_path, language, lossless=lossless)
+        _run_ocrmypdf(
+            file_path,
+            output_path,
+            language,
+            lossless=lossless,
+            ocr_mode=mode,
+            auto_rotate=auto_rotate,
+            sidecar_path=sidecar_path,
+        )
 
-        data = read_bytes(output_path)
-        download_name = output_name("ocr", original_filename, extension=".pdf")
+        if fmt == "txt" and sidecar_path is not None:
+            data = read_bytes(sidecar_path)
+            download_name = output_name("ocr", original_filename, extension=".txt")
+        else:
+            data = read_bytes(output_path)
+            download_name = output_name("ocr", original_filename, extension=".pdf")
         return data, download_name
     except FileNotFoundError as e:
         logger.error(f"OCR could not run: {e!r} (executable={sys.executable!r})")
@@ -201,7 +255,7 @@ def ocr_pdf_task(
         logger.error(f"OCR task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path, output_path, sidecar_path or "")
 
 
 @dataclass(frozen=True)
@@ -223,6 +277,9 @@ def preprocess_ocr_task(
     original_filename: str = None,
     *,
     options: EnhanceOptions | None = None,
+    ocr_mode: str = DEFAULT_OCR_MODE,
+    auto_rotate: bool = False,
+    output_format: str = DEFAULT_OCR_OUTPUT_FORMAT,
 ) -> PreprocessedOcrResult:
     """Clean scanned pages, then run OCR with lossless page embedding.
 
@@ -231,6 +288,11 @@ def preprocess_ocr_task(
     """
     from app.tasks.pdf.enhance_scan.spec import default_ocr_options
     from app.tasks.pdf.enhance_scan.task import enhance_scan_task
+
+    language = validate_ocr_language(language)
+    mode = validate_ocr_mode(ocr_mode)
+    fmt = validate_ocr_output_format(output_format)
+    ensure_ocr_languages(language)
 
     resolved = resolve_path(file_path)
     enhanced_path = ""
@@ -261,6 +323,9 @@ def preprocess_ocr_task(
             language,
             original_filename=original_filename,
             lossless=True,
+            ocr_mode=mode,
+            auto_rotate=auto_rotate,
+            output_format=fmt,
         )
         if cleanup_skipped:
             return PreprocessedOcrResult(

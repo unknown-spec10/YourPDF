@@ -149,6 +149,7 @@ export default function CropImagePage() {
 
   const job = useFileJob<CropImageArgs>(cropImageSubmitter)
   const hasDimensions = naturalDimensions.width > 0 && naturalDimensions.height > 0
+  const hasEmptyField = Object.values(emptyFields).some(Boolean)
   const pixelRect = cropToPixelRect(crop, naturalDimensions)
 
   const handleFileAccepted = (nextFile: File) => {
@@ -226,7 +227,7 @@ export default function CropImagePage() {
 
   const handleSubmit = async () => {
     if (!file || !imgRef.current || !crop.width || !crop.height) return
-    if (!naturalDimensions.width || !naturalDimensions.height) return
+    if (!naturalDimensions.width || !naturalDimensions.height || hasEmptyField) return
 
     // Crop state uses '%' units, so convert percentages to natural pixels
     const { x: scaledX, y: scaledY, width: scaledW, height: scaledH } = cropToPixelRect(
@@ -272,7 +273,7 @@ export default function CropImagePage() {
       job={job}
       onSubmit={handleSubmit}
       submitLabel="Crop and save image"
-      submitDisabled={!hasDimensions || !crop.width || !crop.height}
+      submitDisabled={!hasDimensions || !crop.width || !crop.height || hasEmptyField}
       busyMessage="Cropping image on server..."
       doneTitle="Cropping complete"
       doneBody="Your cropped image is ready. Preview it below, then download."

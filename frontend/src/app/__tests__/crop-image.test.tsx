@@ -202,4 +202,25 @@ describe('CropImagePage single-pointer controls', () => {
     expect(form.get('width')).toBe('50')
     expect(form.get('height')).toBe('1')
   })
+
+  it('disables submit while a numeric field is cleared and restores the valid value on blur', async () => {
+    render(<CropImagePage />)
+    await uploadAndLoadImage(800, 600)
+
+    const widthInput = screen.getByLabelText('Width (px)')
+    const submitButton = screen.getByRole('button', { name: /Crop and save image/ })
+
+    expect(submitButton).not.toBeDisabled()
+
+    fireEvent.change(widthInput, { target: { value: '' } })
+    expect(widthInput).toHaveValue(null)
+    expect(submitButton).toBeDisabled()
+
+    fireEvent.click(submitButton)
+    expect(mocks.submitJob).not.toHaveBeenCalled()
+
+    fireEvent.blur(widthInput)
+    expect(widthInput).toHaveValue(640)
+    expect(submitButton).not.toBeDisabled()
+  })
 })

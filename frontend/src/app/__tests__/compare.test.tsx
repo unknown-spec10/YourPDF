@@ -24,17 +24,8 @@ vi.mock('@/components/pdf/usePdfDocument', () => ({
 }))
 
 vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
-  PdfPageCanvas: ({
-    pageIndex,
-    renderOverlay,
-  }: {
-    pageIndex: number
-    renderOverlay?: (pageIndex: number, width: number, height: number) => React.ReactNode
-  }) => (
-    <div data-testid={`page-${pageIndex}`}>
-      page {pageIndex + 1}
-      {renderOverlay?.(pageIndex, 595, 842)}
-    </div>
+  PdfPageCanvas: ({ pageIndex }: { pageIndex: number }) => (
+    <div data-testid={`page-${pageIndex}`}>page {pageIndex + 1}</div>
   ),
 }))
 
@@ -306,7 +297,7 @@ describe('Compare page', () => {
     })
   })
 
-  it('renders patterned removed vs solid added overlays and matching summary swatches', async () => {
+  it('uses flex min-h-0 scrollports instead of fixed viewport max-h caps across modes', async () => {
     const { container } = render(<ComparePage />)
 
     selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
@@ -314,30 +305,23 @@ describe('Compare page', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
 
     await screen.findByText('+2 added')
-    await screen.findAllByTestId('page-1')
+    await screen.findAllByTestId('page-0')
 
-    const addedSwatch = container.querySelector('.diff-added-swatch')
-    const removedSwatch = container.querySelector('.diff-removed-swatch')
-    expect(addedSwatch).toHaveAttribute('aria-hidden', 'true')
-    expect(addedSwatch).toHaveClass('border-solid', 'border-added-border', 'bg-added')
-    expect(removedSwatch).toHaveAttribute('aria-hidden', 'true')
-    expect(removedSwatch).toHaveClass('border-dashed', 'border-removed-border', 'bg-removed')
+    // Text Diff mode: scroller fills remaining flex height without fixed max-h-[68vh]
+    expect(container.querySelector('.max-h-\\[68vh\\]')).toBeNull()
+    const textScroller = container.querySelector('.min-h-0.flex-1.overflow-y-auto')
+    expect(textScroller).not.toBeNull()
 
-    const removedOverlay = container.querySelector('[data-diff-kind="removed"]')
-    const addedOverlay = container.querySelector('[data-diff-kind="added"]')
-    expect(removedOverlay).toHaveClass(
-      'diff-removed-overlay',
-      'pointer-events-none',
-      'border-dashed',
-      'border-removed-border',
-      'bg-removed',
-    )
-    expect(addedOverlay).toHaveClass(
-      'diff-added-overlay',
-      'pointer-events-none',
-      'border-solid',
-      'border-added-border',
-      'bg-added',
-    )
+    // Visual Diff mode: image pane fills remaining flex height without fixed max-h-[66vh]
+    fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
+    await screen.findByText('4.12% changed')
+    expect(container.querySelector('.max-h-\\[66vh\\]')).toBeNull()
+    const visualScroller = container.querySelector('.min-h-0.flex-1.overflow-auto')
+    expect(visualScroller).not.toBeNull()
+
+    // Slider mode: wrapper owns min-h-0 flex-1 overflow-y-auto
+    fireEvent.click(screen.getByRole('button', { name: /Slider/ }))
+    const slider = await screen.findByTestId('pdf-slider')
+    expect(slider.parentElement).toHaveClass('min-h-0', 'flex-1', 'overflow-y-auto')
   })
 })

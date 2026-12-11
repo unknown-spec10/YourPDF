@@ -226,8 +226,7 @@ export default function ComparePage() {
         {(diffsA.get(pageIndex) ?? []).map((rect, index) => (
           <div
             key={index}
-            data-diff-kind="removed"
-            className="diff-removed-overlay pointer-events-none absolute rounded-[2px] border-[1.5px] border-dashed border-removed-border bg-removed"
+            className="absolute border-[1.5px] border-removed bg-removed"
             style={rectStyle(rect)}
           />
         ))}
@@ -242,8 +241,7 @@ export default function ComparePage() {
         {(diffsB.get(pageIndex) ?? []).map((rect, index) => (
           <div
             key={index}
-            data-diff-kind="added"
-            className="diff-added-overlay pointer-events-none absolute rounded-[2px] border-[1.5px] border-solid border-added-border bg-added"
+            className="absolute border-[1.5px] border-added bg-added"
             style={rectStyle(rect)}
           />
         ))}
@@ -556,21 +554,9 @@ export default function ComparePage() {
       {result && (
         <div className="flex min-h-0 flex-1 flex-col gap-3">
           <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-xl border border-card-border bg-surface px-3 py-2 shadow-sm">
-            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-success">
-                <span
-                  aria-hidden="true"
-                  className="diff-added-swatch inline-block h-3.5 w-3.5 shrink-0 rounded-[2px] border border-solid border-added-border bg-added"
-                />
-                <span>+{result.summary.added} added</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5 font-semibold text-danger">
-                <span
-                  aria-hidden="true"
-                  className="diff-removed-swatch inline-block h-3.5 w-3.5 shrink-0 rounded-[2px] border border-dashed border-removed-border bg-removed"
-                />
-                <span>-{result.summary.removed} removed</span>
-              </span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <span className="font-semibold text-success">+{result.summary.added} added</span>
+              <span className="font-semibold text-danger">-{result.summary.removed} removed</span>
               {result.summary.inserted_pages > 0 && (
                 <span className="text-muted">
                   {result.summary.inserted_pages} inserted page

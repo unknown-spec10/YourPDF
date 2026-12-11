@@ -1,7 +1,11 @@
 fastapi>=0.111.0
 uvicorn>=0.30.0
 pydantic-settings>=2.3.0
-pypdf>=4.2.0
+# Capped below 8 on purpose: pypdf majors remove APIs this codebase uses (7 removed
+# PageObject.replace_contents(), which is why overlays now merge onto writer-attached
+# pages). The lock pins the exact 7.3.1; this cap keeps a plain
+# `pip install -r requirements.txt` from silently resolving a future major.
+pypdf>=4.2.0,<8
 python-multipart>=0.0.9  # required by FastAPI for UploadFile/Form parsing
 Pillow>=10.3.0
 pdf2image>=1.17.0

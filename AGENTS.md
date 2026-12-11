@@ -138,6 +138,11 @@ same base image if a dependency changes.
   the streamed body all live in RAM, so memory sizing is not just about LibreOffice.
 - **Cloud Run must run this with concurrency 1.** The work is CPU-bound and shells out; the
   default of 80 would thrash a single vCPU and OOM `soffice`.
+- **Overlay merges must target writer-attached pages.** pypdf 7 removed
+  `PageObject.replace_contents()`, which `merge_page` on an unattached reader page used
+  internally; `annotate.py` attaches via `writer.add_page(page)` first and merges onto that
+  page. Don't reintroduce `merge_page` on reader pages. pypdf is capped `<8` for the same
+  reason majors are audited deliberately (see `backend/requirements.txt`).
 - **WeasyPrint needs a native Pango/Cairo stack, not just the Python wheel.** The image installs
   `libpango*`, `libgdk-pixbuf`, `shared-mime-info` and Noto fonts. On Windows, `render.py` looks
   for a GTK runtime via `WEASYPRINT_DLL_DIR` and falls back to Tesseract's bundled DLLs; without

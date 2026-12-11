@@ -170,10 +170,20 @@ function visualDiffDescription(
   truncated: boolean,
   recommendedVisual: boolean,
 ): { alt: string; caption: string } {
-  const pageA = (pair.page_a ?? 0) + 1
-  const pageB = (pair.page_b ?? 0) + 1
   const status = pairStatusLabel(pair.status)
-  const unavailable = hasUnavailableTextCounts(pair, truncated, recommendedVisual)
+  const insertedOrDeleted =
+    pair.status === 'inserted' || pair.status === 'deleted' || pair.page_a == null || pair.page_b == null
+  // Never fabricate "page 1" for a missing side: name the sides that exist.
+  const pageLabel =
+    pair.page_a != null && pair.page_b != null
+      ? `page ${pair.page_a + 1} and page ${pair.page_b + 1}`
+      : pair.page_b != null
+        ? `inserted page ${pair.page_b + 1} (Modified only)`
+        : pair.page_a != null
+          ? `deleted page ${pair.page_a + 1} (Original only)`
+          : 'unmatched page'
+  const unavailable =
+    !insertedOrDeleted && hasUnavailableTextCounts(pair, truncated, recommendedVisual)
   const textClause = unavailable
     ? truncated
       ? 'text diff counts unavailable because highlights were truncated'
@@ -181,7 +191,7 @@ function visualDiffDescription(
     : `${pair.diffs_a.length} removed, ${pair.diffs_b.length} added`
 
   return {
-    alt: `Visual diff of page ${pageA} and page ${pageB}: ${percent.toFixed(2)}% changed, ${status.toLowerCase()}, ${textClause}.`,
+    alt: `Visual diff of ${pageLabel}: ${percent.toFixed(2)}% changed, ${status.toLowerCase()}, ${textClause}.`,
     caption: `${status} — ${percent.toFixed(2)}% of pixels changed (${textClause}). Changed regions are outlined in dark charcoal.`,
   }
 }
@@ -193,14 +203,16 @@ function sliderSideDescription(
   recommendedVisual: boolean,
 ): string {
   const status = pairStatusLabel(pair.status)
-  if (hasUnavailableTextCounts(pair, truncated, recommendedVisual)) {
-    return `${status}, text diff counts unavailable`
-  }
+  // Inserted/deleted identity outranks unavailable counts: a truncated inserted
+  // page is still an inserted page, and that is what the slider side must say.
   if (pair.status === 'inserted') {
     return side === 'before' ? 'Inserted page, no original page' : 'Inserted page in Modified PDF'
   }
   if (pair.status === 'deleted') {
     return side === 'before' ? 'Deleted page from Original PDF' : 'Deleted page, no modified page'
+  }
+  if (hasUnavailableTextCounts(pair, truncated, recommendedVisual)) {
+    return `${status}, text diff counts unavailable`
   }
   const count = side === 'before' ? pair.diffs_a.length : pair.diffs_b.length
   const verb = side === 'before' ? 'removed' : 'added'
@@ -815,26 +827,26 @@ export default function ComparePage() {
               >
                 <div className="flex flex-col gap-3">
                   {pairs.map((pair, index) => {
-                    const headingId = `compare-pair-heading-${index}`
-                    const summaryId = `compare-pair-summary-${index}`
                     const unavailable = hasUnavailableTextCounts(
                       pair,
                       result.truncated,
                       recommendedVisual,
                     )
                     return (
-                      <section
+                      // Plain div, not <section aria-labelledby>: a named section is a
+                      // region landmark, and one landmark per page pair (dozens on a
+                      // long document) destroys landmark navigation. Keyboard
+                      // activation for pair rows arrives with #32's button rows.
+                      <div
                         key={`${index}-${pair.page_a}-${pair.page_b}`}
                         data-pair-index={index}
-                        aria-labelledby={headingId}
-                        aria-describedby={summaryId}
                         onClick={() => setActivePair(index)}
                         className={`rounded-lg p-1.5 transition-shadow ${
                           index === activePair ? 'ring-2 ring-ring' : ''
                         }`}
                       >
                         <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs">
-                          <div id={headingId} className="flex flex-wrap items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span
                               className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-semibold ${pairStatusBadgeClass(
                                 pair.status,
@@ -846,26 +858,23 @@ export default function ComparePage() {
                               {pairPageLabel(pair)}
                             </span>
                           </div>
-                          <div
-                            id={summaryId}
-                            className="flex flex-1 flex-wrap items-center gap-2"
-                          >
+                          <div className="flex flex-1 flex-wrap items-center gap-2">
                             <span aria-hidden="true" className="text-muted">
                               •
                             </span>
-                            {unavailable ? (
-                              <span className="text-muted">
-                                {result.truncated
-                                  ? 'Text diff counts unavailable (truncated)'
-                                  : 'Text diff counts unavailable'}
-                              </span>
-                            ) : pair.status === 'inserted' ? (
+                            {pair.status === 'inserted' ? (
                               <span className="font-medium text-success">
                                 Page added in Modified PDF
                               </span>
                             ) : pair.status === 'deleted' ? (
                               <span className="font-medium text-danger">
                                 Page removed from Original PDF
+                              </span>
+                            ) : unavailable ? (
+                              <span className="text-muted">
+                                {result.truncated
+                                  ? 'Text diff counts unavailable (truncated)'
+                                  : 'Text diff counts unavailable'}
                               </span>
                             ) : (
                               <>
@@ -923,7 +932,7 @@ export default function ComparePage() {
                             )}
                           </div>
                         </div>
-                      </section>
+                      </div>
                     )
                   })}
                 </div>

@@ -267,15 +267,19 @@ describe('Compare page', () => {
     expect(addedSummary.querySelector('.diff-overlay-added[aria-hidden="true"]')).toBeTruthy()
     expect(removedSummary.querySelector('.diff-overlay-removed[aria-hidden="true"]')).toBeTruthy()
 
-    // Per-pair status headers expose status, page labels, and diff counts linked via ARIA.
-    const changedSection = screen.getByRole('region', { name: /Changed.*Page 2 vs Page 2/i })
-    expect(changedSection).toHaveAttribute('aria-labelledby', 'compare-pair-heading-1')
-    expect(changedSection).toHaveAttribute('aria-describedby', 'compare-pair-summary-1')
-    expect(changedSection).toHaveTextContent('1 removed')
-    expect(changedSection).toHaveTextContent('1 added')
+    // Per-pair status headers expose status, page labels, and diff counts as
+    // readable text. Pair rows are plain divs (no per-pair landmark): a named
+    // <section> per pair would flood landmark navigation on long documents.
+    const changedPair = container.querySelector('[data-pair-index="1"]')
+    expect(changedPair).toBeTruthy()
+    expect(changedPair!.tagName).toBe('DIV')
+    expect(changedPair).toHaveTextContent('Changed')
+    expect(changedPair).toHaveTextContent('Page 2 vs Page 2')
+    expect(changedPair).toHaveTextContent('1 removed')
+    expect(changedPair).toHaveTextContent('1 added')
 
-    const insertedSection = screen.getByRole('region', { name: /Inserted.*Page 3/i })
-    expect(insertedSection).toHaveTextContent('Page added in Modified PDF')
+    const insertedPair = container.querySelector('[data-pair-index="2"]')
+    expect(insertedPair).toHaveTextContent('Page added in Modified PDF')
 
     // Page canvas overlays carry non-color pattern classes and are hidden from assistive tech.
     const removedOverlays = container.querySelectorAll(

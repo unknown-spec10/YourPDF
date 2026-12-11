@@ -810,7 +810,7 @@ export default function SignPage() {
   }
 
   // Bottom-right resize handle — width% of the page, height follows aspect.
-  const handleResizeDown = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleResizeDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (!placeRef.current) return
     e.preventDefault()
     e.stopPropagation()
@@ -818,13 +818,26 @@ export default function SignPage() {
     dragRef.current = { mode: 'resize', startX: e.clientX, startY: e.clientY, cx, cy, width: sigWidth }
   }
 
-  const handleResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleResizeMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     const d = dragRef.current
     const box = placeRef.current
     if (!d || d.mode !== 'resize' || !box) return
     const r = box.getBoundingClientRect()
     if (r.width <= 0) return
     setSigWidth(clamp(d.width + ((e.clientX - d.startX) / r.width) * 100, 5, 90))
+  }
+
+  const handleResizeKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    const step = e.shiftKey ? 5 : 1
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      e.stopPropagation()
+      setSigWidth((w) => clamp(w + step, 5, 90))
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      e.preventDefault()
+      e.stopPropagation()
+      setSigWidth((w) => clamp(w - step, 5, 90))
+    }
   }
 
   const rotValue = rotation === '' ? 0 : rotation
@@ -1229,13 +1242,15 @@ export default function SignPage() {
                           {dateText || todayStr}
                         </div>
                       )}
-                      <div
+                      <button
+                        type="button"
                         onPointerDown={handleResizeDown}
                         onPointerMove={handleResizeMove}
                         onPointerUp={handleBoxUp}
                         onPointerCancel={handleBoxUp}
+                        onKeyDown={handleResizeKeyDown}
                         aria-label="Resize signature"
-                        className="absolute -bottom-2 -right-2 h-5 w-5 cursor-nwse-resize touch-none rounded-full border-2 border-accent bg-surface shadow"
+                        className="absolute -bottom-3 -right-3 h-6 w-6 min-h-6 min-w-6 cursor-nwse-resize touch-none rounded-full border-2 border-accent bg-surface shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1"
                       />
                     </div>
                   ) : (

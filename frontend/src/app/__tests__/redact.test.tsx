@@ -29,9 +29,11 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
   default: ({
     onDrawBox,
     onTextSelection,
+    renderOverlay,
   }: {
     onDrawBox?: (page: number, rect: { x0: number; y0: number; x1: number; y1: number }) => void
     onTextSelection?: (page: number, rects: { x0: number; y0: number; x1: number; y1: number }[]) => void
+    renderOverlay?: (pageIndex: number, width: number, height: number) => React.ReactNode
   }) => (
     <div>
       <button
@@ -46,6 +48,7 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
       >
         mock text selection
       </button>
+      {renderOverlay?.(0, 600, 800)}
     </div>
   ),
 }))
@@ -187,5 +190,26 @@ describe('Redact page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Run OCR first/ }))
     await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/ocr', file))
     expect(mocks.push).toHaveBeenCalledWith('/ocr')
+  })
+
+  it('enforces 24px accessible targets for PII checkboxes, metadata checkbox, and remove button', async () => {
+    render(<RedactPage />)
+    selectFile()
+    await screen.findByRole('button', { name: /Apply Redaction/ })
+
+    for (const labelText of ['Email', 'Phone', 'Card', 'SSN', 'Aadhaar', 'PAN', 'IP']) {
+      const checkbox = screen.getByLabelText(labelText)
+      expect(checkbox).toHaveClass('h-4', 'w-4')
+      const label = checkbox.closest('label')
+      expect(label).toHaveClass('min-h-6', 'cursor-pointer')
+    }
+
+    const metadataCheckbox = screen.getByLabelText('Strip metadata & thumbnails')
+    expect(metadataCheckbox).toHaveClass('h-4', 'w-4')
+    expect(metadataCheckbox.closest('label')).toHaveClass('min-h-6')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'mock draw' }))
+    const removeButton = screen.getByRole('button', { name: 'Remove redaction box' })
+    expect(removeButton).toHaveClass('h-6', 'w-6', 'min-h-6', 'min-w-6', '-right-3', '-top-3')
   })
 })

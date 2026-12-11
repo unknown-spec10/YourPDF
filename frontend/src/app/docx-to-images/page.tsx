@@ -2,9 +2,8 @@
 
 import { useState } from 'react'
 import { FileText } from 'lucide-react'
-import DOMPurify from 'dompurify'
+import DocxPreview from '@/components/mammoth/DocxPreview'
 import ToolShell from '@/components/tool/ToolShell'
-import { useEffect } from 'react'
 import { useFileJob } from '@/hooks/useFileJob'
 import { MAX_RENDER_PAGES } from '@/lib/limits'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
@@ -16,86 +15,6 @@ type DocxToImagesArgs = { file: File; format: string; dpi: number; pages: string
 
 const docxToImagesSubmitter = ({ file, format, dpi, pages }: DocxToImagesArgs) =>
   submitJob('/api/office/docx-to-images', buildSingleFileFormData(file, { format, dpi, pages }))
-
-
-function DocxHtmlPreview({ file, caption }: { file: File; caption: string }) {
-  const [html, setHtml] = useState<string | null>(null)
-  const [isLoading, setIsLoading] = useState(true)
-  const [hasError, setHasError] = useState(false)
-
-  useEffect(() => {
-    let cancelled = false
-    setIsLoading(true)
-    setHasError(false)
-    setHtml(null)
-    file
-      .arrayBuffer()
-      .then(async (buffer) => {
-        try {
-          const mammothModule = await import('mammoth')
-          const result = await mammothModule.default.convertToHtml({ arrayBuffer: buffer })
-          if (!cancelled) {
-            // The document is untrusted input; strip anything script-like before it is
-            // injected. DOMPurify keeps <img> (mammoth embeds images as data URIs).
-            setHtml(DOMPurify.sanitize(result.value, { USE_PROFILES: { html: true } }))
-            setIsLoading(false)
-          }
-        } catch {
-          if (!cancelled) {
-            setHasError(true)
-            setIsLoading(false)
-          }
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setHasError(true)
-          setIsLoading(false)
-        }
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [file])
-
-  if (isLoading) {
-    return (
-      <div className="mt-3 rounded-lg border border-border bg-background p-4" aria-live="polite">
-        <div className="flex items-center gap-2 text-xs text-muted">
-          <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-border border-t-accent" />
-          <span>Rendering document preview…</span>
-        </div>
-        <div className="mt-3 flex flex-col gap-2">
-          <div className="h-3 w-11/12 animate-pulse rounded bg-surface-2" />
-          <div className="h-3 w-full animate-pulse rounded bg-surface-2" />
-          <div className="h-3 w-3/4 animate-pulse rounded bg-surface-2" />
-        </div>
-      </div>
-    )
-  }
-
-  if (hasError || !html) {
-    return (
-      <p className="mt-3 text-xs text-muted leading-relaxed">
-        Live preview unavailable for this file. Verify the name and size above to continue.
-      </p>
-    )
-  }
-
-  return (
-    <div className="mt-3 min-w-0">
-      <div className="max-h-[480px] overflow-y-auto rounded-lg border border-border bg-background p-4">
-        <div
-          className="min-w-0 text-sm leading-relaxed text-foreground [&_h1]:mb-2 [&_h1]:text-base [&_h1]:font-bold [&_h2]:mb-2 [&_h2]:text-sm [&_h2]:font-bold [&_h3]:mb-1 [&_h3]:text-sm [&_h3]:font-semibold [&_p]:mb-2 [&_p]:break-words [&_ul]:mb-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:mb-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:mb-1 [&_table]:mb-2 [&_table]:w-full [&_table]:border-collapse [&_table]:text-[13px] [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-border [&_th]:bg-surface-2 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-semibold [&_img]:max-w-full [&_img]:rounded-md"
-          dangerouslySetInnerHTML={{ __html: html }}
-        />
-      </div>
-      <p className="mt-2 text-[11px] text-muted leading-relaxed">
-        {caption}
-      </p>
-    </div>
-  )
-}
 
 export default function DocxToImagesPage() {
   const [file, setFile] = useState<File | null>(null)
@@ -249,8 +168,11 @@ export default function DocxToImagesPage() {
                 </p>
               </div>
             </div>
-            <DocxHtmlPreview
-              file={file}
+            <DocxPreview
+              source={file}
+              className="mt-3"
+              loadingLabel="Rendering document preview…"
+              unavailableText="Live preview unavailable for this file. Verify the name and size above to continue."
               caption={`Live preview rendered from the document text. Output is a ZIP of ${format.toUpperCase()} images at ${dpi} DPI.`}
             />
           </>

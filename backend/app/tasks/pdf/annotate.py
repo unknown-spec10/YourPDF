@@ -23,6 +23,7 @@ from app.tasks.common import (
     resolve_path,
 )
 
+from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.pages_spec import _parse_watermark_pages
 from app.tasks.common import output_filename as output_name
 logger = logging.getLogger(__name__)
@@ -511,11 +512,10 @@ def add_page_numbers_task(
     output_path = os.path.join(output_dir, output_filename)
 
     try:
+        # Shared 422/ENCRYPTED_PDF gate (UI branches on the code, not prose);
+        # also maps unreadable bytes to an actionable 400 instead of a 500.
+        require_pypdf_unlocked(file_path, "Unlock this PDF before adding page numbers.")
         reader = PdfReader(file_path)
-        if reader.is_encrypted:
-            raise InvalidRequest(
-                "This PDF is password-protected. Unlock it first, then add page numbers."
-            )
 
         total_pages = len(reader.pages)
         raw_indices = _parse_watermark_pages(pages, total_pages)

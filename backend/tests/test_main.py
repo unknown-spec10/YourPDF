@@ -428,8 +428,9 @@ def test_add_page_numbers_encrypted_pdf_rejected(client):
         files={"file": ("locked.pdf", buf.getvalue(), "application/pdf")},
         data={"position": "bottom-center"},
     )
-    assert response.status_code == 400
-    assert "password-protected" in response.json()["detail"].lower()
+    # Shared encrypted gate: 422 + ENCRYPTED_PDF code (UI branches on the code).
+    assert response.status_code == 422
+    assert response.json()["code"] == "ENCRYPTED_PDF"
 
 
 def test_add_page_numbers_rotated_and_cropped_page(client):

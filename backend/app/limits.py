@@ -51,6 +51,12 @@ MAX_GATE_DECODE_PIXELS = MAX_IMAGE_DIMENSION * MAX_IMAGE_DIMENSION
 MAX_ENHANCE_PIXELS = 16_000_000
 MAX_SCANNED_PAGES = 40
 
+# Per-page rasterization pixel cap for pdf-to-images and office-to-images. Matches
+# MAX_VISUAL_PIXELS in visual diff: A4 (8.7 MP), Letter (8.4 MP), and Legal (10.7 MP) at
+# 300 DPI fit comfortably under 25 MP, while crafted huge MediaBox/CropBox pages are
+# rejected before Poppler allocates multi-GB buffers.
+MAX_RENDER_PAGE_PIXELS = 25_000_000
+
 
 def validate_enhance_pixels(
     width: int, height: int, *, max_pixels: int = MAX_ENHANCE_PIXELS
@@ -62,6 +68,54 @@ def validate_enhance_pixels(
             f"This page would render {pixels:,} pixels for scan cleanup, but the limit is "
             f"{max_pixels:,}. Reduce its size or use a lower DPI."
         )
+
+
+def validate_render_page_pixels(
+    width_pt: float,
+    height_pt: float,
+    dpi: int,
+    *,
+    page_number: int | None = None,
+    max_pixels: int = MAX_RENDER_PAGE_PIXELS,
+) -> None:
+    """Reject a page before rasterization when its rendered pixel count exceeds the budget."""
+    width_px = max(0.0, float(width_pt)) / 72.0 * max(0, int(dpi))
+    height_px = max(0.0, float(height_pt)) / 72.0 * max(0, int(dpi))
+    rendered_pixels = width_px * height_px
+    if max_pixels > 0 and rendered_pixels > max_pixels:
+        pixels = int(round(rendered_pixels))
+        subject = f"Page {page_number}" if page_number is not None else "This page"
+        raise RenderBudgetExceeded(
+            f"{subject} would render {pixels:,} pixels at {dpi} DPI, but the limit is "
+            f"{max_pixels:,} pixels per page. Lower the DPI or reduce the page dimensions."
+        )
+
+
+def validate_pdf_page_pixels(
+    page: Any,
+    dpi: int,
+    *,
+    page_number: int | None = None,
+    max_pixels: int = MAX_RENDER_PAGE_PIXELS,
+) -> None:
+    """Validate a pypdf page using max(mediabox, cropbox) dimensions in points."""
+    widths: list[float] = []
+    heights: list[float] = []
+    for box_attr in ("mediabox", "cropbox"):
+        box = getattr(page, box_attr, None)
+        if box is not None:
+            widths.append(abs(float(box.width)))
+            heights.append(abs(float(box.height)))
+    user_unit = max(1.0, abs(float(getattr(page, "user_unit", 1.0) or 1.0)))
+    width_pt = (max(widths) if widths else 0.0) * user_unit
+    height_pt = (max(heights) if heights else 0.0) * user_unit
+    validate_render_page_pixels(
+        width_pt,
+        height_pt,
+        dpi,
+        page_number=page_number,
+        max_pixels=max_pixels,
+    )
 
 # Target-size compression: the UI offers quick chips and a custom field; this is the accepted
 # range. Upper bound is below the 30 MB upload cap so the target is always meaningful.

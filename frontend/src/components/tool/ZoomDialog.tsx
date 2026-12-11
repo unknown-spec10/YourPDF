@@ -60,10 +60,18 @@ export default function ZoomDialog({
     if (!dialog) return
     if (open && !dialog.open) {
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      if (active && !dialog.contains(active)) {
+      if (active && active !== document.body && !dialog.contains(active)) {
         previousFocusRef.current = active
         fallbackRegionRef.current =
           active.closest<HTMLElement>('[role="region"][tabindex="0"]') ?? null
+      }
+      if (!fallbackRegionRef.current) {
+        // Safari does not focus buttons on mouse click, so activeElement is
+        // <body> here and there is no containing region to return to. Fall back
+        // to the first scrollable preview region so close lands somewhere
+        // meaningful instead of <body>.
+        fallbackRegionRef.current =
+          document.querySelector<HTMLElement>('[role="region"][tabindex="0"]') ?? null
       }
       dialog.showModal()
       closeButtonRef.current?.focus()

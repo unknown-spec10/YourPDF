@@ -1,6 +1,6 @@
 'use client'
 
-import { forwardRef } from 'react'
+import { forwardRef, useCallback, useEffect, useRef, useState } from 'react'
 import type { HTMLAttributes } from 'react'
 
 /**
@@ -49,19 +49,88 @@ const VARIANT_CLASSES: Record<ScrollableRegionVariant, string> = {
 const FOCUS_RING_CLASS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
 
 /**
- * Keyboard-focusable scrollable region (`tabIndex={0}`, `role="region"`).
+ * Keyboard-focusable scrollable region, but only while it actually overflows.
  *
  * Chromium and WebKit require a focusable element to scroll overflow containers with arrow
  * keys / Page Up / Page Down, whereas Firefox scrolls them automatically. Wrapping scrollable
  * preview panes and viewers in this component keeps keyboard scrolling consistent across
  * browsers and satisfies WCAG 2.1.1 and axe-core's `scrollable-region-focusable` rule.
+ *
+ * When the content does not overflow, the region is neither a landmark nor a tab
+ * stop: dozens of non-overflowing panes would otherwise flood landmark navigation
+ * with an extra stop each. Overflow is re-measured on mount, container/content
+ * resize, window resize, and image load. Environments without layout metrics
+ * (jsdom: all zeros) fall back to the legacy always-focusable behavior.
  */
 export const ScrollableRegion = forwardRef<HTMLDivElement, ScrollableRegionProps>(
-  function ScrollableRegion({ variant = 'pdf', className = '', tabIndex = 0, ...rest }, ref) {
+  function ScrollableRegion(
+    { variant = 'pdf', className = '', tabIndex, role, onLoadCapture, ...rest },
+    ref,
+  ) {
     const variantClass = VARIANT_CLASSES[variant]
     const mergedClassName = [variantClass, FOCUS_RING_CLASS, className].filter(Boolean).join(' ')
+    const innerRef = useRef<HTMLDivElement | null>(null)
+    const [scrollable, setScrollable] = useState(true)
 
-    return <div ref={ref} role="region" tabIndex={tabIndex} className={mergedClassName} {...rest} />
+    const measure = useCallback((node: HTMLDivElement | null) => {
+      if (!node) return
+      const canMeasure =
+        node.scrollHeight > 0 || node.clientHeight > 0 || node.scrollWidth > 0 || node.clientWidth > 0
+      if (!canMeasure) {
+        setScrollable(true)
+        return
+      }
+      setScrollable(node.scrollHeight > node.clientHeight + 1 || node.scrollWidth > node.clientWidth + 1)
+    }, [])
+
+    const setRefs = useCallback(
+      (node: HTMLDivElement | null) => {
+        innerRef.current = node
+        if (typeof ref === 'function') {
+          ref(node)
+        } else if (ref) {
+          ;(ref as { current: HTMLDivElement | null }).current = node
+        }
+      },
+      [ref],
+    )
+
+    useEffect(() => {
+      const node = innerRef.current
+      if (!node) return
+      measure(node)
+      let observer: ResizeObserver | undefined
+      if (typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver(() => measure(node))
+        observer.observe(node)
+        if (node.firstElementChild) observer.observe(node.firstElementChild)
+      }
+      const onResize = () => measure(node)
+      window.addEventListener('resize', onResize)
+      return () => {
+        observer?.disconnect()
+        window.removeEventListener('resize', onResize)
+      }
+    }, [measure])
+
+    const handleLoadCapture = (event: React.SyntheticEvent<HTMLDivElement>) => {
+      measure(innerRef.current)
+      onLoadCapture?.(event)
+    }
+
+    const effectiveTabIndex = tabIndex ?? (scrollable ? 0 : -1)
+    const effectiveRole = role ?? (scrollable ? 'region' : undefined)
+
+    return (
+      <div
+        ref={setRefs}
+        role={effectiveRole}
+        tabIndex={effectiveTabIndex}
+        onLoadCapture={handleLoadCapture}
+        className={mergedClassName}
+        {...rest}
+      />
+    )
   },
 )
 

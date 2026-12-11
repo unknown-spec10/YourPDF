@@ -45,6 +45,28 @@ describe('ScrollableRegion', () => {
     expect(customRegion.className).toContain('h-40 overflow-y-auto')
   })
 
+  it('drops landmark and tab stop when content does not overflow', () => {
+    render(
+      <ScrollableRegion aria-label="Document preview">
+        <p>Page 1</p>
+      </ScrollableRegion>,
+    )
+
+    const region = screen.getByRole('region', { name: 'Document preview' })
+    // Simulate a real layout where the content fits without scrolling, then
+    // trigger the window-resize re-measure.
+    Object.defineProperties(region, {
+      scrollHeight: { configurable: true, value: 100 },
+      clientHeight: { configurable: true, value: 500 },
+      scrollWidth: { configurable: true, value: 100 },
+      clientWidth: { configurable: true, value: 500 },
+    })
+    fireEvent(window, new Event('resize'))
+
+    expect(region).not.toHaveAttribute('role', 'region')
+    expect(region).toHaveAttribute('tabindex', '-1')
+  })
+
   it('forwards refs and onScroll handlers', () => {
     const ref = createRef<HTMLDivElement>()
     const onScroll = vi.fn()

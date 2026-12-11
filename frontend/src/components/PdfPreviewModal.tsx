@@ -285,10 +285,11 @@ export default function PdfPreviewModal({
     if (pageCount <= 1) return
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       const scrollNode = scrollRef.current
+      // Only the scroll node itself counts: when focus is on an inner control,
+      // suppressing page navigation here would dead-key the arrows (native
+      // arrow scrolling does not reliably apply to descendants).
       const isScrollViewportFocused =
-        scrollNode !== null &&
-        (document.activeElement === scrollNode ||
-          (event.target instanceof Node && scrollNode.contains(event.target)))
+        scrollNode !== null && document.activeElement === scrollNode
       const overflowsHorizontally =
         scrollNode !== null && scrollNode.scrollWidth > scrollNode.clientWidth
       if (isScrollViewportFocused && overflowsHorizontally) {

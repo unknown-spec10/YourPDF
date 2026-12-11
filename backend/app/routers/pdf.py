@@ -278,10 +278,18 @@ def html_to_pdf(
 
 @router.post("/workflow/run")
 def run_workflow(
+    request: Request,
     files: list[UploadFile] = File(...),
     steps: str | None = Form(None),
 ):
     normalized_steps = validate_workflow_steps(steps)
+    has_unlock = any(step["tool"] == "unlock" for step in normalized_steps)
+    key = rate_limit.client_key(request) if has_unlock else None
+    if key is not None and rate_limit.is_limited(key):
+        raise InvalidRequest(
+            "Too many incorrect passwords. Wait a minute and try again.",
+            status_code=429,
+        )
 
     for file in files:
         validate_file_size(file)
@@ -292,11 +300,18 @@ def run_workflow(
     validate_workflow_files(normalized_steps, len(files))
 
     saved_paths = save_multi_upload(files, ".pdf", prefix="workflow")
-    result = workflow_task(
-        saved_paths,
-        steps=normalized_steps,
-        original_filename=files[0].filename if files else None,
-    )
+    try:
+        result = workflow_task(
+            saved_paths,
+            steps=normalized_steps,
+            original_filename=files[0].filename if files else None,
+        )
+    except InvalidRequest as exc:
+        if key is not None and exc.code == "UNLOCK_FAILED":
+            rate_limit.record_failure(key)
+        raise
+    if key is not None:
+        rate_limit.record_success(key)
     return file_response(result.data, result.download_name)
 
 

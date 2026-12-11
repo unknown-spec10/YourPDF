@@ -56,6 +56,7 @@ def _refuse_encrypted_inputs(input_paths: list[str], first_tool: str) -> None:
 
 def _step_failure(index: int, tool: str, exc: Exception) -> InvalidRequest:
     status = 400
+    code: str | None = None
     if isinstance(exc, DomainError):
         detail = exc.detail or str(exc)
         # A timeout is a 504 on the direct routes; the chain must not relabel it 400.
@@ -63,10 +64,16 @@ def _step_failure(index: int, tool: str, exc: Exception) -> InvalidRequest:
     elif isinstance(exc, ValueError):
         # pdf_security uses ValueError with user-facing copy for wrong/empty passwords.
         detail = str(exc)
+        if tool == "unlock":
+            code = "UNLOCK_FAILED"
     else:
         logger.exception("Workflow step %s (%s) failed", index + 1, tool)
         detail = "The document may be unsupported or the tool may be unavailable."
-    return InvalidRequest(f"Step {index + 1} ({tool}) failed: {detail}", status_code=status)
+    return InvalidRequest(
+        f"Step {index + 1} ({tool}) failed: {detail}",
+        status_code=status,
+        code=code,
+    )
 
 
 def _run_path_step(tool: str, options: dict, input_path: str) -> bytes:

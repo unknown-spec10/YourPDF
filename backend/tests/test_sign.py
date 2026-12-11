@@ -405,3 +405,58 @@ def test_sign_caches_overlay_per_unique_displayed_size_and_rotation(client, monk
         assert (float(page.mediabox.width), float(page.mediabox.height)) == before_boxes[idx]
     assert image_reader_calls == 1
     assert canvas_calls == 2
+
+
+def test_sign_overlay_cache_respects_max_entries_bound(client, monkeypatch):
+    from app.tasks.pdf import annotate
+    from reportlab.lib import utils as rl_utils
+    from reportlab.pdfgen import canvas as rl_canvas
+
+    writer = PdfWriter()
+    # Displayed sizes sequence: A, B, C, A, C.
+    # With cap=2: A (miss), B (miss), C (miss, evicts A), A (miss, evicts B), C (hit) -> 4 builds.
+    for w, h in ((300, 400), (400, 300), (350, 450), (300, 400), (350, 450)):
+        writer.add_page(PdfReader(io.BytesIO(_make_pdf_bytes(1, w=w, h=h))).pages[0])
+
+    buf = io.BytesIO()
+    writer.write(buf)
+    pdf = buf.getvalue()
+    before_lens = [_content_len(p) for p in PdfReader(io.BytesIO(pdf)).pages]
+
+    image_reader_calls = 0
+    orig_image_reader = rl_utils.ImageReader
+
+    class SpyImageReader(orig_image_reader):
+        def __init__(self, *args, **kwargs):
+            nonlocal image_reader_calls
+            if args and isinstance(args[0], io.BytesIO):
+                image_reader_calls += 1
+            super().__init__(*args, **kwargs)
+
+    canvas_calls = 0
+    orig_canvas = rl_canvas.Canvas
+
+    def spy_canvas(*args, **kwargs):
+        nonlocal canvas_calls
+        canvas_calls += 1
+        return orig_canvas(*args, **kwargs)
+
+    monkeypatch.setattr(annotate, "MAX_OVERLAY_CACHE_ENTRIES", 2)
+    monkeypatch.setattr(rl_utils, "ImageReader", SpyImageReader)
+    monkeypatch.setattr(rl_canvas, "Canvas", spy_canvas)
+
+    custom = "Bounded-Cache-Date"
+    response = client.post(
+        "/api/sign",
+        files=_sign_files(pdf),
+        data={"pages": "all", "add_date": "true", "date_text": custom},
+    )
+    assert response.status_code == 200
+    out = PdfReader(io.BytesIO(response.content))
+    assert len(out.pages) == 5
+    for idx, page in enumerate(out.pages):
+        assert _content_len(page) > before_lens[idx]
+        assert custom in (page.extract_text() or "")
+    assert image_reader_calls == 1
+    assert canvas_calls == 4
+

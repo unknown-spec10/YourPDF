@@ -8,6 +8,7 @@ back as a ``Response``. ``extract_text`` is the exception: with
 with JSON.
 """
 
+from collections import OrderedDict
 import io
 import logging
 import math
@@ -34,6 +35,10 @@ logger = logging.getLogger(__name__)
 WATERMARK_MARGIN = 0.05
 # Below this the mark is unreadable, so oversized text is allowed to clip instead.
 MIN_WATERMARK_FONT_SIZE = 6.0
+# Cap per-request overlay cache entries so a PDF with many distinct page sizes
+# cannot retain unbounded parsed overlay PageObjects (especially sign overlays,
+# where each entry embeds the signature PNG XObject).
+MAX_OVERLAY_CACHE_ENTRIES = 64
 
 
 def _watermark_font_size(text, font_size, width, height, rotation):
@@ -165,7 +170,7 @@ def watermark_pdf_task(
         target_indices = set(_parse_watermark_pages(pages, total_pages))
 
         writer = PdfWriter()
-        overlay_cache = {}
+        overlay_cache = OrderedDict()
         for idx, page in enumerate(reader.pages):
             if idx in target_indices:
                 # The overlay used to be a Letter page merged with no transform. That put the
@@ -183,7 +188,9 @@ def watermark_pdf_task(
 
                 size_key = (disp_w, disp_h)
                 overlay_page = overlay_cache.get(size_key)
-                if overlay_page is None:
+                if overlay_page is not None:
+                    overlay_cache.move_to_end(size_key)
+                else:
                     overlay_buffer = io.BytesIO()
                     create_watermark_pdf(
                         overlay_buffer,
@@ -196,7 +203,10 @@ def watermark_pdf_task(
                     )
                     overlay_buffer.seek(0)
                     overlay_page = PdfReader(overlay_buffer).pages[0]
-                    overlay_cache[size_key] = overlay_page
+                    if MAX_OVERLAY_CACHE_ENTRIES > 0:
+                        while len(overlay_cache) >= MAX_OVERLAY_CACHE_ENTRIES:
+                            overlay_cache.popitem(last=False)
+                        overlay_cache[size_key] = overlay_page
 
                 if rotation_deg == 0:
                     page.merge_page(overlay_page)
@@ -318,7 +328,7 @@ def sign_pdf_task(
 
         writer = PdfWriter()
         img_reader = ImageReader(io.BytesIO(png_bytes)) if target_indices else None
-        overlay_cache = {}
+        overlay_cache = OrderedDict()
         for idx, page in enumerate(reader.pages):
             if idx not in target_indices:
                 writer.add_page(page)
@@ -341,7 +351,9 @@ def sign_pdf_task(
 
             size_key = (disp_w, disp_h)
             overlay_page = overlay_cache.get(size_key)
-            if overlay_page is None:
+            if overlay_page is not None:
+                overlay_cache.move_to_end(size_key)
+            else:
                 sig_box_w = disp_w * float(width) / 100.0
                 # Guard against degenerate widths (router blocks 0, but be safe).
                 if sig_box_w <= 0:
@@ -380,7 +392,10 @@ def sign_pdf_task(
                 c.save()
                 overlay_buf.seek(0)
                 overlay_page = PdfReader(overlay_buf).pages[0]
-                overlay_cache[size_key] = overlay_page
+                if MAX_OVERLAY_CACHE_ENTRIES > 0:
+                    while len(overlay_cache) >= MAX_OVERLAY_CACHE_ENTRIES:
+                        overlay_cache.popitem(last=False)
+                    overlay_cache[size_key] = overlay_page
 
             if rot_norm == 0:
                 page.merge_page(overlay_page)

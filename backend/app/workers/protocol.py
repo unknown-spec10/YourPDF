@@ -13,12 +13,14 @@ envelope and the error ladder.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
+import socket
 import sys
 import traceback
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from app.errors import DomainError
 from app.tasks.pdf.encrypted import EncryptedPdf
@@ -105,19 +107,11 @@ def _error(
     return {"version": 1, "ok": False, "error": error}
 
 
-def serve(handler: Handler) -> int:
-    """Parse argv, load the request, run ``handler`` and write the result envelope."""
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--request", required=True)
-    parser.add_argument("--result", required=True)
-    args = parser.parse_args()
-
-    result_path = Path(args.result)
-    request = json.loads(Path(args.request).read_text(encoding="utf-8"))
+def _run_one(handler: Handler, request_path: Path, result_path: Path) -> int:
+    """Load one request file, run ``handler`` and write the atomic result envelope."""
+    request = json.loads(request_path.read_text(encoding="utf-8"))
     output_dir = Path(request["output_dir"])
     output_dir.mkdir(parents=True, exist_ok=True)
-
-    apply_memory_limit()
 
     try:
         payload = handler(request, output_dir)
@@ -144,3 +138,138 @@ def serve(handler: Handler) -> int:
 
     write_result(result_path, {"version": 1, "ok": True, **payload})
     return 0
+
+
+def _flush_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            try:
+                stream.flush()
+            except OSError:
+                pass
+
+
+@contextlib.contextmanager
+def _redirect_job_stdio(log_path: Path | None) -> Iterator[None]:
+    """Redirect OS fd 1/2 (both Python and native C stdout/stderr) to ``log_path`` for one job.
+
+    Restores and closes ``log_path`` before returning so the runner can delete the per-job temp
+    directory cleanly on Windows and never races against buffered output.
+    """
+    if log_path is None:
+        yield
+        return
+
+    _flush_stdio()
+    saved_out = os.dup(1)
+    saved_err = os.dup(2)
+    try:
+        os.set_inheritable(saved_out, False)
+        os.set_inheritable(saved_err, False)
+    except OSError:
+        pass
+
+    log_file = open(log_path, "wb")
+    try:
+        log_fd = log_file.fileno()
+        os.dup2(log_fd, 1)
+        os.dup2(log_fd, 2)
+        yield
+    finally:
+        _flush_stdio()
+        try:
+            os.dup2(saved_out, 1)
+        except OSError:
+            pass
+        try:
+            os.dup2(saved_err, 2)
+        except OSError:
+            pass
+        for fd in (saved_out, saved_err):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            log_file.close()
+        except OSError:
+            pass
+
+
+def _open_control_channel(args: argparse.Namespace):
+    """Open the dedicated control channel separate from stdout and stderr."""
+    if args.control_in_fd is not None and args.control_out_fd is not None:
+        in_fd = int(args.control_in_fd)
+        out_fd = int(args.control_out_fd)
+        # Grandchildren (Ghostscript, ocrmypdf, etc.) must never inherit the control pipe.
+        os.set_inheritable(in_fd, False)
+        os.set_inheritable(out_fd, False)
+        reader = os.fdopen(in_fd, "r", encoding="utf-8", errors="replace")
+        writer = os.fdopen(out_fd, "w", encoding="utf-8", buffering=1)
+        return reader, writer, None
+
+    if args.control_port is not None:
+        sock = socket.create_connection(("127.0.0.1", int(args.control_port)), timeout=30.0)
+        sock.settimeout(None)
+        reader = sock.makefile("r", encoding="utf-8", errors="replace")
+        writer = sock.makefile("w", encoding="utf-8", buffering=1)
+        return reader, writer, sock
+
+    raise ValueError("Persistent loop mode requires --control-in-fd/--control-out-fd or --control-port.")
+
+
+def _serve_loop(handler: Handler, args: argparse.Namespace) -> int:
+    """Process per-job descriptors arriving over the dedicated control channel until EOF."""
+    apply_memory_limit()
+    reader, writer, sock = _open_control_channel(args)
+    try:
+        ready: dict[str, object] = {"ready": True, "pid": os.getpid()}
+        if args.control_token:
+            ready["token"] = args.control_token
+        writer.write(json.dumps(ready) + "\n")
+        writer.flush()
+
+        for raw_line in reader:
+            line = raw_line.strip()
+            if not line:
+                continue
+            job = json.loads(line)
+            if job.get("shutdown"):
+                break
+            request_path = Path(job["request"])
+            result_path = Path(job["result"])
+            log_path = Path(job["log"]) if job.get("log") else None
+            with _redirect_job_stdio(log_path):
+                _run_one(handler, request_path, result_path)
+            writer.write(json.dumps({"done": True, "pid": os.getpid()}) + "\n")
+            writer.flush()
+    finally:
+        for handle in (writer, reader, sock):
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+    return 0
+
+
+def serve(handler: Handler) -> int:
+    """Parse argv, load the request(s), run ``handler`` and write the result envelope."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--request")
+    parser.add_argument("--result")
+    parser.add_argument("--loop", action="store_true")
+    parser.add_argument("--control-in-fd", type=int)
+    parser.add_argument("--control-out-fd", type=int)
+    parser.add_argument("--control-port", type=int)
+    parser.add_argument("--control-token")
+    args = parser.parse_args()
+
+    if args.loop:
+        return _serve_loop(handler, args)
+
+    if not args.request or not args.result:
+        parser.error("the following arguments are required: --request, --result")
+
+    apply_memory_limit()
+    return _run_one(handler, Path(args.request), Path(args.result))

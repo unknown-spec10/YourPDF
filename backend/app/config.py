@@ -20,6 +20,12 @@ class Settings(BaseSettings):
     # Custom workflows chain several tasks; the worker runner kills the whole chain at this
     # deadline and answers 504. 0 falls back to HEAVY_TASK_TIMEOUT_SEC.
     workflow_timeout_sec: int = Field(60, validation_alias="WORKFLOW_TIMEOUT_SEC")
+    # Bounded LRU pool of warm per-module Python workers. Keeps heavy native stacks
+    # (PyMuPDF, WeasyPrint, OpenCV, NumPy) warm across requests without leaking them into
+    # the FastAPI process. `worker_pool_max_procs=0` disables pooling (one-shot per call).
+    worker_pool_max_procs: int = Field(2, validation_alias="WORKER_POOL_MAX_PROCS")
+    worker_max_jobs: int = Field(50, validation_alias="WORKER_MAX_JOBS")
+    worker_max_rss_mb: int = Field(768, validation_alias="WORKER_MAX_RSS_MB")
     # Persistent rotating log. Empty means <tmp>/yourpdf.log; the stream handler always stays
     # on so Cloud Run still collects stdout.
     log_file: str = Field("", validation_alias="LOG_FILE")

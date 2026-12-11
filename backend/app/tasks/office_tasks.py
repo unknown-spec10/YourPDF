@@ -80,7 +80,7 @@ def _convert_docx_or_pptx_to_pdf(file_path: str, output_dir: str) -> str:
     return generated_pdf
 
 
-def merge_docx_task(file_paths: list[str], original_filename: str = None) -> tuple[bytes, str]:
+def merge_docx_task(file_paths: list[str], original_filename: str | None = None) -> tuple[bytes, str]:
     """Combine Word documents into one file and return the bytes."""
     logger.info(f"Starting DOCX merge task for files: {file_paths}")
 
@@ -165,7 +165,7 @@ def _render_selected_pages(pdf_path: str, dpi: int, pages: str | None, unit: str
 
 
 def docx_to_images_task(
-    file_path: str, img_format: str, dpi: int, original_filename: str = None, pages: str = "all"
+    file_path: str, img_format: str, dpi: int, original_filename: str | None = None, pages: str = "all"
 ) -> tuple[bytes, str]:
     """Convert DOCX to PDF first, rasterize pages, return single image or ZIP bytes."""
     logger.info(f"Starting DOCX to image task. Format: {img_format}, DPI: {dpi}, Pages: {pages}")
@@ -219,7 +219,7 @@ def docx_to_images_task(
         cleanup_paths(file_path, pdf_path, output_path)
 
 
-def pptx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[bytes, str]:
+def pptx_to_pdf_task(file_path: str, original_filename: str | None = None) -> tuple[bytes, str]:
     """Convert a PPTX to PDF and return the bytes."""
     logger.info(f"Starting PPTX to PDF task for {file_path}")
 
@@ -249,7 +249,7 @@ def pptx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[byt
 
 
 def pptx_to_images_task(
-    file_path: str, img_format: str, dpi: int, original_filename: str = None, pages: str = "all"
+    file_path: str, img_format: str, dpi: int, original_filename: str | None = None, pages: str = "all"
 ) -> tuple[bytes, str]:
     """Convert PPTX to PDF first, rasterize slides, return single image or ZIP bytes."""
     logger.info(f"Starting PPTX to images task for {file_path}. Pages: {pages}")
@@ -303,7 +303,7 @@ def pptx_to_images_task(
         cleanup_paths(file_path, pdf_path, output_path)
 
 
-def merge_pptx_task(file_paths: list[str], original_filename: str = None) -> tuple[bytes, str]:
+def merge_pptx_task(file_paths: list[str], original_filename: str | None = None) -> tuple[bytes, str]:
     """Combine PowerPoint files into one deck and return the bytes."""
     logger.info(f"Starting PPTX merge task for files: {file_paths}")
 

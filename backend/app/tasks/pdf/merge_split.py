@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 
 def merge_pdfs_task(
-    file_paths: list[str], original_filename: str = None, plan=None
+    file_paths: list[str], original_filename: str | None = None, plan=None
 ) -> tuple[bytes, str]:
     """Combine PDFs in order and return the merged PDF bytes.
 
@@ -120,7 +120,7 @@ def merge_pdfs_task(
             except Exception:
                 pass
 
-def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename: str = None) -> tuple[bytes, str]:
+def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename: str | None = None) -> tuple[bytes, str]:
     """Split by custom range (PDF) or every page (ZIP) and return the bytes."""
     logger.info(f"Starting split task. Mode: {mode}, Spec: {pages_spec}")
 

@@ -83,6 +83,7 @@ MAX_OFFICE_ENTRIES = 4_096
 # budgets.
 MAX_MERGE_PLAN_BLOCKS = 200
 MAX_MERGE_PLAN_PAGES = 3_000
+MAX_SPLIT_RANGES = 200
 
 
 def source_page_cap() -> int:

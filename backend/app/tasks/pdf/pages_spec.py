@@ -13,7 +13,7 @@ import logging
 import re
 
 from app.errors import InvalidRequest
-from app.limits import MAX_MERGE_PLAN_BLOCKS, source_page_cap
+from app.limits import MAX_MERGE_PLAN_BLOCKS, MAX_SPLIT_RANGES, source_page_cap
 
 
 logger = logging.getLogger(__name__)
@@ -147,6 +147,114 @@ def parse_page_selection(pages: str, total_pages: int) -> list[int]:
             f"{cap} per request.",
         )
     return result
+
+
+def parse_split_ranges(ranges_json, total_pages: int) -> list[tuple[str, list[int]]]:
+    """Parse a JSON array of split ranges into ``[(label, [zero_based_indices]), ...]``.
+
+    Each element may be:
+    - a dict ``{"from": <1-based int>, "to": <1-based int | None>}`` (also accepts ``start``/``end``),
+      where an omitted or null ``to``/``end`` means ``total_pages``; or
+    - a page-selection string like ``"1-4"``, ``"5"``, or ``"3-"``.
+
+    Enforces ``MAX_SPLIT_RANGES`` on range count and ``source_page_cap()`` on total output pages.
+    """
+    if ranges_json is None:
+        raise InvalidRequest(
+            status_code=400,
+            detail="At least one page range is required.",
+        )
+    if isinstance(ranges_json, str):
+        if not ranges_json.strip():
+            raise InvalidRequest(
+                status_code=400,
+                detail="At least one page range is required.",
+            )
+        try:
+            parsed = json.loads(ranges_json)
+        except Exception:
+            raise InvalidRequest(
+                status_code=400,
+                detail="Invalid ranges_json: must be a JSON array of page ranges, "
+                'e.g. \'[{"from": 1, "to": 4}, {"from": 5, "to": 8}]\'.',
+            )
+    else:
+        parsed = ranges_json
+
+    if not isinstance(parsed, list) or len(parsed) == 0:
+        raise InvalidRequest(
+            status_code=400,
+            detail="Invalid ranges_json: must be a non-empty JSON array of page ranges.",
+        )
+
+    if len(parsed) > MAX_SPLIT_RANGES:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"A split request may contain at most {MAX_SPLIT_RANGES} ranges; "
+            f"this one has {len(parsed)}.",
+        )
+
+    ranges: list[tuple[str, list[int]]] = []
+    total_output_pages = 0
+    cap = source_page_cap()
+
+    for idx, item in enumerate(parsed):
+        if isinstance(item, str):
+            indices = parse_page_selection(item, total_pages)
+            first_page = indices[0] + 1
+            last_page = indices[-1] + 1
+            label = f"{first_page}" if len(indices) == 1 else f"{first_page}-{last_page}"
+        elif isinstance(item, dict):
+            raw_start = item.get("from", item.get("start"))
+            raw_end = item.get("to", item.get("end"))
+            if isinstance(raw_start, bool) or not isinstance(raw_start, int):
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid range at index {idx}: 'from' must be a positive integer.",
+                )
+            if raw_end is None or raw_end == "":
+                end = total_pages
+            elif isinstance(raw_end, bool) or not isinstance(raw_end, int):
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid range at index {idx}: 'to' must be a positive integer.",
+                )
+            else:
+                end = raw_end
+            start = raw_start
+            if start < 1 or end < 1:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid range at index {idx}: page numbers must be >= 1.",
+                )
+            if start > end:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid range at index {idx}: start page {start} exceeds end page {end}.",
+                )
+            if start > total_pages or end > total_pages:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Range {start}-{end} is out of range: file has {total_pages} pages.",
+                )
+            indices = list(range(start - 1, end))
+            label = f"{start}" if start == end else f"{start}-{end}"
+        else:
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid range at index {idx}: each entry must be a {{from, to}} object or range string.",
+            )
+
+        total_output_pages += len(indices)
+        if cap > 0 and total_output_pages > cap:
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"This split names {total_output_pages} pages in total; the limit is "
+                f"{cap} per request.",
+            )
+        ranges.append((label, indices))
+
+    return ranges
 
 
 def _parse_merge_plan(plan, num_files: int) -> list | None:

@@ -383,24 +383,48 @@ def merge_pdfs(
 def split_pdf(
     file: UploadFile = File(...),
     mode: str = Form("custom"),
-    pages_spec: str = Form("")
+    pages_spec: str = Form(""),
+    ranges_json: str = Form(""),
+    merge_ranges: bool = Form(False),
+    fixed_interval: int | None = Form(None),
+    max_size_kb: int | None = Form(None),
 ):
     validate_pdf_upload(file)
 
     # An unrecognised mode used to fall through to the custom branch with an empty spec and
     # answer 200 with a zero-page PDF. Be explicit instead.
-    if mode.lower() not in {"custom", "all"}:
-        raise InvalidRequest("Split mode must be 'custom' or 'all'.")
+    mode_norm = mode.lower()
+    if mode_norm not in {"custom", "all", "ranges", "fixed", "size"}:
+        raise InvalidRequest("Split mode must be 'custom', 'all', 'ranges', 'fixed', or 'size'.")
 
-    if mode.lower() == "custom" and not pages_spec:
+    if mode_norm == "custom" and not pages_spec.strip():
         raise InvalidRequest("Custom pages range specification is required (e.g. 1-3, 5).")
+    if mode_norm == "ranges" and not ranges_json.strip():
+        raise InvalidRequest("At least one page range is required.")
+    if mode_norm == "fixed" and (fixed_interval is None or fixed_interval < 1):
+        raise InvalidRequest("Fixed interval must be a positive integer (>= 1).")
+    if mode_norm == "size" and (
+        max_size_kb is None or max_size_kb < TARGET_KB_MIN or max_size_kb > TARGET_KB_MAX
+    ):
+        raise InvalidRequest(
+            f"Maximum file size must be between {TARGET_KB_MIN} and {TARGET_KB_MAX} KB."
+        )
 
     relative_path = save_upload_file(file, ".pdf")
 
     # Computed before the task runs: the task deletes its input in a finally block.
 
     sig_headers = signature_headers(relative_path)
-    data, download_name = split_pdf_task(relative_path, mode, pages_spec, original_filename=file.filename)
+    data, download_name = split_pdf_task(
+        relative_path,
+        mode_norm,
+        pages_spec,
+        original_filename=file.filename,
+        ranges_json=ranges_json,
+        merge_ranges=merge_ranges,
+        fixed_interval=fixed_interval,
+        max_size_kb=max_size_kb,
+    )
     return file_response(data, download_name, headers=sig_headers)
 
 

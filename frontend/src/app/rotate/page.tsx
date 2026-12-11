@@ -128,6 +128,7 @@ export default function RotatePage() {
   const [pageCustomRotations, setPageCustomRotations] = useState<Record<number, number>>({})
   const [customAngle, setCustomAngle] = useState<number | ''>(0)
   const [batchRotation, setBatchRotation] = useState<number>(90)
+  const [batchCustomAngle, setBatchCustomAngle] = useState<number>(0)
   const [orientations, setOrientations] = useState<Record<number, PageOrientation>>({})
   const [windowIndex, setWindowIndex] = useState(0)
   const [zoomPage, setZoomPage] = useState<number | null>(null)
@@ -196,11 +197,14 @@ export default function RotatePage() {
 
   const rotatedCount = Object.keys(nonZeroPageRotations).length
   const isSingleFile = Boolean(file)
-  const invalidBatchRotation = batchRotation === 0 || batchRotation % 360 === 0
+  // Batch mode mirrors single-file: presets add to a base angle, the custom
+  // slider is a fine-tune offset on top. Effective 0/360 is a no-op submission.
+  const effectiveBatchRotation = normalizeAngle(batchRotation + batchCustomAngle)
+  const invalidBatchRotation = effectiveBatchRotation === 0
   const submitDisabled = isSingleFile ? rotatedCount === 0 : invalidBatchRotation
   const canReset = isSingleFile
     ? rotatedCount > 0 || customAngle !== 0
-    : batchRotation !== 0 || customAngle !== 0
+    : effectiveBatchRotation !== 90 || batchCustomAngle !== 0
 
   const totalWindows = Math.max(1, Math.ceil(pageCount / PREVIEW_TILE_LIMIT))
   const safeWindow = Math.min(windowIndex, totalWindows - 1)
@@ -240,7 +244,7 @@ export default function RotatePage() {
     setCustomAngle(nextValue)
     const numeric = nextValue === '' ? 0 : nextValue
     if (!isSingleFile) {
-      setBatchRotation(normalizeAngle(numeric))
+      setBatchCustomAngle(numeric)
       return
     }
     if (targetPages.length === 0) return
@@ -258,7 +262,10 @@ export default function RotatePage() {
     setPageCustomRotations({})
     setCustomAngle(0)
     if (!isSingleFile) {
-      setBatchRotation(0)
+      // Restore the valid default (90°) — resetting to 0 would strand batch
+      // submission in the invalid no-op state.
+      setBatchRotation(90)
+      setBatchCustomAngle(0)
     }
   }
 
@@ -287,6 +294,7 @@ export default function RotatePage() {
     setPageCustomRotations({})
     setCustomAngle(0)
     setBatchRotation(90)
+    setBatchCustomAngle(0)
     setOrientations({})
     setWindowIndex(0)
     setZoomPage(null)
@@ -316,7 +324,7 @@ export default function RotatePage() {
         batch={{
           endpoint: '/api/rotate',
           buildFormData: (forFile) =>
-            buildSingleFileFormData(forFile, { rotation: batchRotation }),
+            buildSingleFileFormData(forFile, { rotation: effectiveBatchRotation }),
           concurrency: LIGHT_BATCH_CONCURRENCY,
           operation: 'rotated',
         }}
@@ -395,7 +403,7 @@ export default function RotatePage() {
               ) : (
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-foreground">Batch rotation</span>
-                  <span className="font-mono tabular-nums text-muted">{batchRotation}°</span>
+                  <span className="font-mono tabular-nums text-muted">{effectiveBatchRotation}°</span>
                 </div>
               )}
 

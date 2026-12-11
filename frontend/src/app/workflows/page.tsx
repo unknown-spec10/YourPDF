@@ -620,13 +620,24 @@ export default function WorkflowsPage() {
 
   const chainTo = async (target: string) => {
     setChainBusy(target)
+    setMessage(null)
     try {
-      await handoffResultFile(
+      const handed = await handoffResultFile(
         target,
         job.resultBlob,
         job.fileName,
         (href) => router.push(href),
         'workflow.pdf',
+      )
+      if (!handed) {
+        setMessage(
+          'This result is too large for another tool (30 MB limit). Download it and open it there manually.',
+        )
+      }
+    } catch {
+      // IndexedDB quota/unavailable: surface instead of failing silently.
+      setMessage(
+        'Could not prepare this result for the next tool. Download it and open it there manually.',
       )
     } finally {
       setChainBusy(null)

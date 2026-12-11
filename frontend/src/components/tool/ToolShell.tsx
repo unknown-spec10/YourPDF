@@ -354,8 +354,21 @@ export default function ToolShell({
   // route, then navigate. The next tool opens with the file already loaded.
   const chainTo = async (target: string) => {
     setChainBusy(target)
+    setShareStatus(null)
     try {
-      await handoffResultFile(target, resultBlob, fileName, (href) => router.push(href))
+      const handed = await handoffResultFile(target, resultBlob, fileName, (href) =>
+        router.push(href),
+      )
+      if (!handed) {
+        setShareStatus(
+          'This result is too large for another tool (30 MB limit) — download it and open it there manually.',
+        )
+      }
+    } catch {
+      // IndexedDB quota/unavailable: surface instead of failing silently.
+      setShareStatus(
+        'Could not prepare this result for the next tool — download it and open it there manually.',
+      )
     } finally {
       setChainBusy(null)
     }

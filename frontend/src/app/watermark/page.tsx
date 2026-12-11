@@ -153,6 +153,10 @@ function WatermarkOverlay({
   const hasStamp = mode === 'image' ? Boolean(imageUrl) : Boolean(text.trim())
   if (!hasStamp) return null
 
+  // Preview approximation: the PDF page is rendered onto an opaque canvas, so true
+  // behind-content z-ordering (`merge_page(..., over=False)` on the backend) cannot be
+  // reproduced in the DOM. `mix-blend-multiply` approximates the effect so dark page
+  // ink remains legible over the stamp; exact layer ordering is applied in the PDF output.
   const blendClass = layer === 'below' ? 'mix-blend-multiply' : ''
   const hexColor = COLOR_HEX[color.toLowerCase()] ?? '#808080'
 

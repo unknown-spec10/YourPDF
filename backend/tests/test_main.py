@@ -463,6 +463,78 @@ def test_watermark_layer_below_and_over(client):
     assert over_text.index("ORIGINAL_BODY") < over_text.index("WATERMARK_OVER")
 
 
+def test_watermark_rotated_page_layer_below(client):
+    from reportlab.pdfgen import canvas
+
+    source = io.BytesIO()
+    c = canvas.Canvas(source, pagesize=(595.28, 841.89))
+    c.drawString(100, 400, "ORIGINAL_BODY")
+    c.save()
+
+    reader = PdfReader(io.BytesIO(source.getvalue()))
+    writer = PdfWriter()
+    page = reader.pages[0]
+    page.rotate(90)
+    writer.add_page(page)
+    rotated_buf = io.BytesIO()
+    writer.write(rotated_buf)
+    rotated_bytes = rotated_buf.getvalue()
+
+    below_resp = client.post(
+        "/api/watermark",
+        files={"file": ("rotated.pdf", rotated_bytes, "application/pdf")},
+        data={"text": "WATERMARK_BELOW", "rotation": "0", "layer": "below"},
+    )
+    assert below_resp.status_code == 200, below_resp.text
+    below_text = PdfReader(io.BytesIO(below_resp.content)).pages[0].extract_text()
+    assert below_text.index("WATERMARK_BELOW") < below_text.index("ORIGINAL_BODY")
+
+    over_resp = client.post(
+        "/api/watermark",
+        files={"file": ("rotated.pdf", rotated_bytes, "application/pdf")},
+        data={"text": "WATERMARK_OVER", "rotation": "0", "layer": "over"},
+    )
+    assert over_resp.status_code == 200, over_resp.text
+    over_text = PdfReader(io.BytesIO(over_resp.content)).pages[0].extract_text()
+    assert over_text.index("ORIGINAL_BODY") < over_text.index("WATERMARK_OVER")
+
+
+def test_watermark_image_exif_transpose(client):
+    pytest.importorskip("pymupdf")
+    import pymupdf
+    from PIL import Image as PILImage
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=595.28, height=841.89)
+    source = io.BytesIO()
+    writer.write(source)
+
+    # 120x60 JPEG with EXIF Orientation=6 (90° CW) must embed as 60x120.
+    raw = PILImage.new("RGB", (120, 60), (40, 120, 200))
+    exif = raw.getexif()
+    exif[274] = 6
+    jpg_buf = io.BytesIO()
+    raw.save(jpg_buf, format="JPEG", exif=exif.tobytes())
+
+    response = client.post(
+        "/api/watermark",
+        files={
+            "file": ("plain.pdf", source.getvalue(), "application/pdf"),
+            "image": ("phone-logo.jpg", jpg_buf.getvalue(), "image/jpeg"),
+        },
+        data={"opacity": "0.5", "rotation": "0", "image_scale": "0.25"},
+    )
+    assert response.status_code == 200, response.text
+
+    doc = pymupdf.open(stream=response.content, filetype="pdf")
+    try:
+        dims = [(img[2], img[3]) for img in doc[0].get_images(full=True)]
+    finally:
+        doc.close()
+    assert dims, "expected an embedded watermark image"
+    assert (60, 120) in dims, f"expected EXIF-transposed (60, 120), got {dims}"
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -470,13 +542,54 @@ def test_watermark_layer_below_and_over(client):
         {"text": "   "},
         {"text": "MARK", "position": "diagonal-weird"},
         {"text": "MARK", "layer": "middle"},
-        {"text": "MARK", "image_scale": "0.01"},
-        {"text": "MARK", "image_scale": "1.5"},
+        {"text": "MARK", "color": "neon"},
+        {"text": "MARK", "font_size": "8"},
     ],
 )
 def test_watermark_invalid_parameters_return_400(client, data):
     response = client.post("/api/watermark", files=_pdf_file(), data=data)
     assert response.status_code == 400, response.text
+
+
+@pytest.mark.parametrize("bad_scale", ["0.01", "1.5"])
+def test_watermark_invalid_image_scale_returns_400(client, bad_scale):
+    response = client.post(
+        "/api/watermark",
+        files={
+            **_pdf_file(),
+            "image": ("logo.png", _make_rgba_png_bytes(), "image/png"),
+        },
+        data={"image_scale": bad_scale},
+    )
+    assert response.status_code == 400, response.text
+
+
+def test_watermark_mode_scoped_validation_and_image_precedence(client):
+    # Image mode ignores irrelevant text-only fields (color, font_size) and
+    # takes precedence over text when both are provided.
+    img_resp = client.post(
+        "/api/watermark",
+        files={
+            **_pdf_file(),
+            "image": ("logo.png", _make_rgba_png_bytes(), "image/png"),
+        },
+        data={"text": "IGNORED_TEXT", "color": "not-a-color", "font_size": "1"},
+    )
+    assert img_resp.status_code == 200, img_resp.text
+    out_page = PdfReader(io.BytesIO(img_resp.content)).pages[0]
+    assert "IGNORED_TEXT" not in (out_page.extract_text() or "")
+    resources = out_page.get("/Resources", {})
+    xobjects = resources.get("/XObject", {}) if hasattr(resources, "get") else {}
+    assert len(xobjects) >= 1
+
+    # Text mode ignores irrelevant image-only fields (image_scale).
+    txt_resp = client.post(
+        "/api/watermark",
+        files=_pdf_file(),
+        data={"text": "ONLY_TEXT", "image_scale": "99"},
+    )
+    assert txt_resp.status_code == 200, txt_resp.text
+    assert "ONLY_TEXT" in (PdfReader(io.BytesIO(txt_resp.content)).pages[0].extract_text() or "")
 
 
 def test_watermark_invalid_image_extension_returns_400(client):

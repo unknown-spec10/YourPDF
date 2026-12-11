@@ -687,6 +687,12 @@ def watermark_pdf(
     layer: str = Form("over"),
     image_scale: float = Form(0.25),
 ):
+    """Apply a text or image watermark to selected PDF pages.
+
+    Either ``text`` or ``image`` must be provided. When both are supplied,
+    ``image`` takes precedence over ``text`` (``color`` and ``font_size`` apply
+    only in text mode; ``image_scale`` applies only in image mode).
+    """
     validate_pdf_upload(file)
 
     clean_text = (text or "").strip()
@@ -704,15 +710,8 @@ def watermark_pdf(
         raise InvalidRequest("Provide either watermark text or a watermark image.")
 
     validate_opacity(opacity)
-    validate_choice(
-        color.lower(),
-        {"red", "green", "blue", "gray", "black"},
-        "Invalid color. Choose red, green, blue, gray or black.",
-    )
     if rotation < -360 or rotation > 360:
         raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees.")
-    if font_size < 12 or font_size > 200:
-        raise InvalidRequest("Invalid font size. Must be between 12 and 200.")
     validate_choice(
         position,
         WATERMARK_POSITIONS,
@@ -723,8 +722,17 @@ def watermark_pdf(
         {"over", "below"},
         "Invalid watermark layer. Choose 'over' or 'below'.",
     )
-    if not (0.05 <= image_scale <= 1.0):
-        raise InvalidRequest("Invalid image scale. Must be between 0.05 and 1.0.")
+    if has_image:
+        if not (0.05 <= image_scale <= 1.0):
+            raise InvalidRequest("Invalid image scale. Must be between 0.05 and 1.0.")
+    else:
+        validate_choice(
+            color.lower(),
+            {"red", "green", "blue", "gray", "black"},
+            "Invalid color. Choose red, green, blue, gray or black.",
+        )
+        if font_size < 12 or font_size > 200:
+            raise InvalidRequest("Invalid font size. Must be between 12 and 200.")
 
     relative_path = save_upload_file(file, ".pdf")
     image_relative_path = None

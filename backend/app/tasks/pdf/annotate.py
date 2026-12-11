@@ -137,7 +137,11 @@ def create_watermark_pdf(
     tile: bool = False,
     image_scale: float = 0.25,
 ):
-    """Draw one watermark overlay (text or RGBA image) sized and positioned for ``page_size``."""
+    """Draw one watermark overlay (text or RGBA image) sized and positioned for ``page_size``.
+
+    When ``image_bytes`` and ``image_size`` are supplied, the image watermark
+    takes precedence over ``text``.
+    """
     from reportlab.lib.colors import HexColor
     from reportlab.lib.utils import ImageReader
     from reportlab.pdfbase.pdfmetrics import stringWidth
@@ -267,7 +271,11 @@ def watermark_pdf_task(
     layer: str = "over",
     image_scale: float = 0.25,
 ) -> tuple[bytes, str]:
-    """Apply a text or image watermark to selected PDF pages and return the bytes."""
+    """Apply a text or image watermark to selected PDF pages and return the bytes.
+
+    When both ``image_path`` and ``text`` are provided, ``image_path`` takes
+    precedence over ``text``.
+    """
     logger.info(f"Starting PDF watermarking task for {file_path}")
 
     file_path = resolve_path(file_path)
@@ -287,7 +295,7 @@ def watermark_pdf_task(
             if not os.path.exists(resolved_image_path):
                 raise InvalidRequest(status_code=400, detail="Watermark image is invalid or unreadable.")
             try:
-                from PIL import Image as PILImage
+                from PIL import Image as PILImage, ImageOps as PILImageOps
 
                 with PILImage.open(resolved_image_path) as im:
                     # Bound decode memory BEFORE full-size RGBA ops: an 8000x8000
@@ -295,7 +303,7 @@ def watermark_pdf_task(
                     # + split/merge held multiple ~256MB buffers at once on the
                     # concurrency-1 instance. Draft-decode (JPEG) + thumbnail to
                     # display relevance (<=2000px per side — the watermark never
-                    # renders larger than a page) before converting.
+                    # renders larger than a page) before transposing EXIF / RGBA.
                     try:
                         im.draft("RGB", (2000, 2000))
                     except Exception:
@@ -305,7 +313,12 @@ def watermark_pdf_task(
                     if src_w <= 0 or src_h <= 0:
                         raise ValueError("empty image")
                     im.thumbnail((2000, 2000), PILImage.LANCZOS)
-                    rgba = im.convert("RGBA")
+                    oriented = PILImageOps.exif_transpose(im)
+                    try:
+                        rgba = oriented.convert("RGBA")
+                    finally:
+                        if oriented is not im:
+                            oriented.close()
                     # Scale alpha in place via the band (no split/merge copies).
                     alpha = rgba.getchannel("A")
                     rgba.putalpha(alpha.point(lambda p: int(round(p * float(opacity)))))

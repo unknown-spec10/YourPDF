@@ -199,20 +199,23 @@ opt in, because their existing multi-file/editor semantics are the point of thos
 
 ## 7. Concurrency and sizing
 
-The work is CPU-bound and shells out to single-threaded tools, so Cloud Run runs with
-**concurrency 1**: one request per instance, no thrashing, no `soffice` OOM. `tmp/` is an
-in-memory filesystem there and counts against the memory limit, so the upload, the output and
-the streamed body are all RAM. Sizing table and cost sketch: `docs/web-cloud-run.md` §4.
+The heavy document work is CPU-bound and shells out to single-threaded tools, so Cloud Run runs
+with **ingress concurrency 32** (letting static assets, Next.js RSC payloads, and `/health` stream
+concurrently on the asyncio event loop) paired with `ApiConcurrencyMiddleware` gating `/api/` to
+**1 active job** per container with a bounded FIFO queue (2 queued, 15 s acquire timeout → `503` +
+`Retry-After: 5`) and shielded worker-slot release on disconnect — no CPU thrashing, no `soffice`
+OOM. `tmp/` is an in-memory filesystem there and counts against the memory limit, so the upload,
+the output and the streamed body are all RAM. Sizing table and cost sketch: `docs/web-cloud-run.md` §4.
 
 ## 8. Layout
 
 ```
 backend/app/
 ├── main.py            # wiring: 4 routers × (/api, /api/v1), /health, domain-error handler
-├── config.py          # CORS, API key, MAX_FILE_SIZE_MB, MAX_TOTAL_UPLOAD_MB, MAX_RENDER_PAGES, MAX_SOURCE_PAGES
+├── config.py          # CORS, API key, upload/render caps, MAX_CONCURRENT_API_JOBS / queue limits
 ├── errors.py          # DomainError / InvalidRequest → responses, mapped once in main.py
 ├── logging_setup.py   # stdout + 5 MiB rotating file (LOG_FILE); X-Request-ID lookups
-├── middleware.py      # request id + access log; security headers (CSP, nosniff, referrer, frame)
+├── middleware.py      # request id + access log; security headers; bounded /api/ concurrency gate
 ├── rate_limit.py      # failed-unlock limiter (per client, per process)
 ├── svg_size.py        # SVG intrinsic size (width/height/viewBox), shared by gate and task
 ├── pdf_signatures.py  # digital-signature detection for the invalidation notice

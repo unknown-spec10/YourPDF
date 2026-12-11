@@ -22,8 +22,11 @@ class Settings(BaseSettings):
     workflow_timeout_sec: int = Field(60, validation_alias="WORKFLOW_TIMEOUT_SEC")
     # In-process cap on concurrent /api/ requests per container. Cloud Run ingress concurrency
     # is raised so static assets and /health stream in parallel while heavy document jobs stay
-    # serialized inside the process.
+    # serialized inside the process with a bounded, timed FIFO queue (503 + Retry-After).
     max_concurrent_api_jobs: int = Field(1, ge=1, validation_alias="MAX_CONCURRENT_API_JOBS")
+    max_queued_api_jobs: int = Field(2, ge=0, validation_alias="MAX_QUEUED_API_JOBS")
+    api_queue_timeout_sec: float = Field(15.0, gt=0, validation_alias="API_QUEUE_TIMEOUT_SEC")
+    api_retry_after_sec: int = Field(5, ge=1, validation_alias="API_RETRY_AFTER_SEC")
     # Persistent rotating log. Empty means <tmp>/yourpdf.log; the stream handler always stays
     # on so Cloud Run still collects stdout.
     log_file: str = Field("", validation_alias="LOG_FILE")

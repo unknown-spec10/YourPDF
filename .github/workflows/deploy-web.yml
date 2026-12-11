@@ -155,7 +155,9 @@ jobs:
 
       - name: Deploy to Cloud Run
         # concurrency 32: static assets and /health stream concurrently on the asyncio event loop;
-        #   heavy /api/ routes are serialized per container by ApiConcurrencyMiddleware (default 1).
+        #   heavy /api/ routes are serialized per container by ApiConcurrencyMiddleware (1 active,
+        #   bounded FIFO queue of 2, 15s acquire timeout -> 503 + Retry-After, shielded worker
+        #   slot release on disconnect).
         # timeout 900: must exceed the app's own SUBPROCESS_TIMEOUT (600 s) or a long OCR is
         #   killed by the platform while the container keeps working.
         # memory 4Gi: LibreOffice + OCR + a 100-page raster, with /tmp counted as RAM.

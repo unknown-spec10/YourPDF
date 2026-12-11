@@ -81,7 +81,7 @@ The limits themselves and their enforcement points are in
 | Knob | Value | Why |
 |---|---|---|
 | CPU / memory | 2 vCPU / 4 GiB | `soffice`, `ocrmypdf` and PyMuPDF workers are memory-hungry |
-| Concurrency | 32 (ingress) / 1 (`/api/`) | Cloud Run ingress concurrency lets static assets, RSC payloads, and `/health` stream concurrently on the asyncio event loop; `ApiConcurrencyMiddleware` (`asyncio.Semaphore`, configured by `MAX_CONCURRENT_API_JOBS=1`) serializes heavy `/api/` routes per container so `soffice`, `ocrmypdf`, and PyMuPDF workers do not thrash CPU or OOM |
+| Concurrency | 32 (ingress) / 1 active + 2 queued (`/api/`) | Cloud Run ingress concurrency lets static assets, RSC payloads, and `/health` stream concurrently on the asyncio event loop; `ApiConcurrencyMiddleware` (`MAX_CONCURRENT_API_JOBS=1`, `MAX_QUEUED_API_JOBS=2`, `API_QUEUE_TIMEOUT_SEC=15`) serializes heavy `/api/` routes per container in strict FIFO order without reading multipart bodies until admitted. Excess or timed-out requests fail fast with `503` + `Retry-After: 5` (well below the 900 s Cloud Run timeout) so a long OCR/`soffice` job cannot head-of-line-block a container's ingress slots. Admitted jobs run in a shielded task so an ASGI disconnect/cancellation does not release the slot until the sync threadpool worker and its subprocess exit, and the gate initializes lazily per event loop (no import-time loop binding). |
 | Timeout | 900 s | Must exceed `SUBPROCESS_TIMEOUT` (600 s); the worker-backed tools have their own 60 s budget |
 | min-instances | 0 | Accepted trade: 5–10 s cold start versus an always-on bill |
 | max-instances | 2 | Caps both spend and abuse |

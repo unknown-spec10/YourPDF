@@ -456,3 +456,43 @@ def test_unexpected_errors_are_logged_not_leaked():
     # ServerErrorMiddleware is outside our request-id middleware, so the handler must add it.
     assert response.headers["x-request-id"] == body["request_id"]
     assert len(response.headers.get_list("x-request-id")) == 1
+
+
+def test_cloud_run_concurrency_is_guarded_by_api_concurrency_middleware():
+    """Machine-check the Cloud Run ingress concurrency vs in-process API gate invariant.
+
+    If deploy-web.yml sets Cloud Run --concurrency > 1, the FastAPI app MUST register
+    ApiConcurrencyMiddleware with 1 active /api/ slot, a bounded FIFO queue, and an acquire
+    timeout well below Cloud Run's --timeout so heavy soffice/ocrmypdf jobs cannot overlap or
+    head-of-line-block ingress slots. AGENTS.md must also stay consistent with the deploy config.
+    """
+    from app.config import settings
+    from app.middleware import ApiConcurrencyMiddleware
+
+    repo_root = BACKEND.parent
+    deploy_yml = (repo_root / ".github" / "workflows" / "deploy-web.yml").read_text(encoding="utf-8")
+    concurrency_match = re.search(r"--concurrency\s+(\d+)", deploy_yml)
+    timeout_match = re.search(r"--timeout\s+(\d+)", deploy_yml)
+    assert concurrency_match, "deploy-web.yml missing --concurrency flag"
+    assert timeout_match, "deploy-web.yml missing --timeout flag"
+
+    ingress_concurrency = int(concurrency_match.group(1))
+    cloud_run_timeout = int(timeout_match.group(1))
+
+    if ingress_concurrency > 1:
+        middleware_classes = [m.cls for m in client_app.user_middleware]
+        assert ApiConcurrencyMiddleware in middleware_classes, (
+            f"deploy-web.yml sets --concurrency {ingress_concurrency} without "
+            "ApiConcurrencyMiddleware registered in app.main"
+        )
+        assert settings.max_concurrent_api_jobs == 1
+        assert 0 <= settings.max_queued_api_jobs < ingress_concurrency
+        assert 0 < settings.api_queue_timeout_sec < cloud_run_timeout / 10
+        assert settings.api_retry_after_sec >= 1
+
+        agents_md = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
+        assert "Cloud Run must run this with concurrency 1." not in agents_md, (
+            "AGENTS.md contradicts deploy-web.yml --concurrency > 1"
+        )
+        assert "ApiConcurrencyMiddleware" in agents_md
+

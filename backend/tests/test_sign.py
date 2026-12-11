@@ -53,9 +53,12 @@ def _content_len(page) -> int:
     contents = page.get("/Contents")
     if contents is None:
         return 0
-    if isinstance(contents, ArrayObject):
-        return sum(len(obj.get_data()) for obj in contents)
-    return len(contents.get_data())
+    # Writer-attached merges can leave /Contents as an indirect reference to a
+    # stream or an array of indirect streams — dereference before measuring.
+    resolved = contents.get_object()
+    if isinstance(resolved, ArrayObject):
+        return sum(len(obj.get_object().get_data()) for obj in resolved)
+    return len(resolved.get_data())
 
 
 def test_sign_page1_defaults(client):
@@ -591,4 +594,42 @@ def test_sign_multi_field_validation_and_limits(client):
         files={"file": ("doc.pdf", pdf, "application/pdf")},
     )
     assert r.status_code == 400
+
+
+def test_sign_rejects_legacy_signature_and_placements_together(client):
+    import json
+
+    pdf = _make_pdf_bytes(1)
+    sig = _make_sig_bytes()
+    r = client.post(
+        "/api/sign",
+        files={
+            "file": ("doc.pdf", pdf, "application/pdf"),
+            "signature": ("sig.png", sig, "image/png"),
+        },
+        data={
+            "placements": json.dumps([
+                {"type": "text", "page": 1, "cx": 50, "cy": 50, "text": "Hi"}
+            ])
+        },
+    )
+    assert r.status_code == 400
+    assert "not both" in r.json()["detail"]
+
+
+def test_sign_rejects_oversized_placements_manifest(client):
+    import json
+
+    pdf = _make_pdf_bytes(1)
+    # Valid JSON (empty array padded with whitespace past the 256 KiB cap) must be
+    # refused by the size cap before parsing, not by later validation.
+    padded = "[" + " " * 300_000 + "]"
+    assert json.loads(padded) == []
+    r = client.post(
+        "/api/sign",
+        files={"file": ("doc.pdf", pdf, "application/pdf")},
+        data={"placements": padded},
+    )
+    assert r.status_code == 400
+    assert "too large" in r.json()["detail"]
 

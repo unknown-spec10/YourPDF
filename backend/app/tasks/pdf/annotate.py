@@ -571,8 +571,10 @@ def sign_pdf_task(
                 overlay_buf.seek(0)
                 overlay_page = PdfReader(overlay_buf).pages[0]
 
-                _merge_display_overlay(page, overlay_page, rot_norm, x0, y0, disp_w, disp_h)
-                writer.add_page(page)
+                # Merge onto the writer-attached page (pypdf 7 removed
+                # replace_contents(), which merging onto a reader page used).
+                out_page = writer.add_page(page)
+                _merge_display_overlay(out_page, overlay_page, rot_norm, x0, y0, disp_w, disp_h)
 
             with open(output_path, "wb") as f:
                 writer.write(f)
@@ -671,8 +673,8 @@ def sign_pdf_task(
             overlay_buf.seek(0)
             overlay_page = PdfReader(overlay_buf).pages[0]
 
-            _merge_display_overlay(page, overlay_page, rot_norm, x0, y0, disp_w, disp_h)
-            writer.add_page(page)
+            out_page = writer.add_page(page)
+            _merge_display_overlay(out_page, overlay_page, rot_norm, x0, y0, disp_w, disp_h)
 
         with open(output_path, "wb") as f:
             writer.write(f)

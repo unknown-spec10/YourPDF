@@ -963,7 +963,7 @@ export default function SignPage() {
     })
   }
 
-  const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>, field: SignField) => {
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLButtonElement>, field: SignField) => {
     e.stopPropagation()
     e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
@@ -981,7 +981,7 @@ export default function SignPage() {
     }
   }
 
-  const handleResizePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleResizePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     const d = dragRef.current
     const box = placeRef.current
     if (!d || d.mode !== 'resize' || !box) return
@@ -999,6 +999,34 @@ export default function SignPage() {
 
   const handlePointerUp = () => {
     dragRef.current = null
+  }
+
+  // Slider keyboard pattern for the resize handle (mirrors #17): arrows step
+  // (Shift = larger), Home/End jump to min/max, PageUp/PageDown step by 10% of
+  // range. Ranges match the pointer-drag clamps per field type.
+  const handleResizeKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, field: SignField) => {
+    const isFont = field.type === 'date' || field.type === 'text'
+    const min = isFont ? 8 : field.type === 'checkmark' ? 2 : 6
+    const max = isFont ? 36 : field.type === 'checkmark' ? 15 : 60
+    const current = isFont ? field.fontSize : field.width
+    const step = e.shiftKey ? (isFont ? 2 : 5) : 1
+    let next: number | null = null
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = current + step
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = current - step
+    else if (e.key === 'PageUp') next = current + (isFont ? 4 : 10)
+    else if (e.key === 'PageDown') next = current - (isFont ? 4 : 10)
+    else if (e.key === 'Home') next = min
+    else if (e.key === 'End') next = max
+    if (next === null) return
+    e.preventDefault()
+    e.stopPropagation()
+    const clamped = clamp(next, min, max)
+    updateField(
+      field.id,
+      isFont
+        ? { fontSize: Math.round(clamped) }
+        : { width: Number(clamped.toFixed(1)) },
+    )
   }
 
   const handleApplyRepeat = () => {
@@ -1640,14 +1668,41 @@ export default function SignPage() {
                             </svg>
                           )}
                           {isSelected && (
-                            <div
+                            <button
+                              type="button"
+                              role="slider"
+                              aria-valuemin={
+                                field.type === 'date' || field.type === 'text'
+                                  ? 8
+                                  : field.type === 'checkmark'
+                                    ? 2
+                                    : 6
+                              }
+                              aria-valuemax={
+                                field.type === 'date' || field.type === 'text'
+                                  ? 36
+                                  : field.type === 'checkmark'
+                                    ? 15
+                                    : 60
+                              }
+                              aria-valuenow={
+                                field.type === 'date' || field.type === 'text'
+                                  ? field.fontSize
+                                  : field.width
+                              }
+                              aria-valuetext={
+                                field.type === 'date' || field.type === 'text'
+                                  ? `${field.fontSize}pt`
+                                  : `${field.width}% of page width`
+                              }
                               onClick={(e) => e.stopPropagation()}
                               onPointerDown={(e) => handleResizePointerDown(e, field)}
                               onPointerMove={handleResizePointerMove}
                               onPointerUp={handlePointerUp}
                               onPointerCancel={handlePointerUp}
+                              onKeyDown={(e) => handleResizeKeyDown(e, field)}
                               aria-label={`Resize ${FIELD_LABELS[field.type].toLowerCase()}`}
-                              className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize touch-none rounded-xs border-2 border-white bg-accent shadow"
+                              className="absolute -bottom-3 -right-3 h-6 w-6 min-h-6 min-w-6 cursor-nwse-resize touch-none rounded-full border-2 border-white bg-accent shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1"
                             />
                           )}
                         </div>

@@ -735,6 +735,15 @@ def sign_pdf(
     validate_pdf_upload(file)
 
     if placements is not None and placements.strip() != "":
+        if signature is not None:
+            # Defined precedence: exactly one signing mode per request. Silently
+            # ignoring the legacy signature (and excluding it from the total-size
+            # check) was the previous behavior.
+            raise InvalidRequest(
+                "Send either the legacy signature image or a placements manifest, not both."
+            )
+        if len(placements) > 262_144:
+            raise InvalidRequest("Placements manifest is too large.")
         try:
             raw_placements = json.loads(placements)
         except json.JSONDecodeError:

@@ -8,9 +8,11 @@ back as a ``Response``. ``extract_text`` is the exception: with
 with JSON.
 """
 
+import json
 import logging
 import math
 import os
+import re
 import uuid
 
 from pypdf import PdfReader, PdfWriter, Transformation
@@ -24,19 +26,115 @@ from app.tasks.common import (
 )
 
 from app.tasks.common import output_filename as output_name
+from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.pages_spec import parse_page_selection
 logger = logging.getLogger(__name__)
 
+_ASCII_DIGITS_RE = re.compile(r"[0-9]+")
 
 
+def _validate_scalar_rotation(rotation: float) -> float:
+    rot = float(rotation)
+    if not math.isfinite(rot):
+        raise InvalidRequest("Rotation angle must be a finite number.")
+    if abs(rot) > 360:
+        raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees, excluding 0.")
+    if rot == 0 or rot % 360 == 0:
+        raise InvalidRequest("Rotation angle must be non-zero (360° and -360° are no-ops).")
+    return rot
 
-def rotate_pdf_task(file_path: str, rotation: float, original_filename: str = None) -> tuple[bytes, str]:
-    """Rotate all PDF pages and return the bytes.
 
-    Multiples of 90 use the fast ``/Rotate`` path. Any other angle rotates
-    page content via a transform onto a resized blank page.
+def _parse_page_rotations(
+    raw: str | dict | None,
+    total_pages: int,
+) -> dict[int, float] | None:
+    """Parse ``page_rotations`` into a 1-based page -> angle map.
+
+    Accepts a JSON object string (or already-decoded dict) mapping 1-based ASCII page numbers
+    to finite angles strictly in ``(-360, 360)``. Rejects malformed JSON, empty objects,
+    out-of-range pages, non-finite or out-of-range angles, and all-zero maps with
+    ``InvalidRequest`` (400).
     """
-    logger.info(f"Starting PDF rotation task for {file_path}. Rotation angle: {rotation}")
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        if not raw.strip():
+            return None
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            raise InvalidRequest(
+                "Invalid page_rotations: must be a JSON object mapping page numbers to angles."
+            )
+    else:
+        parsed = raw
+
+    if not isinstance(parsed, dict) or len(parsed) == 0:
+        raise InvalidRequest(
+            "Invalid page_rotations: must be a non-empty JSON object mapping page numbers to angles."
+        )
+
+    result: dict[int, float] = {}
+    for key, val in parsed.items():
+        if isinstance(key, bool):
+            raise InvalidRequest(
+                f"Invalid page number {key!r} in page_rotations: must be a 1-based integer."
+            )
+        if isinstance(key, int):
+            page_num = key
+        elif isinstance(key, str) and _ASCII_DIGITS_RE.fullmatch(key):
+            page_num = int(key)
+        else:
+            raise InvalidRequest(
+                f"Invalid page number {key!r} in page_rotations: must be a 1-based integer."
+            )
+
+        if page_num < 1 or page_num > total_pages:
+            raise InvalidRequest(
+                f"Page {page_num} out of range: file has {total_pages} pages."
+            )
+
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            raise InvalidRequest(
+                f"Invalid rotation angle for page {page_num}: must be a finite number."
+            )
+        angle = float(val)
+        if not math.isfinite(angle):
+            raise InvalidRequest(
+                f"Invalid rotation angle for page {page_num}: must be a finite number."
+            )
+        if angle <= -360 or angle >= 360:
+            raise InvalidRequest(
+                f"Invalid rotation angle {val} for page {page_num}: must be between -360 and 360 degrees."
+            )
+        result[page_num] = angle
+
+    if all(angle == 0 for angle in result.values()):
+        raise InvalidRequest("At least one page must have a non-zero rotation angle.")
+
+    return result
+
+
+def rotate_pdf_task(
+    file_path: str,
+    rotation: float | None = None,
+    original_filename: str | None = None,
+    page_rotations: str | dict | None = None,
+) -> tuple[bytes, str]:
+    """Rotate PDF pages and return the bytes.
+
+    Supports either a scalar ``rotation`` applied to every page, a ``page_rotations`` JSON
+    object mapping 1-based page numbers to angles, or both (where ``page_rotations`` overrides
+    ``rotation`` for listed pages). Multiples of 90 use the fast ``/Rotate`` path. Any other
+    angle rotates page content via a transform onto a resized blank page. Pages with a 0°
+    effective rotation are copied unchanged.
+    """
+    logger.info(
+        "Starting PDF rotation task for %s. Scalar angle: %s, per-page map: %s",
+        file_path,
+        rotation,
+        bool(page_rotations),
+    )
 
     file_path = resolve_path(file_path)
 
@@ -48,11 +146,26 @@ def rotate_pdf_task(file_path: str, rotation: float, original_filename: str = No
     output_path = os.path.join(output_dir, output_filename)
 
     try:
+        default_rot = _validate_scalar_rotation(rotation) if rotation is not None else 0.0
+        require_pypdf_unlocked(
+            file_path,
+            "This PDF is password-protected. Unlock it first before rotating.",
+        )
+
         reader = PdfReader(file_path)
+        total_pages = len(reader.pages)
+        page_map = _parse_page_rotations(page_rotations, total_pages)
+        if rotation is None and page_map is None:
+            raise InvalidRequest("Provide a rotation angle or per-page rotations.")
+
         writer = PdfWriter()
 
-        rot = float(rotation)
-        for page in reader.pages:
+        for page_index, page in enumerate(reader.pages, start=1):
+            rot = page_map.get(page_index, default_rot) if page_map is not None else default_rot
+            if rot == 0 or rot % 360 == 0:
+                writer.add_page(page)
+                continue
+
             existing = float(page.rotation or 0)
             theta = rot + existing
             if theta % 90 == 0:

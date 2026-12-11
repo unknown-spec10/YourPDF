@@ -1,10 +1,11 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Lock, Key, Eye, EyeOff } from 'lucide-react'
+import { Lock, Key } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
+import PasswordField from '@/components/tool/PasswordField'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
@@ -21,7 +22,6 @@ const protectSubmitter = ({ file, password }: ProtectArgs) =>
 export default function ProtectPage() {
   const [file, setFile] = useState<File | null>(null)
   const [password, setPassword] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const fileUrl = useObjectUrl(file)
 
@@ -37,7 +37,6 @@ export default function ProtectPage() {
   const handleReset = () => {
     setFile(null)
     setPassword('')
-    setShowPassword(false)
     setIsPreviewOpen(false)
     job.reset()
   }
@@ -74,22 +73,19 @@ export default function ProtectPage() {
         settings={
           <>
             <span className="text-[13px] font-semibold">01 — Password</span>
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <label className="flex items-center gap-2 text-[13px] font-semibold">
-                <Key className="h-4 w-4 text-muted" />
-                <span>Choose open password</span>
-              </label>
-              <input
-                type={showPassword ? 'text' : 'password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter a secure password to encrypt this file"
-                className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
-              />
-              <p className="text-xs text-muted leading-relaxed">
-                AES-256 encryption. Viewers must enter this password to open the file.
-              </p>
-            </div>
+            <PasswordField
+              label={
+                <>
+                  <Key className="h-4 w-4 text-muted" aria-hidden="true" />
+                  <span>Choose open password</span>
+                </>
+              }
+              value={password}
+              onChange={setPassword}
+              placeholder="Enter a secure password to encrypt this file"
+              hint="AES-256 encryption. Viewers must enter this password to open the file."
+              autoComplete="new-password"
+            />
           </>
         }
         preview={{
@@ -105,7 +101,7 @@ export default function ProtectPage() {
                 The pane is capped at 52vh / 68vh, but a 560 px-wide 3:4 frame is 747 px tall,
                 so the card centred in it fell below the fold on short or landscape viewports.
                 Bounding the width by 0.75 x the pane cap keeps the page shape and keeps the
-                whole frame - and so the secured card and its reveal control - inside the pane.
+                whole frame - and so the secured card - inside the pane.
               */}
               <PdfFirstPage
                 url={fileUrl}
@@ -130,21 +126,8 @@ export default function ProtectPage() {
                             </div>
                             <div className="text-sm font-semibold text-foreground">Document Secured</div>
                             <p className="text-xs text-muted max-w-[26ch]">
-                              This file is locked. Confirm your password below before processing.
+                              This file is ready to lock with AES-256 encryption.
                             </p>
-                            <div className="mt-1 w-full max-w-[240px] bg-surface border border-card-border rounded-lg p-2.5 flex items-center justify-between gap-2">
-                              <span className="text-xs font-mono text-foreground truncate select-none">
-                                {showPassword ? password : '•'.repeat(password.length)}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => setShowPassword(!showPassword)}
-                                className="text-muted hover:text-foreground cursor-pointer transition-colors p-1"
-                                title={showPassword ? 'Hide password' : 'Show password'}
-                              >
-                                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                              </button>
-                            </div>
                           </motion.div>
                         ) : (
                           <motion.div

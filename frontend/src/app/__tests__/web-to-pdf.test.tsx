@@ -174,4 +174,34 @@ describe('Markdown/HTML to PDF workspace', () => {
     expect(await screen.findByText(/Content is over the 5 MB limit/)).toBeInTheDocument()
     expect(screen.getByText('Export failed')).toBeInTheDocument()
   })
+
+  it('omits the top file bar, shows the active filename in the editor header, and clears cleanly', async () => {
+    render(<WebToPdfWorkspace mode="html" />)
+
+    // No top selected-file bar actions (Replace / Remove file)
+    expect(screen.queryByRole('button', { name: 'Replace' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Remove file' })).toBeNull()
+
+    // Default filename pill appears in the editor header
+    expect(screen.getByText('document.html')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Clear editor' })).toBeNull()
+
+    // Loading a .html file updates content and header filename
+    const file = new File(['<h1>Loaded</h1>'], 'report.html', { type: 'text/html' })
+    fireEvent.change(screen.getByLabelText('Load HTML file'), {
+      target: { files: [file] },
+    })
+
+    await waitFor(() =>
+      expect((screen.getByLabelText('HTML source') as HTMLTextAreaElement).value).toBe(
+        '<h1>Loaded</h1>',
+      ),
+    )
+    expect(screen.getByText('report.html')).toBeInTheDocument()
+
+    // Clear button resets editor content and filename
+    fireEvent.click(screen.getByRole('button', { name: 'Clear editor' }))
+    expect((screen.getByLabelText('HTML source') as HTMLTextAreaElement).value).toBe('')
+    expect(screen.getByText('document.html')).toBeInTheDocument()
+  })
 })

@@ -1,11 +1,12 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Hash, ZoomIn } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import ResultCompare from '@/components/compare/ResultCompare'
+import FormField from '@/components/tool/FormField'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -85,24 +86,26 @@ export default function AddPageNumbersPage() {
         }
         errorTitle="Numbering Failed"
         settings={
-          <div className="flex flex-col gap-1.5 min-w-0">
-            <span className="text-[13px] font-semibold">01 — Number Location / Position</span>
-            <select
-              value={position}
-              onChange={(e) => setPosition(e.target.value)}
-              className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
-            >
-              <option value="bottom-left">Footer Left</option>
-              <option value="bottom-center">Footer Center</option>
-              <option value="bottom-right">Footer Right</option>
-              <option value="top-left">Header Left</option>
-              <option value="top-center">Header Center</option>
-              <option value="top-right">Header Right</option>
-            </select>
-            <p className="text-xs text-muted leading-relaxed">
-              Numbers scale dynamically across all pages.
-            </p>
-          </div>
+          <FormField
+            label="01 — Number Location / Position"
+            hint="Numbers scale dynamically across all pages."
+          >
+            {(id) => (
+              <select
+                id={id}
+                value={position}
+                onChange={(e) => setPosition(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
+              >
+                <option value="bottom-left">Footer Left</option>
+                <option value="bottom-center">Footer Center</option>
+                <option value="bottom-right">Footer Right</option>
+                <option value="top-left">Header Left</option>
+                <option value="top-center">Header Center</option>
+                <option value="top-right">Header Right</option>
+              </select>
+            )}
+          </FormField>
         }
         preview={{
           title: '02 — Placement preview',

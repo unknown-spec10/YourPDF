@@ -2,7 +2,7 @@
 
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react'
 import DOMPurify from 'dompurify'
-import { FileCode2, Globe, UploadCloud } from 'lucide-react'
+import { FileCode2, Globe, UploadCloud, X } from 'lucide-react'
 import { marked } from 'marked'
 
 import PdfPreviewModal from '@/components/PdfPreviewModal'
@@ -92,7 +92,7 @@ function ContentFileLoader({
         const file = event.dataTransfer.files?.[0]
         if (file) onLoad(file)
       }}
-      className={`rounded-lg border border-dashed px-3 py-3 text-center transition-colors ${
+      className={`rounded-xl border border-dashed px-3 py-3 text-center transition-colors has-[:focus-visible]:border-transparent has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring ${
         dragging ? 'border-accent bg-accent-subtle' : 'border-border bg-background'
       }`}
     >
@@ -111,7 +111,7 @@ function ContentFileLoader({
       <button
         type="button"
         onClick={() => inputRef.current?.click()}
-        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold hover:bg-surface-2"
+        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold hover:bg-surface-2 focus-visible:outline-none!"
       >
         <UploadCloud className="h-3.5 w-3.5" />
         {label}
@@ -150,8 +150,9 @@ function pausedPreview(): string {
 
 export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
   const isMarkdown = mode === 'markdown'
+  const defaultFileName = isMarkdown ? 'document.md' : 'document.html'
   const [content, setContent] = useState('')
-  const [fileName, setFileName] = useState(isMarkdown ? 'document.md' : 'document.html')
+  const [fileName, setFileName] = useState(defaultFileName)
   const [pageSize, setPageSize] = useState('A4')
   const [orientation, setOrientation] = useState('portrait')
   const [margins, setMargins] = useState('normal')
@@ -189,27 +190,12 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
     [deferredContent],
   )
   const contentTooLarge = contentBytes > MAX_CONTENT_BYTES
-  const wordCount = useMemo(
-    () => (deferredContent.trim() ? deferredContent.trim().split(/\s+/).length : 0),
-    [deferredContent],
-  )
   const previewDoc = useMemo(
     () =>
       contentBytes > PREVIEW_MAX_BYTES
         ? pausedPreview()
         : buildPreview(deferredContent, mode),
     [contentBytes, deferredContent, mode],
-  )
-
-  // ToolShell is file-oriented; this synthetic File keeps its workspace open while the
-  // actual document lives in the editor. It only needs a name and a size, so it is built from
-  // the deferred text — an empty placeholder body avoids copying the document a second time.
-  const syntheticFile = useMemo(
-    () =>
-      new File([new Uint8Array(contentBytes)], fileName, {
-        type: isMarkdown ? 'text/markdown' : 'text/html',
-      }),
-    [contentBytes, fileName, isMarkdown],
   )
 
   const loadFile = useCallback(
@@ -248,7 +234,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
       return
     }
     setContent('')
-    setFileName(isMarkdown ? 'document.md' : 'document.html')
+    setFileName(defaultFileName)
     setLoadError(null)
     setPane('editor')
     setPreviewOpen(false)
@@ -388,12 +374,34 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
           }`}
         >
           <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">
-              Editor
-            </span>
-            <span className="font-mono text-[10px] tabular-nums text-muted">
-              {formatBytes(contentBytes)} / {MAX_CONTENT_MB} MB
-            </span>
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-muted">
+                Editor
+              </span>
+              <span
+                title={fileName}
+                className="truncate rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-muted"
+              >
+                {fileName}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="font-mono text-[10px] tabular-nums text-muted">
+                {formatBytes(contentBytes)} / {MAX_CONTENT_MB} MB
+              </span>
+              {(content.length > 0 || fileName !== defaultFileName) && (
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  aria-label="Clear editor"
+                  title="Clear editor"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                  <span>Clear</span>
+                </button>
+              )}
+            </div>
           </div>
           <textarea
             aria-label={isMarkdown ? 'Markdown source' : 'HTML source'}
@@ -447,21 +455,15 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         icon={<Icon className="h-5 w-5" />}
         title={title}
         subtitle={subtitle}
+        editorMode
         accept={
           isMarkdown
             ? { 'text/markdown': ['.md', '.markdown'], 'text/plain': ['.txt'] }
             : { 'text/html': ['.html', '.htm'] }
         }
-        file={syntheticFile}
         onFileAccepted={(file) => void loadFile(file)}
         onReset={handleReset}
         onRetry={job.reset}
-        replaceAccept={
-          isMarkdown ? '.md,.markdown,.txt,text/markdown,text/plain' : '.html,.htm,text/html'
-        }
-        fileMeta={`${content.trim() ? `${wordCount} words` : 'Empty document'}${
-          allowRemoteImages ? ' · remote images on' : ''
-        }`}
         job={job}
         onSubmit={handleSubmit}
         submitLabel="Export PDF"

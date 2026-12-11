@@ -3,50 +3,38 @@
 import Link from 'next/link'
 import { motion } from 'framer-motion'
 import {
+  Grid,
   ArrowRight,
-  FileText,
-  Image as ImageIcon,
-  Presentation,
   ShieldCheck,
   Server,
+  Sparkles,
   Trash2,
   FileCheck,
+  Zap,
   Lock,
   EyeOff
 } from 'lucide-react'
-import { IMAGE_TOOLS, OFFICE_TOOLS, PDF_TOOLS, type Tool } from '@/lib/tools'
-
-const FEATURED_PDF_HREFS = ['/merge', '/split', '/compress', '/pdf-to-docx']
-const FEATURED_PDF_TOOLS = FEATURED_PDF_HREFS
-  .map((href) => PDF_TOOLS.find((tool) => tool.href === href))
-  .filter((tool): tool is Tool => Boolean(tool))
 
 export default function Home() {
-  const suites = [
+  const categories = [
     {
-      title: 'PDF Tools',
-      desc: 'Merge, split, compress, convert, OCR, redact, and sign PDF documents.',
-      tools: FEATURED_PDF_TOOLS,
-      suiteHref: '/tools?category=pdf',
-      suiteLabel: `All ${PDF_TOOLS.length} PDF tools`,
-      icon: FileText,
+      title: 'Organize & Edit',
+      desc: 'Modify pages, order, and merge layout structures instantly.',
+      features: ['Merge PDFs', 'Split Ranges', 'Organize Layout', 'Rotate Pages'],
+      icon: Grid,
     },
     {
-      title: 'Image Tools',
-      desc: 'Compress, resize, crop, convert, rotate, and watermark images quickly.',
-      tools: IMAGE_TOOLS.slice(0, 4),
-      suiteHref: '/tools?category=image',
-      suiteLabel: `All ${IMAGE_TOOLS.length} Image tools`,
-      icon: ImageIcon,
+      title: 'Convert & OCR',
+      desc: 'Fast, high-fidelity conversions and scanned doc digitization.',
+      features: ['PDF to Images', 'Images to PDF', 'PDF to Word (Docx)', 'Scanned OCR PDF'],
+      icon: Sparkles,
     },
     {
-      title: 'Office Tools',
-      desc: 'Merge Word or PowerPoint files and export documents to PDF or images.',
-      tools: OFFICE_TOOLS.slice(0, 4),
-      suiteHref: '/tools?category=office',
-      suiteLabel: `All ${OFFICE_TOOLS.length} Office tools`,
-      icon: Presentation,
-    },
+      title: 'Secure & Optimize',
+      desc: 'Encrypt contents, strip passwords, or compress file weights.',
+      features: ['AES-256 Encrypt', 'Unlock PDFs', 'Quality Compress', 'Watermark & Labels'],
+      icon: Lock,
+    }
   ]
 
   const containerVariants = {
@@ -138,49 +126,28 @@ export default function Home() {
           viewport={{ once: true, margin: '-80px' }}
           className="grid grid-cols-1 gap-4 md:grid-cols-3 md:gap-5"
         >
-          {suites.map((suite) => {
-            const Icon = suite.icon
+          {categories.map((cat) => {
+            const Icon = cat.icon
             return (
               <motion.div
-                key={suite.title}
+                key={cat.title}
                 variants={itemVariants}
                 className="group relative flex flex-col rounded-2xl border border-border bg-surface p-6 shadow-sm transition-all duration-200 hover:-translate-y-1 hover:shadow-lg"
               >
                 <div className="mb-5 flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-surface-2 text-foreground">
                   <Icon className="h-5 w-5" strokeWidth={1.8} />
                 </div>
-                <h3 className="text-[16px] font-semibold tracking-tight text-foreground">{suite.title}</h3>
-                <p className="mt-1.5 text-sm leading-relaxed text-muted">{suite.desc}</p>
+                <h3 className="text-[16px] font-semibold tracking-tight text-foreground">{cat.title}</h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-muted">{cat.desc}</p>
 
-                <ul className="mt-5 flex flex-col gap-1.5 border-t border-border pt-4">
-                  {suite.tools.map((tool) => {
-                    const ToolIcon = tool.icon
-                    return (
-                      <li key={tool.href}>
-                        <Link
-                          href={tool.href}
-                          className="group/item flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 -mx-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-2 hover:text-foreground"
-                        >
-                          <span className="flex min-w-0 items-center gap-2.5">
-                            <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}>
-                              <ToolIcon className="h-3.5 w-3.5" />
-                            </span>
-                            <span className="truncate">{tool.name}</span>
-                          </span>
-                          <ArrowRight className="h-3.5 w-3.5 shrink-0 -translate-x-1 text-accent opacity-0 transition-all duration-150 group-hover/item:translate-x-0 group-hover/item:opacity-100 motion-reduce:transition-none" />
-                        </Link>
-                      </li>
-                    )
-                  })}
+                <ul className="mt-5 flex flex-col gap-2.5 border-t border-border pt-5">
+                  {cat.features.map(f => (
+                    <li key={f} className="flex items-center gap-2 text-[13px] font-medium text-muted">
+                      <Zap className="h-3.5 w-3.5 shrink-0 text-accent" />
+                      <span>{f}</span>
+                    </li>
+                  ))}
                 </ul>
-
-                <Link
-                  href={suite.suiteHref}
-                  className="mt-auto inline-flex items-center gap-1.5 border-t border-border pt-4 text-[13px] font-semibold text-accent transition-colors duration-150 hover:text-accent-hover"
-                >
-                  <span>{suite.suiteLabel}</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
               </motion.div>
             )
           })}

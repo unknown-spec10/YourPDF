@@ -1,33 +1,27 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import {
-  Sun,
-  Moon,
-  Menu,
-  X,
-  ShieldCheck,
-  ArrowLeftRight,
-  ChevronDown,
-  LayoutGrid,
-  ArrowRight,
-} from 'lucide-react'
+import { Sun, Moon, Menu, X, ShieldCheck, ArrowLeftRight, ChevronDown } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useAppStore } from '@/lib/store'
 import { IAP_ENABLED, buildSwitchAccountHref } from '@/lib/iap'
-import { IMAGE_TOOLS, OFFICE_TOOLS, PDF_TOOLS, TOOLS } from '@/lib/tools'
+import type { SuiteId } from './NavbarToolsMenu'
 
-type SuiteId = 'pdf' | 'image' | 'office'
+const DesktopToolsMenu = dynamic(
+  () => import('./NavbarToolsMenu').then((mod) => mod.DesktopToolsMenu),
+  {
+    ssr: false,
+    loading: () => <div className="py-6 text-center text-xs text-muted">Loading tools…</div>,
+  },
+)
 
-const TOOL_SUITES: { id: SuiteId; label: string; tools: typeof PDF_TOOLS }[] = [
-  { id: 'pdf', label: 'PDF', tools: PDF_TOOLS },
-  { id: 'image', label: 'Image', tools: IMAGE_TOOLS },
-  { id: 'office', label: 'Office', tools: OFFICE_TOOLS },
-]
-
-const TOOL_HREFS = new Set(TOOLS.map((tool) => tool.href))
+const MobileToolSuites = dynamic(
+  () => import('./NavbarToolsMenu').then((mod) => mod.MobileToolSuites),
+  { ssr: false },
+)
 
 function normalizePath(path: string | null): string {
   if (!path || path === '/') return '/'
@@ -142,7 +136,7 @@ export default function Navbar() {
     setExpandedMobileSuite(null)
   }, [pathname])
 
-  const isToolsActive = normalizedPathname === '/tools' || TOOL_HREFS.has(normalizedPathname)
+  const isToolsActive = normalizedPathname !== '/' && normalizedPathname !== '/how-it-works'
   const isHowItWorksActive = normalizedPathname === '/how-it-works'
 
   return (
@@ -172,35 +166,46 @@ export default function Navbar() {
 
         {/* Navigation (Desktop) */}
         <nav className="hidden items-center gap-1 text-sm font-medium md:flex" aria-label="Primary">
-          <div className="relative" ref={toolsMenuRef}>
-            <button
-              ref={toolsButtonRef}
-              type="button"
-              onClick={() => setIsToolsMenuOpen((open) => !open)}
-              aria-expanded={isToolsMenuOpen}
-              aria-haspopup="true"
-              aria-controls="desktop-tools-menu"
-              className={`relative inline-flex items-center gap-1 rounded-md px-3 py-2 transition-colors duration-150 cursor-pointer ${
+          <div className="relative flex items-center" ref={toolsMenuRef}>
+            <Link
+              href="/tools"
+              onClick={() => setIsToolsMenuOpen(false)}
+              aria-current={normalizedPathname === '/tools' ? 'page' : undefined}
+              className={`rounded-l-md py-2 pr-1.5 pl-3 transition-colors duration-150 ${
                 isToolsActive || isToolsMenuOpen
                   ? 'text-foreground'
                   : 'text-muted hover:text-foreground'
               }`}
             >
-              <span>Tools</span>
+              Tools
+            </Link>
+            <button
+              ref={toolsButtonRef}
+              type="button"
+              onClick={() => setIsToolsMenuOpen((open) => !open)}
+              aria-label="Toggle tools menu"
+              aria-expanded={isToolsMenuOpen}
+              aria-controls={isToolsMenuOpen ? 'desktop-tools-menu' : undefined}
+              className={`inline-flex items-center justify-center rounded-r-md py-2 pr-2.5 pl-1 transition-colors duration-150 cursor-pointer ${
+                isToolsActive || isToolsMenuOpen
+                  ? 'text-foreground'
+                  : 'text-muted hover:text-foreground'
+              }`}
+            >
               <ChevronDown
-                className={`h-3.5 w-3.5 text-muted transition-transform duration-150 ${
-                  isToolsMenuOpen ? 'rotate-180 text-foreground' : ''
+                className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                  isToolsMenuOpen ? 'rotate-180 text-foreground' : 'text-muted'
                 }`}
                 aria-hidden="true"
               />
-              {isToolsActive && (
-                <motion.div
-                  layoutId="navbarActiveIndicator"
-                  className="absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent"
-                  transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-                />
-              )}
             </button>
+            {isToolsActive && (
+              <motion.div
+                layoutId="navbarActiveIndicator"
+                className="pointer-events-none absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent"
+                transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+              />
+            )}
 
             <AnimatePresence>
               {isToolsMenuOpen && (
@@ -212,119 +217,10 @@ export default function Navbar() {
                   transition={{ duration: 0.15, ease: 'easeOut' }}
                   className="absolute top-full left-1/2 mt-2.5 w-[min(46rem,calc(100vw-2.5rem))] -translate-x-1/2 rounded-2xl border border-border bg-surface p-4 shadow-lg"
                 >
-                  <div className="mb-3 flex items-center justify-between border-b border-border pb-3">
-                    <Link
-                      href="/tools"
-                      onClick={() => setIsToolsMenuOpen(false)}
-                      className="inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm font-semibold text-foreground transition-colors duration-150 hover:bg-surface-2"
-                    >
-                      <LayoutGrid className="h-4 w-4 text-accent" aria-hidden="true" />
-                      <span>All tools</span>
-                      <span className="rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-muted">
-                        {TOOLS.length}
-                      </span>
-                      <ArrowRight className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
-                    </Link>
-                  </div>
-
-                  <div className="grid max-h-[calc(100dvh-10rem)] grid-cols-3 gap-5 overflow-y-auto pr-1">
-                    {/* PDF Suite (2 columns) */}
-                    <div className="col-span-2">
-                      <p className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
-                        PDF
-                      </p>
-                      <ul className="grid grid-cols-2 gap-x-2 gap-y-0.5">
-                        {PDF_TOOLS.map((tool) => {
-                          const Icon = tool.icon
-                          const isCurrent = normalizedPathname === tool.href
-                          return (
-                            <li key={tool.href}>
-                              <Link
-                                href={tool.href}
-                                onClick={() => setIsToolsMenuOpen(false)}
-                                aria-current={isCurrent ? 'page' : undefined}
-                                className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors duration-150 ${
-                                  isCurrent
-                                    ? 'bg-surface-2 font-semibold text-foreground'
-                                    : 'text-muted hover:bg-surface-2 hover:text-foreground'
-                                }`}
-                              >
-                                <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}>
-                                  <Icon className="h-3.5 w-3.5" />
-                                </span>
-                                <span className="truncate">{tool.name}</span>
-                              </Link>
-                            </li>
-                          )
-                        })}
-                      </ul>
-                    </div>
-
-                    {/* Image & Office Suites (1 column) */}
-                    <div className="col-span-1 flex flex-col gap-4 border-l border-border/70 pl-4">
-                      <div>
-                        <p className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
-                          Image
-                        </p>
-                        <ul className="flex flex-col gap-0.5">
-                          {IMAGE_TOOLS.map((tool) => {
-                            const Icon = tool.icon
-                            const isCurrent = normalizedPathname === tool.href
-                            return (
-                              <li key={tool.href}>
-                                <Link
-                                  href={tool.href}
-                                  onClick={() => setIsToolsMenuOpen(false)}
-                                  aria-current={isCurrent ? 'page' : undefined}
-                                  className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors duration-150 ${
-                                    isCurrent
-                                      ? 'bg-surface-2 font-semibold text-foreground'
-                                      : 'text-muted hover:bg-surface-2 hover:text-foreground'
-                                  }`}
-                                >
-                                  <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}>
-                                    <Icon className="h-3.5 w-3.5" />
-                                  </span>
-                                  <span className="truncate">{tool.name}</span>
-                                </Link>
-                              </li>
-                            )
-                          })}
-                        </ul>
-                      </div>
-
-                      <div>
-                        <p className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
-                          Office
-                        </p>
-                        <ul className="flex flex-col gap-0.5">
-                          {OFFICE_TOOLS.map((tool) => {
-                            const Icon = tool.icon
-                            const isCurrent = normalizedPathname === tool.href
-                            return (
-                              <li key={tool.href}>
-                                <Link
-                                  href={tool.href}
-                                  onClick={() => setIsToolsMenuOpen(false)}
-                                  aria-current={isCurrent ? 'page' : undefined}
-                                  className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors duration-150 ${
-                                    isCurrent
-                                      ? 'bg-surface-2 font-semibold text-foreground'
-                                      : 'text-muted hover:bg-surface-2 hover:text-foreground'
-                                  }`}
-                                >
-                                  <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}>
-                                    <Icon className="h-3.5 w-3.5" />
-                                  </span>
-                                  <span className="truncate">{tool.name}</span>
-                                </Link>
-                              </li>
-                            )
-                          })}
-                        </ul>
-                      </div>
-                    </div>
-                  </div>
+                  <DesktopToolsMenu
+                    normalizedPathname={normalizedPathname}
+                    onSelect={() => setIsToolsMenuOpen(false)}
+                  />
                 </motion.div>
               )}
             </AnimatePresence>
@@ -437,58 +333,14 @@ export default function Navbar() {
                 All tools
               </Link>
 
-              {TOOL_SUITES.map((suite) => {
-                const isExpanded = expandedMobileSuite === suite.id
-                return (
-                  <div key={suite.id} className="flex flex-col">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedMobileSuite((current) => (current === suite.id ? null : suite.id))
-                      }
-                      aria-expanded={isExpanded}
-                      aria-controls={`mobile-suite-${suite.id}`}
-                      className="flex items-center justify-between rounded-lg px-3 py-2.5 text-left text-muted transition-colors duration-150 hover:bg-surface-2 hover:text-foreground cursor-pointer"
-                    >
-                      <span>{suite.label} tools</span>
-                      <ChevronDown
-                        className={`h-4 w-4 transition-transform duration-150 ${
-                          isExpanded ? 'rotate-180 text-foreground' : ''
-                        }`}
-                        aria-hidden="true"
-                      />
-                    </button>
-                    {isExpanded && (
-                      <ul
-                        id={`mobile-suite-${suite.id}`}
-                        className="mt-1 mb-2 ml-3 flex flex-col gap-0.5 border-l border-border pl-3"
-                      >
-                        {suite.tools.map((tool) => {
-                          const Icon = tool.icon
-                          const isCurrent = normalizedPathname === tool.href
-                          return (
-                            <li key={tool.href}>
-                              <Link
-                                href={tool.href}
-                                onClick={() => setIsMobileMenuOpen(false)}
-                                aria-current={isCurrent ? 'page' : undefined}
-                                className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-[14px] transition-colors duration-150 ${
-                                  isCurrent
-                                    ? 'bg-surface-2 font-semibold text-foreground'
-                                    : 'text-muted hover:bg-surface-2 hover:text-foreground'
-                                }`}
-                              >
-                                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                                <span className="truncate">{tool.name}</span>
-                              </Link>
-                            </li>
-                          )
-                        })}
-                      </ul>
-                    )}
-                  </div>
-                )
-              })}
+              <MobileToolSuites
+                normalizedPathname={normalizedPathname}
+                expandedSuite={expandedMobileSuite}
+                onToggleSuite={(suiteId) =>
+                  setExpandedMobileSuite((current) => (current === suiteId ? null : suiteId))
+                }
+                onSelect={() => setIsMobileMenuOpen(false)}
+              />
 
               <Link
                 href="/how-it-works"

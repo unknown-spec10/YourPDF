@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Lock, Key, Eye, EyeOff } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'

@@ -37,8 +37,6 @@ export function exceedsUploadBudget(files: Array<{ size: number }>): boolean {
   return totalBytes(files) > MAX_TOTAL_UPLOAD_BYTES
 }
 
-export const UPLOAD_LIMIT_SHORT = `Up to ${MAX_TOTAL_UPLOAD_MB} MB per request, all files together.`
-
 export const UPLOAD_LIMIT_MESSAGE =
   `These files are over the ${MAX_TOTAL_UPLOAD_MB} MB limit for one request. ` +
   'Remove a file or split the work into smaller batches.'

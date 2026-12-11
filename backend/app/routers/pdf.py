@@ -659,37 +659,96 @@ def organize_pdf(
     return file_response(data, download_name, headers=sig_headers)
 
 
+WATERMARK_POSITIONS = {
+    "top-left",
+    "top-center",
+    "top-right",
+    "middle-left",
+    "center",
+    "middle-right",
+    "bottom-left",
+    "bottom-center",
+    "bottom-right",
+}
+
+
 @router.post("/watermark")
 def watermark_pdf(
     file: UploadFile = File(...),
-    text: str = Form(...),
+    text: str | None = Form(None),
+    image: UploadFile | None = File(None),
     color: str = Form("gray"),
     opacity: float = Form(0.3),
     rotation: int = Form(45),
     font_size: int = Form(48),
-    pages: str = Form("all")
+    pages: str = Form("all"),
+    position: str = Form("center"),
+    tile: bool = Form(False),
+    layer: str = Form("over"),
+    image_scale: float = Form(0.25),
 ):
     validate_pdf_upload(file)
 
-    if not text.strip():
-        raise InvalidRequest("Watermark text cannot be empty.")
+    clean_text = (text or "").strip()
+    has_image = image is not None and bool(image.filename)
+    if has_image:
+        validate_file_size(image, 5)
+        validate_extension(
+            image.filename,
+            (".png", ".jpg", ".jpeg", ".webp"),
+            "Only PNG, JPG, JPEG, and WEBP watermark images are supported.",
+        )
+        validate_image_content(image)
+        validate_total_size([file, image])
+    elif not clean_text:
+        raise InvalidRequest("Provide either watermark text or a watermark image.")
+
     validate_opacity(opacity)
     validate_choice(
         color.lower(),
         {"red", "green", "blue", "gray", "black"},
         "Invalid color. Choose red, green, blue, gray or black.",
     )
-    if rotation < 0 or rotation > 359:
-        raise InvalidRequest("Invalid rotation angle. Must be between 0 and 359 degrees.")
+    if rotation < -360 or rotation > 360:
+        raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees.")
     if font_size < 12 or font_size > 200:
         raise InvalidRequest("Invalid font size. Must be between 12 and 200.")
+    validate_choice(
+        position,
+        WATERMARK_POSITIONS,
+        "Invalid watermark position.",
+    )
+    validate_choice(
+        layer,
+        {"over", "below"},
+        "Invalid watermark layer. Choose 'over' or 'below'.",
+    )
+    if not (0.05 <= image_scale <= 1.0):
+        raise InvalidRequest("Invalid image scale. Must be between 0.05 and 1.0.")
 
     relative_path = save_upload_file(file, ".pdf")
+    image_relative_path = None
+    if has_image:
+        _, image_relative_path = save_uploaded_image(image, "watermark")
 
     # Computed before the task runs: the task deletes its input in a finally block.
 
     sig_headers = signature_headers(relative_path)
-    data, download_name = watermark_pdf_task(relative_path, text, color, opacity, rotation, font_size, pages, original_filename=file.filename)
+    data, download_name = watermark_pdf_task(
+        relative_path,
+        clean_text,
+        color,
+        opacity,
+        rotation,
+        font_size,
+        pages,
+        original_filename=file.filename,
+        image_path=image_relative_path,
+        position=position,
+        tile=tile,
+        layer=layer,
+        image_scale=image_scale,
+    )
     return file_response(data, download_name, headers=sig_headers)
 
 

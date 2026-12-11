@@ -215,4 +215,17 @@ describe('Compare page', () => {
       mocks.submitJob.mock.calls.some((call) => String(call[0]).includes('/compare/visual')),
     ).toBe(false)
   })
+
+  it('exposes distinct accessible Replace buttons for each document slot', async () => {
+    render(<ComparePage />)
+
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+
+    const replaceOriginal = await screen.findByRole('button', { name: 'Replace Original PDF' })
+    const replaceModified = screen.getByRole('button', { name: 'Replace Modified PDF' })
+
+    expect(replaceOriginal).toHaveAttribute('type', 'button')
+    expect(replaceModified).toHaveAttribute('type', 'button')
+  })
 })

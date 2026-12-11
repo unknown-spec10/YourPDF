@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useRef } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Crop as CropIcon } from 'lucide-react'
 import ReactCrop, { type Crop } from 'react-image-crop'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'

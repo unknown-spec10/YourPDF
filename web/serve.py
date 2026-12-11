@@ -36,6 +36,7 @@ from fastapi import FastAPI, Request  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from starlette.datastructures import Headers  # noqa: E402
+from starlette.responses import PlainTextResponse  # noqa: E402
 from starlette.staticfiles import NotModifiedResponse  # noqa: E402
 
 from app.config import settings  # noqa: E402
@@ -182,7 +183,13 @@ class PrecompressedStaticFiles(StaticFiles):
         selected_path = raw_path
         selected_stat = stat_result
 
-        if not raw_path.endswith((".br", ".gz")):
+        if raw_path.endswith((".br", ".gz")):
+            # A direct request for a build-time sidecar must never return encoded
+            # bytes under the asset's content type with no Content-Encoding.
+            return PlainTextResponse("Not Found", status_code=404)
+
+        has_range = any(k.lower() == b"range" for k, _v in scope.get("headers", []))
+        if not has_range:
             accept_encoding_values = [
                 value.decode("latin-1")
                 for key, value in scope.get("headers", [])

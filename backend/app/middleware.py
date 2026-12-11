@@ -17,6 +17,8 @@ import zlib
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
 
+import anyio
+
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
@@ -274,6 +276,11 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, send_with_headers)
 
 
+def _compress_gzip_buffer(data: bytes, compresslevel: int) -> bytes:
+    comp = zlib.compressobj(compresslevel, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+    return comp.compress(data) + comp.flush()
+
+
 class SelectiveGzipMiddleware:
     """Pure-ASGI selective gzip compression for dynamic text, JSON, and SVG responses.
 
@@ -307,6 +314,19 @@ class SelectiveGzipMiddleware:
             return
 
         if scope.get("method", "").upper() == "HEAD":
+            await self.app(scope, receive, send)
+            return
+
+        # Range requests must see the identity representation (a byte range of a
+        # gzipped body is meaningless), and servers advertising pathsend-style
+        # extensions deliver file bodies outside http.response.body messages —
+        # buffering http.response.start here would forward those ahead of the
+        # start. Pass both through untouched.
+        extensions = scope.get("extensions") or {}
+        if "http.response.pathsend" in extensions or "http.response.zerocopysend" in extensions:
+            await self.app(scope, receive, send)
+            return
+        if _header(scope, b"range") is not None:
             await self.app(scope, receive, send)
             return
 
@@ -410,8 +430,11 @@ class SelectiveGzipMiddleware:
                     buffer.clear()
                     return
 
-                comp = zlib.compressobj(self.compresslevel, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
-                compressed = comp.compress(bytes(buffer)) + comp.flush()
+                # Offload the (potentially large) first-buffer compression off the
+                # event loop; later chunks are inner-app sized and stay inline.
+                compressed = await anyio.to_thread.run_sync(
+                    _compress_gzip_buffer, bytes(buffer), self.compresslevel
+                )
                 buffer.clear()
                 compressing = True
                 new_length = len(compressed) if has_content_length else None

@@ -277,6 +277,92 @@ def test_precompressed_static_negotiation_etag_and_vary(tmp_path):
     assert body_mismatch == gz_js
 
 
+def test_precompressed_static_range_request_serves_identity(tmp_path):
+    """Range must apply to the identity representation, never to encoded bytes."""
+    raw_js = ("export const chunk = 'range payload';\n" * 80).encode("utf-8")
+    (tmp_path / "chunk.js").write_bytes(raw_js)
+    (tmp_path / "chunk.js.gz").write_bytes(gzip.compress(raw_js, compresslevel=9))
+    static_app = PrecompressedStaticFiles(directory=str(tmp_path), html=True)
+
+    status, headers, body = _asgi_request(
+        static_app,
+        "/chunk.js",
+        headers=[(b"accept-encoding", b"gzip"), (b"range", b"bytes=0-9")],
+    )
+    assert status in (200, 206)
+    assert "content-encoding" not in headers
+    assert body == raw_js[:10] if status == 206 else body == raw_js
+
+
+def test_precompressed_static_direct_sidecar_request_is_404(tmp_path):
+    """GET /asset.js.gz directly must not return gzip bytes as a JS asset."""
+    raw_js = b"export const x = 1;\n" * 40
+    (tmp_path / "asset.js").write_bytes(raw_js)
+    (tmp_path / "asset.js.gz").write_bytes(gzip.compress(raw_js, compresslevel=9))
+    static_app = PrecompressedStaticFiles(directory=str(tmp_path), html=True)
+
+    status, _headers, _body = _asgi_request(
+        static_app, "/asset.js.gz", headers=[(b"accept-encoding", b"gzip")]
+    )
+    assert status == 404
+
+
+def test_selective_gzip_range_request_passes_through():
+    async def handler(request):
+        return PlainTextResponse("x" * 2000)
+
+    inner = Starlette(routes=[Route("/{rest:path}", handler)])
+    status, headers, body = _asgi_request(
+        SelectiveGzipMiddleware(inner),
+        "/notes.txt",
+        headers=[(b"accept-encoding", b"gzip"), (b"range", b"bytes=0-9")],
+    )
+    assert status == 200
+    assert "content-encoding" not in headers
+    assert body == b"x" * 2000
+
+
+def test_selective_gzip_pathsend_extension_passes_through_in_order():
+    """With pathsend extensions advertised, body delivery bypasses our buffering
+    entirely, so message order (start before body) is the inner app's own."""
+    messages: list[dict] = []
+
+    async def inner_app(scope, receive, send):
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [[b"content-type", b"text/plain"]],
+            }
+        )
+        await send({"type": "http.response.body", "body": b"y" * 2000})
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/notes.txt",
+        "raw_path": b"/notes.txt",
+        "query_string": b"",
+        "headers": [(b"accept-encoding", b"gzip")],
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+        "extensions": {"http.response.pathsend": {}},
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        messages.append(message)
+
+    asyncio.run(SelectiveGzipMiddleware(inner_app)(scope, receive, send))
+    assert [m["type"] for m in messages] == ["http.response.start", "http.response.body"]
+    assert messages[1]["body"] == b"y" * 2000
+
+
 def test_precompressed_static_with_rsc_rewrite_and_cache_middleware(tmp_path):
     """RscPrefetchRewriteMiddleware and StaticCacheHeadersMiddleware work with pre-compressed files."""
     rsc_dir = tmp_path / "tools" / "__next.tools"

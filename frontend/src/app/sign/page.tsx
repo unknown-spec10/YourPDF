@@ -958,7 +958,7 @@ export default function SignPage() {
                 value={pages}
                 onChange={(e) => setPages(e.target.value)}
                 placeholder="e.g. all or 1-3, 5"
-                className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm font-mono"
+                className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm font-mono"
               />
               <p className="text-xs text-muted leading-relaxed">
                 <span className="font-mono text-accent">all</span> signs every page. Use <span className="font-mono text-accent">1-3, 5</span> or open-ended <span className="font-mono text-accent">3-</span> for specific pages.

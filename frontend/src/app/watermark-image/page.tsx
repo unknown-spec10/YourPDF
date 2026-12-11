@@ -115,7 +115,7 @@ export default function WatermarkImagePage() {
               value={text}
               onChange={(e) => setText(e.target.value)}
               placeholder="Enter watermark text"
-              className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
+              className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
             />
           </div>
 

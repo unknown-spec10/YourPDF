@@ -145,7 +145,7 @@ export default function ResizeImagePage() {
                     placeholder="Auto"
                     value={width}
                     onChange={(e) => setWidth(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
+                    className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
                   />
                 </div>
                 <div className="flex flex-col gap-1.5 min-w-0">
@@ -158,7 +158,7 @@ export default function ResizeImagePage() {
                     placeholder="Auto"
                     value={height}
                     onChange={(e) => setHeight(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
+                    className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
                   />
                 </div>
               </div>

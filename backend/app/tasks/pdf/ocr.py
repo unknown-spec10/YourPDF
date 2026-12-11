@@ -164,17 +164,32 @@ def _run_ocrmypdf(
         raise Exception(_ocr_error_summary(tail))
 
 def _validate_ocr_source_pages(file_path: str) -> None:
-    """Enforce MAX_SOURCE_PAGES before spawning scan cleanup or ocrmypdf."""
+    """Fail-closed readability, encryption, and MAX_SOURCE_PAGES check before OCR.
+
+    Refuses unreadable (400) or encrypted (422) PDFs upfront instead of falling through
+    to ocrmypdf, so a parser differential between pypdf and qpdf/pikepdf cannot bypass
+    MAX_SOURCE_PAGES.
+    """
     from pypdf import PdfReader
 
     try:
         reader = PdfReader(file_path)
-        if reader.is_encrypted:
-            return
+    except Exception:
+        raise InvalidRequest(
+            "This file could not be read as a PDF. It may be corrupt or truncated."
+        )
+    if reader.is_encrypted:
+        raise InvalidRequest(
+            "This PDF is password-protected. Remove the password with the Unlock tool, then run OCR.",
+            status_code=422,
+            code="ENCRYPTED_PDF",
+        )
+    try:
         page_count = len(reader.pages)
     except Exception:
-        # Leave corrupt/unreadable PDF handling to ocrmypdf's existing error mapping.
-        return
+        raise InvalidRequest(
+            "This file could not be read as a PDF. It may be corrupt or truncated."
+        )
     validate_source_pages(page_count)
 
 

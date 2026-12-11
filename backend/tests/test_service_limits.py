@@ -202,6 +202,23 @@ def _make_blank_pdf(pages: int) -> bytes:
     return buf.getvalue()
 
 
+def _make_encrypted_pdf(
+    pages: int = 1,
+    *,
+    user_password: str = "secret",
+    owner_password: str | None = None,
+) -> bytes:
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=612, height=792)
+    writer.encrypt(user_password, owner_password=owner_password)
+    buf = BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
 def test_parse_page_selection_all_enforces_source_page_cap(monkeypatch):
     from app.errors import InvalidRequest
     from app.tasks.pdf.pages_spec import _parse_watermark_pages, parse_page_selection
@@ -231,11 +248,16 @@ def test_parse_page_selection_all_zero_disables_cap(monkeypatch):
     assert len(_parse_watermark_pages("all", 350)) == 350
 
 
+# Per-task policy table: tasks that rewrite, scan, or process every page of the input
+# document budget total source pages against MAX_SOURCE_PAGES (including watermark/sign
+# subset requests, because both still iterate and write every page of the document).
 @pytest.mark.parametrize(
     ("endpoint", "data"),
     [
-        ("/api/v1/organize", {"page_order": "all"}),
+        ("/api/v1/compress", {"quality": "medium"}),
+        ("/api/v1/compress", {"quality": "medium", "target_kb": "100"}),
         ("/api/v1/watermark", {"text": "TEST", "pages": "all"}),
+        ("/api/v1/watermark", {"text": "TEST", "pages": "1-2"}),
         ("/api/v1/add-page-numbers", {"position": "bottom-center"}),
         ("/api/v1/rotate", {"rotation": "90"}),
         ("/api/v1/split", {"mode": "all"}),
@@ -245,7 +267,9 @@ def test_parse_page_selection_all_zero_disables_cap(monkeypatch):
         ("/api/v1/ocr", {"language": "eng", "preprocess": "true"}),
     ],
 )
-def test_sync_pdf_endpoints_reject_over_source_page_cap(client, monkeypatch, endpoint, data):
+def test_source_budgeted_endpoints_reject_over_source_page_cap(
+    client, monkeypatch, endpoint, data
+):
     monkeypatch.setattr(settings, "max_source_pages", 300)
     pdf_bytes = _make_blank_pdf(350)
 
@@ -260,7 +284,8 @@ def test_sync_pdf_endpoints_reject_over_source_page_cap(client, monkeypatch, end
     assert "350" in detail and "300" in detail
 
 
-def test_sign_endpoint_rejects_all_over_source_page_cap(client, monkeypatch):
+@pytest.mark.parametrize("pages", ["all", "1-2"])
+def test_sign_endpoint_budgets_source_pages_even_for_subset(client, monkeypatch, pages):
     monkeypatch.setattr(settings, "max_source_pages", 300)
     pdf_bytes = _make_blank_pdf(350)
 
@@ -270,7 +295,7 @@ def test_sign_endpoint_rejects_all_over_source_page_cap(client, monkeypatch):
             "file": ("blank.pdf", pdf_bytes, "application/pdf"),
             "signature": ("sig.png", make_png(), "image/png"),
         },
-        data={"pages": "all"},
+        data={"pages": pages},
     )
 
     assert response.status_code == 400, response.text
@@ -278,22 +303,230 @@ def test_sign_endpoint_rejects_all_over_source_page_cap(client, monkeypatch):
     assert "350" in detail and "300" in detail
 
 
-def test_merge_endpoint_without_plan_rejects_over_source_page_cap(client, monkeypatch):
-    monkeypatch.setattr(settings, "max_source_pages", 300)
-    pdf_a = _make_blank_pdf(200)
-    pdf_b = _make_blank_pdf(150)
+# Per-task policy table: tasks whose work and output are proportional only to the selected
+# pages (split custom mode, organize) allow small subsets on a >MAX_SOURCE_PAGES document
+# while rejecting selections that exceed the cap.
+@pytest.mark.parametrize(
+    ("endpoint", "subset_data", "oversized_data"),
+    [
+        (
+            "/api/v1/split",
+            {"mode": "custom", "pages_spec": "1-2"},
+            {"mode": "custom", "pages_spec": "all"},
+        ),
+        (
+            "/api/v1/split",
+            {"mode": "custom", "pages_spec": "1-2"},
+            {"mode": "custom", "pages_spec": "1-350"},
+        ),
+        (
+            "/api/v1/organize",
+            {"page_order": "1-2"},
+            {"page_order": "all"},
+        ),
+        (
+            "/api/v1/organize",
+            {"page_order": "1-2"},
+            {"page_order": "1-350"},
+        ),
+    ],
+)
+def test_selection_budgeted_endpoints_allow_small_subset_on_huge_source(
+    client, monkeypatch, endpoint, subset_data, oversized_data
+):
+    from pypdf import PdfReader
 
+    monkeypatch.setattr(settings, "max_source_pages", 300)
+    pdf_bytes = _make_blank_pdf(350)
+
+    ok = client.post(
+        endpoint,
+        files={"file": ("huge.pdf", pdf_bytes, "application/pdf")},
+        data=subset_data,
+    )
+    assert ok.status_code == 200, f"{endpoint} subset failed: {ok.status_code}: {ok.text}"
+    assert len(PdfReader(BytesIO(ok.content)).pages) == 2
+
+    bad = client.post(
+        endpoint,
+        files={"file": ("huge.pdf", pdf_bytes, "application/pdf")},
+        data=oversized_data,
+    )
+    assert bad.status_code == 400, f"{endpoint} oversized returned {bad.status_code}: {bad.text}"
+    detail = bad.json()["detail"]
+    assert "350" in detail and "300" in detail
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"tool": "compress", "options": {"level": "medium"}},
+        {"tool": "watermark", "options": {"text": "TEST", "pages": "1-2"}},
+    ],
+)
+def test_workflow_steps_enforce_source_page_cap(tmp_path, monkeypatch, step):
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.workflow_engine import run_workflow
+
+    monkeypatch.setattr(settings, "max_source_pages", 3)
+    src = tmp_path / "over.pdf"
+    src.write_bytes(_make_blank_pdf(4))
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    with pytest.raises(InvalidRequest) as excinfo:
+        run_workflow([str(src)], [step], str(out_dir))
+    assert excinfo.value.http_status == 400
+    assert "4" in excinfo.value.detail and "3" in excinfo.value.detail
+
+
+# Per-task policy table: merge enforces one unified output-page budget (MAX_MERGE_PLAN_PAGES)
+# across both no-plan and with-plan form shapes.
+def test_merge_allows_multi_file_over_source_cap_and_subset_from_huge_source(client, monkeypatch):
+    import json
+    from pypdf import PdfReader
+
+    monkeypatch.setattr(settings, "max_source_pages", 300)
+
+    # No-plan multi-file merge (200 + 200 = 400 <= MAX_MERGE_PLAN_PAGES) succeeds.
+    resp_no_plan = client.post(
+        "/api/v1/merge",
+        files=[
+            ("files", ("a.pdf", _make_blank_pdf(200), "application/pdf")),
+            ("files", ("b.pdf", _make_blank_pdf(200), "application/pdf")),
+        ],
+    )
+    assert resp_no_plan.status_code == 200, resp_no_plan.text
+    assert len(PdfReader(BytesIO(resp_no_plan.content)).pages) == 400
+
+    # With-plan subset from a >300-page source succeeds.
+    plan = json.dumps([{"file": 0, "pages": "1-2"}, {"file": 1, "pages": "1"}])
+    resp_plan = client.post(
+        "/api/v1/merge",
+        files=[
+            ("files", ("huge.pdf", _make_blank_pdf(350), "application/pdf")),
+            ("files", ("small.pdf", _make_blank_pdf(1), "application/pdf")),
+        ],
+        data={"plan": plan},
+    )
+    assert resp_plan.status_code == 200, resp_plan.text
+    assert len(PdfReader(BytesIO(resp_plan.content)).pages) == 3
+
+
+def test_merge_unified_output_cap_boundary_both_modes(client, monkeypatch):
+    import json
+    from pypdf import PdfReader
+    import app.tasks.pdf.merge_split as merge_split
+
+    monkeypatch.setattr(merge_split, "MAX_MERGE_PLAN_PAGES", 5)
+
+    # At boundary (5 pages): both no-plan and with-plan succeed.
+    ok_no_plan = client.post(
+        "/api/v1/merge",
+        files=[
+            ("files", ("a.pdf", _make_blank_pdf(3), "application/pdf")),
+            ("files", ("b.pdf", _make_blank_pdf(2), "application/pdf")),
+        ],
+    )
+    assert ok_no_plan.status_code == 200, ok_no_plan.text
+    assert len(PdfReader(BytesIO(ok_no_plan.content)).pages) == 5
+
+    ok_plan = client.post(
+        "/api/v1/merge",
+        files=[
+            ("files", ("a.pdf", _make_blank_pdf(3), "application/pdf")),
+            ("files", ("b.pdf", _make_blank_pdf(2), "application/pdf")),
+        ],
+        data={"plan": json.dumps([{"file": 0, "pages": "all"}, {"file": 1, "pages": "all"}])},
+    )
+    assert ok_plan.status_code == 200, ok_plan.text
+    assert len(PdfReader(BytesIO(ok_plan.content)).pages) == 5
+
+    # Over boundary (6 pages): both no-plan and with-plan return 400.
+    bad_no_plan = client.post(
+        "/api/v1/merge",
+        files=[
+            ("files", ("a.pdf", _make_blank_pdf(3), "application/pdf")),
+            ("files", ("b.pdf", _make_blank_pdf(3), "application/pdf")),
+        ],
+    )
+    assert bad_no_plan.status_code == 400, bad_no_plan.text
+    assert "5" in bad_no_plan.json()["detail"]
+
+    bad_plan = client.post(
+        "/api/v1/merge",
+        files=[
+            ("files", ("a.pdf", _make_blank_pdf(3), "application/pdf")),
+            ("files", ("b.pdf", _make_blank_pdf(3), "application/pdf")),
+        ],
+        data={"plan": json.dumps([{"file": 0, "pages": "all"}, {"file": 1, "pages": "all"}])},
+    )
+    assert bad_plan.status_code == 400, bad_plan.text
+    assert "5" in bad_plan.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "plan_data",
+    [
+        {},
+        {"plan": '[{"file": 0, "pages": "1"}, {"file": 1, "pages": "1"}]'},
+    ],
+)
+def test_merge_rejects_encrypted_inputs_cleanly_in_both_modes(client, plan_data):
     response = client.post(
         "/api/v1/merge",
         files=[
-            ("files", ("a.pdf", pdf_a, "application/pdf")),
-            ("files", ("b.pdf", pdf_b, "application/pdf")),
+            ("files", ("plain.pdf", _make_blank_pdf(1), "application/pdf")),
+            ("files", ("locked.pdf", _make_encrypted_pdf(1), "application/pdf")),
         ],
+        data=plan_data,
     )
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body["code"] == "ENCRYPTED_PDF"
+    assert "unlock" in body["detail"].lower()
 
-    assert response.status_code == 400, response.text
-    detail = response.json()["detail"]
-    assert "350" in detail and "300" in detail
+
+def test_ocr_source_page_validation_fails_closed_on_corrupt_and_encrypted(client, monkeypatch):
+    import app.tasks.pdf.ocr as ocr_mod
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("ocrmypdf subprocess must not run when preflight validation fails")
+
+    monkeypatch.setattr(ocr_mod, "run_tool", fail_if_called)
+
+    # Corrupt PDF (valid %PDF- header so upload gate passes, unreadable by pypdf).
+    corrupt_resp = client.post(
+        "/api/v1/ocr",
+        files={"file": ("corrupt.pdf", b"%PDF-1.4\nnot-a-valid-pdf-body", "application/pdf")},
+        data={"language": "eng", "preprocess": "false"},
+    )
+    assert corrupt_resp.status_code == 400, corrupt_resp.text
+    assert "corrupt" in corrupt_resp.json()["detail"].lower()
+
+    # User-password encrypted PDF.
+    enc_resp = client.post(
+        "/api/v1/ocr",
+        files={"file": ("locked.pdf", _make_encrypted_pdf(1), "application/pdf")},
+        data={"language": "eng", "preprocess": "false"},
+    )
+    assert enc_resp.status_code == 422, enc_resp.text
+    assert enc_resp.json()["code"] == "ENCRYPTED_PDF"
+
+    # Owner-only encrypted PDF (empty user password) must also fail closed, not bypass cap.
+    owner_enc_resp = client.post(
+        "/api/v1/ocr",
+        files={
+            "file": (
+                "owner_locked.pdf",
+                _make_encrypted_pdf(1, user_password="", owner_password="owner"),
+                "application/pdf",
+            )
+        },
+        data={"language": "eng", "preprocess": "false"},
+    )
+    assert owner_enc_resp.status_code == 422, owner_enc_resp.text
+    assert owner_enc_resp.json()["code"] == "ENCRYPTED_PDF"
 
 
 def test_source_page_cap_zero_disables_task_enforcement(client, monkeypatch):
@@ -309,23 +542,34 @@ def test_source_page_cap_zero_disables_task_enforcement(client, monkeypatch):
     assert response.status_code == 200, response.text
 
 
-def test_sync_tasks_clean_up_input_when_source_page_cap_exceeded(tmp_path, monkeypatch):
+def test_sync_tasks_clean_up_input_when_budget_exceeded(tmp_path, monkeypatch):
+    from app.errors import InvalidRequest
     from app.limits import SourceBudgetExceeded
+    import app.tasks.pdf.merge_split as merge_split
     from app.tasks.pdf import (
         add_page_numbers_task,
+        compress_pdf_task,
         extract_text_task,
         merge_pdfs_task,
         ocr_pdf_task,
         pdf_to_docx_task,
         preprocess_ocr_task,
         rotate_pdf_task,
+        sign_pdf_task,
         split_pdf_task,
+        watermark_pdf_task,
     )
 
     monkeypatch.setattr(settings, "max_source_pages", 2)
+    monkeypatch.setattr(merge_split, "MAX_MERGE_PLAN_PAGES", 2)
     three_pages = _make_blank_pdf(3)
 
+    sig_path = tmp_path / "sig.png"
+    sig_path.write_bytes(make_png())
+
     single_file_calls = [
+        lambda p: compress_pdf_task(str(p), "medium"),
+        lambda p: watermark_pdf_task(str(p), "TEST", pages="1"),
         lambda p: add_page_numbers_task(str(p)),
         lambda p: rotate_pdf_task(str(p), 90),
         lambda p: split_pdf_task(str(p), "all", ""),
@@ -343,14 +587,30 @@ def test_sync_tasks_clean_up_input_when_source_page_cap_exceeded(tmp_path, monke
         assert excinfo.value.http_status == 400
         assert not path.exists()
 
+    sign_pdf = tmp_path / "over_sign.pdf"
+    sign_pdf.write_bytes(three_pages)
+    with pytest.raises(SourceBudgetExceeded) as excinfo:
+        sign_pdf_task(str(sign_pdf), str(sig_path), pages="1")
+    assert excinfo.value.http_status == 400
+    assert not sign_pdf.exists() and not sig_path.exists()
+
     p1 = tmp_path / "merge_a.pdf"
     p2 = tmp_path / "merge_b.pdf"
     p1.write_bytes(_make_blank_pdf(2))
     p2.write_bytes(_make_blank_pdf(1))
-    with pytest.raises(SourceBudgetExceeded) as excinfo:
+    with pytest.raises(InvalidRequest) as excinfo:
         merge_pdfs_task([str(p1), str(p2)])
     assert excinfo.value.http_status == 400
     assert not p1.exists() and not p2.exists()
+
+    enc1 = tmp_path / "merge_enc_a.pdf"
+    enc2 = tmp_path / "merge_enc_b.pdf"
+    enc1.write_bytes(_make_blank_pdf(1))
+    enc2.write_bytes(_make_encrypted_pdf(1))
+    with pytest.raises(InvalidRequest) as excinfo:
+        merge_pdfs_task([str(enc1), str(enc2)])
+    assert excinfo.value.http_status == 422
+    assert not enc1.exists() and not enc2.exists()
 
 
 

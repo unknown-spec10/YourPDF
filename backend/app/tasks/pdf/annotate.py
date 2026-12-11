@@ -160,6 +160,9 @@ def watermark_pdf_task(
             raise InvalidRequest("This PDF is password-protected. Unlock it first, then watermark it.")
 
         total_pages = len(reader.pages)
+        # Watermark rewrites every source page into the output PDF even for a subset selection,
+        # so its work is proportional to the full document rather than just the overlaid pages.
+        validate_source_pages(total_pages)
         target_indices = set(_parse_watermark_pages(pages, total_pages))
 
         writer = PdfWriter()
@@ -307,6 +310,9 @@ def sign_pdf_task(
 
         reader = PdfReader(file_path)
         total_pages = len(reader.pages)
+        # Signing rewrites every source page into the output PDF even for a subset selection,
+        # so its work is proportional to the full document rather than just the signed pages.
+        validate_source_pages(total_pages)
         target_indices = set(_parse_watermark_pages(pages, total_pages))
 
         writer = PdfWriter()

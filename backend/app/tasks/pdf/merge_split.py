@@ -59,27 +59,42 @@ def merge_pdfs_task(
 
     merger = PdfWriter()
     try:
-        if parsed_plan is None:
-            readers: list[PdfReader] = []
-            total_pages = 0
-            for fp in resolved_paths:
-                if not os.path.exists(fp):
-                    logger.error(f"Merge file not found: {fp}")
-                    raise FileNotFoundError(f"File to merge not found: {fp}")
+        # Both no-plan and with-plan merges share one coherent policy: every input must be
+        # readable and unlocked, and total output pages are capped at MAX_MERGE_PLAN_PAGES.
+        readers: list[PdfReader] = []
+        for fp in resolved_paths:
+            if not os.path.exists(fp):
+                logger.error(f"Merge file not found: {fp}")
+                raise FileNotFoundError(f"File to merge not found: {fp}")
+            try:
                 reader = PdfReader(fp)
+            except Exception:
+                raise InvalidRequest(
+                    "This file could not be read as a PDF. It may be corrupt or truncated."
+                )
+            if reader.is_encrypted:
+                raise InvalidRequest(
+                    "Unlock this PDF before merging it.",
+                    status_code=422,
+                    code="ENCRYPTED_PDF",
+                )
+            readers.append(reader)
+
+        if parsed_plan is None:
+            total_pages = 0
+            for reader in readers:
                 total_pages += len(reader.pages)
-                validate_source_pages(total_pages)
-                readers.append(reader)
+                if total_pages > MAX_MERGE_PLAN_PAGES:
+                    raise InvalidRequest(
+                        status_code=400,
+                        detail=f"This merge would produce more than "
+                        f"{MAX_MERGE_PLAN_PAGES} pages and was refused. Merge fewer files or "
+                        "use a narrower page range.",
+                    )
             for reader in readers:
                 merger.append(reader)
         else:
-            readers: list[PdfReader] = []
             planned_pages = 0
-            for fp in resolved_paths:
-                if not os.path.exists(fp):
-                    logger.error(f"Merge file not found: {fp}")
-                    raise FileNotFoundError(f"File to merge not found: {fp}")
-                readers.append(PdfReader(fp))
             for block in parsed_plan:
                 file_index = block["file"]
                 pages_spec = block["pages"]
@@ -145,7 +160,10 @@ def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename
     try:
         reader = PdfReader(file_path)
         total_pages = len(reader.pages)
-        validate_source_pages(total_pages)
+
+        if mode.lower() == "all":
+            # Splitting every page into a ZIP does work proportional to the whole document.
+            validate_source_pages(total_pages)
 
         if mode.lower() == "all" and total_pages > 1:
             output_filename = f"split_{uuid.uuid4()}.zip"

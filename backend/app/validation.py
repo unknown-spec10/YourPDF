@@ -6,6 +6,7 @@ per-endpoint validation, called only from routers.
 """
 
 import os
+import posixpath
 import re
 from urllib.parse import urlsplit
 import zipfile
@@ -381,7 +382,14 @@ def validate_office_content(file: UploadFile, kind: str) -> None:
             for info in infos:
                 if info.is_dir():
                     continue
-                norm_name = info.filename.replace("\\", "/").lstrip("/").lower()
+                # Normalize dotted/duplicate segments so spellings like
+                # "./word/header1.xml" or "word//header1.xml" cannot dodge the
+                # word//ppt/ prefix check after package readers resolve them.
+                norm_name = posixpath.normpath(
+                    info.filename.replace("\\", "/").lstrip("/").lower()
+                )
+                while norm_name.startswith("../"):
+                    norm_name = norm_name[3:]
                 is_rels = norm_name.endswith(".rels")
                 is_doc_xml = norm_name.startswith(("word/", "ppt/")) and norm_name.endswith(".xml")
                 if not is_rels and not is_doc_xml:

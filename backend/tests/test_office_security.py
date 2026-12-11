@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 import zipfile
 
 from fastapi import UploadFile
@@ -331,6 +333,22 @@ def test_docx_split_complex_field_instruction_rejected(parts):
         validate_office_content(_make_upload(data, "complex-field.docx"), "docx")
 
 
+@pytest.mark.parametrize(
+    "part",
+    ["./word/header1.xml", "word/./header1.xml", "../word/header1.xml", "word//header1.xml"],
+)
+def test_dot_segment_xml_part_external_r_link_rejected(part):
+    # Part-name normalization must not let a dotted/duplicate-segment spelling of a
+    # word/*.xml part slip past the XML inspection.
+    data = _append_word_body(
+        _base_docx_bytes(),
+        f'<w:p><w:r><a:blip xmlns:a="{A_NS}" xmlns:r="{R_NS}" r:link="rId5"/></w:r></w:p>',
+        part=part,
+    )
+    with pytest.raises(InvalidRequest):
+        validate_office_content(_make_upload(data, "dotseg.docx"), "docx")
+
+
 def test_xxe_doctype_in_ooxml_rejected():
     xxe_doc = (
         b'<?xml version="1.0" encoding="UTF-8"?>'
@@ -399,7 +417,9 @@ def test_convert_office_to_pdf_seeds_hardened_profile_and_cleans_up(tmp_path):
     def fake_run_tool(cmd, *, timeout, check=True):
         seen["cmd"] = cmd
         user_inst = next(arg for arg in cmd if arg.startswith("-env:UserInstallation="))
-        profile_path = Path(user_inst.split("file://", 1)[1])
+        # url2pathname (not a naive split on "file://") so Windows URIs like
+        # file:///D:/... resolve to D:\... instead of \D:\...
+        profile_path = Path(url2pathname(urlparse(user_inst.split("=", 1)[1]).path))
         seen["profile_path"] = profile_path
         xcu = profile_path / "user" / "registrymodifications.xcu"
         assert xcu.is_file()

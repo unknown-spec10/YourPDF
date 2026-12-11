@@ -3,7 +3,16 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { CHAIN_TARGETS, TOOL_COUNT, TOOLS } from '@/lib/tools'
+import {
+  CHAIN_TARGETS,
+  IMAGE_TOOLS,
+  OFFICE_TOOLS,
+  PDF_TOOLS,
+  TOOL_COUNT,
+  TOOLS,
+  groupToolsByTone,
+  searchTools,
+} from '@/lib/tools'
 
 /**
  * The tool catalog and the App Router are two hand-maintained lists of the same thing.
@@ -64,5 +73,45 @@ describe('tool catalog', () => {
     const dangling = CHAIN_TARGETS.map((target) => target.href).filter((href) => !routes.has(href))
 
     expect(dangling).toEqual([])
+  })
+
+  it('every tool has explicit suite matching its catalog list and non-empty keywords', () => {
+    expect(TOOL_COUNT).toBe(TOOLS.length)
+    expect(PDF_TOOLS.every((tool) => tool.suite === 'pdf')).toBe(true)
+    expect(IMAGE_TOOLS.every((tool) => tool.suite === 'image')).toBe(true)
+    expect(OFFICE_TOOLS.every((tool) => tool.suite === 'office')).toBe(true)
+    expect(TOOLS.every((tool) => tool.keywords.length > 0)).toBe(true)
+  })
+
+  it('assigns Word to PDF and PPT to PDF to the same suite consistently', () => {
+    const wordToPdf = TOOLS.find((tool) => tool.href === '/docx-to-pdf')
+    const pptToPdf = TOOLS.find((tool) => tool.href === '/pptx-to-pdf')
+
+    expect(wordToPdf).toBeDefined()
+    expect(pptToPdf).toBeDefined()
+    expect(wordToPdf?.suite).toBe('office')
+    expect(pptToPdf?.suite).toBe('office')
+  })
+
+  it('searches across all suites including format synonyms', () => {
+    const names = (query: string) => searchTools(query).map((tool) => tool.name)
+
+    expect(names('ppt')).toContain('PPT to PDF')
+    expect(names('pptx')).toContain('PPT to PDF')
+    expect(names('powerpoint')).toContain('PPT to PDF')
+    expect(names('word')).toContain('Word to PDF')
+    expect(names('docx')).toContain('Word to PDF')
+    expect(names('resize')).toContain('Resize Image')
+    expect(names('crop')).toContain('Crop Image')
+    expect(names('merge word')).toContain('Merge Word')
+  })
+
+  it('groups tools into Organize, Convert, and Security sections without empty groups', () => {
+    const allGrouped = groupToolsByTone(TOOLS)
+    expect(allGrouped.map((section) => section.label)).toEqual(['Organize', 'Convert', 'Security'])
+    expect(allGrouped.reduce((sum, section) => sum + section.tools.length, 0)).toBe(TOOL_COUNT)
+
+    const officeGrouped = groupToolsByTone(OFFICE_TOOLS)
+    expect(officeGrouped.map((section) => section.label)).toEqual(['Organize', 'Convert'])
   })
 })

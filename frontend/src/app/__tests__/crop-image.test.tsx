@@ -40,8 +40,10 @@ describe('CropImagePage single-pointer controls', () => {
 
   function uploadImage() {
     const file = new File(['png-bytes'], 'photo.png', { type: 'image/png' })
-    const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
-    fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
+    // Drop on the hidden file input and let the event bubble to the DropZone
+    // root (not [role="presentation"], which #8 removes from the root).
+    const input = document.querySelector('input[type="file"]') as HTMLElement
+    fireEvent.drop(input, { dataTransfer: { files: [file], types: ['Files'] } })
   }
 
   async function uploadAndLoadImage(naturalWidth = 800, naturalHeight = 600) {

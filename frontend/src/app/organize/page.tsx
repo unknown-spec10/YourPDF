@@ -43,6 +43,10 @@ import {
 import { parsePageSpec } from '@/lib/pageRanges'
 
 const MAX_OUTPUT_PAGES = 3000
+/** Tiles mounted per load-more batch (ported from #53): at the 300-page source
+ * cap (or 3000 via duplication) rendering every tile up front means thousands
+ * of DOM articles/buttons/tab stops; canvases lazy-load but DOM cost does not. */
+const TILE_BATCH_STEP = 24
 
 type OrganizePlanEntry =
   | { file: number; page: number; rotation: QuarterTurn }
@@ -71,6 +75,7 @@ export default function OrganizePage() {
   const [rangeTargetFileId, setRangeTargetFileId] = useState<string>('')
   const [omittedExpanded, setOmittedExpanded] = useState(true)
   const [localBudgetNotice, setLocalBudgetNotice] = useState<string | null>(null)
+  const [visibleCount, setVisibleCount] = useState(TILE_BATCH_STEP)
   const [zoomTarget, setZoomTarget] = useState<ZoomTarget | null>(null)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
 
@@ -143,28 +148,28 @@ export default function OrganizePage() {
     })
   }, [])
 
-  const handleFilesAccepted = useCallback((incoming: File[]) => {
-    if (incoming.length === 0) return
-    setLocalBudgetNotice(null)
-    const added: SourcePdf[] = incoming.map((file) => {
-      fileCounterRef.current += 1
-      return {
-        id: `pdf-${fileCounterRef.current}`,
-        file,
-        label: shortFileLabel(file.name),
-      }
-    })
-    setSources((previous) => [...previous, ...added])
-  }, [])
-
-  const handleToolbarAddPdf = useCallback(
+  // Single budget-aware entry point used by BOTH the toolbar picker and the
+  // ToolShell dropzone: the drop path previously appended unconditionally, so
+  // over-30MB sets were only blocked at submit — after parsing/rendering every
+  // page. fitToBudget runs first here for every path.
+  const handleFilesAccepted = useCallback(
     (incoming: File[]) => {
       const pdfs = incoming.filter(
         (file) => file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'),
       )
       if (pdfs.length === 0) return
       const { accepted, skipped } = fitToBudget(sourceFiles, pdfs)
-      if (accepted.length > 0) handleFilesAccepted(accepted)
+      if (accepted.length > 0) {
+        const added: SourcePdf[] = accepted.map((file) => {
+          fileCounterRef.current += 1
+          return {
+            id: `pdf-${fileCounterRef.current}`,
+            file,
+            label: shortFileLabel(file.name),
+          }
+        })
+        setSources((previous) => [...previous, ...added])
+      }
       setLocalBudgetNotice(
         skipped.length > 0
           ? `${skipped.length} file${skipped.length === 1 ? '' : 's'} not added — ${
@@ -173,7 +178,7 @@ export default function OrganizePage() {
           : null,
       )
     },
-    [sourceFiles, handleFilesAccepted],
+    [sourceFiles],
   )
 
   const handleResetAll = useCallback(() => {
@@ -185,6 +190,7 @@ export default function OrganizePage() {
     setShowRangeBar(false)
     setRangeInput('')
     setLocalBudgetNotice(null)
+    setVisibleCount(TILE_BATCH_STEP)
     setZoomTarget(null)
     setIsPreviewOpen(false)
     hydratedFileIdsRef.current.clear()
@@ -429,6 +435,8 @@ export default function OrganizePage() {
   )
 
   const exceedsOutputCap = items.length > MAX_OUTPUT_PAGES
+  const visibleItems = items.slice(0, visibleCount)
+  const remainingTileCount = Math.max(0, items.length - visibleItems.length)
   const submitDisabled =
     items.length === 0 ||
     overBudget ||
@@ -487,7 +495,7 @@ export default function OrganizePage() {
             accept="application/pdf,.pdf"
             multiple
             ariaLabel="Add PDF"
-            onFilesSelected={handleToolbarAddPdf}
+            onFilesSelected={handleFilesAccepted}
             className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-background"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -645,8 +653,9 @@ export default function OrganizePage() {
       >
         <div className="max-h-[62vh] overflow-y-auto p-4 sm:p-5">
           {items.length > 0 ? (
-            <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-              {items.map((item, index) => {
+            <>
+              <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                {visibleItems.map((item, index) => {
                 const isPage = item.kind === 'page'
                 const source = isPage ? sourceById.get(item.fileId) : undefined
                 const fileIndex = isPage ? (sourceIndexById.get(item.fileId) ?? 0) : -1
@@ -676,8 +685,23 @@ export default function OrganizePage() {
                     onInsertBlankAfter={handleInsertBlankAfter}
                   />
                 )
-              })}
-            </div>
+                })}
+              </div>
+              {remainingTileCount > 0 && (
+                <div className="mt-3 flex items-center justify-between">
+                  <span className="text-[11px] text-muted">
+                    Showing {visibleItems.length} of {items.length} pages
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((count) => count + TILE_BATCH_STEP)}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-3 text-xs font-medium text-foreground hover:bg-background"
+                  >
+                    Load {Math.min(TILE_BATCH_STEP, remainingTileCount)} more
+                  </button>
+                </div>
+              )}
+            </>
           ) : anyLoading ? (
             <div className="flex min-h-[260px] flex-col items-center justify-center gap-2 text-center text-xs text-muted">
               <LayoutGrid className="h-7 w-7 animate-pulse text-muted/50" aria-hidden="true" />

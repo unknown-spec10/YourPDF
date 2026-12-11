@@ -78,18 +78,25 @@ describe('OrganizePage visual organizer', () => {
     vi.unstubAllGlobals()
   })
 
-  it('loads all 30 pages immediately on upload without a 12-tile cap', async () => {
+  it('paginates tiles in batches of 24 with a load-more control', async () => {
     mocks.getDocument.mockReturnValue(mockPdfDoc(30))
 
     render(<OrganizePage />)
     const input = document.querySelector('input[type="file"]') as HTMLInputElement
     fireEvent.change(input, { target: { files: [makeFakePdfFile('report.pdf', 30)] } })
 
-    expect(await screen.findByTestId('organizer-tile-29')).toBeInTheDocument()
-    expect(screen.getAllByTestId(/^organizer-tile-/)).toHaveLength(30)
+    // First batch only: 24 tiles mounted, remaining pages behind Load more.
+    expect(await screen.findByTestId('organizer-tile-23')).toBeInTheDocument()
+    expect(screen.getAllByTestId(/^organizer-tile-/)).toHaveLength(24)
+    expect(screen.queryByTestId('organizer-tile-29')).not.toBeInTheDocument()
+    expect(screen.getByText('Showing 24 of 30 pages')).toBeInTheDocument()
     expect(screen.getByText('30 pages in output')).toBeInTheDocument()
     // Parsed once for the entire 30-page PDF
     expect(mocks.getDocument).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load 6 more' }))
+    expect(await screen.findByTestId('organizer-tile-29')).toBeInTheDocument()
+    expect(screen.getAllByTestId(/^organizer-tile-/)).toHaveLength(30)
   })
 
   it('supports reorder, rotate, duplicate, blank page, delete, restore, undo, range spec, and submits structured plan', async () => {

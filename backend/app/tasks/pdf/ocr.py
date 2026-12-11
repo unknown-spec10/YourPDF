@@ -182,10 +182,15 @@ def _run_ocrmypdf(
         if reason:
             raise InvalidRequest(reason)
         raise Exception(_ocr_error_summary(tail))
-    expected_path = sidecar_path or output_path
-    if not os.path.exists(expected_path):
+    expected_paths = (output_path, sidecar_path) if sidecar_path else (output_path,)
+    missing_paths = [path for path in expected_paths if not os.path.exists(path)]
+    if missing_paths:
         tail = (proc.stderr or proc.stdout or "").strip()
-        logger.error(f"OCR produced no output file. ocrmypdf said: {tail[-2000:]}")
+        logger.error(
+            "OCR produced no output file (missing: %s). ocrmypdf said: %s",
+            ", ".join(missing_paths),
+            tail[-2000:],
+        )
         reason = _ocr_user_message(tail)
         if reason:
             raise InvalidRequest(reason)

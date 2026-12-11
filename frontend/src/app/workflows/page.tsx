@@ -504,6 +504,21 @@ export default function WorkflowsPage() {
             options: value === 'target' ? { target_kb: 200 } : { level: 'medium' },
           }
         }
+        if (step.tool === 'ocr') {
+          if (key === 'ocr_mode' && value !== 'skip') {
+            // Scan cleanup preserves digital pages, so non-skip modes cannot combine with preprocess.
+            return {
+              ...step,
+              options: { ...step.options, ocr_mode: value, preprocess: false },
+            }
+          }
+          if (key === 'preprocess' && value === true && step.options.ocr_mode && step.options.ocr_mode !== 'skip') {
+            return {
+              ...step,
+              options: { ...step.options, preprocess: true, ocr_mode: 'skip' },
+            }
+          }
+        }
         return { ...step, options: { ...step.options, [key]: value } }
       }),
     )

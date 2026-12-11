@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 
 import {
@@ -32,7 +32,9 @@ export default function OcrLanguagePicker({
 }: OcrLanguagePickerProps) {
   const [query, setQuery] = useState('')
   const [isOpen, setIsOpen] = useState(false)
+  const [activeIndex, setActiveIndex] = useState(0)
   const containerRef = useRef<HTMLDivElement>(null)
+  const optionRefs = useRef<Array<HTMLLIElement | null>>([])
 
   const labelMap = useMemo(
     () => new Map(languages.map((item) => [item.code, item.label])),
@@ -54,10 +56,26 @@ export default function OcrLanguagePicker({
     })
   }, [languages, selectedSet, query])
 
+  const safeActiveIndex =
+    filtered.length > 0 ? Math.min(Math.max(activeIndex, 0), filtered.length - 1) : -1
+  const activeOptionId =
+    isOpen && !atLimit && safeActiveIndex >= 0
+      ? `${inputId}-option-${filtered[safeActiveIndex].code}`
+      : undefined
+
+  useEffect(() => {
+    if (!isOpen || atLimit || safeActiveIndex < 0) return
+    const activeNode = optionRefs.current[safeActiveIndex]
+    if (activeNode && typeof activeNode.scrollIntoView === 'function') {
+      activeNode.scrollIntoView({ block: 'nearest' })
+    }
+  }, [isOpen, atLimit, safeActiveIndex])
+
   const addLanguage = (code: string) => {
     if (selectedSet.has(code) || selected.length >= maxLanguages) return
     onChange([...selected, code])
     setQuery('')
+    setActiveIndex(0)
     if (selected.length + 1 >= maxLanguages) {
       setIsOpen(false)
     }
@@ -114,6 +132,7 @@ export default function OcrLanguagePicker({
           aria-expanded={isOpen && !atLimit}
           aria-controls={`${inputId}-listbox`}
           aria-autocomplete="list"
+          aria-activedescendant={activeOptionId}
           value={query}
           disabled={atLimit}
           placeholder={
@@ -122,16 +141,45 @@ export default function OcrLanguagePicker({
               : `Add language (up to ${maxLanguages})...`
           }
           onFocus={() => {
-            if (!atLimit) setIsOpen(true)
+            if (!atLimit) {
+              setIsOpen(true)
+              setActiveIndex(0)
+            }
           }}
           onChange={(event) => {
             setQuery(event.target.value)
+            setActiveIndex(0)
             if (!atLimit) setIsOpen(true)
           }}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && filtered.length > 0 && !atLimit) {
+            if (event.key === 'ArrowDown') {
               event.preventDefault()
-              addLanguage(filtered[0].code)
+              if (atLimit) return
+              if (!isOpen) {
+                setIsOpen(true)
+                setActiveIndex(0)
+              } else if (filtered.length > 0) {
+                setActiveIndex((prev) => (prev + 1) % filtered.length)
+              }
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault()
+              if (atLimit) return
+              if (!isOpen) {
+                setIsOpen(true)
+                setActiveIndex(Math.max(filtered.length - 1, 0))
+              } else if (filtered.length > 0) {
+                setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length)
+              }
+            } else if (event.key === 'Home' && isOpen && filtered.length > 0) {
+              event.preventDefault()
+              setActiveIndex(0)
+            } else if (event.key === 'End' && isOpen && filtered.length > 0) {
+              event.preventDefault()
+              setActiveIndex(filtered.length - 1)
+            } else if (event.key === 'Enter' && filtered.length > 0 && !atLimit) {
+              event.preventDefault()
+              const targetIndex = safeActiveIndex >= 0 ? safeActiveIndex : 0
+              addLanguage(filtered[targetIndex].code)
             } else if (event.key === 'Escape') {
               setIsOpen(false)
             } else if (event.key === 'Backspace' && !query && selected.length > 0) {
@@ -152,19 +200,33 @@ export default function OcrLanguagePicker({
           {filtered.length === 0 ? (
             <li className="px-3 py-2 text-xs text-muted">No matching languages</li>
           ) : (
-            filtered.map((item) => (
-              <li key={item.code} role="option" aria-selected={false}>
-                <button
-                  type="button"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => addLanguage(item.code)}
-                  className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-foreground hover:bg-surface-2 focus:bg-surface-2 focus:outline-none"
+            filtered.map((item, index) => {
+              const isActive = index === safeActiveIndex
+              return (
+                <li
+                  key={item.code}
+                  id={`${inputId}-option-${item.code}`}
+                  ref={(node) => {
+                    optionRefs.current[index] = node
+                  }}
+                  role="option"
+                  aria-selected={isActive}
                 >
-                  <span>{item.label}</span>
-                  <span className="font-mono text-[11px] text-muted">{item.code}</span>
-                </button>
-              </li>
-            ))
+                  <button
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onClick={() => addLanguage(item.code)}
+                    className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-foreground hover:bg-surface-2 focus:bg-surface-2 focus:outline-none ${
+                      isActive ? 'bg-surface-2' : ''
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    <span className="font-mono text-[11px] text-muted">{item.code}</span>
+                  </button>
+                </li>
+              )
+            })
           )}
         </ul>
       )}

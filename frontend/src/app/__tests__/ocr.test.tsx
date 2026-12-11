@@ -190,4 +190,36 @@ describe('OCR page controls and language picker', () => {
     const form = mocks.submitJob.mock.calls[0][1] as FormData
     expect(form.get('language')).toBe('ben')
   })
+
+  it('supports arrow-key navigation and Enter selection in the language picker', async () => {
+    render(<OcrPage />)
+    selectFile()
+
+    const search = await screen.findByLabelText('Document language')
+    fireEvent.focus(search)
+
+    // Available options (excluding English): Arabic (0), Bengali (1), German (2), Hindi (3)
+    expect(search).toHaveAttribute('aria-activedescendant', 'ocr-language-search-option-ara')
+
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    expect(search).toHaveAttribute('aria-activedescendant', 'ocr-language-search-option-ben')
+
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    expect(search).toHaveAttribute('aria-activedescendant', 'ocr-language-search-option-deu')
+
+    fireEvent.keyDown(search, { key: 'ArrowUp' })
+    expect(search).toHaveAttribute('aria-activedescendant', 'ocr-language-search-option-ben')
+
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(screen.getByRole('button', { name: 'Remove Bengali' })).toBeInTheDocument()
+  })
+
+  it('omits the server-installed count when falling back to static languages', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+    render(<OcrPage />)
+    selectFile()
+
+    await screen.findByLabelText('Document language')
+    expect(screen.queryByText(/installed on server/)).not.toBeInTheDocument()
+  })
 })

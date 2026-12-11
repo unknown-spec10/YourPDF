@@ -300,6 +300,25 @@ def test_ocr_endpoint_supports_force_auto_rotate_and_txt_output(client: TestClie
     assert "--sidecar" in seen["cmd"]
 
 
+def test_run_ocrmypdf_raises_when_sidecar_file_missing(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        ocr_languages, "installed_tesseract_languages", lambda: frozenset({"eng"})
+    )
+
+    def fake_run_tool(cmd, *, timeout, check):
+        # Writes the PDF output and exits 0, but omits the requested --sidecar file.
+        Path(cmd[-1]).write_bytes(_pdf())
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="[ERROR] sidecar failed")
+
+    monkeypatch.setattr(ocr, "run_tool", fake_run_tool)
+
+    src = tmp_path / "scan.pdf"
+    src.write_bytes(_pdf())
+
+    with pytest.raises(Exception, match="sidecar failed"):
+        ocr.ocr_pdf_task(str(src), "eng", original_filename="scan.pdf", output_format="txt")
+
+
 @pytest.mark.parametrize(
     ("extra_data", "expected_snippet"),
     [

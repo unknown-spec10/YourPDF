@@ -174,7 +174,7 @@ describe('Custom Workflows page', () => {
       tool: 'ocr',
       options: {
         language: 'eng+deu',
-        preprocess: true,
+        preprocess: false,
         ocr_mode: 'redo',
         auto_rotate: true,
       },

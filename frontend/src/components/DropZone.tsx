@@ -87,8 +87,19 @@ export default function DropZone({
   const hasError = Boolean(shownError) || isDragReject
 
   return (
-    <div {...getRootProps()} className="w-full cursor-pointer outline-none">
-      <input {...getInputProps()} />
+    <div
+      {...getRootProps({
+        role: 'button',
+        tabIndex: disabled ? -1 : 0,
+        'aria-label': placeholderText,
+        'aria-disabled': disabled,
+        'aria-describedby': hasError ? messageId : undefined,
+      })}
+      className={`w-full rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+        disabled ? 'cursor-not-allowed' : 'cursor-pointer'
+      }`}
+    >
+      <input {...getInputProps({ 'aria-label': placeholderText })} />
       <motion.div
         whileHover={{ scale: disabled ? 1 : 1.005, y: disabled ? 0 : -1 }}
         whileTap={{ scale: disabled ? 1 : 0.998 }}
@@ -105,12 +116,9 @@ export default function DropZone({
               : 'var(--surface)',
         }}
         transition={{ duration: 0.2, ease: 'easeOut' }}
-        role="button"
-        aria-disabled={disabled}
-        aria-describedby={hasError ? messageId : undefined}
         className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-surface p-6 text-center transition-shadow duration-200 sm:p-10 ${
           disabled ? 'cursor-not-allowed opacity-50' : ''
-        } ${!hasError && !isDragActive ? 'hover:border-[var(--accent-signal)]' : ''} focus-visible:outline-2 focus-visible:outline-ring`}
+        } ${!hasError && !isDragActive ? 'hover:border-[var(--accent-signal)]' : ''}`}
         style={{ boxShadow: isDragActive ? 'var(--shadow-lg)' : 'var(--shadow-sm)' }}
       >
         <div

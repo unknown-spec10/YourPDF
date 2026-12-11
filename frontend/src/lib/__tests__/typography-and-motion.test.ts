@@ -5,16 +5,17 @@ import { describe, expect, it } from 'vitest'
 
 const APP_DIR = join(process.cwd(), 'src', 'app')
 const FONTS_DIR = join(APP_DIR, 'fonts')
+// OFL notices must ship with the served export: next/font/local emits only the
+// WOFF2 files, so the license texts live in public/fonts (copied verbatim to out/).
+const PUBLIC_FONTS_DIR = join(process.cwd(), 'public', 'fonts')
 
 describe('self-hosted typography and reduced-motion guards', () => {
   it('bundles Inter and Geist Mono variable WOFF2 files and OFL licenses', () => {
-    for (const file of [
-      'inter-latin-wght-normal.woff2',
-      'geist-mono-latin-wght-normal.woff2',
-      'OFL-inter.txt',
-      'OFL-geist-mono.txt',
-    ]) {
+    for (const file of ['inter-latin-wght-normal.woff2', 'geist-mono-latin-wght-normal.woff2']) {
       expect(existsSync(join(FONTS_DIR, file)), `missing ${file}`).toBe(true)
+    }
+    for (const file of ['OFL-inter.txt', 'OFL-geist-mono.txt']) {
+      expect(existsSync(join(PUBLIC_FONTS_DIR, file)), `missing shipped license ${file}`).toBe(true)
     }
   })
 

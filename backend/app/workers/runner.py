@@ -347,6 +347,7 @@ class _PooledWorker:
         self._boot_log_path = boot_log_path
         self.jobs_completed = 0
         self._closed = False
+        self._close_lock = threading.Lock()
 
     @classmethod
     def start(cls, module: str, timeout: float) -> _PooledWorker:
@@ -449,37 +450,40 @@ class _PooledWorker:
         return True
 
     def close(self, *, graceful: bool = True) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        try:
-            if graceful and self.process.poll() is None:
-                try:
-                    self._channel.send_json({"shutdown": True})
-                except OSError:
-                    pass
-            self._channel.close()
-            if graceful and self.process.poll() is None:
-                try:
-                    self.process.wait(timeout=1.5)
-                except subprocess.TimeoutExpired:
-                    pass
-            if self.process.poll() is None:
-                kill_tree(self.process.pid, is_posix=posix())
-                try:
-                    self.process.wait(timeout=5.0)
-                except subprocess.TimeoutExpired:
+        # Lock-guarded check-and-set: shutdown() can race a run() thread's
+        # release-close on the same worker; exactly one closer must act.
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+            try:
+                if graceful and self.process.poll() is None:
                     try:
-                        self.process.kill()
-                        self.process.wait(timeout=2.0)
+                        self._channel.send_json({"shutdown": True})
                     except OSError:
                         pass
-        finally:
-            self._channel.close()
-            try:
-                self._boot_log_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+                self._channel.close()
+                if graceful and self.process.poll() is None:
+                    try:
+                        self.process.wait(timeout=1.5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if self.process.poll() is None:
+                    kill_tree(self.process.pid, is_posix=posix())
+                    try:
+                        self.process.wait(timeout=5.0)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            self.process.kill()
+                            self.process.wait(timeout=2.0)
+                        except OSError:
+                            pass
+            finally:
+                self._channel.close()
+                try:
+                    self._boot_log_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def kill(self) -> None:
         self.close(graceful=False)
@@ -601,10 +605,17 @@ class WorkerPool:
         with self._lock:
             return [(w.module, w.pid) for w in self._idle.values()]
 
-    def _acquire(self, module: str, timeout: float) -> tuple[_PooledWorker, int]:
+    def _acquire(self, module: str, timeout: float) -> tuple[_PooledWorker | None, int]:
+        """Return a pooled worker, or ``(None, generation)`` when the pool is at capacity.
+
+        At capacity the caller runs one-shot instead of spawning past the bound:
+        evicting idle workers can only free slots when an idle worker exists, so
+        with every slot active/starting the bound must refuse to grow the pool.
+        """
         evicted: list[_PooledWorker] = []
         worker: _PooledWorker | None = None
         generation = 0
+        at_capacity = False
 
         with self._lock:
             generation = self._generation
@@ -624,13 +635,18 @@ class WorkerPool:
                 while self._idle and (len(self._idle) + len(self._active) + self._starting) >= limit:
                     _, oldest = self._idle.popitem(last=False)
                     evicted.append(oldest)
-                self._starting += 1
+                if (len(self._idle) + len(self._active) + self._starting) >= limit:
+                    at_capacity = True
+                else:
+                    self._starting += 1
 
         for stale in evicted:
             stale.close(graceful=True)
 
         if worker is not None:
             return worker, generation
+        if at_capacity:
+            return None, generation
 
         try:
             started = _PooledWorker.start(module, timeout)
@@ -726,6 +742,17 @@ class WorkerPool:
             except _LoopUnsupportedError:
                 with self._lock:
                     self._oneshot_modules.add(module)
+                remaining = max(0.05, deadline - time.monotonic())
+                _run_oneshot_process(module, request_path, result_path, log_path, remaining)
+                result, _ = _read_worker_result(root, result_path, log_path)
+                assert result is not None
+                return result
+
+            if worker is None:
+                # Pool at capacity: run one-shot rather than exceed max_procs.
+                # The one-shot process is bounded by the same shared deadline and
+                # dies with the request, so the pool bound holds under concurrency
+                # (at the cost of a cold start for this job only).
                 remaining = max(0.05, deadline - time.monotonic())
                 _run_oneshot_process(module, request_path, result_path, log_path, remaining)
                 result, _ = _read_worker_result(root, result_path, log_path)

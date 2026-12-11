@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import SharedPdfPageCanvas from '@/components/pdf/SharedPdfPageCanvas'
 import type { PdfDocumentState } from '@/components/pdf/usePdfDocument'
+import { MAX_SOURCE_PAGES } from '@/lib/limits'
 import {
   getDuplicateFlags,
   TILE_BATCH_STEP,
@@ -153,8 +154,13 @@ export default function OrganizeBoard({
         className="flex flex-wrap items-center justify-between gap-3"
       >
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium text-muted tabular-nums mr-1">
+          <span
+            className={`text-xs font-medium tabular-nums mr-1 ${
+              items.length > MAX_SOURCE_PAGES ? 'text-danger' : 'text-muted'
+            }`}
+          >
             {items.length} {items.length === 1 ? 'page' : 'pages'} in output
+            {items.length > MAX_SOURCE_PAGES ? ` (limit ${MAX_SOURCE_PAGES})` : ''}
           </span>
           <button
             type="button"

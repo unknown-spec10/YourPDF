@@ -12,6 +12,7 @@ import { pdfPageCount, buildSingleFileFormData, submitJob } from '@/lib/api'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { formatPages } from '@/lib/format'
+import { MAX_SOURCE_PAGES } from '@/lib/limits'
 import {
   deletePageItem,
   duplicatePageItem,
@@ -242,11 +243,16 @@ export default function OrganizePage() {
     return items.every((item, index) => item.pageNum === index + 1)
   }, [items, numPages])
 
+  // The backend selection cap counts every output page incl. duplicates; surface
+  // it here instead of failing opaquely at submit (the board can build past it
+  // by duplicating, and huge sources seed past it).
+  const overSourceCap = items.length > MAX_SOURCE_PAGES
   const submitDisabled =
     !file ||
     !pageOrder.trim() ||
     items.length === 0 ||
     Boolean(orderError) ||
+    overSourceCap ||
     !advancedInput.trim()
 
   const handleSubmit = useCallback(async () => {
@@ -270,7 +276,11 @@ export default function OrganizePage() {
         }`}
         job={job}
         onSubmit={handleSubmit}
-        validationError={orderError}
+        validationError={
+          overSourceCap
+            ? `Output has ${items.length} pages — the limit is ${MAX_SOURCE_PAGES} per request. Remove some pages first.`
+            : orderError
+        }
         dropzoneHint="Pages load immediately as draggable thumbnails so you can reorder, duplicate, or remove them visually."
         busyMessage="Organizing PDF pages..."
         doneTitle="PDF Reorganized!"

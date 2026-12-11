@@ -162,6 +162,9 @@ const INTERACTIVE_SELECTOR = [
   '[role="switch"]',
   '[role="checkbox"]',
   '[role="radio"]',
+  '[role="slider"]',
+  '[role="spinbutton"]',
+  '[role="combobox"]',
 ].join(', ')
 
 function isInteractiveTarget(target: EventTarget | null): boolean {

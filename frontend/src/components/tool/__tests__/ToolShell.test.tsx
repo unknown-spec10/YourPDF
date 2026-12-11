@@ -260,6 +260,26 @@ describe('ToolShell keyboard shortcuts', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  it('does not intercept Enter on ARIA slider, spinbutton, or combobox widgets', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      settings: (
+        <div>
+          <div role="slider" aria-label="Comparison position" aria-valuenow={50} tabIndex={0} />
+          <div role="spinbutton" aria-label="Page number" aria-valuenow={1} tabIndex={0} />
+          <div role="combobox" aria-label="Preset" aria-expanded={false} tabIndex={0} />
+        </div>
+      ),
+    })
+
+    expect(fireEvent.keyDown(screen.getByRole('slider', { name: 'Comparison position' }), { key: 'Enter' })).toBe(true)
+    expect(fireEvent.keyDown(screen.getByRole('spinbutton', { name: 'Page number' }), { key: 'Enter' })).toBe(true)
+    expect(fireEvent.keyDown(screen.getByRole('combobox', { name: 'Preset' }), { key: 'Enter' })).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('does not submit on modified or composing Enter', () => {
     const onSubmit = vi.fn()
     renderShell({

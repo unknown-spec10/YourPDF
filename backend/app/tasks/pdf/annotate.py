@@ -15,11 +15,12 @@ import os
 import uuid
 
 from app.errors import DomainError, InvalidRequest
+from app.pdf_signatures import has_digital_signature_reader
 from pypdf import PdfReader, PdfWriter, Transformation
 
 from app.tasks.common import (
+    FileArtifact,
     cleanup_paths,
-    read_bytes,
     resolve_path,
 )
 
@@ -138,8 +139,8 @@ def watermark_pdf_task(
     font_size: int = 48,
     pages: str = "all",
     original_filename: str = None,
-) -> tuple[bytes, str]:
-    """Apply a text watermark to selected PDF pages and return the bytes."""
+) -> FileArtifact:
+    """Apply a text watermark to selected PDF pages and return a FileArtifact."""
     logger.info(f"Starting PDF watermarking task for {file_path}")
 
     file_path = resolve_path(file_path)
@@ -150,6 +151,7 @@ def watermark_pdf_task(
     output_dir = os.path.dirname(file_path)
     output_filename = f"watermarked_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
 
     try:
         reader = PdfReader(file_path)
@@ -158,6 +160,7 @@ def watermark_pdf_task(
         if reader.is_encrypted:
             raise InvalidRequest("This PDF is password-protected. Unlock it first, then watermark it.")
 
+        signatures_invalidated = has_digital_signature_reader(reader, file_path)
         total_pages = len(reader.pages)
         target_indices = set(_parse_watermark_pages(pages, total_pages))
 
@@ -208,16 +211,23 @@ def watermark_pdf_task(
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "watermarked", original_filename, extension=".pdf"
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
     except Exception as e:
         logger.error(f"Watermark task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 def _format_sign_date(dt) -> str:
     """Format like "Oct 5, 2026" (no leading zero on day)."""
@@ -298,6 +308,7 @@ def sign_pdf_task(
     output_dir = os.path.dirname(file_path)
     output_filename = f"signed_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
 
     try:
         from reportlab.lib.colors import HexColor
@@ -305,6 +316,7 @@ def sign_pdf_task(
         from reportlab.pdfgen import canvas
 
         reader = PdfReader(file_path)
+        signatures_invalidated = has_digital_signature_reader(reader, file_path)
         total_pages = len(reader.pages)
         target_indices = set(_parse_watermark_pages(pages, total_pages))
 
@@ -390,21 +402,28 @@ def sign_pdf_task(
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        data = read_bytes(output_path)
         download_name = output_name("signed", original_filename, extension=".pdf")
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
     except DomainError:
         raise
     except Exception as e:
         logger.error(f"Sign task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, signature_path, output_path)
+        cleanup_paths(file_path, signature_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 def add_page_numbers_task(
     file_path: str, position: str = "bottom-center", original_filename: str = None
-) -> tuple[bytes, str]:
-    """Stamp page numbers onto all PDF pages and return the bytes."""
+) -> FileArtifact:
+    """Stamp page numbers onto all PDF pages and return a FileArtifact."""
     logger.info(f"Starting page numbering task for {file_path}. Position: {position}")
 
     file_path = resolve_path(file_path)
@@ -415,9 +434,11 @@ def add_page_numbers_task(
     output_dir = os.path.dirname(file_path)
     output_filename = f"numbered_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
 
     try:
         reader = PdfReader(file_path)
+        signatures_invalidated = has_digital_signature_reader(reader, file_path)
         writer = PdfWriter()
         total_pages = len(reader.pages)
 
@@ -439,13 +460,20 @@ def add_page_numbers_task(
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "numbered", original_filename, extension=".pdf"
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
     except Exception as e:
         logger.error(f"Page numbering task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)

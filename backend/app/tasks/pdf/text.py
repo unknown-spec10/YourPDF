@@ -22,10 +22,10 @@ from pypdf import PdfReader
 
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.common import (
+    FileArtifact,
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
     cleanup_paths,
-    read_bytes,
     resolve_path,
     run_tool,
     write_bytes,
@@ -103,18 +103,52 @@ def extract_text_task(
     finally:
         cleanup_paths(file_path)
 
-class PdfToDocxResult(NamedTuple):
-    data: bytes
-    download_name: str
-    ocr_applied: bool
-    notice: str | None
-    cleanup_applied: bool = False
-    enhance_mode: str | None = None
-    pages_processed: int = 0
-    pages_skipped_digital: int = 0
-    max_deskew_deg: float = 0.0
-    signatures_invalidated: bool = False
-    cleanup_skipped: bool = False
+class PdfToDocxResult:
+    def __init__(
+        self,
+        data: bytes | FileArtifact | None = None,
+        download_name: str = "",
+        ocr_applied: bool = False,
+        notice: str | None = None,
+        cleanup_applied: bool = False,
+        enhance_mode: str | None = None,
+        pages_processed: int = 0,
+        pages_skipped_digital: int = 0,
+        max_deskew_deg: float = 0.0,
+        signatures_invalidated: bool = False,
+        cleanup_skipped: bool = False,
+        *,
+        artifact: FileArtifact | None = None,
+    ) -> None:
+        if isinstance(data, FileArtifact) and artifact is None:
+            artifact = data
+            data = None
+        self._data = data
+        self.artifact = artifact
+        self.download_name = download_name or (artifact.download_name if artifact else "")
+        self.ocr_applied = ocr_applied
+        self.notice = notice
+        self.cleanup_applied = cleanup_applied
+        self.enhance_mode = enhance_mode
+        self.pages_processed = pages_processed
+        self.pages_skipped_digital = pages_skipped_digital
+        self.max_deskew_deg = max_deskew_deg
+        self.signatures_invalidated = signatures_invalidated
+        self.cleanup_skipped = cleanup_skipped
+
+    @property
+    def output(self) -> FileArtifact | bytes:
+        if self.artifact is not None:
+            return self.artifact
+        return self._data if self._data is not None else b""
+
+    @property
+    def data(self) -> bytes:
+        if self._data is not None:
+            return self._data
+        if self.artifact is not None:
+            return self.artifact.read_bytes()
+        return b""
 
 def _page_text_flags(page) -> tuple[bool, bool]:
     """Return ``(displayed, hidden)`` for one PyMuPDF page.
@@ -192,6 +226,8 @@ def pdf_to_docx_task(
     output_path = os.path.join(output_dir, output_filename)
     ocr_path = None
     enhanced_path = None
+    enhanced_artifact = None
+    keep_output = False
     cleanup_applied = False
     enhance_mode = None
     pages_processed = 0
@@ -230,11 +266,15 @@ def pdf_to_docx_task(
                     logger.warning("Scan cleanup skipped for %s", file_path)
                     cleanup_skipped = True
                 else:
-                    enhanced_path = os.path.join(
-                        output_dir, f"enhanced_{uuid.uuid4()}.pdf"
-                    )
-                    write_bytes(enhanced_path, cleaned.data)
-                    ocr_source = enhanced_path
+                    enhanced_artifact = getattr(cleaned, "artifact", None)
+                    if enhanced_artifact is not None and os.path.exists(enhanced_artifact.path):
+                        ocr_source = enhanced_artifact.path
+                    else:
+                        enhanced_path = os.path.join(
+                            output_dir, f"enhanced_{uuid.uuid4()}.pdf"
+                        )
+                        write_bytes(enhanced_path, cleaned.data)
+                        ocr_source = enhanced_path
                     cleanup_applied = True
                     enhance_mode = cleaned.mode
                     pages_processed = cleaned.pages_processed
@@ -293,22 +333,22 @@ def pdf_to_docx_task(
                 ),
             )
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "converted", original_filename, extension=".docx"
         )
+        keep_output = True
         return PdfToDocxResult(
-            data,
-            download_name,
-            ocr_applied,
-            notice,
-            cleanup_applied,
-            enhance_mode,
-            pages_processed,
-            pages_skipped_digital,
-            max_deskew_deg,
-            signatures_invalidated,
-            cleanup_skipped,
+            artifact=FileArtifact(path=output_path, download_name=download_name),
+            download_name=download_name,
+            ocr_applied=ocr_applied,
+            notice=notice,
+            cleanup_applied=cleanup_applied,
+            enhance_mode=enhance_mode,
+            pages_processed=pages_processed,
+            pages_skipped_digital=pages_skipped_digital,
+            max_deskew_deg=max_deskew_deg,
+            signatures_invalidated=signatures_invalidated,
+            cleanup_skipped=cleanup_skipped,
         )
     except DomainError:
         raise
@@ -316,10 +356,14 @@ def pdf_to_docx_task(
         logger.error(f"PDF to DOCX conversion failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path, ocr_path, enhanced_path)
+        if enhanced_artifact is not None:
+            enhanced_artifact.cleanup()
+        cleanup_paths(file_path, ocr_path, enhanced_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
-def docx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[bytes, str]:
-    """Convert a DOCX to PDF via LibreOffice and return bytes.
+def docx_to_pdf_task(file_path: str, original_filename: str = None) -> FileArtifact:
+    """Convert a DOCX to PDF via LibreOffice and return a file-backed artifact.
 
     LibreOffice is the only converter, on every platform: the old Windows MS Word COM
     fallback was part of the retired desktop build, needed `pywin32` (never in the
@@ -336,6 +380,7 @@ def docx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[byt
     output_dir = os.path.dirname(file_path)
     output_filename = f"converted_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
 
     try:
         soffice_cmd = None
@@ -390,13 +435,15 @@ def docx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[byt
                 "formatting may use features the converter does not support."
             )
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "converted", original_filename, extension=".pdf"
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(path=output_path, download_name=download_name)
     except Exception as e:
         logger.error(f"DOCX to PDF conversion failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)

@@ -20,12 +20,11 @@ from pdf2image.exceptions import PDFInfoNotInstalledError
 from pypdf import PdfReader
 
 from app.tasks.common import (
+    FileArtifact,
     cleanup_paths,
     ensure_tmp_dir,
-    read_bytes,
     resolve_path,
     resolve_paths,
-    write_bytes,
 )
 
 from app.limits import validate_render_budget
@@ -39,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 def pdf_to_images_task(
     file_path: str, img_format: str, dpi: int, original_filename: str = None, pages: str = "all"
-) -> tuple[bytes, str]:
+) -> FileArtifact:
     """Rasterize PDF pages; single page returns an image, otherwise a ZIP.
 
     ``pages`` uses the shared ``'all'`` / ``'1-3, 5'`` spec (same parser as
@@ -54,7 +53,7 @@ def pdf_to_images_task(
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
 
-    require_pypdf_unlocked(file_path, "Unlock this PDF before converting it to images.")
+    reader = require_pypdf_unlocked(file_path, "Unlock this PDF before converting it to images.")
 
     if pages is None:
         pages = "all"
@@ -63,10 +62,12 @@ def pdf_to_images_task(
 
     output_filename = ""
     output_path = ""
+    keep_output = False
 
     try:
         try:
-            reader = PdfReader(file_path)
+            if reader is None:
+                reader = PdfReader(file_path)
             total_pages = len(reader.pages)
         except Exception:
             # A truncated/malformed upload used to surface as an unhandled PdfReadError
@@ -154,18 +155,20 @@ def pdf_to_images_task(
             extension=f".{img_format.lower()}" if single else ".zip",
         )
 
-        data = read_bytes(output_path)
-        return data, download_name
+        keep_output = True
+        return FileArtifact(path=output_path, download_name=download_name)
     except DomainError:
         raise
     except Exception as e:
         logger.error(f"PDF to Image conversion failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
-def images_to_pdf_task(file_paths: list[str], original_filename: str = None) -> tuple[bytes, str]:
-    """Compile images into a single PDF and return the bytes."""
+def images_to_pdf_task(file_paths: list[str], original_filename: str = None) -> FileArtifact:
+    """Compile images into a single PDF and return a file-backed artifact."""
     logger.info(f"Starting Images to PDF task for files: {file_paths}")
 
     resolved_paths = resolve_paths(file_paths)
@@ -173,31 +176,25 @@ def images_to_pdf_task(file_paths: list[str], original_filename: str = None) -> 
     output_filename = f"compiled_{uuid.uuid4()}.pdf"
     tmp_dir = ensure_tmp_dir()
     output_path = os.path.join(tmp_dir, output_filename)
+    keep_output = False
 
     try:
         valid_paths = [fp for fp in resolved_paths if os.path.exists(fp)]
         if not valid_paths:
             raise Exception("No valid image files exist to compile.")
 
-        pdf_bytes = img2pdf.convert(valid_paths, rotation=img2pdf.Rotation.ifvalid)
-        write_bytes(output_path, pdf_bytes)
+        with open(output_path, "wb") as out_fh:
+            img2pdf.convert(valid_paths, rotation=img2pdf.Rotation.ifvalid, outputstream=out_fh)
 
         download_name = output_name(
             "compiled", original_filename, extension=".pdf"
         )
-        return pdf_bytes, download_name
+        keep_output = True
+        return FileArtifact(path=output_path, download_name=download_name)
     except Exception as e:
         logger.error(f"Images to PDF task failed: {e}")
         raise e
     finally:
-        for fp in resolved_paths:
-            if fp and os.path.exists(fp):
-                try:
-                    os.remove(fp)
-                except Exception:
-                    pass
-        if os.path.exists(output_path):
-            try:
-                os.remove(output_path)
-            except Exception:
-                pass
+        cleanup_paths(*resolved_paths)
+        if not keep_output:
+            cleanup_paths(output_path)

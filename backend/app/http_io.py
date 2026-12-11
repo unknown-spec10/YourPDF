@@ -13,9 +13,15 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterator
 from urllib.parse import quote
 
 from fastapi.responses import Response, StreamingResponse
+from starlette.background import BackgroundTask
+
+from app.tasks.common import FileArtifact, cleanup_paths
+
+STREAM_CHUNK_SIZE = 64 * 1024
 
 # Union of every extension a task can produce. Keep it exhaustive: `test_architecture.py`
 # asserts each router's outputs are covered here rather than falling back to octet-stream.
@@ -44,29 +50,75 @@ def media_type_for(filename: str) -> str:
     return MEDIA_TYPES.get(os.path.splitext(filename.lower())[1], DEFAULT_MEDIA_TYPE)
 
 
-def file_response(data: bytes, download_name: str, headers: dict | None = None) -> Response:
-    """Stream ``data`` back as an attachment.
+def _iter_bytes(data: bytes, chunk_size: int = STREAM_CHUNK_SIZE) -> Iterator[bytes]:
+    if not data:
+        return
+    view = memoryview(data)
+    for offset in range(0, len(data), chunk_size):
+        yield bytes(view[offset : offset + chunk_size])
+
+
+def _iter_file(
+    path: str, cleanup_targets: tuple[str, ...], chunk_size: int = STREAM_CHUNK_SIZE
+) -> Iterator[bytes]:
+    try:
+        with open(path, "rb") as handle:
+            while True:
+                chunk = handle.read(chunk_size)
+                if not chunk:
+                    break
+                yield chunk
+    finally:
+        cleanup_paths(*cleanup_targets)
+
+
+def file_response(
+    data: bytes | FileArtifact | tuple[bytes | FileArtifact, str],
+    download_name: str | None = None,
+    headers: dict | None = None,
+) -> Response:
+    """Stream ``data`` (or a file-backed ``FileArtifact``) back as an attachment.
 
     ``StreamingResponse`` is deliberate: it sends the body chunked, and the host's 32 MiB
     length-delimited response cap does not apply to a chunked body. Do not "simplify" this
     back to ``Response(content=data)``.
     """
+    if isinstance(data, tuple):
+        payload, tuple_name = data
+        return file_response(payload, download_name or tuple_name, headers=headers)
+
+    if isinstance(data, FileArtifact):
+        resolved_name = download_name or data.download_name
+    else:
+        if download_name is None:
+            raise ValueError("download_name is required when streaming raw bytes.")
+        resolved_name = download_name
+
     # RFC 5987: a non-ASCII stem needs an ASCII fallback plus a percent-encoded UTF-8 name.
     # Raw Latin-1 bytes in a header are not portable and browsers may garble the saved file.
-    ascii_name = re.sub(r"[^\x20-\x7e]", "_", download_name).replace('"', "")
-    if ascii_name == download_name:
-        disposition = f'attachment; filename="{download_name}"'
+    ascii_name = re.sub(r"[^\x20-\x7e]", "_", resolved_name).replace('"', "")
+    if ascii_name == resolved_name:
+        disposition = f'attachment; filename="{resolved_name}"'
     else:
         disposition = (
-            f"attachment; filename*=UTF-8''{quote(download_name, safe='')}; "
+            f"attachment; filename*=UTF-8''{quote(resolved_name, safe='')}; "
             f'filename="{ascii_name}"'
         )
     response_headers = {"Content-Disposition": disposition}
     if headers:
         response_headers.update(headers)
 
+    if isinstance(data, FileArtifact):
+        targets = data.cleanup_paths or (data.path,)
+        return StreamingResponse(
+            _iter_file(data.path, targets),
+            media_type=media_type_for(resolved_name),
+            headers=response_headers,
+            background=BackgroundTask(cleanup_paths, *targets),
+        )
+
     return StreamingResponse(
-        iter([data]),
-        media_type=media_type_for(download_name),
+        _iter_bytes(data),
+        media_type=media_type_for(resolved_name),
         headers=response_headers,
     )

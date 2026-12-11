@@ -11,13 +11,13 @@ import zipfile
 from pdf2image import convert_from_path
 
 from app.tasks.common import (
+    FileArtifact,
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
     cleanup_paths,
     count_pdf_pages,
     ensure_tmp_dir,
     output_filename as output_name,
-    read_bytes,
     resolve_path,
     resolve_paths,
     run_tool,
@@ -80,8 +80,8 @@ def _convert_docx_or_pptx_to_pdf(file_path: str, output_dir: str) -> str:
     return generated_pdf
 
 
-def merge_docx_task(file_paths: list[str], original_filename: str = None) -> tuple[bytes, str]:
-    """Combine Word documents into one file and return the bytes."""
+def merge_docx_task(file_paths: list[str], original_filename: str = None) -> FileArtifact:
+    """Combine Word documents into one file and return a FileArtifact."""
     logger.info(f"Starting DOCX merge task for files: {file_paths}")
 
     from docx import Document
@@ -92,6 +92,7 @@ def merge_docx_task(file_paths: list[str], original_filename: str = None) -> tup
     tmp_dir = ensure_tmp_dir()
     output_path = os.path.join(tmp_dir, output_filename)
 
+    keep_output = False
     try:
         valid_paths = [fp for fp in resolved_paths if os.path.exists(fp)]
         if not valid_paths:
@@ -110,9 +111,13 @@ def merge_docx_task(file_paths: list[str], original_filename: str = None) -> tup
 
         merged_document.save(output_path)
 
-        data = read_bytes(output_path)
         download_name = output_name("merged", original_filename, extension=".docx")
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+        )
     except DomainError:
         raise
     except Exception as e:
@@ -123,17 +128,9 @@ def merge_docx_task(file_paths: list[str], original_filename: str = None) -> tup
             "One of these Word documents could not be opened. It may be corrupt."
         ) from e
     finally:
-        for fp in resolved_paths:
-            if fp and os.path.exists(fp):
-                try:
-                    os.remove(fp)
-                except Exception:
-                    pass
-        if os.path.exists(output_path):
-            try:
-                os.remove(output_path)
-            except Exception:
-                pass
+        cleanup_paths(*resolved_paths)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 
 def _render_selected_pages(pdf_path: str, dpi: int, pages: str | None, unit: str):
@@ -166,8 +163,8 @@ def _render_selected_pages(pdf_path: str, dpi: int, pages: str | None, unit: str
 
 def docx_to_images_task(
     file_path: str, img_format: str, dpi: int, original_filename: str = None, pages: str = "all"
-) -> tuple[bytes, str]:
-    """Convert DOCX to PDF first, rasterize pages, return single image or ZIP bytes."""
+) -> FileArtifact:
+    """Convert DOCX to PDF first, rasterize pages, return single image or ZIP FileArtifact."""
     logger.info(f"Starting DOCX to image task. Format: {img_format}, DPI: {dpi}, Pages: {pages}")
 
     file_path = resolve_path(file_path)
@@ -179,6 +176,7 @@ def docx_to_images_task(
     pdf_path = None
     output_filename = ""
     output_path = ""
+    keep_output = False
 
     try:
         pdf_path = _convert_docx_or_pptx_to_pdf(file_path, tmp_dir)
@@ -208,19 +206,25 @@ def docx_to_images_task(
                 "images", original_filename, extension=".zip"
             )
 
-        data = read_bytes(output_path)
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+        )
     except DomainError:
         raise
     except Exception as e:
         logger.error(f"DOCX to Image conversion failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, pdf_path, output_path)
+        cleanup_paths(file_path, pdf_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 
-def pptx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[bytes, str]:
-    """Convert a PPTX to PDF and return the bytes."""
+def pptx_to_pdf_task(file_path: str, original_filename: str = None) -> FileArtifact:
+    """Convert a PPTX to PDF and return a FileArtifact."""
     logger.info(f"Starting PPTX to PDF task for {file_path}")
 
     file_path = resolve_path(file_path)
@@ -231,27 +235,34 @@ def pptx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[byt
 
     output_filename = f"converted_{uuid.uuid4()}.pdf"
     output_path = os.path.join(tmp_dir, output_filename)
+    keep_output = False
 
     try:
         generated_pdf = _convert_docx_or_pptx_to_pdf(file_path, tmp_dir)
         shutil.move(generated_pdf, output_path)
 
-        data = read_bytes(output_path)
         download_name = output_name("converted", original_filename, extension=".pdf")
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+        )
     except DomainError:
         raise
     except Exception as e:
         logger.error(f"PPTX to PDF conversion failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 
 def pptx_to_images_task(
     file_path: str, img_format: str, dpi: int, original_filename: str = None, pages: str = "all"
-) -> tuple[bytes, str]:
-    """Convert PPTX to PDF first, rasterize slides, return single image or ZIP bytes."""
+) -> FileArtifact:
+    """Convert PPTX to PDF first, rasterize slides, return single image or ZIP FileArtifact."""
     logger.info(f"Starting PPTX to images task for {file_path}. Pages: {pages}")
 
     file_path = resolve_path(file_path)
@@ -263,6 +274,7 @@ def pptx_to_images_task(
     pdf_path = None
     output_filename = ""
     output_path = ""
+    keep_output = False
 
     try:
         pdf_path = _convert_docx_or_pptx_to_pdf(file_path, tmp_dir)
@@ -292,19 +304,25 @@ def pptx_to_images_task(
                 "slides", original_filename, extension=".zip"
             )
 
-        data = read_bytes(output_path)
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+        )
     except DomainError:
         raise
     except Exception as e:
         logger.error(f"PPTX to images conversion failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, pdf_path, output_path)
+        cleanup_paths(file_path, pdf_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 
-def merge_pptx_task(file_paths: list[str], original_filename: str = None) -> tuple[bytes, str]:
-    """Combine PowerPoint files into one deck and return the bytes."""
+def merge_pptx_task(file_paths: list[str], original_filename: str = None) -> FileArtifact:
+    """Combine PowerPoint files into one deck and return a FileArtifact."""
     logger.info(f"Starting PPTX merge task for files: {file_paths}")
 
     from pptx import Presentation
@@ -316,6 +334,7 @@ def merge_pptx_task(file_paths: list[str], original_filename: str = None) -> tup
     output_filename = f"merged_{uuid.uuid4()}.pptx"
     tmp_dir = ensure_tmp_dir()
     output_path = os.path.join(tmp_dir, output_filename)
+    keep_output = False
 
     try:
         valid_paths = [fp for fp in resolved_paths if os.path.exists(fp)]
@@ -337,9 +356,13 @@ def merge_pptx_task(file_paths: list[str], original_filename: str = None) -> tup
 
         prs1.save(output_path)
 
-        data = read_bytes(output_path)
         download_name = output_name("merged", original_filename, extension=".pptx")
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+        )
     except DomainError:
         raise
     except Exception as e:
@@ -348,14 +371,6 @@ def merge_pptx_task(file_paths: list[str], original_filename: str = None) -> tup
             "One of these presentations could not be opened. It may be corrupt."
         ) from e
     finally:
-        for fp in resolved_paths:
-            if fp and os.path.exists(fp):
-                try:
-                    os.remove(fp)
-                except Exception:
-                    pass
-        if os.path.exists(output_path):
-            try:
-                os.remove(output_path)
-            except Exception:
-                pass
+        cleanup_paths(*resolved_paths)
+        if not keep_output:
+            cleanup_paths(output_path)

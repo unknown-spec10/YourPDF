@@ -21,7 +21,7 @@ import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { stashFile } from '@/lib/handoff'
 import { BATCH_CONCURRENCY, MAX_SOURCE_PAGES } from '@/lib/limits'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 
 type PdfToMarkdownArgs = {
@@ -320,15 +320,14 @@ export default function PdfToMarkdownPage() {
         title: '02 - Source preview',
         aside: 'page 1',
         children: (
-          <div className={PREVIEW_PANE_CLASS}>
-
+          <ScrollableRegion variant="pdf" aria-label="Source document preview">
               <PdfFirstPage url={fileUrl} />
             <p className="mt-2.5 text-center text-xs text-muted">
               {includeImages
                 ? 'Images are extracted into the downloaded ZIP; preview is text-only.'
                 : 'Markdown is previewed after conversion.'}
             </p>
-          </div>
+          </ScrollableRegion>
         ),
       }}
     />

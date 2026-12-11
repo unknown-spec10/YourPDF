@@ -14,6 +14,10 @@ import { formatBytes, formatPages } from '@/lib/format'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { PREVIEW_TILE_LIMIT, PreviewOverflowTile } from '@/components/tool/PreviewPane'
+import {
+  PREVIEW_ZOOM_OVERLAY_CLASS,
+  PreviewTriggerButton,
+} from '@/components/tool/PreviewTriggerButton'
 
 type MergeArgs = { files: File[]; plan?: string }
 
@@ -685,11 +689,12 @@ export default function MergePage() {
                           const url = fileUrls[tile.fileKey]
                           const color = fileColor(tile.fileIndex)
                           return (
-                            <motion.div
+                            <PreviewTriggerButton
                               key={tile.key}
                               layout
                               onClick={() => openTileZoom(tile)}
-                              className="relative aspect-[3/4] w-24 sm:w-auto shrink-0 p-2 rounded-lg border border-border bg-background hover:border-accent hover:shadow-md flex flex-col justify-between items-center transition-all group cursor-pointer"
+                              aria-label={`Zoom output page ${tile.resultIndex}, file ${(tile.fileIndex ?? 0) + 1} page ${tile.page}`}
+                              className="relative aspect-[3/4] w-24 sm:w-auto shrink-0 p-2 rounded-lg border border-border bg-background hover:border-accent hover:shadow-md flex flex-col justify-between items-center transition-all"
                             >
                               <div className="text-[9px] font-bold text-muted uppercase tracking-wider mb-1">
                                 Output {tile.resultIndex}
@@ -702,7 +707,7 @@ export default function MergePage() {
                                       page={tile.page}
                                       title={`Output page ${tile.resultIndex}`}
                                     />
-                                    <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
+                                    <div className={PREVIEW_ZOOM_OVERLAY_CLASS}>
                                       <div className="p-2 rounded-full bg-accent/90 text-accent-foreground shadow-lg">
                                         <ZoomIn className="h-4 w-4" />
                                       </div>
@@ -719,7 +724,7 @@ export default function MergePage() {
                                 </span>
                                 <span className="shrink-0">Zoom</span>
                               </div>
-                            </motion.div>
+                            </PreviewTriggerButton>
                           )
                         })}
                         {hiddenCount > 0 && (

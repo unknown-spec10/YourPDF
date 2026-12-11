@@ -11,10 +11,14 @@ import { pdfPageCount, submitJob, buildSingleFileFormData } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import {
-  PREVIEW_PANE_CLASS,
   PREVIEW_TILE_LIMIT,
   PreviewOverflowTile,
+  ScrollableRegion,
 } from '@/components/tool/PreviewPane'
+import {
+  PREVIEW_ZOOM_OVERLAY_CLASS,
+  PreviewTriggerButton,
+} from '@/components/tool/PreviewTriggerButton'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { formatPages, pluralize } from '@/lib/format'
 
@@ -292,53 +296,70 @@ export default function SplitPage() {
                 : pluralize(numPages, 'file')
               : undefined,
           children: (
-            <div className={PREVIEW_PANE_CLASS}>
+            <ScrollableRegion variant="pdf" aria-label="Split result preview">
               {numPages !== null ? (
                 mode === 'custom' ? (
                   selectedPagesList.length > 0 ? (
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
-                      {previewPages.map((item, idx) => (
-                        <motion.div
-                          key={item.id}
-                          layout
-                          onClick={() => item.isValid && setZoomPage(item.originalPageNum)}
-                          className={`relative aspect-[3/4] min-w-0 p-2 rounded-lg border flex flex-col transition-colors group cursor-pointer ${
-                            !item.isValid
-                              ? 'border-danger bg-danger-subtle'
-                              : 'border-border bg-background hover:border-success'
-                          }`}
-                        >
-                          <div className="text-[10px] font-semibold text-muted uppercase tracking-wide mb-1 truncate">
-                            Output {idx + 1}
-                          </div>
-                          <div className="relative w-full flex-1 min-h-0 rounded border border-card-border bg-surface overflow-hidden mb-1.5">
-                            {item.isValid && fileUrl ? (
-                              <>
-                                <PdfPagePreview
-                                  source={fileUrl}
-                                  page={item.originalPageNum}
-                                  title={`Page ${item.originalPageNum}`}
-                                />
-                                <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
-                                  <div className="p-2 rounded-full bg-accent text-accent-foreground">
-                                    <ZoomIn className="h-4 w-4" />
+                      {previewPages.map((item, idx) => {
+                        const tileBody = (
+                          <>
+                            <div className="text-[10px] font-semibold text-muted uppercase tracking-wide mb-1 truncate">
+                              Output {idx + 1}
+                            </div>
+                            <div className="relative w-full flex-1 min-h-0 rounded border border-card-border bg-surface overflow-hidden mb-1.5">
+                              {item.isValid && fileUrl ? (
+                                <>
+                                  <PdfPagePreview
+                                    source={fileUrl}
+                                    page={item.originalPageNum}
+                                    title={`Page ${item.originalPageNum}`}
+                                  />
+                                  <div className={PREVIEW_ZOOM_OVERLAY_CLASS}>
+                                    <div className="p-2 rounded-full bg-accent text-accent-foreground">
+                                      <ZoomIn className="h-4 w-4" />
+                                    </div>
                                   </div>
+                                </>
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-[10px] text-muted">
+                                  N/A
                                 </div>
-                              </>
-                            ) : (
-                              <div className="w-full h-full flex items-center justify-center text-[10px] text-muted">
-                                N/A
-                              </div>
-                            )}
-                          </div>
-                          <div className="flex w-full items-center justify-between gap-2 px-0.5 text-[10px] font-semibold text-muted">
-                            <span className="truncate">Source {item.originalPageNum}</span>
-                            <span className={`shrink-0 ${item.isValid ? 'text-success' : 'text-danger'}`}>
-                              {item.isValid ? 'Zoom' : 'Invalid'}
-                            </span>
-                          </div>
-                        </motion.div>
-                      ))}
+                              )}
+                            </div>
+                            <div className="flex w-full items-center justify-between gap-2 px-0.5 text-[10px] font-semibold text-muted">
+                              <span className="truncate">Source {item.originalPageNum}</span>
+                              <span className={`shrink-0 ${item.isValid ? 'text-success' : 'text-danger'}`}>
+                                {item.isValid ? 'Zoom' : 'Invalid'}
+                              </span>
+                            </div>
+                          </>
+                        )
+
+                        if (!item.isValid) {
+                          return (
+                            <motion.div
+                              key={item.id}
+                              layout
+                              className="relative aspect-[3/4] w-full min-w-0 p-2 rounded-lg border border-danger bg-danger-subtle flex flex-col transition-colors"
+                            >
+                              {tileBody}
+                            </motion.div>
+                          )
+                        }
+
+                        return (
+                          <PreviewTriggerButton
+                            key={item.id}
+                            layout
+                            onClick={() => setZoomPage(item.originalPageNum)}
+                            aria-label={`Zoom output page ${idx + 1}, source page ${item.originalPageNum}`}
+                            className="relative aspect-[3/4] w-full min-w-0 p-2 rounded-lg border border-border bg-background hover:border-success flex flex-col transition-colors"
+                          >
+                            {tileBody}
+                          </PreviewTriggerButton>
+                        )
+                      })}
                       {hiddenPreviewPages > 0 && (
                         <PreviewOverflowTile
                           count={hiddenPreviewPages}
@@ -357,11 +378,12 @@ export default function SplitPage() {
                     {Array.from({ length: previewFileCount }).map((_, index) => {
                       const pageNum = index + 1
                       return (
-                        <motion.div
+                        <PreviewTriggerButton
                           key={pageNum}
                           layout
                           onClick={() => setZoomPage(pageNum)}
-                          className="relative aspect-[3/4] min-w-0 p-2 rounded-lg border border-border bg-background hover:border-accent flex flex-col transition-colors group cursor-pointer"
+                          aria-label={`Zoom file ${pageNum}, page ${pageNum}`}
+                          className="relative aspect-[3/4] w-full min-w-0 p-2 rounded-lg border border-border bg-background hover:border-accent flex flex-col transition-colors"
                         >
                           <div className="text-[10px] font-semibold text-accent uppercase tracking-wide mb-1 truncate">
                             File {pageNum}
@@ -374,7 +396,7 @@ export default function SplitPage() {
                                   page={pageNum}
                                   title={`Page ${pageNum}`}
                                 />
-                                <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
+                                <div className={PREVIEW_ZOOM_OVERLAY_CLASS}>
                                   <div className="p-2 rounded-full bg-accent text-accent-foreground">
                                     <ZoomIn className="h-4 w-4" />
                                   </div>
@@ -390,7 +412,7 @@ export default function SplitPage() {
                             <span className="truncate">Page {pageNum}</span>
                             <span className="shrink-0">Zoom</span>
                           </div>
-                        </motion.div>
+                        </PreviewTriggerButton>
                       )
                     })}
                     {hiddenPreviewFiles > 0 && (
@@ -403,7 +425,7 @@ export default function SplitPage() {
                   Reading document…
                 </div>
               )}
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

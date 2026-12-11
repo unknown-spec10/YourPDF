@@ -10,6 +10,7 @@ import {
 } from 'pdfjs-dist'
 import 'pdfjs-dist/web/pdf_viewer.css'
 import '@/lib/pdfjs'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { usePdfDocument } from './usePdfDocument'
 
 export interface NormalizedRect {
@@ -271,7 +272,11 @@ export default function PdfCanvasViewer({
   }
 
   return (
-    <div className={`relative min-h-[280px] min-w-0 overflow-x-auto ${className}`}>
+    <ScrollableRegion
+      variant="custom"
+      aria-label="PDF document viewer"
+      className={`relative min-h-[280px] min-w-0 overflow-x-auto ${className}`}
+    >
       {onZoomChange && (
         <div className="sticky top-2 z-30 mb-2 flex justify-end gap-1">
           <button
@@ -319,6 +324,6 @@ export default function PdfCanvasViewer({
             onTextSelection={onTextSelection}
           />
         ))}
-    </div>
+    </ScrollableRegion>
   )
 }

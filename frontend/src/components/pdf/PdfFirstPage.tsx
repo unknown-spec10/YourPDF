@@ -1,6 +1,7 @@
 'use client'
 
 import type { CSSProperties, ReactNode } from 'react'
+import { PreviewTriggerButton } from '@/components/tool/PreviewTriggerButton'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import PdfPagePreview from './PdfPagePreview'
 
@@ -11,6 +12,8 @@ interface PdfFirstPageProps {
   url?: string | null
   page?: number
   title?: string
+  /** Accessible label for the preview button when `onClick` is provided. */
+  buttonAriaLabel?: string
   /** Extra classes on the aspect-ratio frame, e.g. a rotation transform. */
   className?: string
   /**
@@ -50,6 +53,7 @@ export default function PdfFirstPage({
   url,
   page = 1,
   title = 'First page preview',
+  buttonAriaLabel,
   className = '',
   frameWidthClassName = 'max-w-[560px]',
   placeholder = 'Reading document.',
@@ -61,12 +65,9 @@ export default function PdfFirstPage({
   const owned = useObjectUrl(file ?? null)
   const src = url ?? owned
 
-  return (
-    <div
-      onClick={onClick}
-      style={style}
-      className={`relative mx-auto aspect-[3/4] w-full ${frameWidthClassName} overflow-hidden rounded-lg border border-card-border bg-background ${className}`}
-    >
+  const frameClassName = `relative block mx-auto aspect-[3/4] w-full ${frameWidthClassName} overflow-hidden rounded-lg border border-card-border bg-background ${className}`
+  const content = (
+    <>
       {src ? (
         <PdfPagePreview source={src} page={page} title={title} className={previewClassName} />
       ) : (
@@ -75,6 +76,25 @@ export default function PdfFirstPage({
         </div>
       )}
       {children}
+    </>
+  )
+
+  if (onClick) {
+    return (
+      <PreviewTriggerButton
+        onClick={onClick}
+        aria-label={buttonAriaLabel ?? `Zoom ${title}`}
+        style={style}
+        className={frameClassName}
+      >
+        {content}
+      </PreviewTriggerButton>
+    )
+  }
+
+  return (
+    <div style={style} className={frameClassName}>
+      {content}
     </div>
   )
 }

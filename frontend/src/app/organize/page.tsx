@@ -11,10 +11,14 @@ import { pdfPageCount, buildSingleFileFormData, submitJob } from '@/lib/api'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import {
-  PREVIEW_PANE_CLASS,
   PREVIEW_TILE_LIMIT,
   PreviewOverflowTile,
+  ScrollableRegion,
 } from '@/components/tool/PreviewPane'
+import {
+  PREVIEW_ZOOM_OVERLAY_CLASS,
+  PreviewTriggerButton,
+} from '@/components/tool/PreviewTriggerButton'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { formatPages } from '@/lib/format'
 
@@ -178,54 +182,73 @@ export default function OrganizePage() {
           title: 'Reorganized flow',
           aside: numPages !== null ? formatPages(parsedSequence.length) : undefined,
           children: (
-            <div className={PREVIEW_PANE_CLASS}>
+            <ScrollableRegion variant="pdf" aria-label="Reorganized page preview">
               {parsedSequence.length > 0 ? (
                 <div className="flex flex-col gap-3">
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
-                    {previewSequence.map((item, idx) => (
-                      <motion.div
-                        key={item.id}
-                        layout
-                        onClick={() => item.isValid && setZoomPage(item.pageNum)}
-                        className={`relative aspect-[3/4] min-w-0 p-2 rounded-lg border flex flex-col transition-colors group cursor-pointer ${
-                          !item.isValid
-                            ? 'border-danger bg-danger-subtle'
-                            : item.isDuplicate
-                            ? 'border-warning bg-warning-subtle hover:border-warning'
-                            : 'border-border bg-background hover:border-accent'
-                        }`}
-                      >
-                        <div className="text-[10px] font-semibold text-muted uppercase tracking-wide mb-1 truncate">
-                          Pos {idx + 1}
-                        </div>
-                        <div className="relative w-full flex-1 min-h-0 rounded border border-card-border bg-surface overflow-hidden mb-1.5">
-                          {item.isValid && fileUrl ? (
-                            <>
-                              <PdfPagePreview
-                                source={fileUrl}
-                                page={item.pageNum}
-                                title={`Page ${item.pageNum}`}
-                              />
-                              <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
-                                <div className="p-2 rounded-full bg-accent text-accent-foreground">
-                                  <ZoomIn className="h-4 w-4" />
+                    {previewSequence.map((item, idx) => {
+                      const tileBody = (
+                        <>
+                          <div className="text-[10px] font-semibold text-muted uppercase tracking-wide mb-1 truncate">
+                            Pos {idx + 1}
+                          </div>
+                          <div className="relative w-full flex-1 min-h-0 rounded border border-card-border bg-surface overflow-hidden mb-1.5">
+                            {item.isValid && fileUrl ? (
+                              <>
+                                <PdfPagePreview
+                                  source={fileUrl}
+                                  page={item.pageNum}
+                                  title={`Page ${item.pageNum}`}
+                                />
+                                <div className={PREVIEW_ZOOM_OVERLAY_CLASS}>
+                                  <div className="p-2 rounded-full bg-accent text-accent-foreground">
+                                    <ZoomIn className="h-4 w-4" />
+                                  </div>
                                 </div>
+                              </>
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-[10px] text-muted">
+                                N/A
                               </div>
-                            </>
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center text-[10px] text-muted">
-                              N/A
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex w-full items-center justify-between gap-2 px-0.5 text-[10px] font-semibold text-muted">
-                          <span className="truncate">Src {item.pageNum}</span>
-                          <span className={!item.isValid ? 'text-danger shrink-0' : item.isDuplicate ? 'text-warning shrink-0' : 'text-accent shrink-0'}>
-                            {!item.isValid ? 'Invalid' : item.isDuplicate ? 'Copy' : 'Zoom'}
-                          </span>
-                        </div>
-                      </motion.div>
-                    ))}
+                            )}
+                          </div>
+                          <div className="flex w-full items-center justify-between gap-2 px-0.5 text-[10px] font-semibold text-muted">
+                            <span className="truncate">Src {item.pageNum}</span>
+                            <span className={!item.isValid ? 'text-danger shrink-0' : item.isDuplicate ? 'text-warning shrink-0' : 'text-accent shrink-0'}>
+                              {!item.isValid ? 'Invalid' : item.isDuplicate ? 'Copy' : 'Zoom'}
+                            </span>
+                          </div>
+                        </>
+                      )
+
+                      if (!item.isValid) {
+                        return (
+                          <motion.div
+                            key={item.id}
+                            layout
+                            className="relative aspect-[3/4] w-full min-w-0 p-2 rounded-lg border border-danger bg-danger-subtle flex flex-col transition-colors"
+                          >
+                            {tileBody}
+                          </motion.div>
+                        )
+                      }
+
+                      return (
+                        <PreviewTriggerButton
+                          key={item.id}
+                          layout
+                          onClick={() => setZoomPage(item.pageNum)}
+                          aria-label={`Zoom position ${idx + 1}, source page ${item.pageNum}${item.isDuplicate ? ' (copy)' : ''}`}
+                          className={`relative aspect-[3/4] w-full min-w-0 p-2 rounded-lg border flex flex-col transition-colors ${
+                            item.isDuplicate
+                              ? 'border-warning bg-warning-subtle hover:border-warning'
+                              : 'border-border bg-background hover:border-accent'
+                          }`}
+                        >
+                          {tileBody}
+                        </PreviewTriggerButton>
+                      )
+                    })}
                     {hiddenPreviewPages > 0 && (
                       <PreviewOverflowTile count={hiddenPreviewPages} label="more pages in the new order" />
                     )}
@@ -253,7 +276,7 @@ export default function OrganizePage() {
                   <span className="max-w-[26ch]">Enter a page sequence (e.g. 2, 1, 3) to preview the new order here.</span>
                 </div>
               )}
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

@@ -9,7 +9,7 @@ import { outputFileName } from '@/lib/filenames'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { BATCH_CONCURRENCY } from '@/lib/limits'
 import { OCR_LANGUAGE_LABELS, OCR_LANGUAGE_OPTIONS } from '@/lib/ocr'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
@@ -124,13 +124,12 @@ export default function OcrPage() {
           title: '02 — Scanned page preview',
           aside: OCR_LANGUAGE_LABELS[language] ?? language,
           children: (
-            <div className={PREVIEW_PANE_CLASS}>
-
+            <ScrollableRegion variant="pdf" aria-label="Scanned page preview">
               <PdfFirstPage url={fileUrl} />
               <p className='mt-2.5 text-center text-xs text-muted'>
                 Output keeps the same layout with selectable, copy-pasteable text.
               </p>
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

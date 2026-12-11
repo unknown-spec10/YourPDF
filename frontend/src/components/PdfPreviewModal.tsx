@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { ChevronLeft, ChevronRight, Loader2, Minus, Plus, X } from 'lucide-react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 interface PdfPreviewModalProps {
   isOpen: boolean
@@ -282,12 +283,19 @@ export default function PdfPreviewModal({
       return
     }
     if (pageCount <= 1) return
-    if (event.key === 'ArrowLeft') {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      const scrollNode = scrollRef.current
+      const isScrollViewportFocused =
+        scrollNode !== null &&
+        (document.activeElement === scrollNode ||
+          (event.target instanceof Node && scrollNode.contains(event.target)))
+      const overflowsHorizontally =
+        scrollNode !== null && scrollNode.scrollWidth > scrollNode.clientWidth
+      if (isScrollViewportFocused && overflowsHorizontally) {
+        return
+      }
       event.preventDefault()
-      goToPage(pageNumber - 1)
-    } else if (event.key === 'ArrowRight') {
-      event.preventDefault()
-      goToPage(pageNumber + 1)
+      goToPage(event.key === 'ArrowLeft' ? pageNumber - 1 : pageNumber + 1)
     }
   }
 
@@ -346,8 +354,10 @@ export default function PdfPreviewModal({
             <X className="h-5 w-5" />
           </button>
 
-          <div
+          <ScrollableRegion
             ref={scrollRef}
+            variant="custom"
+            aria-label={`Zoomable preview of ${fileName}`}
             className="flex max-h-[85vh] max-w-[90vw] animate-lightbox-in overflow-auto overscroll-contain rounded-lg p-2 sm:p-4"
           >
             {empty ? (
@@ -387,7 +397,7 @@ export default function PdfPreviewModal({
                 className="m-auto block max-w-none rounded-lg bg-white shadow-2xl"
               />
             )}
-          </div>
+          </ScrollableRegion>
 
           {showHud && (
             <div className="absolute bottom-4 left-1/2 z-30 flex -translate-x-1/2 animate-lightbox-in items-center gap-1 rounded-full border border-white/15 bg-black/60 px-3 py-1.5 text-white shadow-lg backdrop-blur-md sm:bottom-6">

@@ -1,3 +1,8 @@
+'use client'
+
+import { forwardRef } from 'react'
+import type { HTMLAttributes } from 'react'
+
 /**
  * The inline preview pane: one scroll region for a first-page preview plus its caption.
  *
@@ -23,6 +28,42 @@ export const PREVIEW_PANE_CLASS = 'max-h-[52vh] lg:max-h-[68vh] overflow-y-auto 
  * image must scroll horizontally inside the frame instead of clipping.
  */
 export const IMAGE_PREVIEW_PANE_CLASS = 'max-h-[52vh] lg:max-h-[68vh] overflow-auto'
+
+export type ScrollableRegionVariant = 'pdf' | 'image' | 'custom'
+
+type AccessibleRegionLabel =
+  | { 'aria-label': string; 'aria-labelledby'?: string }
+  | { 'aria-labelledby': string; 'aria-label'?: string }
+
+export type ScrollableRegionProps = HTMLAttributes<HTMLDivElement> &
+  AccessibleRegionLabel & {
+    variant?: ScrollableRegionVariant
+  }
+
+const VARIANT_CLASSES: Record<ScrollableRegionVariant, string> = {
+  pdf: PREVIEW_PANE_CLASS,
+  image: IMAGE_PREVIEW_PANE_CLASS,
+  custom: '',
+}
+
+const FOCUS_RING_CLASS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+
+/**
+ * Keyboard-focusable scrollable region (`tabIndex={0}`, `role="region"`).
+ *
+ * Chromium and WebKit require a focusable element to scroll overflow containers with arrow
+ * keys / Page Up / Page Down, whereas Firefox scrolls them automatically. Wrapping scrollable
+ * preview panes and viewers in this component keeps keyboard scrolling consistent across
+ * browsers and satisfies WCAG 2.1.1 and axe-core's `scrollable-region-focusable` rule.
+ */
+export const ScrollableRegion = forwardRef<HTMLDivElement, ScrollableRegionProps>(
+  function ScrollableRegion({ variant = 'pdf', className = '', tabIndex = 0, ...rest }, ref) {
+    const variantClass = VARIANT_CLASSES[variant]
+    const mergedClassName = [variantClass, FOCUS_RING_CLASS, className].filter(Boolean).join(' ')
+
+    return <div ref={ref} role="region" tabIndex={tabIndex} className={mergedClassName} {...rest} />
+  },
+)
 
 /**
  * How many page tiles a preview grid may mount at once.

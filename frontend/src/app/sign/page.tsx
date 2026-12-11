@@ -23,7 +23,7 @@ import { outputFileName } from '@/lib/filenames'
 import { formatBytes, formatPages, pluralize } from '@/lib/format'
 import { pdfPageCount, submitJob, API_URL, resolveApiPath, apiKeyHeaders } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 const STORAGE_KEY = 'yourpdf.signature'
 const SCALE = 3 // studio canvases render at 3x CSS resolution
@@ -1174,7 +1174,11 @@ export default function SignPage() {
             </span>
           ),
           children: (
-            <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
+            <ScrollableRegion
+              variant="pdf"
+              aria-label="Signature placement preview"
+              className="flex flex-col items-center"
+            >
               {pageError ? (
                 <div className="flex min-h-[280px] flex-col items-center justify-center gap-2 text-center">
                   <AlertTriangle className="h-6 w-6 text-danger" />
@@ -1257,7 +1261,7 @@ export default function SignPage() {
                   : `The signature will be stamped on ${selectedPages.size} page${selectedPages.size === 1 ? '' : 's'} at this exact position.`}{' '}
                 Drag the box to move it.
               </p>
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

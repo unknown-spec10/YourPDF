@@ -11,7 +11,11 @@ import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
+import {
+  PREVIEW_ZOOM_OVERLAY_CLASS,
+  PreviewTriggerButton,
+} from '@/components/tool/PreviewTriggerButton'
 
 type RotateArgs = { file: File; rotation: number }
 
@@ -69,6 +73,7 @@ function RotatedStage({
   frameClassName = '',
   frameStyle,
   previewTitle,
+  buttonAriaLabel,
   onClick,
   children,
 }: {
@@ -78,17 +83,15 @@ function RotatedStage({
   frameClassName?: string
   frameStyle?: CSSProperties
   previewTitle: string
+  buttonAriaLabel?: string
   onClick?: () => void
   children?: ReactNode
 }) {
-  return (
-    <div
-      onClick={onClick}
-      className={`relative overflow-hidden rounded-lg border border-card-border bg-background ${
-        fit.sideways ? 'aspect-[4/3]' : 'aspect-[3/4]'
-      } ${frameClassName}`}
-      style={frameStyle}
-    >
+  const stageClassName = `relative block overflow-hidden rounded-lg border border-card-border bg-background ${
+    fit.sideways ? 'aspect-[4/3]' : 'aspect-[3/4]'
+  } ${frameClassName}`
+  const content = (
+    <>
       <div className="absolute inset-0 flex items-center justify-center">
         <div
           className="relative aspect-[3/4] w-full transition-transform duration-500 ease-out"
@@ -98,6 +101,25 @@ function RotatedStage({
         </div>
       </div>
       {children}
+    </>
+  )
+
+  if (onClick) {
+    return (
+      <PreviewTriggerButton
+        onClick={onClick}
+        aria-label={buttonAriaLabel ?? `Zoom ${previewTitle}`}
+        className={stageClassName}
+        style={frameStyle}
+      >
+        {content}
+      </PreviewTriggerButton>
+    )
+  }
+
+  return (
+    <div className={stageClassName} style={frameStyle}>
+      {content}
     </div>
   )
 }
@@ -215,17 +237,22 @@ export default function RotatePage() {
           title: '02 — Rotation preview',
           aside: `${angle}°`,
           children: (
-            <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
+            <ScrollableRegion
+              variant="pdf"
+              aria-label="Rotation preview"
+              className="flex flex-col items-center"
+            >
               {fileUrl ? (
                 <RotatedStage
                   fileUrl={fileUrl}
                   angle={angle}
                   fit={fit}
-                  frameClassName="group w-full max-w-[560px] cursor-pointer transition-colors hover:border-accent"
+                  frameClassName="w-full max-w-[560px] transition-colors hover:border-accent"
                   previewTitle="Rotate Preview Viewport"
+                  buttonAriaLabel={`Zoom rotated page preview (${angle}°)`}
                   onClick={() => setIsZoomOpen(true)}
                 >
-                  <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
+                  <div className={PREVIEW_ZOOM_OVERLAY_CLASS}>
                     <div className="p-2 rounded-full bg-accent text-accent-foreground">
                       <ZoomIn className="h-4 w-4" />
                     </div>
@@ -239,7 +266,7 @@ export default function RotatePage() {
               <p className="mt-2.5 text-center text-xs text-muted max-w-[40ch]">
                 Showing visual layout preview. Output PDF pages will be permanently rotated.
               </p>
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

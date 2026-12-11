@@ -228,4 +228,35 @@ describe('Compare page', () => {
     expect(replaceOriginal).toHaveAttribute('type', 'button')
     expect(replaceModified).toHaveAttribute('type', 'button')
   })
+
+  it('renders text diff rows as accessible toggle buttons inside a focusable scroll region', async () => {
+    render(<ComparePage />)
+
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+
+    const scroller = screen.getByRole('region', { name: 'Side-by-side text diff pages' })
+    expect(scroller).toHaveAttribute('tabindex', '0')
+
+    const firstRow = screen.getByRole('button', {
+      name: 'Page pair 1: Original page 1 and Modified page 1',
+    })
+    const secondRow = screen.getByRole('button', {
+      name: 'Page pair 2: Original page 2 and Modified page 2',
+    })
+    const thirdRow = screen.getByRole('button', {
+      name: 'Page pair 3: Modified page 3 only',
+    })
+
+    expect(firstRow).toHaveAttribute('aria-pressed', 'true')
+    expect(secondRow).toHaveAttribute('aria-pressed', 'false')
+    expect(thirdRow).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(secondRow)
+    expect(firstRow).toHaveAttribute('aria-pressed', 'false')
+    expect(secondRow).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('2 / 3')).toBeInTheDocument()
+  })
 })

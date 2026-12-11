@@ -7,7 +7,7 @@ import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { pdfPageCount, submitJob, buildSingleFileFormData } from '@/lib/api'
 import { MAX_RENDER_PAGES } from '@/lib/limits'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { formatPages } from '@/lib/format'
@@ -187,13 +187,12 @@ export default function PdfToImagesPage() {
         title: '02 — Source preview',
         aside: `${format.toUpperCase()} · ${dpi} DPI`,
         children: (
-          <div className={PREVIEW_PANE_CLASS}>
-
+          <ScrollableRegion variant="pdf" aria-label="Source document preview">
               <PdfFirstPage url={fileUrl} />
             <p className="mt-2.5 text-center text-xs text-muted">
               Result is a ZIP archive of page images — download only, no in-browser preview.
             </p>
-          </div>
+          </ScrollableRegion>
         ),
       }}
     />

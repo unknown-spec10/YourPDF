@@ -54,25 +54,51 @@ export default function CropImagePage() {
 
   // react-image-crop can report pixel units or drag beyond the image. Keep one '%' model and
   // constrain every selection to the image; the server now refuses out-of-bounds rectangles.
-  const normalizeCrop = (c: Crop): Crop => {
+  const normalizeCrop = (c: Crop, prevCrop: Crop = crop): Crop => {
     let pct = c
-    if (c.unit === 'px' && naturalDimensions.width && naturalDimensions.height) {
+    if (c.unit === 'px') {
+      const img = imgRef.current
+      const rect = img?.getBoundingClientRect()
+      const renderedWidth = rect?.width || img?.width || img?.clientWidth || 0
+      const renderedHeight = rect?.height || img?.height || img?.clientHeight || 0
+      if (
+        !Number.isFinite(renderedWidth) ||
+        !Number.isFinite(renderedHeight) ||
+        renderedWidth <= 0 ||
+        renderedHeight <= 0
+      ) {
+        return prevCrop
+      }
       pct = {
         unit: '%',
-        x: ((c.x ?? 0) / naturalDimensions.width) * 100,
-        y: ((c.y ?? 0) / naturalDimensions.height) * 100,
-        width: ((c.width ?? 0) / naturalDimensions.width) * 100,
-        height: ((c.height ?? 0) / naturalDimensions.height) * 100,
+        x: ((c.x ?? 0) / renderedWidth) * 100,
+        y: ((c.y ?? 0) / renderedHeight) * 100,
+        width: ((c.width ?? 0) / renderedWidth) * 100,
+        height: ((c.height ?? 0) / renderedHeight) * 100,
       }
     } else if (c.unit !== '%') {
-      return crop
+      return prevCrop
     }
-    const width = Math.max(0, Math.min(100, pct.width ?? 0))
-    const height = Math.max(0, Math.min(100, pct.height ?? 0))
+
+    const rawWidth = pct.width ?? 0
+    const rawHeight = pct.height ?? 0
+    const rawX = pct.x ?? 0
+    const rawY = pct.y ?? 0
+    if (
+      !Number.isFinite(rawWidth) ||
+      !Number.isFinite(rawHeight) ||
+      !Number.isFinite(rawX) ||
+      !Number.isFinite(rawY)
+    ) {
+      return prevCrop
+    }
+
+    const width = Math.max(0, Math.min(100, rawWidth))
+    const height = Math.max(0, Math.min(100, rawHeight))
     return {
       unit: '%',
-      x: Math.max(0, Math.min(100 - width, pct.x ?? 0)),
-      y: Math.max(0, Math.min(100 - height, pct.y ?? 0)),
+      x: Math.max(0, Math.min(100 - width, rawX)),
+      y: Math.max(0, Math.min(100 - height, rawY)),
       width,
       height,
     }
@@ -83,10 +109,22 @@ export default function CropImagePage() {
     if (!naturalDimensions.width || !naturalDimensions.height) return
 
     // Crop state uses '%' units, so convert percentages to natural pixels
-    const scaledX = Math.round((crop.x / 100) * naturalDimensions.width)
-    const scaledY = Math.round((crop.y / 100) * naturalDimensions.height)
-    const scaledW = Math.round((crop.width / 100) * naturalDimensions.width)
-    const scaledH = Math.round((crop.height / 100) * naturalDimensions.height)
+    const scaledX = Math.max(
+      0,
+      Math.min(naturalDimensions.width - 1, Math.round((crop.x / 100) * naturalDimensions.width)),
+    )
+    const scaledY = Math.max(
+      0,
+      Math.min(naturalDimensions.height - 1, Math.round((crop.y / 100) * naturalDimensions.height)),
+    )
+    const scaledW = Math.min(
+      naturalDimensions.width - scaledX,
+      Math.round((crop.width / 100) * naturalDimensions.width),
+    )
+    const scaledH = Math.min(
+      naturalDimensions.height - scaledY,
+      Math.round((crop.height / 100) * naturalDimensions.height),
+    )
 
     if (scaledX < 0 || scaledY < 0 || scaledW < 1 || scaledH < 1 ||
         scaledX + scaledW > naturalDimensions.width || scaledY + scaledH > naturalDimensions.height) {
@@ -164,7 +202,13 @@ export default function CropImagePage() {
         children: (
           <div className={`${IMAGE_PREVIEW_PANE_CLASS} flex justify-center items-start bg-background rounded-lg border border-border p-3`}>
             {imgSrc ? (
-              <ReactCrop crop={crop} onChange={(c) => setCrop(normalizeCrop(c))} className="max-w-full">
+              <ReactCrop
+                crop={crop}
+                onChange={(pixelCrop, percentCrop) =>
+                  setCrop((prev) => normalizeCrop(percentCrop ?? pixelCrop, prev))
+                }
+                className="max-w-full"
+              >
                 <img
                   src={imgSrc}
                   onLoad={handleImageLoad}

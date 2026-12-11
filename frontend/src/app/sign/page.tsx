@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import FilePickerButton from '@/components/FilePickerButton'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import FormField from '@/components/tool/FormField'
 import ResultCompare from '@/components/compare/ResultCompare'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
@@ -341,14 +342,22 @@ function TypeStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
 
   return (
     <div className="flex flex-col gap-3">
-      <input
-        type="text"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        placeholder="Type your full name"
-        maxLength={60}
-        className="h-11 w-full rounded-lg border border-border bg-surface px-3.5 text-sm text-foreground placeholder:text-muted/70 focus:border-accent focus:outline-none transition-colors"
-      />
+      <FormField
+        label="Full name"
+        labelClassName="text-[11px] font-bold uppercase tracking-wide text-muted"
+      >
+        {(fieldProps) => (
+          <input
+            {...fieldProps}
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Type your full name"
+            maxLength={60}
+            className="h-11 w-full rounded-lg border border-border bg-surface px-3.5 text-sm text-foreground placeholder:text-muted/70 focus:border-accent focus:outline-none transition-colors"
+          />
+        )}
+      </FormField>
       <div className="grid grid-cols-3 gap-2">
         {TYPE_FONTS.map((f) => (
           <button

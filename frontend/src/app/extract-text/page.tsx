@@ -2,9 +2,11 @@
 
 import { useDeferredValue, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { motion } from 'framer-motion'
 import { FileText, Settings, RefreshCw, Copy, Check, Search } from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
+import FormField from '@/components/tool/FormField'
+import DisclosureSection from '@/components/tool/DisclosureSection'
+import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
@@ -162,16 +164,24 @@ export default function ExtractTextPage() {
               </div>
             </div>
             <div className="flex flex-col gap-3 p-3 sm:p-4">
-              <div className="relative">
-                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted pointer-events-none" />
-                <input
-                  type="text"
-                  placeholder="Search within extracted text..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full h-10 pl-10 pr-4 rounded-lg border border-border bg-background text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
-                />
-              </div>
+              <FormField label="Search within extracted text" srOnlyLabel>
+                {(fieldProps) => (
+                  <div className="relative">
+                    <Search
+                      className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      {...fieldProps}
+                      type="text"
+                      placeholder="Search within extracted text..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="w-full h-10 pl-10 pr-4 rounded-lg border border-border bg-background text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
+                    />
+                  </div>
+                )}
+              </FormField>
               {searchQuery && (
                 <p className="text-xs text-muted" aria-live="polite">
                   {matchCount > 0
@@ -237,51 +247,41 @@ export default function ExtractTextPage() {
         downloadLabel="Download TXT File"
         errorTitle="Extraction Failed"
         settings={
-          <div>
-            <button
-              type="button"
-              onClick={() => setShowAdvanced(!showAdvanced)}
-              className="inline-flex items-center gap-2 text-[13px] font-semibold text-muted hover:text-foreground transition-colors cursor-pointer"
-            >
-              <Settings className="h-4 w-4" />
-              <span>01 — Extraction settings</span>
-            </button>
-
-            {showAdvanced && (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                className="mt-2.5 flex flex-col gap-2.5"
-              >
-                <div className="grid grid-cols-2 lg:grid-cols-1 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setExportTxt(false)}
-                    className={`px-3 py-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
-                      !exportTxt
-                        ? 'border-accent bg-accent/10 text-foreground'
-                        : 'border-border hover:border-accent/50'
-                    }`}
-                  >
-                    <span className="block text-[13px] font-semibold">View in Browser</span>
-                    <span className="block text-xs text-muted font-normal mt-0.5">Read & copy text directly</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setExportTxt(true)}
-                    className={`px-3 py-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
-                      exportTxt
-                        ? 'border-accent bg-accent/10 text-foreground'
-                        : 'border-border hover:border-accent/50'
-                    }`}
-                  >
-                    <span className="block text-[13px] font-semibold">Download as TXT</span>
-                    <span className="block text-xs text-muted font-normal mt-0.5">Save text as a .txt file</span>
-                  </button>
-                </div>
-              </motion.div>
-            )}
-          </div>
+          <DisclosureSection
+            open={showAdvanced}
+            onToggle={() => setShowAdvanced(!showAdvanced)}
+            label="01 — Extraction settings"
+            icon={<Settings className="h-4 w-4" aria-hidden="true" />}
+            panelClassName="mt-2.5 flex flex-col gap-2.5"
+          >
+            <SegmentedControl
+              ariaLabel="Extraction output mode"
+              options={[
+                {
+                  value: 'view',
+                  label: 'View in Browser',
+                  description: 'Read & copy text directly',
+                },
+                {
+                  value: 'txt',
+                  label: 'Download as TXT',
+                  description: 'Save text as a .txt file',
+                },
+              ]}
+              value={exportTxt ? 'txt' : 'view'}
+              onChange={(next) => setExportTxt(next === 'txt')}
+              groupClassName="grid grid-cols-2 lg:grid-cols-1 gap-2"
+              optionClassName={(selected) =>
+                `px-3 py-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                  selected
+                    ? 'border-accent bg-accent/10 text-foreground'
+                    : 'border-border hover:border-accent/50'
+                }`
+              }
+              optionLabelClassName="block text-[13px] font-semibold"
+              descriptionClassName="block text-xs text-muted font-normal mt-0.5"
+            />
+          </DisclosureSection>
         }
         preview={{
           title: '02 — Source preview',

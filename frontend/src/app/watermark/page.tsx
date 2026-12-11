@@ -1,11 +1,12 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { motion } from 'framer-motion'
 import { Type, Settings, ZoomIn } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ResultCompare from '@/components/compare/ResultCompare'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import FormField from '@/components/tool/FormField'
+import DisclosureSection from '@/components/tool/DisclosureSection'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { formatBytes, formatPages, pluralize } from '@/lib/format'
@@ -155,112 +156,137 @@ export default function WatermarkPage() {
         errorTitle="Watermarking Failed"
         settings={
           <>
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <span className="text-[13px] font-semibold">01 — Watermark Text</span>
-              <input
-                type="text"
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder="e.g. CONFIDENTIAL / DO NOT COPY"
-                className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <label htmlFor="watermark-pages" className="flex items-baseline justify-between gap-2 text-[13px] font-semibold">
-                <span>Pages to stamp</span>
-                <span className="text-xs text-muted font-normal">{numPages !== null ? formatPages(numPages) : 'e.g. all or 1-3, 5'}</span>
-              </label>
-              <input
-                id="watermark-pages"
-                type="text"
-                value={pages}
-                onChange={(e) => setPages(e.target.value)}
-                placeholder="e.g. all or 1-3, 5"
-                className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm font-mono"
-              />
-              <p className="text-xs text-muted leading-relaxed">
-                <span className="font-mono text-accent">all</span> stamps every page. Use <span className="font-mono text-accent">1-3, 5</span> or open-ended <span className="font-mono text-accent">3-</span> for specific pages.
-              </p>
-              {numPages !== null && pagesTrimmed !== '' && !pagesValid && (
-                <p className="text-xs text-danger leading-relaxed">
-                  {parsedPages.error ?? `No valid pages selected. Check the range against this file's ${pluralize(numPages, 'page')}.`}
-                </p>
+            <FormField label="01 — Watermark Text">
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  type="text"
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder="e.g. CONFIDENTIAL / DO NOT COPY"
+                  className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
+                />
               )}
-            </div>
+            </FormField>
 
-            <div>
-              <button
-                type="button"
-                onClick={() => setShowAdvanced(!showAdvanced)}
-                className="inline-flex items-center gap-2 text-[13px] font-semibold text-muted hover:text-foreground transition-colors cursor-pointer"
+            <FormField
+              id="watermark-pages"
+              label={
+                <>
+                  <span>Pages to stamp</span>
+                  <span className="text-xs text-muted font-normal">
+                    {numPages !== null ? formatPages(numPages) : 'e.g. all or 1-3, 5'}
+                  </span>
+                </>
+              }
+              labelClassName="flex items-baseline justify-between gap-2 text-[13px] font-semibold"
+              hint={
+                <>
+                  <span className="font-mono text-accent">all</span> stamps every page. Use{' '}
+                  <span className="font-mono text-accent">1-3, 5</span> or open-ended{' '}
+                  <span className="font-mono text-accent">3-</span> for specific pages.
+                </>
+              }
+              error={
+                numPages !== null && pagesTrimmed !== '' && !pagesValid
+                  ? (parsedPages.error ??
+                    `No valid pages selected. Check the range against this file's ${pluralize(numPages, 'page')}.`)
+                  : undefined
+              }
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  type="text"
+                  value={pages}
+                  onChange={(e) => setPages(e.target.value)}
+                  placeholder="e.g. all or 1-3, 5"
+                  className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm font-mono"
+                />
+              )}
+            </FormField>
+
+            <DisclosureSection
+              open={showAdvanced}
+              onToggle={() => setShowAdvanced(!showAdvanced)}
+              label="Advanced options"
+              icon={<Settings className="h-4 w-4" aria-hidden="true" />}
+              panelClassName="mt-2.5 rounded-xl bg-background border border-border p-3 flex flex-col gap-3.5"
+            >
+              <FormField
+                label="Text Color"
+                labelClassName="text-[11px] font-bold text-muted uppercase tracking-wide"
               >
-                <Settings className="h-4 w-4" />
-                <span>Advanced options</span>
-              </button>
+                {(fieldProps) => (
+                  <select
+                    {...fieldProps}
+                    value={color}
+                    onChange={(e) => setColor(e.target.value)}
+                    className="h-10 px-3 rounded-lg border border-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
+                  >
+                    <option value="gray">Gray</option>
+                    <option value="red">Red</option>
+                    <option value="green">Green</option>
+                    <option value="blue">Blue</option>
+                    <option value="black">Black</option>
+                  </select>
+                )}
+              </FormField>
 
-              {showAdvanced && (
-                <motion.div
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  className="mt-2.5 rounded-xl bg-background border border-border p-3 flex flex-col gap-3.5"
-                >
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-[11px] font-bold text-muted uppercase tracking-wide">Text Color</label>
-                    <select
-                      value={color}
-                      onChange={(e) => setColor(e.target.value)}
-                      className="h-10 px-3 rounded-lg border border-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
-                    >
-                      <option value="gray">Gray</option>
-                      <option value="red">Red</option>
-                      <option value="green">Green</option>
-                      <option value="blue">Blue</option>
-                      <option value="black">Black</option>
-                    </select>
-                  </div>
+              <FormField
+                label={`Opacity (${Math.round(opacity * 100)}%)`}
+                labelClassName="text-[11px] font-bold text-muted uppercase tracking-wide"
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="range"
+                    min="0.1"
+                    max="1.0"
+                    step="0.1"
+                    value={opacity}
+                    onChange={(e) => setOpacity(parseFloat(e.target.value))}
+                    className="h-10 cursor-pointer accent-accent"
+                  />
+                )}
+              </FormField>
 
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-[11px] font-bold text-muted uppercase tracking-wide">Opacity ({Math.round(opacity * 100)}%)</label>
-                    <input
-                      type="range"
-                      min="0.1"
-                      max="1.0"
-                      step="0.1"
-                      value={opacity}
-                      onChange={(e) => setOpacity(parseFloat(e.target.value))}
-                      className="h-10 cursor-pointer accent-accent"
-                    />
-                  </div>
+              <FormField
+                label={`Rotation (${rotation}°)`}
+                labelClassName="text-[11px] font-bold text-muted uppercase tracking-wide"
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="range"
+                    min="0"
+                    max="359"
+                    step="1"
+                    value={rotation}
+                    onChange={(e) => setRotation(parseInt(e.target.value))}
+                    className="h-10 cursor-pointer accent-accent"
+                  />
+                )}
+              </FormField>
 
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-[11px] font-bold text-muted uppercase tracking-wide">Rotation ({rotation}°)</label>
-                    <input
-                      type="range"
-                      min="0"
-                      max="359"
-                      step="1"
-                      value={rotation}
-                      onChange={(e) => setRotation(parseInt(e.target.value))}
-                      className="h-10 cursor-pointer accent-accent"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-[11px] font-bold text-muted uppercase tracking-wide">Font Size ({fontSize}pt)</label>
-                    <input
-                      type="range"
-                      min="12"
-                      max="200"
-                      step="1"
-                      value={fontSize}
-                      onChange={(e) => setFontSize(parseInt(e.target.value))}
-                      className="h-10 cursor-pointer accent-accent"
-                    />
-                  </div>
-                </motion.div>
-              )}
-            </div>
+              <FormField
+                label={`Font Size (${fontSize}pt)`}
+                labelClassName="text-[11px] font-bold text-muted uppercase tracking-wide"
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="range"
+                    min="12"
+                    max="200"
+                    step="1"
+                    value={fontSize}
+                    onChange={(e) => setFontSize(parseInt(e.target.value))}
+                    className="h-10 cursor-pointer accent-accent"
+                  />
+                )}
+              </FormField>
+            </DisclosureSection>
           </>
         }
         preview={{

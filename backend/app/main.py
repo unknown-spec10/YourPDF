@@ -8,7 +8,7 @@ from app.routers import health_router, image_router, office_router, pdf_router, 
 from app.config import settings
 from app.errors import DomainError
 from app.logging_setup import configure_logging
-from app.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
+from app.middleware import RequestContextMiddleware, SecurityHeadersMiddleware, SelectiveGzipMiddleware
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +54,8 @@ app.add_middleware(
     ],
 )
 
+# Selective pure-ASGI gzip for dynamic text/JSON/SVG API responses (>500 B); skips binary streams.
+app.add_middleware(SelectiveGzipMiddleware)
 # One id per request, echoed as X-Request-ID and included in every access log line.
 app.add_middleware(RequestContextMiddleware)
 # Baseline hardening headers (CSP, nosniff, referrer policy, frame denial) on every response.

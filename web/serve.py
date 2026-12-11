@@ -17,8 +17,10 @@ because it is application behaviour, not deployment plumbing.
 
 from __future__ import annotations
 
+import mimetypes
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -31,11 +33,14 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from fastapi import FastAPI, Request  # noqa: E402
-from fastapi.responses import JSONResponse  # noqa: E402
+from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
+from starlette.datastructures import Headers  # noqa: E402
+from starlette.staticfiles import NotModifiedResponse  # noqa: E402
 
 from app.config import settings  # noqa: E402
 from app.main import app  # noqa: E402
+from app.middleware import negotiate_encoding, tag_etag  # noqa: E402
 
 OUT_DIR = Path(os.environ.get("YOURPDF_OUT") or (REPO / "frontend" / "out"))
 SERVE_STATIC = os.environ.get("YOURPDF_SERVE_STATIC", "1") != "0"
@@ -157,6 +162,77 @@ def _api_fallback(request: Request) -> JSONResponse:
     return JSONResponse({"detail": "No such API endpoint."}, status_code=404)
 
 
+class PrecompressedStaticFiles(StaticFiles):
+    """StaticFiles subclass that serves build-time .br / .gz sidecars with zero runtime CPU.
+
+    Negotiates Accept-Encoding quality values (preferring br > gzip > identity), preserves the
+    original asset's Content-Type, emits encoding-specific ETags before 304 revalidation, and
+    always appends Vary: Accept-Encoding.
+    """
+
+    def file_response(
+        self,
+        full_path: str | os.PathLike[str],
+        stat_result: os.stat_result,
+        scope,
+        status_code: int = 200,
+    ):
+        raw_path = os.fspath(full_path)
+        chosen: str | None = None
+        selected_path = raw_path
+        selected_stat = stat_result
+
+        if not raw_path.endswith((".br", ".gz")):
+            accept_encoding_values = [
+                value.decode("latin-1")
+                for key, value in scope.get("headers", [])
+                if key.lower() == b"accept-encoding"
+            ]
+            accept_encoding = ", ".join(accept_encoding_values) if accept_encoding_values else None
+
+            sidecars: dict[str, tuple[str, os.stat_result]] = {}
+            for coding, ext in (("br", ".br"), ("gzip", ".gz")):
+                candidate = f"{raw_path}{ext}"
+                try:
+                    candidate_stat = os.stat(candidate)
+                except OSError:
+                    continue
+                if stat.S_ISREG(candidate_stat.st_mode):
+                    sidecars[coding] = (candidate, candidate_stat)
+
+            available = tuple(c for c in ("br", "gzip") if c in sidecars)
+            chosen = negotiate_encoding(accept_encoding, available)
+            if chosen is not None:
+                selected_path, selected_stat = sidecars[chosen]
+
+        original_media_type = mimetypes.guess_type(raw_path)[0] or "text/plain"
+        response = FileResponse(
+            selected_path,
+            status_code=status_code,
+            stat_result=selected_stat,
+            media_type=original_media_type,
+        )
+
+        if chosen is not None:
+            response.headers["content-encoding"] = chosen
+            if "etag" in response.headers:
+                response.headers["etag"] = tag_etag(response.headers["etag"], chosen)
+
+        existing_vary = response.headers.get("vary")
+        if existing_vary:
+            tokens = [t.strip() for t in existing_vary.split(",") if t.strip()]
+            if "accept-encoding" not in {t.lower() for t in tokens} and "*" not in tokens:
+                tokens.append("Accept-Encoding")
+            response.headers["vary"] = ", ".join(tokens)
+        else:
+            response.headers["vary"] = "Accept-Encoding"
+
+        request_headers = Headers(scope=scope)
+        if self.is_not_modified(response.headers, request_headers):
+            return NotModifiedResponse(response.headers)
+        return response
+
+
 def build_app() -> FastAPI:
     """Add the static export to the app and return it."""
     app.add_middleware(StaticCacheHeadersMiddleware)
@@ -172,7 +248,7 @@ def build_app() -> FastAPI:
         if OUT_DIR.is_dir():
             # Mounted last: the API routes are already registered, so they win. A missing
             # export is a warning, not a crash, so an API-only container still boots.
-            app.mount("/", StaticFiles(directory=str(OUT_DIR), html=True), name="web-static")
+            app.mount("/", PrecompressedStaticFiles(directory=str(OUT_DIR), html=True), name="web-static")
         else:
             print(f"WEB_WARN missing frontend export at {OUT_DIR}; serving API only", flush=True)
 

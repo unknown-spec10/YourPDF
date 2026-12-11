@@ -32,7 +32,7 @@ ARG NEXT_PUBLIC_IAP_ENABLED=""
 ENV NEXT_PUBLIC_IAP_ENABLED=${NEXT_PUBLIC_IAP_ENABLED}
 # Fail the build, not the deploy, if the export is missing or incomplete. `frontend/out` is
 # git-ignored, so a container built without this step would serve an API with no UI.
-RUN npm run build && test -f out/index.html && test -d out/_next
+RUN npm run build && test -f out/index.html && test -d out/_next && node scripts/precompress-out.mjs out
 
 # ---------------------------------------------------------------------------
 # Stage 2: runtime

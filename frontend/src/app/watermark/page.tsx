@@ -192,7 +192,7 @@ export default function WatermarkPage() {
               </p>
               <LiveStatusRegion
                 id="watermark-pages-error"
-                politeness="assertive"
+                politeness="polite"
                 visuallyHidden={!pagesInvalid}
                 className={pagesInvalid ? 'text-xs text-danger leading-relaxed' : ''}
                 message={pagesErrorMessage}

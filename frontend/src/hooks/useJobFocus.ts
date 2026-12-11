@@ -24,6 +24,12 @@ export interface UseJobFocusOptions {
   isDone: boolean
   isError: boolean
   targets: JobFocusTargets
+  /**
+   * Optional boundary container for the job UI. When provided, focus is only moved if
+   * `document.activeElement` is lost (`null` / `body` / `documentElement`) or still inside this
+   * container, so users who tabbed elsewhere while a job ran are never interrupted.
+   */
+  containerRef?: RefObject<HTMLElement | null>
 }
 
 /**
@@ -53,40 +59,60 @@ function resolveElement(target?: FocusTarget): HTMLElement | null {
   return null
 }
 
+function isFocusWithinOrLost(container: HTMLElement | null | undefined): boolean {
+  const active = document.activeElement
+  if (!active || active === document.body || active === document.documentElement) {
+    return true
+  }
+  if (container && container.contains(active)) {
+    return true
+  }
+  return false
+}
+
 /**
- * Transfers keyboard focus to a `tabIndex={-1}` heading or container on job state transitions
- * (`isSubmitting`, `isDone`, `isError`, and reset to `idle`), preserving logical focus order
+ * Transfers keyboard focus to a `tabIndex={-1}` heading or labelled region on job state transitions
+ * (`done`, `error`, and reset to `idle`), preserving logical focus order
  * (WCAG 2.2 SC 2.4.3 / Technique G59).
  *
  * - Never focuses on initial mount so browser scroll restoration remains intact.
- * - Defers `.focus({ preventScroll: false })` via `requestAnimationFrame` (retrying briefly if an
- *   exit animation delays mounting the entering node) so Framer Motion `AnimatePresence` does not
- *   cancel focus placement.
+ * - Never steals focus if the user has moved focus outside `containerRef` (when provided).
+ * - Uses `preventScroll: true` so deferred transitions do not cause viewport scroll jumps.
+ * - Defers `.focus()` via `requestAnimationFrame` (retrying briefly if an exit animation delays
+ *   mounting the entering node) and cancels pending animation frames on cleanup.
  */
 export function useJobFocus({
   isSubmitting,
   isDone,
   isError,
   targets,
+  containerRef,
 }: UseJobFocusOptions): void {
   const phase = derivePhase({ isSubmitting, isDone, isError })
   const prevPhaseRef = useRef<JobPhase>(phase)
   const targetsRef = useRef<JobFocusTargets>(targets)
+  const containerRefLatest = useRef<RefObject<HTMLElement | null> | undefined>(containerRef)
   useEffect(() => {
     targetsRef.current = targets
-  }, [targets])
+    containerRefLatest.current = containerRef
+  }, [targets, containerRef])
 
   useEffect(() => {
     if (prevPhaseRef.current === phase) return
     prevPhaseRef.current = phase
 
+    if (!targetsRef.current[phase]) return
+
     let rafId = 0
     let attempts = 0
 
     const tryFocus = () => {
+      if (!isFocusWithinOrLost(containerRefLatest.current?.current)) {
+        return
+      }
       const element = resolveElement(targetsRef.current[phase])
       if (element) {
-        element.focus({ preventScroll: false })
+        element.focus({ preventScroll: true })
         return
       }
       attempts += 1

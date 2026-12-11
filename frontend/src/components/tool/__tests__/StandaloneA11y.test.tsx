@@ -48,6 +48,13 @@ function dropPdf(name = 'doc.pdf') {
   return file
 }
 
+function getLiveRegionsContaining(container: HTMLElement, text: string): HTMLElement[] {
+  const candidates = Array.from(
+    container.querySelectorAll<HTMLElement>('[role="status"], [role="alert"], [aria-live]'),
+  )
+  return candidates.filter((el) => el.textContent?.includes(text))
+}
+
 describe('Standalone pages accessibility', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -58,8 +65,8 @@ describe('Standalone pages accessibility', () => {
     URL.revokeObjectURL = vi.fn()
   })
 
-  it('/watermark/ exposes role="alert" and links #watermark-pages via aria-invalid and aria-describedby', async () => {
-    render(<WatermarkPage />)
+  it('/watermark/ exposes polite status region and links #watermark-pages via aria-invalid and aria-describedby', async () => {
+    const { container } = render(<WatermarkPage />)
     dropPdf('sample.pdf')
 
     const pagesInput = await screen.findByLabelText(/Pages to stamp/i)
@@ -70,13 +77,14 @@ describe('Standalone pages accessibility', () => {
     expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
     expect(pagesInput).toHaveAttribute('aria-describedby', 'watermark-pages-error')
 
-    const alert = document.getElementById('watermark-pages-error')
-    expect(alert).toHaveAttribute('role', 'alert')
-    expect(alert).toHaveAttribute('aria-live', 'assertive')
-    expect(alert?.textContent).toBeTruthy()
+    const status = document.getElementById('watermark-pages-error')
+    expect(status).toHaveAttribute('role', 'status')
+    expect(status).toHaveAttribute('aria-live', 'polite')
+    expect(status?.textContent).toBeTruthy()
+    expect(getLiveRegionsContaining(container, status!.textContent!)).toHaveLength(1)
   })
 
-  it('/extract-text/ announces clipboard copy in a persistent polite live region', async () => {
+  it('/extract-text/ announces clipboard copy in exactly one persistent polite live region', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText },
@@ -93,7 +101,7 @@ describe('Standalone pages accessibility', () => {
       json: async () => ({ text: 'Hello extracted PDF text' }),
     })
 
-    render(<ExtractTextPage />)
+    const { container } = render(<ExtractTextPage />)
     dropPdf('notes.pdf')
 
     const submitBtn = await screen.findByRole('button', { name: 'Extract Text' })
@@ -104,19 +112,58 @@ describe('Standalone pages accessibility', () => {
 
     expect(writeText).toHaveBeenCalledWith('Hello extracted PDF text')
     await waitFor(() => {
-      const statuses = screen.getAllByRole('status')
-      expect(statuses.some((el) => el.textContent === 'Text copied to clipboard')).toBe(true)
+      const regions = getLiveRegionsContaining(container, 'Text copied to clipboard')
+      expect(regions).toHaveLength(1)
+      expect(regions[0]).toHaveAttribute('role', 'status')
+      expect(regions[0]).toHaveAttribute('aria-live', 'polite')
     })
   })
 
-  it('/workflows/ announces save/share/error messages and moves focus to Workflow complete heading', async () => {
+  it('/workflows/ announces save/share/busy/completion in exactly one live region per transition and focuses Workflow complete heading', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText },
       configurable: true,
     })
 
-    mocks.submitJob.mockResolvedValue({
+    let resolveSubmit!: (value: unknown) => void
+    mocks.submitJob.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSubmit = resolve
+        }),
+    )
+
+    const { container } = render(<WorkflowsPage />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+
+    // Save workflow -> exactly one polite status region.
+    fireEvent.click(screen.getByRole('button', { name: /Save Workflow/i }))
+    await waitFor(() => {
+      expect(getLiveRegionsContaining(container, 'Workflow saved.')).toHaveLength(1)
+    })
+
+    // Share link -> exactly one polite status region.
+    fireEvent.click(screen.getByRole('button', { name: /Copy Share Link/i }))
+    await waitFor(() => {
+      expect(getLiveRegionsContaining(container, 'Share link copied.')).toHaveLength(1)
+    })
+
+    // Run workflow -> while submitting, exactly ONE live region announces busy message (no ProgressBar duplicate).
+    dropPdf('workflow.pdf')
+    await screen.findByText('workflow.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    await waitFor(() => {
+      const busyRegions = getLiveRegionsContaining(container, 'Running the workflow...')
+      expect(busyRegions).toHaveLength(1)
+      expect(busyRegions[0]).toHaveAttribute('role', 'status')
+      expect(busyRegions[0]).toHaveAttribute('aria-live', 'polite')
+    })
+
+    // Resolve job -> exactly one polite live region announces completion and focus moves to heading.
+    resolveSubmit({
       ok: true,
       status: 200,
       headers: {
@@ -131,33 +178,13 @@ describe('Standalone pages accessibility', () => {
       blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
     })
 
-    render(<WorkflowsPage />)
-
-    fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
-
-    // Save workflow -> announces in polite status region.
-    fireEvent.click(screen.getByRole('button', { name: /Save Workflow/i }))
-    await waitFor(() => {
-      const statuses = screen.getAllByRole('status')
-      expect(statuses.some((el) => el.textContent?.includes('Workflow saved.'))).toBe(true)
-    })
-
-    // Share link -> announces in polite status region.
-    fireEvent.click(screen.getByRole('button', { name: /Copy Share Link/i }))
-    await waitFor(() => {
-      const statuses = screen.getAllByRole('status')
-      expect(statuses.some((el) => el.textContent?.includes('Share link copied.'))).toBe(true)
-    })
-
-    // Run workflow -> focuses "Workflow complete" heading on completion.
-    dropPdf('workflow.pdf')
-    await screen.findByText('workflow.pdf')
-    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
-
     const doneHeading = await screen.findByRole('heading', { name: 'Workflow complete' })
     expect(doneHeading).toHaveAttribute('tabindex', '-1')
     await waitFor(() => {
       expect(document.activeElement).toBe(doneHeading)
     })
+    expect(
+      getLiveRegionsContaining(container, 'Workflow complete. Your PDF is ready to download.'),
+    ).toHaveLength(1)
   })
 })

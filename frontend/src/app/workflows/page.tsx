@@ -323,7 +323,7 @@ export default function WorkflowsPage() {
   const [previewOpen, setPreviewOpen] = useState(false)
 
   const job = useFileJob<RunArgs>(submitter)
-  const submittingRef = useRef<HTMLDivElement>(null)
+  const sectionRef = useRef<HTMLElement>(null)
   const doneHeadingRef = useRef<HTMLHeadingElement>(null)
   const errorRef = useRef<HTMLParagraphElement>(null)
   const workspaceRef = useRef<HTMLDivElement>(null)
@@ -332,8 +332,8 @@ export default function WorkflowsPage() {
     isSubmitting: job.isSubmitting,
     isDone: job.isDone && Boolean(job.downloadUrl),
     isError: job.isError,
+    containerRef: sectionRef,
     targets: {
-      submitting: submittingRef,
       done: doneHeadingRef,
       error: errorRef,
       idle: workspaceRef,
@@ -827,15 +827,17 @@ export default function WorkflowsPage() {
       </div>
     </div>
   ) : job.isSubmitting ? (
-    <div
-      ref={submittingRef}
-      tabIndex={-1}
-      className="rounded-xl border border-card-border bg-surface px-4 py-4 shadow-sm focus:outline-none"
-    >
+    <div className="rounded-xl border border-card-border bg-surface px-4 py-4 shadow-sm">
       <ProgressBar message="Running the workflow..." />
     </div>
   ) : (
-    <div ref={workspaceRef} tabIndex={-1} className="flex flex-col gap-3 focus:outline-none">
+    <div
+      ref={workspaceRef}
+      tabIndex={-1}
+      role="region"
+      aria-label="Workflow workspace"
+      className="flex flex-col gap-3 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+    >
       <div className="rounded-xl border border-card-border bg-surface p-3 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-[13px] font-semibold">
@@ -1006,7 +1008,9 @@ export default function WorkflowsPage() {
             </p>
           </aside>
 
-          <section className="min-w-0">{inputPanel}</section>
+          <section ref={sectionRef} className="min-w-0">
+            {inputPanel}
+          </section>
         </div>
       </ToolPageLayout>
 

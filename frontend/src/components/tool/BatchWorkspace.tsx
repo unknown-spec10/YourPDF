@@ -5,6 +5,7 @@ import { AlertTriangle, Plus } from 'lucide-react'
 import FilePickerButton from '@/components/FilePickerButton'
 import AlertBanner from '@/components/tool/AlertBanner'
 import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import { MAX_BATCH_FILES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 import type { BatchJob } from '@/hooks/useBatchJob'
 
@@ -36,10 +37,13 @@ export default function BatchWorkspace({
   zipName,
   onClear,
 }: BatchWorkspaceProps) {
+  const noticeCount = batchJob.items.filter((item) => Boolean(item.notice)).length
+
   return (
     <>
       <BatchToolbar
         summary={batchJob.summary}
+        noticeCount={noticeCount}
         isRunning={batchJob.isRunning}
         canStart={!submitDisabled}
         disabledReason={
@@ -56,16 +60,14 @@ export default function BatchWorkspace({
 
       {validationError ? <AlertBanner>{validationError}</AlertBanner> : null}
 
-      {batchJob.addMessage ? (
-        <p
-          role="status"
-          aria-live="polite"
-          className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-[11px] text-warning"
-        >
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>{batchJob.addMessage}</span>
-        </p>
-      ) : null}
+      <LiveStatusRegion politeness="polite" visuallyHidden={!batchJob.addMessage}>
+        {batchJob.addMessage ? (
+          <p className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-[11px] text-warning">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{batchJob.addMessage}</span>
+          </p>
+        ) : null}
+      </LiveStatusRegion>
 
       <div className="grid min-w-0 grid-cols-1 items-start gap-4 sm:gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
         <div className="order-1 flex min-w-0 flex-col gap-4 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1">

@@ -10,6 +10,7 @@ interface HarnessProps {
   isError: boolean
   hasFiles?: boolean
   mountDoneHeading?: boolean
+  includeSubmittingTarget?: boolean
 }
 
 function FocusHarness({
@@ -18,7 +19,9 @@ function FocusHarness({
   isError,
   hasFiles = true,
   mountDoneHeading = true,
+  includeSubmittingTarget = false,
 }: HarnessProps) {
+  const containerRef = useRef<HTMLDivElement>(null)
   const submittingRef = useRef<HTMLDivElement>(null)
   const doneHeadingRef = useRef<HTMLHeadingElement>(null)
   const doneFallbackRef = useRef<HTMLDivElement>(null)
@@ -30,8 +33,9 @@ function FocusHarness({
     isSubmitting,
     isDone,
     isError,
+    containerRef,
     targets: {
-      submitting: submittingRef,
+      submitting: includeSubmittingTarget ? submittingRef : undefined,
       done: [doneHeadingRef, doneFallbackRef],
       error: errorHeadingRef,
       idle: hasFiles ? [workspaceRef, dropzoneRef] : [dropzoneRef, workspaceRef],
@@ -40,36 +44,43 @@ function FocusHarness({
 
   return (
     <div>
-      {!hasFiles && !isSubmitting && !isDone && !isError && (
-        <div ref={dropzoneRef} tabIndex={-1} data-testid="dropzone">
-          Drop zone
-        </div>
-      )}
-      {hasFiles && !isSubmitting && !isDone && !isError && (
-        <div ref={workspaceRef} tabIndex={-1} data-testid="workspace">
-          Workspace
-        </div>
-      )}
-      {isSubmitting && (
-        <div ref={submittingRef} tabIndex={-1} data-testid="submitting">
-          Submitting
-        </div>
-      )}
-      {isDone && mountDoneHeading && (
-        <h3 ref={doneHeadingRef} tabIndex={-1} data-testid="done-heading">
-          Done
-        </h3>
-      )}
-      {isDone && !mountDoneHeading && (
-        <div ref={doneFallbackRef} tabIndex={-1} data-testid="done-fallback">
-          Custom done content
-        </div>
-      )}
-      {isError && (
-        <h3 ref={errorHeadingRef} tabIndex={-1} data-testid="error-heading">
-          Error
-        </h3>
-      )}
+      <button type="button" data-testid="outside-control">
+        Outside Navigation
+      </button>
+      <div ref={containerRef}>
+        {!hasFiles && !isSubmitting && !isDone && !isError && (
+          <div ref={dropzoneRef} tabIndex={-1} role="region" aria-label="Drop zone" data-testid="dropzone">
+            Drop zone
+          </div>
+        )}
+        {hasFiles && !isSubmitting && !isDone && !isError && (
+          <div ref={workspaceRef} tabIndex={-1} role="region" aria-label="Workspace" data-testid="workspace">
+            <button type="button" data-testid="inside-control">
+              Inside Action
+            </button>
+          </div>
+        )}
+        {isSubmitting && (
+          <div ref={submittingRef} tabIndex={-1} data-testid="submitting">
+            Submitting
+          </div>
+        )}
+        {isDone && mountDoneHeading && (
+          <h3 ref={doneHeadingRef} tabIndex={-1} data-testid="done-heading">
+            Done
+          </h3>
+        )}
+        {isDone && !mountDoneHeading && (
+          <div ref={doneFallbackRef} tabIndex={-1} role="region" aria-label="Custom done" data-testid="done-fallback">
+            Custom done content
+          </div>
+        )}
+        {isError && (
+          <h3 ref={errorHeadingRef} tabIndex={-1} data-testid="error-heading">
+            Error
+          </h3>
+        )}
+      </div>
     </div>
   )
 }
@@ -104,25 +115,55 @@ describe('useJobFocus', () => {
     expect(document.activeElement).toBe(document.body)
   })
 
-  it('moves focus through submitting -> done -> reset to workspace without dropping to BODY', () => {
+  it('skips scheduling rAF when submitting target is omitted and focuses done heading with preventScroll: true', () => {
     const { rerender, getByTestId } = render(
       <FocusHarness isSubmitting={false} isDone={false} isError={false} hasFiles />,
     )
 
     rerender(<FocusHarness isSubmitting={true} isDone={false} isError={false} hasFiles />)
-    act(() => flushFrame())
-    expect(document.activeElement).toBe(getByTestId('submitting'))
-    expect(document.activeElement).not.toBe(document.body)
+    expect(window.requestAnimationFrame).not.toHaveBeenCalled()
 
     rerender(<FocusHarness isSubmitting={false} isDone={true} isError={false} hasFiles />)
+    const doneHeading = getByTestId('done-heading')
+    const focusSpy = vi.spyOn(doneHeading, 'focus')
     act(() => flushFrame())
-    expect(document.activeElement).toBe(getByTestId('done-heading'))
-    expect(document.activeElement).not.toBe(document.body)
+
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true })
+    expect(document.activeElement).toBe(doneHeading)
 
     rerender(<FocusHarness isSubmitting={false} isDone={false} isError={false} hasFiles />)
     act(() => flushFrame())
     expect(document.activeElement).toBe(getByTestId('workspace'))
-    expect(document.activeElement).not.toBe(document.body)
+  })
+
+  it('does not steal focus if the user tabbed outside containerRef while submitting', () => {
+    const { rerender, getByTestId } = render(
+      <FocusHarness isSubmitting={true} isDone={false} isError={false} hasFiles />,
+    )
+
+    const outsideButton = getByTestId('outside-control')
+    outsideButton.focus()
+    expect(document.activeElement).toBe(outsideButton)
+
+    rerender(<FocusHarness isSubmitting={false} isDone={true} isError={false} hasFiles />)
+    act(() => flushFrame())
+
+    expect(document.activeElement).toBe(outsideButton)
+  })
+
+  it('moves focus when activeElement is inside containerRef', () => {
+    const { rerender, getByTestId } = render(
+      <FocusHarness isSubmitting={false} isDone={false} isError={false} hasFiles />,
+    )
+
+    const insideButton = getByTestId('inside-control')
+    insideButton.focus()
+    expect(document.activeElement).toBe(insideButton)
+
+    rerender(<FocusHarness isSubmitting={false} isDone={true} isError={false} hasFiles />)
+    act(() => flushFrame())
+
+    expect(document.activeElement).toBe(getByTestId('done-heading'))
   })
 
   it('falls back to custom doneContent ref and moves focus to dropzone when reset clears files', () => {
@@ -159,10 +200,24 @@ describe('useJobFocus', () => {
 
   it('cancels pending animation frames on unmount', () => {
     const { rerender, unmount } = render(
-      <FocusHarness isSubmitting={false} isDone={false} isError={false} hasFiles />,
+      <FocusHarness
+        isSubmitting={false}
+        isDone={false}
+        isError={false}
+        hasFiles
+        includeSubmittingTarget
+      />,
     )
 
-    rerender(<FocusHarness isSubmitting={true} isDone={false} isError={false} hasFiles />)
+    rerender(
+      <FocusHarness
+        isSubmitting={true}
+        isDone={false}
+        isError={false}
+        hasFiles
+        includeSubmittingTarget
+      />,
+    )
     unmount()
 
     expect(window.cancelAnimationFrame).toHaveBeenCalled()

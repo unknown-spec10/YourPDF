@@ -3,6 +3,7 @@
 import { FileArchive, FileText, Loader2, Play, RefreshCw, Trash2, X, Download } from 'lucide-react'
 import type { ReactNode } from 'react'
 
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import type { BatchItem, BatchItemStatus, BatchSummary } from '@/hooks/useBatchJob'
 import { formatBytes } from '@/lib/format'
 
@@ -80,18 +81,11 @@ export function BatchItemRow({
         </button>
       </div>
       {item.error ? (
-        <p
-          role="alert"
-          className="mt-1.5 rounded-lg border border-danger/30 bg-danger-subtle px-2 py-1.5 text-[11px] leading-relaxed text-danger"
-        >
+        <p className="mt-1.5 rounded-lg border border-danger/30 bg-danger-subtle px-2 py-1.5 text-[11px] leading-relaxed text-danger">
           {item.error}
         </p>
       ) : item.notice ? (
-        <p
-          role="status"
-          aria-live="polite"
-          className="mt-1.5 rounded-lg border border-warning/30 bg-warning-subtle px-2 py-1.5 text-[11px] leading-relaxed text-warning"
-        >
+        <p className="mt-1.5 rounded-lg border border-warning/30 bg-warning-subtle px-2 py-1.5 text-[11px] leading-relaxed text-warning">
           {item.notice}
         </p>
       ) : null}
@@ -101,6 +95,7 @@ export function BatchItemRow({
 
 export function BatchToolbar({
   summary,
+  noticeCount = 0,
   isRunning,
   canStart,
   disabledReason,
@@ -111,6 +106,7 @@ export function BatchToolbar({
   onClear,
 }: {
   summary: BatchSummary
+  noticeCount?: number
   isRunning: boolean
   canStart: boolean
   disabledReason?: ReactNode
@@ -122,6 +118,9 @@ export function BatchToolbar({
 }) {
   const completed = summary.done + summary.failed
   const remaining = summary.total - completed
+  const summaryAnnouncement = `${summary.done} of ${summary.total} files complete${
+    summary.failed ? `, ${summary.failed} failed` : ''
+  }${noticeCount ? `, ${noticeCount} with notices` : ''}.`
 
   return (
     <div className="rounded-xl border border-card-border bg-surface p-3 shadow-sm">
@@ -141,10 +140,7 @@ export function BatchToolbar({
             aria-label="Batch progress"
             className="mt-1.5 h-1.5 w-full accent-[var(--accent)]"
           />
-          <p className="sr-only" role="status" aria-live="polite">
-            {summary.done} of {summary.total} files complete
-            {summary.failed ? `, ${summary.failed} failed` : ''}.
-          </p>
+          <LiveStatusRegion politeness="polite" message={summaryAnnouncement} />
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">

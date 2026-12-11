@@ -10,11 +10,14 @@ line, which is the difference between "it failed" and a diagnosable report.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
+
+from app.config import settings
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -145,3 +148,33 @@ class SecurityHeadersMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+class ApiConcurrencyMiddleware:
+    """Serialize heavy ``/api/`` requests per container while letting static assets stream.
+
+    Pure ASGI so multipart uploads and chunked downloads are never buffered. ``/health``,
+    ``OPTIONS`` preflight requests, and all non-``/api/`` static routes mounted at ``/``
+    bypass the semaphore and run concurrently on the asyncio event loop.
+    """
+
+    def __init__(self, app: ASGIApp, max_concurrent: int | None = None) -> None:
+        self.app = app
+        limit = settings.max_concurrent_api_jobs if max_concurrent is None else max_concurrent
+        self.max_concurrent = max(1, int(limit))
+        self._semaphore = asyncio.Semaphore(self.max_concurrent)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        method = (scope.get("method") or "").upper()
+        if method == "OPTIONS" or not path.startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
+
+        async with self._semaphore:
+            await self.app(scope, receive, send)
+

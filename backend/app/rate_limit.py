@@ -4,20 +4,23 @@
 protected file can use the service as a network-speed cracking endpoint. Only *failed*
 attempts count: a legitimate user who unlocks several files is never throttled.
 
-Per process, not shared: Cloud Run runs this service at concurrency 1, so one instance
-covers the common case, and each extra instance gets its own window. The key is the client
-address - the rightmost ``X-Forwarded-For`` entry when a trusted proxy appended one, since
-the leftmost entries are client-supplied and spoofable.
+Per process, not shared: Cloud Run serves static assets and API traffic from the same
+container at ingress concurrency > 1, so ``_failures`` is guarded by a lock and each
+instance keeps its own window. The key is the client address - the rightmost
+``X-Forwarded-For`` entry when a trusted proxy appended one, since the leftmost entries
+are client-supplied and spoofable.
 """
 
 from __future__ import annotations
 
+import threading
 import time
 from collections import deque
 
 WINDOW_SECONDS = 60
 MAX_FAILURES = 20
 
+_lock = threading.Lock()
 _failures: dict[str, deque[float]] = {}
 
 
@@ -31,6 +34,7 @@ def client_key(request) -> str:
 
 
 def _prune(key: str, now: float) -> deque[float]:
+    # Caller must hold _lock.
     queue = _failures.setdefault(key, deque())
     while queue and now - queue[0] > WINDOW_SECONDS:
         queue.popleft()
@@ -39,24 +43,28 @@ def _prune(key: str, now: float) -> deque[float]:
 
 def is_limited(key: str) -> bool:
     now = time.monotonic()
-    return len(_prune(key, now)) >= MAX_FAILURES
+    with _lock:
+        return len(_prune(key, now)) >= MAX_FAILURES
 
 
 def record_failure(key: str) -> None:
     now = time.monotonic()
-    queue = _prune(key, now)
-    queue.append(now)
-    if len(_failures) > 1024:
-        # An oracle attack with forged addresses must not grow this map without bound:
-        # drop every window that has already expired.
-        for stale in [k for k, q in _failures.items() if not q or now - q[-1] > WINDOW_SECONDS]:
-            _failures.pop(stale, None)
+    with _lock:
+        queue = _prune(key, now)
+        queue.append(now)
+        if len(_failures) > 1024:
+            # An oracle attack with forged addresses must not grow this map without bound:
+            # drop every window that has already expired.
+            for stale in [k for k, q in _failures.items() if not q or now - q[-1] > WINDOW_SECONDS]:
+                _failures.pop(stale, None)
 
 
 def record_success(key: str) -> None:
-    _failures.pop(key, None)
+    with _lock:
+        _failures.pop(key, None)
 
 
 def reset() -> None:
     """Test hook: clear every window."""
-    _failures.clear()
+    with _lock:
+        _failures.clear()

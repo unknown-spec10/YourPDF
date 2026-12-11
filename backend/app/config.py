@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     # Custom workflows chain several tasks; the worker runner kills the whole chain at this
     # deadline and answers 504. 0 falls back to HEAVY_TASK_TIMEOUT_SEC.
     workflow_timeout_sec: int = Field(60, validation_alias="WORKFLOW_TIMEOUT_SEC")
+    # In-process cap on concurrent /api/ requests per container. Cloud Run ingress concurrency
+    # is raised so static assets and /health stream in parallel while heavy document jobs stay
+    # serialized inside the process.
+    max_concurrent_api_jobs: int = Field(1, ge=1, validation_alias="MAX_CONCURRENT_API_JOBS")
     # Persistent rotating log. Empty means <tmp>/yourpdf.log; the stream handler always stays
     # on so Cloud Run still collects stdout.
     log_file: str = Field("", validation_alias="LOG_FILE")

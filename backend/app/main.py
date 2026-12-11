@@ -8,7 +8,11 @@ from app.routers import health_router, image_router, office_router, pdf_router, 
 from app.config import settings
 from app.errors import DomainError
 from app.logging_setup import configure_logging
-from app.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
+from app.middleware import (
+    ApiConcurrencyMiddleware,
+    RequestContextMiddleware,
+    SecurityHeadersMiddleware,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +58,8 @@ app.add_middleware(
     ],
 )
 
+# Serialize heavy /api/ jobs per container while letting /health, OPTIONS, and static assets stream.
+app.add_middleware(ApiConcurrencyMiddleware, max_concurrent=settings.max_concurrent_api_jobs)
 # One id per request, echoed as X-Request-ID and included in every access log line.
 app.add_middleware(RequestContextMiddleware)
 # Baseline hardening headers (CSP, nosniff, referrer policy, frame denial) on every response.

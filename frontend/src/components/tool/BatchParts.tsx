@@ -80,11 +80,18 @@ export function BatchItemRow({
         </button>
       </div>
       {item.error ? (
-        <p className="mt-1.5 rounded-lg border border-danger/30 bg-danger-subtle px-2 py-1.5 text-[11px] leading-relaxed text-danger">
+        <p
+          role="alert"
+          className="mt-1.5 rounded-lg border border-danger/30 bg-danger-subtle px-2 py-1.5 text-[11px] leading-relaxed text-danger"
+        >
           {item.error}
         </p>
       ) : item.notice ? (
-        <p className="mt-1.5 rounded-lg border border-warning/30 bg-warning-subtle px-2 py-1.5 text-[11px] leading-relaxed text-warning">
+        <p
+          role="status"
+          aria-live="polite"
+          className="mt-1.5 rounded-lg border border-warning/30 bg-warning-subtle px-2 py-1.5 text-[11px] leading-relaxed text-warning"
+        >
           {item.notice}
         </p>
       ) : null}

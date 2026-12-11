@@ -2,7 +2,7 @@
 
 import { usePathname, useRouter } from 'next/navigation'
 import type { ReactNode } from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Accept } from 'react-dropzone'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
@@ -22,8 +22,10 @@ import ProgressBar from '@/components/ProgressBar'
 import AlertBanner from '@/components/tool/AlertBanner'
 import BatchWorkspace from '@/components/tool/BatchWorkspace'
 import ChainBar from '@/components/tool/ChainBar'
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { useBatchJob, type BatchConfig } from '@/hooks/useBatchJob'
+import { useJobFocus } from '@/hooks/useJobFocus'
 import { formatBytes } from '@/lib/format'
 import { outputFileName } from '@/lib/filenames'
 import { clearHandoff, stashFile, takeFile } from '@/lib/handoff'
@@ -207,6 +209,36 @@ export default function ToolShell({
   const hasFiles = selected.length > 0 || batchMode
   const overBudget = exceedsUploadBudget(selected)
   const isWorkspace = hasFiles && !batchMode && !isDone && !isError && !isSubmitting
+  const hasDoneView = isDone && Boolean(doneContent || downloadUrl)
+  const dropzoneRef = useRef<HTMLDivElement>(null)
+  const workspaceRef = useRef<HTMLDivElement>(null)
+  const submittingRef = useRef<HTMLDivElement>(null)
+  const doneContentRef = useRef<HTMLDivElement>(null)
+  const doneHeadingRef = useRef<HTMLHeadingElement>(null)
+  const errorHeadingRef = useRef<HTMLHeadingElement>(null)
+  const errorDescriptionId = useId()
+
+  useJobFocus({
+    isSubmitting: !batchMode && isSubmitting,
+    isDone: !batchMode && hasDoneView,
+    isError: !batchMode && isError,
+    targets: {
+      submitting: submittingRef,
+      done: [doneHeadingRef, doneContentRef],
+      error: errorHeadingRef,
+      idle: hasFiles ? [workspaceRef, dropzoneRef] : [dropzoneRef, workspaceRef],
+    },
+  })
+
+  const politeStatusMessage = !batchMode
+    ? isSubmitting
+      ? busyMessage
+      : hasDoneView
+        ? `${title}: ${doneTitle}`
+        : ''
+    : ''
+  const assertiveStatusMessage =
+    !batchMode && isError ? `${title}: ${errorTitle}` : ''
   const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
   const reset = useCallback(() => {
     batchJob.reset()
@@ -450,14 +482,18 @@ export default function ToolShell({
 
   return (
     <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={hasFiles}>
+      <LiveStatusRegion politeness="polite" message={politeStatusMessage} />
+      <LiveStatusRegion politeness="assertive" message={assertiveStatusMessage} />
       <AnimatePresence mode="wait">
         {!hasFiles && !isDone && !isError && !isSubmitting && (
           <motion.div
             key="dropzone"
+            ref={dropzoneRef}
+            tabIndex={-1}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            className="flex flex-col gap-3 min-w-0"
+            className="flex flex-col gap-3 min-w-0 focus:outline-none"
           >
             <DropZone
               onFileAccepted={
@@ -514,10 +550,12 @@ export default function ToolShell({
         {isWorkspace && (
           <motion.div
             key="file-selected"
+            ref={workspaceRef}
+            tabIndex={-1}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            className="flex flex-col gap-4 sm:gap-5 min-w-0"
+            className="flex flex-col gap-4 sm:gap-5 min-w-0 focus:outline-none"
           >
             {/* Selected file(s) */}
             <div className="flex items-center gap-3 min-w-0 rounded-xl border border-card-border bg-surface px-3 py-2.5 shadow-sm">
@@ -643,12 +681,16 @@ export default function ToolShell({
             className="flex flex-col items-center py-6 text-center min-w-0"
           >
             {isSubmitting && (
-              <div className="w-full max-w-md min-w-0">
+              <div ref={submittingRef} tabIndex={-1} className="w-full max-w-md min-w-0 focus:outline-none">
                 <ProgressBar message={busyMessage} />
               </div>
             )}
 
-            {isDone && doneContent && <div className="min-w-0 w-full">{doneContent}</div>}
+            {isDone && doneContent && (
+              <div ref={doneContentRef} tabIndex={-1} className="min-w-0 w-full focus:outline-none">
+                {doneContent}
+              </div>
+            )}
 
             {/* Custom result panels replace the card above, so the server advisory has to be
                 rendered here too or it silently disappears for those tools. */}
@@ -669,7 +711,9 @@ export default function ToolShell({
                 </div>
                 {doneMedia}
                 <div className="min-w-0">
-                  <h3 className="text-2xl font-bold">{doneTitle}</h3>
+                  <h3 ref={doneHeadingRef} tabIndex={-1} className="text-2xl font-bold focus:outline-none">
+                    {doneTitle}
+                  </h3>
                   <p className="text-sm text-muted mt-1">{doneBody}</p>
                   {notice && (
                     <AlertBanner tone="warning" className="mt-3">
@@ -729,8 +773,15 @@ export default function ToolShell({
                   <AlertTriangle className="h-7 w-7" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-2xl font-bold">{errorTitle}</h3>
-                  <p className="text-sm text-muted mt-1 max-w-md">
+                  <h3
+                    ref={errorHeadingRef}
+                    tabIndex={-1}
+                    aria-describedby={errorDescriptionId}
+                    className="text-2xl font-bold focus:outline-none"
+                  >
+                    {errorTitle}
+                  </h3>
+                  <p id={errorDescriptionId} className="text-sm text-muted mt-1 max-w-md">
                     {submitError || 'An unexpected error occurred during processing.'}
                   </p>
                 </div>

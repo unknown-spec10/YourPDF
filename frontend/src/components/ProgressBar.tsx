@@ -47,7 +47,14 @@ export default function ProgressBar({ progress, message }: ProgressBarProps) {
         <progress className="spinner shrink-0" aria-label={message} />
       )}
 
-      <span className="min-w-0 flex-1 text-[13px] font-medium text-muted">{message}</span>
+      <span
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="min-w-0 flex-1 text-[13px] font-medium text-muted"
+      >
+        {message}
+      </span>
 
       {!determinate && elapsed >= 5 && (
         // aria-hidden: a per-second counter inside a live region would chatter.

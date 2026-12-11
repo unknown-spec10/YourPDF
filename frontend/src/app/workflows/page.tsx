@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDown,
@@ -21,8 +21,10 @@ import {
 import DropZone from '@/components/DropZone'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useJobFocus } from '@/hooks/useJobFocus'
 import { submitJob } from '@/lib/api'
 import { takeFile } from '@/lib/handoff'
 import {
@@ -321,6 +323,23 @@ export default function WorkflowsPage() {
   const [previewOpen, setPreviewOpen] = useState(false)
 
   const job = useFileJob<RunArgs>(submitter)
+  const submittingRef = useRef<HTMLDivElement>(null)
+  const doneHeadingRef = useRef<HTMLHeadingElement>(null)
+  const errorRef = useRef<HTMLParagraphElement>(null)
+  const workspaceRef = useRef<HTMLDivElement>(null)
+
+  useJobFocus({
+    isSubmitting: job.isSubmitting,
+    isDone: job.isDone && Boolean(job.downloadUrl),
+    isError: job.isError,
+    targets: {
+      submitting: submittingRef,
+      done: doneHeadingRef,
+      error: errorRef,
+      idle: workspaceRef,
+    },
+  })
+
   const mergeFirst = steps[0]?.tool === 'merge'
   const totalSize = totalBytes(files)
   const overBudget = totalSize > MAX_TOTAL_UPLOAD_BYTES
@@ -746,8 +765,18 @@ export default function WorkflowsPage() {
             Copy Share Link
           </button>
         </div>
-        {message && <p className="text-[10px] leading-relaxed text-warning">{message}</p>}
-        {shareMessage && <p className="text-[10px] leading-relaxed text-success">{shareMessage}</p>}
+        <LiveStatusRegion
+          politeness="polite"
+          visuallyHidden={!message}
+          className={message ? 'text-[10px] leading-relaxed text-warning' : ''}
+          message={message}
+        />
+        <LiveStatusRegion
+          politeness="polite"
+          visuallyHidden={!shareMessage}
+          className={shareMessage ? 'text-[10px] leading-relaxed text-success' : ''}
+          message={shareMessage}
+        />
       </div>
     </div>
   )
@@ -757,7 +786,9 @@ export default function WorkflowsPage() {
       <div className="flex h-14 w-14 items-center justify-center rounded-full bg-success-subtle text-success">
         <Download className="h-7 w-7" />
       </div>
-      <h3 className="mt-4 text-xl font-bold">Workflow complete</h3>
+      <h3 ref={doneHeadingRef} tabIndex={-1} className="mt-4 text-xl font-bold focus:outline-none">
+        Workflow complete
+      </h3>
       <p className="mt-1 max-w-md text-xs text-muted">
         The final PDF is ready. Download it and check the result before sharing.
       </p>
@@ -796,11 +827,15 @@ export default function WorkflowsPage() {
       </div>
     </div>
   ) : job.isSubmitting ? (
-    <div className="rounded-xl border border-card-border bg-surface px-4 py-4 shadow-sm">
+    <div
+      ref={submittingRef}
+      tabIndex={-1}
+      className="rounded-xl border border-card-border bg-surface px-4 py-4 shadow-sm focus:outline-none"
+    >
       <ProgressBar message="Running the workflow..." />
     </div>
   ) : (
-    <div className="flex flex-col gap-3">
+    <div ref={workspaceRef} tabIndex={-1} className="flex flex-col gap-3 focus:outline-none">
       <div className="rounded-xl border border-card-border bg-surface p-3 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-[13px] font-semibold">
@@ -866,12 +901,14 @@ export default function WorkflowsPage() {
           <Pipeline steps={steps} />
         </div>
         <div className="mt-3 flex flex-col gap-2">
-          {runError && (
-            <p className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-[11px] text-warning">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{runError}</span>
-            </p>
-          )}
+          <LiveStatusRegion politeness="polite" visuallyHidden={!runError}>
+            {runError && (
+              <p className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-[11px] text-warning">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{runError}</span>
+              </p>
+            )}
+          </LiveStatusRegion>
           <button
             type="button"
             onClick={handleRun}
@@ -892,8 +929,12 @@ export default function WorkflowsPage() {
       </div>
 
       {job.isError && (
-        <p className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <p
+          ref={errorRef}
+          tabIndex={-1}
+          className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger focus:outline-none"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{job.submitError || 'The workflow could not be completed.'}</span>
         </p>
       )}
@@ -908,6 +949,24 @@ export default function WorkflowsPage() {
         subtitle="Chain PDF tools once, then upload a file and get the final PDF back."
         active
       >
+        <LiveStatusRegion
+          politeness="polite"
+          message={
+            job.isSubmitting
+              ? 'Running the workflow...'
+              : job.isDone && job.downloadUrl
+                ? 'Workflow complete. Your PDF is ready to download.'
+                : ''
+          }
+        />
+        <LiveStatusRegion
+          politeness="assertive"
+          message={
+            job.isError
+              ? `Workflow failed. ${job.submitError || 'The workflow could not be completed.'}`
+              : ''
+          }
+        />
         {shared && (
           <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-accent/40 bg-accent-subtle px-3 py-2.5 text-xs">
             <span className="min-w-0 flex-1">

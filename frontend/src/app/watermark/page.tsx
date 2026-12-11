@@ -6,6 +6,7 @@ import { Type, Settings, ZoomIn } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ResultCompare from '@/components/compare/ResultCompare'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { formatBytes, formatPages, pluralize } from '@/lib/format'
@@ -68,6 +69,11 @@ export default function WatermarkPage() {
   const parsedPages = parsePageSpec(pagesTrimmed, numPages ?? undefined)
   const selectedPages = new Set(parsedPages.pages)
   const pagesValid = numPages === null ? true : parsedPages.valid
+  const pagesInvalid = numPages !== null && pagesTrimmed !== '' && !pagesValid
+  const pagesErrorMessage = pagesInvalid
+    ? (parsedPages.error ??
+        `No valid pages selected. Check the range against this file's ${pluralize(numPages, 'page')}.`)
+    : ''
 
   const job = useFileJob<WatermarkArgs>(watermarkSubmitter)
   const { submit, reset, isDone, downloadUrl } = job
@@ -177,16 +183,20 @@ export default function WatermarkPage() {
                 value={pages}
                 onChange={(e) => setPages(e.target.value)}
                 placeholder="e.g. all or 1-3, 5"
+                aria-invalid={pagesInvalid || undefined}
+                aria-describedby={pagesInvalid ? 'watermark-pages-error' : undefined}
                 className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm font-mono"
               />
               <p className="text-xs text-muted leading-relaxed">
                 <span className="font-mono text-accent">all</span> stamps every page. Use <span className="font-mono text-accent">1-3, 5</span> or open-ended <span className="font-mono text-accent">3-</span> for specific pages.
               </p>
-              {numPages !== null && pagesTrimmed !== '' && !pagesValid && (
-                <p className="text-xs text-danger leading-relaxed">
-                  {parsedPages.error ?? `No valid pages selected. Check the range against this file's ${pluralize(numPages, 'page')}.`}
-                </p>
-              )}
+              <LiveStatusRegion
+                id="watermark-pages-error"
+                politeness="assertive"
+                visuallyHidden={!pagesInvalid}
+                className={pagesInvalid ? 'text-xs text-danger leading-relaxed' : ''}
+                message={pagesErrorMessage}
+              />
             </div>
 
             <div>

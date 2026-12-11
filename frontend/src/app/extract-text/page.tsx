@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { motion } from 'framer-motion'
 import { FileText, Settings, RefreshCw, Copy, Check, Search } from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
@@ -217,6 +218,7 @@ export default function ExtractTextPage() {
 
   return (
     <>
+      <LiveStatusRegion politeness="polite" message={copied ? 'Text copied to clipboard' : ''} />
       <ToolShell
         icon={<FileText className="h-5 w-5" />}
         title="Extract Text"

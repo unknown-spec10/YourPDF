@@ -20,6 +20,7 @@ interface DropZoneProps {
   disabled?: boolean
   placeholderText?: string
   error?: string | null
+  headingLevel?: 'h2' | 'h3' | 'h4'
 }
 
 export default function DropZone({
@@ -36,7 +37,9 @@ export default function DropZone({
   disabled = false,
   placeholderText = 'Drop your PDF here',
   error = null,
+  headingLevel = 'h2',
 }: DropZoneProps) {
+  const Heading = headingLevel
   const messageId = useId()
   const [localError, setLocalError] = useState<string | null>(null)
   const limitLabel = sizeLimitLabel ?? `${maxSize / 1024 / 1024} MB per request`
@@ -133,7 +136,7 @@ export default function DropZone({
           )}
         </div>
 
-        <h3
+        <Heading
           id={messageId}
           className="mt-4 text-[15px] font-semibold tracking-tight text-foreground"
           // A rejected file used to open a blocking alert. The same sentence is now announced
@@ -146,7 +149,7 @@ export default function DropZone({
             : isDragActive
               ? 'Release to upload your file'
               : placeholderText}
-        </h3>
+        </Heading>
         <p className="mt-1 text-sm text-muted">
           {hasError && !shownError
             ? 'This file type is not supported — try another file'

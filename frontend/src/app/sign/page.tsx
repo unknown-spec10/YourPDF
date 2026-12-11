@@ -24,6 +24,7 @@ import { formatBytes, formatPages, pluralize } from '@/lib/format'
 import { pdfPageCount, submitJob, API_URL, resolveApiPath, apiKeyHeaders } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { Tab, TabList, TabPanel, Tabs } from '@/components/ui/Tabs'
 
 const STORAGE_KEY = 'yourpdf.signature'
 const SCALE = 3 // studio canvases render at 3x CSS resolution
@@ -895,8 +896,8 @@ export default function SignPage() {
               </div>
 
               {(!signature || studioOpen) ? (
-                <>
-                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-surface-2 p-1" role="tablist" aria-label="Signature input methods">
+                <Tabs value={studioTab} onValueChange={setStudioTab}>
+                  <TabList className="grid grid-cols-3 gap-1 rounded-lg bg-surface-2 p-1" aria-label="Signature input methods">
                     {(
                       [
                         { id: 'draw', label: 'Draw', icon: Pencil },
@@ -907,26 +908,29 @@ export default function SignPage() {
                       const Icon = t.icon
                       const active = studioTab === t.id
                       return (
-                        <button
+                        <Tab
                           key={t.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          onClick={() => setStudioTab(t.id)}
+                          value={t.id}
                           className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-md text-[13px] font-semibold transition-colors cursor-pointer ${
                             active ? 'bg-surface text-foreground shadow-sm ring-1 ring-border' : 'text-muted hover:text-foreground'
                           }`}
                         >
-                          <Icon className="h-3.5 w-3.5" />
+                          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>{t.label}</span>
-                        </button>
+                        </Tab>
                       )
                     })}
-                  </div>
-                  {studioTab === 'draw' && <DrawStudio onUse={handleUseSignature} />}
-                  {studioTab === 'type' && <TypeStudio onUse={handleUseSignature} />}
-                  {studioTab === 'upload' && <UploadStudio onUse={handleUseSignature} />}
-                </>
+                  </TabList>
+                  <TabPanel value="draw" className="focus:outline-none">
+                    <DrawStudio onUse={handleUseSignature} />
+                  </TabPanel>
+                  <TabPanel value="type" className="focus:outline-none">
+                    <TypeStudio onUse={handleUseSignature} />
+                  </TabPanel>
+                  <TabPanel value="upload" className="focus:outline-none">
+                    <UploadStudio onUse={handleUseSignature} />
+                  </TabPanel>
+                </Tabs>
               ) : (
                 signature && (
                   <div className="flex items-center gap-3 rounded-xl border border-border p-3 overflow-hidden" style={CHECKERBOARD}>

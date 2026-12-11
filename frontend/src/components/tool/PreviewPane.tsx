@@ -64,7 +64,16 @@ const FOCUS_RING_CLASS = 'focus-visible:outline-none focus-visible:ring-2 focus-
  */
 export const ScrollableRegion = forwardRef<HTMLDivElement, ScrollableRegionProps>(
   function ScrollableRegion(
-    { variant = 'pdf', className = '', tabIndex, role, onLoadCapture, ...rest },
+    {
+      variant = 'pdf',
+      className = '',
+      tabIndex,
+      role,
+      onLoadCapture,
+      'aria-label': ariaLabel,
+      'aria-labelledby': ariaLabelledBy,
+      ...rest
+    },
     ref,
   ) {
     const variantClass = VARIANT_CLASSES[variant]
@@ -125,6 +134,8 @@ export const ScrollableRegion = forwardRef<HTMLDivElement, ScrollableRegionProps
       <div
         ref={setRefs}
         role={effectiveRole}
+        aria-label={effectiveRole ? ariaLabel : undefined}
+        aria-labelledby={effectiveRole ? ariaLabelledBy : undefined}
         tabIndex={effectiveTabIndex}
         onLoadCapture={handleLoadCapture}
         className={mergedClassName}

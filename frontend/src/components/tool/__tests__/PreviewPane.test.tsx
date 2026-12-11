@@ -64,6 +64,7 @@ describe('ScrollableRegion', () => {
     fireEvent(window, new Event('resize'))
 
     expect(region).not.toHaveAttribute('role', 'region')
+    expect(region).not.toHaveAttribute('aria-label')
     expect(region).toHaveAttribute('tabindex', '-1')
   })
 

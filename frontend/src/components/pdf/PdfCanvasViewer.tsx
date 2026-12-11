@@ -31,6 +31,7 @@ interface PdfCanvasViewerProps {
   onDrawBox?: (pageIndex: number, rect: NormalizedRect) => void
   onTextSelection?: (pageIndex: number, rects: NormalizedRect[]) => void
   onDocumentLoaded?: (pageCount: number) => void
+  ariaLabel?: string
   className?: string
 }
 
@@ -263,9 +264,12 @@ export default function PdfCanvasViewer({
   onDrawBox,
   onTextSelection,
   onDocumentLoaded,
+  ariaLabel,
   className = '',
 }: PdfCanvasViewerProps) {
   const { doc, pageCount, error, loading } = usePdfDocument(file, onDocumentLoaded)
+  const regionLabel =
+    ariaLabel ?? (file.name ? `PDF document viewer: ${file.name}` : 'PDF document viewer')
 
   const changeZoom = (delta: number) => {
     onZoomChange?.(Math.max(0.5, Math.min(2.5, Number((zoom + delta).toFixed(2)))))
@@ -274,7 +278,7 @@ export default function PdfCanvasViewer({
   return (
     <ScrollableRegion
       variant="custom"
-      aria-label="PDF document viewer"
+      aria-label={regionLabel}
       className={`relative min-h-[280px] min-w-0 overflow-x-auto ${className}`}
     >
       {onZoomChange && (

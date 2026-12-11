@@ -141,4 +141,33 @@ describe('ZoomDialog', () => {
     fireEvent.keyDown(screen.getByTestId('zoom-lightbox-dialog'), { key: 'Escape' })
     expect(document.activeElement).toBe(region)
   })
+
+  it('falls back to the first scrollable preview region when opened without focused trigger (Safari mouse click)', () => {
+    function Harness() {
+      const [open, setOpen] = useState(false)
+      return (
+        <ScrollableRegion aria-label="Preview grid">
+          <PreviewTriggerButton aria-label="Zoom page 1" onClick={() => setOpen(true)}>
+            Page 1
+          </PreviewTriggerButton>
+          <ZoomDialog open={open} onClose={() => setOpen(false)} title="Page 1 preview">
+            <p>page content</p>
+          </ZoomDialog>
+        </ScrollableRegion>
+      )
+    }
+
+    render(<Harness />)
+
+    const region = screen.getByRole('region', { name: 'Preview grid' })
+    const trigger = screen.getByRole('button', { name: 'Zoom page 1' })
+    // Simulate Safari where mouse clicks do not move focus onto <button>, leaving document.body active.
+    expect(document.activeElement).toBe(document.body)
+
+    fireEvent.click(trigger)
+    expect(screen.getByRole('button', { name: 'Close preview' })).toBeInTheDocument()
+
+    fireEvent.keyDown(screen.getByTestId('zoom-lightbox-dialog'), { key: 'Escape' })
+    expect(document.activeElement).toBe(region)
+  })
 })

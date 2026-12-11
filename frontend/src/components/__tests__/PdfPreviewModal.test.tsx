@@ -134,6 +134,27 @@ describe('PdfPreviewModal', () => {
     expect(screen.getByText('1 / 3')).toBeInTheDocument()
   })
 
+  it('still navigates pages with ArrowLeft and ArrowRight when focus is on a control rather than the scroll viewport', async () => {
+    renderModal()
+    await screen.findByTestId('pdf-preview-canvas')
+
+    const scrollRegion = screen.getByRole('region', {
+      name: 'Zoomable preview of compressed_doc.pdf',
+    })
+    Object.defineProperty(scrollRegion, 'scrollWidth', { configurable: true, value: 1200 })
+    Object.defineProperty(scrollRegion, 'clientWidth', { configurable: true, value: 600 })
+
+    const zoomInButton = screen.getByRole('button', { name: 'Zoom in' })
+    zoomInButton.focus()
+    expect(document.activeElement).toBe(zoomInButton)
+
+    fireEvent.keyDown(zoomInButton, { key: 'ArrowRight' })
+    expect(await screen.findByText('2 / 3')).toBeInTheDocument()
+
+    fireEvent.keyDown(zoomInButton, { key: 'ArrowLeft' })
+    expect(await screen.findByText('1 / 3')).toBeInTheDocument()
+  })
+
   it('steps zoom and toggles between Fit and 100%', async () => {
     renderModal()
     await screen.findByTestId('pdf-preview-canvas')

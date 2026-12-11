@@ -57,6 +57,46 @@ describe('DropZone accessibility', () => {
     const fileInput = container.querySelector('input[type="file"]')
     expect(fileInput).not.toBeNull()
     expect(fileInput).toHaveAttribute('aria-label', 'Upload contract PDF')
+    // The root is the ONLY tab stop: the hidden input must stay out of tab order.
+    expect(fileInput).toHaveAttribute('tabindex', '-1')
+  })
+
+  it('opens the file picker from the keyboard (Enter and Space)', () => {
+    const { container } = render(<DropZone onFileAccepted={vi.fn()} />)
+    const button = screen.getByRole('button', { name: 'Drop your PDF here' })
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    const clickSpy = vi.spyOn(input, 'click').mockImplementation(() => {})
+
+    button.focus()
+    expect(button).toHaveFocus()
+    fireEvent.keyDown(button, { key: 'Enter' })
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(button, { key: ' ' })
+    expect(clickSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('announces the rejection reason (not "Release to upload") during a rejected drag', async () => {
+    render(<DropZone onFileAccepted={vi.fn()} />)
+    const button = screen.getByRole('button', { name: 'Drop your PDF here' })
+
+    fireEvent.dragEnter(button, {
+      dataTransfer: {
+        files: [new File(['notes'], 'notes.txt', { type: 'text/plain' })],
+        types: ['Files'],
+      },
+    })
+    fireEvent.dragOver(button, {
+      dataTransfer: {
+        files: [new File(['notes'], 'notes.txt', { type: 'text/plain' })],
+        types: ['Files'],
+      },
+    })
+
+    const heading = screen.getByRole('heading', { level: 3 })
+    await waitFor(() => {
+      expect(heading).toHaveTextContent('This file type is not supported')
+    })
+    expect(button).toHaveAttribute('aria-describedby', heading.id)
   })
 
   it('removes the dropzone from tab order and marks aria-disabled when disabled', () => {

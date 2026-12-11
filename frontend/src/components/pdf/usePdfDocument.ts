@@ -80,7 +80,13 @@ function destroyTask(entry: CacheEntry): void {
   const task = entry.loadingTask
   entry.loadingTask = null
   if (task) {
-    void Promise.resolve(task.destroy()).catch(() => {})
+    // destroy() can throw synchronously (not just reject) — that throw must never
+    // escape React cleanup/disposal; cache eviction has already happened by now.
+    try {
+      void Promise.resolve(task.destroy()).catch(() => {})
+    } catch {
+      // Best-effort teardown only.
+    }
   }
 }
 

@@ -101,6 +101,44 @@ describe('usePdfDocument cache', () => {
     expect(destroy).toHaveBeenCalledTimes(1)
   })
 
+  it('does not throw when loadingTask.destroy() throws synchronously on dispose', async () => {
+    const deferred = createDeferred<PDFDocumentProxy>()
+    const destroy = vi.fn(() => {
+      throw new Error('destroy boom')
+    })
+    pdf.getDocument.mockReturnValue({ promise: deferred.promise, destroy })
+
+    const hook = renderHook(() => usePdfDocument('blob:throwy-destroy', vi.fn()))
+    const fakeDoc = makeFakeDoc(3)
+    await act(async () => {
+      deferred.resolve(fakeDoc)
+      await deferred.promise
+    })
+    await waitFor(() => {
+      expect(hook.result.current.doc).toBe(fakeDoc)
+    })
+
+    // Pre-fix this unmount threw synchronously out of disposeEntry.
+    expect(() => hook.unmount()).not.toThrow()
+    await flushMicrotasks()
+    expect(destroy).toHaveBeenCalledTimes(1)
+
+    // The entry was still evicted despite the throwing destroy: a fresh mount
+    // loads again instead of attaching to the disposed entry.
+    const destroy2 = vi.fn()
+    pdf.getDocument.mockReturnValueOnce({
+      promise: Promise.resolve(makeFakeDoc(3)),
+      destroy: destroy2,
+    })
+    const hook2 = renderHook(() => usePdfDocument('blob:throwy-destroy', vi.fn()))
+    await waitFor(() => {
+      expect(hook2.result.current.doc).not.toBeNull()
+    })
+    hook2.unmount()
+    await flushMicrotasks()
+    expect(destroy2).toHaveBeenCalledTimes(1)
+  })
+
   it('deduplicates arrayBuffer() and getDocument({ data }) for shared File/Blob sources', async () => {
     const deferred = createDeferred<PDFDocumentProxy>()
     const destroy = vi.fn()

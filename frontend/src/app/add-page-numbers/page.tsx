@@ -18,7 +18,7 @@ import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 type AddPageNumbersArgs = { file: File; position: string }
 
 const addPageNumbersSubmitter = ({ file, position }: AddPageNumbersArgs) =>
-  submitJob('/api/add-page-numbers', buildSingleFileFormData(file, { position }))
+  submitJob('/api/v1/add-page-numbers', buildSingleFileFormData(file, { position }))
 
 const POSITION_LABELS: Record<string, string> = {
   'bottom-left': 'Footer Left',

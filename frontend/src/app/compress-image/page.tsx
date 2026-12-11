@@ -14,7 +14,7 @@ import { IMAGE_ACCEPT } from '@/lib/uploads'
 type CompressImageArgs = { file: File; quality: number }
 
 const compressImageSubmitter = ({ file, quality }: CompressImageArgs) =>
-  submitJob('/api/image/compress', buildSingleFileFormData(file, { quality }))
+  submitJob('/api/v1/image/compress', buildSingleFileFormData(file, { quality }))
 
 export default function CompressImagePage() {
   const [file, setFile] = useState<File | null>(null)

@@ -171,7 +171,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
       if (mode === 'markdown') form.append('preset', args.preset)
       form.append('allow_remote_images', String(args.allow_remote_images))
       return submitJob(
-        mode === 'markdown' ? '/api/markdown-to-pdf' : '/api/html-to-pdf',
+        mode === 'markdown' ? '/api/v1/markdown-to-pdf' : '/api/v1/html-to-pdf',
         form,
       )
     },

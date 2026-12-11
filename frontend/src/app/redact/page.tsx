@@ -134,7 +134,7 @@ type ApplyArgs = {
 
 const applySubmitter = ({ file, redactions, strip_metadata, fill_color }: ApplyArgs) =>
   submitJob(
-    '/api/redact/apply',
+    '/api/v1/redact/apply',
     buildSingleFileFormData(file, {
       redactions: JSON.stringify(
         redactions.map(({ page, x0, y0, x1, y1 }) => ({ page, x0, y0, x1, y1 })),
@@ -231,7 +231,7 @@ export default function RedactPage() {
     setTimedOut(false)
     try {
       const response = await submitJob(
-        '/api/redact/detect-pii',
+        '/api/v1/redact/detect-pii',
         buildSingleFileFormData(file, {
           categories: JSON.stringify(categories),
           custom_terms: JSON.stringify(terms),

@@ -16,7 +16,7 @@ import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 type RotateArgs = { file: File; rotation: number }
 
 const rotateSubmitter = ({ file, rotation }: RotateArgs) =>
-  submitJob('/api/rotate', buildSingleFileFormData(file, { rotation }))
+  submitJob('/api/v1/rotate', buildSingleFileFormData(file, { rotation }))
 
 type RotationFit = { sideways: boolean; scale: number }
 
@@ -139,7 +139,7 @@ export default function RotatePage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/rotate',
+          endpoint: '/api/v1/rotate',
           buildFormData: (forFile) => buildSingleFileFormData(forFile, { rotation }),
           concurrency: LIGHT_BATCH_CONCURRENCY,
           operation: 'rotated',

@@ -13,7 +13,7 @@ const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.
 type PptxToImagesArgs = { file: File; format: string; dpi: number; pages: string }
 
 const pptxToImagesSubmitter = ({ file, format, dpi, pages }: PptxToImagesArgs) =>
-  submitJob('/api/office/pptx-to-images', buildSingleFileFormData(file, { format, dpi, pages }))
+  submitJob('/api/v1/office/pptx-to-images', buildSingleFileFormData(file, { format, dpi, pages }))
 
 export default function PptxToImagesPage() {
   const [file, setFile] = useState<File | null>(null)

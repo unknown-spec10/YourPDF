@@ -16,7 +16,7 @@ import { useObjectUrl } from '@/hooks/useObjectUrl'
 type OcrArgs = { file: File; language: string; preprocess: boolean }
 
 const ocrSubmitter = ({ file, language, preprocess }: OcrArgs) =>
-  submitJob('/api/ocr', buildSingleFileFormData(file, { language, preprocess }))
+  submitJob('/api/v1/ocr', buildSingleFileFormData(file, { language, preprocess }))
 
 export default function OcrPage() {
   const [file, setFile] = useState<File | null>(null)
@@ -51,7 +51,7 @@ export default function OcrPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/ocr',
+          endpoint: '/api/v1/ocr',
           buildFormData: (forFile) =>
             buildSingleFileFormData(forFile, { language, preprocess }),
           concurrency: BATCH_CONCURRENCY,

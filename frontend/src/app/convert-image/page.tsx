@@ -15,7 +15,7 @@ type ConvertImageArgs = { file: File; target_format: ImageFormat; render_width?:
 
 const convertImageSubmitter = ({ file, target_format, render_width }: ConvertImageArgs) =>
   submitJob(
-    '/api/image/convert',
+    '/api/v1/image/convert',
     buildSingleFileFormData(
       file,
       render_width ? { target_format, render_width } : { target_format },

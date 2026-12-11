@@ -79,7 +79,7 @@ describe('OCR page language selection', () => {
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/ocr')
+    expect(endpoint).toBe('/api/v1/ocr')
     expect((form as FormData).get('language')).toBe('eng+hin')
     expect((form as FormData).get('preprocess')).toBe('true')
 

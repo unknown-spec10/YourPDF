@@ -15,7 +15,7 @@ const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingm
 type DocxToImagesArgs = { file: File; format: string; dpi: number; pages: string }
 
 const docxToImagesSubmitter = ({ file, format, dpi, pages }: DocxToImagesArgs) =>
-  submitJob('/api/office/docx-to-images', buildSingleFileFormData(file, { format, dpi, pages }))
+  submitJob('/api/v1/office/docx-to-images', buildSingleFileFormData(file, { format, dpi, pages }))
 
 
 function DocxHtmlPreview({ file, caption }: { file: File; caption: string }) {

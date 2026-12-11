@@ -22,7 +22,7 @@ const resizeImageSubmitter = ({ file, mode, width, height, maintain_aspect, perc
     if (width) params.width = width
     if (height) params.height = height
   }
-  return submitJob('/api/image/resize', buildSingleFileFormData(file, params))
+  return submitJob('/api/v1/image/resize', buildSingleFileFormData(file, params))
 }
 
 export default function ResizeImagePage() {

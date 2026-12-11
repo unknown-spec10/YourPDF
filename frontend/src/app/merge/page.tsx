@@ -18,7 +18,7 @@ import { PREVIEW_TILE_LIMIT, PreviewOverflowTile } from '@/components/tool/Previ
 type MergeArgs = { files: File[]; plan?: string }
 
 const mergeSubmitter = ({ files, plan }: MergeArgs) =>
-  submitJob('/api/merge', buildMultiFileFormData(files, plan ? { plan } : undefined))
+  submitJob('/api/v1/merge', buildMultiFileFormData(files, plan ? { plan } : undefined))
 
 type MergeMode = 'simple' | 'custom'
 

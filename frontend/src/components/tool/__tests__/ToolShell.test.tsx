@@ -80,7 +80,7 @@ function renderShell(overrides: Partial<Parameters<typeof ToolShell>[0]> = {}) {
       errorTitle="Failed"
       supportsBatch
       batch={{
-        endpoint: '/api/compress',
+        endpoint: '/api/v1/compress',
         buildFormData: (file) => {
           const form = new FormData()
           form.append('file', file)

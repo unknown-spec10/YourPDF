@@ -21,7 +21,7 @@ import { formatPages } from '@/lib/format'
 type OrganizeArgs = { file: File; page_order: string }
 
 const organizeSubmitter = ({ file, page_order }: OrganizeArgs) =>
-  submitJob('/api/organize', buildSingleFileFormData(file, { page_order }))
+  submitJob('/api/v1/organize', buildSingleFileFormData(file, { page_order }))
 
 export default function OrganizePage() {
   const [file, setFile] = useState<File | null>(null)

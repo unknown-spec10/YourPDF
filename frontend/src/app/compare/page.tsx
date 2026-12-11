@@ -296,7 +296,7 @@ export default function ComparePage() {
       setNotice(null)
       try {
         const response = await submitJob(
-          '/api/compare/text',
+          '/api/v1/compare/text',
           buildTextForm(fileA, fileB, offset),
         )
         if (!response.ok) {
@@ -409,7 +409,7 @@ export default function ComparePage() {
     form.append('page_a', String(pageA))
     form.append('page_b', String(pageB))
 
-    void submitJob('/api/compare/visual', form, controller.signal)
+    void submitJob('/api/v1/compare/visual', form, controller.signal)
       .then(async (response) => {
         if (!response.ok) throw new Error(await errorMessageFor(response))
         const blob = await response.blob()

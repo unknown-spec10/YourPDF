@@ -21,7 +21,7 @@ import { formatPages, pluralize } from '@/lib/format'
 type SplitArgs = { file: File; mode: string; pages_spec: string }
 
 const splitSubmitter = ({ file, mode, pages_spec }: SplitArgs) =>
-  submitJob('/api/split', buildSingleFileFormData(file, { mode, pages_spec }))
+  submitJob('/api/v1/split', buildSingleFileFormData(file, { mode, pages_spec }))
 
 export default function SplitPage() {
   const [file, setFile] = useState<File | null>(null)

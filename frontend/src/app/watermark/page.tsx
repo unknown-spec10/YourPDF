@@ -30,7 +30,7 @@ const WATERMARK_PAGE_WIDTH_PT = 612
 const previewFontSize = (pt: number) => `${((pt / WATERMARK_PAGE_WIDTH_PT) * 100).toFixed(3)}cqw`
 
 const watermarkSubmitter = ({ file, text, color, opacity, rotation, font_size, pages }: WatermarkArgs) =>
-  submitJob('/api/watermark', buildSingleFileFormData(file, { text, color, opacity, rotation, font_size, pages }))
+  submitJob('/api/v1/watermark', buildSingleFileFormData(file, { text, color, opacity, rotation, font_size, pages }))
 
 export default function WatermarkPage() {
   const [file, setFile] = useState<File | null>(null)
@@ -113,7 +113,7 @@ export default function WatermarkPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/watermark',
+          endpoint: '/api/v1/watermark',
           buildFormData: (forFile) =>
             buildSingleFileFormData(forFile, {
               text,

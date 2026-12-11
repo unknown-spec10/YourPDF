@@ -15,7 +15,7 @@ import { stashFile } from '@/lib/handoff'
 type ExtractTextArgs = { file: File; export_txt: boolean }
 
 const extractTextSubmitter = ({ file, export_txt }: ExtractTextArgs) =>
-  submitJob('/api/extract-text', buildSingleFileFormData(file, { export_txt }))
+  submitJob('/api/v1/extract-text', buildSingleFileFormData(file, { export_txt }))
 
 const HIGHLIGHT_LIMIT = 200
 const NO_TEXT_SENTINEL = 'No text could be extracted from this document.'

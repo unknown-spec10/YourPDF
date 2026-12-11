@@ -34,6 +34,130 @@ def _page_number(text: str) -> int:
     return int(value)
 
 
+def _parse_page_range_spec(
+    pages: str,
+    total_pages: int,
+    *,
+    file_index: int | None = None,
+    allow_open_start: bool = False,
+    enforce_page_cap: bool = True,
+    empty_detail: str | None = None,
+) -> list[int]:
+    """Parse a 1-based page-range specification into zero-based page indices.
+
+    Shared core for ``parse_page_selection``, ``_parse_merge_pages_spec``, and
+    ``_parse_watermark_pages``.
+    """
+    context = f" for file index {file_index}" if file_index is not None else ""
+    if not isinstance(pages, str):
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"Invalid pages specification{context}: "
+            "must be a string like '1-3, 5' or 'all'.",
+        )
+    s = pages.strip()
+    if not s:
+        empty_msg = (
+            empty_detail
+            if empty_detail is not None
+            else "no pages selected. Expected formats like '1-3', '5', '3-' or 'all'."
+        )
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"Invalid pages specification{context}: {empty_msg}",
+        )
+    if s.lower() == "all":
+        return list(range(total_pages))
+
+    result: list[int] = []
+    for part in s.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        is_range = "-" in part and (allow_open_start or not part.startswith("-"))
+        if is_range:
+            if part.count("-") != 1:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}'{context}: could not parse range "
+                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
+                )
+            start_str, end_str = part.split("-", 1)
+            start_str = start_str.strip()
+            end_str = end_str.strip()
+            if not start_str and not end_str:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}'{context}: could not parse range "
+                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
+                )
+            try:
+                start = 1 if not start_str else _page_number(start_str)
+                end = total_pages if not end_str else _page_number(end_str)
+            except ValueError:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}'{context}: could not parse range "
+                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
+                )
+            if start < 1 or end < 1:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}'{context}: page numbers must be >= 1.",
+                )
+            if start > end:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}'{context}: start page {start} exceeds "
+                    f"end page {end} in range '{part}'.",
+                )
+            for p in range(start, end + 1):
+                if p < 1 or p > total_pages:
+                    raise InvalidRequest(
+                        status_code=400,
+                        detail=f"Page {p} out of range{context}: file has {total_pages} pages.",
+                    )
+                result.append(p - 1)
+        else:
+            try:
+                p = _page_number(part)
+            except ValueError:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}'{context}: could not parse '{part}'. "
+                    "Expected formats like '1-3', '5', '3-' or 'all'.",
+                )
+            if p < 1:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}'{context}: page numbers must be >= 1.",
+                )
+            if p > total_pages:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Page {p} out of range{context}: file has {total_pages} pages.",
+                )
+            result.append(p - 1)
+    if not result:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"Invalid pages specification '{pages}'{context}: no pages selected. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        )
+    if enforce_page_cap:
+        # One selection may not name more pages than the largest document the service accepts.
+        # Without this, a ~200 KB 'pages'/'page_order' field could request a 100,000-page output
+        # from a 2 KB upload and pin the request thread for minutes.
+        cap = source_page_cap()
+        if cap > 0 and len(result) > cap:
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"This selection names {len(result)} pages in total; the limit is "
+                f"{cap} per request.",
+            )
+    return result
+
+
 def parse_page_selection(pages: str, total_pages: int) -> list[int]:
     """Parse a 1-based page selection into zero-based indices.
 
@@ -45,108 +169,12 @@ def parse_page_selection(pages: str, total_pages: int) -> list[int]:
     Every malformed token raises ``InvalidRequest`` (400) with an
     actionable detail rather than leaking a bare ``ValueError``.
     """
-    if not isinstance(pages, str):
-        raise InvalidRequest(
-            status_code=400,
-            detail="Invalid pages specification: must be a string like '1-3, 5' or 'all'.",
-        )
-    s = pages.strip()
-    if not s:
-        raise InvalidRequest(
-            status_code=400,
-            detail="Invalid pages specification: no pages selected. "
-            "Expected formats like '1-3', '5', '3-' or 'all'.",
-        )
-    if s.lower() == "all":
-        return list(range(total_pages))
-
-    result: list[int] = []
-    for part in s.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        # A leading '-' is a negative page number, not an open-start range.
-        # The only open end this grammar supports is the trailing `3-`.
-        if "-" in part and not part.startswith("-"):
-            if part.count("-") != 1:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': could not parse range "
-                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            start_str, end_str = part.split("-", 1)
-            start_str = start_str.strip()
-            end_str = end_str.strip()
-            if not start_str and not end_str:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': could not parse range "
-                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            try:
-                start = 1 if not start_str else _page_number(start_str)
-                end = total_pages if not end_str else _page_number(end_str)
-            except ValueError:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': could not parse range "
-                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            if start < 1 or end < 1:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': page numbers must be >= 1.",
-                )
-            if start > end:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': start page {start} exceeds "
-                    f"end page {end} in range '{part}'.",
-                )
-            for p in range(start, end + 1):
-                if p > total_pages:
-                    raise InvalidRequest(
-                        status_code=400,
-                        detail=f"Page {p} out of range: file has {total_pages} pages.",
-                    )
-                result.append(p - 1)
-        else:
-            try:
-                p = _page_number(part)
-            except ValueError:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': could not parse '{part}'. "
-                    "Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            if p < 1:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': page numbers must be >= 1.",
-                )
-            if p > total_pages:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Page {p} out of range: file has {total_pages} pages.",
-                )
-            result.append(p - 1)
-    if not result:
-        raise InvalidRequest(
-            status_code=400,
-            detail=f"Invalid pages specification '{pages}': no pages selected. "
-            "Expected formats like '1-3', '5', '3-' or 'all'.",
-        )
-    # One selection may not name more pages than the largest document the service accepts.
-    # Without this, a ~200 KB 'pages'/'page_order' field could request a 100,000-page output
-    # from a 2 KB upload and pin the request thread for minutes.
-    cap = source_page_cap()
-    if cap > 0 and len(result) > cap:
-        raise InvalidRequest(
-            status_code=400,
-            detail=f"This selection names {len(result)} pages in total; the limit is "
-            f"{cap} per request.",
-        )
-    return result
+    return _parse_page_range_spec(
+        pages,
+        total_pages,
+        allow_open_start=False,
+        enforce_page_cap=True,
+    )
 
 
 def _parse_merge_plan(plan, num_files: int) -> list | None:
@@ -237,105 +265,15 @@ def _parse_merge_pages_spec(pages_spec: str, total_pages: int, file_index: int) 
     open-ended ranges (``3-`` means 3 to end). Raises ``InvalidRequest`` 400
     for unparsable input or page numbers beyond ``total_pages``.
     """
-    if not isinstance(pages_spec, str):
-        raise InvalidRequest(
-            status_code=400,
-            detail=f"Invalid pages specification for file index {file_index}: "
-            "must be a string like '1-3, 5' or 'all'.",
-        )
-    s = pages_spec.strip()
-    if not s:
-        raise InvalidRequest(
-            status_code=400,
-            detail=f"Invalid pages specification for file index {file_index}: "
-            "pages string must not be empty.",
-        )
-    if s.lower() == "all":
-        return list(range(total_pages))
-    pages: list[int] = []
-    for part in s.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        if "-" in part:
-            if part.count("-") != 1:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages_spec}' for file index "
-                    f"{file_index}: could not parse range '{part}'. "
-                    "Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            start_str, end_str = part.split("-", 1)
-            start_str = start_str.strip()
-            end_str = end_str.strip()
-            if not start_str and not end_str:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages_spec}' for file index "
-                    f"{file_index}: could not parse range '{part}'. "
-                    "Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            try:
-                start = 1 if not start_str else _page_number(start_str)
-                end = total_pages if not end_str else _page_number(end_str)
-            except ValueError:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages_spec}' for file index "
-                    f"{file_index}: could not parse range '{part}'. "
-                    "Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            if start < 1 or end < 1:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages_spec}' for file index "
-                    f"{file_index}: page numbers must be >= 1.",
-                )
-            if start > end:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages_spec}' for file index "
-                    f"{file_index}: start page {start} exceeds end page {end} in range '{part}'.",
-                )
-            for p in range(start, end + 1):
-                if p < 1 or p > total_pages:
-                    raise InvalidRequest(
-                        status_code=400,
-                        detail=f"Page {p} out of range for file index {file_index}: "
-                        f"file has {total_pages} pages.",
-                    )
-                pages.append(p - 1)
-        else:
-            try:
-                p = _page_number(part)
-            except ValueError:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages_spec}' for file index "
-                    f"{file_index}: could not parse '{part}'. "
-                    "Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            if p < 1:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages_spec}' for file index "
-                    f"{file_index}: page numbers must be >= 1.",
-                )
-            if p > total_pages:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Page {p} out of range for file index {file_index}: "
-                    f"file has {total_pages} pages.",
-                )
-            pages.append(p - 1)
-    if not pages:
-        raise InvalidRequest(
-            status_code=400,
-            detail=f"Invalid pages specification '{pages_spec}' for file index "
-            f"{file_index}: no pages selected. "
-            "Expected formats like '1-3', '5', '3-' or 'all'.",
-        )
-    return pages
+    return _parse_page_range_spec(
+        pages_spec,
+        total_pages,
+        file_index=file_index,
+        allow_open_start=True,
+        enforce_page_cap=False,
+        empty_detail="pages string must not be empty.",
+    )
+
 
 def _parse_watermark_pages(pages: str, total_pages: int) -> list[int]:
     """Parse a 1-based pages string into zero-based page indices.
@@ -345,102 +283,9 @@ def _parse_watermark_pages(pages: str, total_pages: int) -> list[int]:
     Raises ``InvalidRequest`` 400 for unparsable input, empty selection,
     or page numbers beyond ``total_pages``.
     """
-    if not isinstance(pages, str):
-        raise InvalidRequest(
-            status_code=400,
-            detail="Invalid pages specification: must be a string like '1-3, 5' or 'all'.",
-        )
-    s = pages.strip()
-    if not s:
-        raise InvalidRequest(
-            status_code=400,
-            detail="Invalid pages specification: no pages selected. "
-            "Expected formats like '1-3', '5', '3-' or 'all'.",
-        )
-    if s.lower() == "all":
-        return list(range(total_pages))
-    result: list[int] = []
-    for part in s.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        if "-" in part:
-            if part.count("-") != 1:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': could not parse range '{part}'. "
-                    "Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            start_str, end_str = part.split("-", 1)
-            start_str = start_str.strip()
-            end_str = end_str.strip()
-            if not start_str and not end_str:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': could not parse range '{part}'. "
-                    "Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            try:
-                start = 1 if not start_str else _page_number(start_str)
-                end = total_pages if not end_str else _page_number(end_str)
-            except ValueError:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': could not parse range '{part}'. "
-                    "Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            if start < 1 or end < 1:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': page numbers must be >= 1.",
-                )
-            if start > end:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': start page {start} exceeds "
-                    f"end page {end} in range '{part}'.",
-                )
-            for p in range(start, end + 1):
-                if p < 1 or p > total_pages:
-                    raise InvalidRequest(
-                        status_code=400,
-                        detail=f"Page {p} out of range: file has {total_pages} pages.",
-                    )
-                result.append(p - 1)
-        else:
-            try:
-                p = _page_number(part)
-            except ValueError:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': could not parse '{part}'. "
-                    "Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            if p < 1:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': page numbers must be >= 1.",
-                )
-            if p > total_pages:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Page {p} out of range: file has {total_pages} pages.",
-                )
-            result.append(p - 1)
-    if not result:
-        raise InvalidRequest(
-            status_code=400,
-            detail=f"Invalid pages specification '{pages}': no pages selected. "
-            "Expected formats like '1-3', '5', '3-' or 'all'.",
-        )
-    # One selection may not name more pages than the largest document the service accepts.
-    # Without this, a ~200 KB 'pages'/'page_order' field could request a 100,000-page output
-    # from a 2 KB upload and pin the request thread for minutes.
-    cap = source_page_cap()
-    if cap > 0 and len(result) > cap:
-        raise InvalidRequest(
-            status_code=400,
-            detail=f"This selection names {len(result)} pages in total; the limit is "
-            f"{cap} per request.",
-        )
-    return result
+    return _parse_page_range_spec(
+        pages,
+        total_pages,
+        allow_open_start=True,
+        enforce_page_cap=True,
+    )

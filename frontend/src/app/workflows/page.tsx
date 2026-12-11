@@ -757,7 +757,7 @@ export default function WorkflowsPage() {
       <div className="flex h-14 w-14 items-center justify-center rounded-full bg-success-subtle text-success">
         <Download className="h-7 w-7" />
       </div>
-      <h3 className="mt-4 text-xl font-bold">Workflow complete</h3>
+      <h2 className="mt-4 text-xl font-bold">Workflow complete</h2>
       <p className="mt-1 max-w-md text-xs text-muted">
         The final PDF is ready. Download it and check the result before sharing.
       </p>

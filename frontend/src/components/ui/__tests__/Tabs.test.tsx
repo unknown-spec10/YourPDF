@@ -42,6 +42,11 @@ describe('Tabs', () => {
     expect(panel).toHaveTextContent('First content')
     expect(panel).toHaveAttribute('aria-labelledby', first.id)
     expect(first).toHaveAttribute('aria-controls', panel.id)
+    // Inactive tabs must not dangle aria-controls at unmounted panels, and the
+    // panel itself is not a tab stop by default (content is focusable).
+    expect(second).not.toHaveAttribute('aria-controls')
+    expect(third).not.toHaveAttribute('aria-controls')
+    expect(panel).not.toHaveAttribute('tabindex')
   })
 
   it('supports ArrowRight, ArrowLeft, Home, and End keyboard navigation with wrapping', () => {

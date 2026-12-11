@@ -129,7 +129,7 @@ export default function ExtractTextPage() {
           <div className="min-w-0 rounded-xl border border-card-border bg-surface shadow-sm overflow-hidden">
             <div className="flex items-center justify-between gap-3 min-w-0 px-3.5 sm:px-4 py-3 border-b border-border">
               <div className="min-w-0">
-                <h3 className="text-[13px] font-semibold truncate">Extracted Content</h3>
+                <h2 className="text-[13px] font-semibold truncate">Extracted Content</h2>
                 <p className="text-[11px] font-mono tabular-nums text-muted mt-0.5">
                   {wordCount.toLocaleString()} words &bull; {charCount.toLocaleString()} characters
                 </p>

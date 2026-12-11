@@ -184,7 +184,13 @@ export default function Navbar() {
             type="button"
             onClick={toggleTheme}
             className="flex h-9 w-9 items-center justify-center rounded-lg text-muted transition-colors duration-150 hover:bg-surface-2 hover:text-foreground cursor-pointer"
-            aria-label="Toggle theme"
+            aria-label={
+              mounted
+                ? theme === 'dark'
+                  ? 'Dark theme on. Switch to light theme'
+                  : 'Light theme on. Switch to dark theme'
+                : 'Toggle theme'
+            }
             aria-pressed={mounted ? theme === 'dark' : undefined}
           >
             {mounted && theme === 'dark' ? (
@@ -202,7 +208,7 @@ export default function Navbar() {
             className="flex h-9 w-9 items-center justify-center rounded-lg text-muted transition-colors duration-150 hover:bg-surface-2 hover:text-foreground cursor-pointer md:hidden"
             aria-label="Toggle mobile menu"
             aria-expanded={isMobileMenuOpen}
-            aria-controls="mobile-nav-panel"
+            aria-controls={isMobileMenuOpen ? 'mobile-nav-panel' : undefined}
           >
             {isMobileMenuOpen ? (
               <X className="h-5 w-5" aria-hidden="true" />

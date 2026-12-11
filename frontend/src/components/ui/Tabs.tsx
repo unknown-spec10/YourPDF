@@ -121,7 +121,9 @@ export function Tab({ value, onClick, children, ...props }: TabProps) {
       role="tab"
       id={tabId(value)}
       aria-selected={isSelected}
-      aria-controls={panelId(value)}
+      // Inactive panels are unmounted (unless forceMount), so only the selected
+      // tab may reference its panel — otherwise aria-controls dangles.
+      aria-controls={isSelected ? panelId(value) : undefined}
       tabIndex={isSelected ? 0 : -1}
       data-tab-value={value}
       onClick={(event) => {
@@ -146,7 +148,11 @@ export interface TabPanelProps extends HTMLAttributes<HTMLDivElement> {
 export function TabPanel({
   value,
   forceMount = false,
-  tabIndex = 0,
+  // No default tabIndex: panel content in this app always contains focusable
+  // elements, so a tabbable panel would be an invisible extra tab stop (APG
+  // recommends panel tabIndex=0 only when the panel has no focusable content).
+  // Callers with static panels can still pass tabIndex={0} explicitly.
+  tabIndex,
   children,
   ...props
 }: TabPanelProps) {

@@ -5,6 +5,7 @@ import DOMPurify from 'dompurify'
 import { FileCode2, Globe, UploadCloud } from 'lucide-react'
 import { marked } from 'marked'
 
+import ErrorBoundary from '@/components/ErrorBoundary'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -148,6 +149,34 @@ function pausedPreview(): string {
   return `<!doctype html><html><head>${PREVIEW_CSP}<style>${PREVIEW_CSS}</style></head><body><p style="color:#57606a">Preview paused for documents over 500 KB. Export still renders the full document.</p></body></html>`
 }
 
+function LiveHtmlPreview({
+  content,
+  contentBytes,
+  mode,
+}: {
+  content: string
+  contentBytes: number
+  mode: Mode
+}) {
+  const previewDoc = useMemo(
+    () =>
+      contentBytes > PREVIEW_MAX_BYTES
+        ? pausedPreview()
+        : buildPreview(content, mode),
+    [contentBytes, content, mode],
+  )
+
+  return (
+    <iframe
+      title="Live preview"
+      sandbox=""
+      data-scrollable-preview
+      srcDoc={previewDoc}
+      className="min-h-[420px] w-full flex-1 border-0 bg-white"
+    />
+  )
+}
+
 export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
   const isMarkdown = mode === 'markdown'
   const [content, setContent] = useState('')
@@ -192,13 +221,6 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
   const wordCount = useMemo(
     () => (deferredContent.trim() ? deferredContent.trim().split(/\s+/).length : 0),
     [deferredContent],
-  )
-  const previewDoc = useMemo(
-    () =>
-      contentBytes > PREVIEW_MAX_BYTES
-        ? pausedPreview()
-        : buildPreview(deferredContent, mode),
-    [contentBytes, deferredContent, mode],
   )
 
   // ToolShell is file-oriented; this synthetic File keeps its workspace open while the
@@ -422,13 +444,19 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
             </span>
             <span className="text-[10px] text-muted">sandboxed · scripts off</span>
           </div>
-          <iframe
-            title="Live preview"
-            sandbox=""
-            data-scrollable-preview
-            srcDoc={previewDoc}
-            className="min-h-[420px] w-full flex-1 border-0 bg-white"
-          />
+          <ErrorBoundary
+            resetKeys={[deferredContent, mode]}
+            fallbackTitle="Preview could not render"
+            fallbackDescription="This document could not be previewed in your browser, but your editor content is still ready to export."
+            fallbackNote="Click Export PDF on the left to continue without preview."
+            fallbackClassName="min-h-[420px] flex-1"
+          >
+            <LiveHtmlPreview
+              content={deferredContent}
+              contentBytes={contentBytes}
+              mode={mode}
+            />
+          </ErrorBoundary>
         </div>
       </div>
 

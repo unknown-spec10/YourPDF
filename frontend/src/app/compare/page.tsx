@@ -18,6 +18,7 @@ import {
 
 import PdfBeforeAfter from '@/components/compare/PdfBeforeAfter'
 import DropZone from '@/components/DropZone'
+import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import ToolHeader from '@/components/tool/ToolHeader'
@@ -708,61 +709,68 @@ export default function ComparePage() {
                 ref={scrollerRef}
                 className="max-h-[68vh] overflow-x-hidden overflow-y-auto rounded-xl border border-card-border bg-surface-2/40 p-2"
               >
-                <div className="flex flex-col gap-2">
-                  {pairs.map((pair, index) => (
-                    <div
-                      key={`${index}-${pair.page_a}-${pair.page_b}`}
-                      data-pair-index={index}
-                      onClick={() => setActivePair(index)}
-                      className={`grid grid-cols-2 gap-2 rounded-lg p-1 transition-shadow ${
-                        index === activePair ? 'ring-2 ring-ring' : ''
-                      }`}
-                    >
-                      <div className="min-w-0 overflow-x-auto">
-                        {pair.page_a != null ? (
-                          documentA.doc ? (
-                            <PdfPageCanvas
-                              doc={documentA.doc}
-                              pageIndex={pair.page_a}
-                              scale={zoom}
-                              mode="idle"
-                              renderOverlay={renderOverlayA}
-                            />
+                <ErrorBoundary
+                  resetKeys={[fileA, fileB, activePair, mode, zoom]}
+                  fallbackTitle="Preview could not render"
+                  fallbackDescription="The side-by-side PDF preview could not render in your browser."
+                  fallbackNote="You can retry the preview or switch to Visual Diff for server-rendered pages."
+                >
+                  <div className="flex flex-col gap-2">
+                    {pairs.map((pair, index) => (
+                      <div
+                        key={`${index}-${pair.page_a}-${pair.page_b}`}
+                        data-pair-index={index}
+                        onClick={() => setActivePair(index)}
+                        className={`grid grid-cols-2 gap-2 rounded-lg p-1 transition-shadow ${
+                          index === activePair ? 'ring-2 ring-ring' : ''
+                        }`}
+                      >
+                        <div className="min-w-0 overflow-x-auto">
+                          {pair.page_a != null ? (
+                            documentA.doc ? (
+                              <PdfPageCanvas
+                                doc={documentA.doc}
+                                pageIndex={pair.page_a}
+                                scale={zoom}
+                                mode="idle"
+                                renderOverlay={renderOverlayA}
+                              />
+                            ) : (
+                              <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                                Loading original PDF…
+                              </div>
+                            )
                           ) : (
-                            <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
-                              Loading original PDF…
+                            <div className="mb-4 flex h-full min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                              Page exists only in the Modified PDF
                             </div>
-                          )
-                        ) : (
-                          <div className="mb-4 flex h-full min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
-                            Page exists only in the Modified PDF
-                          </div>
-                        )}
-                      </div>
-                      <div className="min-w-0 overflow-x-auto">
-                        {pair.page_b != null ? (
-                          documentB.doc ? (
-                            <PdfPageCanvas
-                              doc={documentB.doc}
-                              pageIndex={pair.page_b}
-                              scale={zoom}
-                              mode="idle"
-                              renderOverlay={renderOverlayB}
-                            />
+                          )}
+                        </div>
+                        <div className="min-w-0 overflow-x-auto">
+                          {pair.page_b != null ? (
+                            documentB.doc ? (
+                              <PdfPageCanvas
+                                doc={documentB.doc}
+                                pageIndex={pair.page_b}
+                                scale={zoom}
+                                mode="idle"
+                                renderOverlay={renderOverlayB}
+                              />
+                            ) : (
+                              <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                                Loading modified PDF…
+                              </div>
+                            )
                           ) : (
-                            <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
-                              Loading modified PDF…
+                            <div className="mb-4 flex h-full min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                              Page exists only in the Original PDF
                             </div>
-                          )
-                        ) : (
-                          <div className="mb-4 flex h-full min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
-                            Page exists only in the Original PDF
-                          </div>
-                        )}
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                </ErrorBoundary>
               </div>
               {documentA.error && (
                 <p className="mt-2 text-xs text-danger">Original PDF: {documentA.error}</p>
@@ -822,15 +830,22 @@ export default function ComparePage() {
           ) : (
             <div className="min-w-0 rounded-xl border border-card-border bg-surface p-3 shadow-sm">
               {fileA && fileB && active ? (
-                <PdfBeforeAfter
-                  beforeFile={fileA}
-                  afterBlob={fileB}
-                  beforeLabel="Original"
-                  afterLabel="Modified"
-                  ariaLabel="Original and modified page comparison"
-                  pageA={active.page_a}
-                  pageB={active.page_b}
-                />
+                <ErrorBoundary
+                  resetKeys={[fileA, fileB, activePair, mode]}
+                  fallbackTitle="Slider preview could not render"
+                  fallbackDescription="This page comparison could not render in your browser."
+                  fallbackNote="You can retry the preview or switch to Visual Diff for server-rendered pages."
+                >
+                  <PdfBeforeAfter
+                    beforeFile={fileA}
+                    afterBlob={fileB}
+                    beforeLabel="Original"
+                    afterLabel="Modified"
+                    ariaLabel="Original and modified page comparison"
+                    pageA={active.page_a}
+                    pageB={active.page_b}
+                  />
+                </ErrorBoundary>
               ) : (
                 <p className="px-4 py-10 text-center text-xs text-muted">
                   Choose a page pair to compare.

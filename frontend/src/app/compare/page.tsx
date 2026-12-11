@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import {
-  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   FileText,
@@ -20,7 +19,8 @@ import PdfBeforeAfter from '@/components/compare/PdfBeforeAfter'
 import DropZone from '@/components/DropZone'
 import FilePickerButton from '@/components/FilePickerButton'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
-import ToolHeader from '@/components/tool/ToolHeader'
+import AlertBanner from '@/components/tool/AlertBanner'
+import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { errorMessageFor } from '@/lib/job-errors'
 import { submitJob } from '@/lib/api'
 import { clearHandoff, takeFile } from '@/lib/handoff'
@@ -226,7 +226,8 @@ export default function ComparePage() {
         {(diffsA.get(pageIndex) ?? []).map((rect, index) => (
           <div
             key={index}
-            className="absolute border-[1.5px] border-removed bg-removed"
+            data-diff-kind="removed"
+            className="diff-removed-overlay pointer-events-none absolute rounded-[2px] border-[1.5px] border-dashed border-removed-border bg-removed"
             style={rectStyle(rect)}
           />
         ))}
@@ -241,7 +242,8 @@ export default function ComparePage() {
         {(diffsB.get(pageIndex) ?? []).map((rect, index) => (
           <div
             key={index}
-            className="absolute border-[1.5px] border-added bg-added"
+            data-diff-kind="added"
+            className="diff-added-overlay pointer-events-none absolute rounded-[2px] border-[1.5px] border-solid border-added-border bg-added"
             style={rectStyle(rect)}
           />
         ))}
@@ -471,16 +473,13 @@ export default function ComparePage() {
     : ''
 
   return (
-    <div
-      className={`mx-auto w-full min-w-0 flex-1 px-4 py-6 sm:px-6 sm:py-10 ${
-        result ? 'max-w-[1600px]' : 'max-w-3xl'
-      }`}
+    <ToolPageLayout
+      icon={<GitCompareArrows className="h-5 w-5" />}
+      title="Compare PDF"
+      subtitle="See exactly which words and pixels changed between two versions of a PDF."
+      active={Boolean(result)}
+      idleMaxWidth="max-w-3xl"
     >
-      <ToolHeader
-        icon={<GitCompareArrows className="h-5 w-5" />}
-        title="Compare PDF"
-        subtitle="See exactly which words and pixels changed between two versions of a PDF."
-      />
 
       {!result && (
         <div className="flex flex-col gap-4">
@@ -526,21 +525,13 @@ export default function ComparePage() {
           )}
 
           {overBudget && (
-            <p className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>
-                These files total {formatBytes(totalSize)}, over the {MAX_TOTAL_UPLOAD_MB} MB
-                limit for one request. Use smaller versions or split the documents.
-              </span>
-            </p>
+            <AlertBanner tone="danger">
+              These files total {formatBytes(totalSize)}, over the {MAX_TOTAL_UPLOAD_MB} MB
+              limit for one request. Use smaller versions or split the documents.
+            </AlertBanner>
           )}
 
-          {error && (
-            <p className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{error}</span>
-            </p>
-          )}
+          {error && <AlertBanner tone="danger">{error}</AlertBanner>}
 
           <button
             type="button"
@@ -563,11 +554,23 @@ export default function ComparePage() {
       )}
 
       {result && (
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-card-border bg-surface px-3 py-2 shadow-sm">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-              <span className="font-semibold text-success">+{result.summary.added} added</span>
-              <span className="font-semibold text-danger">-{result.summary.removed} removed</span>
+        <div className="flex min-h-0 flex-1 flex-col gap-3">
+          <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-xl border border-card-border bg-surface px-3 py-2 shadow-sm">
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-success">
+                <span
+                  aria-hidden="true"
+                  className="diff-added-swatch inline-block h-3.5 w-3.5 shrink-0 rounded-[2px] border border-solid border-added-border bg-added"
+                />
+                <span>+{result.summary.added} added</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-semibold text-danger">
+                <span
+                  aria-hidden="true"
+                  className="diff-removed-swatch inline-block h-3.5 w-3.5 shrink-0 rounded-[2px] border border-dashed border-removed-border bg-removed"
+                />
+                <span>-{result.summary.removed} removed</span>
+              </span>
               {result.summary.inserted_pages > 0 && (
                 <span className="text-muted">
                   {result.summary.inserted_pages} inserted page
@@ -608,7 +611,7 @@ export default function ComparePage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             <div className="flex gap-1 rounded-xl border border-border bg-surface p-1">
               <button
                 type="button"
@@ -685,28 +688,26 @@ export default function ComparePage() {
           </div>
 
           {recommendedVisual && mode === 'visual' && (
-            <p className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-xs font-medium text-warning">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>Scanned PDF detected — switched to Visual Diff.</span>
-            </p>
+            <AlertBanner tone="warning" className="shrink-0">
+              Scanned PDF detected — switched to Visual Diff.
+            </AlertBanner>
           )}
 
           {jobNotice && (
-            <p className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-xs font-medium text-warning">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{jobNotice}</span>
-            </p>
+            <AlertBanner tone="warning" className="shrink-0">
+              {jobNotice}
+            </AlertBanner>
           )}
 
           {mode === 'text' ? (
-            <div className="min-w-0">
-              <div className="mb-2 grid grid-cols-2 gap-2 text-[11px] font-semibold">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <div className="mb-2 grid shrink-0 grid-cols-2 gap-2 text-[11px] font-semibold">
                 <span className="truncate text-muted">Original · {fileA?.name}</span>
                 <span className="truncate text-muted">Modified · {fileB?.name}</span>
               </div>
               <div
                 ref={scrollerRef}
-                className="max-h-[68vh] overflow-x-hidden overflow-y-auto rounded-xl border border-card-border bg-surface-2/40 p-2"
+                className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-xl border border-card-border bg-surface-2/40 p-2"
               >
                 <div className="flex flex-col gap-2">
                   {pairs.map((pair, index) => (
@@ -765,14 +766,14 @@ export default function ComparePage() {
                 </div>
               </div>
               {documentA.error && (
-                <p className="mt-2 text-xs text-danger">Original PDF: {documentA.error}</p>
+                <p className="mt-2 shrink-0 text-xs text-danger">Original PDF: {documentA.error}</p>
               )}
               {documentB.error && (
-                <p className="mt-2 text-xs text-danger">Modified PDF: {documentB.error}</p>
+                <p className="mt-2 shrink-0 text-xs text-danger">Modified PDF: {documentB.error}</p>
               )}
             </div>
           ) : mode === 'visual' ? (
-            <div className="min-w-0 rounded-xl border border-card-border bg-surface p-3 shadow-sm">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col rounded-xl border border-card-border bg-surface p-3 shadow-sm">
               {active == null || active.page_a == null || active.page_b == null ? (
                 <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
                   <p className="text-sm font-semibold">Visual Diff needs a page on both sides</p>
@@ -799,8 +800,8 @@ export default function ComparePage() {
                   <p className="max-w-md text-xs text-muted">{visualError}</p>
                 </div>
               ) : visual ? (
-                <div>
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex min-h-0 flex-1 flex-col">
+                  <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 text-[11px]">
                     <span className="text-muted">
                       Original p{active.page_a + 1} vs Modified p{active.page_b + 1}
                     </span>
@@ -808,7 +809,7 @@ export default function ComparePage() {
                       {visual.percent.toFixed(2)}% changed
                     </span>
                   </div>
-                  <div className="max-h-[66vh] overflow-auto rounded-lg border border-border bg-white">
+                  <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-white">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={visual.url}
@@ -820,7 +821,7 @@ export default function ComparePage() {
               ) : null}
             </div>
           ) : (
-            <div className="min-w-0 rounded-xl border border-card-border bg-surface p-3 shadow-sm">
+            <div className="min-h-0 min-w-0 flex-1 overflow-y-auto rounded-xl border border-card-border bg-surface p-3 shadow-sm">
               {fileA && fileB && active ? (
                 <PdfBeforeAfter
                   beforeFile={fileA}
@@ -840,6 +841,6 @@ export default function ComparePage() {
           )}
         </div>
       )}
-    </div>
+    </ToolPageLayout>
   )
 }

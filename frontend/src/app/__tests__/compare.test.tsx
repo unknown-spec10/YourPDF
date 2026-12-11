@@ -24,8 +24,17 @@ vi.mock('@/components/pdf/usePdfDocument', () => ({
 }))
 
 vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
-  PdfPageCanvas: ({ pageIndex }: { pageIndex: number }) => (
-    <div data-testid={`page-${pageIndex}`}>page {pageIndex + 1}</div>
+  PdfPageCanvas: ({
+    pageIndex,
+    renderOverlay,
+  }: {
+    pageIndex: number
+    renderOverlay?: (pageIndex: number, width: number, height: number) => React.ReactNode
+  }) => (
+    <div data-testid={`page-${pageIndex}`}>
+      page {pageIndex + 1}
+      {renderOverlay?.(pageIndex, 595, 842)}
+    </div>
   ),
 }))
 
@@ -227,5 +236,108 @@ describe('Compare page', () => {
 
     expect(replaceOriginal).toHaveAttribute('type', 'button')
     expect(replaceModified).toHaveAttribute('type', 'button')
+  })
+
+  it('uses ToolPageLayout with idle max-w-3xl and activates workspace when result loads', async () => {
+    const { container } = render(<ComparePage />)
+
+    expect(container.querySelector('[data-active-workspace="true"]')).toBeNull()
+    expect(container.firstElementChild).toHaveClass('max-w-3xl')
+
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    await screen.findByText('+2 added')
+    expect(container.querySelector('[data-active-workspace="true"]')).not.toBeNull()
+  })
+
+  it('renders over-budget, request error, scanned-PDF, and job notice banners with role="alert"', async () => {
+    render(<ComparePage />)
+
+    // 1. overBudget banner
+    const huge = new File(['x'], 'huge.pdf', { type: 'application/pdf' })
+    Object.defineProperty(huge, 'size', { value: 20 * 1024 * 1024 })
+    const huge2 = new File(['x'], 'huge2.pdf', { type: 'application/pdf' })
+    Object.defineProperty(huge2, 'size', { value: 20 * 1024 * 1024 })
+    selectFileAt(0, huge)
+    selectFileAt(1, huge2)
+
+    const budgetAlert = await screen.findByRole('alert')
+    expect(budgetAlert).toHaveTextContent(/over the \d+ MB limit/)
+    expect(budgetAlert.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+
+    // 2. request error banner
+    mocks.submitJob.mockRejectedValueOnce(new Error('network'))
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    const errorAlert = await screen.findByRole('alert')
+    expect(errorAlert).toHaveTextContent(/Could not reach the server/)
+    expect(errorAlert.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+
+    // 3 & 4. recommendedVisual + jobNotice banners
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint.includes('/compare/visual')) {
+        return Promise.resolve(imageResponse('5.00'))
+      }
+      return Promise.resolve(
+        jsonResponse({
+          ...textBody,
+          recommended_mode: 'visual',
+          truncated: true,
+          summary: { ...textBody.summary, inserted_pages: 0 },
+          pairs: [textBody.pairs[1]],
+        }),
+      )
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Compare PDFs/ }))
+
+    await waitFor(() => {
+      const alerts = screen.getAllByRole('alert')
+      expect(alerts).toHaveLength(2)
+      expect(alerts[0]).toHaveTextContent(/Scanned PDF detected — switched to Visual Diff/)
+      expect(alerts[1]).toHaveTextContent(/Some change highlights were omitted/)
+      for (const alert of alerts) {
+        expect(alert.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+      }
+    })
+  })
+
+  it('renders patterned removed vs solid added overlays and matching summary swatches', async () => {
+    const { container } = render(<ComparePage />)
+
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    await screen.findByText('+2 added')
+    await screen.findAllByTestId('page-1')
+
+    const addedSwatch = container.querySelector('.diff-added-swatch')
+    const removedSwatch = container.querySelector('.diff-removed-swatch')
+    expect(addedSwatch).toHaveAttribute('aria-hidden', 'true')
+    expect(addedSwatch).toHaveClass('border-solid', 'border-added-border', 'bg-added')
+    expect(removedSwatch).toHaveAttribute('aria-hidden', 'true')
+    expect(removedSwatch).toHaveClass('border-dashed', 'border-removed-border', 'bg-removed')
+
+    const removedOverlay = container.querySelector('[data-diff-kind="removed"]')
+    const addedOverlay = container.querySelector('[data-diff-kind="added"]')
+    expect(removedOverlay).toHaveClass(
+      'diff-removed-overlay',
+      'pointer-events-none',
+      'border-dashed',
+      'border-removed-border',
+      'bg-removed',
+    )
+    expect(addedOverlay).toHaveClass(
+      'diff-added-overlay',
+      'pointer-events-none',
+      'border-solid',
+      'border-added-border',
+      'bg-added',
+    )
   })
 })

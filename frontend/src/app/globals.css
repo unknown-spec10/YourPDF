@@ -15,8 +15,9 @@
 
 :root {
   /* Chrome heights, named once. Four files used to hard-code `4rem`, `6rem`, `13.5rem`
-     and `5rem` for the same frame, so a header tweak silently clipped a preview. */
-  --navbar-h: 4rem;
+     and `5rem` for the same frame, so a header tweak silently clipped a preview. The navbar
+     container is `h-16` (4rem) plus its 1px bottom border. */
+  --navbar-h: calc(4rem + 1px);
   /* Everything an active workspace draws above its scrollport: compact header + file bar +
      the frame's own padding and gaps. Consumed as
      `calc(100dvh - var(--navbar-h) - var(--workspace-chrome-h))`. */
@@ -162,6 +163,8 @@
   --color-danger-subtle: var(--danger-subtle);
   --color-added: var(--added);
   --color-removed: var(--removed);
+  --color-added-border: var(--added-border);
+  --color-removed-border: var(--removed-border);
   --color-overlay: var(--overlay);
   --color-ring: var(--ring);
 
@@ -552,4 +555,51 @@ dialog iframe {
    exists once React renders), so the footer paints once on tool routes. */
 body:has([data-active-workspace="true"]) footer {
   display: none;
+}
+
+/* Compare diff overlays and summary swatches: pair color with border style and diagonal
+   hatching so removals and additions stay visually distinct without color perception. */
+.diff-removed-overlay {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 4px,
+    color-mix(in srgb, var(--removed-border) 35%, transparent) 4px,
+    color-mix(in srgb, var(--removed-border) 35%, transparent) 5.5px
+  );
+}
+
+.diff-removed-swatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 3px,
+    color-mix(in srgb, var(--removed-border) 45%, transparent) 3px,
+    color-mix(in srgb, var(--removed-border) 45%, transparent) 4.5px
+  );
+}
+
+@media (forced-colors: active) {
+  .diff-removed-overlay,
+  .diff-removed-swatch {
+    forced-color-adjust: none;
+    background-color: transparent;
+    background-image: repeating-linear-gradient(
+      -45deg,
+      transparent,
+      transparent 4px,
+      CanvasText 4px,
+      CanvasText 5.5px
+    );
+    border-style: dashed;
+    border-color: CanvasText;
+  }
+
+  .diff-added-overlay,
+  .diff-added-swatch {
+    forced-color-adjust: none;
+    background-color: transparent;
+    border-style: solid;
+    border-color: Highlight;
+  }
 }

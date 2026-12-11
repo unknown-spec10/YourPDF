@@ -121,11 +121,28 @@ RUN pip install --no-cache-dir -r /tmp/requirements.lock \
     && rm -rf /usr/local/lib/python3.12/site-packages/pip \
               /usr/local/lib/python3.12/site-packages/pip-*.dist-info
 
-# One LibreOffice profile per invocation. A killed soffice leaves the shared profile locked, and
-# at concurrency 1 that means every later Office job fails until the instance is recycled.
-RUN printf '#!/bin/sh\nexec /usr/lib/libreoffice/program/soffice -env:UserInstallation=file:///tmp/lo-$$ "$@"\n' \
-      > /usr/local/bin/soffice \
-    && chmod +x /usr/local/bin/soffice
+# One hardened LibreOffice profile per invocation. A killed soffice leaves a shared profile
+# locked, and at concurrency 1 that means every later Office job fails until the instance is
+# recycled. Seeding a locked registrymodifications.xcu disables automatic external link updates
+# and macro execution even if soffice is invoked directly without the Python helper.
+COPY web/libreoffice-registrymodifications.xcu /etc/libreoffice/hardened-registrymodifications.xcu
+RUN cat <<'EOF' > /usr/local/bin/soffice
+#!/bin/sh
+set -eu
+for arg in "$@"; do
+  case "$arg" in
+    -env:UserInstallation=*)
+      exec /usr/lib/libreoffice/program/soffice "$@"
+      ;;
+  esac
+done
+PROFILE_DIR=$(mktemp -d /tmp/lo-XXXXXX)
+trap 'rm -rf "$PROFILE_DIR"' EXIT INT TERM
+mkdir -p "$PROFILE_DIR/user"
+cp /etc/libreoffice/hardened-registrymodifications.xcu "$PROFILE_DIR/user/registrymodifications.xcu"
+/usr/lib/libreoffice/program/soffice "-env:UserInstallation=file://$PROFILE_DIR" "$@"
+EOF
+RUN chmod +x /usr/local/bin/soffice
 
 WORKDIR /app
 COPY backend/ /app/backend/

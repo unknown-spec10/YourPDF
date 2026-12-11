@@ -1,0 +1,449 @@
+"""Security tests for OOXML external-link rejection and hardened LibreOffice profiles."""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+from unittest.mock import patch
+import zipfile
+
+from fastapi import UploadFile
+import pytest
+
+from app.errors import InvalidRequest
+from app.tasks import libreoffice as lo_helper
+from app.tasks import office_tasks
+from app.tasks.pdf import text as pdf_text
+from app.validation import validate_office_content
+
+DOCX_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+PPTX_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+
+def _png_bytes() -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (20, 120, 220)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_upload(data: bytes, filename: str) -> UploadFile:
+    return UploadFile(filename=filename, file=io.BytesIO(data))
+
+
+def _base_docx_bytes() -> bytes:
+    from docx import Document
+
+    buf = io.BytesIO()
+    doc = Document()
+    doc.add_paragraph("Normal local paragraph")
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def _base_pptx_bytes() -> bytes:
+    from pptx import Presentation
+
+    buf = io.BytesIO()
+    prs = Presentation()
+    prs.slides.add_slide(prs.slide_layouts[6])
+    prs.save(buf)
+    return buf.getvalue()
+
+
+def _patch_zip(raw: bytes, replacements: dict[str, bytes]) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw), "r") as zin, zipfile.ZipFile(
+        out, "w", compression=zipfile.ZIP_DEFLATED
+    ) as zout:
+        written = set()
+        for info in zin.infolist():
+            if info.filename in replacements:
+                zout.writestr(info.filename, replacements[info.filename])
+                written.add(info.filename)
+            else:
+                zout.writestr(info, zin.read(info.filename))
+        for name, content in replacements.items():
+            if name not in written:
+                zout.writestr(name, content)
+    return out.getvalue()
+
+
+def _append_rel(raw_zip: bytes, rels_path: str, rel_xml: str) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zin:
+        if rels_path in zin.namelist():
+            existing = zin.read(rels_path).decode("utf-8")
+            updated = existing.replace("</Relationships>", f"{rel_xml}</Relationships>")
+        else:
+            updated = (
+                f'<?xml version="1.0" encoding="UTF-8"?>'
+                f'<Relationships xmlns="{REL_NS}">{rel_xml}</Relationships>'
+            )
+    return _patch_zip(raw_zip, {rels_path: updated.encode("utf-8")})
+
+
+def _append_word_body(raw_zip: bytes, body_snippet: str, *, part: str = "word/document.xml") -> bytes:
+    with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zin:
+        if part in zin.namelist():
+            existing = zin.read(part).decode("utf-8")
+            updated = existing.replace("</w:body>", f"{body_snippet}</w:body>")
+        else:
+            updated = (
+                f'<?xml version="1.0" encoding="UTF-8"?>'
+                f'<w:hdr xmlns:w="{W_NS}" xmlns:r="{R_NS}" xmlns:a="{A_NS}">'
+                f"{body_snippet}</w:hdr>"
+            )
+    return _patch_zip(raw_zip, {part: updated.encode("utf-8")})
+
+
+# --- Valid documents still pass --------------------------------------------------------
+
+
+def test_valid_docx_with_embedded_image_and_hyperlinks_passes():
+    from docx import Document
+
+    buf = io.BytesIO()
+    doc = Document()
+    doc.add_paragraph("Hello world")
+    doc.add_picture(io.BytesIO(_png_bytes()))
+    doc.save(buf)
+
+    data = _append_rel(
+        buf.getvalue(),
+        "word/_rels/document.xml.rels",
+        (
+            f'<Relationship Id="rId901" Type="{R_NS}/hyperlink" '
+            'Target="https://example.com/docs" TargetMode="External"/>'
+            f'<Relationship Id="rId902" Type="{R_NS}/hyperlink" '
+            'Target="http://example.org" TargetMode="External"/>'
+            f'<Relationship Id="rId903" Type="{R_NS}/hyperlink" '
+            'Target="mailto:user@example.com" TargetMode="External"/>'
+            f'<Relationship Id="rId904" Type="{R_NS}/hyperlink" '
+            'Target="#section-1" TargetMode="External"/>'
+        ),
+    )
+    data = _append_word_body(
+        data,
+        '<w:p><w:fldSimple w:instr=" PAGE "/></w:p>'
+        '<w:p><w:fldSimple w:instr=" HYPERLINK &quot;https://example.com&quot; "/></w:p>',
+    )
+
+    validate_office_content(_make_upload(data, "valid.docx"), "docx")
+
+
+def test_valid_pptx_with_embedded_image_and_hyperlink_passes():
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    buf = io.BytesIO()
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.shapes.add_picture(io.BytesIO(_png_bytes()), Inches(1), Inches(1))
+    tx_box = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(3), Inches(1))
+    run = tx_box.text_frame.paragraphs[0].add_run()
+    run.text = "Example"
+    run.hyperlink.address = "https://example.com"
+    prs.save(buf)
+
+    validate_office_content(_make_upload(buf.getvalue(), "valid.pptx"), "pptx")
+
+
+# --- External non-hyperlink relationships are rejected ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "rel_type",
+    [
+        f"{R_NS}/image",
+        f"{R_NS}/oleObject",
+        f"{R_NS}/externalLink",
+        f"{R_NS}/frame",
+        f"{R_NS}/subDocument",
+        f"{R_NS}/theme",
+        f"{R_NS}/attachedTemplate",
+    ],
+)
+def test_docx_external_resource_relationship_rejected(rel_type):
+    data = _append_rel(
+        _base_docx_bytes(),
+        "word/_rels/document.xml.rels",
+        (
+            f'<Relationship Id="rId999" Type="{rel_type}" '
+            'Target="http://127.0.0.1:8000/ssrf" TargetMode="External"/>'
+        ),
+    )
+    with pytest.raises(InvalidRequest):
+        validate_office_content(_make_upload(data, "evil.docx"), "docx")
+
+
+@pytest.mark.parametrize(
+    "rel_type",
+    [
+        f"{R_NS}/image",
+        f"{R_NS}/oleObject",
+        f"{R_NS}/externalLink",
+        f"{R_NS}/theme",
+    ],
+)
+def test_pptx_external_resource_relationship_rejected(rel_type):
+    data = _append_rel(
+        _base_pptx_bytes(),
+        "ppt/slides/_rels/slide1.xml.rels",
+        (
+            f'<Relationship Id="rId999" Type="{rel_type}" '
+            'Target="http://127.0.0.1:8000/ssrf" TargetMode="External"/>'
+        ),
+    )
+    with pytest.raises(InvalidRequest):
+        validate_office_content(_make_upload(data, "evil.pptx"), "pptx")
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "file:///etc/passwd",
+        "ftp://127.0.0.1/secret",
+        "smb://10.0.0.1/share/a.png",
+        "gopher://127.0.0.1:70/",
+        "javascript:alert(1)",
+        "data:text/html,hi",
+        "//127.0.0.1/probe.png",
+        "\\\\127.0.0.1\\share\\probe.png",
+        "/etc/passwd",
+        "C:\\Windows\\win.ini",
+    ],
+)
+def test_unsafe_hyperlink_target_schemes_rejected(target):
+    data = _append_rel(
+        _base_docx_bytes(),
+        "word/_rels/document.xml.rels",
+        (
+            f'<Relationship Id="rId999" Type="{R_NS}/hyperlink" '
+            f'Target="{target}" TargetMode="External"/>'
+        ),
+    )
+    with pytest.raises(InvalidRequest):
+        validate_office_content(_make_upload(data, "bad-link.docx"), "docx")
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "http://169.254.169.254/latest/meta-data/",
+        "file:///etc/passwd",
+        "\\\\127.0.0.1\\share\\img.png",
+    ],
+)
+def test_internal_relationship_with_external_target_rejected(target):
+    data = _append_rel(
+        _base_docx_bytes(),
+        "word/_rels/document.xml.rels",
+        f'<Relationship Id="rId999" Type="{R_NS}/image" Target="{target}"/>',
+    )
+    with pytest.raises(InvalidRequest):
+        validate_office_content(_make_upload(data, "sneaky.docx"), "docx")
+
+
+# --- External r:link attributes and dangerous fields are rejected ----------------------
+
+
+def test_docx_external_r_link_attribute_rejected():
+    data = _append_word_body(
+        _base_docx_bytes(),
+        f'<w:p><w:r><a:blip xmlns:a="{A_NS}" xmlns:r="{R_NS}" r:link="rId5"/></w:r></w:p>',
+    )
+    with pytest.raises(InvalidRequest):
+        validate_office_content(_make_upload(data, "rlink.docx"), "docx")
+
+
+def test_docx_header_external_r_link_attribute_rejected():
+    data = _append_word_body(
+        _base_docx_bytes(),
+        f'<w:p><w:r><a:blip xmlns:a="{A_NS}" xmlns:r="{R_NS}" r:link="rId5"/></w:r></w:p>',
+        part="word/header1.xml",
+    )
+    with pytest.raises(InvalidRequest):
+        validate_office_content(_make_upload(data, "hdr-rlink.docx"), "docx")
+
+
+def test_pptx_slide_external_r_link_attribute_rejected():
+    base = _base_pptx_bytes()
+    with zipfile.ZipFile(io.BytesIO(base), "r") as zin:
+        slide_xml = zin.read("ppt/slides/slide1.xml").decode("utf-8")
+    injected = slide_xml.replace(
+        "</p:spTree>",
+        f'<a:blip xmlns:a="{A_NS}" xmlns:r="{R_NS}" r:link="rId5"/></p:spTree>',
+    )
+    data = _patch_zip(base, {"ppt/slides/slide1.xml": injected.encode("utf-8")})
+    with pytest.raises(InvalidRequest):
+        validate_office_content(_make_upload(data, "rlink.pptx"), "pptx")
+
+
+@pytest.mark.parametrize(
+    "instr",
+    [
+        ' INCLUDEPICTURE "http://127.0.0.1/p.png" \\d ',
+        ' INCLUDETEXT "http://127.0.0.1/secret.txt" ',
+        ' LINK Excel.Sheet.12 "http://127.0.0.1/a.xlsx" ',
+        ' DDE cmd "/c calc" ',
+        ' DDEAUTO c:\\windows\\system32\\cmd.exe "/k calc" ',
+        'includepicture "http://127.0.0.1/lower.png"',
+    ],
+)
+def test_docx_simple_field_external_instruction_rejected(instr):
+    escaped = instr.replace('"', "&quot;")
+    data = _append_word_body(
+        _base_docx_bytes(),
+        f'<w:p><w:fldSimple w:instr="{escaped}"/></w:p>',
+    )
+    with pytest.raises(InvalidRequest):
+        validate_office_content(_make_upload(data, "fldsimple.docx"), "docx")
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [" INCLUDE", 'PICTURE "http://127.0.0.1/p.png" '],
+        [" INC", "LUDETEXT ", '"http://127.0.0.1/t.txt"'],
+        [" LI", 'NK Word.Document "http://127.0.0.1/d.docx"'],
+        [" D", "DE ", 'cmd "/c whoami"'],
+        [" DDE", "AUTO ", 'cmd "/c whoami"'],
+    ],
+)
+def test_docx_split_complex_field_instruction_rejected(parts):
+    runs = "".join(f"<w:r><w:instrText>{p}</w:instrText></w:r>" for p in parts)
+    snippet = (
+        '<w:p>'
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        f"{runs}"
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        "</w:p>"
+    )
+    data = _append_word_body(_base_docx_bytes(), snippet)
+    with pytest.raises(InvalidRequest):
+        validate_office_content(_make_upload(data, "complex-field.docx"), "docx")
+
+
+def test_xxe_doctype_in_ooxml_rejected():
+    xxe_doc = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<!DOCTYPE foo [ <!ENTITY xxe SYSTEM "http://127.0.0.1:9/xxe"> ]>'
+        b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        b"<w:body><w:p><w:r><w:t>&xxe;</w:t></w:r></w:p></w:body></w:document>"
+    )
+    data = _patch_zip(_base_docx_bytes(), {"word/document.xml": xxe_doc})
+    with pytest.raises(InvalidRequest):
+        validate_office_content(_make_upload(data, "xxe.docx"), "docx")
+
+
+# --- All Office conversion endpoints reject external links with HTTP 400 ---------------
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "kind"),
+    [
+        ("/api/v1/docx-to-pdf", "docx"),
+        ("/api/v1/office/docx-to-images", "docx"),
+        ("/api/v1/office/pptx-to-pdf", "pptx"),
+        ("/api/v1/office/pptx-to-images", "pptx"),
+    ],
+)
+def test_office_conversion_endpoints_reject_external_links_before_libreoffice(client, endpoint, kind):
+    if kind == "docx":
+        payload = _append_rel(
+            _base_docx_bytes(),
+            "word/_rels/document.xml.rels",
+            (
+                f'<Relationship Id="rId999" Type="{R_NS}/image" '
+                'Target="http://127.0.0.1:8000/ssrf.png" TargetMode="External"/>'
+            ),
+        )
+        upload = ("evil.docx", payload, DOCX_CT)
+    else:
+        payload = _append_rel(
+            _base_pptx_bytes(),
+            "ppt/slides/_rels/slide1.xml.rels",
+            (
+                f'<Relationship Id="rId999" Type="{R_NS}/image" '
+                'Target="http://127.0.0.1:8000/ssrf.png" TargetMode="External"/>'
+            ),
+        )
+        upload = ("evil.pptx", payload, PPTX_CT)
+
+    with patch("app.tasks.libreoffice.convert_office_to_pdf") as mock_convert:
+        response = client.post(endpoint, files={"file": upload})
+
+    assert response.status_code == 400
+    assert "external resource links" in response.json()["detail"].lower()
+    mock_convert.assert_not_called()
+
+
+# --- Shared LibreOffice helper and hardened profile ------------------------------------
+
+
+def test_convert_office_to_pdf_seeds_hardened_profile_and_cleans_up(tmp_path):
+    input_file = tmp_path / "sample.docx"
+    input_file.write_bytes(_base_docx_bytes())
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    seen: dict[str, object] = {}
+
+    def fake_run_tool(cmd, *, timeout, check=True):
+        seen["cmd"] = cmd
+        user_inst = next(arg for arg in cmd if arg.startswith("-env:UserInstallation="))
+        profile_path = Path(user_inst.split("file://", 1)[1])
+        seen["profile_path"] = profile_path
+        xcu = profile_path / "user" / "registrymodifications.xcu"
+        assert xcu.is_file()
+        xcu_text = xcu.read_text(encoding="utf-8")
+        assert 'oor:name="Link"' in xcu_text
+        assert "<value>0</value>" in xcu_text
+        assert 'oor:name="BlockUntrustedRefererLinks"' in xcu_text
+        assert 'oor:name="MacroSecurityLevel"' in xcu_text
+        (out_dir / "sample.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+    with (
+        patch.object(lo_helper, "find_soffice", return_value="/usr/local/bin/soffice"),
+        patch.object(lo_helper, "run_tool", side_effect=fake_run_tool),
+    ):
+        pdf_path = lo_helper.convert_office_to_pdf(str(input_file), str(out_dir))
+
+    assert pdf_path == str(out_dir / "sample.pdf")
+    assert not seen["profile_path"].exists()
+
+
+def test_both_conversion_paths_delegate_to_shared_libreoffice_helper(tmp_path):
+    docx_file = tmp_path / "doc.docx"
+    docx_file.write_bytes(_base_docx_bytes())
+    generated = tmp_path / "doc.pdf"
+    generated.write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+    with patch.object(office_tasks, "convert_office_to_pdf", return_value=str(generated)) as mock_office:
+        result = office_tasks._convert_docx_or_pptx_to_pdf(str(docx_file), str(tmp_path))
+    assert result == str(generated)
+    mock_office.assert_called_once_with(str(docx_file), str(tmp_path))
+
+    docx_file2 = tmp_path / "doc2.docx"
+    docx_file2.write_bytes(_base_docx_bytes())
+    generated2 = tmp_path / "doc2.pdf"
+    generated2.write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+    with patch.object(pdf_text, "convert_office_to_pdf", return_value=str(generated2)) as mock_pdf:
+        data, name = pdf_text.docx_to_pdf_task(str(docx_file2), original_filename="report.docx")
+    assert data.startswith(b"%PDF-1.4")
+    assert name == "converted_report.pdf"
+    mock_pdf.assert_called_once()
+
+
+def test_dockerfile_xcu_matches_python_helper():
+    repo_root = Path(__file__).resolve().parents[2]
+    xcu_file = repo_root / "web" / "libreoffice-registrymodifications.xcu"
+    assert xcu_file.read_text(encoding="utf-8") == lo_helper.HARDENED_REGISTRY_MODIFICATIONS_XCU

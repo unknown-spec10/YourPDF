@@ -54,7 +54,7 @@ export default function CropImagePage() {
 
   // react-image-crop can report pixel units or drag beyond the image. Keep one '%' model and
   // constrain every selection to the image; the server now refuses out-of-bounds rectangles.
-  const normalizeCrop = (c: Crop, prevCrop: Crop = crop): Crop => {
+  const normalizeCrop = (c: Crop, prevCrop: Crop): Crop => {
     let pct = c
     if (c.unit === 'px') {
       const img = imgRef.current

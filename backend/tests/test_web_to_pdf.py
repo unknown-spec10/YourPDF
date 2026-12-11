@@ -43,7 +43,6 @@ def test_html_sanitizer_strips_scripts_iframes_and_event_handlers():
         page_size="A4",
         orientation="portrait",
         margins="normal",
-        allow_remote_images=False,
     )
 
     lowered = html.lower()
@@ -65,7 +64,6 @@ def test_markdown_renders_gfm_and_tasklists():
         orientation="portrait",
         margins="normal",
         preset="github",
-        allow_remote_images=False,
     )
 
     assert "<h1>Heading</h1>" in html
@@ -81,7 +79,6 @@ def test_markdown_raw_html_is_sanitized():
         orientation="portrait",
         margins="normal",
         preset="github",
-        allow_remote_images=False,
     )
 
     assert "<script" not in html.lower()
@@ -94,7 +91,6 @@ def test_page_geometry_is_injected():
         page_size="Letter",
         orientation="landscape",
         margins="narrow",
-        allow_remote_images=False,
     )
 
     assert "@page { size: Letter landscape; margin: 10mm; }" in html
@@ -106,7 +102,6 @@ def test_user_page_rule_comes_after_the_default():
         page_size="A4",
         orientation="portrait",
         margins="normal",
-        allow_remote_images=False,
     )
 
     default = html.index("@page { size: A4 portrait; margin: 20mm; }")

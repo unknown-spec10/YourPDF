@@ -45,8 +45,6 @@ __all__ = [
 
 IMAGE_CONTENT_DETAIL = "This image could not be read — upload a valid PNG, JPG, JPEG or WEBP file."
 
-IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
-
 # Rasterising cost grows with the square of DPI: one A4 page at 2400 DPI is ~1 GB of pixels,
 # which is a one-request OOM. The UI offers 100-300, so anything outside that is not a user.
 MIN_DPI = 72

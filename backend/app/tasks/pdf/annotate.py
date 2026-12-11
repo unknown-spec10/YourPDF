@@ -163,13 +163,14 @@ def watermark_pdf_task(
 
         writer = PdfWriter()
         for idx, page in enumerate(reader.pages):
+            out_page = writer.add_page(page)
             if idx in target_indices:
                 # The overlay used to be a Letter page merged with no transform. That put the
                 # mark 25 pt below centre on A4 and left it in Letter's centre on larger or
                 # landscape pages. Build one overlay per page instead, and un-rotate it for
                 # pages carrying /Rotate (same corner math as sign_pdf_task).
-                rotation_deg = float(page.rotation or 0) % 360
-                box = page.cropbox if "/CropBox" in page else page.mediabox
+                rotation_deg = float(out_page.rotation or 0) % 360
+                box = out_page.cropbox if "/CropBox" in out_page else out_page.mediabox
                 x0, y0 = float(box.left), float(box.bottom)
                 page_width, page_height = float(box.width), float(box.height)
                 if rotation_deg % 180 == 90:
@@ -191,7 +192,7 @@ def watermark_pdf_task(
                 overlay_page = PdfReader(overlay_buffer).pages[0]
 
                 if rotation_deg == 0:
-                    page.merge_page(overlay_page)
+                    out_page.merge_page(overlay_page)
                 else:
                     rad = math.radians(rotation_deg)
                     cos_a = math.cos(rad)
@@ -202,8 +203,7 @@ def watermark_pdf_task(
                     transform = Transformation().rotate(rotation_deg).translate(
                         x0 - min(xs), y0 - min(ys)
                     )
-                    page.merge_transformed_page(overlay_page, transform)
-            writer.add_page(page)
+                    out_page.merge_transformed_page(overlay_page, transform)
 
         with open(output_path, "wb") as f:
             writer.write(f)
@@ -310,14 +310,14 @@ def sign_pdf_task(
 
         writer = PdfWriter()
         for idx, page in enumerate(reader.pages):
+            out_page = writer.add_page(page)
             if idx not in target_indices:
-                writer.add_page(page)
                 continue
 
-            existing_rot = float(page.rotation or 0)
+            existing_rot = float(out_page.rotation or 0)
             rot_norm = existing_rot % 360
 
-            box = page.cropbox if "/CropBox" in page else page.mediabox
+            box = out_page.cropbox if "/CropBox" in out_page else out_page.mediabox
             x0, y0 = float(box.left), float(box.bottom)
             x1, y1 = float(box.right), float(box.top)
             w = x1 - x0
@@ -370,7 +370,7 @@ def sign_pdf_task(
             overlay_page = PdfReader(overlay_buf).pages[0]
 
             if rot_norm == 0:
-                page.merge_page(overlay_page)
+                out_page.merge_page(overlay_page)
             else:
                 # Un-rotate overlay (DISPLAY -> unrotated) with corner math,
                 # same pattern as rotate_pdf_task's arbitrary-angle path.
@@ -384,8 +384,7 @@ def sign_pdf_task(
                 tx = x0 - min(xs)
                 ty = y0 - min(ys)
                 transform = Transformation().rotate(rot_norm).translate(tx, ty)
-                page.merge_transformed_page(overlay_page, transform)
-            writer.add_page(page)
+                out_page.merge_transformed_page(overlay_page, transform)
 
         with open(output_path, "wb") as f:
             writer.write(f)
@@ -422,7 +421,8 @@ def add_page_numbers_task(
         total_pages = len(reader.pages)
 
         for idx, page in enumerate(reader.pages):
-            box = page.mediabox
+            out_page = writer.add_page(page)
+            box = out_page.mediabox
             width = float(box.width)
             height = float(box.height)
 
@@ -430,8 +430,7 @@ def add_page_numbers_task(
             create_page_number_pdf(temp_pagenum_pdf, width, height, idx + 1, total_pages, position)
 
             num_reader = PdfReader(temp_pagenum_pdf)
-            page.merge_page(num_reader.pages[0])
-            writer.add_page(page)
+            out_page.merge_page(num_reader.pages[0])
 
             if os.path.exists(temp_pagenum_pdf):
                 os.remove(temp_pagenum_pdf)

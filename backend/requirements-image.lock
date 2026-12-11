@@ -58,7 +58,7 @@ pydantic_core==2.46.4
 pydyf==0.13.0
 Pygments==2.20.0
 PyMuPDF==1.27.2.3
-pypdf==6.13.0
+pypdf==7.3.1
 pypdfium2==5.15.2
 pyphen==0.18.1
 python-docx==1.2.0

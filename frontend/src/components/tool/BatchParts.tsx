@@ -1,10 +1,27 @@
 'use client'
 
-import { FileArchive, FileText, Loader2, Play, RefreshCw, Trash2, X, Download } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ChevronDown,
+  ChevronUp,
+  Download,
+  FileArchive,
+  FileText,
+  Loader2,
+  Pencil,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import type { BatchItem, BatchItemStatus, BatchSummary } from '@/hooks/useBatchJob'
 import { formatBytes } from '@/lib/format'
+import { MAX_FILE_SIZE_BYTES } from '@/lib/limits'
+import { getChainableTools } from '@/lib/tools'
 
 /**
  * Batch queue chrome — the status pill, one row, and the toolbar.
@@ -41,13 +58,81 @@ function BatchStatusPill({ status }: { status: BatchItemStatus }) {
 
 export function BatchItemRow({
   item,
+  route = '',
+  busyChainTarget = null,
   onRemove,
+  onChain,
 }: {
   item: BatchItem
+  route?: string
+  busyChainTarget?: string | null
   onRemove: (id: string) => void
+  onChain?: (item: BatchItem, href: string) => void
 }) {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const rowRef = useRef<HTMLLIElement>(null)
+
+  const chainableTools = useMemo(() => {
+    if (
+      item.status !== 'done' ||
+      !item.resultBlob ||
+      item.resultBlob.size > MAX_FILE_SIZE_BYTES ||
+      !onChain
+    ) {
+      return []
+    }
+    return getChainableTools({
+      route,
+      mimeType: item.resultBlob.type,
+      fileName: item.downloadName ?? item.file.name,
+    }).all
+  }, [item.status, item.resultBlob, item.downloadName, item.file.name, onChain, route])
+
+  const filteredTools = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return chainableTools
+    return chainableTools.filter(
+      (tool) =>
+        tool.name.toLowerCase().includes(q) ||
+        tool.description.toLowerCase().includes(q) ||
+        tool.tone.toLowerCase().includes(q),
+    )
+  }, [chainableTools, query])
+
+  useEffect(() => {
+    if (!menuOpen) return
+
+    const onPointerDown = (event: MouseEvent) => {
+      if (rowRef.current && !rowRef.current.contains(event.target as Node)) {
+        setMenuOpen(false)
+      }
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setMenuOpen(false)
+      }
+    }
+
+    document.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [menuOpen])
+
+  const displayName = item.downloadName ?? item.file.name
+
   return (
-    <li className="rounded-xl border border-border bg-background px-3 py-2.5">
+    <li
+      ref={rowRef}
+      data-chain-popover-open={menuOpen ? 'true' : undefined}
+      className="rounded-xl border border-border bg-background px-3 py-2.5"
+    >
       <div className="flex items-center gap-2">
         <FileText className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-xs font-semibold">{item.file.name}</span>
@@ -55,11 +140,37 @@ export function BatchItemRow({
           {formatBytes(item.file.size)}
         </span>
         <BatchStatusPill status={item.status} />
+        {chainableTools.length > 0 && onChain ? (
+          <button
+            type="button"
+            aria-expanded={menuOpen}
+            aria-label={`Continue ${displayName} with another tool`}
+            onClick={() => {
+              setMenuOpen((prev) => {
+                const next = !prev
+                if (!next) setQuery('')
+                return next
+              })
+            }}
+            className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors cursor-pointer ${
+              menuOpen
+                ? 'border-accent bg-accent-subtle text-accent'
+                : 'border-border text-muted hover:border-accent/50 hover:bg-surface-2 hover:text-foreground'
+            }`}
+          >
+            <span>Continue</span>
+            {menuOpen ? (
+              <ChevronUp className="h-3 w-3" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+            )}
+          </button>
+        ) : null}
         {item.status === 'done' && item.downloadUrl ? (
           <a
             href={item.downloadUrl}
             download={item.downloadName ?? undefined}
-            aria-label={`Download ${item.downloadName ?? item.file.name}`}
+            aria-label={`Download ${displayName}`}
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border text-muted transition-colors hover:border-accent/50 hover:bg-surface-2 hover:text-accent"
           >
             <Download className="h-3.5 w-3.5" />
@@ -79,6 +190,53 @@ export function BatchItemRow({
           )}
         </button>
       </div>
+
+      {menuOpen && chainableTools.length > 0 && onChain ? (
+        <div
+          role="region"
+          aria-label={`Continue ${displayName} with`}
+          className="mt-2.5 rounded-lg border border-card-border bg-surface p-2.5"
+        >
+          {chainableTools.length > 6 ? (
+            <div className="relative mb-2">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={`Search ${chainableTools.length} compatible tools...`}
+                aria-label={`Search tools for ${displayName}`}
+                className="w-full rounded-md border border-border bg-background py-1.5 pl-8 pr-2.5 text-[11px] text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+              />
+            </div>
+          ) : null}
+          {filteredTools.length === 0 ? (
+            <p className="py-1.5 text-center text-[11px] text-muted">No matching tools.</p>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              {filteredTools.map((tool) => (
+                <button
+                  key={tool.href}
+                  type="button"
+                  disabled={busyChainTarget === tool.href}
+                  onClick={() => {
+                    setMenuOpen(false)
+                    setQuery('')
+                    onChain(item, tool.href)
+                  }}
+                  className="inline-flex h-7 items-center rounded-full border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:border-accent/50 hover:bg-surface-2 disabled:opacity-50 cursor-pointer"
+                >
+                  {tool.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : null}
+
       {item.error ? (
         <p className="mt-1.5 rounded-lg border border-danger/30 bg-danger-subtle px-2 py-1.5 text-[11px] leading-relaxed text-danger">
           {item.error}
@@ -97,9 +255,12 @@ export function BatchToolbar({
   isRunning,
   canStart,
   disabledReason,
+  zipStem,
+  onZipStemChange,
   onStart,
   onCancel,
   onRetryFailed,
+  onRerunAll,
   onDownloadAll,
   onClear,
 }: {
@@ -107,14 +268,18 @@ export function BatchToolbar({
   isRunning: boolean
   canStart: boolean
   disabledReason?: ReactNode
+  zipStem?: string
+  onZipStemChange?: (stem: string) => void
   onStart: () => void
   onCancel: () => void
   onRetryFailed: () => void
+  onRerunAll?: () => void
   onDownloadAll: () => void
   onClear: () => void
 }) {
   const completed = summary.done + summary.failed
   const remaining = summary.total - completed
+  const hasRerunnable = summary.total > summary.queued + summary.processing
 
   return (
     <div className="rounded-xl border border-card-border bg-surface p-3 shadow-sm">
@@ -145,7 +310,7 @@ export function BatchToolbar({
             <button
               type="button"
               onClick={onCancel}
-              className="inline-flex h-8 items-center rounded-lg border border-border px-2.5 text-[11px] font-semibold hover:bg-surface-2"
+              className="inline-flex h-8 items-center rounded-lg border border-border px-2.5 text-[11px] font-semibold hover:bg-surface-2 cursor-pointer"
             >
               Cancel
             </button>
@@ -154,7 +319,7 @@ export function BatchToolbar({
               type="button"
               onClick={onStart}
               disabled={!canStart || summary.queued === 0}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[11px] font-semibold text-accent-foreground hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[11px] font-semibold text-accent-foreground hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
             >
               <Play className="h-3.5 w-3.5" aria-hidden="true" />
               {summary.queued > 0 ? `Process ${summary.queued} file${summary.queued === 1 ? '' : 's'}` : 'Process'}
@@ -165,29 +330,58 @@ export function BatchToolbar({
             <button
               type="button"
               onClick={onRetryFailed}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[11px] font-semibold hover:bg-surface-2"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[11px] font-semibold hover:bg-surface-2 cursor-pointer"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               Retry failed
             </button>
           ) : null}
 
-          {summary.done > 0 ? (
+          {!isRunning && hasRerunnable && onRerunAll ? (
             <button
               type="button"
-              onClick={onDownloadAll}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent/40 bg-accent-subtle px-2.5 text-[11px] font-semibold text-accent hover:bg-surface-2"
+              onClick={onRerunAll}
+              disabled={!canStart}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[11px] font-semibold hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
             >
-              <FileArchive className="h-3.5 w-3.5" aria-hidden="true" />
-              Download All (.zip)
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              Re-run all
             </button>
+          ) : null}
+
+          {summary.done > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onZipStemChange ? (
+                <div className="inline-flex h-8 items-center rounded-lg border border-border bg-background px-2.5 focus-within:border-accent/60">
+                  <Pencil className="mr-1.5 h-3 w-3 shrink-0 text-muted" aria-hidden="true" />
+                  <input
+                    type="text"
+                    value={zipStem ?? ''}
+                    onChange={(event) => onZipStemChange(event.target.value)}
+                    aria-label="ZIP filename"
+                    className="w-32 min-w-0 border-0 bg-transparent p-0 text-[11px] text-foreground placeholder:text-muted focus:outline-none focus:ring-0 sm:w-40"
+                  />
+                  <span className="ml-1.5 shrink-0 select-none rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-muted">
+                    .zip
+                  </span>
+                </div>
+              ) : null}
+              <button
+                type="button"
+                onClick={onDownloadAll}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent/40 bg-accent-subtle px-2.5 text-[11px] font-semibold text-accent hover:bg-surface-2 cursor-pointer"
+              >
+                <FileArchive className="h-3.5 w-3.5" aria-hidden="true" />
+                Download All (.zip)
+              </button>
+            </div>
           ) : null}
 
           <button
             type="button"
             onClick={onClear}
             disabled={isRunning}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[11px] font-semibold text-muted hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[11px] font-semibold text-muted hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             Clear all

@@ -174,6 +174,12 @@ describe('ToolShell batch mode', () => {
 })
 
 describe('ToolShell result screen', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.stashFile.mockResolvedValue(undefined)
+  })
+
   it('renders the optional before/after panel above the actions', () => {
     renderShell({
       file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
@@ -188,6 +194,211 @@ describe('ToolShell result screen', () => {
 
     expect(screen.getByTestId('compare-panel')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Download PDF/ })).toBeInTheDocument()
+  })
+
+  it('renders Adjust settings when onRetry is provided and invokes it without resetting', () => {
+    const onRetry = vi.fn()
+    const onReset = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onRetry,
+      onReset,
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:result',
+        fileName: 'compressed_doc.pdf',
+        resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      },
+    })
+
+    const adjustBtn = screen.getByRole('button', { name: 'Adjust settings' })
+    fireEvent.click(adjustBtn)
+
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expect(onReset).not.toHaveBeenCalled()
+  })
+
+  it('edits and sanitizes output filename for Download, Ctrl+S, and ChainBar handoff', async () => {
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const createdLinks: HTMLAnchorElement[] = []
+    const origCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string, options?: ElementCreationOptions) => {
+      const el = origCreateElement(tagName, options)
+      if (tagName.toLowerCase() === 'a') createdLinks.push(el as HTMLAnchorElement)
+      return el
+    })
+
+    renderShell({
+      file: new File(['%PDF-1.4'], 'draft.pdf', { type: 'application/pdf' }),
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:result',
+        fileName: 'compressed_draft.pdf',
+        resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      },
+    })
+
+    const input = screen.getByRole('textbox', { name: 'Output filename' }) as HTMLInputElement
+    expect(input.value).toBe('compressed_draft')
+    expect(screen.getByText('.pdf')).toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: '...q4/board\\deck-final' } })
+
+    const downloadLink = screen.getByRole('link', { name: /Download PDF/ })
+    expect(downloadLink).toHaveAttribute('download', 'q4_board_deck-final.pdf')
+
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true })
+    expect(clickSpy).toHaveBeenCalled()
+    expect(createdLinks.at(-1)?.download).toBe('q4_board_deck-final.pdf')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledTimes(1))
+    const [targetRoute, stashedFile] = mocks.stashFile.mock.calls[0] as [string, File]
+    expect(targetRoute).toBe('/sign')
+    expect(stashedFile.name).toBe('q4_board_deck-final.pdf')
+    expect(mocks.push).toHaveBeenCalledWith('/sign')
+
+    vi.restoreAllMocks()
+  })
+
+  it('shows catalog-wide PDF tools in More tools with search and category groups, excluding current route', () => {
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:result',
+        fileName: 'compressed_doc.pdf',
+        resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      },
+    })
+
+    // Recommended quick-chain buttons
+    expect(screen.getByRole('button', { name: 'Sign PDF' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Protect PDF' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Watermark PDF' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add Page Numbers' })).toBeInTheDocument()
+
+    // Open More tools popover
+    fireEvent.click(screen.getByRole('button', { name: 'More tools' }))
+    expect(screen.getByText('Organize')).toBeInTheDocument()
+    expect(screen.getByText('Convert')).toBeInTheDocument()
+    expect(screen.getByText('Security')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Split PDF' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Organize PDF' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rotate PDF' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'OCR PDF' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'PDF to Word' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'PDF to Images' })).toBeInTheDocument()
+    // Active route /compress is excluded
+    expect(screen.queryByRole('button', { name: 'Compress PDF' })).toBeNull()
+
+    // Search filters tools
+    const searchInput = screen.getByRole('textbox', { name: 'Search compatible tools' })
+    fireEvent.change(searchInput, { target: { value: 'OCR' } })
+    expect(screen.getByRole('button', { name: 'OCR PDF' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Split PDF' })).toBeNull()
+  })
+
+  it('shows compatible image tools and Images to PDF for PNG results and chains the image', async () => {
+    renderShell({
+      file: new File(['png-bytes'], 'photo.png', { type: 'image/png' }),
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:img-result',
+        fileName: 'compressed_photo.png',
+        resultBlob: new Blob(['png-bytes'], { type: 'image/png' }),
+      },
+    })
+
+    expect(screen.getByText('.png')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Resize Image' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Images to PDF' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Images to PDF' }))
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledTimes(1))
+    const [targetRoute, stashedFile] = mocks.stashFile.mock.calls[0] as [string, File]
+    expect(targetRoute).toBe('/images-to-pdf')
+    expect(stashedFile.name).toBe('compressed_photo.png')
+    expect(stashedFile.type).toBe('image/png')
+  })
+
+  it('does not trigger Escape-to-clear when typing in filename input or More tools search', () => {
+    const onReset = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onReset,
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:result',
+        fileName: 'compressed_doc.pdf',
+        resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      },
+    })
+
+    const filenameInput = screen.getByRole('textbox', { name: 'Output filename' })
+    fireEvent.keyDown(filenameInput, { key: 'Escape' })
+    expect(onReset).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'More tools' }))
+    const searchInput = screen.getByRole('textbox', { name: 'Search compatible tools' })
+    fireEvent.keyDown(searchInput, { key: 'Escape' })
+    expect(onReset).not.toHaveBeenCalled()
+    expect(screen.queryByRole('textbox', { name: 'Search compatible tools' })).toBeNull()
+  })
+})
+
+describe('ToolShell batch post-run actions', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.stashFile.mockResolvedValue(undefined)
+    URL.createObjectURL = vi.fn(() => 'blob:batch-result')
+    URL.revokeObjectURL = vi.fn()
+  })
+
+  it('supports editing ZIP filename, Re-run all, and per-row Continue chaining', async () => {
+    const fetchMock = vi.fn(async () => pdfResponse('compressed_doc.pdf'))
+    vi.stubGlobal('fetch', fetchMock)
+    const createdLinks: HTMLAnchorElement[] = []
+    const origCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string, options?: ElementCreationOptions) => {
+      const el = origCreateElement(tagName, options)
+      if (tagName.toLowerCase() === 'a') createdLinks.push(el as HTMLAnchorElement)
+      return el
+    })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    renderShell()
+    dropFiles(makeFiles(2))
+    expect(await screen.findByText('doc-1.pdf')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+
+    // Edit ZIP filename and download
+    const zipInput = screen.getByRole('textbox', { name: 'ZIP filename' })
+    fireEvent.change(zipInput, { target: { value: 'q4-bundle' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Download All (.zip)' }))
+    await waitFor(() => expect(createdLinks.some((a) => a.download === 'q4-bundle.zip')).toBe(true))
+
+    // Per-row Continue menu -> Protect PDF
+    const continueButtons = screen.getAllByRole('button', { name: /Continue .* with another tool/ })
+    fireEvent.click(continueButtons[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Protect PDF' }))
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledTimes(1))
+    expect(mocks.stashFile.mock.calls[0][0]).toBe('/protect')
+    expect(mocks.push).toHaveBeenCalledWith('/protect')
+
+    // Re-run all
+    fireEvent.click(screen.getByRole('button', { name: 'Re-run all' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
+
+    vi.restoreAllMocks()
   })
 })
 

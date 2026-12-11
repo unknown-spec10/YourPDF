@@ -327,4 +327,51 @@ describe('useBatchJob', () => {
     expect(result.current.items).toEqual([])
     expect(result.current.addMessage).toContain('30 MB')
   })
+
+  it('requeues completed, failed, and cancelled items on rerunAll with latest settings', async () => {
+    let quality = 'medium'
+    const seenQualities: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const form = init?.body as FormData
+        seenQualities.push(String(form.get('quality')))
+        return fileResponse('compressed_doc.pdf')
+      }),
+    )
+
+    const builderFor = (value: string) => (file: File) => {
+      const form = new FormData()
+      form.append('file', file)
+      form.append('quality', value)
+      return form
+    }
+
+    const { result, rerender } = renderHook(
+      ({ buildFormData }: { buildFormData: (file: File) => FormData }) =>
+        useBatchJob(config({ buildFormData, concurrency: 2 })),
+      { initialProps: { buildFormData: builderFor(quality) } },
+    )
+
+    act(() => {
+      result.current.addFiles(files(2))
+    })
+    await act(async () => {
+      await result.current.start()
+    })
+
+    expect(seenQualities).toEqual(['medium', 'medium'])
+    expect(result.current.summary).toMatchObject({ total: 2, done: 2 })
+
+    quality = 'high'
+    rerender({ buildFormData: builderFor(quality) })
+
+    await act(async () => {
+      await result.current.rerunAll()
+    })
+
+    expect(seenQualities).toEqual(['medium', 'medium', 'high', 'high'])
+    expect(result.current.summary).toMatchObject({ total: 2, done: 2, failed: 0 })
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
+  })
 })

@@ -82,6 +82,7 @@ export interface BatchJob {
   removeFile: (id: string) => void
   start: () => Promise<void>
   retryFailed: () => Promise<void>
+  rerunAll: () => Promise<void>
   cancel: () => void
   downloadAllZip: (zipName: string) => Promise<boolean>
   reset: () => void
@@ -428,6 +429,24 @@ export function useBatchJob({
     await start()
   }, [commit, start])
 
+  const rerunAll = useCallback(async () => {
+    if (runningRef.current) return
+    const rerunnable = itemsRef.current.some(
+      (item) => item.status === 'done' || item.status === 'error' || item.status === 'cancelled',
+    )
+    if (!rerunnable) return
+    commit((current) =>
+      current.map((item) => {
+        if (item.status === 'done' || item.status === 'error' || item.status === 'cancelled') {
+          revoke(item)
+          return { id: item.id, file: item.file, status: 'queued' }
+        }
+        return item
+      }),
+    )
+    await start()
+  }, [commit, revoke, start])
+
   const cancel = useCallback(() => {
     cancelledRef.current = true
     runTokenRef.current += 1
@@ -510,6 +529,7 @@ export function useBatchJob({
       removeFile,
       start,
       retryFailed,
+      rerunAll,
       cancel,
       downloadAllZip,
       reset,
@@ -523,6 +543,7 @@ export function useBatchJob({
       removeFile,
       start,
       retryFailed,
+      rerunAll,
       cancel,
       downloadAllZip,
       reset,

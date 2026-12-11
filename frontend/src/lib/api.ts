@@ -115,8 +115,21 @@ async function readLocalPdfPageCount(
   const data = new Uint8Array(await file.arrayBuffer())
   if (signal?.aborted) return null
   const loadingTask = getDocument({ data })
+  // destroy() exactly once across the abort listener and the finally below, and
+  // never let a synchronous destroy() throw escape (Promise.resolve(x.destroy())
+  // evaluates destroy() before Promise.resolve can catch its rejection).
+  let destroyed = false
+  const destroyOnce = () => {
+    if (destroyed) return
+    destroyed = true
+    try {
+      void Promise.resolve(loadingTask.destroy()).catch(() => {})
+    } catch {
+      // Best-effort teardown only.
+    }
+  }
   const onAbort = () => {
-    void Promise.resolve(loadingTask.destroy()).catch(() => {})
+    destroyOnce()
   }
   signal?.addEventListener('abort', onAbort, { once: true })
   try {
@@ -125,7 +138,7 @@ async function readLocalPdfPageCount(
     return Number.isFinite(count) && count > 0 ? count : null
   } finally {
     signal?.removeEventListener('abort', onAbort)
-    void Promise.resolve(loadingTask.destroy()).catch(() => {})
+    destroyOnce()
   }
 }
 

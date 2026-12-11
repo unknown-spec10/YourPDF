@@ -71,6 +71,47 @@ describe('pdfPageCount', () => {
     expect(destroy).toHaveBeenCalledTimes(1)
   })
 
+  it('destroys the loading task exactly once when aborted mid-load', async () => {
+    let rejectTask: ((reason?: unknown) => void) | null = null
+    const destroy = vi.fn(() => {
+      rejectTask?.(new Error('destroyed'))
+    })
+    pdfjsMock.getDocument.mockReturnValueOnce({
+      promise: new Promise((_resolve, reject) => {
+        rejectTask = reject
+      }),
+      destroy,
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => ({ num_pages: 7 }) }) as Response),
+    )
+
+    const controller = new AbortController()
+    const pending = pdfPageCount(new Blob(['%PDF-1.4']), controller.signal)
+    await vi.waitFor(() => expect(pdfjsMock.getDocument).toHaveBeenCalledTimes(1))
+    controller.abort()
+
+    expect(await pending).toBeNull()
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not let a synchronous destroy() throw escape the local count', async () => {
+    const destroy = vi.fn(() => {
+      throw new Error('destroy boom')
+    })
+    pdfjsMock.getDocument.mockReturnValueOnce({
+      promise: Promise.resolve({ numPages: 5 }),
+      destroy,
+    })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await pdfPageCount(new Blob(['%PDF-1.4']))).toBe(5)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
   it('isolates fallback requests from activeController so cancelActiveJob still aborts an active job', async () => {
     let jobSignal: AbortSignal | undefined
     let fallbackSignal: AbortSignal | undefined

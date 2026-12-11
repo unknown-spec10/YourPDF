@@ -22,7 +22,7 @@ import ResultCompare from '@/components/compare/ResultCompare'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { formatBytes, formatPages, pluralize } from '@/lib/format'
-import { pdfPageCount, submitJob } from '@/lib/api'
+import { pdfPageCount, submitJob, API_URL, resolveApiPath, apiKeyHeaders } from '@/lib/api'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
@@ -562,6 +562,10 @@ export default function SignPage() {
   const [stageWidth, setStageWidth] = useState(560)
   const [pageLoading, setPageLoading] = useState(false)
   const [renderError, setRenderError] = useState<string | null>(null)
+  // Server-rendered page image used only when local pdf.js rendering/parsing
+  // fails (the pre-local-preview behavior): pdf.js renders some files poorly
+  // that Poppler handles, and placement must not be blocked for them.
+  const [serverPageUrl, setServerPageUrl] = useState<string | null>(null)
 
   const [signature, setSignature] = useState<PlacedSignature | null>(null)
   const [studioOpen, setStudioOpen] = useState(true)
@@ -616,6 +620,7 @@ export default function SignPage() {
     setFallbackNumPages(null)
     setPageAspect(null)
     setRenderError(null)
+    setServerPageUrl(null)
     setPageLoading(false)
   }, [file])
 
@@ -637,7 +642,10 @@ export default function SignPage() {
     if (!node) return
     const apply = (width: number) => {
       if (width >= 1) {
-        setStageWidth((prev) => (Math.abs(prev - width) < 1 ? prev : width))
+        // Quantize to 40px steps: re-rendering the full page on every >=1px
+        // resize during a window drag thrashes the canvas for sub-pixel gains.
+        const quantized = Math.max(40, Math.round(width / 40) * 40)
+        setStageWidth((prev) => (Math.abs(prev - quantized) < 1 ? prev : quantized))
       }
     }
     apply(node.clientWidth)
@@ -709,6 +717,43 @@ export default function SignPage() {
       task?.cancel()
     }
   }, [doc, docPageCount, previewPage, stageWidth])
+
+  // Server-image fallback when local rendering/parsing fails but the file is
+  // otherwise usable (pdf.js render failure, or pdf.js parse failure with a
+  // successful server page count): render this page via pdf-to-images exactly
+  // as the pre-local-preview flow did. Failure here leaves the error shown.
+  const needsServerFallback = Boolean(file) && (renderError !== null || (docError !== null && fallbackNumPages !== null))
+  useEffect(() => {
+    if (!needsServerFallback || !file) return
+    let alive = true
+    let createdUrl: string | null = null
+    void (async () => {
+      try {
+        const fd = new FormData()
+        fd.append('file', file)
+        fd.append('format', 'png')
+        fd.append('dpi', '110')
+        fd.append('pages', String(previewPage))
+        const res = await fetch(`${API_URL}${resolveApiPath('/api/pdf-to-images')}`, {
+          method: 'POST',
+          body: fd,
+          headers: apiKeyHeaders(),
+        })
+        if (!res.ok) throw new Error(`Page preview failed (${res.status}).`)
+        const blob = await res.blob()
+        if (!alive) return
+        createdUrl = URL.createObjectURL(blob)
+        setServerPageUrl(createdUrl)
+        setPageLoading(false)
+      } catch {
+        // Keep showing the local error; nothing more can be done client-side.
+      }
+    })()
+    return () => {
+      alive = false
+      if (createdUrl) URL.revokeObjectURL(createdUrl)
+    }
+  }, [needsServerFallback, file, previewPage])
 
   // Pages-spec parsing, same rules as the watermark page.
   const getSelectedPages = (): Set<number> => {
@@ -1210,23 +1255,38 @@ export default function SignPage() {
           ),
           children: (
             <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
-              {pageError ? (
+              {pageError && !serverPageUrl ? (
                 <div className="flex min-h-[280px] flex-col items-center justify-center gap-2 text-center">
                   <AlertTriangle className="h-6 w-6 text-danger" />
                   <p className="text-sm text-muted max-w-[36ch]">{pageError}</p>
                 </div>
-              ) : doc ? (
+              ) : doc || serverPageUrl ? (
                 <div
                   ref={placeRef}
                   className="relative w-full max-w-[560px] select-none"
                   style={pageAspect ? { aspectRatio: `${pageAspect}` } : undefined}
                 >
-                  <canvas
-                    ref={canvasRef}
-                    role="img"
-                    aria-label={`PDF page ${previewPage} preview`}
-                    className="block h-full w-full rounded-lg border border-card-border bg-background"
-                  />
+                  {serverPageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={serverPageUrl}
+                      alt={`PDF page ${previewPage} preview`}
+                      onLoad={(e) => {
+                        const img = e.currentTarget
+                        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                          setPageAspect(img.naturalWidth / img.naturalHeight)
+                        }
+                      }}
+                      className="block h-full w-full rounded-lg border border-card-border bg-background"
+                    />
+                  ) : (
+                    <canvas
+                      ref={canvasRef}
+                      role="img"
+                      aria-label={`PDF page ${previewPage} preview`}
+                      className="block h-full w-full rounded-lg border border-card-border bg-background"
+                    />
+                  )}
                   {pageLoading && (
                     <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-overlay">
                       <span className="animate-pulse-soft text-sm font-medium text-white">Loading page…</span>

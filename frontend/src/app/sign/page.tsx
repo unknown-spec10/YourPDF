@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   PenLine,
@@ -23,6 +23,11 @@ import { outputFileName } from '@/lib/filenames'
 import { formatBytes, formatPages, pluralize } from '@/lib/format'
 import { pdfPageCount, submitJob, API_URL, resolveApiPath, apiKeyHeaders } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import {
+  CanvasPositionControls,
+  useCanvasKeyboardMovement,
+  useCanvasLiveAnnouncement,
+} from '@/components/pdf/CanvasPositionControls'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 
 const STORAGE_KEY = 'yourpdf.signature'
@@ -577,6 +582,127 @@ export default function SignPage() {
   const pageCacheRef = useRef(new Map<number, string>())
   const placeRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{ mode: 'move' | 'resize'; startX: number; startY: number; cx: number; cy: number; width: number } | null>(null)
+  const positionRef = useRef({ cx, cy, sigWidth })
+  useEffect(() => {
+    positionRef.current = { cx, cy, sigWidth }
+  }, [cx, cy, sigWidth])
+  const { announcement: liveStatus, announce } = useCanvasLiveAnnouncement(250)
+
+  const announcePlacement = useCallback(
+    (nextCx: number, nextCy: number, nextWidth: number) => {
+      announce(
+        `Signature at X ${nextCx.toFixed(0)}%, Y ${nextCy.toFixed(0)}%, width ${nextWidth.toFixed(0)}%`,
+      )
+    },
+    [announce],
+  )
+
+  const updateCx = useCallback(
+    (nextValue: number) => {
+      const nextCx = clamp(nextValue, 0, 100)
+      positionRef.current = { ...positionRef.current, cx: nextCx }
+      setCx(nextCx)
+      announcePlacement(nextCx, positionRef.current.cy, positionRef.current.sigWidth)
+    },
+    [announcePlacement],
+  )
+
+  const updateCy = useCallback(
+    (nextValue: number) => {
+      const nextCy = clamp(nextValue, 0, 100)
+      positionRef.current = { ...positionRef.current, cy: nextCy }
+      setCy(nextCy)
+      announcePlacement(positionRef.current.cx, nextCy, positionRef.current.sigWidth)
+    },
+    [announcePlacement],
+  )
+
+  const updateSigWidth = useCallback(
+    (nextValue: number) => {
+      const nextWidth = clamp(nextValue, 5, 90)
+      positionRef.current = { ...positionRef.current, sigWidth: nextWidth }
+      setSigWidth(nextWidth)
+      announcePlacement(positionRef.current.cx, positionRef.current.cy, nextWidth)
+    },
+    [announcePlacement],
+  )
+
+  const nudgeSignature = useCallback(
+    (dx: number, dy: number) => {
+      const nextCx = clamp(positionRef.current.cx + dx, 0, 100)
+      const nextCy = clamp(positionRef.current.cy + dy, 0, 100)
+      positionRef.current = { ...positionRef.current, cx: nextCx, cy: nextCy }
+      setCx(nextCx)
+      setCy(nextCy)
+      announcePlacement(nextCx, nextCy, positionRef.current.sigWidth)
+    },
+    [announcePlacement],
+  )
+
+  const jumpHorizontalEdge = useCallback(
+    (edge: 'start' | 'end') => {
+      const nextCx = edge === 'start' ? 0 : 100
+      positionRef.current = { ...positionRef.current, cx: nextCx }
+      setCx(nextCx)
+      announcePlacement(nextCx, positionRef.current.cy, positionRef.current.sigWidth)
+    },
+    [announcePlacement],
+  )
+
+  const scaleSignature = useCallback(
+    (delta: number) => {
+      const nextWidth = clamp(positionRef.current.sigWidth + delta, 5, 90)
+      positionRef.current = { ...positionRef.current, sigWidth: nextWidth }
+      setSigWidth(nextWidth)
+      announcePlacement(positionRef.current.cx, positionRef.current.cy, nextWidth)
+    },
+    [announcePlacement],
+  )
+
+  const handleBoxKeyDown = useCanvasKeyboardMovement({
+    step: 1,
+    shiftStep: 5,
+    scaleStep: 1,
+    onMove: nudgeSignature,
+    onHorizontalEdge: jumpHorizontalEdge,
+    onScale: scaleSignature,
+  })
+
+  const handleResizeKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.ctrlKey || e.metaKey) return
+      const step = e.shiftKey ? 5 : 1
+      switch (e.key) {
+        case 'ArrowRight':
+        case 'ArrowUp':
+        case '+':
+        case '=':
+          e.preventDefault()
+          e.stopPropagation()
+          scaleSignature(step)
+          return
+        case 'ArrowLeft':
+        case 'ArrowDown':
+        case '-':
+        case '_':
+          e.preventDefault()
+          e.stopPropagation()
+          scaleSignature(-step)
+          return
+        case 'Home':
+          e.preventDefault()
+          e.stopPropagation()
+          updateSigWidth(5)
+          return
+        case 'End':
+          e.preventDefault()
+          e.stopPropagation()
+          updateSigWidth(90)
+          return
+      }
+    },
+    [scaleSignature, updateSigWidth],
+  )
 
   const clearPageCache = () => {
     for (const url of pageCacheRef.current.values()) URL.revokeObjectURL(url)
@@ -978,6 +1104,16 @@ export default function SignPage() {
                   {sigWidth.toFixed(1)}% · {rotValue}°
                 </span>
               </div>
+              <CanvasPositionControls
+                idPrefix="sign-position"
+                targetLabel="signature"
+                x={cx}
+                y={cy}
+                onChangeX={updateCx}
+                onChangeY={updateCy}
+                onNudge={nudgeSignature}
+                disabled={!signature}
+              />
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="sign-width" className="text-[11px] font-bold text-muted uppercase tracking-wide">
                   Width ({sigWidth.toFixed(1)}% of page)
@@ -989,12 +1125,12 @@ export default function SignPage() {
                   max={90}
                   step={0.5}
                   value={sigWidth}
-                  onChange={(e) => setSigWidth(Number(e.target.value))}
+                  onChange={(e) => updateSigWidth(Number(e.target.value))}
                   aria-label="Signature width as percent of page width"
                   className="w-full min-w-0 accent-[var(--accent)] cursor-pointer"
                 />
                 <p className="text-[11px] leading-snug text-muted">
-                  Drag the box to move it, or pull its corner handle to resize. Position {cx.toFixed(1)}% / {cy.toFixed(1)}% from top-left.
+                  Drag the box, use arrow keys when focused (Shift for 5%, +/− to resize), or use the position controls. Position {cx.toFixed(1)}% / {cy.toFixed(1)}% from top-left.
                 </p>
               </div>
               <div className="flex flex-col gap-1.5 rounded-xl border border-border bg-background px-3 py-3">
@@ -1196,13 +1332,16 @@ export default function SignPage() {
                   )}
                   {signature ? (
                     <div
+                      tabIndex={0}
+                      role="group"
+                      aria-roledescription="movable signature"
+                      aria-label={`Signature box at ${cx.toFixed(0)} percent across, ${cy.toFixed(0)} percent down, width ${sigWidth.toFixed(0)} percent, rotated ${rotValue} degrees`}
                       onPointerDown={handleBoxDown}
                       onPointerMove={handleBoxMove}
                       onPointerUp={handleBoxUp}
                       onPointerCancel={handleBoxUp}
-                      role="application"
-                      aria-label={`Signature box at ${cx.toFixed(0)} percent across, ${cy.toFixed(0)} percent down, rotated ${rotValue} degrees`}
-                      className="absolute cursor-move touch-none rounded-[2px] ring-2 ring-accent/80"
+                      onKeyDown={handleBoxKeyDown}
+                      className="absolute cursor-move touch-none rounded-[2px] ring-2 ring-accent/80 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                       style={{
                         left: `${cx}%`,
                         top: `${cy}%`,
@@ -1230,12 +1369,19 @@ export default function SignPage() {
                         </div>
                       )}
                       <div
+                        tabIndex={0}
+                        role="slider"
+                        aria-label="Resize signature"
+                        aria-valuemin={5}
+                        aria-valuemax={90}
+                        aria-valuenow={Math.round(sigWidth)}
+                        aria-valuetext={`${sigWidth.toFixed(1)}% of page width`}
                         onPointerDown={handleResizeDown}
                         onPointerMove={handleResizeMove}
                         onPointerUp={handleBoxUp}
                         onPointerCancel={handleBoxUp}
-                        aria-label="Resize signature"
-                        className="absolute -bottom-2 -right-2 h-5 w-5 cursor-nwse-resize touch-none rounded-full border-2 border-accent bg-surface shadow"
+                        onKeyDown={handleResizeKeyDown}
+                        className="absolute -bottom-2 -right-2 h-5 w-5 cursor-nwse-resize touch-none rounded-full border-2 border-accent bg-surface shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
                       />
                     </div>
                   ) : (
@@ -1255,8 +1401,11 @@ export default function SignPage() {
                 {isPagesAll
                   ? `The signature will be stamped on all ${numPages !== null ? pluralize(numPages, 'page') : '…'} at this exact position.`
                   : `The signature will be stamped on ${selectedPages.size} page${selectedPages.size === 1 ? '' : 's'} at this exact position.`}{' '}
-                Drag the box to move it.
+                Drag the box, use arrow keys, or edit the position controls.
               </p>
+              <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+                {liveStatus}
+              </div>
             </div>
           ),
         }}

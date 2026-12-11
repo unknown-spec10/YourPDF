@@ -1,29 +1,49 @@
 'use client'
 
-import { useMemo, useState } from 'react'
-import { useRouter } from 'next/navigation'
+import { Suspense, useEffect, useMemo, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { motion, AnimatePresence } from 'framer-motion'
 import { stashFile } from '@/lib/handoff'
-import { IMAGE_TOOLS, OFFICE_TOOLS, PDF_TOOLS } from '@/lib/tools'
-import { ArrowRight, File, Image as ImageIcon, Presentation, Search } from 'lucide-react'
+import { IMAGE_TOOLS, OFFICE_TOOLS, PDF_TOOLS, TOOLS } from '@/lib/tools'
+import { ArrowRight, File, Image as ImageIcon, LayoutGrid, Presentation, Search } from 'lucide-react'
 
-type Category = 'pdf' | 'image' | 'office'
+type Category = 'all' | 'pdf' | 'image' | 'office'
 
-const CATEGORY_LABEL: Record<Category, string> = { pdf: 'PDF', image: 'image', office: 'Office' }
+const CATEGORY_LABEL: Record<Category, string> = {
+  all: 'all',
+  pdf: 'PDF',
+  image: 'image',
+  office: 'Office',
+}
 
-export default function ToolsPage() {
-  const [activeCategory, setActiveCategory] = useState<Category>('pdf')
+function parseCategory(value: string | null): Category | null {
+  if (value === 'all' || value === 'pdf' || value === 'image' || value === 'office') {
+    return value
+  }
+  return null
+}
+
+function ToolsPageContent() {
+  const searchParams = useSearchParams()
+  const requestedCategory = parseCategory(searchParams.get('category'))
+  const [activeCategory, setActiveCategory] = useState<Category>(requestedCategory ?? 'all')
   const [query, setQuery] = useState('')
   const [dropTarget, setDropTarget] = useState<string | null>(null)
   const router = useRouter()
+
+  useEffect(() => {
+    if (requestedCategory) {
+      setActiveCategory(requestedCategory)
+    }
+  }, [requestedCategory])
 
   const containerVariants = {
     hidden: { opacity: 0 },
     show: {
       opacity: 1,
       transition: {
-        staggerChildren: 0.04,
+        staggerChildren: 0.015,
       },
     },
   }
@@ -34,24 +54,29 @@ export default function ToolsPage() {
   }
 
   const categories: { id: Category; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'all', label: 'All', icon: LayoutGrid },
     { id: 'pdf', label: 'PDF', icon: File },
     { id: 'image', label: 'Image', icon: ImageIcon },
     { id: 'office', label: 'Office', icon: Presentation },
   ]
 
   const allTools = useMemo(
-    () => ({ pdf: PDF_TOOLS, image: IMAGE_TOOLS, office: OFFICE_TOOLS }),
+    () => ({ all: TOOLS, pdf: PDF_TOOLS, image: IMAGE_TOOLS, office: OFFICE_TOOLS }),
     []
   )
 
+  const trimmedQuery = query.trim()
+
   const displayedTools = useMemo(() => {
-    const base = allTools[activeCategory]
-    const q = query.trim().toLowerCase()
-    if (!q) return base
-    return base.filter(
-      (t) => t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q)
+    const q = trimmedQuery.toLowerCase()
+    if (!q) return allTools[activeCategory]
+    return TOOLS.filter(
+      (t) =>
+        t.name.toLowerCase().includes(q) ||
+        t.description.toLowerCase().includes(q) ||
+        t.href.toLowerCase().includes(q)
     )
-  }, [allTools, activeCategory, query])
+  }, [allTools, activeCategory, trimmedQuery])
 
   return (
     <div className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-6 md:py-6">
@@ -71,7 +96,7 @@ export default function ToolsPage() {
                   role="tab"
                   aria-selected={isActive}
                   onClick={() => setActiveCategory(cat.id)}
-                  className={`relative flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors duration-150 cursor-pointer sm:flex-none ${
+                  className={`relative flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors duration-150 cursor-pointer sm:flex-none sm:gap-2 sm:px-4 ${
                     isActive ? 'text-foreground' : 'text-muted hover:text-foreground'
                   }`}
                 >
@@ -82,8 +107,8 @@ export default function ToolsPage() {
                       transition={{ type: 'spring', stiffness: 400, damping: 34 }}
                     />
                   )}
-                  <span className="relative flex items-center gap-2">
-                    <Icon className="h-4 w-4" />
+                  <span className="relative flex items-center gap-1.5 sm:gap-2">
+                    <Icon className="h-4 w-4 shrink-0" />
                     {cat.label}
                   </span>
                 </button>
@@ -97,8 +122,8 @@ export default function ToolsPage() {
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={`Search ${activeCategory} tools…`}
-              aria-label="Search tools"
+              placeholder="Search all tools…"
+              aria-label="Search all tools"
               className="h-10 w-full rounded-lg border border-border bg-surface pr-3 pl-10 text-sm text-foreground placeholder:text-muted/70 focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
             />
           </label>
@@ -106,9 +131,9 @@ export default function ToolsPage() {
 
       {/* The count is no longer shown; keep it announced for screen readers. */}
       <p className="sr-only" role="status" aria-live="polite">
-        {displayedTools.length} {CATEGORY_LABEL[activeCategory]}{' '}
-        {displayedTools.length === 1 ? 'tool' : 'tools'}
-        {query.trim() ? ` matching “${query.trim()}”` : ''}
+        {trimmedQuery
+          ? `${displayedTools.length} ${displayedTools.length === 1 ? 'tool' : 'tools'} matching “${trimmedQuery}”`
+          : `${displayedTools.length} ${activeCategory === 'all' ? '' : `${CATEGORY_LABEL[activeCategory]} `}${displayedTools.length === 1 ? 'tool' : 'tools'}`}
       </p>
 
       {/* Grid of Tools with Animated Transition */}
@@ -124,7 +149,7 @@ export default function ToolsPage() {
             <div className="rounded-2xl border border-dashed border-border bg-surface px-6 py-16 text-center">
               <p className="text-[15px] font-semibold text-foreground">No tools found</p>
               <p className="mx-auto mt-1 max-w-sm text-sm text-muted">
-                Nothing in {activeCategory} matches “{query.trim()}”. Try a different keyword or browse another suite.
+                Nothing across all tools matches “{trimmedQuery}”. Try a different keyword or clear the search to browse by suite.
               </p>
               <button
                 type="button"
@@ -198,5 +223,13 @@ export default function ToolsPage() {
         </motion.div>
       </AnimatePresence>
     </div>
+  )
+}
+
+export default function ToolsPage() {
+  return (
+    <Suspense fallback={<div className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-6 md:py-6" />}>
+      <ToolsPageContent />
+    </Suspense>
   )
 }

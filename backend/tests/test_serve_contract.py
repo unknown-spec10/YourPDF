@@ -4,10 +4,12 @@ These used to be verified only by hand or by a live browser. Each test is cheap 
 run with the unit suite, so a regression in the single-origin contract is caught here.
 """
 
+import asyncio
 import inspect
 import sys
 from pathlib import Path
 
+import pytest
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from starlette.applications import Starlette
@@ -139,17 +141,104 @@ def test_non_rsc_missing_route_falls_back_to_404_html(tmp_path):
     assert resp.headers["cache-control"] == "no-store"
 
 
+def _call_asgi(app, path: str) -> tuple[int, dict[bytes, bytes], bytes]:
+    """Invoke an ASGI app directly with an unnormalized scope['path']."""
+    status = 0
+    headers: dict[bytes, bytes] = {}
+    body = bytearray()
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        nonlocal status
+        if message["type"] == "http.response.start":
+            status = int(message["status"])
+            headers.update({k.lower(): v for k, v in message.get("headers", [])})
+        elif message["type"] == "http.response.body":
+            body.extend(message.get("body", b""))
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("utf-8"),
+        "query_string": b"",
+        "headers": [],
+    }
+    asyncio.run(app(scope, receive, send))
+    return status, headers, bytes(body)
+
+
 def test_rsc_prefetch_blocks_directory_traversal(tmp_path):
-    """Traversal outside OUT_DIR must not resolve or serve external files."""
+    """Traversal outside OUT_DIR must be blocked even without HTTP client normalization."""
     out_dir = tmp_path / "out"
     out_dir.mkdir()
     secret = tmp_path / "__next.secret.txt"
     secret.write_text("top-secret", encoding="utf-8")
 
+    # Direct ASGI invocation bypasses httpx/StarletteClient URL normalization and ensures
+    # RscPrefetchRewriteMiddleware itself rejects '..' segments, backslashes, and null bytes.
+    async def sentinel(scope, receive, send):
+        resp = PlainTextResponse("inner-reached", status_code=200)
+        await resp(scope, receive, send)
+
+    mw = RscPrefetchRewriteMiddleware(sentinel, out_dir=out_dir)
+    for raw_traversal in (
+        "/../__next.secret.txt",
+        "/tools/../../__next.secret.txt",
+        "/tools\\../__next.secret.txt",
+        "/tools/__next.sec\x00ret.txt",
+    ):
+        status, headers, body = _call_asgi(mw, raw_traversal)
+        assert status == 404, f"expected 404 for {raw_traversal!r}, got {status}"
+        assert headers[b"content-type"].startswith(b"text/plain")
+        assert headers[b"cache-control"] == b"no-store"
+        assert b"inner-reached" not in body
+        assert b"top-secret" not in body
+
+    # Percent-encoded '..' reaches the ASGI layer un-collapsed by httpx.
     client = _static_client(out_dir)
-    for traversal in ("/../__next.secret.txt", "/tools/../../__next.secret.txt"):
-        resp = client.get(traversal)
+    for encoded in (
+        "/%2e%2e/__next.secret.txt",
+        "/tools/%2e%2e/%2e%2e/__next.secret.txt",
+    ):
+        resp = client.get(encoded)
         assert resp.status_code == 404
+        assert resp.headers["content-type"].startswith("text/plain")
+        assert resp.headers["cache-control"] == "no-store"
+        assert "top-secret" not in resp.text
+
+
+def test_rsc_prefetch_blocks_symlink_escape(tmp_path):
+    """Symlinks inside OUT_DIR pointing outside OUT_DIR must not be served or rewritten to."""
+    out_dir = tmp_path / "out"
+    tools_dir = out_dir / "tools"
+    nested_dir = tools_dir / "__next.escape"
+    nested_dir.mkdir(parents=True)
+    secret = tmp_path / "__next.secret.txt"
+    secret.write_text("top-secret", encoding="utf-8")
+
+    try:
+        (tools_dir / "__next.escape.txt").symlink_to(secret)
+        (nested_dir / "__PAGE__.txt").symlink_to(secret)
+        (out_dir / "escape_dir").symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable in this environment")
+
+    client = _static_client(out_dir)
+    for symlink_path in (
+        "/tools/__next.escape.txt",
+        "/tools/__next.escape.__PAGE__.txt",
+        "/escape_dir/__next.secret.txt",
+    ):
+        resp = client.get(symlink_path)
+        assert resp.status_code == 404
+        assert resp.headers["content-type"].startswith("text/plain")
+        assert resp.headers["cache-control"] == "no-store"
         assert "top-secret" not in resp.text
 
 

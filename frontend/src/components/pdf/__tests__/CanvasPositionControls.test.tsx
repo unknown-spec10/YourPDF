@@ -156,6 +156,42 @@ describe('CanvasPositionControls component', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Move redaction box down' }), { shiftKey: true })
     expect(onNudge).toHaveBeenLastCalledWith(0, 5)
   })
+
+  it('preserves intermediate typing text instead of snapping back to the prop value', () => {
+    const onChangeX = vi.fn()
+    render(
+      <CanvasPositionControls
+        idPrefix="box"
+        targetLabel="redaction box"
+        x={70}
+        y={30}
+        onChangeX={onChangeX}
+        onChangeY={vi.fn()}
+        onNudge={vi.fn()}
+      />,
+    )
+
+    const xInput = screen.getByLabelText('X (%)') as HTMLInputElement
+    // Controlled inputs used to snap back here: clearing re-rendered "70", so
+    // typing 42 over 70 produced "2" then "24".
+    fireEvent.focus(xInput)
+    fireEvent.change(xInput, { target: { value: '' } })
+    expect(xInput.value).toBe('')
+    expect(onChangeX).not.toHaveBeenCalled()
+
+    fireEvent.change(xInput, { target: { value: '4' } })
+    expect(xInput.value).toBe('4')
+    expect(onChangeX).toHaveBeenLastCalledWith(4)
+
+    fireEvent.change(xInput, { target: { value: '42' } })
+    expect(xInput.value).toBe('42')
+    expect(onChangeX).toHaveBeenLastCalledWith(42)
+
+    // Blur with unparseable text restores the formatted prop value.
+    fireEvent.change(xInput, { target: { value: '' } })
+    fireEvent.blur(xInput)
+    expect(xInput.value).toBe('70')
+  })
 })
 
 describe('useCanvasKeyboardMovement', () => {

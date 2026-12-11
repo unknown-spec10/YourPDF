@@ -290,6 +290,89 @@ function formatPercentInput(value: number): number {
   return Number(value.toFixed(1))
 }
 
+interface NumericInputProps {
+  id: string
+  value: number
+  format: (value: number) => string
+  parse: (text: string) => number | null
+  min: number
+  max: number
+  step: number
+  disabled?: boolean
+  className?: string
+  onCommit: (value: number) => void
+}
+
+/**
+ * Number input with local text state. A purely controlled value snaps back on
+ * intermediate typing states (clearing the field re-renders the old value, so
+ * typing "42" over "70" produces "2" then "24"). While focused, the raw text
+ * is preserved and parseable values still commit live; on blur the text is
+ * clamped/reformatted, or restored to the prop value when unparseable.
+ */
+function NumericInput({
+  id,
+  value,
+  format,
+  parse,
+  min,
+  max,
+  step,
+  disabled = false,
+  className,
+  onCommit,
+}: NumericInputProps) {
+  const [text, setText] = useState(() => format(value))
+  const focusedRef = useRef(false)
+
+  useEffect(() => {
+    if (!focusedRef.current) setText(format(value))
+  }, [value, format])
+
+  return (
+    <input
+      id={id}
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={text}
+      disabled={disabled}
+      className={className}
+      onFocus={() => {
+        focusedRef.current = true
+      }}
+      onBlur={() => {
+        focusedRef.current = false
+        const parsed = parse(text)
+        if (parsed === null) {
+          setText(format(value))
+        } else {
+          const clamped = clampValue(parsed, min, max)
+          onCommit(clamped)
+          setText(format(clamped))
+        }
+      }}
+      onChange={(event) => {
+        setText(event.target.value)
+        const parsed = parse(event.target.value)
+        if (parsed !== null) onCommit(clampValue(parsed, min, max))
+      }}
+    />
+  )
+}
+
+const formatPercentText = (value: number) => String(formatPercentInput(value))
+const formatIntegerText = (value: number) => String(Math.round(value))
+const parsePercentText = (text: string): number | null => {
+  const parsed = parseFloat(text)
+  return Number.isNaN(parsed) ? null : parsed
+}
+const parseIntegerText = (text: string): number | null => {
+  const parsed = parseInt(text, 10)
+  return Number.isNaN(parsed) ? null : parsed
+}
+
 export function CanvasPositionControls({
   idPrefix,
   targetLabel,
@@ -317,17 +400,6 @@ export function CanvasPositionControls({
   onChangePage,
   disabled = false,
 }: CanvasPositionControlsProps) {
-  const handleNumericChange = (
-    raw: string,
-    min: number,
-    max: number,
-    onChange: (value: number) => void,
-  ) => {
-    const parsed = parseFloat(raw)
-    if (Number.isNaN(parsed)) return
-    onChange(clampValue(parsed, min, max))
-  }
-
   const nudgeStep = (shiftKey: boolean) => (shiftKey ? shiftStep : step)
 
   const inputClass =
@@ -345,19 +417,16 @@ export function CanvasPositionControls({
           >
             Page
           </label>
-          <input
+          <NumericInput
             id={`${idPrefix}-page`}
-            type="number"
+            value={page}
+            format={formatIntegerText}
+            parse={parseIntegerText}
             min={1}
             max={Math.max(1, pageCount ?? page)}
             step={1}
-            value={page}
             disabled={disabled}
-            onChange={(event) => {
-              const parsed = parseInt(event.target.value, 10)
-              if (Number.isNaN(parsed)) return
-              onChangePage(clampValue(parsed, 1, Math.max(1, pageCount ?? parsed)))
-            }}
+            onCommit={(parsed) => onChangePage(parsed)}
             className={`${inputClass} w-20 text-center`}
           />
         </div>
@@ -371,15 +440,16 @@ export function CanvasPositionControls({
           >
             X (%)
           </label>
-          <input
+          <NumericInput
             id={`${idPrefix}-x`}
-            type="number"
+            value={x}
+            format={formatPercentText}
+            parse={parsePercentText}
             min={xMin}
             max={xMax}
             step={step}
-            value={formatPercentInput(x)}
             disabled={disabled}
-            onChange={(event) => handleNumericChange(event.target.value, xMin, xMax, onChangeX)}
+            onCommit={onChangeX}
             className={inputClass}
           />
         </div>
@@ -390,15 +460,16 @@ export function CanvasPositionControls({
           >
             Y (%)
           </label>
-          <input
+          <NumericInput
             id={`${idPrefix}-y`}
-            type="number"
+            value={y}
+            format={formatPercentText}
+            parse={parsePercentText}
             min={yMin}
             max={yMax}
             step={step}
-            value={formatPercentInput(y)}
             disabled={disabled}
-            onChange={(event) => handleNumericChange(event.target.value, yMin, yMax, onChangeY)}
+            onCommit={onChangeY}
             className={inputClass}
           />
         </div>
@@ -413,17 +484,16 @@ export function CanvasPositionControls({
             >
               Width (%)
             </label>
-            <input
+            <NumericInput
               id={`${idPrefix}-width`}
-              type="number"
+              value={width}
+              format={formatPercentText}
+              parse={parsePercentText}
               min={minWidth}
               max={maxWidth}
               step={step}
-              value={formatPercentInput(width)}
               disabled={disabled}
-              onChange={(event) =>
-                handleNumericChange(event.target.value, minWidth, maxWidth, onChangeWidth)
-              }
+              onCommit={onChangeWidth}
               className={inputClass}
             />
           </div>
@@ -434,17 +504,16 @@ export function CanvasPositionControls({
             >
               Height (%)
             </label>
-            <input
+            <NumericInput
               id={`${idPrefix}-height`}
-              type="number"
+              value={height}
+              format={formatPercentText}
+              parse={parsePercentText}
               min={minHeight}
               max={maxHeight}
               step={step}
-              value={formatPercentInput(height)}
               disabled={disabled}
-              onChange={(event) =>
-                handleNumericChange(event.target.value, minHeight, maxHeight, onChangeHeight)
-              }
+              onCommit={onChangeHeight}
               className={inputClass}
             />
           </div>

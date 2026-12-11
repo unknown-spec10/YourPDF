@@ -72,13 +72,16 @@ type BoxState = {
   present: RedactionBox[]
   past: RedactionBox[][]
   future: RedactionBox[][]
+  /** Gesture key of the last update (e.g. `move:<id>`); consecutive updates with
+   * the same key coalesce into one undo step instead of flooding history. */
+  coalesceKey: string | null
 }
 
 type BoxUpdatePatch = Partial<Pick<RedactionBox, 'page' | 'x0' | 'y0' | 'x1' | 'y1'>>
 
 type BoxAction =
   | { type: 'add'; boxes: RedactionBox[] }
-  | { type: 'update'; id: string; patch: BoxUpdatePatch }
+  | { type: 'update'; id: string; patch: BoxUpdatePatch; coalesceKey?: string }
   | { type: 'remove'; id: string }
   | { type: 'remove-match'; matchId: string }
   | { type: 'replace-pii'; boxes: RedactionBox[] }
@@ -87,10 +90,11 @@ type BoxAction =
   | { type: 'redo' }
 
 function reducer(state: BoxState, action: BoxAction): BoxState {
-  const commit = (present: RedactionBox[]): BoxState => ({
+  const commit = (present: RedactionBox[], coalesceKey: string | null = null): BoxState => ({
     present,
     past: [...state.past, state.present],
     future: [],
+    coalesceKey,
   })
   switch (action.type) {
     case 'add':
@@ -121,7 +125,15 @@ function reducer(state: BoxState, action: BoxAction): BoxState {
         changed = true
         return { ...box, ...clamped, page: nextPage }
       })
-      return changed ? commit(next) : state
+      if (!changed) return state
+      const coalesceKey = action.coalesceKey ?? null
+      if (coalesceKey !== null && coalesceKey === state.coalesceKey) {
+        // Same gesture (key-repeat arrows, typing in a numeric field, repeated
+        // nudges): fold into the previous history entry instead of pushing a
+        // new past snapshot per keystroke.
+        return { present: next, past: state.past, future: [], coalesceKey }
+      }
+      return commit(next, coalesceKey)
     }
     case 'remove':
       return commit(state.present.filter((box) => box.id !== action.id))
@@ -141,6 +153,7 @@ function reducer(state: BoxState, action: BoxAction): BoxState {
         present: previous,
         past: state.past.slice(0, -1),
         future: [state.present, ...state.future],
+        coalesceKey: null,
       }
     }
     case 'redo': {
@@ -150,13 +163,14 @@ function reducer(state: BoxState, action: BoxAction): BoxState {
         present: next,
         past: [...state.past, state.present],
         future: state.future.slice(1),
+        coalesceKey: null,
       }
     }
   }
 }
 
 const EMPTY_BOXES: RedactionBox[] = []
-const INITIAL: BoxState = { present: EMPTY_BOXES, past: [], future: [] }
+const INITIAL: BoxState = { present: EMPTY_BOXES, past: [], future: [], coalesceKey: null }
 
 const PII_CATEGORIES = [
   ['email', 'Email'],
@@ -204,6 +218,8 @@ function matchBoxes(match: PiiMatch, prefix: string): RedactionBox[] {
 interface RedactionBoxOverlayItemProps {
   box: RedactionBox
   selected: boolean
+  /** Roving tabIndex: only the selected box (or the first when none is selected) is a tab stop. */
+  tabbable: boolean
   registerRef: (id: string, node: HTMLDivElement | null) => void
   onSelect: (id: string) => void
   onMove: (box: RedactionBox, dx: number, dy: number) => void
@@ -214,6 +230,7 @@ interface RedactionBoxOverlayItemProps {
 function RedactionBoxOverlayItem({
   box,
   selected,
+  tabbable,
   registerRef,
   onSelect,
   onMove,
@@ -238,7 +255,7 @@ function RedactionBoxOverlayItem({
   return (
     <div
       ref={(node) => registerRef(box.id, node)}
-      tabIndex={0}
+      tabIndex={tabbable ? 0 : -1}
       role="group"
       aria-roledescription="redaction box"
       aria-label={`Redaction box on page ${box.page + 1}, X ${xPct} percent, Y ${yPct} percent, width ${widthPct} percent, height ${heightPct} percent`}
@@ -263,6 +280,7 @@ function RedactionBoxOverlayItem({
     >
       <button
         type="button"
+        tabIndex={selected ? 0 : -1}
         aria-label="Remove redaction box"
         onClick={(event) => {
           event.stopPropagation()
@@ -387,7 +405,12 @@ export default function RedactPage() {
   }, [announceBox, boxes.present.length, selectedBox])
 
   const updateBox = useCallback(
-    (box: RedactionBox, patch: BoxUpdatePatch, verb = 'Updated redaction box') => {
+    (
+      box: RedactionBox,
+      patch: BoxUpdatePatch,
+      verb = 'Updated redaction box',
+      coalesceKey?: string,
+    ) => {
       const clamped = clampNormalizedRect({
         x0: patch.x0 ?? box.x0,
         y0: patch.y0 ?? box.y0,
@@ -396,7 +419,12 @@ export default function RedactPage() {
       })
       const nextPage =
         typeof patch.page === 'number' ? Math.max(0, Math.floor(patch.page)) : box.page
-      dispatch({ type: 'update', id: box.id, patch: { ...clamped, page: nextPage } })
+      dispatch({
+        type: 'update',
+        id: box.id,
+        patch: { ...clamped, page: nextPage },
+        coalesceKey,
+      })
       announceBox(verb, { ...clamped, page: nextPage })
     },
     [announceBox],
@@ -405,7 +433,8 @@ export default function RedactPage() {
   const handleMoveBox = useCallback(
     (box: RedactionBox, dx: number, dy: number) => {
       const next = moveNormalizedRect(box, dx, dy)
-      updateBox(box, next, 'Moved redaction box')
+      // Keyboard repeats, nudges, and numeric typing for one box are one gesture.
+      updateBox(box, next, 'Moved redaction box', `move:${box.id}`)
     },
     [updateBox],
   )
@@ -413,7 +442,7 @@ export default function RedactPage() {
   const handleResizeBox = useCallback(
     (box: RedactionBox, dw: number, dh: number) => {
       const next = resizeNormalizedRect(box, dw, dh, MIN_RECT_SIZE)
-      updateBox(box, next, 'Resized redaction box')
+      updateBox(box, next, 'Resized redaction box', `resize:${box.id}`)
     },
     [updateBox],
   )
@@ -566,6 +595,10 @@ export default function RedactPage() {
               key={box.id}
               box={box}
               selected={box.id === selectedBoxId}
+              tabbable={
+                box.id === selectedBoxId ||
+                (selectedBoxId === null && boxes.present[0]?.id === box.id)
+              }
               registerRef={registerBoxRef}
               onSelect={setSelectedBoxId}
               onMove={handleMoveBox}
@@ -705,7 +738,7 @@ export default function RedactPage() {
                         pct / 100 - selectedBox.x0,
                         0,
                       )
-                      updateBox(selectedBox, next, 'Moved redaction box')
+                      updateBox(selectedBox, next, 'Moved redaction box', `move:${selectedBox.id}`)
                     }}
                     onChangeY={(pct) => {
                       const next = moveNormalizedRect(
@@ -713,21 +746,21 @@ export default function RedactPage() {
                         0,
                         pct / 100 - selectedBox.y0,
                       )
-                      updateBox(selectedBox, next, 'Moved redaction box')
+                      updateBox(selectedBox, next, 'Moved redaction box', `move:${selectedBox.id}`)
                     }}
                     onChangeWidth={(pct) => {
                       const next = clampNormalizedRect(
                         { ...selectedBox, x1: selectedBox.x0 + pct / 100 },
                         MIN_RECT_SIZE,
                       )
-                      updateBox(selectedBox, next, 'Resized redaction box')
+                      updateBox(selectedBox, next, 'Resized redaction box', `resize:${selectedBox.id}`)
                     }}
                     onChangeHeight={(pct) => {
                       const next = clampNormalizedRect(
                         { ...selectedBox, y1: selectedBox.y0 + pct / 100 },
                         MIN_RECT_SIZE,
                       )
-                      updateBox(selectedBox, next, 'Resized redaction box')
+                      updateBox(selectedBox, next, 'Resized redaction box', `resize:${selectedBox.id}`)
                     }}
                     onNudge={(dx, dy) => handleMoveBox(selectedBox, dx / 100, dy / 100)}
                   />

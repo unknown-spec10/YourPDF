@@ -232,6 +232,15 @@ describe('Redact page', () => {
     fireEvent.keyDown(box, { key: 'ArrowDown', shiftKey: true })
     expect(screen.getByLabelText('Y (%)')).toHaveValue(50)
 
+    // Consecutive moves are one coalesced gesture: a single Undo reverts both
+    // (pre-fix each keydown committed its own history entry).
+    fireEvent.click(screen.getByLabelText('Undo'))
+    expect(screen.getByLabelText('X (%)')).toHaveValue(37.5)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(45)
+    fireEvent.click(screen.getByLabelText('Redo'))
+    expect(screen.getByLabelText('X (%)')).toHaveValue(38.5)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(50)
+
     // Keyboard resize (Alt+ArrowRight = +1% width, Alt+ArrowDown = +1% height)
     fireEvent.keyDown(box, { key: 'ArrowRight', altKey: true })
     fireEvent.keyDown(box, { key: 'ArrowDown', altKey: true })

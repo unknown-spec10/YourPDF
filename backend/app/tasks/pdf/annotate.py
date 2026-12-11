@@ -158,6 +158,17 @@ def create_watermark_pdf(
         if not tile and img_h > max_h:
             img_h = max_h
             img_w = img_h / aspect if aspect > 0 else img_w
+        if tile:
+            # Mosaic tiles are cell-sized by definition; without this clamp a
+            # scale of 1.0 draws page-width images at all nine centres.
+            max_tile_w = width / 3.0
+            max_tile_h = height / 3.0
+            if img_w > max_tile_w:
+                img_w = max_tile_w
+                img_h = img_w * aspect
+            if img_h > max_tile_h:
+                img_h = max_tile_h
+                img_w = img_h / aspect if aspect > 0 else img_w
 
         box_w = img_w * cos_a + img_h * sin_a
         box_h = img_w * sin_a + img_h * cos_a
@@ -279,18 +290,29 @@ def watermark_pdf_task(
                 from PIL import Image as PILImage
 
                 with PILImage.open(resolved_image_path) as im:
+                    # Bound decode memory BEFORE full-size RGBA ops: an 8000x8000
+                    # PNG (router allows <=5MB at 8000px) fully decoded + converted
+                    # + split/merge held multiple ~256MB buffers at once on the
+                    # concurrency-1 instance. Draft-decode (JPEG) + thumbnail to
+                    # display relevance (<=2000px per side — the watermark never
+                    # renders larger than a page) before converting.
+                    try:
+                        im.draft("RGB", (2000, 2000))
+                    except Exception:
+                        pass
                     im.load()
                     src_w, src_h = im.size
                     if src_w <= 0 or src_h <= 0:
                         raise ValueError("empty image")
+                    im.thumbnail((2000, 2000), PILImage.LANCZOS)
                     rgba = im.convert("RGBA")
-                    r, g, b, alpha = rgba.split()
-                    scaled_alpha = alpha.point(lambda p: int(round(p * float(opacity))))
-                    rgba = PILImage.merge("RGBA", (r, g, b, scaled_alpha))
+                    # Scale alpha in place via the band (no split/merge copies).
+                    alpha = rgba.getchannel("A")
+                    rgba.putalpha(alpha.point(lambda p: int(round(p * float(opacity)))))
                     png_buf = io.BytesIO()
                     rgba.save(png_buf, format="PNG")
                     image_bytes = png_buf.getvalue()
-                    image_size = (src_w, src_h)
+                    image_size = rgba.size
             except DomainError:
                 raise
             except Exception:

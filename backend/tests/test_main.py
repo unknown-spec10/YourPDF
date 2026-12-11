@@ -334,6 +334,42 @@ def test_watermark_image_png_roundtrip_and_rotated_page(client):
     assert len(xobjects) >= 1, "expected embedded watermark image XObject"
 
 
+def test_watermark_oversized_image_is_downscaled_before_embedding(client):
+    # A 4000x3000 upload must be downscaled to <=2000px per side before the RGBA
+    # conversion/embed, bounding decode memory and output size. The embedded
+    # XObject dimensions are the observable: pymupdf reports the stored raster.
+    pytest.importorskip("pymupdf")
+    import pymupdf
+    from PIL import Image as PILImage
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=595.28, height=841.89)
+    source = io.BytesIO()
+    writer.write(source)
+
+    big = PILImage.new("RGBA", (4000, 3000), (255, 0, 0, 128))
+    img_buf = io.BytesIO()
+    big.save(img_buf, format="PNG")
+
+    response = client.post(
+        "/api/watermark",
+        files={
+            "file": ("plain.pdf", source.getvalue(), "application/pdf"),
+            "image": ("huge-logo.png", img_buf.getvalue(), "image/png"),
+        },
+        data={"opacity": "0.5", "rotation": "0", "image_scale": "0.25"},
+    )
+    assert response.status_code == 200, response.text
+
+    doc = pymupdf.open(stream=response.content, filetype="pdf")
+    try:
+        dims = [(img[2], img[3]) for img in doc[0].get_images(full=True)]
+    finally:
+        doc.close()
+    assert dims, "expected an embedded watermark image"
+    assert all(w <= 2000 and h <= 2000 for w, h in dims), dims
+
+
 def test_watermark_nine_point_placement(client):
     writer = PdfWriter()
     writer.add_blank_page(width=595.28, height=841.89)

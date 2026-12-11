@@ -175,8 +175,8 @@
   --shadow-md: var(--shadow-md);
   --shadow-lg: var(--shadow-lg);
 
-  --font-sans: "Inter", "Geist", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --font-sans: var(--font-inter), "Inter", "Geist", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: var(--font-geist-mono), "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 }
 
 html {
@@ -288,14 +288,6 @@ p {
   animation: float-orb-2 32s infinite alternate ease-in-out;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .animate-orb-1,
-  .animate-orb-2,
-  .animate-sweep {
-    animation: none;
-  }
-}
-
 /* Uploader dashed pulse */
 @keyframes marching-ants {
   to {
@@ -348,6 +340,21 @@ p {
 
 .animate-float-soft {
   animation: float-soft 3.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-orb-1,
+  .animate-orb-2,
+  .animate-sweep,
+  .animate-marching-ants,
+  .animate-pulse-soft,
+  .animate-float-soft {
+    animation: none;
+  }
+
+  .glass-panel-hover:hover {
+    transform: none;
+  }
 }
 
 /* Thin refined scrollbar */

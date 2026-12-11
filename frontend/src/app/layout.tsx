@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import localFont from "next/font/local";
 import "./globals.css";
 import Providers from "@/components/Providers";
 import Navbar from "@/components/Navbar";
@@ -11,6 +12,23 @@ import { TOOL_COUNT } from "@/lib/tools";
 // Without it Next falls back to http://localhost:3000 — a different app in single-origin
 // deployments — so the local default is the single-origin port used by `web.serve`.
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:8080"
+
+const inter = localFont({
+  src: "./fonts/inter-latin-wght-normal.woff2",
+  weight: "100 900",
+  style: "normal",
+  display: "swap",
+  variable: "--font-inter",
+});
+
+const geistMono = localFont({
+  src: "./fonts/geist-mono-latin-wght-normal.woff2",
+  weight: "100 900",
+  style: "normal",
+  display: "swap",
+  variable: "--font-geist-mono",
+  adjustFontFallback: false,
+});
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
@@ -54,7 +72,7 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className="dark antialiased"
+      className={`${inter.variable} ${geistMono.variable} dark antialiased`}
       suppressHydrationWarning
     >
       <head>

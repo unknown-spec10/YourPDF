@@ -15,21 +15,6 @@ import {
 import { HOMEPAGE_SUITES } from '@/lib/tools'
 
 export default function Home() {
-  const containerVariants = {
-    hidden: { opacity: 0 },
-    show: {
-      opacity: 1,
-      transition: {
-        staggerChildren: 0.08,
-      },
-    },
-  }
-
-  const itemVariants = {
-    hidden: { opacity: 0, y: 18 },
-    show: { opacity: 1, y: 0, transition: { duration: 0.45, ease: 'easeOut' as const } },
-  }
-
   return (
     <div className="mx-auto w-full max-w-6xl px-5 py-14 sm:px-6 md:py-24">
       {/* 1. Hero Section */}
@@ -97,17 +82,12 @@ export default function Home() {
           </p>
         </div>
 
-        <motion.div
-          variants={containerVariants}
-          initial="hidden"
-          whileInView="show"
-          viewport={{ once: true, margin: '-80px' }}
-          className="grid grid-cols-1 gap-4 md:grid-cols-3 md:gap-5"
-        >
+        {/* Plain elements (no opacity-0 initial variants): SSR markup renders the
+            cards visible immediately, matching #23's homepage paint fix. */}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3 md:gap-5">
           {HOMEPAGE_SUITES.map((suite) => (
-            <motion.article
+            <article
               key={suite.id}
-              variants={itemVariants}
               className="flex flex-col justify-between rounded-2xl border border-border bg-surface p-5 shadow-sm"
             >
               <div>
@@ -164,9 +144,9 @@ export default function Home() {
                   />
                 </Link>
               </div>
-            </motion.article>
+            </article>
           ))}
-        </motion.div>
+        </div>
 
         {/* Custom Workflows Callout Strip */}
         <div className="mt-5 flex flex-col items-start justify-between gap-3 rounded-2xl border border-border bg-surface px-5 py-3.5 shadow-sm sm:flex-row sm:items-center">

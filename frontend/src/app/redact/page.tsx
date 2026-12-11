@@ -463,7 +463,7 @@ export default function RedactPage() {
                     setCustomTerms(event.target.value)
                   }}
                   placeholder="Custom terms, comma separated"
-                  className="mt-2 h-9 w-full rounded-lg border border-border bg-background px-2.5 text-xs"
+                  className="mt-2 h-9 w-full rounded-lg border border-input-border bg-background px-2.5 text-xs"
                 />
                 <button
                   type="button"
@@ -587,7 +587,7 @@ export default function RedactPage() {
                     type="color"
                     value={fillColor}
                     onChange={(event) => setFillColor(event.target.value)}
-                    className="h-7 w-10 rounded border border-border bg-background"
+                    className="h-7 w-10 rounded border border-input-border bg-background"
                   />
                 </label>
                 <button

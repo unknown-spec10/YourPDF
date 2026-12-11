@@ -90,7 +90,7 @@ export default function AddPageNumbersPage() {
             <select
               value={position}
               onChange={(e) => setPosition(e.target.value)}
-              className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
+              className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
             >
               <option value="bottom-left">Footer Left</option>
               <option value="bottom-center">Footer Center</option>

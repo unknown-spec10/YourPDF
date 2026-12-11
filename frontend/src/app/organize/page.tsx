@@ -167,7 +167,7 @@ export default function OrganizePage() {
               value={pageOrder}
               onChange={(e) => setPageOrder(e.target.value)}
               placeholder="Enter comma-separated page numbers (e.g. 1, 3, 2, 4)"
-              className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
+              className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
             />
             <p className="text-xs text-muted leading-relaxed">
               Missing pages are omitted. Repeating a number duplicates that page.

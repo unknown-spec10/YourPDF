@@ -84,7 +84,7 @@ export default function ProtectPage() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter a secure password to encrypt this file"
-                className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
+                className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
               />
               <p className="text-xs text-muted leading-relaxed">
                 AES-256 encryption. Viewers must enter this password to open the file.

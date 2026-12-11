@@ -97,7 +97,7 @@ export default function DropZone({
             ? 'var(--danger)'
             : isDragActive
               ? 'var(--accent-signal)'
-              : 'var(--border)',
+              : 'var(--input-border)',
           backgroundColor: hasError
             ? 'var(--danger-subtle)'
             : isDragActive
@@ -108,7 +108,7 @@ export default function DropZone({
         role="button"
         aria-disabled={disabled}
         aria-describedby={hasError ? messageId : undefined}
-        className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-surface p-6 text-center transition-shadow duration-200 sm:p-10 ${
+        className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-input-border bg-surface p-6 text-center transition-shadow duration-200 sm:p-10 ${
           disabled ? 'cursor-not-allowed opacity-50' : ''
         } ${!hasError && !isDragActive ? 'hover:border-[var(--accent-signal)]' : ''} focus-visible:outline-2 focus-visible:outline-ring`}
         style={{ boxShadow: isDragActive ? 'var(--shadow-lg)' : 'var(--shadow-sm)' }}
@@ -152,7 +152,7 @@ export default function DropZone({
             ? 'This file type is not supported — try another file'
             : 'or click to browse from your device'}
         </p>
-        <p className="mt-3 font-mono text-xs tabular-nums text-muted/80">
+        <p className="mt-3 font-mono text-xs tabular-nums text-muted">
           Maximum {limitLabel}
         </p>
       </motion.div>

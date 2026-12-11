@@ -99,7 +99,7 @@ export default function ToolsPage() {
               onChange={(e) => setQuery(e.target.value)}
               placeholder={`Search ${activeCategory} tools…`}
               aria-label="Search tools"
-              className="h-10 w-full rounded-lg border border-border bg-surface pr-3 pl-10 text-sm text-foreground placeholder:text-muted/70 focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+              className="h-10 w-full rounded-lg border border-input-border bg-surface pr-3 pl-10 text-sm text-foreground placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
             />
           </label>
       </div>

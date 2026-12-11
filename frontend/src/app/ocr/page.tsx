@@ -78,7 +78,7 @@ export default function OcrPage() {
                 aria-label='Document language'
                 value={language}
                 onChange={(event) => setLanguage(event.target.value)}
-                className='h-11 w-full rounded-lg border border-border bg-surface px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none'
+                className='h-11 w-full rounded-lg border border-input-border bg-surface px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none'
               >
                 {OCR_LANGUAGE_OPTIONS.map(([value, label]) => (
                   <option key={value} value={value}>

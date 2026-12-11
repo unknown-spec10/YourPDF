@@ -81,7 +81,7 @@ export default function UnlockPage() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter the password to decrypt this PDF"
-                  className="w-full h-11 pl-3.5 pr-11 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
+                  className="w-full h-11 pl-3.5 pr-11 rounded-lg border border-input-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
                 />
                 <button
                   type="button"

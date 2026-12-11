@@ -200,7 +200,7 @@ export default function RotatePage() {
                     setRotation(Math.min(360, Math.max(0, parsed)))
                   }}
                   aria-label="Rotation angle in degrees (clockwise)"
-                  className="h-10 w-full min-w-0 rounded-lg border border-border bg-surface px-3 text-sm font-mono tabular-nums text-foreground focus:outline-none focus:border-accent"
+                  className="h-10 w-full min-w-0 rounded-lg border border-input-border bg-surface px-3 text-sm font-mono tabular-nums text-foreground focus:outline-none focus:border-accent"
                 />
                 <span className="shrink-0 text-sm text-muted">° clockwise</span>
               </div>

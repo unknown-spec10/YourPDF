@@ -347,7 +347,7 @@ function TypeStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
         onChange={(e) => setName(e.target.value)}
         placeholder="Type your full name"
         maxLength={60}
-        className="h-11 w-full rounded-lg border border-border bg-surface px-3.5 text-sm text-foreground placeholder:text-muted/70 focus:border-accent focus:outline-none transition-colors"
+        className="h-11 w-full rounded-lg border border-input-border bg-surface px-3.5 text-sm text-foreground placeholder:text-muted focus:border-accent focus:outline-none transition-colors"
       />
       <div className="grid grid-cols-3 gap-2">
         {TYPE_FONTS.map((f) => (
@@ -958,7 +958,7 @@ export default function SignPage() {
                 value={pages}
                 onChange={(e) => setPages(e.target.value)}
                 placeholder="e.g. all or 1-3, 5"
-                className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm font-mono"
+                className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm font-mono"
               />
               <p className="text-xs text-muted leading-relaxed">
                 <span className="font-mono text-accent">all</span> signs every page. Use <span className="font-mono text-accent">1-3, 5</span> or open-ended <span className="font-mono text-accent">3-</span> for specific pages.
@@ -1034,7 +1034,7 @@ export default function SignPage() {
                       setRotation(clamp(n, -180, 180))
                     }}
                     aria-label="Signature rotation in degrees (clockwise)"
-                    className="h-10 w-full min-w-0 rounded-lg border border-border bg-surface px-3 text-sm font-mono tabular-nums text-foreground focus:outline-none focus:border-accent"
+                    className="h-10 w-full min-w-0 rounded-lg border border-input-border bg-surface px-3 text-sm font-mono tabular-nums text-foreground focus:outline-none focus:border-accent"
                   />
                   <span className="shrink-0 text-sm text-muted">° clockwise</span>
                 </div>
@@ -1083,7 +1083,7 @@ export default function SignPage() {
                         onChange={(e) => setDateText(e.target.value)}
                         placeholder={todayStr}
                         maxLength={100}
-                        className="h-10 w-full min-w-0 rounded-lg border border-border bg-surface px-3 text-sm text-foreground placeholder:text-muted/70 focus:border-accent focus:outline-none transition-colors"
+                        className="h-10 w-full min-w-0 rounded-lg border border-input-border bg-surface px-3 text-sm text-foreground placeholder:text-muted focus:border-accent focus:outline-none transition-colors"
                       />
                       <button
                         type="button"
@@ -1160,7 +1160,7 @@ export default function SignPage() {
                   setPreviewPage(numPages ? clamp(n, 1, numPages) : Math.max(1, n))
                 }}
                 aria-label="Preview page number"
-                className="h-8 w-14 rounded-lg border border-border bg-surface px-1 text-center text-sm font-mono tabular-nums text-foreground focus:outline-none focus:border-accent"
+                className="h-8 w-14 rounded-lg border border-input-border bg-surface px-1 text-center text-sm font-mono tabular-nums text-foreground focus:outline-none focus:border-accent"
               />
               <button
                 type="button"

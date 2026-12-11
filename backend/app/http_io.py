@@ -72,6 +72,27 @@ def _iter_file(
         cleanup_paths(*cleanup_targets)
 
 
+class _GuaranteedBackgroundStreamingResponse(StreamingResponse):
+    """StreamingResponse whose background task runs even on client disconnect.
+
+    Starlette converts an OSError from send into ClientDisconnect and skips the
+    background task on that path — exactly the disconnect-before-first-chunk
+    case where the ``_iter_file`` generator's ``finally`` also never runs (its
+    frame was never entered). Temp artifacts would leak until the next
+    startup prune. Take ownership of the background task and always run it
+    exactly once, in a finally.
+    """
+
+    async def __call__(self, scope, receive, send) -> None:  # type: ignore[override]
+        background = self.background
+        self.background = None
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if background is not None:
+                await background()
+
+
 def file_response(
     data: bytes | FileArtifact | tuple[bytes | FileArtifact, str],
     download_name: str | None = None,
@@ -110,7 +131,7 @@ def file_response(
 
     if isinstance(data, FileArtifact):
         targets = data.cleanup_paths or (data.path,)
-        return StreamingResponse(
+        return _GuaranteedBackgroundStreamingResponse(
             _iter_file(data.path, targets),
             media_type=media_type_for(resolved_name),
             headers=response_headers,

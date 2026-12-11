@@ -152,7 +152,11 @@ def has_digital_signature_pymupdf(doc: object, path: str | None = None) -> bool:
     except Exception:
         pass
     if path:
-        return _path_has_sig_markers(path)
+        # Fall back to the pypdf AcroForm check: a /FT /Sig field with no widget
+        # on any page, SigFlags unset, and no /ByteRange-/Type /Sig markers is
+        # invisible to the PyMuPDF checks above (sigflags -1, no widgets) but was
+        # flagged by has_digital_signature before the streaming refactor.
+        return has_digital_signature(path)
     return False
 
 

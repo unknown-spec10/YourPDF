@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
 import sys
 import textwrap
 from pathlib import Path
 from unittest.mock import patch
 
 import pypdf
+import pytest
 from fastapi import UploadFile
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
@@ -20,7 +22,7 @@ from pypdf.generic import ArrayObject, DictionaryObject, NameObject
 from app import notices
 from app.http_io import STREAM_CHUNK_SIZE, file_response
 from app.main import app
-from app.pdf_signatures import has_digital_signature
+from app.pdf_signatures import has_digital_signature, has_digital_signature_pymupdf
 from app.routers import pdf as pdf_router
 from app.tasks.common import FileArtifact
 from app.uploads import save_multi_upload, save_upload_file, save_uploaded_image
@@ -182,7 +184,9 @@ def test_pdf_signatures_chunked_scan_never_calls_unbounded_read(tmp_path: Path):
 
     def tracking_open(path, mode="r", *args, **kwargs):
         fh = real_open(path, mode, *args, **kwargs)
-        if str(path) == str(f) and "b" in mode:
+        # Compare by file name, not full path string: resolve_path() may return a
+        # differently-spelled absolute path (separators/case) than the tmp_path one.
+        if Path(path).name == f.name and "b" in mode:
             return TrackingReader(fh)
         return fh
 
@@ -241,7 +245,9 @@ def test_worker_runner_hands_off_artifact_paths_without_read_bytes(tmp_path: Pat
         ),
         encoding="utf-8",
     )
-    monkeypatch.setenv("PYTHONPATH", f"{tmp_path}:{Path(__file__).resolve().parents[1]}")
+    monkeypatch.setenv(
+        "PYTHONPATH", os.pathsep.join([str(tmp_path), str(Path(__file__).resolve().parents[1])])
+    )
     sys.path.insert(0, str(tmp_path))
     try:
         with patch.object(
@@ -259,3 +265,77 @@ def test_worker_runner_hands_off_artifact_paths_without_read_bytes(tmp_path: Pat
     finally:
         if str(tmp_path) in sys.path:
             sys.path.remove(str(tmp_path))
+
+
+def test_pymupdf_signature_check_falls_back_to_acroform_field(tmp_path: Path):
+    """An AcroForm /FT /Sig field with no widget, no SigFlags and no byte markers
+    is invisible to PyMuPDF (sigflags -1, no widgets) but must still be flagged
+    via the pypdf fallback — the pre-refactor has_digital_signature did."""
+    import pymupdf
+
+    path = tmp_path / "acroform-only.pdf"
+    path.write_bytes(_make_signed_pdf_bytes(pages=1))
+    doc = pymupdf.open(str(path))
+    try:
+        assert doc.get_sigflags() == -1
+        assert has_digital_signature_pymupdf(doc, str(path)) is True
+    finally:
+        doc.close()
+
+
+def test_chunked_marker_scan_catches_marker_straddling_chunk_boundary(tmp_path: Path):
+    """A /ByteRange marker split across the 64 KiB scan boundary must be found
+    via the overlap tail; a lone marker must not false-positive."""
+    from app.http_io import STREAM_CHUNK_SIZE as CHUNK
+
+    both = tmp_path / "straddle_both.pdf"
+    both.write_bytes(b"0" * (CHUNK - 4) + b"/ByteRange [0 1 2 3]" + b"0" * 100 + b"/Type /Sig")
+    assert has_digital_signature(str(both)) is True
+
+    only_range = tmp_path / "straddle_range_only.pdf"
+    only_range.write_bytes(b"0" * (CHUNK - 4) + b"/ByteRange [0 1 2 3]" + b"0" * 100)
+    assert has_digital_signature(str(only_range)) is False
+
+
+def test_file_response_cleans_up_when_client_disconnects_before_first_chunk(tmp_path: Path):
+    """Disconnect during the response-start send: the _iter_file generator
+    never starts (its finally cannot run) and Starlette skips the background
+    task on the ClientDisconnect path — the guaranteed-background response
+    must still clean the artifact up exactly once."""
+    from starlette.requests import ClientDisconnect
+
+    work_dir = tmp_path / "disconnect_worker_dir"
+    work_dir.mkdir()
+    out_file = work_dir / "output.pdf"
+    out_file.write_bytes(b"Z" * (STREAM_CHUNK_SIZE + 10))
+    artifact = FileArtifact(
+        path=str(out_file),
+        download_name="output.pdf",
+        cleanup_paths=(str(work_dir),),
+    )
+    response = file_response(artifact)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/download",
+        "raw_path": b"/download",
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def failing_send(message):
+        raise OSError("client disconnected")
+
+    with pytest.raises(ClientDisconnect):
+        asyncio.run(response(scope, receive, failing_send))
+    assert not out_file.exists()
+    assert not work_dir.exists()

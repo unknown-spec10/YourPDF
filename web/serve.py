@@ -31,7 +31,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from fastapi import FastAPI, Request  # noqa: E402
-from fastapi.responses import JSONResponse  # noqa: E402
+from fastapi.responses import JSONResponse, PlainTextResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from app.config import settings  # noqa: E402
@@ -92,25 +92,58 @@ class StaticCacheHeadersMiddleware:
 
 
 class RscPrefetchRewriteMiddleware:
-    """Next.js 16 writes the RSC segment payload nested (``/x/__next.x/__PAGE__.txt``) but the
-    client requests the dot form (``/x/__next.x.__PAGE__.txt``); rewrite so prefetch hits a
-    real file instead of a 404.
+    """Disk-aware RSC prefetch handler for Next.js static exports.
+
+    Next.js 16 may write the RSC segment payload nested (``/x/__next.x/__PAGE__.txt``) or
+    in dot form (``/x/__next.x.__PAGE__.txt``), or omit a segment altogether. Check ``out_dir``
+    on disk before rewriting: keep exact dot-form hits, rewrite to the nested layout only when
+    that file exists, and return a lightweight plain-text 404 for missing ``__next.*.txt``
+    segments instead of letting StaticFiles serve the full ``404.html`` document.
     """
 
-    _pattern = re.compile(r"^(?P<base>.*/__next\.[^/]+)\.__PAGE__\.txt$")
+    _rsc_pattern = re.compile(r"^.*/__next\.[^/]+(?:/__PAGE__)?\.txt$")
+    _page_dot_pattern = re.compile(r"^(?P<base>.*/__next\.[^/]+)\.__PAGE__\.txt$")
 
-    def __init__(self, app) -> None:
+    def __init__(self, app, out_dir: Path | None = None) -> None:
         self.app = app
+        self.out_dir = Path(out_dir) if out_dir is not None else OUT_DIR
+
+    def _exists_in_out_dir(self, url_path: str) -> bool:
+        if "\x00" in url_path or "\\" in url_path:
+            return False
+        if ".." in url_path.split("/"):
+            return False
+        rel = url_path.lstrip("/")
+        if not rel:
+            return False
+        try:
+            root = self.out_dir.resolve()
+            candidate = (root / rel).resolve()
+            return candidate.is_relative_to(root) and candidate.is_file()
+        except (OSError, ValueError):
+            return False
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
+        if scope["type"] == "http" and scope.get("method", "GET") in ("GET", "HEAD"):
             path = scope.get("path", "")
-            match = self._pattern.match(path)
-            if match:
-                path = f"{match.group('base')}/__PAGE__.txt"
-                scope = dict(scope)
-                scope["path"] = path
-                scope["raw_path"] = path.encode("utf-8")
+            if path != "/health" and not path.startswith("/api") and self._rsc_pattern.match(path):
+                if self._exists_in_out_dir(path):
+                    return await self.app(scope, receive, send)
+                match = self._page_dot_pattern.match(path)
+                if match:
+                    nested_path = f"{match.group('base')}/__PAGE__.txt"
+                    if self._exists_in_out_dir(nested_path):
+                        scope = dict(scope)
+                        scope["path"] = nested_path
+                        scope["raw_path"] = nested_path.encode("utf-8")
+                        return await self.app(scope, receive, send)
+                response = PlainTextResponse(
+                    "Not Found",
+                    status_code=404,
+                    headers={"Cache-Control": "no-store"},
+                )
+                await response(scope, receive, send)
+                return
         return await self.app(scope, receive, send)
 
 
@@ -159,8 +192,10 @@ def _api_fallback(request: Request) -> JSONResponse:
 
 def build_app() -> FastAPI:
     """Add the static export to the app and return it."""
+    # Register RscPrefetchRewriteMiddleware before StaticCacheHeadersMiddleware so
+    # StaticCacheHeadersMiddleware wraps it and governs Cache-Control on both hits and 404s.
+    app.add_middleware(RscPrefetchRewriteMiddleware, out_dir=OUT_DIR)
     app.add_middleware(StaticCacheHeadersMiddleware)
-    app.add_middleware(RscPrefetchRewriteMiddleware)
 
     app.api_route(
         "/api/{rest:path}",

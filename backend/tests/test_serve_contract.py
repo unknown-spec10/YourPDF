@@ -8,6 +8,7 @@ import inspect
 import sys
 from pathlib import Path
 
+from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
@@ -49,14 +50,107 @@ def test_cache_middleware_3xx_and_upstream_policy():
     assert len(error.headers.get_list("cache-control")) == 1
 
 
-def test_rsc_prefetch_dot_form_is_rewritten():
-    """Next.js writes /x/__next.x/__PAGE__.txt but the client asks for the dotted spelling."""
+def _static_client(out_dir: Path) -> StarletteClient:
+    static = StaticFiles(directory=str(out_dir), html=True)
+    app_with_middleware = StaticCacheHeadersMiddleware(
+        RscPrefetchRewriteMiddleware(static, out_dir=out_dir)
+    )
+    return StarletteClient(app_with_middleware)
+
+
+def test_rsc_prefetch_dot_form_hit_is_preserved(tmp_path):
+    """When the exact dot-form file exists on disk, keep the original path without rewriting."""
+    dot_file = tmp_path / "tools" / "__next.tools.__PAGE__.txt"
+    dot_file.parent.mkdir(parents=True)
+    dot_file.write_text("dot-form-payload", encoding="utf-8")
+
+    # Verify against echo app that scope['path'] is preserved verbatim.
     async def echo(request):
         return PlainTextResponse(request.scope["path"])
 
     inner = Starlette(routes=[Route("/{rest:path}", echo)])
-    client = StarletteClient(RscPrefetchRewriteMiddleware(inner))
-    assert client.get("/tools/__next.tools.__PAGE__.txt").text == "/tools/__next.tools/__PAGE__.txt"
+    echo_client = StarletteClient(RscPrefetchRewriteMiddleware(inner, out_dir=tmp_path))
+    assert echo_client.get("/tools/__next.tools.__PAGE__.txt").text == "/tools/__next.tools.__PAGE__.txt"
+
+    # Verify end-to-end with StaticFiles + StaticCacheHeadersMiddleware.
+    resp = _static_client(tmp_path).get("/tools/__next.tools.__PAGE__.txt")
+    assert resp.status_code == 200
+    assert resp.text == "dot-form-payload"
+    assert resp.headers["content-type"].startswith("text/plain")
+    assert resp.headers["cache-control"] == "no-cache"
+
+
+def test_rsc_prefetch_nested_hit_is_rewritten(tmp_path):
+    """When only the nested /x/__next.x/__PAGE__.txt exists on disk, rewrite the dot-form request."""
+    nested_file = tmp_path / "tools" / "__next.tools" / "__PAGE__.txt"
+    nested_file.parent.mkdir(parents=True)
+    nested_file.write_text("nested-payload", encoding="utf-8")
+
+    resp = _static_client(tmp_path).get("/tools/__next.tools.__PAGE__.txt")
+    assert resp.status_code == 200
+    assert resp.text == "nested-payload"
+    assert resp.headers["content-type"].startswith("text/plain")
+    assert resp.headers["cache-control"] == "no-cache"
+
+
+def test_rsc_prefetch_missing_txt_returns_lightweight_plain_text_404(tmp_path):
+    """Missing __next.*.txt segments return a tiny text/plain 404 instead of 404.html."""
+    (tmp_path / "404.html").write_text("<!doctype html><html><body>" + ("x" * 2048) + "</body></html>", encoding="utf-8")
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir(parents=True)
+    (tools_dir / "__next._tree.txt").write_text("tree-payload", encoding="utf-8")
+    (tools_dir / "__next.tools.txt").write_text("tools-payload", encoding="utf-8")
+
+    client = _static_client(tmp_path)
+
+    for missing_path in (
+        "/tools/__next.tools.__PAGE__.txt",
+        "/merge/__next.merge.__PAGE__.txt",
+        "/how-it-works/__next.how-it-works.__PAGE__.txt",
+        "/tools/__next.missing.txt",
+    ):
+        resp = client.get(missing_path)
+        assert resp.status_code == 404
+        assert resp.headers["content-type"].startswith("text/plain")
+        assert len(resp.content) < 64
+        assert resp.headers["cache-control"] == "no-store"
+
+    # Valid RSC payloads still serve 200 text/plain with Cache-Control: no-cache.
+    for valid_path, expected in (
+        ("/tools/__next._tree.txt", "tree-payload"),
+        ("/tools/__next.tools.txt", "tools-payload"),
+    ):
+        resp = client.get(valid_path)
+        assert resp.status_code == 200
+        assert resp.text == expected
+        assert resp.headers["content-type"].startswith("text/plain")
+        assert resp.headers["cache-control"] == "no-cache"
+
+
+def test_non_rsc_missing_route_falls_back_to_404_html(tmp_path):
+    """Unknown non-RSC page routes still receive StaticFiles' styled 404.html."""
+    html_404 = "<!doctype html><html><body>Page Not Found</body></html>"
+    (tmp_path / "404.html").write_text(html_404, encoding="utf-8")
+
+    resp = _static_client(tmp_path).get("/does-not-exist")
+    assert resp.status_code == 404
+    assert resp.headers["content-type"].startswith("text/html")
+    assert resp.text == html_404
+    assert resp.headers["cache-control"] == "no-store"
+
+
+def test_rsc_prefetch_blocks_directory_traversal(tmp_path):
+    """Traversal outside OUT_DIR must not resolve or serve external files."""
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    secret = tmp_path / "__next.secret.txt"
+    secret.write_text("top-secret", encoding="utf-8")
+
+    client = _static_client(out_dir)
+    for traversal in ("/../__next.secret.txt", "/tools/../../__next.secret.txt"):
+        resp = client.get(traversal)
+        assert resp.status_code == 404
+        assert "top-secret" not in resp.text
 
 
 def test_api_fallback_keeps_the_api_json():

@@ -273,7 +273,8 @@ def test_ocr_endpoint_supports_force_auto_rotate_and_txt_output(client: TestClie
     def fake_run_tool(cmd, *, timeout, check):
         seen["cmd"] = cmd
         sidecar_idx = cmd.index("--sidecar")
-        Path(cmd[sidecar_idx + 1]).write_text("Dienstleistungsvertrag\n", encoding="utf-8")
+        # write_bytes, not write_text: text mode translates \n to \r\n on Windows.
+        Path(cmd[sidecar_idx + 1]).write_bytes(b"Dienstleistungsvertrag\n")
         Path(cmd[-1]).write_bytes(_pdf())
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
@@ -327,7 +328,7 @@ def test_workflow_ocr_spec_accepts_multilang_mode_and_auto_rotate():
                 "options": {
                     "language": "eng+deu",
                     "preprocess": True,
-                    "ocr_mode": "redo",
+                    "ocr_mode": "skip",
                     "auto_rotate": True,
                 },
             }
@@ -335,6 +336,24 @@ def test_workflow_ocr_spec_accepts_multilang_mode_and_auto_rotate():
     )
     opts = normalized[0]["options"]
     assert opts["language"] == "eng+deu"
-    assert opts["ocr_mode"] == "redo"
+    assert opts["ocr_mode"] == "skip"
     assert opts["auto_rotate"] is True
     assert opts["output_format"] == "pdf"
+
+
+@pytest.mark.parametrize("mode", ["force", "redo"])
+def test_workflow_ocr_spec_rejects_non_skip_mode_with_preprocess(mode):
+    # Cleanup preserves digital pages, so workflow OCR must keep --skip-text
+    # after preprocessing (AGENTS.md trap); redo/force would re-OCR them.
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.workflow_spec import validate_steps
+
+    with pytest.raises(InvalidRequest, match="must be 'skip'"):
+        validate_steps(
+            [
+                {
+                    "tool": "ocr",
+                    "options": {"language": "eng", "preprocess": True, "ocr_mode": mode},
+                }
+            ]
+        )

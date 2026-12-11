@@ -145,11 +145,13 @@ same base image if a dependency changes.
   for a GTK runtime via `WEASYPRINT_DLL_DIR` and falls back to Tesseract's bundled DLLs; without
   one the worker cannot start. Remote images are off unless requested and always go through the
   SSRF-safe fetcher.
-- **OCR language is an allowlist, never a raw form value.** `app/tasks/pdf/ocr_languages.py`
-  permits only `eng`, `hin`, `ben`, `eng+hin`, `eng+ben`. The task also checks the local
-  Tesseract packs and returns an actionable 400 before spawning `ocrmypdf`; the image installs
-  the Hindi/Bengali packs. Run ocrmypdf as `[sys.executable, "-m", "ocrmypdf"]` — the venv
-  console script is not on PATH when the service is started through `python -m`.
+- **OCR language is a closed registry, never a raw form value.** `app/tasks/pdf/ocr_languages.py`
+  validates ≤3 `+`-joined codes from its ISO registry (deduped) and gates on the locally
+  installed Tesseract packs, returning an actionable 400 before spawning `ocrmypdf`; the
+  image installs a curated bundle of `tessdata_fast` packs via `TESSERACT_LANGS` in
+  `web/Dockerfile` (build fails loudly if a package name is wrong). `GET /api/v1/ocr/languages`
+  reports what this server actually has. Run ocrmypdf as `[sys.executable, "-m", "ocrmypdf"]` —
+  the venv console script is not on PATH when the service is started through `python -m`.
 - **OCR scan cleanup is a checkbox-controlled layer (`preprocess=true`), not a separate tool.**
   It runs in `app.workers.pdf_enhance_scan_worker` (OpenCV/PyMuPDF), then ocrmypdf. Workflow OCR
   must keep `--skip-text` because cleanup preserves digital pages; preprocessing also needs the

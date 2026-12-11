@@ -214,6 +214,13 @@ def _normalize_step(step: Any, index: int) -> dict:
             options.get("preprocess"), "ocr.preprocess", False, strict=True
         )
         ocr_mode = validate_ocr_mode(options.get("ocr_mode"))
+        if preprocess and ocr_mode != "skip":
+            # Cleanup preserves digital pages untouched, so ocrmypdf must keep
+            # --skip-text after it (AGENTS.md trap): redo/force would destroy the
+            # preserved text layer's advantage and re-OCR digital pages.
+            _fail(
+                "ocr.ocr_mode must be 'skip' when ocr.preprocess is enabled in a workflow."
+            )
         auto_rotate = parse_bool(
             options.get("auto_rotate"), "ocr.auto_rotate", False, strict=True
         )

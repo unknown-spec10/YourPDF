@@ -70,7 +70,7 @@ function buildOcrFormData({
 const ocrSubmitter = (args: OcrArgs) => submitJob('/api/ocr', buildOcrFormData(args))
 
 export default function OcrPage() {
-  const { languages: availableLanguages, maxLanguages } = useOcrLanguages()
+  const { languages: availableLanguages, maxLanguages, loadedFromServer } = useOcrLanguages()
   const [file, setFile] = useState<File | null>(null)
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>(['eng'])
   const [ocrMode, setOcrMode] = useState<OcrMode>('skip')
@@ -194,7 +194,7 @@ export default function OcrPage() {
                 maxLanguages={maxLanguages}
                 inputId='ocr-language-search'
                 ariaLabel='Document language'
-                showServerCount
+                showServerCount={loadedFromServer}
               />
             </div>
 

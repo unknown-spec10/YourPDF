@@ -18,10 +18,17 @@ let pdfjsPromise: Promise<PdfjsModule> | null = null
  * The promise is cached so multiple viewers or concurrent document loads share one fetch.
  */
 export function loadPdfjs(): Promise<PdfjsModule> {
-  pdfjsPromise ??= import('pdfjs-dist').then((module) => {
-    module.GlobalWorkerOptions.workerSrc = PDF_WORKER_SRC
-    return module
-  })
+  // Reset the cached promise on failure (from #25's loader): a transient chunk
+  // load error must not brick every preview until a full page reload.
+  pdfjsPromise ??= import('pdfjs-dist')
+    .then((module) => {
+      module.GlobalWorkerOptions.workerSrc = PDF_WORKER_SRC
+      return module
+    })
+    .catch((err) => {
+      pdfjsPromise = null
+      throw err
+    })
   return pdfjsPromise
 }
 

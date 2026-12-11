@@ -150,6 +150,24 @@ const NO_BATCH: BatchConfig = {
   operation: 'batch',
 }
 
+const INTERACTIVE_SELECTOR = [
+  'a[href]',
+  'button',
+  'summary',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="menuitem"]',
+  '[role="tab"]',
+  '[role="option"]',
+  '[role="switch"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+].join(', ')
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest(INTERACTIVE_SELECTOR))
+}
+
 export default function ToolShell({
   icon,
   title,
@@ -385,7 +403,7 @@ export default function ToolShell({
   // Keyboard affordances, defined once for every tool page:
   //   Esc        — clear the selection
   //   Ctrl/Cmd+S — save the finished result instead of the browser's "save page" dialog
-  //   Enter      — run the tool when focus is not in a field or on a button
+  //   Enter      — run the tool when focus is not in a field or on an interactive control
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       // A native <dialog> owns Escape, Ctrl/Cmd+S and Enter while it is open. This listener runs
@@ -417,12 +435,17 @@ export default function ToolShell({
 
       if (
         event.key === 'Enter' &&
+        !event.isComposing &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
         !typing &&
         hasFiles &&
         !isSubmitting &&
         !isDone &&
         !overBudget &&
-        target?.tagName !== 'BUTTON' &&
+        !isInteractiveTarget(event.target) &&
         onSubmit
       ) {
         event.preventDefault()

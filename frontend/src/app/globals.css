@@ -162,6 +162,8 @@
   --color-danger-subtle: var(--danger-subtle);
   --color-added: var(--added);
   --color-removed: var(--removed);
+  --color-added-border: var(--added-border);
+  --color-removed-border: var(--removed-border);
   --color-overlay: var(--overlay);
   --color-ring: var(--ring);
 
@@ -492,11 +494,51 @@ progress.spinner:indeterminate::-moz-progress-bar {
   }
 }
 
+/* Compare view: non-color diff overlay patterns (WCAG 1.4.1 / G182).
+   Removed regions use a dashed outline with a light diagonal hatch; added regions use a
+   solid 2px outline with a thicker bottom accent bar so both stay distinct without color. */
+.diff-overlay-removed {
+  border: 1.5px dashed var(--removed-border);
+  border-radius: 2px;
+  background-color: var(--removed);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--danger) 16%, transparent) 0 3px,
+    transparent 3px 6px
+  );
+}
+
+.diff-overlay-added {
+  border: 2px solid var(--added-border);
+  border-bottom-width: 3px;
+  border-bottom-color: var(--success);
+  border-radius: 2px;
+  background-color: var(--added);
+}
+
 @media (forced-colors: active) {
   progress.spinner:indeterminate {
     forced-color-adjust: none;
     border-color: CanvasText;
     border-top-color: Highlight;
+  }
+
+  .diff-overlay-removed {
+    forced-color-adjust: none;
+    border: 2px dashed CanvasText;
+    background-color: transparent;
+    background-image: repeating-linear-gradient(
+      -45deg,
+      CanvasText 0 1px,
+      transparent 1px 5px
+    );
+  }
+
+  .diff-overlay-added {
+    forced-color-adjust: none;
+    border: 2px solid Highlight;
+    border-bottom-width: 3px;
+    background-color: transparent;
   }
 }
 

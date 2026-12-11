@@ -116,6 +116,97 @@ function rectStyle(rect: number[]) {
   }
 }
 
+function pairStatusLabel(status: PairStatus): string {
+  switch (status) {
+    case 'changed':
+      return 'Changed'
+    case 'inserted':
+      return 'Inserted'
+    case 'deleted':
+      return 'Deleted'
+    default:
+      return 'Unchanged'
+  }
+}
+
+function pairStatusBadgeClass(status: PairStatus): string {
+  switch (status) {
+    case 'changed':
+      return 'border-accent/40 bg-accent-subtle text-accent'
+    case 'inserted':
+      return 'border-success/40 bg-success-subtle text-success'
+    case 'deleted':
+      return 'border-danger/40 bg-danger-subtle text-danger'
+    default:
+      return 'border-border bg-surface-2 text-muted'
+  }
+}
+
+function pairPageLabel(pair: ComparePair): string {
+  if (pair.page_a != null && pair.page_b != null) {
+    return `Page ${pair.page_a + 1} vs Page ${pair.page_b + 1}`
+  }
+  if (pair.page_b != null) return `Page ${pair.page_b + 1} (Modified only)`
+  if (pair.page_a != null) return `Page ${pair.page_a + 1} (Original only)`
+  return 'Unmatched page'
+}
+
+function hasUnavailableTextCounts(
+  pair: ComparePair,
+  truncated: boolean,
+  recommendedVisual: boolean,
+): boolean {
+  if (truncated) return true
+  if (recommendedVisual && pair.diffs_a.length === 0 && pair.diffs_b.length === 0) return true
+  if (pair.status === 'changed' && pair.diffs_a.length === 0 && pair.diffs_b.length === 0) {
+    return true
+  }
+  return false
+}
+
+function visualDiffDescription(
+  pair: ComparePair,
+  percent: number,
+  truncated: boolean,
+  recommendedVisual: boolean,
+): { alt: string; caption: string } {
+  const pageA = (pair.page_a ?? 0) + 1
+  const pageB = (pair.page_b ?? 0) + 1
+  const status = pairStatusLabel(pair.status)
+  const unavailable = hasUnavailableTextCounts(pair, truncated, recommendedVisual)
+  const textClause = unavailable
+    ? truncated
+      ? 'text diff counts unavailable because highlights were truncated'
+      : 'text diff counts unavailable for this page'
+    : `${pair.diffs_a.length} removed, ${pair.diffs_b.length} added`
+
+  return {
+    alt: `Visual diff of page ${pageA} and page ${pageB}: ${percent.toFixed(2)}% changed, ${status.toLowerCase()}, ${textClause}.`,
+    caption: `${status} — ${percent.toFixed(2)}% of pixels changed (${textClause}). Changed regions are outlined in dark charcoal.`,
+  }
+}
+
+function sliderSideDescription(
+  pair: ComparePair,
+  side: 'before' | 'after',
+  truncated: boolean,
+  recommendedVisual: boolean,
+): string {
+  const status = pairStatusLabel(pair.status)
+  if (hasUnavailableTextCounts(pair, truncated, recommendedVisual)) {
+    return `${status}, text diff counts unavailable`
+  }
+  if (pair.status === 'inserted') {
+    return side === 'before' ? 'Inserted page, no original page' : 'Inserted page in Modified PDF'
+  }
+  if (pair.status === 'deleted') {
+    return side === 'before' ? 'Deleted page from Original PDF' : 'Deleted page, no modified page'
+  }
+  const count = side === 'before' ? pair.diffs_a.length : pair.diffs_b.length
+  const verb = side === 'before' ? 'removed' : 'added'
+  return `${status}, ${count} ${verb}`
+}
+
 function UploadSlot({
   label,
   hint,
@@ -226,7 +317,8 @@ export default function ComparePage() {
         {(diffsA.get(pageIndex) ?? []).map((rect, index) => (
           <div
             key={index}
-            className="absolute border-[1.5px] border-removed bg-removed"
+            aria-hidden="true"
+            className="diff-overlay-removed absolute"
             style={rectStyle(rect)}
           />
         ))}
@@ -241,7 +333,8 @@ export default function ComparePage() {
         {(diffsB.get(pageIndex) ?? []).map((rect, index) => (
           <div
             key={index}
-            className="absolute border-[1.5px] border-added bg-added"
+            aria-hidden="true"
+            className="diff-overlay-added absolute"
             style={rectStyle(rect)}
           />
         ))}
@@ -566,8 +659,20 @@ export default function ComparePage() {
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-card-border bg-surface px-3 py-2 shadow-sm">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-              <span className="font-semibold text-success">+{result.summary.added} added</span>
-              <span className="font-semibold text-danger">-{result.summary.removed} removed</span>
+              <span className="inline-flex items-center gap-1.5 font-semibold text-success">
+                <span
+                  aria-hidden="true"
+                  className="diff-overlay-added inline-block h-2.5 w-3.5 shrink-0"
+                />
+                +{result.summary.added} added
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-semibold text-danger">
+                <span
+                  aria-hidden="true"
+                  className="diff-overlay-removed inline-block h-2.5 w-3.5 shrink-0"
+                />
+                -{result.summary.removed} removed
+              </span>
               {result.summary.inserted_pages > 0 && (
                 <span className="text-muted">
                   {result.summary.inserted_pages} inserted page
@@ -708,60 +813,119 @@ export default function ComparePage() {
                 ref={scrollerRef}
                 className="max-h-[68vh] overflow-x-hidden overflow-y-auto rounded-xl border border-card-border bg-surface-2/40 p-2"
               >
-                <div className="flex flex-col gap-2">
-                  {pairs.map((pair, index) => (
-                    <div
-                      key={`${index}-${pair.page_a}-${pair.page_b}`}
-                      data-pair-index={index}
-                      onClick={() => setActivePair(index)}
-                      className={`grid grid-cols-2 gap-2 rounded-lg p-1 transition-shadow ${
-                        index === activePair ? 'ring-2 ring-ring' : ''
-                      }`}
-                    >
-                      <div className="min-w-0 overflow-x-auto">
-                        {pair.page_a != null ? (
-                          documentA.doc ? (
-                            <PdfPageCanvas
-                              doc={documentA.doc}
-                              pageIndex={pair.page_a}
-                              scale={zoom}
-                              mode="idle"
-                              renderOverlay={renderOverlayA}
-                            />
-                          ) : (
-                            <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
-                              Loading original PDF…
-                            </div>
-                          )
-                        ) : (
-                          <div className="mb-4 flex h-full min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
-                            Page exists only in the Modified PDF
+                <div className="flex flex-col gap-3">
+                  {pairs.map((pair, index) => {
+                    const headingId = `compare-pair-heading-${index}`
+                    const summaryId = `compare-pair-summary-${index}`
+                    const unavailable = hasUnavailableTextCounts(
+                      pair,
+                      result.truncated,
+                      recommendedVisual,
+                    )
+                    return (
+                      <section
+                        key={`${index}-${pair.page_a}-${pair.page_b}`}
+                        data-pair-index={index}
+                        aria-labelledby={headingId}
+                        aria-describedby={summaryId}
+                        onClick={() => setActivePair(index)}
+                        className={`rounded-lg p-1.5 transition-shadow ${
+                          index === activePair ? 'ring-2 ring-ring' : ''
+                        }`}
+                      >
+                        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs">
+                          <div id={headingId} className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-semibold ${pairStatusBadgeClass(
+                                pair.status,
+                              )}`}
+                            >
+                              {pairStatusLabel(pair.status)}
+                            </span>
+                            <span className="font-medium text-foreground">
+                              {pairPageLabel(pair)}
+                            </span>
                           </div>
-                        )}
-                      </div>
-                      <div className="min-w-0 overflow-x-auto">
-                        {pair.page_b != null ? (
-                          documentB.doc ? (
-                            <PdfPageCanvas
-                              doc={documentB.doc}
-                              pageIndex={pair.page_b}
-                              scale={zoom}
-                              mode="idle"
-                              renderOverlay={renderOverlayB}
-                            />
-                          ) : (
-                            <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
-                              Loading modified PDF…
-                            </div>
-                          )
-                        ) : (
-                          <div className="mb-4 flex h-full min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
-                            Page exists only in the Original PDF
+                          <div
+                            id={summaryId}
+                            className="flex flex-1 flex-wrap items-center gap-2"
+                          >
+                            <span aria-hidden="true" className="text-muted">
+                              •
+                            </span>
+                            {unavailable ? (
+                              <span className="text-muted">
+                                {result.truncated
+                                  ? 'Text diff counts unavailable (truncated)'
+                                  : 'Text diff counts unavailable'}
+                              </span>
+                            ) : pair.status === 'inserted' ? (
+                              <span className="font-medium text-success">
+                                Page added in Modified PDF
+                              </span>
+                            ) : pair.status === 'deleted' ? (
+                              <span className="font-medium text-danger">
+                                Page removed from Original PDF
+                              </span>
+                            ) : (
+                              <>
+                                <span className="font-medium text-danger">
+                                  {pair.diffs_a.length} removed
+                                </span>
+                                <span className="ml-auto font-medium text-success">
+                                  {pair.diffs_b.length} added
+                                </span>
+                              </>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="min-w-0 overflow-x-auto">
+                            {pair.page_a != null ? (
+                              documentA.doc ? (
+                                <PdfPageCanvas
+                                  doc={documentA.doc}
+                                  pageIndex={pair.page_a}
+                                  scale={zoom}
+                                  mode="idle"
+                                  renderOverlay={renderOverlayA}
+                                />
+                              ) : (
+                                <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                                  Loading original PDF…
+                                </div>
+                              )
+                            ) : (
+                              <div className="mb-4 flex h-full min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                                Page exists only in the Modified PDF
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0 overflow-x-auto">
+                            {pair.page_b != null ? (
+                              documentB.doc ? (
+                                <PdfPageCanvas
+                                  doc={documentB.doc}
+                                  pageIndex={pair.page_b}
+                                  scale={zoom}
+                                  mode="idle"
+                                  renderOverlay={renderOverlayB}
+                                />
+                              ) : (
+                                <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                                  Loading modified PDF…
+                                </div>
+                              )
+                            ) : (
+                              <div className="mb-4 flex h-full min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                                Page exists only in the Original PDF
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </section>
+                    )
+                  })}
                 </div>
               </div>
               {documentA.error && (
@@ -798,26 +962,37 @@ export default function ComparePage() {
                   <p className="text-sm font-semibold text-danger">Visual diff failed</p>
                   <p className="max-w-md text-xs text-muted">{visualError}</p>
                 </div>
-              ) : visual ? (
-                <div>
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <span className="text-muted">
-                      Original p{active.page_a + 1} vs Modified p{active.page_b + 1}
-                    </span>
-                    <span className="rounded-full bg-accent-subtle px-2 py-0.5 font-mono text-[10px] font-semibold text-accent">
-                      {visual.percent.toFixed(2)}% changed
-                    </span>
-                  </div>
-                  <div className="max-h-[66vh] overflow-auto rounded-lg border border-border bg-white">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={visual.url}
-                      alt={`Visual diff of page ${active.page_a + 1} and page ${active.page_b + 1}`}
-                      className="mx-auto block max-w-full"
-                    />
-                  </div>
-                </div>
-              ) : null}
+              ) : visual ? (() => {
+                const description = visualDiffDescription(
+                  active,
+                  visual.percent,
+                  result.truncated,
+                  recommendedVisual,
+                )
+                return (
+                  <figure>
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="text-muted">
+                        Original p{active.page_a + 1} vs Modified p{active.page_b + 1}
+                      </span>
+                      <span className="rounded-full bg-accent-subtle px-2 py-0.5 font-mono text-[10px] font-semibold text-accent">
+                        {visual.percent.toFixed(2)}% changed
+                      </span>
+                    </div>
+                    <div className="max-h-[66vh] overflow-auto rounded-lg border border-border bg-white">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={visual.url}
+                        alt={description.alt}
+                        className="mx-auto block max-w-full"
+                      />
+                    </div>
+                    <figcaption className="mt-2 text-xs text-muted">
+                      {description.caption}
+                    </figcaption>
+                  </figure>
+                )
+              })() : null}
             </div>
           ) : (
             <div className="min-w-0 rounded-xl border border-card-border bg-surface p-3 shadow-sm">
@@ -827,6 +1002,18 @@ export default function ComparePage() {
                   afterBlob={fileB}
                   beforeLabel="Original"
                   afterLabel="Modified"
+                  beforeDescription={sliderSideDescription(
+                    active,
+                    'before',
+                    result.truncated,
+                    recommendedVisual,
+                  )}
+                  afterDescription={sliderSideDescription(
+                    active,
+                    'after',
+                    result.truncated,
+                    recommendedVisual,
+                  )}
                   ariaLabel="Original and modified page comparison"
                   pageA={active.page_a}
                   pageB={active.page_b}

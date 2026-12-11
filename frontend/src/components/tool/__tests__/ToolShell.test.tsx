@@ -275,11 +275,13 @@ describe('ToolShell result screen', () => {
       },
     })
 
-    // Recommended quick-chain buttons
+    // Recommended quick-chain buttons (Compress excluded as current route):
+    // Redact, Protect, Page Numbers, Sign — Watermark is in More tools now.
     expect(screen.getByRole('button', { name: 'Sign PDF' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Protect PDF' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Watermark PDF' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'True Redact' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Add Page Numbers' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Watermark PDF' })).toBeNull()
 
     // Open More tools popover
     fireEvent.click(screen.getByRole('button', { name: 'More tools' }))

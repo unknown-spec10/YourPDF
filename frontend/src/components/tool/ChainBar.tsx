@@ -37,6 +37,7 @@ export default function ChainBar({
   const [query, setQuery] = useState('')
   const containerRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const toggleButtonRef = useRef<HTMLButtonElement>(null)
 
   const { recommended, all } = useMemo(
     () => getChainableTools({ route, mimeType, fileName }),
@@ -72,6 +73,7 @@ export default function ChainBar({
 
   useEffect(() => {
     if (!open) return
+    searchRef.current?.focus()
 
     const onPointerDown = (event: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
@@ -84,6 +86,7 @@ export default function ChainBar({
         event.preventDefault()
         event.stopPropagation()
         setOpen(false)
+        toggleButtonRef.current?.focus()
       }
     }
 
@@ -104,11 +107,7 @@ export default function ChainBar({
   }
 
   return (
-    <div
-      ref={containerRef}
-      data-chain-popover-open={open ? 'true' : undefined}
-      className="mt-8 w-full border-t border-border/60 pt-6"
-    >
+    <div ref={containerRef} className="mt-8 w-full border-t border-border/60 pt-6">
       <p className="mb-3.5 text-center text-xs font-medium uppercase tracking-wider text-muted">
         Continue with this file
       </p>
@@ -128,8 +127,10 @@ export default function ChainBar({
 
         {hasMore && (
           <button
+            ref={toggleButtonRef}
             type="button"
             aria-expanded={open}
+            aria-haspopup="dialog"
             onClick={() => {
               setOpen((prev) => {
                 const next = !prev
@@ -155,8 +156,9 @@ export default function ChainBar({
 
       {open && (
         <div
-          role="region"
+          role="dialog"
           aria-label="More compatible tools"
+          data-chain-popover="open"
           className="mx-auto mt-3 w-full max-w-xl rounded-xl border border-card-border bg-surface p-4 text-left shadow-lg"
         >
           <div className="relative mb-4">

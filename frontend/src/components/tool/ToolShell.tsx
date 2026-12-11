@@ -62,6 +62,8 @@ interface JobState {
   submitError: string | null
   downloadUrl: string | null
   resultBlob?: Blob | null
+  /** Reset only the job result, keeping the selected file and settings. */
+  reset?: () => void
   /** Advisory note from a response header (e.g. a signature was invalidated). */
   notice?: string | null
   fileName: string | null
@@ -137,6 +139,13 @@ export interface ToolShellProps {
   errorTitle: string
   /** Clears the job but keeps the file, so "Try again" does not cost another upload. */
   onRetry?: () => void
+  /**
+   * "Adjust settings" on the success screen: reset the job result while keeping the
+   * selected file AND current settings. Defaults to `job.reset()` — deliberately NOT
+   * `onRetry`, because several pages pass an onRetry that clears files/settings
+   * (merge/redact/sign/split/watermark), which would turn Adjust into "Start over".
+   */
+  onAdjustSettings?: () => void
   /** Editor-style tools disable Esc-to-clear so a stray Escape cannot delete typed content. */
   escapeClears?: boolean
 }
@@ -210,6 +219,7 @@ export default function ToolShell({
   doneContent,
   errorTitle,
   onRetry,
+  onAdjustSettings,
   escapeClears = true,
 }: ToolShellProps) {
   const { isSubmitting, isDone, isError, submitError, downloadUrl, fileName, resultBlob, notice } = job
@@ -259,6 +269,9 @@ export default function ToolShell({
     onReset()
   }, [batchJob, route, onReset])
   const retry = onRetry ?? reset
+  // Adjust settings must keep file+settings: default to the job's own reset,
+  // never onRetry (several pages wire onRetry to file-clearing resets).
+  const handleAdjustSettings = onAdjustSettings ?? job.reset ?? onRetry
 
   const acceptedExtensions = useMemo(() => {
     const values = Object.values(accept ?? { 'application/pdf': ['.pdf'] }).flat()
@@ -457,7 +470,7 @@ export default function ToolShell({
       if (
         event.defaultPrevented ||
         document.querySelector('dialog[open]') ||
-        document.querySelector('[data-chain-popover-open="true"]')
+        document.querySelector('[data-chain-popover="open"]')
       ) {
         return
       }
@@ -793,12 +806,12 @@ export default function ToolShell({
                     </button>
                   )}
                   {doneActions}
-                  {onRetry && (
+                  {(onAdjustSettings || onRetry) && (
                     <button
                       type="button"
                       onClick={() => {
                         setShareStatus(null)
-                        onRetry()
+                        handleAdjustSettings?.()
                       }}
                       className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-5 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer"
                     >

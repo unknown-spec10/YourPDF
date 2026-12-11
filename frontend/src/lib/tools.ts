@@ -93,7 +93,7 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'convert',
     icon: FileSpreadsheet,
     accepts: ['pdf'],
-    chainPriority: 5,
+    chainPriority: 1,
   },
   {
     name: 'PDF to Images',
@@ -182,7 +182,7 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'security',
     icon: Highlighter,
     accepts: ['pdf'],
-    chainPriority: 6,
+    chainPriority: 2,
   },
   {
     name: 'Protect PDF',
@@ -191,7 +191,7 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'security',
     icon: Lock,
     accepts: ['pdf'],
-    chainPriority: 2,
+    chainPriority: 3,
   },
   {
     name: 'Unlock PDF',
@@ -227,7 +227,7 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'security',
     icon: Type,
     accepts: ['pdf'],
-    chainPriority: 3,
+    chainPriority: 6,
   },
   {
     name: 'Add Page Numbers',
@@ -254,7 +254,7 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'security',
     icon: PenLine,
     accepts: ['pdf'],
-    chainPriority: 1,
+    chainPriority: 5,
   },
 ]
 
@@ -438,7 +438,12 @@ export function getChainableTools({
   mimeType?: string | null
   fileName?: string | null
 }): { recommended: Tool[]; all: Tool[] } {
-  const detected = detectInputFile(mimeType, fileName)
+  let detected = detectInputFile(mimeType, fileName)
+  if (!detected && route.replace(/\/+$/, '') === '/workflows') {
+    // Workflow completion always produces result.pdf; callers there pass only
+    // route/busyTarget/onChain, so chaining must not silently vanish.
+    detected = { category: 'pdf', mimeType: 'application/pdf' }
+  }
   if (!detected) return { recommended: [], all: [] }
 
   const current = route.replace(/\/+$/, '')
@@ -456,3 +461,47 @@ export function getChainableTools({
     all: compatible,
   }
 }
+
+export interface ChainTarget {
+  label: string
+  name: string
+  href: string
+  tone: ToolTone
+  description: string
+  icon: Tool['icon']
+}
+
+export const QUICK_CHAIN_HREFS = [
+  '/compress',
+  '/redact',
+  '/protect',
+  '/add-page-numbers',
+  '/sign',
+] as const
+
+const SHORT_CHAIN_LABELS: Record<string, string> = {
+  '/compress': 'Compress',
+  '/redact': 'Redact',
+  '/protect': 'Protect',
+  '/add-page-numbers': 'Page Numbers',
+  '/sign': 'Sign',
+}
+
+/**
+ * The "continue with this file" chain offered after a PDF result.
+ *
+ * Derived directly from `PDF_TOOLS` via `accepts`, so every PDF-accepting tool is reachable
+ * and any removed route is caught by the catalog test. Kept alongside
+ * `getChainableTools` (the MIME/category-aware resolver) because earlier callers
+ * (#59's ChainBar) import this shape — deleting it breaks them at compile time.
+ */
+export const CHAIN_TARGETS: ChainTarget[] = PDF_TOOLS.filter((tool) =>
+  tool.accepts.includes('pdf'),
+).map((tool) => ({
+  label: SHORT_CHAIN_LABELS[tool.href] ?? tool.name,
+  name: tool.name,
+  href: tool.href,
+  tone: tool.tone,
+  description: tool.description,
+  icon: tool.icon,
+}))

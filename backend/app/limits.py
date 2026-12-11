@@ -13,10 +13,11 @@ task still produces the right status code instead of a generic 500.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from app.config import settings
-from app.errors import DomainError
+from app.errors import DomainError, InvalidRequest
 
 # The editor-text cap for markdown-to-pdf / html-to-pdf. It is deliberately *fixed*, not a
 # setting: 5 MB of Markdown is already far past what the renderer accepts in reasonable time,
@@ -79,8 +80,17 @@ def validate_render_page_pixels(
     max_pixels: int = MAX_RENDER_PAGE_PIXELS,
 ) -> None:
     """Reject a page before rasterization when its rendered pixel count exceeds the budget."""
-    width_px = max(0.0, float(width_pt)) / 72.0 * max(0, int(dpi))
-    height_px = max(0.0, float(height_pt)) / 72.0 * max(0, int(dpi))
+    try:
+        dpi_int = max(0, int(dpi))
+        raw_width = float(width_pt)
+        raw_height = float(height_pt)
+    except (TypeError, ValueError) as exc:
+        raise InvalidRequest("This page has invalid dimensions and was refused.") from exc
+    # Check finiteness on the raw values: max(0.0, nan) would silently sanitize NaN to 0.
+    if not (math.isfinite(raw_width) and math.isfinite(raw_height)):
+        raise InvalidRequest("This page has invalid dimensions and was refused.")
+    width_px = max(0.0, raw_width) / 72.0 * dpi_int
+    height_px = max(0.0, raw_height) / 72.0 * dpi_int
     rendered_pixels = width_px * height_px
     if max_pixels > 0 and rendered_pixels > max_pixels:
         pixels = int(round(rendered_pixels))
@@ -101,12 +111,23 @@ def validate_pdf_page_pixels(
     """Validate a pypdf page using max(mediabox, cropbox) dimensions in points."""
     widths: list[float] = []
     heights: list[float] = []
-    for box_attr in ("mediabox", "cropbox"):
-        box = getattr(page, box_attr, None)
-        if box is not None:
-            widths.append(abs(float(box.width)))
-            heights.append(abs(float(box.height)))
-    user_unit = max(1.0, abs(float(getattr(page, "user_unit", 1.0) or 1.0)))
+    try:
+        for box_attr in ("mediabox", "cropbox"):
+            box = getattr(page, box_attr, None)
+            if box is not None:
+                width = abs(float(box.width))
+                height = abs(float(box.height))
+                if not (math.isfinite(width) and math.isfinite(height)):
+                    raise ValueError("non-finite page box dimension")
+                widths.append(width)
+                heights.append(height)
+        user_unit = max(1.0, abs(float(getattr(page, "user_unit", 1.0) or 1.0)))
+        if not math.isfinite(user_unit):
+            raise ValueError("non-finite user_unit")
+    except (TypeError, ValueError, AttributeError) as exc:
+        # A crafted non-numeric/non-finite box or /UserUnit is bad input (400),
+        # not a server error: never let the conversion escape as a bare 500.
+        raise InvalidRequest("This PDF has invalid page dimensions and was refused.") from exc
     width_pt = (max(widths) if widths else 0.0) * user_unit
     height_pt = (max(heights) if heights else 0.0) * user_unit
     validate_render_page_pixels(

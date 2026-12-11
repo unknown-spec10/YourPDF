@@ -15,7 +15,7 @@ import pytest
 from fastapi import UploadFile
 
 from app.config import settings
-from app.errors import DomainError
+from app.errors import DomainError, InvalidRequest
 from app.limits import (
     MAX_RENDER_PAGE_PIXELS,
     RenderBudgetExceeded,
@@ -240,6 +240,51 @@ def test_validate_pdf_page_pixels_uses_max_of_mediabox_and_cropbox():
         validate_pdf_page_pixels(page, 300, page_number=1)
 
     assert excinfo.value.http_status == 400
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        # Non-numeric box dimension.
+        type("P", (), {"mediabox": type("B", (), {"width": "wide", "height": 10})(), "cropbox": None, "user_unit": 1.0})(),
+        # Non-numeric /UserUnit.
+        type("P", (), {"mediabox": type("B", (), {"width": 612, "height": 792})(), "cropbox": None, "user_unit": "abc"})(),
+        # Box dimension present but missing .height.
+        type("P", (), {"mediabox": type("B", (), {"width": 612})(), "cropbox": None, "user_unit": 1.0})(),
+    ],
+)
+def test_validate_pdf_page_pixels_malformed_geometry_answers_400(page):
+    # Crafted non-numeric/missing box or /UserUnit values are bad input (400),
+    # never a bare ValueError/TypeError escaping as a 500.
+    with pytest.raises(InvalidRequest) as excinfo:
+        validate_pdf_page_pixels(page, 300, page_number=1)
+    assert excinfo.value.http_status == 400
+
+
+def test_validate_render_page_pixels_non_finite_answers_400():
+    with pytest.raises(InvalidRequest):
+        validate_render_page_pixels(float("nan"), 792, 300)
+    with pytest.raises(InvalidRequest):
+        validate_render_page_pixels(612, 792, "high")
+
+
+def test_office_render_output_empty_selection_answers_400(tmp_path, monkeypatch):
+    from app.tasks import office_tasks
+
+    monkeypatch.setattr(office_tasks, "_render_selected_pages", lambda *a, **k: None)
+    with pytest.raises(InvalidRequest):
+        office_tasks._render_office_pdf_to_output(
+            str(tmp_path / "converted.pdf"),
+            "png",
+            150,
+            "all",
+            unit="slide",
+            single_prefix="image",
+            multi_prefix="images",
+            entry_prefix="page",
+            tmp_dir=str(tmp_path),
+            original_filename="deck.pptx",
+        )
 
 
 def test_pdf_to_images_task_rejects_oversized_mediabox_before_poppler(tmp_path, monkeypatch):

@@ -306,6 +306,10 @@ def _render_office_pdf_to_output(
         if zipf is not None:
             zipf.close()
 
+    if not output_path:
+        # Zero rendered pages (e.g. an empty selection reaching here) must answer
+        # 400, not ("", "") leaking into a downstream read of an empty path.
+        raise InvalidRequest("No pages were selected to convert to images.")
     return output_path, download_name
 
 

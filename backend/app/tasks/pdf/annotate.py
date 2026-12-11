@@ -95,26 +95,99 @@ def create_watermark_pdf(
     c.drawCentredString(0, 0, text)
     c.save()
 
-def create_page_number_pdf(output_path, width, height, current_page, total_pages, position):
+PAGE_NUMBER_POSITIONS = frozenset(
+    {"bottom-left", "bottom-center", "bottom-right", "top-left", "top-center", "top-right"}
+)
+PAGE_NUMBER_FONTS = frozenset(
+    {"Helvetica", "Helvetica-Bold", "Times-Roman", "Times-Bold", "Courier", "Courier-Bold"}
+)
+PAGE_NUMBER_COLORS = {
+    "gray": "#808080",
+    "black": "#000000",
+    "dark-blue": "#1E3A8A",
+    "blue": "#1D4ED8",
+    "red": "#B91C1C",
+}
+
+
+def validate_page_number_options(
+    position: str = "bottom-center",
+    skip_first: int = 0,
+    start_number: int = 1,
+    format_template: str = "Page {n} of {total}",
+    font_name: str = "Helvetica",
+    font_size: int = 10,
+    color: str = "gray",
+    margin: float = 36.0,
+) -> tuple[str, str]:
+    """Validate page-number options and return normalized ``(color_key, template)``."""
+    if position not in PAGE_NUMBER_POSITIONS:
+        raise InvalidRequest("Invalid page number position.")
+    if skip_first < 0:
+        raise InvalidRequest("skip_first must be 0 or greater.")
+    if start_number < 1 or start_number > 1_000_000:
+        raise InvalidRequest("start_number must be between 1 and 1,000,000.")
+    if not isinstance(format_template, str) or not format_template.strip():
+        raise InvalidRequest("Format template cannot be empty.")
+    if len(format_template) > 80:
+        raise InvalidRequest("Format template must be 80 characters or fewer.")
+    if font_name not in PAGE_NUMBER_FONTS:
+        raise InvalidRequest(
+            f"Invalid font '{font_name}'. Choose one of: {', '.join(sorted(PAGE_NUMBER_FONTS))}."
+        )
+    if font_size < 6 or font_size > 72:
+        raise InvalidRequest("Invalid font size. Must be between 6 and 72.")
+    color_key = (color or "").strip().lower()
+    if color_key not in PAGE_NUMBER_COLORS:
+        raise InvalidRequest(
+            f"Invalid color '{color}'. Choose one of: {', '.join(sorted(PAGE_NUMBER_COLORS))}."
+        )
+    margin_val = float(margin)
+    if not math.isfinite(margin_val) or not (6.0 <= margin_val <= 144.0):
+        raise InvalidRequest("Invalid margin. Must be between 6 and 144 points.")
+    return color_key, format_template
+
+
+def _format_page_number(template: str, current_page: int, total_pages: int) -> str:
+    """Substitute ``{n}`` and ``{total}`` without interpreting other braces."""
+    return template.replace("{n}", str(current_page)).replace("{total}", str(total_pages))
+
+
+def create_page_number_pdf(
+    output_path,
+    width,
+    height,
+    current_page,
+    total_pages,
+    position,
+    *,
+    format_template: str = "Page {n} of {total}",
+    font_name: str = "Helvetica",
+    font_size: int = 10,
+    color: str = "gray",
+    margin: float = 36.0,
+):
+    from reportlab.lib.colors import HexColor
     from reportlab.pdfgen import canvas
 
     c = canvas.Canvas(output_path, pagesize=(width, height))
-    c.setFont("Helvetica", 10)
-    c.setFillColorRGB(0.5, 0.5, 0.5)
+    c.setFont(font_name, font_size)
+    hex_color = PAGE_NUMBER_COLORS.get((color or "gray").lower(), "#808080")
+    c.setFillColor(HexColor(hex_color))
 
-    text = f"Page {current_page} of {total_pages}"
-    margin = 36
+    text = _format_page_number(format_template, current_page, total_pages)
+    m = float(margin)
     x = width / 2.0
-    y = margin
+    y = m
 
     if "top" in position:
-        y = height - margin
+        y = height - m
 
     if "left" in position:
-        x = margin
+        x = m
         align = "left"
     elif "right" in position:
-        x = width - margin
+        x = width - m
         align = "right"
     else:
         x = width / 2.0
@@ -402,10 +475,31 @@ def sign_pdf_task(
         cleanup_paths(file_path, signature_path, output_path)
 
 def add_page_numbers_task(
-    file_path: str, position: str = "bottom-center", original_filename: str = None
+    file_path: str,
+    position: str = "bottom-center",
+    pages: str = "all",
+    skip_first: int = 0,
+    start_number: int = 1,
+    format_template: str = "Page {n} of {total}",
+    font_name: str = "Helvetica",
+    font_size: int = 10,
+    color: str = "gray",
+    margin: float = 36.0,
+    original_filename: str = None,
 ) -> tuple[bytes, str]:
-    """Stamp page numbers onto all PDF pages and return the bytes."""
+    """Stamp configurable page numbers onto selected PDF pages and return the bytes."""
     logger.info(f"Starting page numbering task for {file_path}. Position: {position}")
+
+    color_key, template = validate_page_number_options(
+        position=position,
+        skip_first=skip_first,
+        start_number=start_number,
+        format_template=format_template,
+        font_name=font_name,
+        font_size=font_size,
+        color=color,
+        margin=margin,
+    )
 
     file_path = resolve_path(file_path)
 
@@ -418,23 +512,69 @@ def add_page_numbers_task(
 
     try:
         reader = PdfReader(file_path)
-        writer = PdfWriter()
+        if reader.is_encrypted:
+            raise InvalidRequest(
+                "This PDF is password-protected. Unlock it first, then add page numbers."
+            )
+
         total_pages = len(reader.pages)
+        raw_indices = _parse_watermark_pages(pages, total_pages)
+        target_indices = sorted({i for i in raw_indices if i >= skip_first})
+        if not target_indices:
+            raise InvalidRequest(
+                f"All selected pages were skipped (skip_first={skip_first} on a "
+                f"{total_pages}-page document). Reduce skip_first or adjust the page range."
+            )
 
+        number_by_index = {
+            page_idx: start_number + seq_idx
+            for seq_idx, page_idx in enumerate(target_indices)
+        }
+        numbered_total = start_number + len(target_indices) - 1
+
+        writer = PdfWriter()
         for idx, page in enumerate(reader.pages):
-            box = page.mediabox
-            width = float(box.width)
-            height = float(box.height)
+            if idx in number_by_index:
+                rotation_deg = float(page.rotation or 0) % 360
+                box = page.cropbox if "/CropBox" in page else page.mediabox
+                x0, y0 = float(box.left), float(box.bottom)
+                page_width, page_height = float(box.width), float(box.height)
+                if rotation_deg % 180 == 90:
+                    disp_w, disp_h = page_height, page_width
+                else:
+                    disp_w, disp_h = page_width, page_height
 
-            temp_pagenum_pdf = os.path.join(output_dir, f"temp_num_{uuid.uuid4()}.pdf")
-            create_page_number_pdf(temp_pagenum_pdf, width, height, idx + 1, total_pages, position)
+                overlay_buffer = io.BytesIO()
+                create_page_number_pdf(
+                    overlay_buffer,
+                    disp_w,
+                    disp_h,
+                    number_by_index[idx],
+                    numbered_total,
+                    position,
+                    format_template=template,
+                    font_name=font_name,
+                    font_size=font_size,
+                    color=color_key,
+                    margin=margin,
+                )
+                overlay_buffer.seek(0)
+                overlay_page = PdfReader(overlay_buffer).pages[0]
 
-            num_reader = PdfReader(temp_pagenum_pdf)
-            page.merge_page(num_reader.pages[0])
+                if rotation_deg == 0 and x0 == 0 and y0 == 0:
+                    page.merge_page(overlay_page)
+                else:
+                    rad = math.radians(rotation_deg)
+                    cos_a = math.cos(rad)
+                    sin_a = math.sin(rad)
+                    corners = ((0, 0), (disp_w, 0), (disp_w, disp_h), (0, disp_h))
+                    xs = [x * cos_a - y * sin_a for x, y in corners]
+                    ys = [x * sin_a + y * cos_a for x, y in corners]
+                    transform = Transformation().rotate(rotation_deg).translate(
+                        x0 - min(xs), y0 - min(ys)
+                    )
+                    page.merge_transformed_page(overlay_page, transform)
             writer.add_page(page)
-
-            if os.path.exists(temp_pagenum_pdf):
-                os.remove(temp_pagenum_pdf)
 
         with open(output_path, "wb") as f:
             writer.write(f)
@@ -444,6 +584,8 @@ def add_page_numbers_task(
             "numbered", original_filename, extension=".pdf"
         )
         return data, download_name
+    except DomainError:
+        raise
     except Exception as e:
         logger.error(f"Page numbering task failed: {e}")
         raise e

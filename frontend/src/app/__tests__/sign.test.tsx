@@ -28,8 +28,10 @@ const MOCK_SIGNATURE_DATA_URL =
 
 function selectFile() {
   const file = new File(['%PDF-1.4'], 'contract.pdf', { type: 'application/pdf' })
-  const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
-  fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
+  // Drop on the hidden file input and let the event bubble to the DropZone root.
+  // (Not [role="presentation"]: #8 removes that role from the DropZone root.)
+  const input = document.querySelector('input[type="file"]') as HTMLElement
+  fireEvent.drop(input, { dataTransfer: { files: [file], types: ['Files'] } })
   return file
 }
 
@@ -68,13 +70,17 @@ describe('Sign page', () => {
     globalThis.Image = originalImage
   })
 
-  it('renders the signature resize handle as a focusable 24px button and resizes with arrow keys clamped to 5-90%', async () => {
+  it('renders the signature resize handle as a focusable 24px slider and resizes with arrow keys clamped to 5-90%', async () => {
     render(<SignPage />)
     selectFile()
 
-    const resizeButton = await screen.findByRole('button', { name: 'Resize signature' })
+    const resizeButton = await screen.findByRole('slider', { name: 'Resize signature' })
     expect(resizeButton.tagName).toBe('BUTTON')
     expect(resizeButton).toHaveAttribute('type', 'button')
+    expect(resizeButton).toHaveAttribute('aria-valuemin', '5')
+    expect(resizeButton).toHaveAttribute('aria-valuemax', '90')
+    expect(resizeButton).toHaveAttribute('aria-valuenow', '25')
+    expect(resizeButton).toHaveAttribute('aria-valuetext', '25% of page width')
     expect(resizeButton).toHaveClass('h-6', 'w-6', 'min-h-6', 'min-w-6', '-bottom-3', '-right-3')
 
     resizeButton.focus()
@@ -108,5 +114,16 @@ describe('Sign page', () => {
     await waitFor(() => expect(widthSlider.value).toBe('90'))
     fireEvent.keyDown(resizeButton, { key: 'ArrowRight' })
     expect(widthSlider.value).toBe('90')
+
+    // APG slider keys: Home/End jump to min/max, PageDown steps by 10, and
+    // aria-valuenow tracks the mirrored width slider.
+    fireEvent.keyDown(resizeButton, { key: 'Home' })
+    await waitFor(() => expect(widthSlider.value).toBe('5'))
+    expect(resizeButton).toHaveAttribute('aria-valuenow', '5')
+    fireEvent.keyDown(resizeButton, { key: 'End' })
+    await waitFor(() => expect(widthSlider.value).toBe('90'))
+    fireEvent.keyDown(resizeButton, { key: 'PageDown' })
+    await waitFor(() => expect(widthSlider.value).toBe('80'))
+    expect(resizeButton).toHaveAttribute('aria-valuetext', '80% of page width')
   })
 })

@@ -828,15 +828,21 @@ export default function SignPage() {
   }
 
   const handleResizeKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    // Slider pattern (APG): arrows step (Shift = larger step), Home/End jump to
+    // min/max, PageUp/PageDown step by 10. The handle's role="slider" semantics
+    // below announce these values; a plain button would hide them from AT.
     const step = e.shiftKey ? 5 : 1
-    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+    let next: number | null = null
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = sigWidth + step
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = sigWidth - step
+    else if (e.key === 'PageUp') next = sigWidth + 10
+    else if (e.key === 'PageDown') next = sigWidth - 10
+    else if (e.key === 'Home') next = 5
+    else if (e.key === 'End') next = 90
+    if (next !== null) {
       e.preventDefault()
       e.stopPropagation()
-      setSigWidth((w) => clamp(w + step, 5, 90))
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-      e.preventDefault()
-      e.stopPropagation()
-      setSigWidth((w) => clamp(w - step, 5, 90))
+      setSigWidth(clamp(next, 5, 90))
     }
   }
 
@@ -1244,6 +1250,11 @@ export default function SignPage() {
                       )}
                       <button
                         type="button"
+                        role="slider"
+                        aria-valuemin={5}
+                        aria-valuemax={90}
+                        aria-valuenow={Math.round(sigWidth)}
+                        aria-valuetext={`${Math.round(sigWidth)}% of page width`}
                         onPointerDown={handleResizeDown}
                         onPointerMove={handleResizeMove}
                         onPointerUp={handleBoxUp}

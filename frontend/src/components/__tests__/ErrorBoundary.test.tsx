@@ -64,6 +64,21 @@ describe('ErrorBoundary', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  it('logs caught errors to console when no onError handler is wired', () => {
+    render(
+      <ErrorBoundary>
+        <ThrowingChild shouldThrow />
+      </ErrorBoundary>,
+    )
+
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      'Preview error boundary caught:',
+      expect.any(Error),
+      expect.any(String),
+    )
+  })
+
   it('resets automatically when resetKeys change', () => {
     const { rerender } = render(
       <ErrorBoundary resetKeys={['file-a.pdf']}>

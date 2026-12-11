@@ -709,16 +709,19 @@ export default function ComparePage() {
                 ref={scrollerRef}
                 className="max-h-[68vh] overflow-x-hidden overflow-y-auto rounded-xl border border-card-border bg-surface-2/40 p-2"
               >
-                <ErrorBoundary
-                  resetKeys={[fileA, fileB, activePair, mode, zoom]}
-                  fallbackTitle="Preview could not render"
-                  fallbackDescription="The side-by-side PDF preview could not render in your browser."
-                  fallbackNote="You can retry the preview or switch to Visual Diff for server-rendered pages."
-                >
-                  <div className="flex flex-col gap-2">
-                    {pairs.map((pair, index) => (
+                <div className="flex flex-col gap-2">
+                  {/* Per-pair boundaries: one crashing page must not take down the
+                      whole comparison grid (previously one boundary around all pairs). */}
+                  {pairs.map((pair, index) => (
+                    <ErrorBoundary
+                      key={`${index}-${pair.page_a}-${pair.page_b}`}
+                      resetKeys={[fileA, fileB, zoom]}
+                      fallbackTitle="Preview could not render"
+                      fallbackDescription="This page pair could not be previewed in your browser."
+                      fallbackNote="Retry this pair, or switch to Visual Diff for server-rendered pages."
+                      fallbackClassName="min-h-[220px]"
+                    >
                       <div
-                        key={`${index}-${pair.page_a}-${pair.page_b}`}
                         data-pair-index={index}
                         onClick={() => setActivePair(index)}
                         className={`grid grid-cols-2 gap-2 rounded-lg p-1 transition-shadow ${
@@ -768,9 +771,9 @@ export default function ComparePage() {
                           )}
                         </div>
                       </div>
-                    ))}
-                  </div>
-                </ErrorBoundary>
+                    </ErrorBoundary>
+                  ))}
+                </div>
               </div>
               {documentA.error && (
                 <p className="mt-2 text-xs text-danger">Original PDF: {documentA.error}</p>

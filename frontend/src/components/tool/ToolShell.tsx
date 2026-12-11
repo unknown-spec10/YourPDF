@@ -597,6 +597,13 @@ export default function ToolShell({
 
             {workspace ? (
               <div className="flex min-w-0 flex-col gap-4">
+                {/* Coarse boundary by necessity: `workspace` is an opaque node
+                    (editor chrome + preview together), so a crash here replaces
+                    the whole workspace, Export controls included. Tools whose
+                    workspace mixes editor and preview must add their own inner
+                    boundary around the preview (WebToPdfWorkspace does) for
+                    finer isolation; render-errors only — async pdf.js failures
+                    surface via load state, not this boundary. */}
                 <ErrorBoundary
                   resetKeys={previewResetKeys}
                   fallbackTitle="Workspace preview could not render"

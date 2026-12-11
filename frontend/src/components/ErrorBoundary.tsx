@@ -99,7 +99,13 @@ export default class ErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    this.props.onError?.(error, info)
+    if (this.props.onError) {
+      this.props.onError(error, info)
+    } else {
+      // No consumer wired a handler: log for diagnosability instead of failing
+      // silently (the fallback UI itself never leaks error details to users).
+      console.error('Preview error boundary caught:', error, info.componentStack)
+    }
   }
 
   componentDidUpdate(prevProps: ErrorBoundaryProps): void {

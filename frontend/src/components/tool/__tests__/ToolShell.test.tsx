@@ -290,4 +290,40 @@ describe('ToolShell editor mode', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(onReset).not.toHaveBeenCalled()
   })
+
+  it('does not trigger Enter-to-submit when submitDisabled is true in editorMode', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      editorMode: true,
+      escapeClears: false,
+      file: null,
+      supportsBatch: false,
+      batch: undefined,
+      onSubmit,
+      submitDisabled: true,
+      settings: <div>Editor settings</div>,
+      preview: { title: 'Editor preview', children: <div>Editor canvas</div> },
+    })
+
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('triggers Enter-to-submit in editorMode when submitDisabled is false and focus is outside fields', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      editorMode: true,
+      escapeClears: false,
+      file: null,
+      supportsBatch: false,
+      batch: undefined,
+      onSubmit,
+      submitDisabled: false,
+      settings: <div>Editor settings</div>,
+      preview: { title: 'Editor preview', children: <div>Editor canvas</div> },
+    })
+
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
 })

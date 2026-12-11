@@ -204,4 +204,11 @@ describe('Markdown/HTML to PDF workspace', () => {
     expect((screen.getByLabelText('HTML source') as HTMLTextAreaElement).value).toBe('')
     expect(screen.getByText('document.html')).toBeInTheDocument()
   })
+
+  it('does not submit on Enter when the editor is empty', () => {
+    render(<WebToPdfWorkspace mode="html" />)
+
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(mocks.submitJob).not.toHaveBeenCalled()
+  })
 })

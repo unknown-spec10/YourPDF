@@ -1,9 +1,8 @@
 'use client'
 
 import { useState } from 'react'
-import { Key, Unlock } from 'lucide-react'
+import { Eye, EyeOff, Key, Unlock } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
-import PasswordField from '@/components/tool/PasswordField'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
@@ -18,6 +17,7 @@ const unlockSubmitter = ({ file, password }: UnlockArgs) =>
 export default function UnlockPage() {
   const [file, setFile] = useState<File | null>(null)
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
 
   const job = useFileJob<UnlockArgs>(unlockSubmitter)
@@ -34,6 +34,7 @@ export default function UnlockPage() {
   const handleReset = () => {
     setFile(null)
     setPassword('')
+    setShowPassword(false)
     setIsPreviewOpen(false)
     job.reset()
   }
@@ -69,18 +70,30 @@ export default function UnlockPage() {
         settings={
           <>
             <span className="text-[13px] font-semibold">01 — Password</span>
-            <PasswordField
-              label={
-                <>
-                  <Key className="h-4 w-4 text-muted" aria-hidden="true" />
-                  <span>Enter current password</span>
-                </>
-              }
-              value={password}
-              onChange={setPassword}
-              placeholder="Enter the password to decrypt this PDF"
-              autoComplete="current-password"
-            />
+            <div className="flex flex-col gap-1.5 min-w-0">
+              <label className="flex items-center gap-2 text-[13px] font-semibold">
+                <Key className="h-4 w-4 text-muted" />
+                <span>Enter current password</span>
+              </label>
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter the password to decrypt this PDF"
+                  className="w-full h-11 pl-3.5 pr-11 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  title={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted hover:text-foreground transition-colors cursor-pointer p-1"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
           </>
         }
         preview={{

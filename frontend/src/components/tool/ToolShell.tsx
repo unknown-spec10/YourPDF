@@ -428,6 +428,7 @@ export default function ToolShell({
         !typing &&
         isActive &&
         !isSubmitting &&
+        !submitDisabled &&
         !isDone &&
         !overBudget &&
         target?.tagName !== 'BUTTON' &&
@@ -440,7 +441,7 @@ export default function ToolShell({
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [isActive, isSubmitting, isDone, downloadUrl, fileName, reset, onSubmit, overBudget, escapeClears])
+  }, [isActive, isSubmitting, submitDisabled, isDone, downloadUrl, fileName, reset, onSubmit, overBudget, escapeClears])
 
   // Paste a screenshot or a copied file straight into the tool.
   useEffect(() => {

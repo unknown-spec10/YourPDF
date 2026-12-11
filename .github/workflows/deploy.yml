@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+  workflow_call:
 
 jobs:
   test-backend:
@@ -48,14 +49,24 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          # Same major as web/Dockerfile (node:24-bookworm-slim) so a test pass means what the
+          # image build will do, not what a different Node resolves.
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: 'frontend/package-lock.json'
 
       - name: Install dependencies
         run: |
           cd frontend
-          npm install
+          # Must match web/Dockerfile: npm 10 resolves the optional platform deps in the
+          # lockfile differently and `npm ci` dies with "Missing: @emnapi/runtime".
+          npm i -g npm@11.6.1
+          npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: |
+          cd frontend
+          npx tsc --noEmit
 
       - name: Run ESLint
         run: |

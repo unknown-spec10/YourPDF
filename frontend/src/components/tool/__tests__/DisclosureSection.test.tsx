@@ -21,8 +21,9 @@ describe('DisclosureSection', () => {
     const trigger = screen.getByRole('button', { name: 'Advanced options' })
     expect(trigger).toHaveAttribute('type', 'button')
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
-    const panelId = trigger.getAttribute('aria-controls')
-    expect(panelId).toBeTruthy()
+    // Closed: panel is unmounted, so aria-controls must not dangle at its id.
+    expect(trigger).not.toHaveAttribute('aria-controls')
+    let panelId: string | null = null
     expect(screen.queryByText('Panel content')).not.toBeInTheDocument()
     expect(screen.getByText('Medium (150 DPI)')).toBeInTheDocument()
 
@@ -41,6 +42,8 @@ describe('DisclosureSection', () => {
     )
 
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    panelId = trigger.getAttribute('aria-controls')
+    expect(panelId).toBeTruthy()
     const content = screen.getByText('Panel content')
     expect(content.parentElement).toHaveAttribute('id', panelId!)
     expect(screen.queryByText('Medium (150 DPI)')).not.toBeInTheDocument()

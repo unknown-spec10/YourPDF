@@ -37,7 +37,10 @@ export default function DisclosureSection({
       <button
         type="button"
         aria-expanded={open}
-        aria-controls={panelId}
+        // Only reference the panel while it exists: when closed the panel is
+        // unmounted (collapsedSummary shows instead), so aria-controls would
+        // dangle at a non-existent id.
+        aria-controls={open ? panelId : undefined}
         onClick={onToggle}
         className={buttonClassName}
       >

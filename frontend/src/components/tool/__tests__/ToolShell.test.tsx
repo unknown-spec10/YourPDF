@@ -50,8 +50,10 @@ const baseJob = {
 }
 
 function dropFiles(files: File[]) {
-  const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
-  fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
+  // Drop on the hidden file input and let the event bubble to the DropZone root
+  // (not [role="presentation"], which #8 removes from the root).
+  const input = document.querySelector('input[type="file"]') as HTMLElement
+  fireEvent.drop(input, { dataTransfer: { files, types: ['Files'] } })
 }
 
 function makeFiles(count: number): File[] {

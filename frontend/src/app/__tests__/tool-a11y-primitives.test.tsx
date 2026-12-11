@@ -72,11 +72,13 @@ describe('Tool page accessibility primitives', () => {
 
     const disclosure = screen.getByRole('button', { name: 'Advanced options' })
     expect(disclosure).toHaveAttribute('aria-expanded', 'false')
-    const panelId = disclosure.getAttribute('aria-controls')
-    expect(panelId).toBeTruthy()
+    // Closed: panel unmounted, so no dangling aria-controls reference.
+    expect(disclosure).not.toHaveAttribute('aria-controls')
 
     fireEvent.click(disclosure)
     expect(disclosure).toHaveAttribute('aria-expanded', 'true')
+    const panelId = disclosure.getAttribute('aria-controls')
+    expect(panelId).toBeTruthy()
     expect(document.getElementById(panelId!)).toBeInTheDocument()
 
     expect(screen.getByLabelText('Text Color').id).toBeTruthy()

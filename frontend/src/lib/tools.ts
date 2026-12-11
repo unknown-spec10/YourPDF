@@ -33,6 +33,8 @@ export interface Tool {
   href: string
   tone: ToolTone
   icon: ComponentType<{ className?: string }>
+  /** Whether the tool accepts a PDF file as input (used to derive post-result chaining targets). */
+  acceptsPdf?: boolean
 }
 
 export const PDF_TOOLS: Tool[] = [
@@ -42,6 +44,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/merge',
     tone: 'organize',
     icon: Layers,
+    acceptsPdf: true,
   },
   {
     name: 'Custom Workflows',
@@ -49,6 +52,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/workflows',
     tone: 'organize',
     icon: Workflow,
+    acceptsPdf: true,
   },
   {
     name: 'Split PDF',
@@ -56,6 +60,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/split',
     tone: 'organize',
     icon: Scissors,
+    acceptsPdf: true,
   },
   {
     name: 'Compress PDF',
@@ -63,6 +68,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/compress',
     tone: 'convert',
     icon: FileSpreadsheet,
+    acceptsPdf: true,
   },
   {
     name: 'PDF to Images',
@@ -70,6 +76,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/pdf-to-images',
     tone: 'convert',
     icon: ImageIcon,
+    acceptsPdf: true,
   },
   {
     name: 'Images to PDF',
@@ -77,6 +84,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/images-to-pdf',
     tone: 'convert',
     icon: FileImage,
+    acceptsPdf: false,
   },
   {
     name: 'Extract Text',
@@ -84,6 +92,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/extract-text',
     tone: 'convert',
     icon: FileText,
+    acceptsPdf: true,
   },
   {
     name: 'PDF to Markdown',
@@ -91,6 +100,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/pdf-to-markdown',
     tone: 'convert',
     icon: FileText,
+    acceptsPdf: true,
   },
   {
     name: 'Compare PDF',
@@ -98,6 +108,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/compare',
     tone: 'security',
     icon: GitCompareArrows,
+    acceptsPdf: true,
   },
   {
     name: 'Markdown to PDF',
@@ -105,6 +116,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/markdown-to-pdf',
     tone: 'convert',
     icon: FileCode2,
+    acceptsPdf: false,
   },
   {
     name: 'HTML to PDF',
@@ -112,6 +124,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/html-to-pdf',
     tone: 'convert',
     icon: Globe,
+    acceptsPdf: false,
   },
   {
     name: 'PDF to Word',
@@ -119,6 +132,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/pdf-to-docx',
     tone: 'convert',
     icon: FileText,
+    acceptsPdf: true,
   },
   {
     name: 'Word to PDF',
@@ -126,6 +140,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/docx-to-pdf',
     tone: 'convert',
     icon: File,
+    acceptsPdf: false,
   },
   {
     name: 'True Redact',
@@ -133,6 +148,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/redact',
     tone: 'security',
     icon: Highlighter,
+    acceptsPdf: true,
   },
   {
     name: 'Protect PDF',
@@ -140,6 +156,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/protect',
     tone: 'security',
     icon: Lock,
+    acceptsPdf: true,
   },
   {
     name: 'Unlock PDF',
@@ -147,6 +164,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/unlock',
     tone: 'security',
     icon: Unlock,
+    acceptsPdf: true,
   },
   {
     name: 'Rotate PDF',
@@ -154,6 +172,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/rotate',
     tone: 'organize',
     icon: RotateCw,
+    acceptsPdf: true,
   },
   {
     name: 'Organize PDF',
@@ -161,6 +180,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/organize',
     tone: 'organize',
     icon: Grid,
+    acceptsPdf: true,
   },
   {
     name: 'Watermark PDF',
@@ -168,6 +188,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/watermark',
     tone: 'security',
     icon: Type,
+    acceptsPdf: true,
   },
   {
     name: 'Add Page Numbers',
@@ -175,6 +196,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/add-page-numbers',
     tone: 'organize',
     icon: Hash,
+    acceptsPdf: true,
   },
   {
     name: 'OCR PDF',
@@ -182,6 +204,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/ocr',
     tone: 'convert',
     icon: Eye,
+    acceptsPdf: true,
   },
   {
     name: 'Sign PDF',
@@ -189,6 +212,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/sign',
     tone: 'security',
     icon: PenLine,
+    acceptsPdf: true,
   },
 ]
 
@@ -278,17 +302,47 @@ export const OFFICE_TOOLS: Tool[] = [
 /** Flat view over the three sections — the single list code should iterate. */
 export const TOOLS: Tool[] = [...PDF_TOOLS, ...IMAGE_TOOLS, ...OFFICE_TOOLS]
 
+export interface ChainTarget {
+  label: string
+  name: string
+  href: string
+  tone: ToolTone
+  description: string
+  icon: ComponentType<{ className?: string }>
+}
+
+/** Priority order for the 4 quick-action buttons in ChainBar. */
+export const QUICK_CHAIN_HREFS = [
+  '/compress',
+  '/redact',
+  '/protect',
+  '/add-page-numbers',
+  '/sign',
+] as const
+
+const SHORT_CHAIN_LABELS: Record<string, string> = {
+  '/compress': 'Compress',
+  '/redact': 'Redact',
+  '/protect': 'Protect',
+  '/add-page-numbers': 'Page Numbers',
+  '/sign': 'Sign',
+}
+
 /**
  * The "continue with this file" chain offered after a PDF result.
  *
- * Lives in the catalog, not in `ToolShell`, so adding or removing a chainable tool is a data
- * change and a removed route is caught by the catalog test.
+ * Derived directly from `PDF_TOOLS` via `acceptsPdf`, so every PDF-accepting tool is reachable
+ * and any removed route is caught by the catalog test.
  */
-export const CHAIN_TARGETS = [
-  { label: 'Compress', href: '/compress' },
-  { label: 'Redact', href: '/redact' },
-  { label: 'Protect', href: '/protect' },
-  { label: 'Add page numbers', href: '/add-page-numbers' },
-] as const
+export const CHAIN_TARGETS: ChainTarget[] = PDF_TOOLS.filter((tool) => tool.acceptsPdf).map(
+  (tool) => ({
+    label: SHORT_CHAIN_LABELS[tool.href] ?? tool.name,
+    name: tool.name,
+    href: tool.href,
+    tone: tool.tone,
+    description: tool.description,
+    icon: tool.icon,
+  }),
+)
 
 export const TOOL_COUNT = TOOLS.length

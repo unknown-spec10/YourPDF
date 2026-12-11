@@ -21,9 +21,9 @@ from app.tasks.pdf.compress import compress_pdf_task
 from app.tasks.pdf.encrypted import EncryptedPdf
 from app.tasks.pdf.enhance_scan.engine import enhance_scan_path
 from app.tasks.pdf.enhance_scan.spec import EnhanceOptions
-from app.tasks.pdf.merge_split import merge_pdfs_task
+from app.tasks.pdf.merge_split import merge_pdfs_task, split_pdf_task
 from app.tasks.pdf.ocr import ocr_pdf_task
-from app.tasks.pdf.transform import rotate_pdf_task
+from app.tasks.pdf.transform import organize_pdf_task, rotate_pdf_task
 from app.tasks.pdf.workflow_spec import validate_files_for_steps, validate_steps
 
 logger = logging.getLogger(__name__)
@@ -70,6 +70,21 @@ def _step_failure(index: int, tool: str, exc: Exception) -> InvalidRequest:
 
 
 def _run_path_step(tool: str, options: dict, input_path: str) -> bytes:
+    if tool == "split_range":
+        data, _ = split_pdf_task(
+            input_path,
+            mode="custom",
+            pages_spec=options["pages"],
+            original_filename=None,
+        )
+        return data
+    if tool == "organize":
+        data, _ = organize_pdf_task(
+            input_path,
+            page_order=options["page_order"],
+            original_filename=None,
+        )
+        return data
     if tool == "compress":
         return compress_pdf_task(
             input_path,

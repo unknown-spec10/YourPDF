@@ -17,6 +17,7 @@ import uuid
 from typing import NamedTuple
 
 from app.errors import DomainError, InvalidRequest
+from app.limits import validate_source_pages
 from pdf2docx import Converter
 from pypdf import PdfReader
 
@@ -58,6 +59,7 @@ def extract_text_task(
             raise InvalidRequest(
                 "This PDF is password-protected. Unlock it first, then extract its text."
             )
+        validate_source_pages(len(reader.pages))
         extracted_content = ""
         for i, page in enumerate(reader.pages):
             try:
@@ -201,6 +203,7 @@ def pdf_to_docx_task(
     cleanup_skipped = False
 
     try:
+        validate_source_pages(len(PdfReader(file_path).pages))
         layout = _pdf_text_layout(file_path)
         ocr_applied = False
         notice = None

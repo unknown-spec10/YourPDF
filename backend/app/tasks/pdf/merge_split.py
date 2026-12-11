@@ -25,7 +25,7 @@ from app.tasks.common import (
 )
 
 from app.errors import InvalidRequest
-from app.limits import MAX_MERGE_PLAN_PAGES
+from app.limits import MAX_MERGE_PLAN_PAGES, validate_source_pages
 
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.pages_spec import parse_page_selection
@@ -60,12 +60,18 @@ def merge_pdfs_task(
     merger = PdfWriter()
     try:
         if parsed_plan is None:
+            readers: list[PdfReader] = []
+            total_pages = 0
             for fp in resolved_paths:
-                if os.path.exists(fp):
-                    merger.append(fp)
-                else:
+                if not os.path.exists(fp):
                     logger.error(f"Merge file not found: {fp}")
                     raise FileNotFoundError(f"File to merge not found: {fp}")
+                reader = PdfReader(fp)
+                total_pages += len(reader.pages)
+                validate_source_pages(total_pages)
+                readers.append(reader)
+            for reader in readers:
+                merger.append(reader)
         else:
             readers: list[PdfReader] = []
             planned_pages = 0
@@ -139,6 +145,7 @@ def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename
     try:
         reader = PdfReader(file_path)
         total_pages = len(reader.pages)
+        validate_source_pages(total_pages)
 
         if mode.lower() == "all" and total_pages > 1:
             output_filename = f"split_{uuid.uuid4()}.zip"

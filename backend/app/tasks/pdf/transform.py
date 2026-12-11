@@ -17,6 +17,7 @@ from pypdf import PdfReader, PdfWriter, Transformation
 from pypdf.generic import RectangleObject
 
 from app.errors import InvalidRequest
+from app.limits import validate_source_pages
 from app.tasks.common import (
     cleanup_paths,
     read_bytes,
@@ -49,6 +50,7 @@ def rotate_pdf_task(file_path: str, rotation: float, original_filename: str = No
 
     try:
         reader = PdfReader(file_path)
+        validate_source_pages(len(reader.pages))
         writer = PdfWriter()
 
         rot = float(rotation)

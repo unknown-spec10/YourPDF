@@ -15,6 +15,7 @@ import os
 import uuid
 
 from app.errors import DomainError, InvalidRequest
+from app.limits import validate_source_pages
 from pypdf import PdfReader, PdfWriter, Transformation
 
 from app.tasks.common import (
@@ -418,8 +419,9 @@ def add_page_numbers_task(
 
     try:
         reader = PdfReader(file_path)
-        writer = PdfWriter()
         total_pages = len(reader.pages)
+        validate_source_pages(total_pages)
+        writer = PdfWriter()
 
         for idx, page in enumerate(reader.pages):
             box = page.mediabox

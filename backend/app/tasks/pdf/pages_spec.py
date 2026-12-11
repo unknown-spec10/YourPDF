@@ -34,6 +34,20 @@ def _page_number(text: str) -> int:
     return int(value)
 
 
+def _check_selection_cap(count: int) -> None:
+    """Enforce the per-request page selection cap (0 = disabled)."""
+    # One selection may not name more pages than the largest document the service accepts.
+    # Without this, a ~200 KB 'pages'/'page_order' field or an 'all' selection on a huge PDF
+    # could request an unbounded output and pin the request thread for minutes.
+    cap = source_page_cap()
+    if cap > 0 and count > cap:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"This selection names {count} pages in total; the limit is "
+            f"{cap} per request.",
+        )
+
+
 def parse_page_selection(pages: str, total_pages: int) -> list[int]:
     """Parse a 1-based page selection into zero-based indices.
 
@@ -58,6 +72,7 @@ def parse_page_selection(pages: str, total_pages: int) -> list[int]:
             "Expected formats like '1-3', '5', '3-' or 'all'.",
         )
     if s.lower() == "all":
+        _check_selection_cap(total_pages)
         return list(range(total_pages))
 
     result: list[int] = []
@@ -136,16 +151,7 @@ def parse_page_selection(pages: str, total_pages: int) -> list[int]:
             detail=f"Invalid pages specification '{pages}': no pages selected. "
             "Expected formats like '1-3', '5', '3-' or 'all'.",
         )
-    # One selection may not name more pages than the largest document the service accepts.
-    # Without this, a ~200 KB 'pages'/'page_order' field could request a 100,000-page output
-    # from a 2 KB upload and pin the request thread for minutes.
-    cap = source_page_cap()
-    if cap > 0 and len(result) > cap:
-        raise InvalidRequest(
-            status_code=400,
-            detail=f"This selection names {len(result)} pages in total; the limit is "
-            f"{cap} per request.",
-        )
+    _check_selection_cap(len(result))
     return result
 
 
@@ -358,6 +364,7 @@ def _parse_watermark_pages(pages: str, total_pages: int) -> list[int]:
             "Expected formats like '1-3', '5', '3-' or 'all'.",
         )
     if s.lower() == "all":
+        _check_selection_cap(total_pages)
         return list(range(total_pages))
     result: list[int] = []
     for part in s.split(","):
@@ -433,14 +440,5 @@ def _parse_watermark_pages(pages: str, total_pages: int) -> list[int]:
             detail=f"Invalid pages specification '{pages}': no pages selected. "
             "Expected formats like '1-3', '5', '3-' or 'all'.",
         )
-    # One selection may not name more pages than the largest document the service accepts.
-    # Without this, a ~200 KB 'pages'/'page_order' field could request a 100,000-page output
-    # from a 2 KB upload and pin the request thread for minutes.
-    cap = source_page_cap()
-    if cap > 0 and len(result) > cap:
-        raise InvalidRequest(
-            status_code=400,
-            detail=f"This selection names {len(result)} pages in total; the limit is "
-            f"{cap} per request.",
-        )
+    _check_selection_cap(len(result))
     return result

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 
 from app.errors import DomainError, InvalidRequest
+from app.limits import validate_source_pages
 from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
@@ -162,6 +163,21 @@ def _run_ocrmypdf(
             raise InvalidRequest(reason)
         raise Exception(_ocr_error_summary(tail))
 
+def _validate_ocr_source_pages(file_path: str) -> None:
+    """Enforce MAX_SOURCE_PAGES before spawning scan cleanup or ocrmypdf."""
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(file_path)
+        if reader.is_encrypted:
+            return
+        page_count = len(reader.pages)
+    except Exception:
+        # Leave corrupt/unreadable PDF handling to ocrmypdf's existing error mapping.
+        return
+    validate_source_pages(page_count)
+
+
 def ocr_pdf_task(
     file_path: str,
     language: str = "eng",
@@ -183,6 +199,7 @@ def ocr_pdf_task(
     output_path = os.path.join(output_dir, output_filename)
 
     try:
+        _validate_ocr_source_pages(file_path)
         _run_ocrmypdf(file_path, output_path, language, lossless=lossless)
 
         data = read_bytes(output_path)
@@ -237,6 +254,7 @@ def preprocess_ocr_task(
     cleanup_skipped = False
     ocr_source = resolved
     try:
+        _validate_ocr_source_pages(resolved)
         try:
             enhanced = enhance_scan_task(
                 resolved,

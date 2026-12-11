@@ -188,6 +188,169 @@ def test_dpi_inside_the_range_is_accepted():
     assert validate_dpi(300) == 300
 
 
-# --- streaming responses --------------------------------------------------------------
+# --- source page cap -----------------------------------------------------------------
+
+
+def _make_blank_pdf(pages: int) -> bytes:
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=612, height=792)
+    buf = BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def test_parse_page_selection_all_enforces_source_page_cap(monkeypatch):
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.pages_spec import _parse_watermark_pages, parse_page_selection
+
+    monkeypatch.setattr(settings, "max_source_pages", 300)
+
+    assert len(parse_page_selection("all", 300)) == 300
+    assert len(_parse_watermark_pages("ALL", 300)) == 300
+
+    with pytest.raises(InvalidRequest) as exc_sel:
+        parse_page_selection("all", 350)
+    assert exc_sel.value.http_status == 400
+    assert "350" in exc_sel.value.detail and "300" in exc_sel.value.detail
+
+    with pytest.raises(InvalidRequest) as exc_wm:
+        _parse_watermark_pages("all", 350)
+    assert exc_wm.value.http_status == 400
+    assert "350" in exc_wm.value.detail and "300" in exc_wm.value.detail
+
+
+def test_parse_page_selection_all_zero_disables_cap(monkeypatch):
+    from app.tasks.pdf.pages_spec import _parse_watermark_pages, parse_page_selection
+
+    monkeypatch.setattr(settings, "max_source_pages", 0)
+
+    assert len(parse_page_selection("all", 350)) == 350
+    assert len(_parse_watermark_pages("all", 350)) == 350
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "data"),
+    [
+        ("/api/v1/organize", {"page_order": "all"}),
+        ("/api/v1/watermark", {"text": "TEST", "pages": "all"}),
+        ("/api/v1/add-page-numbers", {"position": "bottom-center"}),
+        ("/api/v1/rotate", {"rotation": "90"}),
+        ("/api/v1/split", {"mode": "all"}),
+        ("/api/v1/extract-text", {"export_txt": "false"}),
+        ("/api/v1/pdf-to-docx", {}),
+        ("/api/v1/ocr", {"language": "eng", "preprocess": "false"}),
+        ("/api/v1/ocr", {"language": "eng", "preprocess": "true"}),
+    ],
+)
+def test_sync_pdf_endpoints_reject_over_source_page_cap(client, monkeypatch, endpoint, data):
+    monkeypatch.setattr(settings, "max_source_pages", 300)
+    pdf_bytes = _make_blank_pdf(350)
+
+    response = client.post(
+        endpoint,
+        files={"file": ("blank.pdf", pdf_bytes, "application/pdf")},
+        data=data,
+    )
+
+    assert response.status_code == 400, f"{endpoint} returned {response.status_code}: {response.text}"
+    detail = response.json()["detail"]
+    assert "350" in detail and "300" in detail
+
+
+def test_sign_endpoint_rejects_all_over_source_page_cap(client, monkeypatch):
+    monkeypatch.setattr(settings, "max_source_pages", 300)
+    pdf_bytes = _make_blank_pdf(350)
+
+    response = client.post(
+        "/api/v1/sign",
+        files={
+            "file": ("blank.pdf", pdf_bytes, "application/pdf"),
+            "signature": ("sig.png", make_png(), "image/png"),
+        },
+        data={"pages": "all"},
+    )
+
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    assert "350" in detail and "300" in detail
+
+
+def test_merge_endpoint_without_plan_rejects_over_source_page_cap(client, monkeypatch):
+    monkeypatch.setattr(settings, "max_source_pages", 300)
+    pdf_a = _make_blank_pdf(200)
+    pdf_b = _make_blank_pdf(150)
+
+    response = client.post(
+        "/api/v1/merge",
+        files=[
+            ("files", ("a.pdf", pdf_a, "application/pdf")),
+            ("files", ("b.pdf", pdf_b, "application/pdf")),
+        ],
+    )
+
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    assert "350" in detail and "300" in detail
+
+
+def test_source_page_cap_zero_disables_task_enforcement(client, monkeypatch):
+    monkeypatch.setattr(settings, "max_source_pages", 0)
+    pdf_bytes = _make_blank_pdf(5)
+
+    response = client.post(
+        "/api/v1/rotate",
+        files={"file": ("small.pdf", pdf_bytes, "application/pdf")},
+        data={"rotation": "90"},
+    )
+
+    assert response.status_code == 200, response.text
+
+
+def test_sync_tasks_clean_up_input_when_source_page_cap_exceeded(tmp_path, monkeypatch):
+    from app.limits import SourceBudgetExceeded
+    from app.tasks.pdf import (
+        add_page_numbers_task,
+        extract_text_task,
+        merge_pdfs_task,
+        ocr_pdf_task,
+        pdf_to_docx_task,
+        preprocess_ocr_task,
+        rotate_pdf_task,
+        split_pdf_task,
+    )
+
+    monkeypatch.setattr(settings, "max_source_pages", 2)
+    three_pages = _make_blank_pdf(3)
+
+    single_file_calls = [
+        lambda p: add_page_numbers_task(str(p)),
+        lambda p: rotate_pdf_task(str(p), 90),
+        lambda p: split_pdf_task(str(p), "all", ""),
+        lambda p: extract_text_task(str(p), False),
+        lambda p: pdf_to_docx_task(str(p)),
+        lambda p: ocr_pdf_task(str(p)),
+        lambda p: preprocess_ocr_task(str(p)),
+    ]
+
+    for idx, call in enumerate(single_file_calls):
+        path = tmp_path / f"over_{idx}.pdf"
+        path.write_bytes(three_pages)
+        with pytest.raises(SourceBudgetExceeded) as excinfo:
+            call(path)
+        assert excinfo.value.http_status == 400
+        assert not path.exists()
+
+    p1 = tmp_path / "merge_a.pdf"
+    p2 = tmp_path / "merge_b.pdf"
+    p1.write_bytes(_make_blank_pdf(2))
+    p2.write_bytes(_make_blank_pdf(1))
+    with pytest.raises(SourceBudgetExceeded) as excinfo:
+        merge_pdfs_task([str(p1), str(p2)])
+    assert excinfo.value.http_status == 400
+    assert not p1.exists() and not p2.exists()
+
 
 

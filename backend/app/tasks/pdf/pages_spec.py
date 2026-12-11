@@ -10,10 +10,11 @@ with JSON.
 
 import json
 import logging
+import math
 import re
 
 from app.errors import InvalidRequest
-from app.limits import MAX_MERGE_PLAN_BLOCKS, source_page_cap
+from app.limits import MAX_MERGE_PLAN_BLOCKS, MAX_MERGE_PLAN_PAGES, source_page_cap
 
 
 logger = logging.getLogger(__name__)
@@ -444,3 +445,156 @@ def _parse_watermark_pages(pages: str, total_pages: int) -> list[int]:
             f"{cap} per request.",
         )
     return result
+
+
+_MAX_BLANK_DIMENSION_PT = 14_400.0  # PDF 1.7 max user space unit (200 inches)
+
+
+def _validate_blank_dimension(value, name: str, index: int) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"Invalid blank page {name} at plan index {index}: must be a positive number.",
+        )
+    dim = float(value)
+    if not math.isfinite(dim) or dim <= 0 or dim > _MAX_BLANK_DIMENSION_PT:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"Invalid blank page {name} at plan index {index}: "
+            f"must be between 1 and {int(_MAX_BLANK_DIMENSION_PT)} points.",
+        )
+    return dim
+
+
+def _validate_rotation(value, index: int) -> int:
+    if value is None:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"Invalid rotation at plan index {index}: must be a multiple of 90 degrees.",
+        )
+    if value % 90 != 0:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"Invalid rotation {value} at plan index {index}: must be a multiple of 90 degrees.",
+        )
+    return value % 360
+
+
+def parse_organize_plan(plan, num_files: int) -> list[dict]:
+    """Parse and validate a structured organize ``plan``.
+
+    Each item is either:
+    - a source page: ``{"file": <0-based int>, "page": <1-based int>, "rotation"?: <multiple of 90>}``
+      (optional ``"type": "page"``), or
+    - a blank page: ``{"type": "blank", "width"?: <pt>, "height"?: <pt>, "rotation"?: <multiple of 90>}``.
+
+    Raises ``InvalidRequest`` (400) on malformed JSON, invalid entries, or when the output
+    page count exceeds ``MAX_MERGE_PLAN_PAGES``.
+    """
+    if isinstance(plan, str):
+        if not plan.strip():
+            raise InvalidRequest(status_code=400, detail="Organize plan must not be empty.")
+        try:
+            parsed = json.loads(plan)
+        except Exception:
+            raise InvalidRequest(
+                status_code=400,
+                detail="Invalid organize plan: must be a JSON array of page entries.",
+            )
+    else:
+        parsed = plan
+
+    if not isinstance(parsed, list):
+        raise InvalidRequest(
+            status_code=400,
+            detail="Invalid organize plan: must be a JSON array of page entries.",
+        )
+    if len(parsed) == 0:
+        raise InvalidRequest(
+            status_code=400,
+            detail="Organize plan must contain at least one page.",
+        )
+    if len(parsed) > MAX_MERGE_PLAN_PAGES:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"This organize plan would produce {len(parsed)} pages, "
+            f"which exceeds the limit of {MAX_MERGE_PLAN_PAGES} pages.",
+        )
+
+    normalized: list[dict] = []
+    for i, item in enumerate(parsed):
+        if not isinstance(item, dict):
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid organize plan entry at index {i}: must be an object.",
+            )
+        item_type = item.get("type", "page")
+        if item_type == "blank":
+            width = (
+                _validate_blank_dimension(item["width"], "width", i)
+                if item.get("width") is not None
+                else None
+            )
+            height = (
+                _validate_blank_dimension(item["height"], "height", i)
+                if item.get("height") is not None
+                else None
+            )
+            rotation = _validate_rotation(item.get("rotation", 0), i)
+            normalized.append(
+                {
+                    "type": "blank",
+                    "width": width,
+                    "height": height,
+                    "rotation": rotation,
+                }
+            )
+            continue
+
+        if item_type != "page":
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid organize plan entry type '{item_type}' at index {i}: "
+                "expected 'page' or 'blank'.",
+            )
+
+        if "file" not in item or "page" not in item:
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid organize plan entry at index {i}: "
+                "source pages require 'file' and 'page'.",
+            )
+
+        file_idx = item["file"]
+        if isinstance(file_idx, bool) or not isinstance(file_idx, int):
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid file index at plan index {i}: 'file' must be a zero-based integer.",
+            )
+        if file_idx < 0 or file_idx >= num_files:
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid file index {file_idx} at plan index {i}: "
+                f"only {num_files} file(s) uploaded (valid range 0-{num_files - 1}).",
+            )
+
+        page_num = item["page"]
+        if isinstance(page_num, bool) or not isinstance(page_num, int) or page_num < 1:
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid page number at plan index {i}: 'page' must be a 1-based integer >= 1.",
+            )
+
+        rotation = _validate_rotation(item.get("rotation", 0), i)
+        normalized.append(
+            {
+                "type": "page",
+                "file": file_idx,
+                "page": page_num,
+                "rotation": rotation,
+            }
+        )
+
+    return normalized

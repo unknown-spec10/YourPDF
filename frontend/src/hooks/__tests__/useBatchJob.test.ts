@@ -287,6 +287,35 @@ describe('useBatchJob', () => {
     expect(entries).toEqual(['compressed_same (1).pdf', 'compressed_same.pdf'])
   })
 
+  it('falls back to synchronous zip when async workers are unavailable', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => fileResponse('compressed_doc.pdf')))
+    // Simulate blocked/unavailable fflate workers: async zip errors every time.
+    zipSpy.fn.mockImplementation((...args: unknown[]) => {
+      const cb = args[1] as (err: Error) => void
+      cb(new Error('workers unavailable'))
+    })
+
+    const { result } = renderHook(() => useBatchJob(config()))
+    act(() => {
+      result.current.addFiles(files(2))
+    })
+    await act(async () => {
+      await result.current.start()
+    })
+    let downloaded = false
+    await act(async () => {
+      downloaded = await result.current.downloadAllZip('batch.zip')
+    })
+
+    expect(downloaded).toBe(true)
+    const zipUrls = [...objectUrls.entries()].filter(([, blob]) => blob.type === 'application/zip')
+    expect(zipUrls).toHaveLength(1)
+    const archived = new Uint8Array(await zipUrls[0][1].arrayBuffer())
+    const entries = Object.keys(unzipSync(archived)).sort()
+    expect(entries).toEqual(['compressed_doc (1).pdf', 'compressed_doc.pdf'])
+    expect(result.current.isZipping).toBe(false)
+  })
+
   it('turns a JSON markdown response into a downloadable .md Blob', async () => {
     vi.stubGlobal(
       'fetch',
@@ -373,6 +402,10 @@ describe('useBatchJob', () => {
     expect(zipLevelForFilename('data.json', 'application/json;charset=utf-8')).toBe(6)
     expect(zipLevelForFilename('output.bin', 'text/csv;charset=utf-8')).toBe(6)
     expect(zipLevelForFilename('payload.bin', 'application/json')).toBe(6)
+    // SVG is XML text under image/svg+xml (not text/*) — deflate by extension/MIME.
+    expect(zipLevelForFilename('drawing.svg', 'image/svg+xml')).toBe(6)
+    expect(zipLevelForFilename('data.xml', 'application/xml')).toBe(6)
+    expect(zipLevelForFilename('page.html', 'text/html')).toBe(6)
   })
 
   it('uses level 0 for .pdf and .docx entries and level 6 for .md entries', async () => {
@@ -489,7 +522,7 @@ describe('useBatchJob', () => {
     expect(result.current.isZipping).toBe(false)
   })
 
-  it('resets isZipping if zipping rejects', async () => {
+  it('recovers via synchronous zip when async zipping rejects and resets isZipping', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => fileResponse('compressed_doc.pdf')))
 
     zipSpy.fn.mockImplementationOnce((_data: AsyncZippable, cb: FlateCallback) => {
@@ -505,11 +538,13 @@ describe('useBatchJob', () => {
       await result.current.start()
     })
 
-    await expect(
-      act(async () => {
-        await result.current.downloadAllZip('batch.zip')
-      }),
-    ).rejects.toThrow('Worker failed')
+    // Async worker failure no longer rejects: downloadAllZip falls back to
+    // zipSync and resolves true; isZipping still resets in finally.
+    let downloaded = false
+    await act(async () => {
+      downloaded = await result.current.downloadAllZip('batch.zip')
+    })
+    expect(downloaded).toBe(true)
 
     expect(result.current.isZipping).toBe(false)
   })

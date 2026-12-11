@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { AsyncZippable } from 'fflate'
+import type { AsyncZippable, Zippable } from 'fflate'
 
 import {
   API_URL,
@@ -120,11 +120,12 @@ function extensionFor(contentType: string): string {
   return MIME_EXTENSIONS[contentType.split(';')[0].trim().toLowerCase()] ?? '.bin'
 }
 
-const COMPRESSIBLE_EXTENSIONS = ['.md', '.txt', '.json'] as const
+const COMPRESSIBLE_EXTENSIONS = ['.md', '.txt', '.json', '.svg', '.xml', '.html', '.htm'] as const
 
 /**
- * Store already-compressed outputs (PDF, Office, images, ZIP) at level 0 and deflate
- * compressible text outputs (.md, .txt, .json, text/*, application/json) at level 6.
+ * Store already-compressed outputs (PDF, Office, raster images, ZIP) at level 0 and deflate
+ * compressible text outputs (.md, .txt, .json, .svg, .xml, .html, text/*, application/json)
+ * at level 6. SVG is XML text (image/svg+xml is not text/*), so it needs the extension check.
  */
 export function zipLevelForFilename(name: string, mimeType: string): 0 | 6 {
   const lowerName = name.trim().toLowerCase()
@@ -485,13 +486,29 @@ export function useBatchJob({
           entries[name] = [bytes, { level: zipLevelForFilename(name, resultBlob.type) }]
         }
 
-        const { zip } = await import('fflate')
-        const archive = await new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
-          zip(entries, (err, data) => {
-            if (err) reject(err)
-            else resolve(data as Uint8Array<ArrayBuffer>)
-          })
-        })
+        // Async worker zip first; if workers are unavailable/blocked (older Safari,
+        // strict CSP worker-src, spawn failure) fall back to synchronous zip on the
+        // main thread rather than failing the download silently — it may block
+        // briefly, but zipSync always worked. If even that fails, report failure
+        // via the existing boolean contract instead of rejecting into the toolbar.
+        let archive: Uint8Array<ArrayBuffer>
+        try {
+          const fflate = await import('fflate')
+          try {
+            archive = await new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
+              fflate.zip(entries, (err, data) => {
+                if (err) reject(err)
+                else resolve(data as Uint8Array<ArrayBuffer>)
+              })
+            })
+          } catch {
+            // Entries only ever hold [bytes, { level }] tuples (see above), which
+            // is exactly the sync Zippable shape at runtime.
+            archive = fflate.zipSync(entries as unknown as Zippable)
+          }
+        } catch {
+          return false
+        }
 
         const blob = new Blob([archive], { type: 'application/zip' })
         const url = URL.createObjectURL(blob)

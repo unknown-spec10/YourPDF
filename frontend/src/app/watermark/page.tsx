@@ -52,12 +52,12 @@ export default function WatermarkPage() {
       setNumPages(null)
       return
     }
-    let alive = true
-    void pdfPageCount(file).then((count) => {
-      if (alive && count !== null) setNumPages(count)
+    const controller = new AbortController()
+    void pdfPageCount(file, controller.signal).then((count) => {
+      if (!controller.signal.aborted && count !== null) setNumPages(count)
     })
     return () => {
-      alive = false
+      controller.abort()
     }
   }, [file])
 

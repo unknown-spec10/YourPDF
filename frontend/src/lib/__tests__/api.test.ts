@@ -1,7 +1,18 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const pdfjsMock = vi.hoisted(() => {
+  const getDocument = vi.fn()
+  return { getDocument }
+})
+
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  getDocument: pdfjsMock.getDocument,
+}))
 
 import {
   API_PREFIX,
+  cancelActiveJob,
   parseFilenameFromDisposition,
   pdfPageCount,
   resolveApiPath,
@@ -17,6 +28,18 @@ describe('resolveApiPath', () => {
 })
 
 describe('pdfPageCount', () => {
+  beforeEach(() => {
+    pdfjsMock.getDocument.mockReset()
+    pdfjsMock.getDocument.mockImplementation(() => ({
+      promise: Promise.reject(new Error('Invalid PDF structure')),
+      destroy: vi.fn().mockResolvedValue(undefined),
+    }))
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   it('returns null for an unreadable response or a non-positive count', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
@@ -30,6 +53,85 @@ describe('pdfPageCount', () => {
     fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ num_pages: 3 }) })
     expect(await pdfPageCount(new Blob(['x']))).toBe(3)
     vi.unstubAllGlobals()
+  })
+
+  it('reads page counts locally with pdfjs-dist without calling fetch and destroys loadingTask', async () => {
+    const destroy = vi.fn().mockResolvedValue(undefined)
+    pdfjsMock.getDocument.mockReturnValueOnce({
+      promise: Promise.resolve({ numPages: 5 }),
+      destroy,
+    })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const count = await pdfPageCount(new Blob(['%PDF-1.4']))
+
+    expect(count).toBe(5)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('isolates fallback requests from activeController so cancelActiveJob still aborts an active job', async () => {
+    let jobSignal: AbortSignal | undefined
+    let fallbackSignal: AbortSignal | undefined
+
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (String(url).includes('/compress')) {
+        jobSignal = init?.signal as AbortSignal | undefined
+        return new Promise<Response>((_, reject) => {
+          jobSignal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('aborted', 'AbortError')),
+            { once: true },
+          )
+        })
+      }
+      fallbackSignal = init?.signal as AbortSignal | undefined
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({ num_pages: 7 }),
+      } as Response)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const activeJob = submitJob('/api/compress', new FormData())
+    const count = await pdfPageCount(new Blob(['encrypted-or-corrupt']))
+
+    expect(count).toBe(7)
+    expect(fallbackSignal).toBeDefined()
+    expect(fallbackSignal).not.toBe(jobSignal)
+
+    await cancelActiveJob()
+    expect(jobSignal?.aborted).toBe(true)
+    await activeJob.catch(() => {})
+  })
+
+  it('forwards caller AbortSignal to fallback fetch and skips work when already aborted', async () => {
+    let fallbackSignal: AbortSignal | undefined
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      fallbackSignal = init?.signal as AbortSignal | undefined
+      return new Promise<Response>((_, reject) => {
+        fallbackSignal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('aborted', 'AbortError')),
+          { once: true },
+        )
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const controller = new AbortController()
+    const pending = pdfPageCount(new Blob(['corrupt']), controller.signal)
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    controller.abort()
+    expect(fallbackSignal?.aborted).toBe(true)
+    expect(await pending).toBeNull()
+
+    fetchMock.mockClear()
+    pdfjsMock.getDocument.mockClear()
+    expect(await pdfPageCount(new Blob(['%PDF-1.4']), controller.signal)).toBeNull()
+    expect(pdfjsMock.getDocument).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })
 

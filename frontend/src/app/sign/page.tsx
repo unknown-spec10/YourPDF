@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import type { RenderTask } from 'pdfjs-dist'
 import { motion } from 'framer-motion'
 import {
   PenLine,
@@ -21,7 +22,8 @@ import ResultCompare from '@/components/compare/ResultCompare'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { formatBytes, formatPages, pluralize } from '@/lib/format'
-import { pdfPageCount, submitJob, API_URL, resolveApiPath, apiKeyHeaders } from '@/lib/api'
+import { pdfPageCount, submitJob } from '@/lib/api'
+import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 
@@ -554,11 +556,12 @@ const signSubmitter = ({ file, signature, pages, cx, cy, width, rotation, add_da
 export default function SignPage() {
   const [file, setFile] = useState<File | null>(null)
   const [pages, setPages] = useState('all')
-  const [numPages, setNumPages] = useState<number | null>(null)
+  const [fallbackNumPages, setFallbackNumPages] = useState<number | null>(null)
   const [previewPage, setPreviewPage] = useState(1)
-  const [pageUrl, setPageUrl] = useState<string | null>(null)
+  const [pageAspect, setPageAspect] = useState<number | null>(null)
+  const [stageWidth, setStageWidth] = useState(560)
   const [pageLoading, setPageLoading] = useState(false)
-  const [pageError, setPageError] = useState<string | null>(null)
+  const [renderError, setRenderError] = useState<string | null>(null)
 
   const [signature, setSignature] = useState<PlacedSignature | null>(null)
   const [studioOpen, setStudioOpen] = useState(true)
@@ -574,16 +577,13 @@ export default function SignPage() {
   const [datePosition, setDatePosition] = useState<DatePosition>('below')
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
 
-  const pageCacheRef = useRef(new Map<number, string>())
+  const canvasRef = useRef<HTMLCanvasElement>(null)
   const placeRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{ mode: 'move' | 'resize'; startX: number; startY: number; cx: number; cy: number; width: number } | null>(null)
 
-  const clearPageCache = () => {
-    for (const url of pageCacheRef.current.values()) URL.revokeObjectURL(url)
-    pageCacheRef.current.clear()
-  }
-
-  useEffect(() => () => clearPageCache(), [])
+  const { doc, pageCount: docPageCount, error: docError } = usePdfDocument(file)
+  const numPages = docPageCount > 0 ? docPageCount : fallbackNumPages
+  const pageError = docError || renderError
 
   // Restore the saved signature (image data only; nothing leaves the browser).
   useEffect(() => {
@@ -610,70 +610,105 @@ export default function SignPage() {
     }
   }, [])
 
-  // Fetch page count when the file changes (own effect; not gated by the page-image flow).
+  // Reset preview state when the file changes.
   useEffect(() => {
-    clearPageCache()
-    setPageUrl(null)
-    setPageError(null)
     setPreviewPage(1)
-    setNumPages(null)
-    if (!file) {
-      return
-    }
-    let alive = true
-    void pdfPageCount(file).then((count) => {
-      if (alive && count !== null) setNumPages(count)
-    })
-    return () => {
-      alive = false
-    }
+    setFallbackNumPages(null)
+    setPageAspect(null)
+    setRenderError(null)
+    setPageLoading(false)
   }, [file])
 
-  // Load (or reuse the cached) image whenever the file or picker page changes.
+  // If local PDF.js parsing fails (e.g. encrypted/malformed PDF), fall back once to pdfPageCount.
   useEffect(() => {
-    if (!file) {
-      setPageUrl(null)
-      return
+    if (!file || !docError) return
+    const controller = new AbortController()
+    void pdfPageCount(file, controller.signal).then((count) => {
+      if (!controller.signal.aborted && count !== null) setFallbackNumPages(count)
+    })
+    return () => {
+      controller.abort()
     }
-    const cached = pageCacheRef.current.get(previewPage)
-    if (cached) {
-      setPageUrl(cached)
-      setPageError(null)
-      return
-    }
-    let alive = true
-    const load = async () => {
-      setPageLoading(true)
-      setPageError(null)
-      try {
-        const fd = new FormData()
-        fd.append('file', file)
-        fd.append('format', 'png')
-        fd.append('dpi', '110')
-        fd.append('pages', String(previewPage))
-        const res = await fetch(`${API_URL}${resolveApiPath('/api/pdf-to-images')}`, {
-          method: 'POST',
-          body: fd,
-          headers: apiKeyHeaders(),
-        })
-        if (!res.ok) throw new Error(`Page preview failed (${res.status}).`)
-        const blob = await res.blob()
-        if (!alive) return
-        const url = URL.createObjectURL(blob)
-        pageCacheRef.current.set(previewPage, url)
-        setPageUrl(url)
-      } catch (e) {
-        if (!alive) return
-        setPageError(e instanceof Error ? e.message : 'Could not load page preview.')
-      } finally {
-        if (alive) setPageLoading(false)
+  }, [file, docError])
+
+  // Track the rendered stage width so canvas resolution stays crisp on resize.
+  useEffect(() => {
+    const node = placeRef.current
+    if (!node) return
+    const apply = (width: number) => {
+      if (width >= 1) {
+        setStageWidth((prev) => (Math.abs(prev - width) < 1 ? prev : width))
       }
     }
-    load()
-    return () => {
-      alive = false
+    apply(node.clientWidth)
+    if (typeof ResizeObserver === 'undefined') {
+      const measure = () => apply(node.clientWidth)
+      window.addEventListener('resize', measure)
+      return () => window.removeEventListener('resize', measure)
     }
-  }, [file, previewPage])
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect
+      if (rect) apply(rect.width)
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [doc])
+
+  // Render the active page locally onto the canvas whenever the document, page, or width changes.
+  useEffect(() => {
+    if (!doc || docPageCount <= 0) return
+    let cancelled = false
+    let task: RenderTask | null = null
+    setPageLoading(true)
+    setRenderError(null)
+
+    const render = async () => {
+      const pageNum = clamp(previewPage, 1, docPageCount)
+      const pdfPage = await doc.getPage(pageNum)
+      if (cancelled) return
+
+      const base = pdfPage.getViewport({ scale: 1 })
+      if (base.width > 0 && base.height > 0) {
+        setPageAspect(base.width / base.height)
+      }
+
+      const canvas = canvasRef.current
+      if (!canvas) return
+
+      const cssWidth = placeRef.current?.clientWidth || stageWidth || 560
+      const scale = cssWidth / base.width
+      const viewport = pdfPage.getViewport({ scale })
+      const ratio = Math.min(window.devicePixelRatio || 1, 2)
+
+      canvas.width = Math.max(1, Math.round(viewport.width * ratio))
+      canvas.height = Math.max(1, Math.round(viewport.height * ratio))
+
+      const context = canvas.getContext('2d')
+      if (!context) return
+
+      task = pdfPage.render({
+        canvas,
+        canvasContext: context,
+        viewport,
+        transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
+      })
+      await task.promise
+      if (!cancelled) setPageLoading(false)
+    }
+
+    render().catch((reason: unknown) => {
+      if ((reason as { name?: string })?.name === 'RenderingCancelledException') return
+      if (!cancelled) {
+        setRenderError(reason instanceof Error ? reason.message : 'Could not render page preview.')
+        setPageLoading(false)
+      }
+    })
+
+    return () => {
+      cancelled = true
+      task?.cancel()
+    }
+  }, [doc, docPageCount, previewPage, stageWidth])
 
   // Pages-spec parsing, same rules as the watermark page.
   const getSelectedPages = (): Set<number> => {
@@ -776,9 +811,9 @@ export default function SignPage() {
 
   const handleRemoveFile = () => {
     setFile(null)
-    setNumPages(null)
-    setPageUrl(null)
-    setPageError(null)
+    setFallbackNumPages(null)
+    setPageAspect(null)
+    setRenderError(null)
     resetPlacement()
   }
 
@@ -1180,14 +1215,17 @@ export default function SignPage() {
                   <AlertTriangle className="h-6 w-6 text-danger" />
                   <p className="text-sm text-muted max-w-[36ch]">{pageError}</p>
                 </div>
-              ) : pageUrl ? (
-                <div ref={placeRef} className="relative w-full max-w-[560px] select-none">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={pageUrl}
-                    alt={`PDF page ${previewPage} preview`}
-                    className="block w-full rounded-lg border border-card-border bg-background"
-                    draggable={false}
+              ) : doc ? (
+                <div
+                  ref={placeRef}
+                  className="relative w-full max-w-[560px] select-none"
+                  style={pageAspect ? { aspectRatio: `${pageAspect}` } : undefined}
+                >
+                  <canvas
+                    ref={canvasRef}
+                    role="img"
+                    aria-label={`PDF page ${previewPage} preview`}
+                    className="block h-full w-full rounded-lg border border-card-border bg-background"
                   />
                   {pageLoading && (
                     <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-overlay">

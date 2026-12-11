@@ -10,9 +10,11 @@ with JSON.
 
 import logging
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from typing import NamedTuple
 
@@ -25,6 +27,7 @@ from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
     cleanup_paths,
+    ensure_tmp_dir,
     read_bytes,
     resolve_path,
     run_tool,
@@ -357,20 +360,30 @@ def docx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[byt
 
         converted = False
         if soffice_cmd:
-            cmd = [soffice_cmd, "--headless", "--convert-to", "pdf", "--outdir", output_dir, file_path]
-            logger.info(f"Running LibreOffice conversion: {' '.join(cmd)}")
-            try:
-                run_tool(cmd, timeout=SUBPROCESS_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                logger.error("LibreOffice conversion timed out after %s seconds", SUBPROCESS_TIMEOUT)
-                raise DomainError(SUBPROCESS_TIMEOUT_MESSAGE, status_code=504)
-            except subprocess.CalledProcessError:
-                # A package that passed the marker gate can still be unconvertible. That is
-                # a property of the upload: 400, not a request-id-less 500.
-                raise InvalidRequest(
-                    "This Word document could not be converted. It may be corrupt or use "
-                    "unsupported features."
-                )
+            with tempfile.TemporaryDirectory(prefix="lo-", dir=ensure_tmp_dir()) as profile_dir:
+                cmd = [
+                    soffice_cmd,
+                    f"-env:UserInstallation={Path(profile_dir).as_uri()}",
+                    "--headless",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    output_dir,
+                    file_path,
+                ]
+                logger.info(f"Running LibreOffice conversion: {' '.join(cmd)}")
+                try:
+                    run_tool(cmd, timeout=SUBPROCESS_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    logger.error("LibreOffice conversion timed out after %s seconds", SUBPROCESS_TIMEOUT)
+                    raise DomainError(SUBPROCESS_TIMEOUT_MESSAGE, status_code=504)
+                except subprocess.CalledProcessError:
+                    # A package that passed the marker gate can still be unconvertible. That is
+                    # a property of the upload: 400, not a request-id-less 500.
+                    raise InvalidRequest(
+                        "This Word document could not be converted. It may be corrupt or use "
+                        "unsupported features."
+                    )
 
             base_name = os.path.splitext(os.path.basename(file_path))[0]
             generated_pdf = os.path.join(output_dir, f"{base_name}.pdf")

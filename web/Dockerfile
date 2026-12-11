@@ -123,9 +123,23 @@ RUN pip install --no-cache-dir -r /tmp/requirements.lock \
 
 # One LibreOffice profile per invocation. A killed soffice leaves the shared profile locked, and
 # at concurrency 1 that means every later Office job fails until the instance is recycled.
-RUN printf '#!/bin/sh\nexec /usr/lib/libreoffice/program/soffice -env:UserInstallation=file:///tmp/lo-$$ "$@"\n' \
-      > /usr/local/bin/soffice \
-    && chmod +x /usr/local/bin/soffice
+# When the caller already passes -env:UserInstallation=, delegate directly; otherwise create a
+# temp profile and remove it on exit so /tmp does not fill up.
+RUN cat <<'EOF' > /usr/local/bin/soffice && chmod +x /usr/local/bin/soffice
+#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    -env:UserInstallation=*)
+      exec /usr/lib/libreoffice/program/soffice "$@"
+      ;;
+  esac
+done
+profile=$(mktemp -d "${TMPDIR:-/tmp}/lo-XXXXXX") || exit 1
+trap 'rm -rf "$profile"' EXIT INT TERM
+/usr/lib/libreoffice/program/soffice "-env:UserInstallation=file://$profile" "$@"
+status=$?
+exit "$status"
+EOF
 
 WORKDIR /app
 COPY backend/ /app/backend/

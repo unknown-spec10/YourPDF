@@ -142,6 +142,46 @@ def test_forwarded_for_falls_back_when_rightmost_entry_is_empty(monkeypatch):
     assert rate_limit.client_key(Request()) == "10.0.0.1"
 
 
+@pytest.mark.parametrize(
+    ("trusted_proxies", "peer_host"),
+    [
+        # IPv4 peer against an IPv6-only trust list must simply not match (and never raise).
+        ("2001:db8::/32", "192.0.2.1"),
+        # IPv6 peer against an IPv4-only trust list.
+        ("192.0.2.0/24", "2001:db8::1"),
+        # Mixed list where only the same-family entry could match, and it doesn't.
+        ("2001:db8::/32, 198.51.100.0/24", "192.0.2.1"),
+    ],
+)
+def test_mixed_ip_family_trusted_proxies_never_match_or_raise(monkeypatch, trusted_proxies, peer_host):
+    monkeypatch.setattr(rate_limit.settings, "trusted_proxies", trusted_proxies)
+
+    class Request:
+        headers = {"x-forwarded-for": "203.0.113.9"}
+        client = type("Client", (), {"host": peer_host})()
+
+    assert rate_limit.client_key(Request()) == peer_host
+
+
+def test_concurrent_record_failure_is_thread_safe(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(rate_limit.time, "monotonic", lambda: 1000.0)
+
+    def hammer():
+        for _ in range(100):
+            rate_limit.record_failure("shared-key")
+
+    threads = [threading.Thread(target=hammer) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(rate_limit._failures["shared-key"]) == 800
+    assert rate_limit.is_limited("shared-key") is True
+
+
 def test_client_key_handles_missing_client(monkeypatch):
     monkeypatch.setattr(rate_limit.settings, "trusted_proxies", "")
 

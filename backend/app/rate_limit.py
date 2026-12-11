@@ -5,7 +5,8 @@ protected file can use the service as a network-speed cracking endpoint. Only *f
 attempts count: a legitimate user who unlocks several files is never throttled.
 
 Per process, not shared: Cloud Run runs this service at concurrency 1, so one instance
-covers the common case, and each extra instance gets its own window. The key is the direct
+covers the common case, and each extra instance gets its own window. The failure map is
+lock-guarded because the sync unlock handlers run in Starlette's threadpool. The key is the direct
 client address by default; only when the peer matches ``TRUSTED_PROXIES`` (IP/CIDR list or
 ``*``) is the rightmost ``X-Forwarded-For`` entry trusted, since earlier entries are
 client-supplied and spoofable.
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import threading
 import time
 from collections import OrderedDict, deque
 from functools import lru_cache
@@ -29,6 +31,7 @@ MAX_KEYS = 1024
 
 _Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 _failures: OrderedDict[str, deque[float]] = OrderedDict()
+_failures_lock = threading.Lock()
 
 
 @lru_cache(maxsize=16)
@@ -65,7 +68,13 @@ def _is_trusted_proxy(peer_host: str | None) -> bool:
     candidates = [addr]
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         candidates.append(addr.ipv4_mapped)
-    return any(candidate in net for candidate in candidates for net in networks)
+    # Explicit version guard: mixed-family candidate/network pairs must simply not
+    # match, never raise (``in`` semantics for mismatched versions vary by checks).
+    return any(
+        candidate.version == net.version and candidate in net
+        for candidate in candidates
+        for net in networks
+    )
 
 
 def client_key(request) -> str:
@@ -88,40 +97,44 @@ def _prune_queue(queue: deque[float], now: float) -> None:
 
 
 def is_limited(key: str) -> bool:
-    queue = _failures.get(key)
-    if queue is None:
-        return False
-    now = time.monotonic()
-    _prune_queue(queue, now)
-    if not queue:
-        _failures.pop(key, None)
-        return False
-    return len(queue) >= MAX_FAILURES
+    with _failures_lock:
+        queue = _failures.get(key)
+        if queue is None:
+            return False
+        now = time.monotonic()
+        _prune_queue(queue, now)
+        if not queue:
+            _failures.pop(key, None)
+            return False
+        return len(queue) >= MAX_FAILURES
 
 
 def record_failure(key: str) -> None:
     now = time.monotonic()
-    queue = _failures.get(key)
-    if queue is None:
-        queue = deque()
-        _failures[key] = queue
-    else:
-        _failures.move_to_end(key)
-    _prune_queue(queue, now)
-    queue.append(now)
-    if len(_failures) > MAX_KEYS:
-        # An oracle attack with forged addresses must not grow this map without bound:
-        # first drop every window that has already expired, then evict the oldest keys.
-        for stale in [k for k, q in _failures.items() if not q or now - q[-1] > WINDOW_SECONDS]:
-            _failures.pop(stale, None)
-        while len(_failures) > MAX_KEYS:
-            _failures.popitem(last=False)
+    with _failures_lock:
+        queue = _failures.get(key)
+        if queue is None:
+            queue = deque()
+            _failures[key] = queue
+        else:
+            _failures.move_to_end(key)
+        _prune_queue(queue, now)
+        queue.append(now)
+        if len(_failures) > MAX_KEYS:
+            # An oracle attack with forged addresses must not grow this map without bound:
+            # first drop every window that has already expired, then evict the oldest keys.
+            for stale in [k for k, q in _failures.items() if not q or now - q[-1] > WINDOW_SECONDS]:
+                _failures.pop(stale, None)
+            while len(_failures) > MAX_KEYS:
+                _failures.popitem(last=False)
 
 
 def record_success(key: str) -> None:
-    _failures.pop(key, None)
+    with _failures_lock:
+        _failures.pop(key, None)
 
 
 def reset() -> None:
     """Test hook: clear every window."""
-    _failures.clear()
+    with _failures_lock:
+        _failures.clear()

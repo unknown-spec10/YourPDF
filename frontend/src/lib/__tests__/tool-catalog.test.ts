@@ -104,6 +104,10 @@ describe('tool catalog', () => {
     expect(names('resize')).toContain('Resize Image')
     expect(names('crop')).toContain('Crop Image')
     expect(names('merge word')).toContain('Merge Word')
+    // Tokenized AND semantics: token order does not matter, every token must match.
+    expect(names('word merge')).toContain('Merge Word')
+    expect(names('pdf word')).toContain('Word to PDF')
+    expect(names('merge word')).not.toContain('Word to PDF')
   })
 
   it('groups tools into Organize, Convert, and Security sections without empty groups', () => {

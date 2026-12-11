@@ -366,18 +366,24 @@ export interface ToolSection {
   tools: Tool[]
 }
 
-/** Case-insensitive keyword search across a tool list (defaults to all tools). */
+/**
+ * Case-insensitive keyword search across a tool list (defaults to all tools).
+ * Multi-word queries are tokenized with AND semantics: every token must match
+ * some field, so reordered queries like "word merge" still find Merge Word.
+ */
 export function searchTools(query: string, tools: Tool[] = TOOLS): Tool[] {
-  const q = query.trim().toLowerCase()
-  if (!q) return tools
-  return tools.filter(
-    (tool) =>
-      tool.name.toLowerCase().includes(q) ||
-      tool.description.toLowerCase().includes(q) ||
-      tool.suite.toLowerCase().includes(q) ||
-      SUITE_LABELS[tool.suite].toLowerCase().includes(q) ||
-      tool.keywords.some((keyword) => keyword.toLowerCase().includes(q)),
-  )
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return tools
+  return tools.filter((tool) => {
+    const fields = [
+      tool.name,
+      tool.description,
+      tool.suite,
+      SUITE_LABELS[tool.suite],
+      ...tool.keywords,
+    ].map((field) => field.toLowerCase())
+    return tokens.every((token) => fields.some((field) => field.includes(token)))
+  })
 }
 
 /** Group tools into Organize, Convert, and Security sections, omitting empty groups. */

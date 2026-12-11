@@ -31,9 +31,9 @@ const compressSubmitter = ({ file, quality, targetKb }: CompressArgs) =>
 const TARGET_PRESETS_KB = [100, 200, 500, 1024] as const
 
 const LEVELS = {
-  low: { label: 'Low', dpi: '240 DPI', factor: 0.8, reduction: '~20%' },
-  medium: { label: 'Medium', dpi: '100 DPI', factor: 0.4, reduction: '~60%' },
-  high: { label: 'High', dpi: '60 DPI', factor: 0.2, reduction: '~80%' },
+  low: { label: 'Low', qualityLabel: 'Print quality', factor: 0.8, reduction: '~20%' },
+  medium: { label: 'Medium', qualityLabel: 'Balanced quality', factor: 0.4, reduction: '~60%' },
+  high: { label: 'High', qualityLabel: 'Smallest file', factor: 0.2, reduction: '~80%' },
 } as const
 
 type Quality = keyof typeof LEVELS
@@ -94,7 +94,7 @@ export default function CompressPage() {
         }}
         onReset={handleReset}
         onRetry={job.reset}
-        fileMeta={isTarget ? `Target ≤ ${targetKb} KB` : `${level.label} · ${level.dpi}`}
+        fileMeta={isTarget ? `Target ≤ ${targetKb} KB` : `${level.label} · ${level.qualityLabel}`}
         job={job}
         onSubmit={handleSubmit}
         submitLabel={isTarget ? 'Compress to target' : 'Compress PDF'}
@@ -211,9 +211,10 @@ export default function CompressPage() {
                   ))}
                 </div>
                 <p className="text-xs text-muted leading-relaxed">
-                  We try a short resolution ladder and stop at the first result at or below the
-                  target. If the PDF cannot reach it, the smallest result is returned with a
-                  notice. Best for image-heavy PDFs; text-only files have a hard floor.
+                  We test compression levels from lightest to strongest and stop at the first
+                  result at or below your target. If the PDF cannot reach it, the smallest result
+                  is returned with a notice. Best for image-heavy PDFs; text-only files can only
+                  shrink so far.
                 </p>
                 {!targetValid && (
                   <p className="text-xs text-danger leading-relaxed">
@@ -258,7 +259,7 @@ export default function CompressPage() {
                     <span className="text-xs text-muted leading-relaxed flex flex-col gap-1.5">
                       <span>
                         <strong>
-                          {level.label} Compression ({level.dpi})
+                          {level.label} Compression ({level.qualityLabel})
                         </strong>
                         :{' '}
                         {quality === 'low'
@@ -276,7 +277,7 @@ export default function CompressPage() {
                   </motion.div>
                 ) : (
                   <p className="mt-1.5 text-xs text-muted leading-relaxed">
-                    {level.label} ({level.dpi}){estimated ? ` \u00b7 ~${estimated} estimated.` : '.'}
+                    {level.label} ({level.qualityLabel}){estimated ? ` \u00b7 ~${estimated} estimated.` : '.'}
                   </p>
                 )}
               </div>
@@ -285,7 +286,7 @@ export default function CompressPage() {
         }
         preview={{
           title: '02 — First page preview',
-          aside: isTarget ? `Target ≤ ${targetKb} KB` : `${level.label} · ${level.dpi}`,
+          aside: isTarget ? `Target ≤ ${targetKb} KB` : `${level.label} · ${level.qualityLabel}`,
           children: (
             <div className={PREVIEW_PANE_CLASS}>
               <PdfFirstPage file={file} />

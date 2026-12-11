@@ -115,8 +115,8 @@ export default function OcrPage() {
             </label>
             <p className='text-xs text-muted leading-relaxed'>
               Choose the language of the scanned text. English is always available; Hindi and
-              Bengali require those packs on the server. If a pack is missing, the job returns an
-              error naming it. Mixed English documents work best with an English + … option.
+              Bengali depend on your server setup, and you will see an error if a language is not
+              installed. Mixed English documents work best with an English + … option.
             </p>
           </div>
         }

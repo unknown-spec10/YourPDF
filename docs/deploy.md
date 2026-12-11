@@ -49,19 +49,22 @@ A deploy produces **one** image tag and **one** Cloud Run revision, never a new 
 From the repo root, with `gcloud` authenticated against the project:
 
 ```bash
-# 1. build a plain linux/amd64 image and push it — ONE mutable tag, overwritten
+# 1. build a plain linux/amd64 image locally
 docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
   -f web/Dockerfile -t "yourpdf-web:local" --load .
-docker tag yourpdf-web:local "<dockerhub-user>/yourpdf-web:latest"
-docker push "<dockerhub-user>/yourpdf-web:latest"
 
-# 2. prove the image before it can reach users
+# 2. prove the image before pushing it to Docker Hub
 docker run -d --name smoke -p 8090:8080 yourpdf-web:local
 until curl -fsS http://127.0.0.1:8090/health >/dev/null; do sleep 1; done
 docker exec smoke python -m web.tests.smoke_endpoints --base http://127.0.0.1:8080 --fail-on-skip
+curl -fsS http://127.0.0.1:8090/ | grep -qi "YourPDF"
 docker rm -f smoke
 
-# 3. deploy
+# 3. tag and push only after the smoke gate passes — ONE mutable tag, overwritten
+docker tag yourpdf-web:local "<dockerhub-user>/yourpdf-web:latest"
+docker push "<dockerhub-user>/yourpdf-web:latest"
+
+# 4. deploy
 gcloud run deploy yourpdf-web \
   --image "docker.io/<dockerhub-user>/yourpdf-web:latest" \
   --project gen-lang-client-0977081292 --region asia-south1 --platform managed \
@@ -70,7 +73,7 @@ gcloud run deploy yourpdf-web \
   --set-env-vars "YOURPDF_TMP=/tmp,HOME=/tmp,TMPDIR=/tmp,MAX_FILE_SIZE_MB=30,MAX_TOTAL_UPLOAD_MB=30,MAX_RENDER_PAGES=100,MAX_SOURCE_PAGES=300,HEAVY_TASK_TIMEOUT_SEC=60,WORKFLOW_TIMEOUT_SEC=60,LOG_FILE=/tmp/yourpdf.log,YOURPDF_OUT=/app/frontend/out,WEB_LOG_LEVEL=info" \
   --labels "commit=<sha>,managed-by=manual" --quiet
 
-# 4. access: the service is IAP-protected — do NOT grant public access
+# 5. access: the service is IAP-protected — do NOT grant public access
 # Granting allUsers roles/run.invoker makes the IAP gate cosmetic.
 gcloud run services remove-iam-policy-binding yourpdf-web \
   --project gen-lang-client-0977081292 --region asia-south1 \
@@ -124,15 +127,17 @@ gcloud run services update-traffic yourpdf-web --region asia-south1 --remove-tag
 
 `.github/workflows/deploy-web.yml`, two jobs:
 
-**build-and-push** — logs into Docker Hub (`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets), runs
-`docker buildx build --platform linux/amd64 --provenance=false --sbom=false` and pushes a **single
-mutable tag, `:latest`**, overwriting the previous build. There are no per-commit or date-stamped
-tags: the registry holds exactly one tag per repo, and the exact bytes of every deploy live in the
-Cloud Run revision, not in a pile of tags. `--provenance=false --sbom=false` are load-bearing: a
-default buildx push produces an OCI index with an attestation entry, and Cloud Run's `mirror.gcr.io`
-rejects that layout with a misleading `Image '...' not found`. Then it pulls the tag back, runs the smoke suite inside
-the container with `--fail-on-skip` (a missing LibreOffice Impress or tessdata pack must fail here,
-not on a user's `.pptx`), and asserts the static export is in the image.
+**build-and-push** — runs `docker buildx build --platform linux/amd64 --provenance=false --sbom=false --load`
+to load the image into the local Docker daemon, starts it locally, runs the smoke suite inside the
+container with `--fail-on-skip` (a missing LibreOffice Impress or tessdata pack must fail here, not
+on a user's `.pptx`), and asserts the static export is in the image. Only after the smoke gate passes
+does it log into Docker Hub (`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets), push a **single
+mutable tag, `:latest`** (overwriting the previous build), and confirm the remote manifest digest
+with `docker buildx imagetools inspect`. There are no per-commit or date-stamped tags: the registry
+holds exactly one tag per repo, and the exact bytes of every deploy live in the Cloud Run revision,
+not in a pile of tags. `--provenance=false --sbom=false` are load-bearing: a default buildx build
+produces an OCI index with an attestation entry, and Cloud Run's `mirror.gcr.io` rejects that layout
+with a misleading `Image '...' not found`.
 
 **deploy** — skipped while `vars.GCP_PROJECT_ID` is empty. Otherwise: WIF auth, resolve `:latest` to
 a digest with `docker buildx imagetools inspect`, deploy `repo@sha256:...` (no `--iap` flag: the

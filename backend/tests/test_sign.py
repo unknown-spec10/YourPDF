@@ -297,3 +297,111 @@ def test_sign_date_text_too_long(client):
     )
     assert response.status_code == 400
     assert "max 100 characters" in response.json()["detail"]
+
+
+def test_sign_caches_overlay_and_hoists_image_reader_uniform_multipage(client, monkeypatch):
+    from reportlab.lib import utils as rl_utils
+    from reportlab.pdfgen import canvas as rl_canvas
+
+    pdf = _make_pdf_bytes(5)
+    before = [_content_len(p) for p in PdfReader(io.BytesIO(pdf)).pages]
+
+    image_reader_calls = 0
+    orig_image_reader = rl_utils.ImageReader
+
+    class SpyImageReader(orig_image_reader):
+        def __init__(self, *args, **kwargs):
+            nonlocal image_reader_calls
+            if args and isinstance(args[0], io.BytesIO):
+                image_reader_calls += 1
+            super().__init__(*args, **kwargs)
+
+    canvas_calls = 0
+    orig_canvas = rl_canvas.Canvas
+
+    def spy_canvas(*args, **kwargs):
+        nonlocal canvas_calls
+        canvas_calls += 1
+        return orig_canvas(*args, **kwargs)
+
+    monkeypatch.setattr(rl_utils, "ImageReader", SpyImageReader)
+    monkeypatch.setattr(rl_canvas, "Canvas", spy_canvas)
+
+    custom = "Signed-Cache-Check"
+    response = client.post(
+        "/api/sign",
+        files=_sign_files(pdf),
+        data={"pages": "all", "add_date": "true", "date_text": custom},
+    )
+    assert response.status_code == 200
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 5
+    for idx, page in enumerate(reader.pages):
+        assert _content_len(page) > before[idx]
+        assert custom in (page.extract_text() or "")
+    assert image_reader_calls == 1
+    assert canvas_calls == 1
+
+
+def test_sign_caches_overlay_per_unique_displayed_size_and_rotation(client, monkeypatch):
+    from reportlab.lib import utils as rl_utils
+    from reportlab.pdfgen import canvas as rl_canvas
+
+    writer = PdfWriter()
+    # Page 1: (300, 400) rot 0 -> disp (300, 400)
+    p1 = PdfReader(io.BytesIO(_make_pdf_bytes(1, w=300, h=400))).pages[0]
+    writer.add_page(p1)
+    # Page 2: (400, 300) rot 0 -> disp (400, 300)
+    p2 = PdfReader(io.BytesIO(_make_pdf_bytes(1, w=400, h=300))).pages[0]
+    writer.add_page(p2)
+    # Page 3: (300, 400) rot 90 -> disp (400, 300) (shares cache entry with Page 2)
+    p3 = PdfReader(io.BytesIO(_make_pdf_bytes(1, w=300, h=400))).pages[0]
+    p3.rotate(90)
+    writer.add_page(p3)
+    # Page 4: (300, 400) rot 0 -> disp (300, 400) (shares cache entry with Page 1)
+    p4 = PdfReader(io.BytesIO(_make_pdf_bytes(1, w=300, h=400))).pages[0]
+    writer.add_page(p4)
+
+    buf = io.BytesIO()
+    writer.write(buf)
+    pdf = buf.getvalue()
+    orig_reader = PdfReader(io.BytesIO(pdf))
+    before_lens = [_content_len(p) for p in orig_reader.pages]
+    before_boxes = [(float(p.mediabox.width), float(p.mediabox.height)) for p in orig_reader.pages]
+
+    image_reader_calls = 0
+    orig_image_reader = rl_utils.ImageReader
+
+    class SpyImageReader(orig_image_reader):
+        def __init__(self, *args, **kwargs):
+            nonlocal image_reader_calls
+            if args and isinstance(args[0], io.BytesIO):
+                image_reader_calls += 1
+            super().__init__(*args, **kwargs)
+
+    canvas_calls = 0
+    orig_canvas = rl_canvas.Canvas
+
+    def spy_canvas(*args, **kwargs):
+        nonlocal canvas_calls
+        canvas_calls += 1
+        return orig_canvas(*args, **kwargs)
+
+    monkeypatch.setattr(rl_utils, "ImageReader", SpyImageReader)
+    monkeypatch.setattr(rl_canvas, "Canvas", spy_canvas)
+
+    custom = "Mixed-Sign-Date"
+    response = client.post(
+        "/api/sign",
+        files=_sign_files(pdf),
+        data={"pages": "all", "add_date": "true", "date_text": custom},
+    )
+    assert response.status_code == 200
+    out = PdfReader(io.BytesIO(response.content))
+    assert len(out.pages) == 4
+    for idx, page in enumerate(out.pages):
+        assert _content_len(page) > before_lens[idx]
+        assert custom in (page.extract_text() or "")
+        assert (float(page.mediabox.width), float(page.mediabox.height)) == before_boxes[idx]
+    assert image_reader_calls == 1
+    assert canvas_calls == 2

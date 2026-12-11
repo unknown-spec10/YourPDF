@@ -55,7 +55,12 @@ def _convert_docx_or_pptx_to_pdf(file_path: str, output_dir: str) -> str:
     if not soffice_cmd:
         raise Exception("LibreOffice soffice command not found. Cannot perform document conversion.")
 
-    with tempfile.TemporaryDirectory(prefix="lo-", dir=ensure_tmp_dir()) as profile_dir:
+    # ignore_cleanup_errors: a cleanup failure (e.g. a still-locking soffice.exe
+    # on Windows) must never mask the conversion's own success/error result;
+    # leftovers are reaped by prune_tmp() at instance startup.
+    with tempfile.TemporaryDirectory(
+        prefix="lo-", dir=ensure_tmp_dir(), ignore_cleanup_errors=True
+    ) as profile_dir:
         cmd = [
             soffice_cmd,
             f"-env:UserInstallation={Path(profile_dir).as_uri()}",

@@ -360,7 +360,11 @@ def docx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[byt
 
         converted = False
         if soffice_cmd:
-            with tempfile.TemporaryDirectory(prefix="lo-", dir=ensure_tmp_dir()) as profile_dir:
+            # ignore_cleanup_errors: cleanup failure must never mask the conversion
+            # result; leftovers are reaped by prune_tmp() at instance startup.
+            with tempfile.TemporaryDirectory(
+                prefix="lo-", dir=ensure_tmp_dir(), ignore_cleanup_errors=True
+            ) as profile_dir:
                 cmd = [
                     soffice_cmd,
                     f"-env:UserInstallation={Path(profile_dir).as_uri()}",

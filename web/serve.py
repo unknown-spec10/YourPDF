@@ -129,6 +129,11 @@ def prune_tmp() -> None:
                     path.unlink()
                 except OSError:
                     pass
+    # Per-invocation LibreOffice profiles are direct children of the tmp root
+    # (both the Python tasks' TemporaryDirectory(prefix="lo-") and the Docker
+    # soffice wrapper's mktemp -d). The wrapper trap cannot run under the
+    # SIGKILL used by subprocess timeouts, so killed-instance leftovers are
+    # reaped here at startup; top-level-only is therefore correct.
     for path in tmp.glob("lo-*"):
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path, ignore_errors=True)

@@ -124,7 +124,9 @@ RUN pip install --no-cache-dir -r /tmp/requirements.lock \
 # One LibreOffice profile per invocation. A killed soffice leaves the shared profile locked, and
 # at concurrency 1 that means every later Office job fails until the instance is recycled.
 # When the caller already passes -env:UserInstallation=, delegate directly; otherwise create a
-# temp profile and remove it on exit so /tmp does not fill up.
+# temp profile and remove it on exit so /tmp does not fill up. The trap cannot run under
+# SIGKILL (the subprocess-timeout path), so profiles orphaned that way are reaped by
+# prune_tmp() in web/serve.py at instance startup.
 RUN cat <<'EOF' > /usr/local/bin/soffice && chmod +x /usr/local/bin/soffice
 #!/bin/sh
 for arg in "$@"; do

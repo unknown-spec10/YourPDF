@@ -71,6 +71,50 @@ def test_office_convert_passes_unique_profile_and_cleans_up_on_success(tmp_path,
     assert not seen_profiles[1].exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod-based undeletable dir is POSIX-only")
+def test_office_convert_cleanup_failure_does_not_mask_success(tmp_path, monkeypatch):
+    """An undeletable profile dir must not turn a successful conversion into an error.
+
+    The Python tasks pass ignore_cleanup_errors=True; leftovers are reaped by
+    prune_tmp() at startup. On the unfixed code TemporaryDirectory.__exit__
+    re-raises the rmtree PermissionError and masks the result.
+    """
+    import shutil as _shutil
+
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+    monkeypatch.setattr(office_tasks.shutil, "which", lambda name: "/usr/local/bin/soffice" if name == "soffice" else None)
+
+    seen_profiles: list[Path] = []
+
+    def fake_run_tool(cmd, *, timeout, check=True):
+        profile_dir = _profile_dir_from_cmd(cmd)
+        seen_profiles.append(profile_dir)
+        locked = profile_dir / "locked"
+        locked.mkdir()
+        (locked / "f.bin").write_bytes(b"x")
+        locked.chmod(0o500)
+        profile_dir.chmod(0o500)
+        _write_dummy_pdf(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(office_tasks, "run_tool", fake_run_tool)
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    src = tmp_path / "sample.docx"
+    src.write_bytes(b"fake-docx")
+
+    try:
+        pdf = office_tasks._convert_docx_or_pptx_to_pdf(str(src), str(out_dir))
+        assert Path(pdf).exists()
+        assert seen_profiles and seen_profiles[0].exists()  # cleanup failed, result still returned
+    finally:
+        for profile_dir in seen_profiles:
+            for root, dirs, _files in os.walk(profile_dir):
+                os.chmod(root, 0o700)
+            _shutil.rmtree(profile_dir, ignore_errors=True)
+
+
 @pytest.mark.parametrize(
     ("exc", "expected_error", "expected_status"),
     [

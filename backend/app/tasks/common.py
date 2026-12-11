@@ -11,8 +11,11 @@ Centralizes the boilerplate shared across every processing module:
 import logging
 import os
 import re
+import shutil
 import subprocess
+import sys
 
+from app.errors import DomainError, InvalidRequest
 from app.process import kill_tree as _kill_tree, popen_group_kwargs
 
 logger = logging.getLogger(__name__)
@@ -128,6 +131,70 @@ def run_tool(cmd: list[str], *, timeout: int, check: bool = True) -> subprocess.
     if check and process.returncode != 0:
         raise subprocess.CalledProcessError(process.returncode, cmd, out, err)
     return completed
+
+
+_DEFAULT_CONVERSION_ERROR = (
+    "This document could not be converted. The file may be corrupt or use "
+    "unsupported features."
+)
+
+
+def convert_office_to_pdf(
+    file_path: str,
+    output_dir: str,
+    *,
+    missing_binary_message: str = (
+        "LibreOffice soffice command not found. Cannot perform document conversion."
+    ),
+    conversion_error_message: str = _DEFAULT_CONVERSION_ERROR,
+    missing_output_message: str = _DEFAULT_CONVERSION_ERROR,
+    log_prefix: str = "Running LibreOffice conversion command:",
+    log: logging.Logger | None = None,
+) -> str:
+    """Convert an Office document (DOCX/PPTX) to PDF via headless LibreOffice.
+
+    Returns the path to the generated ``<basename>.pdf`` inside ``output_dir``.
+    """
+    active_log = log or logger
+    soffice_cmd = None
+    if sys.platform == "win32":
+        paths = [
+            r"C:\Program Files\LibreOffice\program\soffice.exe",
+            r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+        ]
+        for p in paths:
+            if os.path.exists(p):
+                soffice_cmd = p
+                break
+
+    if not soffice_cmd:
+        for cmd_name in ["soffice", "libreoffice"]:
+            if shutil.which(cmd_name):
+                soffice_cmd = cmd_name
+                break
+
+    if not soffice_cmd:
+        raise Exception(missing_binary_message)
+
+    cmd = [soffice_cmd, "--headless", "--convert-to", "pdf", "--outdir", output_dir, file_path]
+    active_log.info(f"{log_prefix} {' '.join(cmd)}")
+    try:
+        run_tool(cmd, timeout=SUBPROCESS_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        active_log.error("LibreOffice conversion timed out after %s seconds", SUBPROCESS_TIMEOUT)
+        raise DomainError(SUBPROCESS_TIMEOUT_MESSAGE, status_code=504)
+    except subprocess.CalledProcessError:
+        # A package that passes the marker gate can still be unconvertible (a hand-built or
+        # truncated zip). That is a property of the upload, so it answers 400 with copy a
+        # user can act on, not a request-id-less 500.
+        raise InvalidRequest(conversion_error_message)
+
+    base_name = os.path.splitext(os.path.basename(file_path))[0]
+    generated_pdf = os.path.join(output_dir, f"{base_name}.pdf")
+    if not os.path.exists(generated_pdf):
+        raise InvalidRequest(missing_output_message)
+
+    return generated_pdf
 
 
 _UNSAFE_FILENAME_CHARS = re.compile(r'[\x00-\x1f\x7f"\\/]+')

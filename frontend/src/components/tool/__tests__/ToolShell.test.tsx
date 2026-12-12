@@ -632,6 +632,67 @@ describe('ToolShell keyboard shortcuts', () => {
   })
 })
 
+describe('ToolShell editor mode', () => {
+  it('opens the workspace without a File and hides the selected-file bar and DropZone', () => {
+    const onReset = vi.fn()
+    renderShell({
+      editorMode: true,
+      escapeClears: false,
+      file: null,
+      supportsBatch: false,
+      batch: undefined,
+      onReset,
+      settings: <div>Editor settings</div>,
+      preview: { title: 'Editor preview', children: <div>Editor canvas</div> },
+    })
+
+    expect(screen.getByText('Editor settings')).toBeInTheDocument()
+    expect(screen.getByText('Editor canvas')).toBeInTheDocument()
+    expect(document.querySelector('[role="presentation"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Replace' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Remove file' })).toBeNull()
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onReset).not.toHaveBeenCalled()
+  })
+
+  it('does not trigger Enter-to-submit when submitDisabled is true in editorMode', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      editorMode: true,
+      escapeClears: false,
+      file: null,
+      supportsBatch: false,
+      batch: undefined,
+      onSubmit,
+      submitDisabled: true,
+      settings: <div>Editor settings</div>,
+      preview: { title: 'Editor preview', children: <div>Editor canvas</div> },
+    })
+
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('triggers Enter-to-submit in editorMode when submitDisabled is false and focus is outside fields', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      editorMode: true,
+      escapeClears: false,
+      file: null,
+      supportsBatch: false,
+      batch: undefined,
+      onSubmit,
+      submitDisabled: false,
+      settings: <div>Editor settings</div>,
+      preview: { title: 'Editor preview', children: <div>Editor canvas</div> },
+    })
+
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('ToolShell preview error boundaries', () => {
   it('isolates a preview crash while keeping settings and submit controls functional, and resets on Retry preview', () => {
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -763,4 +824,3 @@ describe('ToolShell preview error boundaries', () => {
     }
   })
 })
-

@@ -152,6 +152,11 @@ export interface ToolShellProps {
   onAdjustSettings?: () => void
   /** Editor-style tools disable Esc-to-clear so a stray Escape cannot delete typed content. */
   escapeClears?: boolean
+  /**
+   * Editor-native mode: opens the workspace immediately without requiring an uploaded `File`
+   * and omits the top selected-file bar.
+   */
+  editorMode?: boolean
 }
 
 /**
@@ -246,6 +251,7 @@ export default function ToolShell({
   onRetry,
   onAdjustSettings,
   escapeClears = true,
+  editorMode = false,
 }: ToolShellProps) {
   const { isSubmitting, isDone, isError, submitError, downloadUrl, fileName, resultBlob, notice } = job
   const [shareStatus, setShareStatus] = useState<string | null>(null)
@@ -265,8 +271,9 @@ export default function ToolShell({
   const batchJob = useBatchJob(batch ?? NO_BATCH)
   const batchMode = batchEnabled && batchJob.items.length > 0
   const hasFiles = selected.length > 0 || batchMode
+  const isActive = editorMode || hasFiles
   const overBudget = exceedsUploadBudget(selected)
-  const isWorkspace = hasFiles && !batchMode && !isDone && !isError && !isSubmitting
+  const isWorkspace = isActive && !batchMode && !isDone && !isError && !isSubmitting
   const hasDoneView = isDone && Boolean(doneContent || downloadUrl)
   const shellRef = useRef<HTMLDivElement>(null)
   const dropzoneRef = useRef<HTMLDivElement>(null)
@@ -283,7 +290,7 @@ export default function ToolShell({
     targets: {
       done: [doneHeadingRef, doneContentRef],
       error: errorHeadingRef,
-      idle: hasFiles ? [workspaceRef, dropzoneRef] : [dropzoneRef, workspaceRef],
+      idle: isActive ? [workspaceRef, dropzoneRef] : [dropzoneRef, workspaceRef],
     },
   })
 
@@ -546,7 +553,7 @@ export default function ToolShell({
         target?.tagName === 'SELECT' ||
         Boolean(target?.isContentEditable)
 
-      if (event.key === 'Escape' && !typing && hasFiles && !isSubmitting && escapeClears) {
+      if (event.key === 'Escape' && !typing && isActive && !isSubmitting && escapeClears) {
         reset()
         return
       }
@@ -568,8 +575,9 @@ export default function ToolShell({
         !event.altKey &&
         !event.shiftKey &&
         !typing &&
-        hasFiles &&
+        isActive &&
         !isSubmitting &&
+        !submitDisabled &&
         !isDone &&
         !overBudget &&
         !isInteractiveTarget(event.target) &&
@@ -582,7 +590,7 @@ export default function ToolShell({
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [hasFiles, isSubmitting, isDone, downloadUrl, resolvedFileName, reset, onSubmit, overBudget, escapeClears])
+  }, [isActive, isSubmitting, submitDisabled, isDone, downloadUrl, resolvedFileName, reset, onSubmit, overBudget, escapeClears])
 
   // Paste a screenshot or a copied file straight into the tool.
   useEffect(() => {
@@ -598,11 +606,11 @@ export default function ToolShell({
   }, [isDone])
 
   return (
-    <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={hasFiles}>
+    <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={isActive}>
       <LiveStatusRegion politeness="polite" message={politeStatusMessage} />
       <div ref={shellRef} className="min-w-0">
         <AnimatePresence mode="wait">
-        {!hasFiles && !isDone && !isError && !isSubmitting && (
+        {!isActive && !isDone && !isError && !isSubmitting && (
           <motion.div
             key="dropzone"
             ref={dropzoneRef}
@@ -682,6 +690,7 @@ export default function ToolShell({
             className="flex flex-col gap-4 sm:gap-5 min-w-0 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
             {/* Selected file(s) */}
+            {!editorMode && (
             <div className="flex items-center gap-3 min-w-0 rounded-xl border border-card-border bg-surface px-3 py-2.5 shadow-sm">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
                 <FileText className="h-4 w-4" />
@@ -740,6 +749,7 @@ export default function ToolShell({
                 <X className="h-4 w-4" />
               </button>
             </div>
+            )}
 
             {validationError && <AlertBanner>{validationError}</AlertBanner>}
             {fileNotice && <AlertBanner>{fileNotice}</AlertBanner>}
@@ -1043,7 +1053,7 @@ export default function ToolShell({
                 onClick={reset}
                 className="inline-flex h-11 items-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
               >
-                <span>Choose another file</span>
+                <span>{editorMode ? 'Reset editor' : 'Choose another file'}</span>
               </button>
             </div>
           )}

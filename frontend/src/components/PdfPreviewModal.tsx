@@ -412,7 +412,11 @@ export default function PdfPreviewModal({
               <button
                 type="button"
                 onClick={toggleZoom}
-                aria-label={zoomMode === 'fit' ? 'Switch to 100% zoom' : 'Fit page to screen'}
+                aria-label={
+                  zoomMode === 'fit'
+                    ? 'Fit, switch to 100% zoom'
+                    : `${zoomPercent}%, fit page to screen`
+                }
                 className="h-9 min-w-[52px] cursor-pointer rounded-full px-2 text-xs font-semibold text-white transition-colors hover:bg-white/15"
               >
                 {zoomMode === 'fit' ? 'Fit' : `${zoomPercent}%`}

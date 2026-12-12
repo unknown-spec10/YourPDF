@@ -556,8 +556,8 @@ export default function ComparePage() {
             {loading ? 'Comparing…' : 'Compare PDFs'}
           </button>
           <p className="text-center text-[11px] text-muted">
-            Text Diff compares words and page order. Visual Diff compares rendered pixels at
-            150 DPI. Slider compares the same page side by side in your browser.
+            Text Diff compares words and page order. Visual Diff highlights visual changes on
+            each page. Slider compares the same page side by side in your browser.
           </p>
         </div>
       )}
@@ -791,7 +791,7 @@ export default function ComparePage() {
               ) : visualLoading ? (
                 <div className="flex min-h-[240px] items-center justify-center gap-2 text-xs text-muted">
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Rendering page {active.page_a + 1} at 150 DPI…
+                  Comparing page {active.page_a + 1} visually…
                 </div>
               ) : visualError ? (
                 <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">

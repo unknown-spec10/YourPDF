@@ -495,6 +495,19 @@ def test_cloud_run_concurrency_is_guarded_by_api_concurrency_middleware():
     ingress_concurrency = int(concurrency_match.group(1))
     cloud_run_timeout = int(timeout_match.group(1))
 
+    # Pinned deliberately: 8 covers a browser's ~6 parallel connections to one origin while
+    # Cloud Run's utilization-based autoscaler still scales out. Raising ingress (e.g. to 32)
+    # would pin jobs to one instance and defeat scale-out; lowering it to 1 re-serializes
+    # static assets behind heavy jobs. Change the pin only with the docs rationale.
+    assert ingress_concurrency == 8, (
+        f"deploy-web.yml --concurrency {ingress_concurrency} != 8; see docs/web-cloud-run.md §4"
+    )
+    assert re.search(r"--cpu\s+2\s+\\", deploy_yml), "deploy-web.yml must pin --cpu 2"
+    assert re.search(r"--memory\s+4Gi\s+\\", deploy_yml), "deploy-web.yml must pin --memory 4Gi"
+    assert re.search(r"--max-instances\s+2\s+\\", deploy_yml), (
+        "deploy-web.yml must pin --max-instances 2"
+    )
+
     if ingress_concurrency > 1:
         middleware_classes = [m.cls for m in client_app.user_middleware]
         assert ApiConcurrencyMiddleware in middleware_classes, (

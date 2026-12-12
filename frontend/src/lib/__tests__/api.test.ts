@@ -166,7 +166,74 @@ describe('pdfPageCount', () => {
   })
 })
 
+function fakeResponse(status: number, retryAfter?: string) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === 'retry-after' ? (retryAfter ?? null) : null,
+    },
+  } as unknown as Response
+}
+
 describe('submitJob', () => {
+  it('retries a 503 gate rejection with a rebuilt body and then succeeds', async () => {
+    const bodies: FormData[] = []
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      bodies.push(init?.body as FormData)
+      return Promise.resolve(bodies.length === 1 ? fakeResponse(503, '0') : fakeResponse(200))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const formData = new FormData()
+    formData.append('file', new Blob(['pdf']), 'doc.pdf')
+
+    const response = await submitJob('/api/v1/compress', formData)
+
+    expect(response.status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    // Each attempt sends its own FormData clone carrying the same entries.
+    expect(bodies[0]).not.toBe(bodies[1])
+    expect(bodies[1].get('file')).toBeInstanceOf(File)
+    vi.unstubAllGlobals()
+  })
+
+  it('gives up after three attempts when the gate keeps answering 503', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(fakeResponse(503, '0')))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const response = await submitJob('/api/v1/compress', new FormData())
+
+    expect(response.status).toBe(503)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    vi.unstubAllGlobals()
+  })
+
+  it('does not retry non-503 responses', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(fakeResponse(400)))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const response = await submitJob('/api/v1/compress', new FormData())
+
+    expect(response.status).toBe(400)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
+  })
+
+  it('aborts the retry wait instead of re-fetching when cancelled', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(fakeResponse(503, '5')))
+    vi.stubGlobal('fetch', fetchMock)
+    const controller = new AbortController()
+
+    const pending = submitJob('/api/v1/compress', new FormData(), controller.signal)
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    controller.abort()
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
+  })
+
   it('aborts the fetch when the caller’s signal aborts', async () => {
     let seen: AbortSignal | undefined
     vi.stubGlobal(

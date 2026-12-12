@@ -200,9 +200,9 @@ opt in, because their existing multi-file/editor semantics are the point of thos
 ## 7. Concurrency and sizing
 
 The heavy document work is CPU-bound and shells out to single-threaded tools, so Cloud Run runs
-with **ingress concurrency 32** (letting static assets, Next.js RSC payloads, and `/health` stream
+with **ingress concurrency 8** (letting static assets, Next.js RSC payloads, and `/health` stream
 concurrently on the asyncio event loop) paired with `ApiConcurrencyMiddleware` gating `/api/` to
-**1 active job** per container with a bounded FIFO queue (2 queued, 15 s acquire timeout → `503` +
+**1 active job** per container with a bounded FIFO queue (2 queued, 60 s acquire timeout → `503` +
 `Retry-After: 5`) and shielded worker-slot release on disconnect — no CPU thrashing, no `soffice`
 OOM. `tmp/` is an in-memory filesystem there and counts against the memory limit, so the upload,
 the output and the streamed body are all RAM. Sizing table and cost sketch: `docs/web-cloud-run.md` §4.

@@ -103,10 +103,14 @@ def test_static_and_health_do_not_block_while_api_holds_semaphore():
         async def options_preflight(request):
             return PlainTextResponse("", status_code=200)
 
+        async def languages(request):
+            return PlainTextResponse("eng")
+
         inner = Starlette(
             routes=[
                 Route("/api/v1/slow", slow_api, methods=["POST"]),
                 Route("/api/v1/slow", options_preflight, methods=["OPTIONS"]),
+                Route("/api/v1/ocr/languages", languages, methods=["GET"]),
                 Route("/health", health, methods=["GET"]),
                 Route("/brand/yourpdf-lockup-dark.png", static_asset, methods=["GET"]),
                 Route("/_next/static/chunk.js", static_asset, methods=["GET"]),
@@ -119,12 +123,13 @@ def test_static_and_health_do_not_block_while_api_holds_semaphore():
             api_task = asyncio.create_task(client.post("/api/v1/slow"))
             await asyncio.wait_for(api_entered.wait(), timeout=2.0)
 
-            health_resp, img_resp, js_resp, opt_resp = await asyncio.wait_for(
+            health_resp, img_resp, js_resp, opt_resp, lang_resp = await asyncio.wait_for(
                 asyncio.gather(
                     client.get("/health"),
                     client.get("/brand/yourpdf-lockup-dark.png"),
                     client.get("/_next/static/chunk.js"),
                     client.options("/api/v1/slow"),
+                    client.get("/api/v1/ocr/languages"),
                 ),
                 timeout=1.0,
             )
@@ -132,6 +137,10 @@ def test_static_and_health_do_not_block_while_api_holds_semaphore():
             assert img_resp.status_code == 200
             assert js_resp.status_code == 200
             assert opt_resp.status_code == 200
+            # Read-only GETs bypass the gate too: the language picker must not queue
+            # behind a multi-minute OCR job.
+            assert lang_resp.status_code == 200
+            assert lang_resp.text == "eng"
             assert not api_task.done()
 
             release_api.set()
@@ -651,7 +660,7 @@ def test_middleware_reusable_across_multiple_event_loops():
 def test_fastapi_app_registers_api_concurrency_middleware():
     assert settings.max_concurrent_api_jobs == 1
     assert settings.max_queued_api_jobs == 2
-    assert settings.api_queue_timeout_sec == 15.0
+    assert settings.api_queue_timeout_sec == 60.0
     assert settings.api_retry_after_sec == 5
     middleware_classes = [m.cls for m in fastapi_app.user_middleware]
     assert ApiConcurrencyMiddleware in middleware_classes

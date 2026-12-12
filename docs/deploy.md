@@ -68,7 +68,7 @@ docker push "<dockerhub-user>/yourpdf-web:latest"
 gcloud run deploy yourpdf-web \
   --image "docker.io/<dockerhub-user>/yourpdf-web:latest" \
   --project gen-lang-client-0977081292 --region asia-south1 --platform managed \
-  --port 8080 --cpu 2 --memory 4Gi --concurrency 32 --timeout 900 \
+  --port 8080 --cpu 2 --memory 4Gi --concurrency 8 --timeout 900 \
   --min-instances 0 --max-instances 2 --cpu-boost --execution-environment gen2 \
   --set-env-vars "YOURPDF_TMP=/tmp,HOME=/tmp,TMPDIR=/tmp,MAX_FILE_SIZE_MB=30,MAX_TOTAL_UPLOAD_MB=30,MAX_RENDER_PAGES=100,MAX_SOURCE_PAGES=300,HEAVY_TASK_TIMEOUT_SEC=60,WORKFLOW_TIMEOUT_SEC=60,LOG_FILE=/tmp/yourpdf.log,YOURPDF_OUT=/app/frontend/out,WEB_LOG_LEVEL=info" \
   --labels "commit=<sha>,managed-by=manual" --quiet
@@ -81,9 +81,9 @@ gcloud run services remove-iam-policy-binding yourpdf-web \
 ```
 
 Why each flag (full reasoning in [`docs/web-cloud-run.md`](web-cloud-run.md) §4):
-`--concurrency 32` lets static assets, Next.js RSC payloads, and `/health` stream concurrently on
+`--concurrency 8` lets static assets, Next.js RSC payloads, and `/health` stream concurrently on
 the asyncio event loop while `ApiConcurrencyMiddleware` caps heavy `/api/` jobs per container to 1
-active + 2 FIFO-queued with a 15 s acquire timeout (`503` + `Retry-After: 5`) and shielded worker
+active + 2 FIFO-queued with a 60 s acquire timeout (`503` + `Retry-After: 5`, retried client-side) and shielded worker
 slot release on disconnect; `--timeout 900` exceeds both the 600 s in-process command cap and the
 120 s OCR-cleanup workflow chain; `--memory 4Gi` because `/tmp` is in-memory; `--cpu-boost` and
 gen2 cut cold start.
@@ -96,7 +96,7 @@ inside it, and the alternative (a 600 s hung worker holding the only slot) is wo
 is the workload to measure against.
 
 Client-side batch mode sends up to 2–3 concurrent per-file requests. One container accepts 1 active
-+ 2 queued `/api/` jobs (failing fast with `503` + `Retry-After` beyond that or after 15 s), while
++ 2 queued `/api/` jobs (failing fast with `503` + `Retry-After` beyond that or after 60 s), while
 `--max-instances 2` caps total spend. Raise `--max-instances` (and watch CPU/memory) before
 advertising batch mode to multiple users.
 

@@ -7,6 +7,7 @@ an actionable detail instead of escaping as a generic 500 or silently producing 
 import concurrent.futures
 import io
 from pathlib import Path
+import time
 import zipfile
 
 import pytest
@@ -221,11 +222,20 @@ def test_concurrent_split_all_does_not_leak_pages_or_leave_temp_files(client):
     ]
 
     def post_split(data: bytes, filename: str):
-        return client.post(
-            "/api/v1/split",
-            files={"file": (filename, data, "application/pdf")},
-            data={"mode": "all"},
-        )
+        # The API gate admits 1 job + 2 queued per container and answers 503 beyond that
+        # (pre-admission, so retrying like the real client does cannot double-run). Poll
+        # briefly instead of asserting on admission order; the leak/isolation assertions
+        # below are about the split task itself.
+        deadline = time.monotonic() + 30
+        while True:
+            response = client.post(
+                "/api/v1/split",
+                files={"file": (filename, data, "application/pdf")},
+                data={"mode": "all"},
+            )
+            if response.status_code != 503 or time.monotonic() > deadline:
+                return response
+            time.sleep(0.05)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         futures = [

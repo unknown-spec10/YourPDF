@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     # serialized inside the process with a bounded, timed FIFO queue (503 + Retry-After).
     max_concurrent_api_jobs: int = Field(1, ge=1, validation_alias="MAX_CONCURRENT_API_JOBS")
     max_queued_api_jobs: int = Field(2, ge=0, validation_alias="MAX_QUEUED_API_JOBS")
-    api_queue_timeout_sec: float = Field(15.0, gt=0, validation_alias="API_QUEUE_TIMEOUT_SEC")
+    api_queue_timeout_sec: float = Field(60.0, gt=0, validation_alias="API_QUEUE_TIMEOUT_SEC")
     api_retry_after_sec: int = Field(5, ge=1, validation_alias="API_RETRY_AFTER_SEC")
     # Bounded LRU pool of warm per-module Python workers. Keeps heavy native stacks
     # (PyMuPDF, WeasyPrint, OpenCV, NumPy) warm across requests without leaking them into

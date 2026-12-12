@@ -361,8 +361,9 @@ class ApiConcurrencyMiddleware:
 
     Pure ASGI so multipart uploads and chunked downloads are never buffered, and queued or
     rejected requests never read multipart bodies before admission. ``/health``, ``OPTIONS``
-    preflight requests, and all non-``/api/`` static routes mounted at ``/`` bypass the gate
-    and stream concurrently on the asyncio event loop.
+    preflight requests, read-only ``GET``/``HEAD`` routes (e.g. ``/api/v1/ocr/languages``), and
+    all non-``/api/`` static routes mounted at ``/`` bypass the gate and stream concurrently on
+    the asyncio event loop.
 
     Design properties:
     - **No import-time loop binding**: asyncio primitives are created lazily per running loop.
@@ -411,7 +412,7 @@ class ApiConcurrencyMiddleware:
 
         path = scope.get("path", "")
         method = (scope.get("method") or "").upper()
-        if method == "OPTIONS" or not path.startswith("/api/"):
+        if method in ("OPTIONS", "GET", "HEAD") or not path.startswith("/api/"):
             await self.app(scope, receive, send)
             return
 

@@ -412,7 +412,7 @@ def watermark_pdf_task(
                     # Bound decode memory BEFORE full-size RGBA ops: an 8000x8000
                     # PNG (router allows <=5MB at 8000px) fully decoded + converted
                     # + split/merge held multiple ~256MB buffers at once on the
-                    # concurrency-1 instance. Draft-decode (JPEG) + thumbnail to
+                    # one-job-at-a-time instance. Draft-decode (JPEG) + thumbnail to
                     # display relevance (<=2000px per side — the watermark never
                     # renders larger than a page) before transposing EXIF / RGBA.
                     try:

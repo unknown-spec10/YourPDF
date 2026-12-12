@@ -162,8 +162,8 @@ def run_tool(cmd: list[str], *, timeout: int, check: bool = True) -> subprocess.
     """Run an external tool so that a timeout kills its whole tree, not just the launcher.
 
     ``subprocess.run(timeout=...)`` kills the direct child only. Ghostscript, LibreOffice and
-    Tesseract all spawn grandchildren, and at concurrency 1 a single orphan keeps the instance's
-    only vCPU busy for the rest of its life. Starting the tool in its own session (POSIX) or
+    Tesseract all spawn grandchildren, and with the API gate admitting one job at a time a
+    single orphan keeps the instance's vCPUs busy for the rest of its life. Starting the tool in its own session (POSIX) or
     process group (Windows) makes the group killable.
     """
     posix = os.name != "nt"

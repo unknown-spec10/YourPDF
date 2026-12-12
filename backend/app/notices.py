@@ -30,7 +30,6 @@ COMPARE_TRUNCATED = "COMPARE_TRUNCATED"
 # Redaction --------------------------------------------------------------------------------
 PII_SCAN_TIMED_OUT = "PII_SCAN_TIMED_OUT"
 PII_TRUNCATED = "PII_TRUNCATED"
-REDACTION_SOME_MATCHES_SKIPPED = "REDACTION_SOME_MATCHES_SKIPPED"
 
 # Scanned PDFs -----------------------------------------------------------------------------
 OCR_APPLIED = "OCR_APPLIED"
@@ -48,7 +47,6 @@ _MESSAGES: dict[str, str] = {
     COMPARE_TRUNCATED: "Some change highlights were omitted because there were too many.",
     PII_SCAN_TIMED_OUT: "Sensitive info scan stopped early; showing partial results.",
     PII_TRUNCATED: f"Only the first {MAX_PII_MATCHES} sensitive info matches are shown.",
-    REDACTION_SOME_MATCHES_SKIPPED: "Some matches were skipped because they fell outside the page.",
     OCR_APPLIED: "This PDF had no text layer, so it was OCR'd automatically.",
     SIGNATURES_INVALIDATED: "This PDF was digitally signed. Rewriting it invalidated the signature - keep the original if you need the signed version.",
     CLEANUP_SKIPPED: "Scan cleanup was skipped because the document was too large or took too long. OCR ran on the original pages.",

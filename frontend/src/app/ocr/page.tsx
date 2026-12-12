@@ -402,7 +402,7 @@ export default function OcrPage() {
                               onClick={() => setDpi(value)}
                               className={`rounded-lg border px-2 py-1 text-xs transition-colors focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
                                 active
-                                  ? 'border-accent-border bg-accent-subtle font-semibold text-accent'
+                                  ? 'border-accent-border bg-accent-subtle font-semibold text-accent-text'
                                   : 'border-border bg-surface-2 font-medium text-muted hover:text-foreground'
                               }`}
                             >

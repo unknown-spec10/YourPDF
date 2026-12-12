@@ -574,16 +574,9 @@ def watermark_image_task(
 
             w, h = img.size
 
-            if hasattr(draw, "textbbox"):
-                bbox = draw.textbbox((0, 0), text, font=font)
-                text_w = bbox[2] - bbox[0]
-                text_h = bbox[3] - bbox[1]
-            else:
-                text_w, text_h = (
-                    draw.textsize(text, font=font)
-                    if hasattr(draw, "textsize")
-                    else (font_size * len(text) * 0.6, font_size)
-                )
+            bbox = draw.textbbox((0, 0), text, font=font)
+            text_w = bbox[2] - bbox[0]
+            text_h = bbox[3] - bbox[1]
 
             if position == "center":
                 draw.text(((w - text_w) / 2, (h - text_h) / 2), text, font=font, fill=rgba_color)

@@ -1,0 +1,190 @@
+"""Geometry regression tests for writer-attached overlay merges (pypdf 7+).
+
+Covers the edge cases sensitive to attaching pages to PdfWriter before merging:
+- Watermark centering across /Rotate 0, 90, 180, and 270 pages.
+- Inherited /CropBox and /Rotate defined on the parent /Pages node (not the leaf /Page).
+- Page-number placement across all six supported positions.
+"""
+
+import io
+
+import fitz
+import pytest
+from PIL import Image
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import ArrayObject, NameObject, NumberObject
+from reportlab.pdfgen import canvas
+
+
+def _make_blank_pdf(
+    w: float = 400,
+    h: float = 600,
+    rotate: int = 0,
+    inherited_crop: list[int] | None = None,
+    inherited_rotate: int | None = None,
+) -> bytes:
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(w, h))
+    c.showPage()
+    c.save()
+
+    reader = PdfReader(io.BytesIO(buf.getvalue()))
+    writer = PdfWriter()
+    page = writer.add_page(reader.pages[0])
+    if rotate and inherited_rotate is None:
+        page.rotate(rotate)
+
+    pages_node = writer._pages.get_object()
+    if inherited_rotate is not None:
+        pages_node[NameObject("/Rotate")] = NumberObject(inherited_rotate)
+        if "/Rotate" in page:
+            del page["/Rotate"]
+    if inherited_crop is not None:
+        pages_node[NameObject("/CropBox")] = ArrayObject(
+            [NumberObject(v) for v in inherited_crop]
+        )
+        if "/CropBox" in page:
+            del page["/CropBox"]
+
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def _red_pixel_centroid(pdf_bytes: bytes) -> tuple[int, int, float, float]:
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        pix = doc[0].get_pixmap(dpi=72)
+        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+    finally:
+        doc.close()
+
+    xs: list[int] = []
+    ys: list[int] = []
+    for y in range(img.height):
+        for x in range(img.width):
+            r, g, b = img.getpixel((x, y))
+            if r > 180 and g < 100 and b < 100:
+                xs.append(x)
+                ys.append(y)
+    assert xs, "Expected red overlay pixels in rendered page"
+    return img.width, img.height, sum(xs) / len(xs), sum(ys) / len(ys)
+
+
+def _make_red_sig_png(size: tuple[int, int] = (100, 40)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGBA", size, (255, 0, 0, 255)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+def test_watermark_rotated_page_stays_centred(client, rotate: int):
+    pdf = _make_blank_pdf(400, 600, rotate=rotate)
+    response = client.post(
+        "/api/watermark",
+        files={"file": ("rot.pdf", pdf, "application/pdf")},
+        data={
+            "text": "XXXX",
+            "color": "red",
+            "opacity": "1.0",
+            "rotation": "0",
+            "font_size": "36",
+        },
+    )
+    assert response.status_code == 200
+
+    img_w, img_h, cx, cy = _red_pixel_centroid(response.content)
+    expected_w, expected_h = (600, 400) if rotate % 180 == 90 else (400, 600)
+    assert (img_w, img_h) == (expected_w, expected_h)
+    # drawCentredString places the baseline at y = height / 2, so uppercase glyphs
+    # sit ~13 pt above the midpoint at 36 pt font size.
+    assert abs(cx - expected_w / 2.0) < 3.0
+    assert abs(cy - (expected_h / 2.0 - 13.0)) < 4.0
+
+
+def test_watermark_honors_inherited_cropbox_and_rotate(client):
+    # MediaBox is 600x800, inherited CropBox is 500x600 ([50, 100, 550, 700]),
+    # inherited Rotate=90 => displayed page is 600x500.
+    pdf = _make_blank_pdf(
+        600,
+        800,
+        inherited_crop=[50, 100, 550, 700],
+        inherited_rotate=90,
+    )
+    response = client.post(
+        "/api/watermark",
+        files={"file": ("inherited.pdf", pdf, "application/pdf")},
+        data={
+            "text": "XXXX",
+            "color": "red",
+            "opacity": "1.0",
+            "rotation": "0",
+            "font_size": "36",
+        },
+    )
+    assert response.status_code == 200
+
+    img_w, img_h, cx, cy = _red_pixel_centroid(response.content)
+    assert (img_w, img_h) == (600, 500)
+    assert abs(cx - 300.0) < 3.0
+    assert abs(cy - (250.0 - 13.0)) < 4.0
+
+
+def test_sign_honors_inherited_cropbox_and_rotate(client):
+    # Displayed page is 600x500; cx=25%, cy=25% => (150, 125).
+    pdf = _make_blank_pdf(
+        600,
+        800,
+        inherited_crop=[50, 100, 550, 700],
+        inherited_rotate=90,
+    )
+    response = client.post(
+        "/api/sign",
+        files={
+            "file": ("inherited.pdf", pdf, "application/pdf"),
+            "signature": ("sig.png", _make_red_sig_png(), "image/png"),
+        },
+        data={"pages": "1", "cx": "25", "cy": "25", "width": "20"},
+    )
+    assert response.status_code == 200
+
+    img_w, img_h, cx, cy = _red_pixel_centroid(response.content)
+    assert (img_w, img_h) == (600, 500)
+    assert abs(cx - 150.0) < 3.0
+    assert abs(cy - 125.0) < 3.0
+
+
+@pytest.mark.parametrize(
+    ("position", "expected_x", "expected_y"),
+    [
+        ("bottom-center", 200.0, 560.0),
+        ("bottom-left", 61.5, 560.0),
+        ("bottom-right", 338.5, 560.0),
+        ("top-center", 200.0, 32.0),
+        ("top-left", 61.5, 32.0),
+        ("top-right", 338.5, 32.0),
+    ],
+)
+def test_add_page_numbers_positions(
+    client, position: str, expected_x: float, expected_y: float
+):
+    pdf = _make_blank_pdf(400, 600)
+    response = client.post(
+        "/api/add-page-numbers",
+        files={"file": ("doc.pdf", pdf, "application/pdf")},
+        data={"position": position},
+    )
+    assert response.status_code == 200
+
+    doc = fitz.open(stream=response.content, filetype="pdf")
+    try:
+        rects = doc[0].search_for("Page 1 of 1")
+    finally:
+        doc.close()
+
+    assert rects, f"Page number missing for position={position}"
+    r = rects[0]
+    cx = (r.x0 + r.x1) / 2.0
+    cy = (r.y0 + r.y1) / 2.0
+    assert abs(cx - expected_x) < 6.0
+    assert abs(cy - expected_y) < 6.0

@@ -10,11 +10,8 @@ with JSON.
 
 import logging
 import os
-from pathlib import Path
 import shutil
 import subprocess
-import sys
-import tempfile
 import uuid
 from typing import NamedTuple
 
@@ -22,15 +19,13 @@ from app.errors import DomainError, InvalidRequest
 from pdf2docx import Converter
 from pypdf import PdfReader
 
+from app.tasks.libreoffice import convert_office_to_pdf
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
-    SUBPROCESS_TIMEOUT_MESSAGE,
     cleanup_paths,
-    ensure_tmp_dir,
     read_bytes,
     resolve_path,
-    run_tool,
     write_bytes,
 )
 
@@ -341,71 +336,16 @@ def docx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[byt
     output_path = os.path.join(output_dir, output_filename)
 
     try:
-        soffice_cmd = None
-        if sys.platform == "win32":
-            paths = [
-                r"C:\Program Files\LibreOffice\program\soffice.exe",
-                r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
-            ]
-            for p in paths:
-                if os.path.exists(p):
-                    soffice_cmd = p
-                    break
-
-        if not soffice_cmd:
-            for cmd in ["soffice", "libreoffice"]:
-                if shutil.which(cmd):
-                    soffice_cmd = cmd
-                    break
-
-        converted = False
-        if soffice_cmd:
-            # ignore_cleanup_errors: cleanup failure must never mask the conversion
-            # result; leftovers are reaped by prune_tmp() at instance startup.
-            with tempfile.TemporaryDirectory(
-                prefix="lo-", dir=ensure_tmp_dir(), ignore_cleanup_errors=True
-            ) as profile_dir:
-                cmd = [
-                    soffice_cmd,
-                    f"-env:UserInstallation={Path(profile_dir).as_uri()}",
-                    "--headless",
-                    "--convert-to",
-                    "pdf",
-                    "--outdir",
-                    output_dir,
-                    file_path,
-                ]
-                logger.info(f"Running LibreOffice conversion: {' '.join(cmd)}")
-                try:
-                    run_tool(cmd, timeout=SUBPROCESS_TIMEOUT)
-                except subprocess.TimeoutExpired:
-                    logger.error("LibreOffice conversion timed out after %s seconds", SUBPROCESS_TIMEOUT)
-                    raise DomainError(SUBPROCESS_TIMEOUT_MESSAGE, status_code=504)
-                except subprocess.CalledProcessError:
-                    # A package that passed the marker gate can still be unconvertible. That is
-                    # a property of the upload: 400, not a request-id-less 500.
-                    raise InvalidRequest(
-                        "This Word document could not be converted. It may be corrupt or use "
-                        "unsupported features."
-                    )
-
-            base_name = os.path.splitext(os.path.basename(file_path))[0]
-            generated_pdf = os.path.join(output_dir, f"{base_name}.pdf")
-            if os.path.exists(generated_pdf):
-                if generated_pdf != output_path:
-                    shutil.move(generated_pdf, output_path)
-                converted = True
-
-        if not converted:
-            if not soffice_cmd:
-                # A deployment fault, not the user's: keep it a 500 with the tool named.
-                raise Exception(
-                    "Could not convert DOCX to PDF. LibreOffice headless is not installed."
-                )
-            raise InvalidRequest(
-                "This Word document could not be converted. It may be corrupt, or its "
-                "formatting may use features the converter does not support."
-            )
+        generated_pdf = convert_office_to_pdf(
+            file_path,
+            output_dir,
+            document_label="Word document",
+            missing_message=(
+                "Could not convert DOCX to PDF. LibreOffice headless is not installed."
+            ),
+        )
+        if generated_pdf != output_path:
+            shutil.move(generated_pdf, output_path)
 
         data = read_bytes(output_path)
         download_name = output_name(

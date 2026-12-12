@@ -6,9 +6,15 @@ per-endpoint validation, called only from routers.
 """
 
 import os
+import posixpath
+import re
+import struct
+from urllib.parse import urlsplit
 import zipfile
+import zlib
 
 from fastapi import UploadFile
+from lxml import etree
 from PIL import Image
 
 from app.errors import InvalidRequest
@@ -184,14 +190,332 @@ def validate_image_content(
         file.file.seek(0)
 
 
+_ALLOWED_EXTERNAL_REL_TYPES = frozenset(
+    {
+        "http://schemas.openxmlformats.org/officedocument/2006/relationships/hyperlink",
+        "http://purl.oclc.org/ooxml/officedocument/relationships/hyperlink",
+    }
+)
+_SAFE_HYPERLINK_SCHEMES = frozenset({"http", "https", "mailto"})
+_EXTERNAL_LINK_ATTRS = frozenset(
+    {
+        "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}link",
+        "{http://purl.oclc.org/ooxml/officeDocument/relationships}link",
+    }
+)
+_FORBIDDEN_FIELD_INSTR_RE = re.compile(
+    r"^\s*(?:INCLUDEPICTURE|INCLUDETEXT|LINK|DDE|DDEAUTO)(?:\s|$|\"|\\)",
+    re.IGNORECASE,
+)
+_EXTERNAL_LINK_DETAIL = (
+    "This document contains external resource links or dynamic fields, which are not allowed."
+)
+
+
+def _xml_localname(tag: str) -> str:
+    if tag.startswith("{"):
+        return tag.rsplit("}", 1)[1]
+    return tag
+
+
+def _parse_ooxml_xml(raw: bytes, detail: str) -> etree._Element:
+    parser = etree.XMLParser(
+        resolve_entities=False,
+        no_network=True,
+        load_dtd=False,
+        dtd_validation=False,
+        huge_tree=False,
+    )
+    try:
+        root = etree.fromstring(raw, parser=parser)
+    except etree.XMLSyntaxError:
+        raise InvalidRequest(detail)
+    docinfo = root.getroottree().docinfo
+    if docinfo.doctype:
+        raise InvalidRequest(detail)
+    return root
+
+
+def _validate_ooxml_rels(raw: bytes, detail: str) -> None:
+    root = _parse_ooxml_xml(raw, detail)
+    for elem in root.iter():
+        if not isinstance(elem.tag, str) or _xml_localname(elem.tag) != "Relationship":
+            continue
+        target_mode = (elem.get("TargetMode") or "").strip().lower()
+        rel_type = (elem.get("Type") or "").strip().lower()
+        target = (elem.get("Target") or "").strip()
+
+        if any(ord(ch) < 32 for ch in target):
+            raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+
+        is_hyperlink = rel_type in _ALLOWED_EXTERNAL_REL_TYPES
+        if target_mode == "external":
+            if not is_hyperlink:
+                raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+            if target.startswith(("\\\\", "//", "/")):
+                raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+            parts = urlsplit(target)
+            scheme = (parts.scheme or "").lower()
+            if scheme:
+                if scheme not in _SAFE_HYPERLINK_SCHEMES:
+                    raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+            elif target and not target.startswith("#"):
+                raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+        else:
+            if target.startswith(("\\\\", "//")):
+                raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+            parts = urlsplit(target)
+            scheme = (parts.scheme or "").lower()
+            if scheme:
+                if not is_hyperlink or scheme not in _SAFE_HYPERLINK_SCHEMES:
+                    raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+
+
+def _check_field_instruction(instruction: str) -> None:
+    if _FORBIDDEN_FIELD_INSTR_RE.match(instruction):
+        raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+
+
+def _validate_ooxml_xml_part(raw: bytes, detail: str) -> None:
+    root = _parse_ooxml_xml(raw, detail)
+    field_stack: list[list[str]] = []
+
+    for elem in root.iter():
+        if not isinstance(elem.tag, str):
+            continue
+
+        for attr_name in elem.attrib:
+            if attr_name in _EXTERNAL_LINK_ATTRS:
+                raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+
+        local = _xml_localname(elem.tag)
+        if local == "fldSimple":
+            for attr_name, attr_val in elem.attrib.items():
+                if _xml_localname(attr_name) == "instr":
+                    _check_field_instruction(attr_val or "")
+        elif local == "fldChar":
+            fld_type = ""
+            for attr_name, attr_val in elem.attrib.items():
+                if _xml_localname(attr_name) == "fldCharType":
+                    fld_type = (attr_val or "").strip().lower()
+                    break
+            if fld_type == "begin":
+                field_stack.append([])
+            elif fld_type == "separate" and field_stack:
+                _check_field_instruction("".join(field_stack[-1]))
+                field_stack[-1].clear()
+            elif fld_type == "end" and field_stack:
+                _check_field_instruction("".join(field_stack.pop()))
+        elif local == "instrText":
+            text = elem.text or ""
+            if field_stack:
+                field_stack[-1].append(text)
+            else:
+                _check_field_instruction(text)
+
+    while field_stack:
+        _check_field_instruction("".join(field_stack.pop()))
+
+
+def _read_zip_part_bounded(
+    archive: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    *,
+    max_part_bytes: int,
+    remaining_total_bytes: int,
+    kind: str,
+) -> bytes:
+    limit = min(max_part_bytes, remaining_total_bytes)
+    with archive.open(info, "r") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > max_part_bytes:
+        raise InvalidRequest(
+            f"Part '{info.filename}' of this {kind.upper()} would unpack to more "
+            f"than {MAX_OFFICE_PART_MB} MB and was refused."
+        )
+    if len(data) > remaining_total_bytes:
+        raise InvalidRequest(
+            f"This {kind.upper()} would unpack to more than "
+            f"{MAX_OFFICE_TOTAL_MB} MB and was refused."
+        )
+    return data
+
+
+_ZIP_STREAM_CHUNK_SIZE = 64 * 1024
+_LOCAL_FILE_HEADER_STRUCT = struct.Struct("<4sHHHHHIIIHH")
+_ZIP_ENCRYPTED_FLAG = 0x1
+_ZIP_DATA_DESCRIPTOR_FLAG = 0x8
+_ZIP_UTF8_FLAG = 0x800
+_ZIP64_SENTINEL_32 = 0xFFFFFFFF
+
+
+def _read_exact(stream, length: int, detail: str) -> bytes:
+    data = stream.read(length)
+    if len(data) != length:
+        raise InvalidRequest(detail)
+    return data
+
+
+def _verify_office_zip_entries(
+    stream,
+    infos: list[zipfile.ZipInfo],
+    *,
+    kind: str,
+    detail: str,
+) -> None:
+    """Verify every ZIP entry by streaming its raw compressed data in bounded chunks.
+
+    ``ZipFile.testzip()`` relies on ``ZipExtFile._read1()``, which in CPython 3.12 stops at
+    ``info.file_size`` without checking deflate EOF. A spoofed central directory header can
+    therefore hide a >200 MB deflate stream behind a tiny declared size and matching prefix
+    CRC-32. Reading from each local file header directly and decompressing with a bounded
+    ``zlib.decompressobj`` enforces the real byte caps, deflate EOF, size, and CRC-32 in
+    O(chunk size) memory.
+    """
+    max_part_bytes = MAX_OFFICE_PART_MB * 1024 * 1024
+    max_total_bytes = MAX_OFFICE_TOTAL_MB * 1024 * 1024
+    seen_names: set[str] = set()
+    total_bytes = 0
+
+    for info in infos:
+        if info.filename in seen_names or info.orig_filename != info.filename:
+            raise InvalidRequest(detail)
+        seen_names.add(info.filename)
+
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise InvalidRequest(detail)
+        if (
+            (info.flag_bits & _ZIP_ENCRYPTED_FLAG)
+            or info.compress_size < 0
+            or info.file_size < 0
+            or info.header_offset < 0
+        ):
+            raise InvalidRequest(detail)
+
+        stream.seek(info.header_offset)
+        header_bytes = _read_exact(stream, _LOCAL_FILE_HEADER_STRUCT.size, detail)
+        (
+            signature,
+            _version,
+            lfh_flags,
+            lfh_compress_type,
+            _mod_time,
+            _mod_date,
+            lfh_crc,
+            lfh_comp_size,
+            lfh_uncomp_size,
+            fname_len,
+            extra_len,
+        ) = _LOCAL_FILE_HEADER_STRUCT.unpack(header_bytes)
+
+        if signature != zipfile.stringFileHeader:
+            raise InvalidRequest(detail)
+        if (lfh_flags & _ZIP_ENCRYPTED_FLAG) or lfh_compress_type != info.compress_type:
+            raise InvalidRequest(detail)
+
+        fname_bytes = _read_exact(stream, fname_len, detail)
+        fname_encoding = "utf-8" if (lfh_flags & _ZIP_UTF8_FLAG) else "cp437"
+        if fname_bytes.decode(fname_encoding) != info.filename:
+            raise InvalidRequest(detail)
+
+        if extra_len:
+            _read_exact(stream, extra_len, detail)
+
+        has_data_descriptor = bool(lfh_flags & _ZIP_DATA_DESCRIPTOR_FLAG)
+        if not has_data_descriptor:
+            if lfh_crc != info.CRC:
+                raise InvalidRequest(detail)
+            if lfh_comp_size != _ZIP64_SENTINEL_32 and lfh_comp_size != info.compress_size:
+                raise InvalidRequest(detail)
+            if lfh_uncomp_size != _ZIP64_SENTINEL_32 and lfh_uncomp_size != info.file_size:
+                raise InvalidRequest(detail)
+        else:
+            if lfh_crc != 0 and lfh_crc != info.CRC:
+                raise InvalidRequest(detail)
+            if lfh_comp_size not in (0, _ZIP64_SENTINEL_32) and lfh_comp_size != info.compress_size:
+                raise InvalidRequest(detail)
+            if lfh_uncomp_size not in (0, _ZIP64_SENTINEL_32) and lfh_uncomp_size != info.file_size:
+                raise InvalidRequest(detail)
+
+        part_too_large = (
+            f"Part '{info.filename}' of this {kind.upper()} would unpack to more "
+            f"than {MAX_OFFICE_PART_MB} MB and was refused."
+        )
+        total_too_large = (
+            f"This {kind.upper()} would unpack to more than "
+            f"{MAX_OFFICE_TOTAL_MB} MB and was refused."
+        )
+
+        entry_bytes = 0
+        crc = 0
+        remaining = info.compress_size
+
+        if info.compress_type == zipfile.ZIP_STORED:
+            if info.compress_size != info.file_size:
+                raise InvalidRequest(detail)
+            while remaining > 0:
+                chunk = stream.read(min(_ZIP_STREAM_CHUNK_SIZE, remaining))
+                if not chunk:
+                    raise InvalidRequest(detail)
+                remaining -= len(chunk)
+                entry_bytes += len(chunk)
+                total_bytes += len(chunk)
+                if entry_bytes > max_part_bytes:
+                    raise InvalidRequest(part_too_large)
+                if total_bytes > max_total_bytes:
+                    raise InvalidRequest(total_too_large)
+                crc = zlib.crc32(chunk, crc)
+        else:
+            decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+            while remaining > 0:
+                compressed_chunk = stream.read(min(_ZIP_STREAM_CHUNK_SIZE, remaining))
+                if not compressed_chunk:
+                    raise InvalidRequest(detail)
+                remaining -= len(compressed_chunk)
+                if decompressor.eof:
+                    raise InvalidRequest(detail)
+
+                pending = compressed_chunk
+                while pending:
+                    out = decompressor.decompress(pending, _ZIP_STREAM_CHUNK_SIZE)
+                    if out:
+                        entry_bytes += len(out)
+                        total_bytes += len(out)
+                        if entry_bytes > max_part_bytes:
+                            raise InvalidRequest(part_too_large)
+                        if total_bytes > max_total_bytes:
+                            raise InvalidRequest(total_too_large)
+                        crc = zlib.crc32(out, crc)
+                    if decompressor.eof:
+                        if decompressor.unused_data:
+                            raise InvalidRequest(detail)
+                        break
+                    next_pending = decompressor.unconsumed_tail
+                    if not out and next_pending == pending:
+                        raise InvalidRequest(detail)
+                    pending = next_pending
+
+            if not decompressor.eof or decompressor.unused_data:
+                raise InvalidRequest(detail)
+
+        if entry_bytes != info.file_size:
+            raise InvalidRequest(detail)
+        if (crc & 0xFFFFFFFF) != info.CRC:
+            raise InvalidRequest(detail)
+
+
 def validate_office_content(file: UploadFile, kind: str) -> None:
     """Reject a file that merely has a .docx/.pptx extension before a native tool sees it.
 
     A plain-text file named ``.docx`` either crashes ``python-docx`` (merge) or is rendered as
     text by LibreOffice and returned as a plausible-looking PDF (single-file conversion).
     Requiring the package marker plus its main part gives one deterministic 400 for both.
+    Also inspects OOXML relationships and document XML parts to reject external resource links
+    and dynamic fields before LibreOffice sees the file.
     """
     detail = f"This file is not a valid {kind.upper()} document."
+    max_part_bytes = MAX_OFFICE_PART_MB * 1024 * 1024
+    max_total_bytes = MAX_OFFICE_TOTAL_MB * 1024 * 1024
     try:
         file.file.seek(0)
         if not zipfile.is_zipfile(file.file):
@@ -202,22 +526,52 @@ def validate_office_content(file: UploadFile, kind: str) -> None:
             if len(infos) > MAX_OFFICE_ENTRIES:
                 raise InvalidRequest(f"This {kind.upper()} has too many parts to process.")
             total_uncompressed = sum(info.file_size for info in infos)
-            if total_uncompressed > MAX_OFFICE_TOTAL_MB * 1024 * 1024:
+            if total_uncompressed > max_total_bytes:
                 raise InvalidRequest(
                     f"This {kind.upper()} would unpack to more than "
                     f"{MAX_OFFICE_TOTAL_MB} MB and was refused."
                 )
             for info in infos:
-                if info.file_size > MAX_OFFICE_PART_MB * 1024 * 1024:
+                if info.file_size > max_part_bytes:
                     raise InvalidRequest(
                         f"Part '{info.filename}' of this {kind.upper()} would unpack to more "
                         f"than {MAX_OFFICE_PART_MB} MB and was refused."
                     )
             main_part = "word/document.xml" if kind == "docx" else "ppt/presentation.xml"
-            if "[Content_Types].xml" not in archive.namelist() or main_part not in archive.namelist():
+            names = {info.filename for info in infos}
+            if "[Content_Types].xml" not in names or main_part not in names:
                 raise InvalidRequest(detail)
-            if archive.testzip() is not None:
-                raise InvalidRequest(detail)
+        _verify_office_zip_entries(file.file, infos, kind=kind, detail=detail)
+        file.file.seek(0)
+        with zipfile.ZipFile(file.file) as archive:
+            remaining_bytes = max_total_bytes
+            for info in archive.infolist():
+                if info.is_dir():
+                    continue
+                # Normalize dotted/duplicate segments so spellings like
+                # "./word/header1.xml" or "word//header1.xml" cannot dodge the
+                # word//ppt/ prefix check after package readers resolve them.
+                norm_name = posixpath.normpath(
+                    info.filename.replace("\\", "/").lstrip("/").lower()
+                )
+                while norm_name.startswith("../"):
+                    norm_name = norm_name[3:]
+                is_rels = norm_name.endswith(".rels")
+                is_doc_xml = norm_name.startswith(("word/", "ppt/")) and norm_name.endswith(".xml")
+                if not is_rels and not is_doc_xml:
+                    continue
+                raw = _read_zip_part_bounded(
+                    archive,
+                    info,
+                    max_part_bytes=max_part_bytes,
+                    remaining_total_bytes=remaining_bytes,
+                    kind=kind,
+                )
+                remaining_bytes -= len(raw)
+                if is_rels:
+                    _validate_ooxml_rels(raw, detail)
+                else:
+                    _validate_ooxml_xml_part(raw, detail)
     except InvalidRequest:
         raise
     except Exception:

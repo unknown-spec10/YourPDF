@@ -140,6 +140,37 @@ describe('ToolShell batch mode', () => {
     expect(await screen.findByText(/Only 20 files fit in one batch/)).toBeTruthy()
     expect(screen.getByTestId('batch-queue').children).toHaveLength(20)
   })
+
+  it('disables the Add more files button while a batch is running', async () => {
+    let resolveFirst!: (value: unknown) => void
+    let callCount = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => {
+        callCount += 1
+        if (callCount === 1) {
+          return new Promise((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+        return Promise.resolve(pdfResponse())
+      }),
+    )
+    renderShell()
+
+    dropFiles(makeFiles(2))
+
+    const addMoreBtn = await screen.findByRole('button', { name: 'Add more files' })
+    expect(addMoreBtn).toHaveAttribute('type', 'button')
+    expect(addMoreBtn).not.toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+
+    await waitFor(() => expect(addMoreBtn).toBeDisabled())
+
+    resolveFirst(pdfResponse())
+    await waitFor(() => expect(addMoreBtn).not.toBeDisabled())
+  })
 })
 
 describe('ToolShell result screen', () => {
@@ -180,6 +211,30 @@ describe('ToolShell file picker', () => {
     )
     expect(onFilesAccepted).not.toHaveBeenCalled()
   })
+
+  it('exposes accessible native Replace and Add files buttons with hidden inputs', () => {
+    const { unmount } = renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      supportsBatch: false,
+      batch: undefined,
+    })
+
+    const replaceBtn = screen.getByRole('button', { name: 'Replace' })
+    expect(replaceBtn).toHaveAttribute('type', 'button')
+    expect(replaceBtn).toHaveAttribute('aria-label', 'Replace')
+    unmount()
+
+    renderShell({
+      files: [new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' })],
+      onFilesAccepted: vi.fn(),
+      supportsBatch: false,
+      batch: undefined,
+    })
+
+    const addFilesBtn = screen.getByRole('button', { name: 'Add files' })
+    expect(addFilesBtn).toHaveAttribute('type', 'button')
+    expect(addFilesBtn).toHaveAttribute('aria-label', 'Add files')
+  })
 })
 
 describe('ToolShell keyboard shortcuts', () => {
@@ -209,5 +264,107 @@ describe('ToolShell keyboard shortcuts', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
 
     expect(onReset).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not intercept Enter on links', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+    })
+
+    const backLink = screen.getByRole('link', { name: 'Back to tools' })
+    const allowed = fireEvent.keyDown(backLink, { key: 'Enter' })
+
+    expect(allowed).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does not intercept Enter on nested icons inside links', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+    })
+
+    const backLink = screen.getByRole('link', { name: 'Back to tools' })
+    const icon = backLink.querySelector('svg')
+    expect(icon).not.toBeNull()
+
+    const allowed = fireEvent.keyDown(icon!, { key: 'Enter' })
+
+    expect(allowed).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does not intercept Enter on ARIA role="button" controls', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      settings: (
+        <div role="button" tabIndex={0}>
+          <span>Custom action</span>
+        </div>
+      ),
+    })
+
+    const roleButton = screen.getByRole('button', { name: 'Custom action' })
+    expect(fireEvent.keyDown(roleButton, { key: 'Enter' })).toBe(true)
+    expect(fireEvent.keyDown(screen.getByText('Custom action'), { key: 'Enter' })).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does not intercept Enter on ARIA slider, spinbutton, or combobox widgets', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      settings: (
+        <div>
+          <div role="slider" aria-label="Comparison position" aria-valuenow={50} tabIndex={0} />
+          <div role="spinbutton" aria-label="Page number" aria-valuenow={1} tabIndex={0} />
+          <div role="combobox" aria-label="Preset" aria-expanded={false} tabIndex={0} />
+        </div>
+      ),
+    })
+
+    expect(fireEvent.keyDown(screen.getByRole('slider', { name: 'Comparison position' }), { key: 'Enter' })).toBe(true)
+    expect(fireEvent.keyDown(screen.getByRole('spinbutton', { name: 'Page number' }), { key: 'Enter' })).toBe(true)
+    expect(fireEvent.keyDown(screen.getByRole('combobox', { name: 'Preset' }), { key: 'Enter' })).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does not submit on modified or composing Enter', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      settings: <div data-testid="workspace-region" tabIndex={0}>Settings</div>,
+    })
+
+    const region = screen.getByTestId('workspace-region')
+    fireEvent.keyDown(region, { key: 'Enter', ctrlKey: true })
+    fireEvent.keyDown(region, { key: 'Enter', metaKey: true })
+    fireEvent.keyDown(region, { key: 'Enter', altKey: true })
+    fireEvent.keyDown(region, { key: 'Enter', shiftKey: true })
+    fireEvent.keyDown(region, { key: 'Enter', isComposing: true })
+
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('still submits on Enter when focus is on non-interactive workspace content', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      settings: <div data-testid="workspace-region" tabIndex={0}>Settings</div>,
+    })
+
+    const region = screen.getByTestId('workspace-region')
+    const allowed = fireEvent.keyDown(region, { key: 'Enter' })
+
+    expect(allowed).toBe(false)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 })

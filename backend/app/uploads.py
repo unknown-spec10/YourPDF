@@ -17,6 +17,14 @@ def get_tmp_dir() -> str:
     return ensure_tmp_dir()
 
 
+def _close_upload(file: UploadFile) -> None:
+    """Release the Starlette SpooledTemporaryFile immediately after copying to disk."""
+    try:
+        file.file.close()
+    except Exception:
+        pass
+
+
 def save_upload_file(file: UploadFile, extension: str, prefix: str = "upload") -> str:
     """Persist a single upload and return its ``tmp/...`` relative path."""
     tmp_dir = get_tmp_dir()
@@ -31,6 +39,8 @@ def save_upload_file(file: UploadFile, extension: str, prefix: str = "upload") -
         # path and bypasses the unhandled-500 handler that scrubs detail and adds the id.
         logger.exception("Failed to save uploaded file")
         raise DomainError("Could not store the upload. Try again.", status_code=500)
+    finally:
+        _close_upload(file)
 
     return os.path.join("tmp", filename)
 
@@ -50,8 +60,11 @@ def save_multi_upload(
             ext = os.path.splitext(file.filename.lower())[1] if preserve_extension else extension
             filename = f"{prefix}_{uuid.uuid4()}{ext}"
             host_file_path = os.path.join(tmp_dir, filename)
-            with open(host_file_path, "wb") as f:
-                shutil.copyfileobj(file.file, f)
+            try:
+                with open(host_file_path, "wb") as f:
+                    shutil.copyfileobj(file.file, f)
+            finally:
+                _close_upload(file)
             saved_paths.append(os.path.join("tmp", filename))
     except Exception:
         # Roll back against the *tmp root*, not the backend root: with YOURPDF_TMP set the two
@@ -83,5 +96,7 @@ def save_uploaded_image(file: UploadFile, prefix: str = "image_upload") -> tuple
         # path and bypasses the unhandled-500 handler that scrubs detail and adds the id.
         logger.exception("Failed to save uploaded file")
         raise DomainError("Could not store the upload. Try again.", status_code=500)
+    finally:
+        _close_upload(file)
 
     return filename, os.path.join("tmp", filename)

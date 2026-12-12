@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 
 import DropZone from '@/components/DropZone'
+import FilePickerButton from '@/components/FilePickerButton'
 import ProgressBar from '@/components/ProgressBar'
 import AlertBanner from '@/components/tool/AlertBanner'
 import BatchWorkspace from '@/components/tool/BatchWorkspace'
@@ -148,6 +149,27 @@ const NO_BATCH: BatchConfig = {
   endpoint: '',
   buildFormData: () => new FormData(),
   operation: 'batch',
+}
+
+const INTERACTIVE_SELECTOR = [
+  'a[href]',
+  'button',
+  'summary',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="menuitem"]',
+  '[role="tab"]',
+  '[role="option"]',
+  '[role="switch"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="slider"]',
+  '[role="spinbutton"]',
+  '[role="combobox"]',
+].join(', ')
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest(INTERACTIVE_SELECTOR))
 }
 
 export default function ToolShell({
@@ -385,7 +407,7 @@ export default function ToolShell({
   // Keyboard affordances, defined once for every tool page:
   //   Esc        — clear the selection
   //   Ctrl/Cmd+S — save the finished result instead of the browser's "save page" dialog
-  //   Enter      — run the tool when focus is not in a field or on a button
+  //   Enter      — run the tool when focus is not in a field or on an interactive control
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       // A native <dialog> owns Escape, Ctrl/Cmd+S and Enter while it is open. This listener runs
@@ -417,12 +439,17 @@ export default function ToolShell({
 
       if (
         event.key === 'Enter' &&
+        !event.isComposing &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
         !typing &&
         hasFiles &&
         !isSubmitting &&
         !isDone &&
         !overBudget &&
-        target?.tagName !== 'BUTTON' &&
+        !isInteractiveTarget(event.target) &&
         onSubmit
       ) {
         event.preventDefault()
@@ -541,39 +568,32 @@ export default function ToolShell({
                 </p>
               </div>
               {isMulti ? (
-                <label className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors">
-                  <Repeat className="h-3.5 w-3.5" />
+                <FilePickerButton
+                  accept={replaceAccept}
+                  multiple
+                  ariaLabel="Add files"
+                  className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors"
+                  onFilesSelected={(next) => addFiles(next)}
+                >
+                  <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
                   <span className="hidden sm:inline">Add files</span>
-                  <input
-                    type="file"
-                    accept={replaceAccept}
-                    multiple
-                    className="hidden"
-                    onChange={(event) => {
-                      const next = Array.from(event.target.files ?? [])
-                      if (next.length) addFiles(next)
-                      event.target.value = ''
-                    }}
-                  />
-                </label>
+                </FilePickerButton>
               ) : (
-                <label className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors">
-                  <Repeat className="h-3.5 w-3.5" />
+                <FilePickerButton
+                  accept={replaceAccept}
+                  ariaLabel="Replace"
+                  className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors"
+                  onFilesSelected={(next) => {
+                    const file = next[0]
+                    if (file) {
+                      void clearHandoff(route)
+                      onFileAccepted?.(file)
+                    }
+                  }}
+                >
+                  <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
                   <span className="hidden sm:inline">Replace</span>
-                  <input
-                    type="file"
-                    accept={replaceAccept}
-                    className="hidden"
-                    onChange={(event) => {
-                      const next = event.target.files?.[0]
-                      if (next) {
-                        void clearHandoff(route)
-                        onFileAccepted?.(next)
-                      }
-                      event.target.value = ''
-                    }}
-                  />
-                </label>
+                </FilePickerButton>
               )}
               <button
                 type="button"

@@ -4,20 +4,30 @@ These used to be verified only by hand or by a live browser. Each test is cheap 
 run with the unit suite, so a regression in the single-origin contract is caught here.
 """
 
+import asyncio
+import gzip
 import inspect
+import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from starlette.applications import Starlette
-from starlette.responses import PlainTextResponse
-from starlette.routing import Route
+from starlette.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
+from starlette.routing import Mount, Route
 from starlette.testclient import TestClient as StarletteClient
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
+from app.http_io import file_response  # noqa: E402
+from app.middleware import SelectiveGzipMiddleware, negotiate_encoding  # noqa: E402
 from web.serve import (  # noqa: E402
+    PrecompressedStaticFiles,
     RscPrefetchRewriteMiddleware,
     StaticCacheHeadersMiddleware,
     prune_tmp,
@@ -49,14 +59,194 @@ def test_cache_middleware_3xx_and_upstream_policy():
     assert len(error.headers.get_list("cache-control")) == 1
 
 
-def test_rsc_prefetch_dot_form_is_rewritten():
-    """Next.js writes /x/__next.x/__PAGE__.txt but the client asks for the dotted spelling."""
+def _static_client(out_dir: Path) -> StarletteClient:
+    static = StaticFiles(directory=str(out_dir), html=True)
+    app_with_middleware = StaticCacheHeadersMiddleware(
+        RscPrefetchRewriteMiddleware(static, out_dir=out_dir)
+    )
+    return StarletteClient(app_with_middleware)
+
+
+def test_rsc_prefetch_dot_form_hit_is_preserved(tmp_path):
+    """When the exact dot-form file exists on disk, keep the original path without rewriting."""
+    dot_file = tmp_path / "tools" / "__next.tools.__PAGE__.txt"
+    dot_file.parent.mkdir(parents=True)
+    dot_file.write_text("dot-form-payload", encoding="utf-8")
+
+    # Verify against echo app that scope['path'] is preserved verbatim.
     async def echo(request):
         return PlainTextResponse(request.scope["path"])
 
     inner = Starlette(routes=[Route("/{rest:path}", echo)])
-    client = StarletteClient(RscPrefetchRewriteMiddleware(inner))
-    assert client.get("/tools/__next.tools.__PAGE__.txt").text == "/tools/__next.tools/__PAGE__.txt"
+    echo_client = StarletteClient(RscPrefetchRewriteMiddleware(inner, out_dir=tmp_path))
+    assert echo_client.get("/tools/__next.tools.__PAGE__.txt").text == "/tools/__next.tools.__PAGE__.txt"
+
+    # Verify end-to-end with StaticFiles + StaticCacheHeadersMiddleware.
+    resp = _static_client(tmp_path).get("/tools/__next.tools.__PAGE__.txt")
+    assert resp.status_code == 200
+    assert resp.text == "dot-form-payload"
+    assert resp.headers["content-type"].startswith("text/plain")
+    assert resp.headers["cache-control"] == "no-cache"
+
+
+def test_rsc_prefetch_nested_hit_is_rewritten(tmp_path):
+    """When only the nested /x/__next.x/__PAGE__.txt exists on disk, rewrite the dot-form request."""
+    nested_file = tmp_path / "tools" / "__next.tools" / "__PAGE__.txt"
+    nested_file.parent.mkdir(parents=True)
+    nested_file.write_text("nested-payload", encoding="utf-8")
+
+    resp = _static_client(tmp_path).get("/tools/__next.tools.__PAGE__.txt")
+    assert resp.status_code == 200
+    assert resp.text == "nested-payload"
+    assert resp.headers["content-type"].startswith("text/plain")
+    assert resp.headers["cache-control"] == "no-cache"
+
+
+def test_rsc_prefetch_missing_txt_returns_lightweight_plain_text_404(tmp_path):
+    """Missing __next.*.txt segments return a tiny text/plain 404 instead of 404.html."""
+    (tmp_path / "404.html").write_text("<!doctype html><html><body>" + ("x" * 2048) + "</body></html>", encoding="utf-8")
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir(parents=True)
+    (tools_dir / "__next._tree.txt").write_text("tree-payload", encoding="utf-8")
+    (tools_dir / "__next.tools.txt").write_text("tools-payload", encoding="utf-8")
+
+    client = _static_client(tmp_path)
+
+    for missing_path in (
+        "/tools/__next.tools.__PAGE__.txt",
+        "/merge/__next.merge.__PAGE__.txt",
+        "/how-it-works/__next.how-it-works.__PAGE__.txt",
+        "/tools/__next.missing.txt",
+    ):
+        resp = client.get(missing_path)
+        assert resp.status_code == 404
+        assert resp.headers["content-type"].startswith("text/plain")
+        assert len(resp.content) < 64
+        assert resp.headers["cache-control"] == "no-store"
+
+    # Valid RSC payloads still serve 200 text/plain with Cache-Control: no-cache.
+    for valid_path, expected in (
+        ("/tools/__next._tree.txt", "tree-payload"),
+        ("/tools/__next.tools.txt", "tools-payload"),
+    ):
+        resp = client.get(valid_path)
+        assert resp.status_code == 200
+        assert resp.text == expected
+        assert resp.headers["content-type"].startswith("text/plain")
+        assert resp.headers["cache-control"] == "no-cache"
+
+
+def test_non_rsc_missing_route_falls_back_to_404_html(tmp_path):
+    """Unknown non-RSC page routes still receive StaticFiles' styled 404.html."""
+    html_404 = "<!doctype html><html><body>Page Not Found</body></html>"
+    (tmp_path / "404.html").write_text(html_404, encoding="utf-8")
+
+    resp = _static_client(tmp_path).get("/does-not-exist")
+    assert resp.status_code == 404
+    assert resp.headers["content-type"].startswith("text/html")
+    assert resp.text == html_404
+    assert resp.headers["cache-control"] == "no-store"
+
+
+def _call_asgi(app, path: str) -> tuple[int, dict[bytes, bytes], bytes]:
+    """Invoke an ASGI app directly with an unnormalized scope['path']."""
+    status = 0
+    headers: dict[bytes, bytes] = {}
+    body = bytearray()
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        nonlocal status
+        if message["type"] == "http.response.start":
+            status = int(message["status"])
+            headers.update({k.lower(): v for k, v in message.get("headers", [])})
+        elif message["type"] == "http.response.body":
+            body.extend(message.get("body", b""))
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("utf-8"),
+        "query_string": b"",
+        "headers": [],
+    }
+    asyncio.run(app(scope, receive, send))
+    return status, headers, bytes(body)
+
+
+def test_rsc_prefetch_blocks_directory_traversal(tmp_path):
+    """Traversal outside OUT_DIR must be blocked even without HTTP client normalization."""
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    secret = tmp_path / "__next.secret.txt"
+    secret.write_text("top-secret", encoding="utf-8")
+
+    # Direct ASGI invocation bypasses httpx/StarletteClient URL normalization and ensures
+    # RscPrefetchRewriteMiddleware itself rejects '..' segments, backslashes, and null bytes.
+    async def sentinel(scope, receive, send):
+        resp = PlainTextResponse("inner-reached", status_code=200)
+        await resp(scope, receive, send)
+
+    mw = RscPrefetchRewriteMiddleware(sentinel, out_dir=out_dir)
+    for raw_traversal in (
+        "/../__next.secret.txt",
+        "/tools/../../__next.secret.txt",
+        "/tools\\../__next.secret.txt",
+        "/tools/__next.sec\x00ret.txt",
+    ):
+        status, headers, body = _call_asgi(mw, raw_traversal)
+        assert status == 404, f"expected 404 for {raw_traversal!r}, got {status}"
+        assert headers[b"content-type"].startswith(b"text/plain")
+        assert headers[b"cache-control"] == b"no-store"
+        assert b"inner-reached" not in body
+        assert b"top-secret" not in body
+
+    # Percent-encoded '..' reaches the ASGI layer un-collapsed by httpx.
+    client = _static_client(out_dir)
+    for encoded in (
+        "/%2e%2e/__next.secret.txt",
+        "/tools/%2e%2e/%2e%2e/__next.secret.txt",
+    ):
+        resp = client.get(encoded)
+        assert resp.status_code == 404
+        assert resp.headers["content-type"].startswith("text/plain")
+        assert resp.headers["cache-control"] == "no-store"
+        assert "top-secret" not in resp.text
+
+
+def test_rsc_prefetch_blocks_symlink_escape(tmp_path):
+    """Symlinks inside OUT_DIR pointing outside OUT_DIR must not be served or rewritten to."""
+    out_dir = tmp_path / "out"
+    tools_dir = out_dir / "tools"
+    nested_dir = tools_dir / "__next.escape"
+    nested_dir.mkdir(parents=True)
+    secret = tmp_path / "__next.secret.txt"
+    secret.write_text("top-secret", encoding="utf-8")
+
+    try:
+        (tools_dir / "__next.escape.txt").symlink_to(secret)
+        (nested_dir / "__PAGE__.txt").symlink_to(secret)
+        (out_dir / "escape_dir").symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable in this environment")
+
+    client = _static_client(out_dir)
+    for symlink_path in (
+        "/tools/__next.escape.txt",
+        "/tools/__next.escape.__PAGE__.txt",
+        "/escape_dir/__next.secret.txt",
+    ):
+        resp = client.get(symlink_path)
+        assert resp.status_code == 404
+        assert resp.headers["content-type"].startswith("text/plain")
+        assert resp.headers["cache-control"] == "no-store"
+        assert "top-secret" not in resp.text
 
 
 def test_api_fallback_keeps_the_api_json():
@@ -91,6 +281,29 @@ def test_prune_tmp_removes_only_upload_and_output_debris(tmp_path, monkeypatch):
     assert not (tmp_path / "output_b.zip").exists()
 
 
+def test_prune_tmp_removes_orphaned_libreoffice_profiles(tmp_path, monkeypatch):
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+
+    profile_a = tmp_path / "lo-12345"
+    (profile_a / "user" / "config").mkdir(parents=True)
+    (profile_a / "user" / "config" / "registrymodifications.xcu").write_text("<xml/>", encoding="utf-8")
+
+    profile_b = tmp_path / "lo-abcdef"
+    profile_b.mkdir()
+
+    keep_dir = tmp_path / "other_dir"
+    keep_dir.mkdir()
+    keep_file = tmp_path / "lo-not-a-dir.txt"
+    keep_file.write_text("keep", encoding="utf-8")
+
+    prune_tmp()
+
+    assert not profile_a.exists()
+    assert not profile_b.exists()
+    assert keep_dir.exists()
+    assert keep_file.exists()
+
+
 def test_smoke_covers_every_registered_route():
     """`covered_paths()` existed but nothing called it: a new endpoint could ship unsmoked."""
     from app.main import app
@@ -108,3 +321,477 @@ def test_smoke_covers_every_registered_route():
     missing = sorted(expected - covered)
 
     assert not missing, f"routes without a smoke case: {missing}"
+
+
+def _asgi_request(
+    asgi_app,
+    path: str,
+    *,
+    method: str = "GET",
+    headers: list[tuple[bytes, bytes]] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    """Invoke an ASGI app directly so raw wire bytes and omitted headers are exact."""
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("utf-8"),
+        "query_string": b"",
+        "headers": headers or [],
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+    }
+
+    status = 500
+    resp_headers: dict[str, str] = {}
+    body_parts: list[bytes] = []
+
+    first_receive = True
+    disconnect_event = asyncio.Event()
+
+    async def receive():
+        nonlocal first_receive
+        if first_receive:
+            first_receive = False
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await disconnect_event.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        nonlocal status
+        if message["type"] == "http.response.start":
+            status = int(message["status"])
+            for k, v in message.get("headers", []):
+                key = k.decode("latin-1").lower()
+                val = v.decode("latin-1")
+                resp_headers[key] = f"{resp_headers[key]}, {val}" if key in resp_headers else val
+        elif message["type"] == "http.response.body":
+            body_parts.append(message.get("body", b""))
+
+    asyncio.run(asgi_app(scope, receive, send))
+    return status, resp_headers, b"".join(body_parts)
+
+
+def test_accept_encoding_negotiation_quality_values():
+    assert negotiate_encoding("gzip, deflate, br") == "br"
+    assert negotiate_encoding("gzip") == "gzip"
+    assert negotiate_encoding("gzip;q=1.0, br;q=0.5") == "gzip"
+    assert negotiate_encoding("br;q=0, gzip;q=0.8") == "gzip"
+    assert negotiate_encoding("br;q=0, gzip;q=0") is None
+    assert negotiate_encoding("identity;q=1.0, gzip;q=0.5") is None
+    assert negotiate_encoding("*") == "br"
+    assert negotiate_encoding(None) is None
+    assert negotiate_encoding("") is None
+    assert negotiate_encoding("gzip, br", available=("gzip",)) == "gzip"
+
+
+def test_precompressed_static_negotiation_etag_and_vary(tmp_path):
+    raw_js = ("export const pdfWorkerChunk = 'YourPDF static asset payload';\n" * 80).encode("utf-8")
+    gz_js = gzip.compress(raw_js, compresslevel=9)
+    # Synthetic brotli payload strictly smaller than gzip for deterministic unit testing.
+    br_js = b"\x1b" + b"synthetic-br-payload" * 4
+    assert len(br_js) < len(gz_js) < len(raw_js)
+
+    worker = tmp_path / "pdf.worker.min.mjs"
+    worker.write_bytes(raw_js)
+    (tmp_path / "pdf.worker.min.mjs.gz").write_bytes(gz_js)
+    (tmp_path / "pdf.worker.min.mjs.br").write_bytes(br_js)
+
+    static_app = PrecompressedStaticFiles(directory=str(tmp_path), html=True)
+
+    # 1. Prefer br when Accept-Encoding includes both gzip and br.
+    status, headers_br, body_br = _asgi_request(
+        static_app,
+        "/pdf.worker.min.mjs",
+        headers=[(b"accept-encoding", b"gzip, br")],
+    )
+    assert status == 200
+    assert headers_br["content-encoding"] == "br"
+    assert "accept-encoding" in headers_br["vary"].lower()
+    assert headers_br["content-type"].startswith("text/javascript")
+    assert body_br == br_js
+    assert len(body_br) < len(raw_js) * 0.3
+
+    # 2. Serve .gz when only gzip is accepted.
+    status, headers_gz, body_gz = _asgi_request(
+        static_app,
+        "/pdf.worker.min.mjs",
+        headers=[(b"accept-encoding", b"gzip")],
+    )
+    assert status == 200
+    assert headers_gz["content-encoding"] == "gzip"
+    assert "accept-encoding" in headers_gz["vary"].lower()
+    assert headers_gz["content-type"].startswith("text/javascript")
+    assert body_gz == gz_js
+    assert gzip.decompress(body_gz) == raw_js
+    assert len(body_gz) < len(raw_js) * 0.3
+
+    # 3. Respect quality values (gzip;q=1.0, br;q=0.5 -> gzip).
+    status, headers_q, body_q = _asgi_request(
+        static_app,
+        "/pdf.worker.min.mjs",
+        headers=[(b"accept-encoding", b"gzip;q=1.0, br;q=0.5")],
+    )
+    assert status == 200
+    assert headers_q["content-encoding"] == "gzip"
+    assert body_q == gz_js
+
+    # 4. Serve raw identity bytes with Vary: Accept-Encoding when header is omitted.
+    status, headers_raw, body_raw = _asgi_request(static_app, "/pdf.worker.min.mjs")
+    assert status == 200
+    assert "content-encoding" not in headers_raw
+    assert "accept-encoding" in headers_raw["vary"].lower()
+    assert headers_raw["content-type"].startswith("text/javascript")
+    assert body_raw == raw_js
+
+    # 5. Distinct ETags per encoding and safe 304 revalidation.
+    etag_br = headers_br["etag"]
+    etag_gz = headers_gz["etag"]
+    etag_raw = headers_raw["etag"]
+    assert len({etag_br, etag_gz, etag_raw}) == 3
+
+    status_304, headers_304, body_304 = _asgi_request(
+        static_app,
+        "/pdf.worker.min.mjs",
+        headers=[
+            (b"accept-encoding", b"gzip, br"),
+            (b"if-none-match", etag_br.encode("latin-1")),
+        ],
+    )
+    assert status_304 == 304
+    assert body_304 == b""
+    assert headers_304["etag"] == etag_br
+    assert "accept-encoding" in headers_304["vary"].lower()
+
+    # Presenting the br ETag while requesting gzip must NOT return 304.
+    status_mismatch, headers_mismatch, body_mismatch = _asgi_request(
+        static_app,
+        "/pdf.worker.min.mjs",
+        headers=[
+            (b"accept-encoding", b"gzip"),
+            (b"if-none-match", etag_br.encode("latin-1")),
+        ],
+    )
+    assert status_mismatch == 200
+    assert headers_mismatch["content-encoding"] == "gzip"
+    assert headers_mismatch["etag"] == etag_gz
+    assert body_mismatch == gz_js
+
+
+def test_precompressed_static_range_request_serves_identity(tmp_path):
+    """Range must apply to the identity representation, never to encoded bytes."""
+    raw_js = ("export const chunk = 'range payload';\n" * 80).encode("utf-8")
+    (tmp_path / "chunk.js").write_bytes(raw_js)
+    (tmp_path / "chunk.js.gz").write_bytes(gzip.compress(raw_js, compresslevel=9))
+    static_app = PrecompressedStaticFiles(directory=str(tmp_path), html=True)
+
+    status, headers, body = _asgi_request(
+        static_app,
+        "/chunk.js",
+        headers=[(b"accept-encoding", b"gzip"), (b"range", b"bytes=0-9")],
+    )
+    assert status in (200, 206)
+    assert "content-encoding" not in headers
+    assert body == raw_js[:10] if status == 206 else body == raw_js
+
+
+def test_precompressed_static_direct_sidecar_request_is_404(tmp_path):
+    """GET /asset.js.gz directly must not return gzip bytes as a JS asset."""
+    raw_js = b"export const x = 1;\n" * 40
+    (tmp_path / "asset.js").write_bytes(raw_js)
+    (tmp_path / "asset.js.gz").write_bytes(gzip.compress(raw_js, compresslevel=9))
+    static_app = PrecompressedStaticFiles(directory=str(tmp_path), html=True)
+
+    status, _headers, _body = _asgi_request(
+        static_app, "/asset.js.gz", headers=[(b"accept-encoding", b"gzip")]
+    )
+    assert status == 404
+
+
+def test_selective_gzip_range_request_passes_through():
+    async def handler(request):
+        return PlainTextResponse("x" * 2000)
+
+    inner = Starlette(routes=[Route("/{rest:path}", handler)])
+    status, headers, body = _asgi_request(
+        SelectiveGzipMiddleware(inner),
+        "/notes.txt",
+        headers=[(b"accept-encoding", b"gzip"), (b"range", b"bytes=0-9")],
+    )
+    assert status == 200
+    assert "content-encoding" not in headers
+    assert body == b"x" * 2000
+
+
+def test_selective_gzip_pathsend_extension_passes_through_in_order():
+    """With pathsend extensions advertised, body delivery bypasses our buffering
+    entirely, so message order (start before body) is the inner app's own."""
+    messages: list[dict] = []
+
+    async def inner_app(scope, receive, send):
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [[b"content-type", b"text/plain"]],
+            }
+        )
+        await send({"type": "http.response.body", "body": b"y" * 2000})
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/notes.txt",
+        "raw_path": b"/notes.txt",
+        "query_string": b"",
+        "headers": [(b"accept-encoding", b"gzip")],
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+        "extensions": {"http.response.pathsend": {}},
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        messages.append(message)
+
+    asyncio.run(SelectiveGzipMiddleware(inner_app)(scope, receive, send))
+    assert [m["type"] for m in messages] == ["http.response.start", "http.response.body"]
+    assert messages[1]["body"] == b"y" * 2000
+
+
+def test_precompressed_static_with_rsc_rewrite_and_cache_middleware(tmp_path):
+    """RscPrefetchRewriteMiddleware and StaticCacheHeadersMiddleware work with pre-compressed files."""
+    rsc_dir = tmp_path / "tools" / "__next.tools"
+    rsc_dir.mkdir(parents=True)
+    rsc_raw = ("0:[\"YourPDF RSC segment payload\"]\n" * 60).encode("utf-8")
+    rsc_gz = gzip.compress(rsc_raw, compresslevel=9)
+    (rsc_dir / "__PAGE__.txt").write_bytes(rsc_raw)
+    (rsc_dir / "__PAGE__.txt.gz").write_bytes(rsc_gz)
+
+    html_raw = ("<!doctype html><html><body>YourPDF Tools</body></html>\n" * 40).encode("utf-8")
+    html_gz = gzip.compress(html_raw, compresslevel=9)
+    (tmp_path / "tools" / "index.html").write_bytes(html_raw)
+    (tmp_path / "tools" / "index.html.gz").write_bytes(html_gz)
+
+    inner = Starlette(routes=[Mount("/", app=PrecompressedStaticFiles(directory=str(tmp_path), html=True))])
+    wrapped = RscPrefetchRewriteMiddleware(StaticCacheHeadersMiddleware(SelectiveGzipMiddleware(inner)))
+
+    # Dotted RSC prefetch URL rewrites to nested __PAGE__.txt and serves pre-compressed .gz.
+    status, headers, body = _asgi_request(
+        wrapped,
+        "/tools/__next.tools.__PAGE__.txt",
+        headers=[(b"accept-encoding", b"gzip")],
+    )
+    assert status == 200
+    assert headers["content-encoding"] == "gzip"
+    assert headers["cache-control"] == "no-cache"
+    assert headers["content-type"].startswith("text/plain")
+    assert "accept-encoding" in headers["vary"].lower()
+    assert body == rsc_gz
+
+    # Route HTML document serves pre-compressed .gz with no-cache.
+    status_html, headers_html, body_html = _asgi_request(
+        wrapped,
+        "/tools/",
+        headers=[(b"accept-encoding", b"gzip")],
+    )
+    assert status_html == 200
+    assert headers_html["content-encoding"] == "gzip"
+    assert headers_html["cache-control"] == "no-cache"
+    assert headers_html["content-type"].startswith("text/html")
+    assert body_html == html_gz
+
+
+def test_selective_gzip_dynamic_json_small_payload_and_head():
+    large_payload = {"items": [{"id": i, "label": f"document-page-{i}"} for i in range(60)]}
+    raw_large_bytes = json.dumps(large_payload).encode("utf-8")
+    assert len(raw_large_bytes) > 500
+
+    async def large_json(request):
+        return JSONResponse(large_payload)
+
+    async def small_json(request):
+        return JSONResponse({"status": "ok"})
+
+    async def no_content(request):
+        return Response(status_code=204)
+
+    async def not_modified(request):
+        return Response(status_code=304)
+
+    inner = Starlette(
+        routes=[
+            Route("/large", large_json, methods=["GET", "HEAD"]),
+            Route("/small", small_json),
+            Route("/empty", no_content),
+            Route("/cached", not_modified),
+        ]
+    )
+    wrapped = SelectiveGzipMiddleware(inner)
+
+    # Large JSON with Accept-Encoding: gzip -> compressed and smaller on the wire.
+    status, headers, body = _asgi_request(
+        wrapped,
+        "/large",
+        headers=[(b"accept-encoding", b"gzip")],
+    )
+    assert status == 200
+    assert headers["content-encoding"] == "gzip"
+    assert "accept-encoding" in headers["vary"].lower()
+    assert int(headers["content-length"]) == len(body)
+    assert len(body) < len(raw_large_bytes) * 0.5
+    assert json.loads(gzip.decompress(body)) == large_payload
+
+    # Large JSON without Accept-Encoding -> raw uncompressed.
+    status_raw, headers_raw, body_raw = _asgi_request(wrapped, "/large")
+    assert status_raw == 200
+    assert "content-encoding" not in headers_raw
+    assert json.loads(body_raw) == large_payload
+
+    # Small payload (<= 500 bytes) -> bypassed even when client accepts gzip.
+    status_small, headers_small, body_small = _asgi_request(
+        wrapped,
+        "/small",
+        headers=[(b"accept-encoding", b"gzip")],
+    )
+    assert status_small == 200
+    assert "content-encoding" not in headers_small
+    assert json.loads(body_small) == {"status": "ok"}
+
+    # HEAD, 204, and 304 are never compressed.
+    status_head, headers_head, _ = _asgi_request(
+        wrapped,
+        "/large",
+        method="HEAD",
+        headers=[(b"accept-encoding", b"gzip")],
+    )
+    assert status_head == 200
+    assert "content-encoding" not in headers_head
+
+    for path, expected_status in (("/empty", 204), ("/cached", 304)):
+        st, hdrs, _ = _asgi_request(wrapped, path, headers=[(b"accept-encoding", b"gzip")])
+        assert st == expected_status
+        assert "content-encoding" not in hdrs
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "merged_doc.pdf",
+        "images_doc.zip",
+        "converted_img.png",
+        "converted_img.jpg",
+        "converted_img.webp",
+        "converted_img.gif",
+        "converted_doc.docx",
+        "converted_deck.pptx",
+        "output_raw.bin",
+    ],
+)
+def test_selective_gzip_skips_binary_streams_without_content_length(filename):
+    """Binary file_response streams keep chunked framing (no Content-Length) and no Content-Encoding."""
+    binary_payload = (b"%PDF-1.4 binary stream bytes " * 100)
+    assert len(binary_payload) > 500
+
+    async def download(request):
+        return file_response(binary_payload, filename)
+
+    inner = Starlette(routes=[Route("/download", download)])
+    wrapped = SelectiveGzipMiddleware(inner)
+
+    status, headers, body = _asgi_request(
+        wrapped,
+        "/download",
+        headers=[(b"accept-encoding", b"gzip, br")],
+    )
+    assert status == 200
+    assert "content-encoding" not in headers
+    assert "content-length" not in headers
+    assert body == binary_payload
+
+
+def test_selective_gzip_streams_large_text_without_adding_content_length():
+    """Chunked text/plain StreamingResponse compresses without adding Content-Length."""
+    chunks = [f"line {i}: extracted document text payload\n".encode("utf-8") for i in range(40)]
+    raw_text = b"".join(chunks)
+    assert len(raw_text) > 500
+
+    async def stream_text(request):
+        return StreamingResponse(iter(chunks), media_type="text/plain")
+
+    inner = Starlette(routes=[Route("/stream-text", stream_text)])
+    wrapped = SelectiveGzipMiddleware(inner)
+
+    status, headers, body = _asgi_request(
+        wrapped,
+        "/stream-text",
+        headers=[(b"accept-encoding", b"gzip")],
+    )
+    assert status == 200
+    assert headers["content-encoding"] == "gzip"
+    assert "accept-encoding" in headers["vary"].lower()
+    assert "content-length" not in headers
+    assert len(body) < len(raw_text) * 0.5
+    assert gzip.decompress(body) == raw_text
+
+
+def test_health_endpoint_stays_uncompressed():
+    from app.main import app
+
+    status, headers, body = _asgi_request(
+        app,
+        "/health",
+        headers=[(b"accept-encoding", b"gzip, br")],
+    )
+    assert status == 200
+    assert "content-encoding" not in headers
+    assert len(body) <= 500
+    assert json.loads(body)["status"] == "ok"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_precompress_out_script_creates_smaller_sidecars_only(tmp_path):
+    script = REPO / "frontend" / "scripts" / "precompress-out.mjs"
+    assert script.is_file()
+
+    # Large compressible asset -> both .br and .gz created and >70% smaller.
+    large_html = tmp_path / "index.html"
+    large_html.write_text("<html><body>" + ("<section>YourPDF tool card</section>" * 200) + "</body></html>", encoding="utf-8")
+
+    # Small file (<= 512 bytes) -> skipped.
+    tiny_txt = tmp_path / "tiny.txt"
+    tiny_txt.write_text("small payload", encoding="utf-8")
+
+    # Non-compressible extension -> skipped.
+    png_file = tmp_path / "logo.png"
+    png_file.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 2048)
+
+    proc = subprocess.run(
+        ["node", str(script), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Pre-compressed 1 files" in proc.stdout
+
+    raw_size = large_html.stat().st_size
+    br_file = tmp_path / "index.html.br"
+    gz_file = tmp_path / "index.html.gz"
+    assert br_file.is_file()
+    assert gz_file.is_file()
+    assert br_file.stat().st_size < raw_size * 0.3
+    assert gz_file.stat().st_size < raw_size * 0.3
+
+    assert not (tmp_path / "tiny.txt.br").exists()
+    assert not (tmp_path / "tiny.txt.gz").exists()
+    assert not (tmp_path / "logo.png.br").exists()
+    assert not (tmp_path / "logo.png.gz").exists()
+

@@ -2,6 +2,7 @@
 
 import { AlertTriangle, Plus } from 'lucide-react'
 
+import FilePickerButton from '@/components/FilePickerButton'
 import AlertBanner from '@/components/tool/AlertBanner'
 import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
 import { MAX_BATCH_FILES, MAX_FILE_SIZE_MB } from '@/lib/limits'
@@ -69,28 +70,20 @@ export default function BatchWorkspace({
       <div className="grid min-w-0 grid-cols-1 items-start gap-4 sm:gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
         <div className="order-1 flex min-w-0 flex-col gap-4 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1">
           {settings}
-          <label
+          <FilePickerButton
+            accept={accept}
+            multiple
+            disabled={batchJob.isRunning}
             className={`inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-3 text-[12px] font-semibold transition-colors ${
               batchJob.isRunning
                 ? 'cursor-not-allowed opacity-50'
                 : 'cursor-pointer hover:bg-surface-2'
             }`}
+            onFilesSelected={(next) => batchJob.addFiles(next)}
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
             Add more files
-            <input
-              type="file"
-              accept={accept}
-              multiple
-              className="hidden"
-              disabled={batchJob.isRunning}
-              onChange={(event) => {
-                const next = Array.from(event.target.files ?? [])
-                if (next.length) batchJob.addFiles(next)
-                event.target.value = ''
-              }}
-            />
-          </label>
+          </FilePickerButton>
           <p className="text-center text-[10px] leading-relaxed text-muted">
             Settings apply to every file. {MAX_BATCH_FILES} files max, {MAX_FILE_SIZE_MB} MB each.
           </p>

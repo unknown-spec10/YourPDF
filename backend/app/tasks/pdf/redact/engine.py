@@ -11,6 +11,7 @@ import pymupdf
 
 from app.errors import DomainError
 from app.limits import validate_source_pages
+from app.pdf_signatures import has_digital_signature_pymupdf
 from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
 from app.tasks.pdf.redact import pii
 from app.tasks.pdf.textlayer import page_is_scanned
@@ -167,7 +168,8 @@ def apply_redactions(
     strip_metadata: bool,
     fill_color: str,
     max_pages: int = 300,
-) -> bytes:
+    output_path: str | None = None,
+) -> bytes | dict:
     try:
         fill = pii.parse_hex_color(fill_color)
     except ValueError as exc:
@@ -180,6 +182,7 @@ def apply_redactions(
 
     doc = _open_unlocked(input_path)
     try:
+        signatures_invalidated = has_digital_signature_pymupdf(doc, input_path)
         for page_index, items in pages.items():
             if page_index < 0 or page_index >= doc.page_count:
                 raise DomainError(f"Page {page_index + 1} is outside this document.")
@@ -215,6 +218,27 @@ def apply_redactions(
                 text=pymupdf.PDF_REDACT_TEXT_REMOVE,
             )
 
+            for annot in list(page.annots() or []):
+                try:
+                    if any(annot.rect.intersects(rect) for rect in rects):
+                        page.delete_annot(annot)
+                except Exception:
+                    logger.warning(
+                        "Could not delete an annotation on page %s", page_index + 1
+                    )
+
+            for link in list(page.get_links() or []):
+                try:
+                    link_rect = link.get("from")
+                    if link_rect is not None and any(
+                        pymupdf.Rect(link_rect).intersects(rect) for rect in rects
+                    ):
+                        page.delete_link(link)
+                except Exception:
+                    logger.warning(
+                        "Could not delete a link on page %s", page_index + 1
+                    )
+
             for widget in list(page.widgets()):
                 try:
                     if widget.rect.intersects(rects[0]) or any(
@@ -238,6 +262,16 @@ def apply_redactions(
                 reset_fields=False,
                 redactions=False,
             )
+
+        if output_path is not None:
+            doc.save(
+                output_path,
+                garbage=4,
+                deflate=True,
+                deflate_images=True,
+                clean=True,
+            )
+            return {"signatures_invalidated": signatures_invalidated}
 
         output = io.BytesIO()
         doc.save(

@@ -1,11 +1,13 @@
 'use client'
 
 import { useState } from 'react'
-import { ArrowDown, ArrowUp, FileImage, X } from 'lucide-react'
+import { FileImage } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import ReorderControls from '@/components/tool/ReorderControls'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrlMap } from '@/hooks/useObjectUrlMap'
+import { useOrderedList } from '@/hooks/useOrderedList'
 import { outputFileName } from '@/lib/filenames'
 import { buildMultiFileFormData, submitJob } from '@/lib/api'
 import { formatBytes, formatPages } from '@/lib/format'
@@ -16,40 +18,20 @@ const imagesToPdfSubmitter = (files: File[]) =>
   submitJob('/api/v1/images-to-pdf', buildMultiFileFormData(files))
 
 export default function ImagesToPdfPage() {
-  const [files, setFiles] = useState<File[]>([])
+  const {
+    entries: fileEntries,
+    items: files,
+    append: appendFiles,
+    moveUp: moveFileUp,
+    moveDown: moveFileDown,
+    remove: removeFile,
+    reset: resetFiles,
+  } = useOrderedList<File>()
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
-  const previewUrls = useObjectUrlMap(files, (file, index) => `${file.name}-${index}`)
+  const [formError, setFormError] = useState<string | null>(null)
+  const previewUrls = useObjectUrlMap(files, (_, index) => fileEntries[index]?.key ?? String(index))
 
   const job = useFileJob<File[]>(imagesToPdfSubmitter)
-
-  const handleRemove = (index: number) => {
-    setFiles((prev) => prev.filter((_, i) => i !== index))
-  }
-
-  const handleMoveUp = (index: number) => {
-    if (index === 0) return
-    setFiles((prev) => {
-      const copy = [...prev]
-      const temp = copy[index]
-      copy[index] = copy[index - 1]
-      copy[index - 1] = temp
-      return copy
-    })
-  }
-
-  const handleMoveDown = (index: number) => {
-    if (index === files.length - 1) return
-    setFiles((prev) => {
-      const copy = [...prev]
-      const temp = copy[index]
-      copy[index] = copy[index + 1]
-      copy[index + 1] = temp
-      return copy
-    })
-  }
-
-  const [formError, setFormError] = useState<string | null>(null)
-
 
   const handleSubmit = async () => {
     setFormError(null)
@@ -61,7 +43,8 @@ export default function ImagesToPdfPage() {
   }
 
   const handleReset = () => {
-    setFiles([])
+    resetFiles()
+    setFormError(null)
     job.reset()
   }
 
@@ -75,7 +58,7 @@ export default function ImagesToPdfPage() {
         replaceAccept=".png,.jpg,.jpeg,image/png,image/jpeg"
         dropzoneText="Drop your PNG or JPG images here"
         files={files}
-        onFilesAccepted={(next) => setFiles((prev) => [...prev, ...next])}
+        onFilesAccepted={appendFiles}
         onReset={handleReset}
         onRetry={job.reset}
         fileMeta={`top is page one · ${MAX_TOTAL_UPLOAD_MB} MB total`}
@@ -101,8 +84,7 @@ export default function ImagesToPdfPage() {
           children: (
             <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[420px] max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden">
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
-                {files.map((file, index) => {
-                  const key = `${file.name}-${index}`
+                {fileEntries.map(({ key, item: file }, index) => {
                   const url = previewUrls[key]
                   return (
                     <div
@@ -130,34 +112,18 @@ export default function ImagesToPdfPage() {
                         <p className="truncate text-[10px] font-semibold text-muted">{file.name}</p>
                         <p className="font-mono text-[10px] tabular-nums text-muted">{formatBytes(file.size)}</p>
                       </div>
-                      <div className="mt-1.5 flex items-center justify-center gap-1">
-                        <button
-                          onClick={() => handleMoveUp(index)}
-                          disabled={index === 0}
-                          className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:bg-surface hover:text-foreground transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                          title="Move Up"
-                          aria-label={`Move ${file.name} up`}
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          onClick={() => handleMoveDown(index)}
-                          disabled={index === files.length - 1}
-                          className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:bg-surface hover:text-foreground transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                          title="Move Down"
-                          aria-label={`Move ${file.name} down`}
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          onClick={() => handleRemove(index)}
-                          className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-danger hover:bg-danger-subtle transition-all cursor-pointer"
-                          title="Delete"
-                          aria-label={`Remove ${file.name}`}
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                      <ReorderControls
+                        index={index}
+                        count={fileEntries.length}
+                        onMoveUp={() => moveFileUp(index)}
+                        onMoveDown={() => moveFileDown(index)}
+                        onRemove={() => removeFile(index)}
+                        moveUpLabel={`Move ${file.name} up`}
+                        moveDownLabel={`Move ${file.name} down`}
+                        removeLabel={`Remove ${file.name}`}
+                        removeTitle="Remove image"
+                        className="mt-1.5 justify-center"
+                      />
                     </div>
                   )
                 })}

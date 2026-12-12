@@ -22,6 +22,8 @@ export const MAX_IMAGE_DIMENSION = 8000
 /** Target-size compression range, mirrored from backend/app/limits.py. */
 export const TARGET_KB_MIN = 10
 export const TARGET_KB_MAX = 20480
+/** Maximum number of custom split ranges per request, mirrored from backend/app/limits.py. */
+export const MAX_SPLIT_RANGES = 200
 /** Heavy tools (OCR, PDF→Markdown, LibreOffice, WeasyPrint) keep two workers. */
 export const BATCH_CONCURRENCY = 2
 /** Compress/Rotate/Protect/Watermark are cheap enough for three. */

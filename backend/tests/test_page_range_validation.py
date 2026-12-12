@@ -5,7 +5,12 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 
 from app.errors import InvalidRequest
-from app.tasks.pdf.pages_spec import parse_page_selection
+from app.tasks.pdf import pages_spec as pages_spec_mod
+from app.tasks.pdf.pages_spec import (
+    _parse_merge_pages_spec,
+    _parse_watermark_pages,
+    parse_page_selection,
+)
 
 
 def _make_pdf_bytes(pages: int = 1) -> bytes:
@@ -126,3 +131,271 @@ def test_parse_page_selection_all_and_open_ended():
     assert parse_page_selection("ALL", 3) == [0, 1, 2]
     assert parse_page_selection("2-", 4) == [1, 2, 3]
     assert parse_page_selection("2, 2, 1", 3) == [1, 1, 0]
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected_detail"),
+    [
+        (
+            None,
+            "Invalid pages specification: must be a string like '1-3, 5' or 'all'.",
+        ),
+        (
+            "",
+            "Invalid pages specification: no pages selected. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "   ",
+            "Invalid pages specification: no pages selected. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            ", ,",
+            "Invalid pages specification ', ,': no pages selected. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "1-2-3",
+            "Invalid pages specification '1-2-3': could not parse range '1-2-3'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "1-x",
+            "Invalid pages specification '1-x': could not parse range '1-x'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "0-2",
+            "Invalid pages specification '0-2': page numbers must be >= 1.",
+        ),
+        (
+            "3-1",
+            "Invalid pages specification '3-1': start page 3 exceeds end page 1 in range '3-1'.",
+        ),
+        (
+            "1-4",
+            "Page 4 out of range: file has 3 pages.",
+        ),
+        (
+            "abc",
+            "Invalid pages specification 'abc': could not parse 'abc'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "0",
+            "Invalid pages specification '0': page numbers must be >= 1.",
+        ),
+        (
+            "9",
+            "Page 9 out of range: file has 3 pages.",
+        ),
+        (
+            "-2",
+            "Invalid pages specification '-2': could not parse '-2'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "-",
+            "Invalid pages specification '-': could not parse '-'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "--",
+            "Invalid pages specification '--': could not parse '--'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+    ],
+)
+def test_parse_page_selection_exact_error_details(spec, expected_detail):
+    with pytest.raises(InvalidRequest) as exc_info:
+        parse_page_selection(spec, 3)
+    assert exc_info.value.http_status == 400
+    assert exc_info.value.detail == expected_detail
+
+
+def test_parse_merge_pages_spec_valid_and_open_start():
+    assert _parse_merge_pages_spec("ALL", 3, 0) == [0, 1, 2]
+    assert _parse_merge_pages_spec("2-", 4, 1) == [1, 2, 3]
+    assert _parse_merge_pages_spec("-2", 4, 0) == [0, 1]
+    assert _parse_merge_pages_spec("2, 2, 1", 3, 2) == [1, 1, 0]
+
+
+@pytest.mark.parametrize("file_index", [0, 2])
+@pytest.mark.parametrize(
+    ("spec", "expected_template"),
+    [
+        (
+            123,
+            "Invalid pages specification for file index {i}: "
+            "must be a string like '1-3, 5' or 'all'.",
+        ),
+        (
+            "",
+            "Invalid pages specification for file index {i}: pages string must not be empty.",
+        ),
+        (
+            "   ",
+            "Invalid pages specification for file index {i}: pages string must not be empty.",
+        ),
+        (
+            ", ,",
+            "Invalid pages specification ', ,' for file index {i}: no pages selected. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "-",
+            "Invalid pages specification '-' for file index {i}: could not parse range '-'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "--",
+            "Invalid pages specification '--' for file index {i}: could not parse range '--'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "1-2-3",
+            "Invalid pages specification '1-2-3' for file index {i}: could not parse range '1-2-3'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "1-x",
+            "Invalid pages specification '1-x' for file index {i}: could not parse range '1-x'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "0-2",
+            "Invalid pages specification '0-2' for file index {i}: page numbers must be >= 1.",
+        ),
+        (
+            "3-1",
+            "Invalid pages specification '3-1' for file index {i}: "
+            "start page 3 exceeds end page 1 in range '3-1'.",
+        ),
+        (
+            "1-4",
+            "Page 4 out of range for file index {i}: file has 3 pages.",
+        ),
+        (
+            "abc",
+            "Invalid pages specification 'abc' for file index {i}: could not parse 'abc'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "0",
+            "Invalid pages specification '0' for file index {i}: page numbers must be >= 1.",
+        ),
+        (
+            "9",
+            "Page 9 out of range for file index {i}: file has 3 pages.",
+        ),
+    ],
+)
+def test_parse_merge_pages_spec_exact_error_details(file_index, spec, expected_template):
+    with pytest.raises(InvalidRequest) as exc_info:
+        _parse_merge_pages_spec(spec, 3, file_index)
+    assert exc_info.value.http_status == 400
+    assert exc_info.value.detail == expected_template.format(i=file_index)
+
+
+def test_parse_watermark_pages_valid_and_open_start():
+    assert _parse_watermark_pages("ALL", 3) == [0, 1, 2]
+    assert _parse_watermark_pages("2-", 4) == [1, 2, 3]
+    assert _parse_watermark_pages("-2", 4) == [0, 1]
+    assert _parse_watermark_pages("2, 2, 1", 3) == [1, 1, 0]
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected_detail"),
+    [
+        (
+            None,
+            "Invalid pages specification: must be a string like '1-3, 5' or 'all'.",
+        ),
+        (
+            "",
+            "Invalid pages specification: no pages selected. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "   ",
+            "Invalid pages specification: no pages selected. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            ", ,",
+            "Invalid pages specification ', ,': no pages selected. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "-",
+            "Invalid pages specification '-': could not parse range '-'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "--",
+            "Invalid pages specification '--': could not parse range '--'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "1-2-3",
+            "Invalid pages specification '1-2-3': could not parse range '1-2-3'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "1-x",
+            "Invalid pages specification '1-x': could not parse range '1-x'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "0-2",
+            "Invalid pages specification '0-2': page numbers must be >= 1.",
+        ),
+        (
+            "3-1",
+            "Invalid pages specification '3-1': start page 3 exceeds end page 1 in range '3-1'.",
+        ),
+        (
+            "1-4",
+            "Page 4 out of range: file has 3 pages.",
+        ),
+        (
+            "abc",
+            "Invalid pages specification 'abc': could not parse 'abc'. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        ),
+        (
+            "0",
+            "Invalid pages specification '0': page numbers must be >= 1.",
+        ),
+        (
+            "9",
+            "Page 9 out of range: file has 3 pages.",
+        ),
+    ],
+)
+def test_parse_watermark_pages_exact_error_details(spec, expected_detail):
+    with pytest.raises(InvalidRequest) as exc_info:
+        _parse_watermark_pages(spec, 3)
+    assert exc_info.value.http_status == 400
+    assert exc_info.value.detail == expected_detail
+
+
+def test_source_page_cap_enforcement_across_parsers(monkeypatch):
+    monkeypatch.setattr(pages_spec_mod, "source_page_cap", lambda: 3)
+
+    # parse_page_selection and _parse_watermark_pages enforce source_page_cap()
+    for parser in (parse_page_selection, _parse_watermark_pages):
+        assert parser("1, 2, 3", 5) == [0, 1, 2]
+        # "all" returns early before source_page_cap()
+        assert parser("all", 5) == [0, 1, 2, 3, 4]
+        with pytest.raises(InvalidRequest) as exc_info:
+            parser("1, 1, 1, 1", 5)
+        assert exc_info.value.http_status == 400
+        assert (
+            exc_info.value.detail
+            == "This selection names 4 pages in total; the limit is 3 per request."
+        )
+
+    # _parse_merge_pages_spec does not enforce source_page_cap()
+    assert _parse_merge_pages_spec("1, 1, 1, 1", 5, 0) == [0, 0, 0, 0]

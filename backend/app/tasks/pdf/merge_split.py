@@ -17,14 +17,6 @@ from collections.abc import Iterator
 
 from pypdf import PdfReader, PdfWriter
 
-from app.tasks.common import (
-    FileArtifact,
-    cleanup_paths,
-    ensure_tmp_dir,
-    resolve_path,
-    resolve_paths,
-)
-
 from app.errors import InvalidRequest
 from app.limits import (
     MAX_MERGE_PLAN_PAGES,
@@ -34,15 +26,23 @@ from app.limits import (
     validate_source_pages,
 )
 from app.pdf_signatures import has_digital_signature_reader
-
+from app.tasks.common import (
+    FileArtifact,
+    cleanup_paths,
+    ensure_tmp_dir,
+    output_filename as output_name,
+    resolve_path,
+    resolve_paths,
+)
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
-from app.tasks.pdf.pages_spec import parse_page_selection, parse_split_ranges
-from app.tasks.pdf.pages_spec import _parse_merge_pages_spec
-from app.tasks.pdf.pages_spec import _parse_merge_plan
-from app.tasks.common import output_filename as output_name
+from app.tasks.pdf.pages_spec import (
+    _parse_merge_pages_spec,
+    _parse_merge_plan,
+    parse_page_selection,
+    parse_split_ranges,
+)
+
 logger = logging.getLogger(__name__)
-
-
 
 
 def merge_pdfs_task(
@@ -163,6 +163,7 @@ def merge_pdfs_task(
         cleanup_paths(*resolved_paths)
         if not keep_output:
             cleanup_paths(output_path)
+
 
 def _serialize_pdf_pages(reader: PdfReader, page_indices: list[int]) -> bytes:
     """Serialize the selected zero-based pages from ``reader`` into PDF bytes."""
@@ -352,6 +353,7 @@ def split_pdf_task(
                 _write_pdf_pages(reader, merged_pages, output_path)
                 download_name = output_name("split", original_filename, extension=".pdf")
             else:
+
                 def _range_chunks() -> Iterator[tuple[str, bytes]]:
                     for idx, (label, indices) in enumerate(parsed_ranges, start=1):
                         entry = (

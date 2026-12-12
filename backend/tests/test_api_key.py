@@ -1,4 +1,5 @@
 """Optional API key auth: disabled-by-default open access + enforced when set."""
+
 import io
 
 from fastapi.testclient import TestClient
@@ -39,13 +40,9 @@ def test_missing_key_rejected_when_configured(monkeypatch):
 def test_correct_key_accepted_wrong_key_rejected(monkeypatch):
     monkeypatch.setattr(settings, "api_key", "test-secret")
     with TestClient(main.app) as authed:
-        bad = authed.post(
-            "/api/pdf-info", files=_pdf_file(), headers={"X-API-Key": "wrong"}
-        )
+        bad = authed.post("/api/pdf-info", files=_pdf_file(), headers={"X-API-Key": "wrong"})
         assert bad.status_code == 401
-        good = authed.post(
-            "/api/pdf-info", files=_pdf_file(), headers={"X-API-Key": "test-secret"}
-        )
+        good = authed.post("/api/pdf-info", files=_pdf_file(), headers={"X-API-Key": "test-secret"})
         assert good.status_code == 200
         assert good.json()["num_pages"] == 1
 

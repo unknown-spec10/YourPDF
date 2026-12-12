@@ -1,4 +1,5 @@
 """SVG input support for POST /image/convert."""
+
 import io
 
 from PIL import Image
@@ -92,9 +93,7 @@ def _parse_svg(body: bytes):
 
 
 def test_png_to_svg_wrapper(client):
-    r = client.post(
-        "/api/image/convert", files=_png_file(), data={"target_format": "svg"}
-    )
+    r = client.post("/api/image/convert", files=_png_file(), data={"target_format": "svg"})
     assert r.status_code == 200
     assert r.headers["content-type"] == "image/svg+xml"
     root = _parse_svg(r.content)

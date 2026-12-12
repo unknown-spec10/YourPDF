@@ -22,7 +22,6 @@ from app.limits import (
     source_page_cap,
 )
 
-
 logger = logging.getLogger(__name__)
 
 _PAGE_NUMBER_RE = re.compile(r"[0-9]+")
@@ -190,8 +189,7 @@ def parse_page_selection(pages: str, total_pages: int) -> list[int]:
         allow_open_start=False,
         max_pages=cap if cap > 0 else None,
         over_cap_detail=(
-            f"This selection exceeds the limit of {cap} pages per request "
-            f"(the limit is {cap})."
+            f"This selection exceeds the limit of {cap} pages per request (the limit is {cap})."
         ),
     )
 
@@ -430,8 +428,7 @@ def _parse_watermark_pages(pages: str, total_pages: int) -> list[int]:
         allow_open_start=True,
         max_pages=cap if cap > 0 else None,
         over_cap_detail=(
-            f"This selection exceeds the limit of {cap} pages per request "
-            f"(the limit is {cap})."
+            f"This selection exceeds the limit of {cap} pages per request (the limit is {cap})."
         ),
     )
 

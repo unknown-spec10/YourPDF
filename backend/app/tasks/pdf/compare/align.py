@@ -159,9 +159,7 @@ def _rects_for_tokens(
 
     rects: list[list[float]] = []
     for item in merged:
-        rect = _normalized_rect(
-            item["x0"], item["y0"], item["x1"], item["y1"], width, height
-        )
+        rect = _normalized_rect(item["x0"], item["y0"], item["x1"], item["y1"], width, height)
         if rect is not None:
             rects.append(rect)
     return rects
@@ -194,14 +192,10 @@ def diff_words(
             continue
         if tag in {"replace", "delete"}:
             removed += max(0, i2 - i1)
-            diffs_a.extend(
-                _rects_for_tokens(words_a[i1:i2], width_a, height_a)
-            )
+            diffs_a.extend(_rects_for_tokens(words_a[i1:i2], width_a, height_a))
         if tag in {"replace", "insert"}:
             added += max(0, j2 - j1)
-            diffs_b.extend(
-                _rects_for_tokens(words_b[j1:j2], width_b, height_b)
-            )
+            diffs_b.extend(_rects_for_tokens(words_b[j1:j2], width_b, height_b))
 
     return {
         "diffs_a": diffs_a,

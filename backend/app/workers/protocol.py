@@ -43,9 +43,7 @@ DEFAULT_MEMORY_LIMIT_MB = 0
 Handler = Callable[[dict, Path], dict]
 
 
-def memory_limit_mb(
-    raw: str | None, default_mb: int = DEFAULT_MEMORY_LIMIT_MB
-) -> int | None:
+def memory_limit_mb(raw: str | None, default_mb: int = DEFAULT_MEMORY_LIMIT_MB) -> int | None:
     """Parse the cap. Empty, `0`, a negative number or nonsense all mean "no cap"."""
     text = (raw if raw is not None else str(default_mb)).strip()
     if not text:
@@ -215,7 +213,9 @@ def _open_control_channel(args: argparse.Namespace):
         writer = sock.makefile("w", encoding="utf-8", buffering=1)
         return reader, writer, sock
 
-    raise ValueError("Persistent loop mode requires --control-in-fd/--control-out-fd or --control-port.")
+    raise ValueError(
+        "Persistent loop mode requires --control-in-fd/--control-out-fd or --control-port."
+    )
 
 
 def _serve_loop(handler: Handler, args: argparse.Namespace) -> int:

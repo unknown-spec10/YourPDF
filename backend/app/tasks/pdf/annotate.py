@@ -8,31 +8,29 @@ back as a ``Response``. ``extract_text`` is the exception: with
 with JSON.
 """
 
-from collections import OrderedDict
 import io
 import logging
 import math
 import os
 import re
 import uuid
+from collections import OrderedDict
+
+from pypdf import PdfReader, PdfWriter, Transformation
 
 from app.errors import DomainError, InvalidRequest
 from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_reader
-from pypdf import PdfReader, PdfWriter, Transformation
-
 from app.tasks.common import (
     FileArtifact,
     cleanup_paths,
+    output_filename as output_name,
     resolve_path,
 )
-
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.pages_spec import _parse_watermark_pages
-from app.tasks.common import output_filename as output_name
+
 logger = logging.getLogger(__name__)
-
-
 
 
 # Fraction of the page kept clear around the rotated text box.
@@ -118,7 +116,9 @@ def _resolve_watermark_coords(
     return x, y
 
 
-def _tile_centers(width: float, height: float, cols: int = 3, rows: int = 3) -> list[tuple[float, float]]:
+def _tile_centers(
+    width: float, height: float, cols: int = 3, rows: int = 3
+) -> list[tuple[float, float]]:
     """Return evenly spaced grid centers for mosaic tiling."""
     cell_w = width / cols
     cell_h = height / rows
@@ -229,6 +229,7 @@ def create_watermark_pdf(
             c.restoreState()
 
     c.save()
+
 
 PAGE_NUMBER_POSITIONS = frozenset(
     {"bottom-left", "bottom-center", "bottom-right", "top-left", "top-center", "top-right"}
@@ -365,6 +366,7 @@ def create_page_number_pdf(
     )
     c.save()
 
+
 def watermark_pdf_task(
     file_path: str,
     text: str = "",
@@ -404,7 +406,9 @@ def watermark_pdf_task(
         image_size: tuple[int, int] | None = None
         if resolved_image_path is not None:
             if not os.path.exists(resolved_image_path):
-                raise InvalidRequest(status_code=400, detail="Watermark image is invalid or unreadable.")
+                raise InvalidRequest(
+                    status_code=400, detail="Watermark image is invalid or unreadable."
+                )
             try:
                 from PIL import Image as PILImage, ImageOps as PILImageOps
 
@@ -440,13 +444,17 @@ def watermark_pdf_task(
             except DomainError:
                 raise
             except Exception:
-                raise InvalidRequest(status_code=400, detail="Watermark image is invalid or unreadable.")
+                raise InvalidRequest(
+                    status_code=400, detail="Watermark image is invalid or unreadable."
+                )
 
         reader = PdfReader(file_path)
         # pypdf raises deep inside page access for encrypted input, which surfaced as an opaque
         # 500 instead of telling the user to unlock the file first.
         if reader.is_encrypted:
-            raise InvalidRequest("This PDF is password-protected. Unlock it first, then watermark it.")
+            raise InvalidRequest(
+                "This PDF is password-protected. Unlock it first, then watermark it."
+            )
 
         signatures_invalidated = has_digital_signature_reader(reader, file_path)
         total_pages = len(reader.pages)
@@ -510,17 +518,15 @@ def watermark_pdf_task(
                     corners = ((0, 0), (disp_w, 0), (disp_w, disp_h), (0, disp_h))
                     xs = [x * cos_a - y * sin_a for x, y in corners]
                     ys = [x * sin_a + y * cos_a for x, y in corners]
-                    transform = Transformation().rotate(rotation_deg).translate(
-                        x0 - min(xs), y0 - min(ys)
+                    transform = (
+                        Transformation().rotate(rotation_deg).translate(x0 - min(xs), y0 - min(ys))
                     )
                     out_page.merge_transformed_page(overlay_page, transform, over=merge_over)
 
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        download_name = output_name(
-            "watermarked", original_filename, extension=".pdf"
-        )
+        download_name = output_name("watermarked", original_filename, extension=".pdf")
         keep_output = True
         return FileArtifact(
             path=output_path,
@@ -535,6 +541,7 @@ def watermark_pdf_task(
         cleanup_paths(*(p for p in (file_path, resolved_image_path) if p))
         if not keep_output:
             cleanup_paths(output_path)
+
 
 MAX_SIGN_PLACEMENTS = 100
 MAX_SIGN_ASSETS = 10
@@ -662,9 +669,7 @@ def validate_sign_placements(
                 )
             font_size = _finite_float(item.get("font_size", 12.0), f"placement #{i + 1} font_size")
             if not (6.0 <= font_size <= 72.0):
-                raise InvalidRequest(
-                    f"Placement #{i + 1} font_size must be between 6 and 72."
-                )
+                raise InvalidRequest(f"Placement #{i + 1} font_size must be between 6 and 72.")
             entry["text"] = text
             entry["font_size"] = font_size
         elif field_type == "checkmark":
@@ -801,9 +806,7 @@ def sign_pdf_task(
             )
 
             # Decode only referenced assets once.
-            referenced_assets = {
-                p["asset_index"] for p in validated if "asset_index" in p
-            }
+            referenced_assets = {p["asset_index"] for p in validated if "asset_index" in p}
             decoded_assets: dict[int, tuple[bytes, int, int]] = {}
             for asset_idx in referenced_assets:
                 path = resolved_asset_paths[asset_idx]
@@ -909,7 +912,9 @@ def sign_pdf_task(
 
         # Legacy single-signature path
         if not resolved_sig_path or not os.path.exists(resolved_sig_path):
-            raise InvalidRequest(status_code=400, detail="Signature image is invalid or unreadable.")
+            raise InvalidRequest(
+                status_code=400, detail="Signature image is invalid or unreadable."
+            )
 
         # Defensive range checks (router enforces the same).
         if not (0 <= float(cx) <= 100):
@@ -917,16 +922,27 @@ def sign_pdf_task(
         if not (0 <= float(cy) <= 100):
             raise InvalidRequest(status_code=400, detail="Invalid cy. Must be between 0 and 100.")
         if not (0 < float(width) <= 100):
-            raise InvalidRequest(status_code=400, detail="Invalid width. Must be between 0 and 100, excluding 0.")
+            raise InvalidRequest(
+                status_code=400, detail="Invalid width. Must be between 0 and 100, excluding 0."
+            )
         if not (-360 <= float(rotation) <= 360):
-            raise InvalidRequest(status_code=400, detail="Invalid rotation angle. Must be between -360 and 360 degrees.")
+            raise InvalidRequest(
+                status_code=400,
+                detail="Invalid rotation angle. Must be between -360 and 360 degrees.",
+            )
         if date_position not in ("below", "above"):
-            raise InvalidRequest(status_code=400, detail="Invalid date_position. Must be 'below' or 'above'.")
+            raise InvalidRequest(
+                status_code=400, detail="Invalid date_position. Must be 'below' or 'above'."
+            )
         if not (6 <= float(date_size) <= 40):
-            raise InvalidRequest(status_code=400, detail="Invalid date_size. Must be between 6 and 40.")
+            raise InvalidRequest(
+                status_code=400, detail="Invalid date_size. Must be between 6 and 40."
+            )
         _date_text = (date_text or "").strip()
         if len(_date_text) > 100:
-            raise InvalidRequest(status_code=400, detail="Date text is too long (max 100 characters).")
+            raise InvalidRequest(
+                status_code=400, detail="Date text is too long (max 100 characters)."
+            )
         if not _date_text:
             _date_text = _format_sign_date(datetime.now())
 
@@ -1037,6 +1053,7 @@ def sign_pdf_task(
         if not keep_output:
             cleanup_paths(output_path)
 
+
 def add_page_numbers_task(
     file_path: str,
     position: str = "bottom-center",
@@ -1092,8 +1109,7 @@ def add_page_numbers_task(
             )
 
         number_by_index = {
-            page_idx: start_number + seq_idx
-            for seq_idx, page_idx in enumerate(target_indices)
+            page_idx: start_number + seq_idx for seq_idx, page_idx in enumerate(target_indices)
         }
         numbered_total = start_number + len(target_indices) - 1
 
@@ -1152,17 +1168,15 @@ def add_page_numbers_task(
                 corners = ((0, 0), (disp_w, 0), (disp_w, disp_h), (0, disp_h))
                 xs = [x * cos_a - y * sin_a for x, y in corners]
                 ys = [x * sin_a + y * cos_a for x, y in corners]
-                transform = Transformation().rotate(rotation_deg).translate(
-                    x0 - min(xs), y0 - min(ys)
+                transform = (
+                    Transformation().rotate(rotation_deg).translate(x0 - min(xs), y0 - min(ys))
                 )
                 out_page.merge_transformed_page(overlay_page, transform)
 
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        download_name = output_name(
-            "numbered", original_filename, extension=".pdf"
-        )
+        download_name = output_name("numbered", original_filename, extension=".pdf")
         keep_output = True
         return FileArtifact(
             path=output_path,

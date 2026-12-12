@@ -180,13 +180,16 @@ def _find_normalized(
     normalized, index_map = normalize_with_map(text, drop)
     found: list[tuple[int, int]] = []
     for match in pattern.finditer(normalized):
-        value = normalized[match.start():match.end()]
+        value = normalized[match.start() : match.end()]
         if not validate(value):
             continue
         original_start = index_map[match.start()]
         original_end = index_map[match.end() - 1] + 1
         found.append(
-            (original_start, _trim_at_line_break(text, original_start, original_end, drop, validate))
+            (
+                original_start,
+                _trim_at_line_break(text, original_start, original_end, drop, validate),
+            )
         )
         if limit and len(found) >= limit:
             break
@@ -341,7 +344,7 @@ def parse_hex_color(value: str) -> tuple[float, float, float]:
         text = "#" + "".join(char * 2 for char in text[1:])
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", text):
         raise ValueError("fill_color must be a hex color such as #000000.")
-    return tuple(int(text[index:index + 2], 16) / 255.0 for index in (1, 3, 5))
+    return tuple(int(text[index : index + 2], 16) / 255.0 for index in (1, 3, 5))
 
 
 def mask_preview(category: str, value: str) -> str:

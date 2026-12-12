@@ -79,8 +79,6 @@ def parse_redactions(raw: str) -> list[dict]:
         if not all(math.isfinite(value) for value in (x0, y0, x1, y1)):
             raise InvalidRequest(f"redactions[{index}] coordinates must be finite.")
         if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
-            raise InvalidRequest(
-                f"redactions[{index}] must be normalized 0-1 with x0<x1, y0<y1."
-            )
+            raise InvalidRequest(f"redactions[{index}] must be normalized 0-1 with x0<x1, y0<y1.")
         parsed.append({"page": page, "x0": x0, "y0": y0, "x1": x1, "y1": y1})
     return parsed

@@ -132,6 +132,7 @@ def weasyprint_available() -> bool:
                     except OSError:
                         pass
         import weasyprint  # noqa: F401
+
         return True
     except Exception:
         return False
@@ -233,15 +234,28 @@ def build_cases(pdf: bytes) -> list[Case]:
     big_pdf = make_pdf(150)
     big_pdf_file = [("file", "big.pdf", big_pdf, PDF)]
     docx_file = [("file", "sample.docx", load("sample.docx"), DOCX)]
-    docx_pair = [("files", "a.docx", load("sample.docx"), DOCX), ("files", "b.docx", load("sample2.docx"), DOCX)]
+    docx_pair = [
+        ("files", "a.docx", load("sample.docx"), DOCX),
+        ("files", "b.docx", load("sample2.docx"), DOCX),
+    ]
     pptx_file = [("file", "sample.pptx", load("sample.pptx"), PPTX)]
-    pptx_pair = [("files", "a.pptx", load("sample.pptx"), PPTX), ("files", "b.pptx", load("sample2.pptx"), PPTX)]
+    pptx_pair = [
+        ("files", "a.pptx", load("sample.pptx"), PPTX),
+        ("files", "b.pptx", load("sample2.pptx"), PPTX),
+    ]
     jpg_file = [("file", "sample.jpg", load("sample.jpg"), JPG)]
     png_file = [("file", "sample.png", load("sample.png"), PNG)]
 
     return [
         # --- PDF ---
-        Case("pdf/compress", "/api/v1/compress", pdf_file, {"quality": "medium"}, expect_type=PDF, requires=("gs",)),
+        Case(
+            "pdf/compress",
+            "/api/v1/compress",
+            pdf_file,
+            {"quality": "medium"},
+            expect_type=PDF,
+            requires=("gs",),
+        ),
         Case(
             "pdf/compress(target)",
             "/api/v1/compress",
@@ -261,9 +275,26 @@ def build_cases(pdf: bytes) -> list[Case]:
             expect_type="image/png",
             requires=("poppler",),
         ),
-        Case("pdf/images-to-pdf", "/api/v1/images-to-pdf", [("files", "a.png", load("sample.png"), PNG)], expect_type=PDF),
-        Case("pdf/extract-text", "/api/v1/extract-text", pdf_file, {"export_txt": "false"}, expect_type="application/json"),
-        Case("pdf/extract-text(txt)", "/api/v1/extract-text", pdf_file, {"export_txt": "true"}, expect_type="text/plain"),
+        Case(
+            "pdf/images-to-pdf",
+            "/api/v1/images-to-pdf",
+            [("files", "a.png", load("sample.png"), PNG)],
+            expect_type=PDF,
+        ),
+        Case(
+            "pdf/extract-text",
+            "/api/v1/extract-text",
+            pdf_file,
+            {"export_txt": "false"},
+            expect_type="application/json",
+        ),
+        Case(
+            "pdf/extract-text(txt)",
+            "/api/v1/extract-text",
+            pdf_file,
+            {"export_txt": "true"},
+            expect_type="text/plain",
+        ),
         Case(
             "pdf/pdf-to-markdown",
             "/api/v1/pdf-to-markdown",
@@ -283,9 +314,9 @@ def build_cases(pdf: bytes) -> list[Case]:
             "/api/v1/redact/apply",
             pdf_file,
             {
-                "redactions": json.dumps([
-                    {"page": 0, "x0": 0.05, "y0": 0.05, "x1": 0.95, "y1": 0.95}
-                ]),
+                "redactions": json.dumps(
+                    [{"page": 0, "x0": 0.05, "y0": 0.05, "x1": 0.95, "y1": 0.95}]
+                ),
                 "strip_metadata": "true",
                 "fill_color": "#000000",
             },
@@ -310,11 +341,13 @@ def build_cases(pdf: bytes) -> list[Case]:
             "/api/v1/workflow/run",
             pdf_pair,
             {
-                "steps": json.dumps([
-                    {"tool": "merge", "options": {}},
-                    {"tool": "compress", "options": {"level": "medium"}},
-                    {"tool": "page_numbers", "options": {"position": "bottom-center"}},
-                ])
+                "steps": json.dumps(
+                    [
+                        {"tool": "merge", "options": {}},
+                        {"tool": "compress", "options": {"level": "medium"}},
+                        {"tool": "page_numbers", "options": {"position": "bottom-center"}},
+                    ]
+                )
             },
             expect_type=PDF,
             requires=("gs",),
@@ -355,14 +388,29 @@ def build_cases(pdf: bytes) -> list[Case]:
             expect_type="wordprocessingml",
             requires=("ocrmypdf", "tesseract", "tess_eng"),
         ),
-        Case("pdf/docx-to-pdf", "/api/v1/docx-to-pdf", docx_file, expect_type=PDF, requires=("soffice",)),
+        Case(
+            "pdf/docx-to-pdf",
+            "/api/v1/docx-to-pdf",
+            docx_file,
+            expect_type=PDF,
+            requires=("soffice",),
+        ),
         Case("pdf/rotate", "/api/v1/rotate", pdf_file, {"rotation": "90"}, expect_type=PDF),
-        Case("pdf/organize", "/api/v1/organize", pdf_file, {"page_order": "3,1,2"}, expect_type=PDF),
+        Case(
+            "pdf/organize", "/api/v1/organize", pdf_file, {"page_order": "3,1,2"}, expect_type=PDF
+        ),
         Case(
             "pdf/watermark",
             "/api/v1/watermark",
             pdf_file,
-            {"text": "CONFIDENTIAL", "color": "gray", "opacity": "0.3", "rotation": "45", "font_size": "48", "pages": "all"},
+            {
+                "text": "CONFIDENTIAL",
+                "color": "gray",
+                "opacity": "0.3",
+                "rotation": "45",
+                "font_size": "48",
+                "pages": "all",
+            },
             expect_type=PDF,
         ),
         Case(
@@ -382,18 +430,78 @@ def build_cases(pdf: bytes) -> list[Case]:
             },
             expect_type=PDF,
         ),
-        Case("pdf/add-page-numbers", "/api/v1/add-page-numbers", pdf_file, {"position": "bottom-center"}, expect_type=PDF),
-        Case("pdf/ocr", "/api/v1/ocr", scanned_pdf_file, {"language": "eng"}, expect_type=PDF, requires=("ocrmypdf", "tesseract", "gs", "tess_eng")),
-        Case("pdf/ocr (clean scan)", "/api/v1/ocr", scanned_pdf_file, {"language": "eng", "preprocess": "true"}, expect_type=PDF, requires=("ocrmypdf", "tesseract", "gs", "tess_eng")),
-        Case("pdf/ocr (eng+hin)", "/api/v1/ocr", scanned_pdf_file, {"language": "eng+hin"}, expect_type=PDF, requires=("ocrmypdf", "tesseract", "gs", "tess_eng", "tess_hin")),
-        Case("pdf/ocr (eng+ben)", "/api/v1/ocr", scanned_pdf_file, {"language": "eng+ben"}, expect_type=PDF, requires=("ocrmypdf", "tesseract", "gs", "tess_eng", "tess_ben")),
+        Case(
+            "pdf/add-page-numbers",
+            "/api/v1/add-page-numbers",
+            pdf_file,
+            {"position": "bottom-center"},
+            expect_type=PDF,
+        ),
+        Case(
+            "pdf/ocr",
+            "/api/v1/ocr",
+            scanned_pdf_file,
+            {"language": "eng"},
+            expect_type=PDF,
+            requires=("ocrmypdf", "tesseract", "gs", "tess_eng"),
+        ),
+        Case(
+            "pdf/ocr (clean scan)",
+            "/api/v1/ocr",
+            scanned_pdf_file,
+            {"language": "eng", "preprocess": "true"},
+            expect_type=PDF,
+            requires=("ocrmypdf", "tesseract", "gs", "tess_eng"),
+        ),
+        Case(
+            "pdf/ocr (eng+hin)",
+            "/api/v1/ocr",
+            scanned_pdf_file,
+            {"language": "eng+hin"},
+            expect_type=PDF,
+            requires=("ocrmypdf", "tesseract", "gs", "tess_eng", "tess_hin"),
+        ),
+        Case(
+            "pdf/ocr (eng+ben)",
+            "/api/v1/ocr",
+            scanned_pdf_file,
+            {"language": "eng+ben"},
+            expect_type=PDF,
+            requires=("ocrmypdf", "tesseract", "gs", "tess_eng", "tess_ben"),
+        ),
         Case("pdf/pdf-info", "/api/v1/pdf-info", pdf_file, expect_type="application/json"),
         # --- image ---
-        Case("image/compress", "/api/v1/image/compress", jpg_file, {"quality": "75"}, expect_type="image/"),
-        Case("image/resize", "/api/v1/image/resize", jpg_file, {"percentage": "50"}, expect_type="image/"),
-        Case("image/crop", "/api/v1/image/crop", jpg_file, {"x": "5", "y": "5", "width": "50", "height": "50"}, expect_type="image/"),
-        Case("image/convert", "/api/v1/image/convert", jpg_file, {"target_format": "webp"}, expect_type="image/"),
-        Case("image/rotate", "/api/v1/image/rotate", jpg_file, {"angle": "90"}, expect_type="image/"),
+        Case(
+            "image/compress",
+            "/api/v1/image/compress",
+            jpg_file,
+            {"quality": "75"},
+            expect_type="image/",
+        ),
+        Case(
+            "image/resize",
+            "/api/v1/image/resize",
+            jpg_file,
+            {"percentage": "50"},
+            expect_type="image/",
+        ),
+        Case(
+            "image/crop",
+            "/api/v1/image/crop",
+            jpg_file,
+            {"x": "5", "y": "5", "width": "50", "height": "50"},
+            expect_type="image/",
+        ),
+        Case(
+            "image/convert",
+            "/api/v1/image/convert",
+            jpg_file,
+            {"target_format": "webp"},
+            expect_type="image/",
+        ),
+        Case(
+            "image/rotate", "/api/v1/image/rotate", jpg_file, {"angle": "90"}, expect_type="image/"
+        ),
         Case(
             "image/watermark",
             "/api/v1/image/watermark",
@@ -402,7 +510,13 @@ def build_cases(pdf: bytes) -> list[Case]:
             expect_type="image/",
         ),
         # --- office ---
-        Case("office/merge-docx", "/api/v1/office/merge-docx", docx_pair, expect_type="wordprocessingml", requires=("soffice",)),
+        Case(
+            "office/merge-docx",
+            "/api/v1/office/merge-docx",
+            docx_pair,
+            expect_type="wordprocessingml",
+            requires=("soffice",),
+        ),
         Case(
             "office/docx-to-images",
             "/api/v1/office/docx-to-images",
@@ -418,7 +532,13 @@ def build_cases(pdf: bytes) -> list[Case]:
             expect_type="image/",
             requires=("soffice", "poppler"),
         ),
-        Case("office/pptx-to-pdf", "/api/v1/office/pptx-to-pdf", pptx_file, expect_type=PDF, requires=("soffice",)),
+        Case(
+            "office/pptx-to-pdf",
+            "/api/v1/office/pptx-to-pdf",
+            pptx_file,
+            expect_type=PDF,
+            requires=("soffice",),
+        ),
         Case(
             "office/pptx-to-images",
             "/api/v1/office/pptx-to-images",
@@ -426,11 +546,24 @@ def build_cases(pdf: bytes) -> list[Case]:
             {"format": "png", "dpi": "100"},
             requires=("soffice", "poppler"),
         ),
-        Case("office/merge-pptx", "/api/v1/office/merge-pptx", pptx_pair, expect_type="presentationml", requires=("soffice",)),
+        Case(
+            "office/merge-pptx",
+            "/api/v1/office/merge-pptx",
+            pptx_pair,
+            expect_type="presentationml",
+            requires=("soffice",),
+        ),
         # --- service ---
         Case("health", "/health", method="GET", expect_type="application/json"),
         # --- validation: these must be rejected, not crash ---
-        Case("guard/wrong-extension", "/api/v1/compress", jpg_file, {"quality": "medium"}, expect_status=400, note="jpg into a PDF-only tool"),
+        Case(
+            "guard/wrong-extension",
+            "/api/v1/compress",
+            jpg_file,
+            {"quality": "medium"},
+            expect_status=400,
+            note="jpg into a PDF-only tool",
+        ),
         # An empty multipart field never reaches the handler: the parser drops it, so FastAPI
         # answers 422 "field required" before the endpoint's own 400 check can run.
         Case(
@@ -441,7 +574,14 @@ def build_cases(pdf: bytes) -> list[Case]:
             expect_status=422,
             note="empty field dropped by the parser -> 422",
         ),
-        Case("guard/zero-rotation", "/api/v1/rotate", pdf_file, {"rotation": "0"}, expect_status=400, note="zero rotation rejected"),
+        Case(
+            "guard/zero-rotation",
+            "/api/v1/rotate",
+            pdf_file,
+            {"rotation": "0"},
+            expect_status=400,
+            note="zero rotation rejected",
+        ),
         # The render budget counts the *selection*, not the document: 150 pages requested
         # wholesale is refused, the same document rendered 2 pages at a time is not.
         Case(
@@ -515,14 +655,20 @@ def _output_name_problem(response) -> str | None:
 
 def run_case(client: httpx.Client, base: str, case: Case) -> Result:
     if case.requires:
-        missing = [CAPABILITIES[k][1] for k in case.requires if not CAPABILITIES.get(k, (False, k))[0]]
+        missing = [
+            CAPABILITIES[k][1] for k in case.requires if not CAPABILITIES.get(k, (False, k))[0]
+        ]
         if missing:
             return Result(case.name, "SKIP", detail="missing " + ", ".join(missing))
 
     started = time.perf_counter()
     try:
-        files = [(field, (filename, content, mime)) for field, filename, content, mime in case.files] or None
-        response = client.request(case.method, base + case.path, files=files, data=case.data or None)
+        files = [
+            (field, (filename, content, mime)) for field, filename, content, mime in case.files
+        ] or None
+        response = client.request(
+            case.method, base + case.path, files=files, data=case.data or None
+        )
     except httpx.HTTPError as exc:
         return Result(case.name, "FAIL", detail=f"transport: {exc!r}")
     elapsed = int((time.perf_counter() - started) * 1000)
@@ -564,8 +710,14 @@ def run_protect_unlock(client: httpx.Client, base: str, pdf: bytes) -> list[Resu
         and name_problem is None
     )
     results.append(
-        Result("pdf/protect", "PASS" if ok else "FAIL", protected.status_code, elapsed, len(protected.content),
-               name_problem or ("" if ok else protected.content[:300].decode("utf-8", "replace")))
+        Result(
+            "pdf/protect",
+            "PASS" if ok else "FAIL",
+            protected.status_code,
+            elapsed,
+            len(protected.content),
+            name_problem or ("" if ok else protected.content[:300].decode("utf-8", "replace")),
+        )
     )
     if not ok:
         results.append(Result("pdf/unlock", "SKIP", detail="protect failed, nothing to unlock"))
@@ -585,8 +737,14 @@ def run_protect_unlock(client: httpx.Client, base: str, pdf: bytes) -> list[Resu
         and name_problem is None
     )
     results.append(
-        Result("pdf/unlock", "PASS" if ok else "FAIL", unlocked.status_code, elapsed, len(unlocked.content),
-               name_problem or ("" if ok else unlocked.content[:300].decode("utf-8", "replace")))
+        Result(
+            "pdf/unlock",
+            "PASS" if ok else "FAIL",
+            unlocked.status_code,
+            elapsed,
+            len(unlocked.content),
+            name_problem or ("" if ok else unlocked.content[:300].decode("utf-8", "replace")),
+        )
     )
     return results
 

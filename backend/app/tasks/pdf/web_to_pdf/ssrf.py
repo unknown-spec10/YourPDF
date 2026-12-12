@@ -110,11 +110,7 @@ def parse_http_url(url: str, *, allow_remote: bool) -> HttpUrl:
 
     default_port = 443 if scheme == "https" else 80
     host_for_header = f"[{ascii_host}]" if ":" in ascii_host else ascii_host
-    host_header = (
-        host_for_header
-        if port == default_port
-        else f"{host_for_header}:{port}"
-    )
+    host_header = host_for_header if port == default_port else f"{host_for_header}:{port}"
     path = parts.path or "/"
     if parts.query:
         path = f"{path}?{parts.query}"
@@ -186,9 +182,7 @@ class SafeUrlFetcher:
     def _data_url(self, url: str) -> dict:
         match = _DATA_URL_RE.match(url)
         if not match:
-            raise SsrfError(
-                "Only base64 PNG, JPEG, WEBP, GIF or SVG data URLs are allowed."
-            )
+            raise SsrfError("Only base64 PNG, JPEG, WEBP, GIF or SVG data URLs are allowed.")
         mime = match.group(1).lower()
         payload = re.sub(r"\s+", "", url[match.end() :])
         if len(payload) > (self.max_bytes * 4 // 3) + 8:
@@ -253,9 +247,7 @@ class SafeUrlFetcher:
 
     def _resolve(self, parsed: HttpUrl) -> list[tuple[int, str]]:
         try:
-            infos = self._resolver(
-                parsed.host, parsed.port, type=socket.SOCK_STREAM
-            )
+            infos = self._resolver(parsed.host, parsed.port, type=socket.SOCK_STREAM)
         except OSError as exc:
             raise SsrfError("Could not resolve the image host.") from exc
 
@@ -263,9 +255,7 @@ class SafeUrlFetcher:
         for family, _type, _proto, _canonname, sockaddr in infos:
             ip = str(sockaddr[0])
             if not is_public_ip(ip):
-                raise SsrfError(
-                    "Image host resolves to a private or special-purpose address."
-                )
+                raise SsrfError("Image host resolves to a private or special-purpose address.")
             pair = (family, ip)
             if pair not in addresses:
                 addresses.append(pair)
@@ -293,10 +283,7 @@ class SafeUrlFetcher:
                     },
                 )
                 response = connection.getresponse()
-                headers = {
-                    str(name).lower(): str(value)
-                    for name, value in response.getheaders()
-                }
+                headers = {str(name).lower(): str(value) for name, value in response.getheaders()}
                 if response.status in _REDIRECT_STATUSES:
                     return response.status, headers, b""
                 body = response.read(self.max_bytes + 1)

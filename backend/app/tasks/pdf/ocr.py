@@ -15,30 +15,27 @@ import uuid
 from app.errors import DomainError, InvalidRequest
 from app.limits import validate_source_pages
 from app.tasks.common import (
-    FileArtifact,
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
+    FileArtifact,
     cleanup_paths,
+    output_filename as output_name,
     resolve_path,
     run_tool,
     write_bytes,
 )
-
-from app.tasks.common import output_filename as output_name
-logger = logging.getLogger(__name__)
-
 from app.tasks.pdf.enhance_scan.spec import EnhanceOptions
 from app.tasks.pdf.ocr_languages import (
     DEFAULT_OCR_MODE,
     DEFAULT_OCR_OUTPUT_FORMAT,
     OCR_MODE_FLAGS,
-    OCR_OUTPUT_FORMATS,
     ensure_ocr_languages,
     validate_ocr_language,
     validate_ocr_mode,
     validate_ocr_output_format,
 )
 
+logger = logging.getLogger(__name__)
 
 # ocrmypdf refuses some inputs for reasons the user can actually act on. Those deserve a 400
 # with the reason, not a 500 that says "maybe the engine is unavailable".
@@ -98,6 +95,7 @@ def _ocr_error_summary(raw: str) -> str:
             return stripped.replace("[ERROR]", "").strip()[:200] or "OCR failed."
     return "OCR failed. The file may be too complex, or the OCR engine may be unavailable."
 
+
 def _ocrmypdf_argv() -> list[str]:
     """Run ocrmypdf as a module through the active interpreter.
 
@@ -106,6 +104,7 @@ def _ocrmypdf_argv() -> list[str]:
     Windows venv, the Linux container and a frozen build alike.
     """
     return [sys.executable, "-m", "ocrmypdf"]
+
 
 def _ocr_command(
     input_path: str,
@@ -195,6 +194,7 @@ def _run_ocrmypdf(
         if reason:
             raise InvalidRequest(reason)
         raise Exception(_ocr_error_summary(tail))
+
 
 def _validate_ocr_source_pages(file_path: str) -> None:
     """Fail-closed readability, encryption, and MAX_SOURCE_PAGES check before OCR.

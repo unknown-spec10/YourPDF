@@ -1,10 +1,11 @@
 """Synchronous endpoint tests: status codes, content types, roundtrips."""
+
 import io
 import zipfile
 
 import pytest
-from pypdf import PdfReader, PdfWriter
 from PIL import Image
+from pypdf import PdfReader, PdfWriter
 
 
 def _make_pdf_bytes(pages: int = 1) -> bytes:
@@ -732,9 +733,7 @@ def test_add_page_numbers_invalid_params_return_400(client):
         {"pages": "1", "skip_first": "1"},  # skip_first skips the only selected page
     ]
     for data in invalid_cases:
-        response = client.post(
-            "/api/add-page-numbers", files=_pdf_file(pages=2), data=data
-        )
+        response = client.post("/api/add-page-numbers", files=_pdf_file(pages=2), data=data)
         assert response.status_code == 400, f"Expected 400 for {data}, got {response.status_code}"
 
 
@@ -792,6 +791,8 @@ def test_add_page_numbers_rotated_and_cropped_page(client):
     # (disp_x=300, disp_y=36) maps to unrotated x = 50 + (400 - 36) = 414, y = 40 + 300 = 340.
     assert abs(x - 414.0) < 5.0
     assert abs(y - 340.0) < 10.0
+
+
 def test_watermark_caches_overlay_on_uniform_multipage_pdf(client, monkeypatch):
     from app.tasks.pdf import annotate
 
@@ -822,7 +823,7 @@ def test_watermark_caches_overlay_per_unique_size_and_rotation(client, monkeypat
 
     writer = PdfWriter()
     writer.add_blank_page(width=595.28, height=841.89)  # disp (595.28, 841.89)
-    writer.add_blank_page(width=612.0, height=792.0)   # disp (612.0, 792.0)
+    writer.add_blank_page(width=612.0, height=792.0)  # disp (612.0, 792.0)
     writer.add_blank_page(width=595.28, height=841.89)  # cache hit
     p_rot1 = writer.add_blank_page(width=595.28, height=841.89)
     p_rot1.rotate(90)  # disp (841.89, 595.28)
@@ -855,6 +856,7 @@ def test_watermark_caches_overlay_per_unique_size_and_rotation(client, monkeypat
 
 def test_add_page_numbers_batches_in_memory_without_temp_files(client, monkeypatch):
     from reportlab.pdfgen import canvas as rl_canvas
+
     from app.tasks.pdf import annotate
 
     canvas_targets = []
@@ -869,7 +871,9 @@ def test_add_page_numbers_batches_in_memory_without_temp_files(client, monkeypat
     def spy_helper(*args, **kwargs):
         nonlocal helper_calls
         helper_calls += 1
-        raise AssertionError("add_page_numbers_task should not call create_page_number_pdf per page")
+        raise AssertionError(
+            "add_page_numbers_task should not call create_page_number_pdf per page"
+        )
 
     monkeypatch.setattr(rl_canvas, "Canvas", spy_canvas)
     monkeypatch.setattr(annotate, "create_page_number_pdf", spy_helper)
@@ -1099,18 +1103,14 @@ def test_crop_image_bad_dims(client):
 
 
 def test_convert_image_roundtrip(client):
-    response = client.post(
-        "/api/image/convert", files=_image_file(), data={"target_format": "png"}
-    )
+    response = client.post("/api/image/convert", files=_image_file(), data={"target_format": "png"})
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/png"
     assert response.headers.get("content-disposition", "").endswith('.png"')
 
 
 def test_convert_image_bad_format(client):
-    response = client.post(
-        "/api/image/convert", files=_image_file(), data={"target_format": "xyz"}
-    )
+    response = client.post("/api/image/convert", files=_image_file(), data={"target_format": "xyz"})
     assert response.status_code == 400
 
 
@@ -1140,16 +1140,28 @@ def test_watermark_image_roundtrip(client):
 def test_watermark_image_empty_text(client):
     # Empty required Form fields are rejected by the framework with 422
     # (unchanged pre-existing behavior).
-    response = client.post(
-        "/api/image/watermark", files=_image_file(), data={"text": ""}
-    )
+    response = client.post("/api/image/watermark", files=_image_file(), data={"text": ""})
     assert response.status_code == 422
 
 
 def test_merge_docx_roundtrip(client):
     files = [
-        ("files", ("doc1.docx", _make_docx_bytes("one"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
-        ("files", ("doc2.docx", _make_docx_bytes("two"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
+        (
+            "files",
+            (
+                "doc1.docx",
+                _make_docx_bytes("one"),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+        ),
+        (
+            "files",
+            (
+                "doc2.docx",
+                _make_docx_bytes("two"),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+        ),
     ]
     response = client.post("/api/office/merge-docx", files=files)
     assert response.status_code == 200
@@ -1161,7 +1173,14 @@ def test_merge_docx_roundtrip(client):
 
 def test_merge_docx_single_file_rejected(client):
     files = [
-        ("files", ("doc1.docx", _make_docx_bytes("one"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
+        (
+            "files",
+            (
+                "doc1.docx",
+                _make_docx_bytes("one"),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+        ),
     ]
     response = client.post("/api/office/merge-docx", files=files)
     assert response.status_code == 400
@@ -1169,8 +1188,22 @@ def test_merge_docx_single_file_rejected(client):
 
 def test_merge_pptx_roundtrip(client):
     files = [
-        ("files", ("slides1.pptx", _make_pptx_bytes("one"), "application/vnd.openxmlformats-officedocument.presentationml.presentation")),
-        ("files", ("slides2.pptx", _make_pptx_bytes("two"), "application/vnd.openxmlformats-officedocument.presentationml.presentation")),
+        (
+            "files",
+            (
+                "slides1.pptx",
+                _make_pptx_bytes("one"),
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ),
+        ),
+        (
+            "files",
+            (
+                "slides2.pptx",
+                _make_pptx_bytes("two"),
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ),
+        ),
     ]
     response = client.post("/api/office/merge-pptx", files=files)
     assert response.status_code == 200
@@ -1182,7 +1215,14 @@ def test_merge_pptx_roundtrip(client):
 
 def test_merge_pptx_single_file_rejected(client):
     files = [
-        ("files", ("slides1.pptx", _make_pptx_bytes("one"), "application/vnd.openxmlformats-officedocument.presentationml.presentation")),
+        (
+            "files",
+            (
+                "slides1.pptx",
+                _make_pptx_bytes("one"),
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ),
+        ),
     ]
     response = client.post("/api/office/merge-pptx", files=files)
     assert response.status_code == 400

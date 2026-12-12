@@ -14,7 +14,6 @@ import io
 import os
 import shutil
 import time
-from pathlib import Path
 
 # Must be set before NumPy/OpenCV import. The workflow worker imports this engine directly, so
 # this guard belongs here rather than only in the standalone enhancement worker.
@@ -26,28 +25,28 @@ for _thread_env in (
 ):
     os.environ.setdefault(_thread_env, "1")
 
-import cv2
-import numpy as np
-import pymupdf
-from PIL import Image
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+import pymupdf  # noqa: E402
+from PIL import Image  # noqa: E402
 
 cv2.setNumThreads(1)
 
-from app.errors import DomainError
-from app.limits import (
+from app.errors import DomainError  # noqa: E402
+from app.limits import (  # noqa: E402
     MAX_ENHANCE_PIXELS,
     MAX_SCANNED_PAGES,
     validate_enhance_pixels,
     validate_render_budget,
     validate_source_pages,
 )
-from app.tasks.pdf.encrypted import open_unlocked
-from app.tasks.pdf.enhance_scan.spec import (
+from app.tasks.pdf.encrypted import open_unlocked  # noqa: E402
+from app.tasks.pdf.enhance_scan.spec import (  # noqa: E402
     ENHANCE_TIME_BUDGET_SEC,
     EnhanceOptions,
     PageEnhanceMetrics,
 )
-from app.tasks.pdf.textlayer import page_is_scanned
+from app.tasks.pdf.textlayer import page_is_scanned  # noqa: E402
 
 # Live text lines produce strong row-sum variance when they are horizontal. Keep the search on a
 # thumbnail; a full-resolution projection over ~38 candidate angles would dominate the budget.
@@ -109,9 +108,7 @@ def _normalize_illumination(gray: np.ndarray) -> np.ndarray:
     kernel_size = max(9, int(min(small_w, small_h) * 0.025))
     if kernel_size % 2 == 0:
         kernel_size += 1
-    kernel = cv2.getStructuringElement(
-        cv2.MORPH_ELLIPSE, (kernel_size, kernel_size)
-    )
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
     background_small = cv2.morphologyEx(small, cv2.MORPH_CLOSE, kernel)
     background_small = cv2.GaussianBlur(
         background_small, (0, 0), sigmaX=max(6.0, min(small_w, small_h) / 40.0)
@@ -149,9 +146,7 @@ def _text_mask(gray: np.ndarray) -> np.ndarray:
         )
     else:
         thumb = gray
-    _, mask = cv2.threshold(
-        thumb, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
-    )
+    _, mask = cv2.threshold(thumb, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
     # Border artifacts from a phone photo should not vote in the projection profile.
     margin = max(2, min(mask.shape) // 80)
     mask[:margin, :] = 0

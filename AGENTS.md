@@ -33,18 +33,28 @@ it, and do not add desktop-only branches, tokens or packaging.
 
 **Backend** (from `backend/`, venv at repo-root `myenv`):
 ```powershell
-..\myenv\Scripts\python.exe -m pip install -r requirements-dev.txt     # runtime + pytest
+..\myenv\Scripts\python.exe -m pip install -r requirements-dev.txt     # runtime + pytest + ruff + pre-commit
 ..\myenv\Scripts\python.exe -m pytest -q tests                          # full suite (real OCR/Office cases run when the tools are installed)
 ..\myenv\Scripts\python.exe -m pytest tests/test_service_limits.py -q   # limits only
 ```
+**Python lint, format, and pre-commit** (from the repo root; matches CI):
+```powershell
+.\myenv\Scripts\ruff.exe check backend web
+.\myenv\Scripts\ruff.exe format --check backend web
+.\myenv\Scripts\pre-commit.exe install              # opt-in local hooks (CI is the gate)
+.\myenv\Scripts\pre-commit.exe run --all-files
+```
+Pre-commit hooks are opt-in; if `npm` is not resolved in the hook environment on Windows, run with
+`SKIP=frontend-eslint` (CI still enforces frontend lint).
+
 OCR tests need Tesseract + ocrmypdf, `pdf2image` tests need Poppler, Office tests need
 LibreOffice; they **skip** when missing, so a green run can hide them. Run the dev server with
 `--reload` (command under *Whole app, one origin*); it watches `backend/` and `web/` and
 restarts on `.py` edits.
 
 `requirements.txt` is the **runtime** set (what the container installs);
-`requirements-dev.txt` adds pytest and is what CI and your venv use. Do not put a test-only
-package in `requirements.txt` — it ships in the image.
+`requirements-dev.txt` adds pytest, ruff, and pre-commit and is what CI and your venv use. Do not
+put a test- or lint-only package in `requirements.txt` — it ships in the image.
 
 **Frontend** (from `frontend/`, Node 24 + `npm@11.6.1` with `npm ci`):
 ```powershell

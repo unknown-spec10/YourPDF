@@ -96,10 +96,7 @@ def _normalize_step(step: Any, index: int) -> dict:
         _fail(f"Step {index + 1} has unsupported field(s): {', '.join(unknown)}.")
     tool = step.get("tool")
     if not isinstance(tool, str) or tool not in TOOLS:
-        _fail(
-            f"Step {index + 1} has an unknown tool. Choose one of: "
-            f"{', '.join(sorted(TOOLS))}."
-        )
+        _fail(f"Step {index + 1} has an unknown tool. Choose one of: {', '.join(sorted(TOOLS))}.")
     options = _object(step.get("options") or {}, f"Step {index + 1} options")
 
     if tool == "merge":
@@ -113,9 +110,7 @@ def _normalize_step(step: Any, index: int) -> dict:
 
     if tool == "organize":
         _reject_unknown(options, {"page_order"}, tool)
-        page_order = _string(
-            options.get("page_order"), "organize.page_order", maximum=500
-        )
+        page_order = _string(options.get("page_order"), "organize.page_order", maximum=500)
         return {"tool": tool, "options": {"page_order": page_order}}
 
     if tool == "compress":
@@ -131,7 +126,9 @@ def _normalize_step(step: Any, index: int) -> dict:
                 integer=True,
             )
             return {"tool": tool, "options": {"target_kb": target_kb}}
-        level = _string(options.get("level"), "compress.level", maximum=10, default="medium").lower()
+        level = _string(
+            options.get("level"), "compress.level", maximum=10, default="medium"
+        ).lower()
         if level not in COMPRESS_LEVELS:
             _fail("compress.level must be low, medium or high.")
         return {"tool": tool, "options": {"level": level}}
@@ -224,20 +221,14 @@ def _normalize_step(step: Any, index: int) -> dict:
         if not isinstance(raw_language, str) or not raw_language.strip():
             _fail("ocr.language must be a language name.")
         language = validate_ocr_language(raw_language)
-        preprocess = parse_bool(
-            options.get("preprocess"), "ocr.preprocess", False, strict=True
-        )
+        preprocess = parse_bool(options.get("preprocess"), "ocr.preprocess", False, strict=True)
         ocr_mode = validate_ocr_mode(options.get("ocr_mode"))
         if preprocess and ocr_mode != "skip":
             # Cleanup preserves digital pages untouched, so ocrmypdf must keep
             # --skip-text after it (AGENTS.md trap): redo/force would destroy the
             # preserved text layer's advantage and re-OCR digital pages.
-            _fail(
-                "ocr.ocr_mode must be 'skip' when ocr.preprocess is enabled in a workflow."
-            )
-        auto_rotate = parse_bool(
-            options.get("auto_rotate"), "ocr.auto_rotate", False, strict=True
-        )
+            _fail("ocr.ocr_mode must be 'skip' when ocr.preprocess is enabled in a workflow.")
+        auto_rotate = parse_bool(options.get("auto_rotate"), "ocr.auto_rotate", False, strict=True)
         output_format = validate_ocr_output_format(options.get("output_format"))
         if output_format != "pdf":
             _fail("ocr.output_format must be pdf in a workflow.")

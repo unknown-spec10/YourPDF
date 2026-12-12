@@ -4,6 +4,7 @@ Covers: default signing, multi-page targeting, bad pages specs,
 out-of-range numerics, unreadable signature images, pre-rotated
 (/Rotate=90) pages, the add_date overlay, and pdf-to-images subsets.
 """
+
 import io
 import zipfile
 
@@ -85,9 +86,7 @@ def test_sign_pages_1_to_3_signs_all(client):
 
 
 def test_sign_pages_out_of_range(client):
-    response = client.post(
-        "/api/sign", files=_sign_files(_make_pdf_bytes(2)), data={"pages": "5"}
-    )
+    response = client.post("/api/sign", files=_sign_files(_make_pdf_bytes(2)), data={"pages": "5"})
     assert response.status_code == 400
 
 
@@ -99,16 +98,12 @@ def test_sign_pages_garbage(client):
 
 
 def test_sign_cx_out_of_range(client):
-    response = client.post(
-        "/api/sign", files=_sign_files(_make_pdf_bytes(1)), data={"cx": "150"}
-    )
+    response = client.post("/api/sign", files=_sign_files(_make_pdf_bytes(1)), data={"cx": "150"})
     assert response.status_code == 400
 
 
 def test_sign_width_zero(client):
-    response = client.post(
-        "/api/sign", files=_sign_files(_make_pdf_bytes(1)), data={"width": "0"}
-    )
+    response = client.post("/api/sign", files=_sign_files(_make_pdf_bytes(1)), data={"width": "0"})
     assert response.status_code == 400
 
 
@@ -153,9 +148,7 @@ def test_sign_prerotated_90_page(client):
 def test_sign_add_date_grows_more(client):
     pdf = _make_pdf_bytes(1)
     plain = client.post("/api/sign", files=_sign_files(pdf))
-    dated = client.post(
-        "/api/sign", files=_sign_files(pdf), data={"add_date": "true"}
-    )
+    dated = client.post("/api/sign", files=_sign_files(pdf), data={"add_date": "true"})
     assert plain.status_code == 200
     assert dated.status_code == 200
     assert len(dated.content) > len(plain.content)
@@ -235,9 +228,8 @@ def test_sign_date_size_changes_output(client):
 
 
 def test_sign_date_position_above_differs_from_below(client):
-    from PIL import ImageChops
-
     from pdf2image import convert_from_bytes
+    from PIL import ImageChops
 
     pdf = _make_pdf_bytes(1)
     custom = "Position-Check-2099"
@@ -304,6 +296,7 @@ def test_sign_date_text_too_long(client):
 
 def test_sign_multi_field_per_page_all_types_and_colors(client):
     import json
+
     from pdf2image import convert_from_bytes
 
     pdf = _make_pdf_bytes(3)
@@ -398,7 +391,9 @@ def test_sign_multi_field_per_page_all_types_and_colors(client):
     assert "Dec 11, 2026" in p3_text
 
     # Verify crimson checkmark rendered on page 1 (red-dominant pixels exist)
-    p1_img = convert_from_bytes(response.content, dpi=100, first_page=1, last_page=1)[0].convert("RGB")
+    p1_img = convert_from_bytes(response.content, dpi=100, first_page=1, last_page=1)[0].convert(
+        "RGB"
+    )
     crimson_pixels = sum(1 for r, g, b in p1_img.getdata() if r > 140 and g < 60 and b < 60)
     assert crimson_pixels > 10
 
@@ -505,9 +500,9 @@ def test_sign_multi_field_validation_and_limits(client):
         "/api/sign",
         files={"file": ("doc.pdf", pdf, "application/pdf")},
         data={
-            "placements": json.dumps([
-                {"type": "text", "page": 1, "cx": 50, "cy": 50, "text": "Hi", "color": "blue"}
-            ])
+            "placements": json.dumps(
+                [{"type": "text", "page": 1, "cx": 50, "cy": 50, "text": "Hi", "color": "blue"}]
+            )
         },
     )
     assert r.status_code == 400
@@ -515,8 +510,7 @@ def test_sign_multi_field_validation_and_limits(client):
 
     # Over 100 placements
     too_many = [
-        {"type": "checkmark", "page": 1, "cx": 50, "cy": 50, "width": 3.0}
-        for _ in range(101)
+        {"type": "checkmark", "page": 1, "cx": 50, "cy": 50, "width": 3.0} for _ in range(101)
     ]
     r = client.post(
         "/api/sign",
@@ -534,9 +528,18 @@ def test_sign_multi_field_validation_and_limits(client):
         "/api/sign",
         files=files,
         data={
-            "placements": json.dumps([
-                {"type": "signature", "page": 1, "cx": 50, "cy": 50, "width": 20, "asset_index": 0}
-            ])
+            "placements": json.dumps(
+                [
+                    {
+                        "type": "signature",
+                        "page": 1,
+                        "cx": 50,
+                        "cy": 50,
+                        "width": 20,
+                        "asset_index": 0,
+                    }
+                ]
+            )
         },
     )
     assert r.status_code == 400
@@ -547,9 +550,18 @@ def test_sign_multi_field_validation_and_limits(client):
         "/api/sign",
         files={"file": ("doc.pdf", pdf, "application/pdf")},
         data={
-            "placements": json.dumps([
-                {"type": "signature", "page": 1, "cx": 50, "cy": 50, "width": 20, "asset_index": 0}
-            ])
+            "placements": json.dumps(
+                [
+                    {
+                        "type": "signature",
+                        "page": 1,
+                        "cx": 50,
+                        "cy": 50,
+                        "width": 20,
+                        "asset_index": 0,
+                    }
+                ]
+            )
         },
     )
     assert r.status_code == 400
@@ -560,9 +572,9 @@ def test_sign_multi_field_validation_and_limits(client):
         "/api/sign",
         files={"file": ("doc.pdf", pdf, "application/pdf")},
         data={
-            "placements": json.dumps([
-                {"type": "text", "page": 5, "cx": 50, "cy": 50, "text": "Out of bounds"}
-            ])
+            "placements": json.dumps(
+                [{"type": "text", "page": 5, "cx": 50, "cy": 50, "text": "Out of bounds"}]
+            )
         },
     )
     assert r.status_code == 400
@@ -573,9 +585,9 @@ def test_sign_multi_field_validation_and_limits(client):
         "/api/sign",
         files={"file": ("doc.pdf", pdf, "application/pdf")},
         data={
-            "placements": json.dumps([
-                {"type": "text", "page": 1, "cx": 50, "cy": 50, "text": "X" * 201}
-            ])
+            "placements": json.dumps(
+                [{"type": "text", "page": 1, "cx": 50, "cy": 50, "text": "X" * 201}]
+            )
         },
     )
     assert r.status_code == 400
@@ -608,9 +620,9 @@ def test_sign_rejects_legacy_signature_and_placements_together(client):
             "signature": ("sig.png", sig, "image/png"),
         },
         data={
-            "placements": json.dumps([
-                {"type": "text", "page": 1, "cx": 50, "cy": 50, "text": "Hi"}
-            ])
+            "placements": json.dumps(
+                [{"type": "text", "page": 1, "cx": 50, "cy": 50, "text": "Hi"}]
+            )
         },
     )
     assert r.status_code == 400
@@ -632,6 +644,8 @@ def test_sign_rejects_oversized_placements_manifest(client):
     )
     assert r.status_code == 400
     assert "too large" in r.json()["detail"]
+
+
 def test_sign_caches_overlay_and_hoists_image_reader_uniform_multipage(client, monkeypatch):
     from reportlab.lib import utils as rl_utils
     from reportlab.pdfgen import canvas as rl_canvas
@@ -741,9 +755,10 @@ def test_sign_caches_overlay_per_unique_displayed_size_and_rotation(client, monk
 
 
 def test_sign_overlay_cache_respects_max_entries_bound(client, monkeypatch):
-    from app.tasks.pdf import annotate
     from reportlab.lib import utils as rl_utils
     from reportlab.pdfgen import canvas as rl_canvas
+
+    from app.tasks.pdf import annotate
 
     writer = PdfWriter()
     # Displayed sizes sequence: A, B, C, A, C.
@@ -792,4 +807,3 @@ def test_sign_overlay_cache_respects_max_entries_bound(client, monkeypatch):
         assert custom in (page.extract_text() or "")
     assert image_reader_calls == 1
     assert canvas_calls == 4
-

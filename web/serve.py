@@ -37,7 +37,6 @@ from fastapi import FastAPI, Request  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from starlette.datastructures import Headers  # noqa: E402
-from starlette.responses import PlainTextResponse  # noqa: E402
 from starlette.staticfiles import NotModifiedResponse  # noqa: E402
 
 from app.config import settings  # noqa: E402
@@ -299,7 +298,9 @@ def build_app() -> FastAPI:
         if OUT_DIR.is_dir():
             # Mounted last: the API routes are already registered, so they win. A missing
             # export is a warning, not a crash, so an API-only container still boots.
-            app.mount("/", PrecompressedStaticFiles(directory=str(OUT_DIR), html=True), name="web-static")
+            app.mount(
+                "/", PrecompressedStaticFiles(directory=str(OUT_DIR), html=True), name="web-static"
+            )
         else:
             print(f"WEB_WARN missing frontend export at {OUT_DIR}; serving API only", flush=True)
 

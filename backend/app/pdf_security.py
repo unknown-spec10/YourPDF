@@ -55,7 +55,5 @@ def unlock_pdf_bytes(data: bytes, password: str | None) -> bytes:
 def _wrong_password_detail(candidate: str) -> str:
     """A message that distinguishes "no password supplied" from "wrong password"."""
     if not candidate:
-        return (
-            "This PDF needs its open password. Enter the password and try again."
-        )
+        return "This PDF needs its open password. Enter the password and try again."
     return "Incorrect password provided for the PDF file."

@@ -272,9 +272,7 @@ def test_parse_page_selection_all_zero_disables_cap(monkeypatch):
         ("/api/v1/ocr", {"language": "eng", "preprocess": "true"}),
     ],
 )
-def test_source_budgeted_endpoints_reject_over_source_page_cap(
-    client, monkeypatch, endpoint, data
-):
+def test_source_budgeted_endpoints_reject_over_source_page_cap(client, monkeypatch, endpoint, data):
     monkeypatch.setattr(settings, "max_source_pages", 300)
     pdf_bytes = _make_blank_pages_pdf(350)
 
@@ -284,7 +282,9 @@ def test_source_budgeted_endpoints_reject_over_source_page_cap(
         data=data,
     )
 
-    assert response.status_code == 400, f"{endpoint} returned {response.status_code}: {response.text}"
+    assert response.status_code == 400, (
+        f"{endpoint} returned {response.status_code}: {response.text}"
+    )
     detail = response.json()["detail"]
     assert "350" in detail and "300" in detail
 
@@ -409,6 +409,7 @@ def test_workflow_steps_enforce_source_page_cap(tmp_path, monkeypatch, step):
 # across both no-plan and with-plan form shapes.
 def test_merge_allows_multi_file_over_source_cap_and_subset_from_huge_source(client, monkeypatch):
     import json
+
     from pypdf import PdfReader
 
     monkeypatch.setattr(settings, "max_source_pages", 300)
@@ -440,7 +441,9 @@ def test_merge_allows_multi_file_over_source_cap_and_subset_from_huge_source(cli
 
 def test_merge_unified_output_cap_boundary_both_modes(client, monkeypatch):
     import json
+
     from pypdf import PdfReader
+
     import app.tasks.pdf.merge_split as merge_split
     import app.tasks.pdf.pages_spec as pages_spec
 
@@ -570,9 +573,9 @@ def test_source_page_cap_zero_disables_task_enforcement(client, monkeypatch):
 
 
 def test_sync_tasks_clean_up_input_when_budget_exceeded(tmp_path, monkeypatch):
+    import app.tasks.pdf.merge_split as merge_split
     from app.errors import InvalidRequest
     from app.limits import SourceBudgetExceeded
-    import app.tasks.pdf.merge_split as merge_split
     from app.tasks.pdf import (
         add_page_numbers_task,
         compress_pdf_task,
@@ -693,11 +696,31 @@ def test_validate_pdf_page_pixels_uses_max_of_mediabox_and_cropbox():
     "page",
     [
         # Non-numeric box dimension.
-        type("P", (), {"mediabox": type("B", (), {"width": "wide", "height": 10})(), "cropbox": None, "user_unit": 1.0})(),
+        type(
+            "P",
+            (),
+            {
+                "mediabox": type("B", (), {"width": "wide", "height": 10})(),
+                "cropbox": None,
+                "user_unit": 1.0,
+            },
+        )(),
         # Non-numeric /UserUnit.
-        type("P", (), {"mediabox": type("B", (), {"width": 612, "height": 792})(), "cropbox": None, "user_unit": "abc"})(),
+        type(
+            "P",
+            (),
+            {
+                "mediabox": type("B", (), {"width": 612, "height": 792})(),
+                "cropbox": None,
+                "user_unit": "abc",
+            },
+        )(),
         # Box dimension present but missing .height.
-        type("P", (), {"mediabox": type("B", (), {"width": 612})(), "cropbox": None, "user_unit": 1.0})(),
+        type(
+            "P",
+            (),
+            {"mediabox": type("B", (), {"width": 612})(), "cropbox": None, "user_unit": 1.0},
+        )(),
     ],
 )
 def test_validate_pdf_page_pixels_malformed_geometry_answers_400(page):
@@ -884,6 +907,7 @@ def test_rasterise_helper_maps_poppler_timeout_to_504(tmp_path, monkeypatch):
 
 def test_office_render_selected_pages_chunks_all_and_closes_images(tmp_path, monkeypatch):
     import zipfile
+
     from PIL import Image
 
     from app.tasks import office_tasks
@@ -939,5 +963,3 @@ def test_office_render_selected_pages_chunks_all_and_closes_images(tmp_path, mon
 
 
 # --- streaming responses --------------------------------------------------------------
-
-

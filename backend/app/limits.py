@@ -138,6 +138,7 @@ def validate_pdf_page_pixels(
         max_pixels=max_pixels,
     )
 
+
 # Target-size compression: the UI offers quick chips and a custom field; this is the accepted
 # range. Upper bound is below the 30 MB upload cap so the target is always meaningful.
 TARGET_KB_MIN = 10

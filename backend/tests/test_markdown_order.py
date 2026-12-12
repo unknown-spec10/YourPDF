@@ -5,7 +5,9 @@ import random
 from app.tasks.pdf.markdown.order import LayoutItem, order_layout
 
 
-def _item(item_id: str, x0: float, y0: float, x1: float, y1: float, kind: str = "text") -> LayoutItem:
+def _item(
+    item_id: str, x0: float, y0: float, x1: float, y1: float, kind: str = "text"
+) -> LayoutItem:
     return LayoutItem(id=item_id, bbox=(x0, y0, x1, y1), kind=kind, payload=item_id)
 
 

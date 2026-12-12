@@ -6,8 +6,8 @@ see dogfood-output/adversarial-2026-12-07/report.md for the evidence.
 
 import io
 import os
-import subprocess
 import re
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -371,7 +371,9 @@ def test_empty_ghostscript_output_is_an_error_not_a_miss(tmp_path, monkeypatch):
         (True, "ALREADY_OPTIMIZED"),
     ],
 )
-def test_signature_notice_precedence(client: TestClient, monkeypatch, returned_original, expected_code):
+def test_signature_notice_precedence(
+    client: TestClient, monkeypatch, returned_original, expected_code
+):
     """A rewrite of a signed PDF warns about the signature; an untouched original does not."""
     from app import notices
     from app.routers import pdf as pdf_router
@@ -386,7 +388,9 @@ def test_signature_notice_precedence(client: TestClient, monkeypatch, returned_o
             download_name="c.pdf",
             original_size=len(data),
             output_size=len(data),
-            notice_code=notices.ALREADY_OPTIMIZED if returned_original else notices.TARGET_NOT_REACHED,
+            notice_code=notices.ALREADY_OPTIMIZED
+            if returned_original
+            else notices.TARGET_NOT_REACHED,
             target_bytes=None if returned_original else 50,
             target_reached=None if returned_original else False,
             strategy=None if returned_original else "best_effort",
@@ -446,6 +450,7 @@ def test_sparse_page_selection_renders_only_selected_pages(client: TestClient):
     names = sorted(zipfile.ZipFile(io.BytesIO(data)).namelist())
     assert names == ["page_1.png", "page_3.png"]
 
+
 # ---------------------------------------------------------------- L10 security headers
 
 
@@ -489,6 +494,7 @@ def test_workflow_without_steps_asks_for_a_step(client: TestClient):
     assert response.status_code == 400
     assert "Add at least one workflow step" in response.json()["detail"]
 
+
 # ---------------------------------------------------------------- remaining guard gaps
 
 
@@ -497,23 +503,23 @@ def test_standalone_ocr_falls_back_when_the_cleanup_worker_crashes(tmp_path, mon
     import app.tasks.pdf.enhance_scan.task as enhance_task
     from app.tasks.pdf import ocr as ocr_tasks
 
-    source = tmp_path / 'scan.pdf'
+    source = tmp_path / "scan.pdf"
     source.write_bytes(_pdf_bytes())
     seen = {}
 
     def fake_enhance(path, *, options, keep_input=False):
-        raise RuntimeError('worker exited without a result')
+        raise RuntimeError("worker exited without a result")
 
     def fake_ocr(input_path, language, original_filename=None, *, lossless=False, **kwargs):
-        seen['input'] = input_path
-        return b'%PDF-1.4 ocr', 'ocr.pdf'
+        seen["input"] = input_path
+        return b"%PDF-1.4 ocr", "ocr.pdf"
 
-    monkeypatch.setattr(enhance_task, 'enhance_scan_task', fake_enhance)
-    monkeypatch.setattr(ocr_tasks, 'ocr_pdf_task', fake_ocr)
+    monkeypatch.setattr(enhance_task, "enhance_scan_task", fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "ocr_pdf_task", fake_ocr)
 
-    result = ocr_tasks.preprocess_ocr_task(str(source), 'eng', original_filename='scan.pdf')
+    result = ocr_tasks.preprocess_ocr_task(str(source), "eng", original_filename="scan.pdf")
     assert result.cleanup_skipped is True
-    assert Path(seen['input']) == source
+    assert Path(seen["input"]) == source
 
 
 def test_target_ladder_stops_when_the_time_budget_runs_out(tmp_path, monkeypatch):
@@ -521,21 +527,21 @@ def test_target_ladder_stops_when_the_time_budget_runs_out(tmp_path, monkeypatch
     Ghostscript passes; deleting the break must fail a test."""
     from app.tasks.pdf import compress as compress_mod
 
-    monkeypatch.setattr(compress_mod, 'TARGET_SEARCH_TIMEOUT_SEC', -1)
+    monkeypatch.setattr(compress_mod, "TARGET_SEARCH_TIMEOUT_SEC", -1)
     calls = []
 
     def fake_attempt(*args, **kwargs):
         calls.append(args)
         return args[0], 1
 
-    monkeypatch.setattr(compress_mod, '_target_attempt', fake_attempt)
-    source = tmp_path / 'in.pdf'
+    monkeypatch.setattr(compress_mod, "_target_attempt", fake_attempt)
+    source = tmp_path / "in.pdf"
     source.write_bytes(_pdf_bytes())
     data, reached, strategy, code = compress_mod._compress_to_target(
         str(source), len(_pdf_bytes()), 1024, str(tmp_path)
     )
     assert calls == []
-    assert reached is False and code == 'TARGET_NOT_REACHED'
+    assert reached is False and code == "TARGET_NOT_REACHED"
 
 
 def test_target_mode_timeout_is_504(tmp_path, monkeypatch):
@@ -545,63 +551,65 @@ def test_target_mode_timeout_is_504(tmp_path, monkeypatch):
     from app.tasks.pdf import compress as compress_mod
 
     def fake_attempt(file_path, output_dir, resolution, preset, timeout, outputs, **kwargs):
-        raise subprocess.TimeoutExpired('gs', timeout)
+        raise subprocess.TimeoutExpired("gs", timeout)
 
-    monkeypatch.setattr(compress_mod, '_target_attempt', fake_attempt)
-    source = tmp_path / 'in.pdf'
+    monkeypatch.setattr(compress_mod, "_target_attempt", fake_attempt)
+    source = tmp_path / "in.pdf"
     content = _pdf_bytes(200)
     assert len(content) > 10 * 1024
     source.write_bytes(content)
     with pytest.raises(DomainError) as caught:
-        compress_mod.compress_pdf_task(str(source), 'medium', target_kb=10)
+        compress_mod.compress_pdf_task(str(source), "medium", target_kb=10)
     assert caught.value.http_status == 504
 
 
-@pytest.mark.parametrize('target', ['20481', 'abc', '10.5'])
+@pytest.mark.parametrize("target", ["20481", "abc", "10.5"])
 def test_target_field_edges(client: TestClient, target):
-    response = client.post('/api/compress', files=_file(), data={'target_kb': target})
+    response = client.post("/api/compress", files=_file(), data={"target_kb": target})
     assert response.status_code in (400, 422)
 
 
 def test_target_upper_bound_is_accepted(client: TestClient):
-    response = client.post('/api/compress', files=_file(), data={'target_kb': '20480'})
+    response = client.post("/api/compress", files=_file(), data={"target_kb": "20480"})
     assert response.status_code == 200
 
 
 def test_workflow_compress_target_out_of_range_is_400(client: TestClient):
     import json
 
-    steps = json.dumps([{'tool': 'compress', 'options': {'target_kb': 5}}])
+    steps = json.dumps([{"tool": "compress", "options": {"target_kb": 5}}])
     response = client.post(
-        '/api/workflow/run',
-        files=[('files', ('a.pdf', _pdf_bytes(), 'application/pdf'))],
-        data={'steps': steps},
+        "/api/workflow/run",
+        files=[("files", ("a.pdf", _pdf_bytes(), "application/pdf"))],
+        data={"steps": steps},
     )
     assert response.status_code == 400
 
 
 def _exif_six_jpeg() -> bytes:
-    image = Image.new('RGB', (300, 200), 'red')
+    image = Image.new("RGB", (300, 200), "red")
     exif = Image.Exif()
     exif[274] = 6
     buf = io.BytesIO()
-    image.save(buf, 'JPEG', quality=95, exif=exif)
+    image.save(buf, "JPEG", quality=95, exif=exif)
     return buf.getvalue()
 
 
 @pytest.mark.parametrize(
-    'path,data,expected',
+    "path,data,expected",
     [
-        ('/api/image/convert', {'target_format': 'png'}, (200, 300)),
-        ('/api/image/resize', {'percentage': '100', 'maintain_aspect': 'true'}, (200, 300)),
-        ('/api/image/rotate', {'angle': '90'}, (300, 200)),
-        ('/api/image/watermark', {'text': 'X'}, (200, 300)),
-        ('/api/image/compress', {'quality': '40'}, (200, 300)),
+        ("/api/image/convert", {"target_format": "png"}, (200, 300)),
+        ("/api/image/resize", {"percentage": "100", "maintain_aspect": "true"}, (200, 300)),
+        ("/api/image/rotate", {"angle": "90"}, (300, 200)),
+        ("/api/image/watermark", {"text": "X"}, (200, 300)),
+        ("/api/image/compress", {"quality": "40"}, (200, 300)),
     ],
 )
 def test_image_tools_bake_exif_orientation(client: TestClient, path, data, expected):
     """Every re-encoding tool must output the orientation the browser shows, not raw pixels."""
-    response = client.post(path, files=_file('photo.jpg', _exif_six_jpeg(), 'image/jpeg'), data=data)
+    response = client.post(
+        path, files=_file("photo.jpg", _exif_six_jpeg(), "image/jpeg"), data=data
+    )
     assert response.status_code == 200
     with Image.open(io.BytesIO(response.content)) as out:
         assert out.size == expected
@@ -611,17 +619,17 @@ def test_image_tools_bake_exif_orientation(client: TestClient, path, data, expec
 
 
 def test_animated_webp_compression_keeps_every_frame(client: TestClient):
-    frames = [Image.new('RGB', (60, 40), colour) for colour in ('red', 'green', 'blue')]
+    frames = [Image.new("RGB", (60, 40), colour) for colour in ("red", "green", "blue")]
     buf = io.BytesIO()
-    frames[0].save(buf, 'WEBP', save_all=True, append_images=frames[1:], duration=100, loop=0)
+    frames[0].save(buf, "WEBP", save_all=True, append_images=frames[1:], duration=100, loop=0)
     response = client.post(
-        '/api/image/compress',
-        files=_file('anim.webp', buf.getvalue(), 'image/webp'),
-        data={'quality': '75'},
+        "/api/image/compress",
+        files=_file("anim.webp", buf.getvalue(), "image/webp"),
+        data={"quality": "75"},
     )
     assert response.status_code == 200
     with Image.open(io.BytesIO(response.content)) as out:
-        assert getattr(out, 'n_frames', 1) >= 3
+        assert getattr(out, "n_frames", 1) >= 3
 
 
 def _drive_middleware(middleware_cls, path):
@@ -631,11 +639,11 @@ def _drive_middleware(middleware_cls, path):
     from starlette.testclient import TestClient as StarletteClient
 
     async def ok(request):
-        if request.url.path == '/missing':
-            return PlainTextResponse('nope', status_code=404)
-        return PlainTextResponse('ok')
+        if request.url.path == "/missing":
+            return PlainTextResponse("nope", status_code=404)
+        return PlainTextResponse("ok")
 
-    inner = Starlette(routes=[Route('/{rest:path}', ok)])
+    inner = Starlette(routes=[Route("/{rest:path}", ok)])
     wrapped = middleware_cls(inner)
     return StarletteClient(wrapped).get(path)
 
@@ -646,15 +654,21 @@ def test_cache_middleware_policies():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from web.serve import StaticCacheHeadersMiddleware as Cache
 
-    assert _drive_middleware(Cache, '/tools/').headers['cache-control'] == 'no-cache'
-    assert _drive_middleware(Cache, '/tools/__next.tools.txt').headers['cache-control'] == 'no-cache'
+    assert _drive_middleware(Cache, "/tools/").headers["cache-control"] == "no-cache"
     assert (
-        _drive_middleware(Cache, '/_next/static/chunk.js').headers['cache-control']
-        == 'public, max-age=31536000, immutable'
+        _drive_middleware(Cache, "/tools/__next.tools.txt").headers["cache-control"] == "no-cache"
     )
-    assert _drive_middleware(Cache, '/brand/logo.png').headers['cache-control'] == 'public, max-age=3600'
-    assert _drive_middleware(Cache, '/api/anything').headers.get('cache-control') is None
-    assert _drive_middleware(Cache, '/missing').headers['cache-control'] == 'no-store'
+    assert (
+        _drive_middleware(Cache, "/_next/static/chunk.js").headers["cache-control"]
+        == "public, max-age=31536000, immutable"
+    )
+    assert (
+        _drive_middleware(Cache, "/brand/logo.png").headers["cache-control"]
+        == "public, max-age=3600"
+    )
+    assert _drive_middleware(Cache, "/api/anything").headers.get("cache-control") is None
+    assert _drive_middleware(Cache, "/missing").headers["cache-control"] == "no-store"
+
 
 # ---------------------------------------------------------------- request id hygiene
 
@@ -681,35 +695,39 @@ def test_storage_failure_is_a_server_error_without_a_path(client: TestClient, mo
     import shutil
 
     def broken(src, dst, length=0):
-        raise OSError('No space left on device: C:\\secret\\path')
+        raise OSError("No space left on device: C:\\secret\\path")
 
-    monkeypatch.setattr(shutil, 'copyfileobj', broken)
-    response = client.post('/api/compress', files=_file(), data={'quality': 'low'})
+    monkeypatch.setattr(shutil, "copyfileobj", broken)
+    response = client.post("/api/compress", files=_file(), data={"quality": "low"})
 
     assert response.status_code >= 500
-    detail = response.json()['detail']
-    assert 'secret' not in detail and 'C:\\' not in detail
+    detail = response.json()["detail"]
+    assert "secret" not in detail and "C:\\" not in detail
+
 
 # ---------------------------------------------------------------- malformed PDFs through workers
 
 
 @pytest.mark.parametrize(
-    'path,data',
+    "path,data",
     [
-        ('/api/compare/text', {}),
-        ('/api/compare/visual', {'page_a': '1', 'page_b': '1'}),
-        ('/api/pdf-to-markdown', {'pages': 'all'}),
+        ("/api/compare/text", {}),
+        ("/api/compare/visual", {"page_a": "1", "page_b": "1"}),
+        ("/api/pdf-to-markdown", {"pages": "all"}),
     ],
 )
 def test_worker_backed_tools_answer_400_for_a_malformed_pdf(client: TestClient, path, data):
     """Passes the %PDF magic gate but cannot be opened: a 400, never a 500 with a path."""
-    malformed = b'%PDF-1.7\nthis is not really a pdf'
-    fields = {'file_a': ('a.pdf', malformed, 'application/pdf'), 'file_b': ('b.pdf', malformed, 'application/pdf')}
-    if path.startswith('/api/compare'):
+    malformed = b"%PDF-1.7\nthis is not really a pdf"
+    fields = {
+        "file_a": ("a.pdf", malformed, "application/pdf"),
+        "file_b": ("b.pdf", malformed, "application/pdf"),
+    }
+    if path.startswith("/api/compare"):
         files = fields
     else:
-        files = {'file': ('a.pdf', malformed, 'application/pdf')}
+        files = {"file": ("a.pdf", malformed, "application/pdf")}
     response = client.post(path, files=files, data=data)
     assert response.status_code == 400
-    detail = response.json()['detail']
-    assert 'Traceback' not in detail and 'upload_' not in detail
+    detail = response.json()["detail"]
+    assert "Traceback" not in detail and "upload_" not in detail

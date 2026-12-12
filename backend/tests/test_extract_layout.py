@@ -4,6 +4,7 @@ Builds a small reportlab PDF (Helvetica, multiple drawString runs per
 visual line plus a two-column block) and asserts layout-mode extraction
 keeps each visual line's runs together on one output line.
 """
+
 import io
 import os
 import uuid
@@ -50,9 +51,7 @@ def test_runs_stay_on_one_line():
     lines = text.splitlines()
     widget_lines = [ln for ln in lines if "Widget Pro" in ln]
     assert widget_lines, f"expected a line with 'Widget Pro', got:\n{text}"
-    assert any("29.99" in ln for ln in widget_lines), (
-        f"runs split across lines:\n{text}"
-    )
+    assert any("29.99" in ln for ln in widget_lines), f"runs split across lines:\n{text}"
     assert any("89.97" in ln for ln in widget_lines)
 
 

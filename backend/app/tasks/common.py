@@ -27,9 +27,7 @@ SUBPROCESS_TIMEOUT = 600
 # User-facing message raised when an external tool exceeds SUBPROCESS_TIMEOUT.
 SUBPROCESS_TIMEOUT_MESSAGE = "Processing timed out, the file may be too complex."
 
-BACKEND_ROOT = os.path.dirname(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-)
+BACKEND_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def tmp_root() -> str:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-
 import time
 
 import pymupdf
@@ -38,7 +37,7 @@ def _post(client, path, data, files=None):
 
 def test_html_sanitizer_strips_scripts_iframes_and_event_handlers():
     html = render_html(
-        '<h1>Title</h1>'
+        "<h1>Title</h1>"
         '<script>alert("x")</script>'
         '<iframe src="https://example.com"></iframe>'
         '<object data="x"></object><embed src="x"><applet></applet>'
@@ -126,7 +125,7 @@ def test_sanitize_fragment_handles_mixed_case_styles_attributes_and_lang():
 
 
 def test_sanitize_fragment_unclosed_style_does_not_swallow_script_or_css():
-    raw = '<p>before</p><style>unclosed <script>alert(1)</script><p>after</p>'
+    raw = "<p>before</p><style>unclosed <script>alert(1)</script><p>after</p>"
     body, css, lang = _sanitize_fragment(raw)
 
     assert css == ""

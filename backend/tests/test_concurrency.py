@@ -498,7 +498,9 @@ def test_sync_handler_cancellation_holds_slot_until_subprocess_exits():
                         first_subprocess_finished.set()
             return PlainTextResponse(f"done-{my_id}")
 
-        inner = Starlette(routes=[Route("/api/v1/office", sync_subprocess_handler, methods=["POST"])])
+        inner = Starlette(
+            routes=[Route("/api/v1/office", sync_subprocess_handler, methods=["POST"])]
+        )
         wrapped = ApiConcurrencyMiddleware(
             inner, max_concurrent=1, max_queued=2, acquire_timeout_sec=5.0
         )

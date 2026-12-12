@@ -16,28 +16,26 @@ import uuid
 import zipfile
 
 import img2pdf
-from app.errors import DomainError, InvalidRequest
 from pdf2image import convert_from_path
 from pdf2image.exceptions import PDFInfoNotInstalledError, PDFPopplerTimeoutError
 from pypdf import PdfReader
 
+from app.errors import DomainError, InvalidRequest
+from app.limits import validate_pdf_page_pixels, validate_render_budget
 from app.tasks.common import (
-    FileArtifact,
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
+    FileArtifact,
     cleanup_paths,
     ensure_tmp_dir,
+    output_filename as output_name,
     resolve_path,
     resolve_paths,
 )
-
-from app.limits import validate_pdf_page_pixels, validate_render_budget
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.pages_spec import _parse_watermark_pages
-from app.tasks.common import output_filename as output_name
+
 logger = logging.getLogger(__name__)
-
-
 
 
 DEFAULT_RASTER_CHUNK_SIZE = 10
@@ -198,7 +196,11 @@ def rasterise_pdf_to_images(
 
 
 def pdf_to_images_task(
-    file_path: str, img_format: str, dpi: int, original_filename: str | None = None, pages: str = "all"
+    file_path: str,
+    img_format: str,
+    dpi: int,
+    original_filename: str | None = None,
+    pages: str = "all",
 ) -> FileArtifact:
     """Rasterize PDF pages; single page returns an image, otherwise a ZIP.
 
@@ -214,7 +216,7 @@ def pdf_to_images_task(
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
 
-    reader = require_pypdf_unlocked(file_path, "Unlock this PDF before converting it to images.")
+    require_pypdf_unlocked(file_path, "Unlock this PDF before converting it to images.")
 
     tmp_dir = ensure_tmp_dir()
 
@@ -239,6 +241,7 @@ def pdf_to_images_task(
     finally:
         cleanup_paths(file_path)
 
+
 def images_to_pdf_task(file_paths: list[str], original_filename: str | None = None) -> FileArtifact:
     """Compile images into a single PDF and return a file-backed artifact."""
     logger.info(f"Starting Images to PDF task for files: {file_paths}")
@@ -258,9 +261,7 @@ def images_to_pdf_task(file_paths: list[str], original_filename: str | None = No
         with open(output_path, "wb") as out_fh:
             img2pdf.convert(valid_paths, rotation=img2pdf.Rotation.ifvalid, outputstream=out_fh)
 
-        download_name = output_name(
-            "compiled", original_filename, extension=".pdf"
-        )
+        download_name = output_name("compiled", original_filename, extension=".pdf")
         keep_output = True
         return FileArtifact(path=output_path, download_name=download_name)
     except Exception as e:

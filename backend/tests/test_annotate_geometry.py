@@ -40,9 +40,7 @@ def _make_blank_pdf(
         if "/Rotate" in page:
             del page["/Rotate"]
     if inherited_crop is not None:
-        pages_node[NameObject("/CropBox")] = ArrayObject(
-            [NumberObject(v) for v in inherited_crop]
-        )
+        pages_node[NameObject("/CropBox")] = ArrayObject([NumberObject(v) for v in inherited_crop])
         if "/CropBox" in page:
             del page["/CropBox"]
 
@@ -165,9 +163,7 @@ def test_sign_honors_inherited_cropbox_and_rotate(client):
         ("top-right", 338.5, 32.0),
     ],
 )
-def test_add_page_numbers_positions(
-    client, position: str, expected_x: float, expected_y: float
-):
+def test_add_page_numbers_positions(client, position: str, expected_x: float, expected_y: float):
     pdf = _make_blank_pdf(400, 600)
     response = client.post(
         "/api/add-page-numbers",

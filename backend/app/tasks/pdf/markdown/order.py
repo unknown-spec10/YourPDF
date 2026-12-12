@@ -92,9 +92,7 @@ def order_layout(items: list[LayoutItem]) -> list[LayoutItem]:
     if len(items) == 2:
         first, second = items
         disjoint = first.bbox[2] <= second.bbox[0] or second.bbox[2] <= first.bbox[0]
-        touches_same_row = min(first.bbox[3], second.bbox[3]) > max(
-            first.bbox[1], second.bbox[1]
-        )
+        touches_same_row = min(first.bbox[3], second.bbox[3]) > max(first.bbox[1], second.bbox[1])
         if disjoint and touches_same_row:
             return sorted(items, key=lambda item: item.bbox[0])
         return _sorted(items)
@@ -116,9 +114,7 @@ def order_layout(items: list[LayoutItem]) -> list[LayoutItem]:
     right: list[LayoutItem] = []
     for item in items:
         x0, _, x1, _ = item.bbox
-        if (x0 < split_x - tolerance and x1 > split_x + tolerance) or (
-            x1 - x0 > cw * 0.62
-        ):
+        if (x0 < split_x - tolerance and x1 > split_x + tolerance) or (x1 - x0 > cw * 0.62):
             full.append(item)
         elif (x0 + x1) / 2.0 < split_x:
             left.append(item)
@@ -150,9 +146,7 @@ def order_layout(items: list[LayoutItem]) -> list[LayoutItem]:
             ordered.append(barriers[index])
 
     # Conservation invariant: never drop or duplicate an item, even on odd geometry.
-    if len(ordered) != len(items) or {item.id for item in ordered} != {
-        item.id for item in items
-    }:
+    if len(ordered) != len(items) or {item.id for item in ordered} != {item.id for item in items}:
         return _sorted(items)
     return ordered
 

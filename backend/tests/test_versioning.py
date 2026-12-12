@@ -1,4 +1,5 @@
 """API versioning: legacy /api/* and canonical /api/v1/* twins."""
+
 import io
 
 from pypdf import PdfWriter

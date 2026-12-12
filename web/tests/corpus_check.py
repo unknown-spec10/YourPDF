@@ -38,7 +38,7 @@ import sys
 import time
 
 import httpx
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader
 
 PDF = "application/pdf"
 PNG = "image/png"
@@ -108,7 +108,9 @@ def check(
         # On a locked PDF most tools *cannot* run; a 4xx there is the correct answer, not a
         # regression. A 5xx still is one.
         if soft and 400 <= response.status_code < 500:
-            rows.append(Row(name, tool, "INFO", ms, len(body), f"{marker} (not applicable): {snippet[:80]}"))
+            rows.append(
+                Row(name, tool, "INFO", ms, len(body), f"{marker} (not applicable): {snippet[:80]}")
+            )
             return None
         rows.append(Row(name, tool, "FAIL", ms, len(body), f"{marker}: {snippet}"))
         return None
@@ -123,13 +125,17 @@ def check(
 
     content_type = response.headers.get("content-type", "")
     if expect_type and expect_type not in content_type:
-        rows.append(Row(name, tool, "FAIL", ms, len(body), f"content-type {content_type} != {expect_type}"))
+        rows.append(
+            Row(name, tool, "FAIL", ms, len(body), f"content-type {content_type} != {expect_type}")
+        )
         return None
 
     if expect_pages is not None:
         got = pages_of(body, password)
         if got != expect_pages:
-            rows.append(Row(name, tool, "FAIL", ms, len(body), f"{got} pages, expected {expect_pages}"))
+            rows.append(
+                Row(name, tool, "FAIL", ms, len(body), f"{got} pages, expected {expect_pages}")
+            )
             return None
 
     rows.append(Row(name, tool, "PASS", ms, len(body), content_type.split(";")[0]))
@@ -139,55 +145,102 @@ def check(
 def check_markdown(rows, client, base, name, files, total):
     """PDF→Markdown returns text for digital pages and an explicit scan report otherwise."""
     try:
-        response, ms = post(client, base, "/api/v1/pdf-to-markdown", files,
-                            {"pages": "all", "include_images": "false", "page_separators": "true"})
+        response, ms = post(
+            client,
+            base,
+            "/api/v1/pdf-to-markdown",
+            files,
+            {"pages": "all", "include_images": "false", "page_separators": "true"},
+        )
     except Exception as exc:
         rows.append(Row(name, "pdf-to-markdown", "FAIL", 0, 0, f"request error: {exc}"))
         return
 
     if response.status_code != 200:
-        rows.append(Row(name, "pdf-to-markdown", "FAIL", ms, len(response.content),
-                        f"HTTP {response.status_code}: {response.text[:120]}"))
+        rows.append(
+            Row(
+                name,
+                "pdf-to-markdown",
+                "FAIL",
+                ms,
+                len(response.content),
+                f"HTTP {response.status_code}: {response.text[:120]}",
+            )
+        )
         return
     try:
         body = response.json()
     except Exception as exc:
-        rows.append(Row(name, "pdf-to-markdown", "FAIL", ms, len(response.content),
-                        f"not JSON: {exc}"))
+        rows.append(
+            Row(name, "pdf-to-markdown", "FAIL", ms, len(response.content), f"not JSON: {exc}")
+        )
         return
     markdown = body.get("markdown") or ""
     scanned = body.get("scanned_pages") or []
     if markdown:
-        rows.append(Row(name, "pdf-to-markdown", "PASS", ms, len(markdown),
-                        f"{body.get('page_count')} pages, {body.get('word_count')} words"))
+        rows.append(
+            Row(
+                name,
+                "pdf-to-markdown",
+                "PASS",
+                ms,
+                len(markdown),
+                f"{body.get('page_count')} pages, {body.get('word_count')} words",
+            )
+        )
     elif scanned and len(scanned) == total:
-        rows.append(Row(name, "pdf-to-markdown", "INFO", ms, 0,
-                        "scanned PDF; OCR required"))
+        rows.append(Row(name, "pdf-to-markdown", "INFO", ms, 0, "scanned PDF; OCR required"))
     else:
-        rows.append(Row(name, "pdf-to-markdown", "FAIL", ms, 0,
-                        f"empty Markdown (scanned={scanned}, total={total})"))
+        rows.append(
+            Row(
+                name,
+                "pdf-to-markdown",
+                "FAIL",
+                ms,
+                0,
+                f"empty Markdown (scanned={scanned}, total={total})",
+            )
+        )
 
 
 def check_redact(rows, client, base, name, files, total):
     """Detect PII, then apply the first detected boxes and confirm a readable PDF."""
     try:
-        response, ms = post(client, base, "/api/v1/redact/detect-pii", files, {
-            "categories": json.dumps(["email", "phone", "credit_card", "ssn", "aadhaar", "pan", "ip"]),
-            "custom_terms": "[]",
-        })
+        response, ms = post(
+            client,
+            base,
+            "/api/v1/redact/detect-pii",
+            files,
+            {
+                "categories": json.dumps(
+                    ["email", "phone", "credit_card", "ssn", "aadhaar", "pan", "ip"]
+                ),
+                "custom_terms": "[]",
+            },
+        )
     except Exception as exc:
         rows.append(Row(name, "redact detect", "FAIL", 0, 0, f"request error: {exc}"))
         return
 
     if response.status_code != 200:
-        rows.append(Row(name, "redact detect", "FAIL", ms, len(response.content),
-                        f"HTTP {response.status_code}: {response.text[:120]}"))
+        rows.append(
+            Row(
+                name,
+                "redact detect",
+                "FAIL",
+                ms,
+                len(response.content),
+                f"HTTP {response.status_code}: {response.text[:120]}",
+            )
+        )
         return
     try:
         body = response.json()
         matches = body.get("matches") or []
     except Exception as exc:
-        rows.append(Row(name, "redact detect", "FAIL", ms, len(response.content), f"not JSON: {exc}"))
+        rows.append(
+            Row(name, "redact detect", "FAIL", ms, len(response.content), f"not JSON: {exc}")
+        )
         return
 
     if not matches:
@@ -201,35 +254,71 @@ def check_redact(rows, client, base, name, files, total):
         if rect
     ][:500]
     try:
-        applied, ms = post(client, base, "/api/v1/redact/apply", files, {
-            "redactions": json.dumps(redactions),
-            "strip_metadata": "true",
-            "fill_color": "#000000",
-        })
+        applied, ms = post(
+            client,
+            base,
+            "/api/v1/redact/apply",
+            files,
+            {
+                "redactions": json.dumps(redactions),
+                "strip_metadata": "true",
+                "fill_color": "#000000",
+            },
+        )
     except Exception as exc:
         rows.append(Row(name, "redact apply", "FAIL", 0, 0, f"request error: {exc}"))
         return
     if applied.status_code != 200 or "pdf" not in applied.headers.get("content-type", ""):
-        rows.append(Row(name, "redact apply", "FAIL", ms, len(applied.content),
-                        f"HTTP {applied.status_code}: {applied.text[:120]}"))
+        rows.append(
+            Row(
+                name,
+                "redact apply",
+                "FAIL",
+                ms,
+                len(applied.content),
+                f"HTTP {applied.status_code}: {applied.text[:120]}",
+            )
+        )
         return
     got = pages_of(applied.content)
     if total is not None and got != total:
-        rows.append(Row(name, "redact apply", "FAIL", ms, len(applied.content),
-                        f"{got} pages, expected {total}"))
+        rows.append(
+            Row(
+                name,
+                "redact apply",
+                "FAIL",
+                ms,
+                len(applied.content),
+                f"{got} pages, expected {total}",
+            )
+        )
         return
-    rows.append(Row(name, "redact detect/apply", "PASS", ms, len(applied.content),
-                    f"{len(redactions)} boxes"))
+    rows.append(
+        Row(
+            name,
+            "redact detect/apply",
+            "PASS",
+            ms,
+            len(applied.content),
+            f"{len(redactions)} boxes",
+        )
+    )
 
 
 def check_compare(rows, client, base, name, raw, total):
     """Compare a file with itself: page pairing must find no changes, visual diff 0.00%."""
     files = [("file_a", (name, raw, PDF)), ("file_b", (name, raw, PDF))]
     try:
-        response, ms = post(client, base, "/api/v1/compare/text", files, {
-            "page_offset": "0",
-            "page_limit": "50",
-        })
+        response, ms = post(
+            client,
+            base,
+            "/api/v1/compare/text",
+            files,
+            {
+                "page_offset": "0",
+                "page_limit": "50",
+            },
+        )
     except Exception as exc:
         rows.append(Row(name, "compare text", "FAIL", 0, 0, f"request error: {exc}"))
         return
@@ -238,54 +327,119 @@ def check_compare(rows, client, base, name, raw, total):
         detail = response.text[:120]
         # A document over MAX_SOURCE_PAGES is a correct 400, not a regression.
         if response.status_code == 400 and "limit is" in detail:
-            rows.append(Row(name, "compare text", "INFO", ms, len(response.content),
-                            f"HTTP 400 (over the source-page cap)"))
+            rows.append(
+                Row(
+                    name,
+                    "compare text",
+                    "INFO",
+                    ms,
+                    len(response.content),
+                    "HTTP 400 (over the source-page cap)",
+                )
+            )
             return
-        rows.append(Row(name, "compare text", "FAIL", ms, len(response.content),
-                        f"HTTP {response.status_code}: {detail}"))
+        rows.append(
+            Row(
+                name,
+                "compare text",
+                "FAIL",
+                ms,
+                len(response.content),
+                f"HTTP {response.status_code}: {detail}",
+            )
+        )
         return
     try:
         body = response.json()
     except Exception as exc:
-        rows.append(Row(name, "compare text", "FAIL", ms, len(response.content), f"not JSON: {exc}"))
+        rows.append(
+            Row(name, "compare text", "FAIL", ms, len(response.content), f"not JSON: {exc}")
+        )
         return
 
     pairs = body.get("pairs") or []
     summary = body.get("summary") or {}
     expected = min(total, 50)
     if len(pairs) != expected:
-        rows.append(Row(name, "compare text", "FAIL", ms, len(response.content),
-                        f"{len(pairs)} pairs, expected {expected}"))
+        rows.append(
+            Row(
+                name,
+                "compare text",
+                "FAIL",
+                ms,
+                len(response.content),
+                f"{len(pairs)} pairs, expected {expected}",
+            )
+        )
         return
     if summary.get("added") or summary.get("removed"):
-        rows.append(Row(name, "compare text", "FAIL", ms, len(response.content),
-                        f"self-compare reported +{summary.get('added')} / -{summary.get('removed')}"))
+        rows.append(
+            Row(
+                name,
+                "compare text",
+                "FAIL",
+                ms,
+                len(response.content),
+                f"self-compare reported +{summary.get('added')} / -{summary.get('removed')}",
+            )
+        )
         return
     if total <= 50 and body.get("has_more"):
-        rows.append(Row(name, "compare text", "FAIL", ms, len(response.content),
-                        "has_more on a complete single-window comparison"))
+        rows.append(
+            Row(
+                name,
+                "compare text",
+                "FAIL",
+                ms,
+                len(response.content),
+                "has_more on a complete single-window comparison",
+            )
+        )
         return
 
     try:
-        visual, ms = post(client, base, "/api/v1/compare/visual", files, {
-            "page_a": "0",
-            "page_b": "0",
-        })
+        visual, ms = post(
+            client,
+            base,
+            "/api/v1/compare/visual",
+            files,
+            {
+                "page_a": "0",
+                "page_b": "0",
+            },
+        )
     except Exception as exc:
         rows.append(Row(name, "compare visual", "FAIL", 0, 0, f"request error: {exc}"))
         return
     percent = visual.headers.get("x-changed-percent")
     if visual.status_code != 200 or "image/png" not in visual.headers.get("content-type", ""):
-        rows.append(Row(name, "compare visual", "FAIL", ms, len(visual.content),
-                        f"HTTP {visual.status_code}: {visual.text[:120]}"))
+        rows.append(
+            Row(
+                name,
+                "compare visual",
+                "FAIL",
+                ms,
+                len(visual.content),
+                f"HTTP {visual.status_code}: {visual.text[:120]}",
+            )
+        )
         return
     if percent != "0.00":
-        rows.append(Row(name, "compare visual", "FAIL", ms, len(visual.content),
-                        f"self-compare changed {percent}%"))
+        rows.append(
+            Row(
+                name,
+                "compare visual",
+                "FAIL",
+                ms,
+                len(visual.content),
+                f"self-compare changed {percent}%",
+            )
+        )
         return
 
-    rows.append(Row(name, "compare", "PASS", ms, len(visual.content),
-                    f"{len(pairs)} pairs, visual 0.00%"))
+    rows.append(
+        Row(name, "compare", "PASS", ms, len(visual.content), f"{len(pairs)} pairs, visual 0.00%")
+    )
 
 
 def check_split_all(rows, client, base, name, files, total):
@@ -296,15 +450,32 @@ def check_split_all(rows, client, base, name, files, total):
         rows.append(Row(name, "split all", "FAIL", 0, 0, f"request error: {exc}"))
         return
     if response.status_code != 200:
-        rows.append(Row(name, "split all", "FAIL", ms, len(response.content),
-                        f"HTTP {response.status_code}: {response.text[:120]}"))
+        rows.append(
+            Row(
+                name,
+                "split all",
+                "FAIL",
+                ms,
+                len(response.content),
+                f"HTTP {response.status_code}: {response.text[:120]}",
+            )
+        )
         return
     import zipfile
+
     if "pdf" in response.headers.get("content-type", "").lower() and total == 1:
         pages = pages_of(response.content)
         status = "PASS" if pages == 1 else "FAIL"
-        rows.append(Row(name, "split all", status, ms, len(response.content),
-                        f"single-page PDF ({pages} page)"))
+        rows.append(
+            Row(
+                name,
+                "split all",
+                status,
+                ms,
+                len(response.content),
+                f"single-page PDF ({pages} page)",
+            )
+        )
         return
     try:
         with zipfile.ZipFile(io.BytesIO(response.content)) as bundle:
@@ -314,10 +485,20 @@ def check_split_all(rows, client, base, name, files, total):
         rows.append(Row(name, "split all", "FAIL", ms, len(response.content), f"not a ZIP: {exc}"))
         return
     if len(names) != total or any(c != 1 for c in counts):
-        rows.append(Row(name, "split all", "FAIL", ms, len(response.content),
-                        f"{len(names)} PDFs (expected {total}), pages {counts[:6]}"))
+        rows.append(
+            Row(
+                name,
+                "split all",
+                "FAIL",
+                ms,
+                len(response.content),
+                f"{len(names)} PDFs (expected {total}), pages {counts[:6]}",
+            )
+        )
         return
-    rows.append(Row(name, "split all", "PASS", ms, len(response.content), f"{len(names)} single-page PDFs"))
+    rows.append(
+        Row(name, "split all", "PASS", ms, len(response.content), f"{len(names)} single-page PDFs")
+    )
 
 
 def run_pdf(rows, client, base, path: pathlib.Path, signature: pathlib.Path | None):
@@ -332,8 +513,14 @@ def run_pdf(rows, client, base, path: pathlib.Path, signature: pathlib.Path | No
         total = info.json().get("num_pages")
     else:
         rows.append(
-            Row(name, "pdf-info", "INFO", 0, len(raw),
-                f"HTTP {info.status_code} (encrypted? supply {name}.password)")
+            Row(
+                name,
+                "pdf-info",
+                "INFO",
+                0,
+                len(raw),
+                f"HTTP {info.status_code} (encrypted? supply {name}.password)",
+            )
         )
 
     file = lambda p=PDF: (name, raw, p)  # noqa: E731
@@ -342,138 +529,454 @@ def run_pdf(rows, client, base, path: pathlib.Path, signature: pathlib.Path | No
     if password is not None:
         # A locked file can only be meaningfully tested by unlocking it. The other tools cannot
         # operate on it, so their refusal is recorded as information (a 5xx still fails).
-        check(rows, client, base, name, "compress", "/api/v1/compress", pdf(),
-              {"quality": "medium"}, expect_type=PDF, soft=True)
-        check(rows, client, base, name, "watermark", "/api/v1/watermark", pdf(),
-              {"text": "CONFIDENTIAL", "pages": "all"}, expect_type=PDF, soft=True)
-        check(rows, client, base, name, "protect", "/api/v1/protect", pdf(),
-              {"password": "corpus-test-123"}, expect_type=PDF, soft=True)
-        check(rows, client, base, name, "unlock (supplied pw)", "/api/v1/unlock", pdf(),
-              {"password": password}, expect_type=PDF, expect_pages=total)
+        check(
+            rows,
+            client,
+            base,
+            name,
+            "compress",
+            "/api/v1/compress",
+            pdf(),
+            {"quality": "medium"},
+            expect_type=PDF,
+            soft=True,
+        )
+        check(
+            rows,
+            client,
+            base,
+            name,
+            "watermark",
+            "/api/v1/watermark",
+            pdf(),
+            {"text": "CONFIDENTIAL", "pages": "all"},
+            expect_type=PDF,
+            soft=True,
+        )
+        check(
+            rows,
+            client,
+            base,
+            name,
+            "protect",
+            "/api/v1/protect",
+            pdf(),
+            {"password": "corpus-test-123"},
+            expect_type=PDF,
+            soft=True,
+        )
+        check(
+            rows,
+            client,
+            base,
+            name,
+            "unlock (supplied pw)",
+            "/api/v1/unlock",
+            pdf(),
+            {"password": password},
+            expect_type=PDF,
+            expect_pages=total,
+        )
         return
 
     cannot_read = total is None and password is None
 
-    check(rows, client, base, name, "compress", "/api/v1/compress", pdf(),
-          {"quality": "medium"}, expect_type=PDF, expect_pages=total)
-    check(rows, client, base, name, "rotate 90", "/api/v1/rotate", pdf(),
-          {"rotation": "90"}, expect_type=PDF, expect_pages=total)
-    check(rows, client, base, name, "add-page-numbers", "/api/v1/add-page-numbers", pdf(),
-          {"position": "bottom-center"}, expect_type=PDF, expect_pages=total)
-    check(rows, client, base, name, "watermark", "/api/v1/watermark", pdf(),
-          {"text": "CONFIDENTIAL", "pages": "all"}, expect_type=PDF, expect_pages=total)
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "compress",
+        "/api/v1/compress",
+        pdf(),
+        {"quality": "medium"},
+        expect_type=PDF,
+        expect_pages=total,
+    )
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "rotate 90",
+        "/api/v1/rotate",
+        pdf(),
+        {"rotation": "90"},
+        expect_type=PDF,
+        expect_pages=total,
+    )
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "add-page-numbers",
+        "/api/v1/add-page-numbers",
+        pdf(),
+        {"position": "bottom-center"},
+        expect_type=PDF,
+        expect_pages=total,
+    )
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "watermark",
+        "/api/v1/watermark",
+        pdf(),
+        {"text": "CONFIDENTIAL", "pages": "all"},
+        expect_type=PDF,
+        expect_pages=total,
+    )
 
     if total:
         order = ", ".join(str(p) for p in reversed(range(1, total + 1)))
-        check(rows, client, base, name, "organize", "/api/v1/organize", pdf(),
-              {"page_order": order}, expect_type=PDF, expect_pages=total)
-        check(rows, client, base, name, "split p1", "/api/v1/split", pdf(),
-              {"mode": "custom", "pages_spec": "1"}, expect_type=PDF, expect_pages=1)
+        check(
+            rows,
+            client,
+            base,
+            name,
+            "organize",
+            "/api/v1/organize",
+            pdf(),
+            {"page_order": order},
+            expect_type=PDF,
+            expect_pages=total,
+        )
+        check(
+            rows,
+            client,
+            base,
+            name,
+            "split p1",
+            "/api/v1/split",
+            pdf(),
+            {"mode": "custom", "pages_spec": "1"},
+            expect_type=PDF,
+            expect_pages=1,
+        )
 
     if total <= 20:
         check_split_all(rows, client, base, name, pdf(), total)
 
-    check(rows, client, base, name, "pdf-to-images p1", "/api/v1/pdf-to-images", pdf(),
-          {"format": "png", "dpi": "100", "pages": "1"}, expect_type="image/")
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "pdf-to-images p1",
+        "/api/v1/pdf-to-images",
+        pdf(),
+        {"format": "png", "dpi": "100", "pages": "1"},
+        expect_type="image/",
+    )
     if total <= 10:
-        check(rows, client, base, name, "pdf-to-images all", "/api/v1/pdf-to-images", pdf(),
-              {"format": "png", "dpi": "100", "pages": "all"}, expect_type=None)
+        check(
+            rows,
+            client,
+            base,
+            name,
+            "pdf-to-images all",
+            "/api/v1/pdf-to-images",
+            pdf(),
+            {"format": "png", "dpi": "100", "pages": "all"},
+            expect_type=None,
+        )
 
-    check(rows, client, base, name, "pdf-to-docx", "/api/v1/pdf-to-docx", pdf(),
-          expect_type="wordprocessingml")
-    check(rows, client, base, name, "extract-text json", "/api/v1/extract-text", pdf(),
-          {}, expect_type="application/json")
-    check(rows, client, base, name, "extract-text txt", "/api/v1/extract-text", pdf(),
-          {"export_txt": "true"}, expect_type="text/plain")
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "pdf-to-docx",
+        "/api/v1/pdf-to-docx",
+        pdf(),
+        expect_type="wordprocessingml",
+    )
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "extract-text json",
+        "/api/v1/extract-text",
+        pdf(),
+        {},
+        expect_type="application/json",
+    )
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "extract-text txt",
+        "/api/v1/extract-text",
+        pdf(),
+        {"export_txt": "true"},
+        expect_type="text/plain",
+    )
     check_markdown(rows, client, base, name, pdf(), total)
     check_redact(rows, client, base, name, pdf(), total)
     if total:
         check_compare(rows, client, base, name, raw, total)
 
     # Merge doubles the page count: the cheapest proof that pages are not dropped.
-    check(rows, client, base, name, "merge x2", "/api/v1/merge",
-          [("files", ("a.pdf", raw, PDF)), ("files", ("b.pdf", raw, PDF))],
-          {"plan": ""}, expect_type=PDF, expect_pages=total * 2)
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "merge x2",
+        "/api/v1/merge",
+        [("files", ("a.pdf", raw, PDF)), ("files", ("b.pdf", raw, PDF))],
+        {"plan": ""},
+        expect_type=PDF,
+        expect_pages=total * 2,
+    )
 
     if total <= 20:
         # OCR must not silently invalidate a digital signature; those files answer 400 by design.
         signed = b"/ByteRange" in raw or b"/Type /Sig" in raw or b"/Type/Sig" in raw
-        check(rows, client, base, name, "ocr", "/api/v1/ocr", pdf(),
-              {"language": "eng"}, expect_type=PDF, expect_pages=total, timeout=900.0,
-              soft=signed)
-        check(rows, client, base, name, "ocr (clean scan)", "/api/v1/ocr", pdf(),
-              {"language": "eng", "preprocess": "true"}, expect_type=PDF,
-              expect_pages=total, timeout=900.0, soft=signed)
+        check(
+            rows,
+            client,
+            base,
+            name,
+            "ocr",
+            "/api/v1/ocr",
+            pdf(),
+            {"language": "eng"},
+            expect_type=PDF,
+            expect_pages=total,
+            timeout=900.0,
+            soft=signed,
+        )
+        check(
+            rows,
+            client,
+            base,
+            name,
+            "ocr (clean scan)",
+            "/api/v1/ocr",
+            pdf(),
+            {"language": "eng", "preprocess": "true"},
+            expect_type=PDF,
+            expect_pages=total,
+            timeout=900.0,
+            soft=signed,
+        )
 
     # An unknown mode used to come back as 200 with a zero-page PDF. Assert the contract so the
     # next regression shows up here rather than on a user's screen.
     bogus, _ = post(client, base, "/api/v1/split", pdf(), {"mode": "definitely-not-a-mode"}, 120.0)
     if bogus.status_code == 400:
-        rows.append(Row(name, "split (bogus mode)", "PASS", 0, len(bogus.content), "rejected with 400"))
+        rows.append(
+            Row(name, "split (bogus mode)", "PASS", 0, len(bogus.content), "rejected with 400")
+        )
     else:
         pages = pages_of(bogus.content)
-        rows.append(Row(name, "split (bogus mode)", "FAIL", 0, len(bogus.content),
-                        f"HTTP {bogus.status_code}, {pages} pages — expected 400"))
+        rows.append(
+            Row(
+                name,
+                "split (bogus mode)",
+                "FAIL",
+                0,
+                len(bogus.content),
+                f"HTTP {bogus.status_code}, {pages} pages — expected 400",
+            )
+        )
 
     # protect -> unlock round trip: the only way to catch a "protect" that quietly breaks the file.
-    protected = check(rows, client, base, name, "protect", "/api/v1/protect", pdf(),
-                      {"password": "corpus-test-123"}, expect_type=PDF, expect_pages=total,
-                      password="corpus-test-123")
+    protected = check(
+        rows,
+        client,
+        base,
+        name,
+        "protect",
+        "/api/v1/protect",
+        pdf(),
+        {"password": "corpus-test-123"},
+        expect_type=PDF,
+        expect_pages=total,
+        password="corpus-test-123",
+    )
     if protected:
-        unlocked = check(rows, client, base, name, "unlock (round trip)", "/api/v1/unlock",
-                         {"file": ("protected.pdf", protected, PDF)}, {"password": "corpus-test-123"},
-                         expect_type=PDF, expect_pages=total)
+        unlocked = check(
+            rows,
+            client,
+            base,
+            name,
+            "unlock (round trip)",
+            "/api/v1/unlock",
+            {"file": ("protected.pdf", protected, PDF)},
+            {"password": "corpus-test-123"},
+            expect_type=PDF,
+            expect_pages=total,
+        )
         if unlocked is None:
             rows.append(Row(name, "unlock", "FAIL", 0, 0, "protect output could not be unlocked"))
 
     if not cannot_read:
         # Not an error: an unencrypted PDF *should* be refused.
-        check(rows, client, base, name, "unlock (not encrypted)", "/api/v1/unlock", pdf(),
-              {"password": "whatever"}, expect_status=400)
+        check(
+            rows,
+            client,
+            base,
+            name,
+            "unlock (not encrypted)",
+            "/api/v1/unlock",
+            pdf(),
+            {"password": "whatever"},
+            expect_status=400,
+        )
 
     if signature and total:
-        check(rows, client, base, name, "sign", "/api/v1/sign",
-              [("file", (name, raw, PDF)), ("signature", (signature.name, signature.read_bytes(), PNG))],
-              {"pages": "all"}, expect_type=PDF, expect_pages=total)
+        check(
+            rows,
+            client,
+            base,
+            name,
+            "sign",
+            "/api/v1/sign",
+            [
+                ("file", (name, raw, PDF)),
+                ("signature", (signature.name, signature.read_bytes(), PNG)),
+            ],
+            {"pages": "all"},
+            expect_type=PDF,
+            expect_pages=total,
+        )
 
 
 def run_office(rows, client, base, path: pathlib.Path, kind: str):
     name = path.name
     raw = path.read_bytes()
-    mime = ("application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            if kind == "docx" else
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+    mime = (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        if kind == "docx"
+        else "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    )
     pdf_path = "/api/v1/docx-to-pdf" if kind == "docx" else "/api/v1/office/pptx-to-pdf"
-    check(rows, client, base, name, f"{kind}-to-pdf", pdf_path,
-          {"file": (name, raw, mime)}, expect_type=PDF)
-    check(rows, client, base, name, f"{kind}-to-images", f"/api/v1/office/{kind}-to-images",
-          {"file": (name, raw, mime)}, {"format": "png", "dpi": "100", "pages": "1"},
-          expect_type="image/")
-    check(rows, client, base, name, f"merge-{kind} x2", f"/api/v1/office/merge-{kind}",
-          [("files", (f"a.{kind}", raw, mime)), ("files", (f"b.{kind}", raw, mime))])
+    check(
+        rows,
+        client,
+        base,
+        name,
+        f"{kind}-to-pdf",
+        pdf_path,
+        {"file": (name, raw, mime)},
+        expect_type=PDF,
+    )
+    check(
+        rows,
+        client,
+        base,
+        name,
+        f"{kind}-to-images",
+        f"/api/v1/office/{kind}-to-images",
+        {"file": (name, raw, mime)},
+        {"format": "png", "dpi": "100", "pages": "1"},
+        expect_type="image/",
+    )
+    check(
+        rows,
+        client,
+        base,
+        name,
+        f"merge-{kind} x2",
+        f"/api/v1/office/merge-{kind}",
+        [("files", (f"a.{kind}", raw, mime)), ("files", (f"b.{kind}", raw, mime))],
+    )
 
 
 def run_image(rows, client, base, path: pathlib.Path):
     name = path.name
     raw = path.read_bytes()
     ext = path.suffix.lower().lstrip(".")
-    mime = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
-            "webp": "image/webp"}.get(ext, "application/octet-stream")
+    mime = {
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "png": "image/png",
+        "webp": "image/webp",
+    }.get(ext, "application/octet-stream")
     file = (name, raw, mime)
-    check(rows, client, base, name, "compress-image", "/api/v1/image/compress", {"file": file},
-          {"quality": "75"}, expect_type="image/")
-    check(rows, client, base, name, "resize-image", "/api/v1/image/resize", {"file": file},
-          {"percentage": "50"}, expect_type="image/")
-    check(rows, client, base, name, "rotate-image", "/api/v1/image/rotate", {"file": file},
-          {"angle": "90"}, expect_type="image/")
-    check(rows, client, base, name, "watermark-image", "/api/v1/image/watermark", {"file": file},
-          {"text": "SAMPLE", "position": "center"}, expect_type="image/")
-    check(rows, client, base, name, "convert-image", "/api/v1/image/convert", {"file": file},
-          {"target_format": "webp"}, expect_type="image/")
-    check(rows, client, base, name, "crop-image", "/api/v1/image/crop", {"file": file},
-          {"x": "0", "y": "0", "width": "40", "height": "40"}, expect_type="image/")
-    check(rows, client, base, name, "images-to-pdf", "/api/v1/images-to-pdf", [("files", (name, raw, mime))],
-          expect_type=PDF)
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "compress-image",
+        "/api/v1/image/compress",
+        {"file": file},
+        {"quality": "75"},
+        expect_type="image/",
+    )
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "resize-image",
+        "/api/v1/image/resize",
+        {"file": file},
+        {"percentage": "50"},
+        expect_type="image/",
+    )
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "rotate-image",
+        "/api/v1/image/rotate",
+        {"file": file},
+        {"angle": "90"},
+        expect_type="image/",
+    )
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "watermark-image",
+        "/api/v1/image/watermark",
+        {"file": file},
+        {"text": "SAMPLE", "position": "center"},
+        expect_type="image/",
+    )
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "convert-image",
+        "/api/v1/image/convert",
+        {"file": file},
+        {"target_format": "webp"},
+        expect_type="image/",
+    )
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "crop-image",
+        "/api/v1/image/crop",
+        {"file": file},
+        {"x": "0", "y": "0", "width": "40", "height": "40"},
+        expect_type="image/",
+    )
+    check(
+        rows,
+        client,
+        base,
+        name,
+        "images-to-pdf",
+        "/api/v1/images-to-pdf",
+        [("files", (name, raw, mime))],
+        expect_type=PDF,
+    )
 
 
 def check_web_to_pdf(rows, client, base):
@@ -510,16 +1013,26 @@ def check_web_to_pdf(rows, client, base):
             rows.append(Row("(synthetic)", label, "FAIL", 0, 0, f"request error: {exc}"))
             continue
         if response.status_code != 200 or "pdf" not in response.headers.get("content-type", ""):
-            rows.append(Row("(synthetic)", label, "FAIL", ms, len(response.content),
-                            f"HTTP {response.status_code}: {response.text[:120]}"))
+            rows.append(
+                Row(
+                    "(synthetic)",
+                    label,
+                    "FAIL",
+                    ms,
+                    len(response.content),
+                    f"HTTP {response.status_code}: {response.text[:120]}",
+                )
+            )
             continue
         pages = pages_of(response.content)
         if not pages:
-            rows.append(Row("(synthetic)", label, "FAIL", ms, len(response.content),
-                            "not a readable PDF"))
+            rows.append(
+                Row("(synthetic)", label, "FAIL", ms, len(response.content), "not a readable PDF")
+            )
             continue
-        rows.append(Row("(synthetic)", label, "PASS", ms, len(response.content),
-                        f"{pages} page(s)"))
+        rows.append(
+            Row("(synthetic)", label, "PASS", ms, len(response.content), f"{pages} page(s)")
+        )
 
 
 def write_report(rows: list[Row], directory: pathlib.Path, base: str) -> None:
@@ -541,7 +1054,9 @@ def write_report(rows: list[Row], directory: pathlib.Path, base: str) -> None:
 
     print(f"{'FILE':<28}{'TOOL':<24}{'RESULT':<8}{'MS':>7}{'BYTES':>10}  DETAIL")
     for r in rows:
-        print(f"{r.file[:27]:<28}{r.tool[:23]:<24}{r.status:<8}{r.ms:>7}{r.size:>10}  {r.detail[:60]}")
+        print(
+            f"{r.file[:27]:<28}{r.tool[:23]:<24}{r.status:<8}{r.ms:>7}{r.size:>10}  {r.detail[:60]}"
+        )
     print("-" * 100)
     print(f"{passed} passed, {failed} failed, {total - passed - failed} info, {total} total")
     print(f"report written to {directory / 'report.md'}")
@@ -566,7 +1081,9 @@ def main() -> int:
     pdfs = sorted(p for p in directory.glob("*") if p.suffix.lower() == ".pdf" and p.is_file())
     docxs = sorted(p for p in directory.glob("*") if p.suffix.lower() == ".docx")
     pptxs = sorted(p for p in directory.glob("*") if p.suffix.lower() == ".pptx")
-    images = sorted(p for p in directory.glob("*") if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"})
+    images = sorted(
+        p for p in directory.glob("*") if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+    )
 
     if not any((pdfs, docxs, pptxs, images)):
         print(f"nothing to test in {directory} — drop PDFs (and optionally docx/pptx/images) there")

@@ -6,7 +6,7 @@ worker owns the engine and returns one finished PDF plus page metrics.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 
 from app.config import settings
 from app.tasks.common import FileArtifact, cleanup_paths, resolve_path

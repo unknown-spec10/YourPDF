@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.tasks.pdf.legacy_fonts import has_legacy_indic_font, is_legacy_indic_font
 from app.tasks.pdf.markdown import warnings
 from app.tasks.pdf.markdown.emit import (
     detect_list_marker,
@@ -12,7 +13,6 @@ from app.tasks.pdf.markdown.emit import (
 from app.tasks.pdf.markdown.model import Line, Span, TextBlock
 from app.tasks.pdf.markdown.order import order_items
 from app.tasks.pdf.markdown.tables import escape_table_cell, table_to_gfm
-from app.tasks.pdf.legacy_fonts import has_legacy_indic_font, is_legacy_indic_font
 
 
 def block(text: str, size: float = 12, flags: int = 0, bbox=(0, 0, 100, 20)) -> TextBlock:
@@ -27,17 +27,20 @@ def span(text: str, flags: int = 0) -> Span:
 
 
 def test_inline_bold_italic_and_both():
-    assert emit_inline(
-        [
-            span("This is ", 0),
-            span("bold", 16),
-            span(" and ", 0),
-            span("italic", 2),
-            span(" and ", 0),
-            span("both", 18),
-            span(".", 0),
-        ]
-    ) == "This is **bold** and *italic* and ***both***."
+    assert (
+        emit_inline(
+            [
+                span("This is ", 0),
+                span("bold", 16),
+                span(" and ", 0),
+                span("italic", 2),
+                span(" and ", 0),
+                span("both", 18),
+                span(".", 0),
+            ]
+        )
+        == "This is **bold** and *italic* and ***both***."
+    )
 
 
 def test_inline_escapes_markdown_characters():
@@ -112,9 +115,7 @@ def test_compound_hyphens_at_line_breaks_join_without_space():
         bbox=(0, 0, 70, 95),
     )
 
-    assert emit_text_block(block, 11, 0) == (
-        "S3 SSE-KMS OpenAI-compatible dual-layer per-resume"
-    )
+    assert emit_text_block(block, 11, 0) == ("S3 SSE-KMS OpenAI-compatible dual-layer per-resume")
 
 
 def test_symbol_font_bullet_lines_with_bold_prefix_become_list_items():
@@ -134,10 +135,7 @@ def test_symbol_font_bullet_lines_with_bold_prefix_become_list_items():
         bbox=(0, 0, 130, 23),
     )
 
-    assert emit_text_block(block, 11, 0) == (
-        "- **Backend:** Python, FastAPI\n"
-        "- Frontend: React"
-    )
+    assert emit_text_block(block, 11, 0) == ("- **Backend:** Python, FastAPI\n- Frontend: React")
 
 
 def test_same_line_bullet_with_bold_prefix_is_preserved():
@@ -168,9 +166,7 @@ def test_mixed_block_splits_contact_heading_and_body():
         bbox=(0, 0, 100, 34),
     )
 
-    assert emit_text_block(block, 11, 0) == (
-        "contact@example.com\n\n### OBJECTIVE\n\n**AI body.**"
-    )
+    assert emit_text_block(block, 11, 0) == ("contact@example.com\n\n### OBJECTIVE\n\n**AI body.**")
 
 
 def test_bullet_block_does_not_swallow_a_following_section_label():
@@ -203,15 +199,8 @@ def test_tables_escape_pipes_newlines_and_none_cells():
     assert escape_table_cell("A|B") == r"A\|B"
     assert escape_table_cell("Line1\nLine2") == "Line1<br>Line2"
 
-    table = table_to_gfm(
-        [["Name", "Value"], ["A|B", "Line1\nLine2"], [None, "x"]]
-    )
-    assert table == (
-        "| Name | Value |\n"
-        "| --- | --- |\n"
-        "| A\\|B | Line1<br>Line2 |\n"
-        "|  | x |"
-    )
+    table = table_to_gfm([["Name", "Value"], ["A|B", "Line1\nLine2"], [None, "x"]])
+    assert table == ("| Name | Value |\n| --- | --- |\n| A\\|B | Line1<br>Line2 |\n|  | x |")
 
 
 def test_tiny_tables_fall_back_to_none():

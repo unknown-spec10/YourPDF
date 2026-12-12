@@ -6,9 +6,9 @@ an actionable detail instead of escaping as a generic 500 or silently producing 
 
 import concurrent.futures
 import io
-from pathlib import Path
 import time
 import zipfile
+from pathlib import Path
 
 import pytest
 from pypdf import PdfReader, PdfWriter
@@ -96,9 +96,30 @@ def test_invalid_image_bytes_in_images_to_pdf(client):
 @pytest.mark.parametrize(
     "path,file",
     [
-        ("/api/v1/docx-to-pdf", ("bad.docx", b"plain text", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
-        ("/api/v1/office/docx-to-images", ("bad.docx", b"plain text", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
-        ("/api/v1/office/pptx-to-pdf", ("bad.pptx", b"plain text", "application/vnd.openxmlformats-officedocument.presentationml.presentation")),
+        (
+            "/api/v1/docx-to-pdf",
+            (
+                "bad.docx",
+                b"plain text",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+        ),
+        (
+            "/api/v1/office/docx-to-images",
+            (
+                "bad.docx",
+                b"plain text",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+        ),
+        (
+            "/api/v1/office/pptx-to-pdf",
+            (
+                "bad.pptx",
+                b"plain text",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ),
+        ),
     ],
 )
 def test_invalid_office_package_is_refused(client, path, file):
@@ -108,8 +129,16 @@ def test_invalid_office_package_is_refused(client, path, file):
 
 
 def test_invalid_docx_in_merge_is_refused(client):
-    good = ("sample.docx", _docx_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-    bad = ("bad.docx", b"plain text", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    good = (
+        "sample.docx",
+        _docx_bytes(),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    bad = (
+        "bad.docx",
+        b"plain text",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
     response = client.post("/api/v1/office/merge-docx", files=[("files", good), ("files", bad)])
     assert response.status_code == 400
 

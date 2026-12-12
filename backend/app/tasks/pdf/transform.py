@@ -24,13 +24,13 @@ from app.pdf_signatures import has_digital_signature_reader
 from app.tasks.common import (
     FileArtifact,
     cleanup_paths,
+    output_filename as output_name,
     resolve_path,
     resolve_paths,
 )
-
-from app.tasks.common import output_filename as output_name
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.pages_spec import parse_organize_plan, parse_page_selection
+
 logger = logging.getLogger(__name__)
 
 # Default A4 page size in PDF points (210mm x 297mm) when no adjacent page exists.
@@ -45,7 +45,9 @@ def _validate_scalar_rotation(rotation: float) -> float:
     if not math.isfinite(rot):
         raise InvalidRequest("Rotation angle must be a finite number.")
     if abs(rot) > 360:
-        raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees, excluding 0.")
+        raise InvalidRequest(
+            "Invalid rotation angle. Must be between -360 and 360 degrees, excluding 0."
+        )
     if rot == 0 or rot % 360 == 0:
         raise InvalidRequest("Rotation angle must be non-zero (360° and -360° are no-ops).")
     return rot
@@ -97,9 +99,7 @@ def _parse_page_rotations(
             )
 
         if page_num < 1 or page_num > total_pages:
-            raise InvalidRequest(
-                f"Page {page_num} out of range: file has {total_pages} pages."
-            )
+            raise InvalidRequest(f"Page {page_num} out of range: file has {total_pages} pages.")
 
         if isinstance(val, bool) or not isinstance(val, (int, float)):
             raise InvalidRequest(
@@ -205,9 +205,7 @@ def rotate_pdf_task(
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        download_name = output_name(
-            "rotated", original_filename, extension=".pdf"
-        )
+        download_name = output_name("rotated", original_filename, extension=".pdf")
         keep_output = True
         return FileArtifact(
             path=output_path,
@@ -222,6 +220,7 @@ def rotate_pdf_task(
         cleanup_paths(file_path)
         if not keep_output:
             cleanup_paths(output_path)
+
 
 def _page_size_pt(page) -> tuple[float, float]:
     box = page.mediabox
@@ -302,9 +301,7 @@ def organize_pdf_task(
             first_source_size = (_A4_WIDTH_PT, _A4_HEIGHT_PT)
             for item in parsed_plan:
                 if item["type"] == "page":
-                    first_source_size = _page_size_pt(
-                        readers[item["file"]].pages[item["page"] - 1]
-                    )
+                    first_source_size = _page_size_pt(readers[item["file"]].pages[item["page"] - 1])
                     break
 
             last_size = first_source_size
@@ -343,9 +340,7 @@ def organize_pdf_task(
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        download_name = output_name(
-            "organized", original_filename, extension=".pdf"
-        )
+        download_name = output_name("organized", original_filename, extension=".pdf")
         keep_output = True
         return FileArtifact(
             path=output_path,

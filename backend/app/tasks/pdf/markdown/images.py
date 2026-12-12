@@ -37,9 +37,7 @@ def extract_page_images(
             payload = data.get("image") or b""
             colorspace = str(data.get("cs-name") or "").lower()
             needs_conversion = (
-                ext not in {"png", "jpeg", "jpg"}
-                or bool(data.get("smask"))
-                or "cmyk" in colorspace
+                ext not in {"png", "jpeg", "jpg"} or bool(data.get("smask")) or "cmyk" in colorspace
             )
 
             if needs_conversion:

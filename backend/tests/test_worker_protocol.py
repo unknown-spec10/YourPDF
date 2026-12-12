@@ -48,14 +48,10 @@ def test_domain_error_keeps_status_and_code():
 
 def test_internal_worker_error_appends_the_worker_log(tmp_path):
     log = tmp_path / "worker.log"
-    log.write_text(
-        "Traceback (most recent call last):\n  ...\nMemoryError\n", encoding="utf-8"
-    )
+    log.write_text("Traceback (most recent call last):\n  ...\nMemoryError\n", encoding="utf-8")
 
     with pytest.raises(RuntimeError) as raised:
-        _raise_worker_error(
-            {"error": {"kind": "internal", "message": "MemoryError"}}, log
-        )
+        _raise_worker_error({"error": {"kind": "internal", "message": "MemoryError"}}, log)
 
     assert "MemoryError" in str(raised.value)
     assert "Traceback" in str(raised.value)
@@ -64,6 +60,7 @@ def test_internal_worker_error_appends_the_worker_log(tmp_path):
 def test_process_rss_mb_reads_current_process():
     import os
     import sys
+
     from app.process import process_rss_mb
 
     assert process_rss_mb(-1) is None
@@ -74,6 +71,7 @@ def test_process_rss_mb_reads_current_process():
 
 def test_serve_requires_request_and_result_outside_loop_mode(monkeypatch):
     import sys
+
     from app.workers.protocol import serve
 
     monkeypatch.setattr(sys, "argv", ["worker"])

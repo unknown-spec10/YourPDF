@@ -6,8 +6,6 @@ malformed document cannot take down the request process and a timeout can kill t
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from app.config import settings
 from app.tasks.common import FileArtifact, output_filename as output_name
 from app.workers.runner import run_json_worker
@@ -71,9 +69,7 @@ def _run(
             },
             timeout_sec=settings.heavy_task_timeout_sec,
         )
-        download_name = output_name(
-            "converted", original_filename, extension=".pdf"
-        )
+        download_name = output_name("converted", original_filename, extension=".pdf")
         file_paths = getattr(run, "file_paths", None)
         pdf_path = file_paths.get("pdf") if file_paths else None
         if pdf_path is not None:

@@ -1,11 +1,11 @@
-from contextlib import asynccontextmanager
+import hmac
 import logging
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-import hmac
 
-from app.routers import health_router, image_router, office_router, pdf_router
 from app.config import settings
 from app.errors import DomainError
 from app.logging_setup import configure_logging
@@ -15,6 +15,7 @@ from app.middleware import (
     SecurityHeadersMiddleware,
     SelectiveGzipMiddleware,
 )
+from app.routers import health_router, image_router, office_router, pdf_router
 from app.workers.runner import shutdown_worker_pool
 
 logger = logging.getLogger(__name__)

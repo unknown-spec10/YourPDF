@@ -130,7 +130,9 @@ def test_signed_pdf_is_classified_from_ocrmypdf_stderr():
 
 
 def test_encrypted_pdf_is_classified():
-    raw = "EncryptedPdfError: Input PDF is encrypted. The encryption must be removed with --password."
+    raw = (
+        "EncryptedPdfError: Input PDF is encrypted. The encryption must be removed with --password."
+    )
     assert "password-protected" in (_ocr_user_message(raw) or "")
 
 
@@ -184,9 +186,7 @@ def test_compress_warns_when_it_invalidates_a_signature(client):
 
 
 def test_unsigned_pdf_gets_no_signature_warning(client):
-    response = client.post(
-        "/api/compress", files=_file(), data={"quality": "medium"}
-    )
+    response = client.post("/api/compress", files=_file(), data={"quality": "medium"})
 
     assert response.status_code == 200
     assert "signed" not in response.headers.get("x-job-notice", "").lower()

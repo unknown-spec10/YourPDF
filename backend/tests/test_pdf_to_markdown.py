@@ -5,13 +5,13 @@ import zipfile
 
 import pymupdf
 import pytest
+from PIL import Image as PILImage
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 from reportlab.platypus import Table, TableStyle
-from PIL import Image as PILImage
 
 from app.errors import InvalidRequest
 from app.tasks.pdf.markdown import pdf_to_markdown_task, warnings
@@ -132,7 +132,10 @@ def test_task_emits_headings_paragraphs_and_lists(tmp_path):
     source = _text_pdf(tmp_path / "text.pdf")
 
     result = pdf_to_markdown_task(
-        source, pages="all", include_images=False, page_separators=True,
+        source,
+        pages="all",
+        include_images=False,
+        page_separators=True,
         original_filename="text.pdf",
     )
 
@@ -150,7 +153,10 @@ def test_task_preserves_inline_bold_and_italic(tmp_path):
     source = _inline_pdf(tmp_path / "inline.pdf")
 
     result = pdf_to_markdown_task(
-        source, pages="all", include_images=False, page_separators=True,
+        source,
+        pages="all",
+        include_images=False,
+        page_separators=True,
         original_filename="inline.pdf",
     )
 
@@ -162,7 +168,10 @@ def test_task_bundles_table_and_images(tmp_path):
     source = _table_image_pdf(tmp_path / "table.pdf")
 
     result = pdf_to_markdown_task(
-        source, pages="all", include_images=True, page_separators=True,
+        source,
+        pages="all",
+        include_images=True,
+        page_separators=True,
         original_filename="table.pdf",
     )
 
@@ -183,7 +192,10 @@ def test_page_selection_and_separator_toggle(tmp_path):
     source = _pages_pdf(tmp_path / "pages.pdf", ("page one", "page two", "page three"))
 
     selected = pdf_to_markdown_task(
-        source, pages="1,3", include_images=False, page_separators=True,
+        source,
+        pages="1,3",
+        include_images=False,
+        page_separators=True,
         original_filename="pages.pdf",
     )
     assert selected.page_count == 2
@@ -194,7 +206,10 @@ def test_page_selection_and_separator_toggle(tmp_path):
 
     source = _pages_pdf(tmp_path / "pages2.pdf", ("one", "two"))
     plain = pdf_to_markdown_task(
-        source, pages="all", include_images=False, page_separators=False,
+        source,
+        pages="all",
+        include_images=False,
+        page_separators=False,
         original_filename="pages2.pdf",
     )
     assert "---" not in plain.markdown
@@ -204,7 +219,10 @@ def test_vector_bullets_become_list_items(tmp_path):
     source = _vector_bullet_pdf(tmp_path / "vector-bullets.pdf")
 
     result = pdf_to_markdown_task(
-        source, pages="all", include_images=False, page_separators=True,
+        source,
+        pages="all",
+        include_images=False,
+        page_separators=True,
         original_filename="vector-bullets.pdf",
     )
 
@@ -216,7 +234,10 @@ def test_scanned_pdf_returns_warning(tmp_path):
     source = _scanned_pdf(tmp_path / "scan.pdf")
 
     result = pdf_to_markdown_task(
-        source, pages="all", include_images=False, page_separators=True,
+        source,
+        pages="all",
+        include_images=False,
+        page_separators=True,
         original_filename="scan.pdf",
     )
 
@@ -231,7 +252,10 @@ def test_encrypted_pdf_is_422(tmp_path):
 
     with pytest.raises(InvalidRequest) as excinfo:
         pdf_to_markdown_task(
-            source, pages="all", include_images=False, page_separators=True,
+            source,
+            pages="all",
+            include_images=False,
+            page_separators=True,
             original_filename="locked.pdf",
         )
 
@@ -247,7 +271,10 @@ def test_source_page_cap(tmp_path, monkeypatch):
 
     with pytest.raises(InvalidRequest) as excinfo:
         pdf_to_markdown_task(
-            source, pages="all", include_images=False, page_separators=True,
+            source,
+            pages="all",
+            include_images=False,
+            page_separators=True,
             original_filename="two.pdf",
         )
 
@@ -318,6 +345,7 @@ def test_endpoint_partial_scan_notice(client, tmp_path):
     assert body["scanned_pages"] == [1]
     assert "Some pages have no text layer" in response.headers["x-job-notice"]
 
+
 def _legacy_font_pdf(path) -> str:
     source = _text_pdf(path)
     doc = pymupdf.open(source)
@@ -340,6 +368,7 @@ def test_legacy_indic_font_adds_ascii_notice(tmp_path):
     notice = warnings.notice_for(result.warnings)
     assert notice and notice.isascii()
     assert "OCR" in notice
+
 
 def test_legacy_indic_font_endpoint_notice_is_ascii(client, tmp_path):
     _legacy_font_pdf(tmp_path / "legacy-endpoint.pdf")

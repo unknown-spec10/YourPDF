@@ -325,7 +325,7 @@ def _require_readable_pdf(file_path: str) -> None:
 def compress_pdf_task(
     file_path: str,
     quality: str,
-    original_filename: str = None,
+    original_filename: str | None = None,
     target_kb: int | None = None,
 ) -> CompressResult:
     """Run Ghostscript compression, never returning a larger PDF than the input.

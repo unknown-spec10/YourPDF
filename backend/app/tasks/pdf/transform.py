@@ -209,7 +209,7 @@ def rotate_pdf_task(
     finally:
         cleanup_paths(file_path, output_path)
 
-def organize_pdf_task(file_path: str, page_order: str, original_filename: str = None) -> tuple[bytes, str]:
+def organize_pdf_task(file_path: str, page_order: str, original_filename: str | None = None) -> tuple[bytes, str]:
     """Reorder/delete PDF pages and return the bytes."""
     # The order spec is user content: log its shape, not its text (it can be megabytes long
     # and would fill the rotating log the 500 tracebacks rely on).

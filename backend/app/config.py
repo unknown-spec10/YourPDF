@@ -20,6 +20,13 @@ class Settings(BaseSettings):
     # Custom workflows chain several tasks; the worker runner kills the whole chain at this
     # deadline and answers 504. 0 falls back to HEAVY_TASK_TIMEOUT_SEC.
     workflow_timeout_sec: int = Field(60, validation_alias="WORKFLOW_TIMEOUT_SEC")
+    # In-process cap on concurrent /api/ requests per container. Cloud Run ingress concurrency
+    # is raised so static assets and /health stream in parallel while heavy document jobs stay
+    # serialized inside the process with a bounded, timed FIFO queue (503 + Retry-After).
+    max_concurrent_api_jobs: int = Field(1, ge=1, validation_alias="MAX_CONCURRENT_API_JOBS")
+    max_queued_api_jobs: int = Field(2, ge=0, validation_alias="MAX_QUEUED_API_JOBS")
+    api_queue_timeout_sec: float = Field(60.0, gt=0, validation_alias="API_QUEUE_TIMEOUT_SEC")
+    api_retry_after_sec: int = Field(5, ge=1, validation_alias="API_RETRY_AFTER_SEC")
     # Bounded LRU pool of warm per-module Python workers. Keeps heavy native stacks
     # (PyMuPDF, WeasyPrint, OpenCV, NumPy) warm across requests without leaking them into
     # the FastAPI process. `worker_pool_max_procs=0` disables pooling (one-shot per call).

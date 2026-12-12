@@ -149,7 +149,12 @@ jobs:
         uses: google-github-actions/setup-gcloud@v2
 
       - name: Deploy to Cloud Run
-        # concurrency 1: the work is CPU-bound and shells out to single-threaded tools.
+        # concurrency 8: static assets and /health stream concurrently on the asyncio event loop;
+        #   heavy /api/ routes are serialized per container by ApiConcurrencyMiddleware (1 active,
+        #   bounded FIFO queue of 2, 60s acquire timeout -> 503 + Retry-After, shielded worker
+        #   slot release on disconnect). 8 (not 32) keeps Cloud Run's autoscaling signal honest:
+        #   ingress utilization still saturates quickly enough to scale out to a second instance,
+        #   and 8 covers a browser's ~6 parallel connections to one origin.
         # timeout 900: must exceed the app's own SUBPROCESS_TIMEOUT (600 s) or a long OCR is
         #   killed by the platform while the container keeps working.
         # memory 4Gi: LibreOffice + OCR + a 100-page raster, with /tmp counted as RAM.
@@ -207,7 +212,7 @@ jobs:
               --port 8080 \
               --cpu 2 \
               --memory 4Gi \
-              --concurrency 1 \
+              --concurrency 8 \
               --timeout 900 \
               --min-instances 0 \
               --max-instances 2 \

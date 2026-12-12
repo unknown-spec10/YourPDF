@@ -7,6 +7,7 @@ import {
   API_URL,
   apiKeyHeaders,
   parseFilenameFromDisposition,
+  withBusyRetry,
 } from '@/lib/api'
 import { detailToMessage, messageForStatus } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
@@ -316,12 +317,16 @@ export function useBatchJob({
       )
 
       try {
-        const response = await fetch(`${API_URL}${config.endpoint}`, {
-          method: 'POST',
-          body: config.buildFormData(item.file),
-          signal: controller.signal,
-          headers: { ...apiKeyHeaders(), 'X-Batch-Job': 'true' },
-        })
+        const response = await withBusyRetry(
+          () =>
+            fetch(`${API_URL}${config.endpoint}`, {
+              method: 'POST',
+              body: config.buildFormData(item.file),
+              signal: controller.signal,
+              headers: { ...apiKeyHeaders(), 'X-Batch-Job': 'true' },
+            }),
+          controller.signal,
+        )
 
         if (!response.ok) {
           let detail: string | null = null

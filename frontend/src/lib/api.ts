@@ -14,6 +14,64 @@ export function apiKeyHeaders(): Record<string, string> {
   return API_KEY ? { 'X-API-Key': API_KEY } : {}
 }
 
+const BUSY_MAX_ATTEMPTS = 3
+const BUSY_MAX_DELAY_MS = 10_000
+
+function busyRetryDelayMs(response: Response): number | null {
+  if (response.status !== 503) return null
+  const seconds = Number(response.headers.get('retry-after'))
+  const baseMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 1000
+  const capped = Math.min(baseMs, BUSY_MAX_DELAY_MS)
+  return capped + (capped > 0 ? Math.random() * 250 : 0)
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/**
+ * Retry a job submission the API gate turned away before admission.
+ *
+ * The backend gate answers 503 + Retry-After only when a request was never admitted (its
+ * multipart body was not read and no work started), so re-sending cannot double-run a job.
+ * Any other status — including a 503 raised later by something else — resolves as-is.
+ * `attempt` must build a fresh request body per call; the wait honours the caller's abort.
+ */
+export async function withBusyRetry<T extends Response>(
+  attempt: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  let response = await attempt()
+  for (let tries = 1; tries < BUSY_MAX_ATTEMPTS; tries++) {
+    const delay = busyRetryDelayMs(response)
+    if (delay === null || signal?.aborted) break
+    void response.body?.cancel().catch(() => {})
+    await sleepAbortable(delay, signal)
+    response = await attempt()
+  }
+  return response
+}
+
+function cloneFormData(formData: FormData): FormData {
+  const clone = new FormData()
+  for (const [key, value] of formData.entries()) clone.append(key, value)
+  return clone
+}
+
 // Only one tool job runs at a time (the backend is a single synchronous
 // process), so a module-level controller is enough to make Cancel work from
 // the shared progress UI without threading a signal through every page.
@@ -43,12 +101,16 @@ export async function submitJob(
   }
   activeController = controller
   try {
-    return await fetch(`${API_URL}${endpoint}`, {
-      method: 'POST',
-      body: formData,
-      signal: controller.signal,
-      headers: apiKeyHeaders(),
-    })
+    return await withBusyRetry(
+      () =>
+        fetch(`${API_URL}${endpoint}`, {
+          method: 'POST',
+          body: cloneFormData(formData),
+          signal: controller.signal,
+          headers: apiKeyHeaders(),
+        }),
+      controller.signal,
+    )
   } finally {
     signal?.removeEventListener('abort', abort)
     if (activeController === controller) activeController = null

@@ -1,7 +1,8 @@
 # Cloud Run design rationale
 
 > **What this is.** The reasoning behind the service's shape: why the envelope is 30 MB, why
-> responses are streamed, why concurrency is 1, and what was rejected. The *how to deploy* is
+> responses are streamed, why ingress concurrency is 8 with an in-process API semaphore of 1,
+> and what was rejected. The *how to deploy* is
 > `docs/deploy.md`; the module map is `docs/architecture.md`. The original planning document
 > (verdict, collision list, change plan, alternatives) is in git history before this rewrite —
 > keep this file to the decisions that still govern the code.
@@ -40,7 +41,7 @@ memory, so two things remain:
    yields a smaller output; for the rasterisers it does not.
 2. **Browser memory.** The client buffers the whole response into a blob to build the download
    link. A high-DPI raster of a long PDF is plausibly several hundred MB — survivable at 4 GiB
-   and concurrency 1, potentially fatal to a mobile tab.
+   and 1 concurrent API job per instance, potentially fatal to a mobile tab.
 
 So the rasterising tools carry a **page/slide budget of 100 per job**, enforced in
 `app/limits.py::validate_render_budget`. It runs on the *selection* for `pdf-to-images`, and
@@ -80,7 +81,7 @@ The limits themselves and their enforcement points are in
 | Knob | Value | Why |
 |---|---|---|
 | CPU / memory | 2 vCPU / 4 GiB | `soffice`, `ocrmypdf` and PyMuPDF workers are memory-hungry |
-| Concurrency | 1 | CPU-bound synchronous work; the default of 80 would thrash one vCPU and OOM `soffice` |
+| Concurrency | 8 (ingress) / 1 active + 2 queued (`/api/`) | Cloud Run ingress concurrency lets static assets, RSC payloads, and `/health` stream concurrently on the asyncio event loop; `ApiConcurrencyMiddleware` (`MAX_CONCURRENT_API_JOBS=1`, `MAX_QUEUED_API_JOBS=2`, `API_QUEUE_TIMEOUT_SEC=60`) serializes heavy `/api/` routes per container in strict FIFO order without reading multipart bodies until admitted. Ingress is 8, not 32: Cloud Run autoscales on ingress utilization, so a high cap would pin every job to one instance and defeat scale-out, while 8 already covers a browser's ~6 parallel connections to one origin. Excess or timed-out requests fail fast with `503` + `Retry-After: 5` (well below the 900 s Cloud Run timeout) so a long OCR/`soffice` job cannot head-of-line-block a container's ingress slots. Admitted jobs run in a shielded task so an ASGI disconnect/cancellation does not release the slot until the sync threadpool worker and its subprocess exit, and the gate initializes lazily per event loop (no import-time loop binding). |
 | Timeout | 900 s | Must exceed `SUBPROCESS_TIMEOUT` (600 s); the worker-backed tools have their own 60 s budget |
 | min-instances | 0 | Accepted trade: 5–10 s cold start versus an always-on bill |
 | max-instances | 2 | Caps both spend and abuse |
@@ -118,7 +119,7 @@ Why it still loses:
    forcing re-verification of multipart parsing, `X-Forwarded-*`, the sync threadpool and
    graceful shutdown.
 5. **It buys nothing a user can see.** Browsers already reach Cloud Run over HTTP/2; the h2c hop
-   is invisible, and multiplexing is irrelevant at concurrency 1.
+   is invisible, and multiplexing is irrelevant behind the 1-job API gate.
 
 Revisit h2c only if a request larger than 32 MiB is needed without Cloud Storage. It is
 contained to the entrypoint, so deferring it costs nothing.

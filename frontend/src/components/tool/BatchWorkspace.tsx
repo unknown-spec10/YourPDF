@@ -136,6 +136,7 @@ export default function BatchWorkspace({
                   route={route}
                   busyChainTarget={busyTarget}
                   isUnlocking={busyUnlockItemId === item.id}
+                  unlockDisabled={batchJob.isRunning || batchJob.summary.done > 0}
                   onRemove={batchJob.removeFile}
                   onChain={onChainItem}
                   onUnlock={onUnlockItem}

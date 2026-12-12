@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 from app.errors import InvalidRequest
-from app.tasks.pdf.redact.pii import CATEGORIES
+from app.tasks.pdf.redact.pii import CATEGORIES, compile_custom_pattern
 
 MAX_REDACTIONS = 500
 MAX_CUSTOM_TERMS = 20
@@ -32,7 +33,13 @@ def json_array(value: str, field: str, *, max_items: int) -> list:
     return parsed
 
 
-def parse_categories(raw: str, custom_terms_raw: str) -> tuple[list[str], list[str]]:
+def parse_categories(
+    raw: str,
+    custom_terms_raw: str,
+    whole_word: bool = False,
+    case_sensitive: bool = False,
+    use_regex: bool = False,
+) -> tuple[list[str], list[str]]:
     """Validate the PII category/term selection. Allowlist only, never a raw form value."""
     categories = json_array(raw, "categories", max_items=len(CATEGORIES))
     categories = [str(item) for item in categories]
@@ -53,6 +60,20 @@ def parse_categories(raw: str, custom_terms_raw: str) -> tuple[list[str], list[s
             )
         cleaned_terms.append(text)
     cleaned_terms = list(dict.fromkeys(cleaned_terms))
+
+    if use_regex:
+        for term in cleaned_terms:
+            try:
+                compile_custom_pattern(
+                    term,
+                    whole_word=whole_word,
+                    case_sensitive=case_sensitive,
+                    use_regex=True,
+                )
+            except re.error as exc:
+                raise InvalidRequest(f"Invalid regular expression {term!r}: {exc}") from exc
+            except ValueError as exc:
+                raise InvalidRequest(f"Regular expression {term!r} is not allowed: {exc}") from exc
 
     if not categories and not cleaned_terms:
         raise InvalidRequest("Choose at least one PII category or custom term.")

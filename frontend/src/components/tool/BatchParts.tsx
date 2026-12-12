@@ -63,6 +63,7 @@ export function BatchItemRow({
   route = '',
   busyChainTarget = null,
   isUnlocking = false,
+  unlockDisabled = false,
   onRemove,
   onChain,
   onUnlock,
@@ -71,6 +72,8 @@ export function BatchItemRow({
   route?: string
   busyChainTarget?: string | null
   isUnlocking?: boolean
+  /** Unlocking navigates away and discards the queue; disabled while running or holding results. */
+  unlockDisabled?: boolean
   onRemove: (id: string) => void
   onChain?: (item: BatchItem, href: string) => void
   onUnlock?: (item: BatchItem) => void
@@ -254,7 +257,12 @@ export function BatchItemRow({
           {canUnlock && onUnlock ? (
             <button
               type="button"
-              disabled={isUnlocking}
+              disabled={isUnlocking || unlockDisabled}
+              title={
+                unlockDisabled && !isUnlocking
+                  ? 'Unlocking leaves this batch queue — download completed files first'
+                  : undefined
+              }
               onClick={() => onUnlock(item)}
               className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
             >

@@ -811,6 +811,66 @@ describe('useBatchJob', () => {
     expect(result.current.isZipping).toBe(false)
   })
 
+  it('resolves image/bmp, image/tiff, image/gif, and image/svg+xml extensions without Content-Disposition', async () => {
+    const cases = [
+      { input: 'photo-bmp.png', mime: 'image/bmp', expected: 'converted_photo-bmp.bmp' },
+      { input: 'photo-tiff.png', mime: 'image/tiff', expected: 'converted_photo-tiff.tiff' },
+      { input: 'photo-gif.png', mime: 'image/gif', expected: 'converted_photo-gif.gif' },
+      { input: 'vector-logo.png', mime: 'image/svg+xml', expected: 'converted_vector-logo.svg' },
+    ]
+    const mimeByName = new Map(cases.map((entry) => [entry.input, entry.mime]))
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const file = (init?.body as FormData).get('file') as File
+        const mime = mimeByName.get(file.name) ?? 'application/octet-stream'
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (header: string) =>
+              header.toLowerCase() === 'content-type' ? mime : null,
+          },
+          json: async () => ({}),
+          blob: async () => new Blob(['image-bytes'], { type: mime }),
+        }
+      }),
+    )
+
+    const { result } = renderHook(() =>
+      useBatchJob(
+        config({
+          endpoint: '/api/v1/image/convert',
+          operation: 'converted',
+        }),
+      ),
+    )
+
+    act(() => {
+      result.current.addFiles(
+        cases.map((entry) => new File(['x'], entry.input, { type: 'image/png' })),
+      )
+    })
+    await act(async () => {
+      await result.current.start()
+    })
+
+    expect(result.current.items.map((item) => item.downloadName)).toEqual(
+      cases.map((entry) => entry.expected),
+    )
+
+    await act(async () => {
+      await result.current.downloadAllZip('converted_photo-bmp.zip')
+    })
+
+    const zipUrls = [...objectUrls.entries()].filter(([, blob]) => blob.type === 'application/zip')
+    expect(zipUrls).toHaveLength(1)
+    const archived = new Uint8Array(await zipUrls[0][1].arrayBuffer())
+    const entries = Object.keys(unzipSync(archived)).sort()
+    expect(entries).toEqual(cases.map((entry) => entry.expected).sort())
+  })
+
   it('stores errorCode on failed batch items and clears it on retry', async () => {
     let failLocked = true
     vi.stubGlobal(
@@ -852,5 +912,40 @@ describe('useBatchJob', () => {
     const retried = result.current.items.find((item) => item.file.name === 'locked.pdf')
     expect(retried?.status).toBe('done')
     expect(retried?.errorCode).toBeNull()
+  })
+
+  it('turns a JSON extract-text response into a downloadable .txt Blob', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: jsonHeaders(),
+        json: async () => ({ text: 'Hello extracted world' }),
+        blob: async () => new Blob(),
+      })),
+    )
+
+    const { result } = renderHook(() =>
+      useBatchJob(
+        config({
+          endpoint: '/api/v1/extract-text',
+          operation: 'extracted',
+        }),
+      ),
+    )
+
+    act(() => {
+      result.current.addFiles([new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' })])
+    })
+    await act(async () => {
+      await result.current.start()
+    })
+
+    const item = result.current.items[0]
+    expect(item.status).toBe('done')
+    expect(item.resultText).toBe('Hello extracted world')
+    expect(item.downloadName).toBe('extracted_report.txt')
+    expect(item.resultBlob?.type).toBe('text/plain;charset=utf-8')
   })
 })

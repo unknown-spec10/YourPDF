@@ -426,7 +426,7 @@ export default function ToolShell({
   )
 
   const batchZipName = outputFileName(
-    'batch',
+    batch?.operation ?? 'batch',
     batchJob.items[0]?.file.name ?? 'files',
     '.zip',
   )

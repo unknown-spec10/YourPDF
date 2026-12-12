@@ -6,7 +6,9 @@ per-endpoint validation, called only from routers.
 """
 
 import os
+import struct
 import zipfile
+import zlib
 
 from fastapi import UploadFile
 from PIL import Image
@@ -184,6 +186,169 @@ def validate_image_content(
         file.file.seek(0)
 
 
+_ZIP_STREAM_CHUNK_SIZE = 64 * 1024
+_LOCAL_FILE_HEADER_STRUCT = struct.Struct("<4sHHHHHIIIHH")
+_ZIP_ENCRYPTED_FLAG = 0x1
+_ZIP_DATA_DESCRIPTOR_FLAG = 0x8
+_ZIP_UTF8_FLAG = 0x800
+_ZIP64_SENTINEL_32 = 0xFFFFFFFF
+
+
+def _read_exact(stream, length: int, detail: str) -> bytes:
+    data = stream.read(length)
+    if len(data) != length:
+        raise InvalidRequest(detail)
+    return data
+
+
+def _verify_office_zip_entries(
+    stream,
+    infos: list[zipfile.ZipInfo],
+    *,
+    kind: str,
+    detail: str,
+) -> None:
+    """Verify every ZIP entry by streaming its raw compressed data in bounded chunks.
+
+    ``ZipFile.testzip()`` relies on ``ZipExtFile._read1()``, which in CPython 3.12 stops at
+    ``info.file_size`` without checking deflate EOF. A spoofed central directory header can
+    therefore hide a >200 MB deflate stream behind a tiny declared size and matching prefix
+    CRC-32. Reading from each local file header directly and decompressing with a bounded
+    ``zlib.decompressobj`` enforces the real byte caps, deflate EOF, size, and CRC-32 in
+    O(chunk size) memory.
+    """
+    max_part_bytes = MAX_OFFICE_PART_MB * 1024 * 1024
+    max_total_bytes = MAX_OFFICE_TOTAL_MB * 1024 * 1024
+    seen_names: set[str] = set()
+    total_bytes = 0
+
+    for info in infos:
+        if info.filename in seen_names or info.orig_filename != info.filename:
+            raise InvalidRequest(detail)
+        seen_names.add(info.filename)
+
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise InvalidRequest(detail)
+        if (
+            (info.flag_bits & _ZIP_ENCRYPTED_FLAG)
+            or info.compress_size < 0
+            or info.file_size < 0
+            or info.header_offset < 0
+        ):
+            raise InvalidRequest(detail)
+
+        stream.seek(info.header_offset)
+        header_bytes = _read_exact(stream, _LOCAL_FILE_HEADER_STRUCT.size, detail)
+        (
+            signature,
+            _version,
+            lfh_flags,
+            lfh_compress_type,
+            _mod_time,
+            _mod_date,
+            lfh_crc,
+            lfh_comp_size,
+            lfh_uncomp_size,
+            fname_len,
+            extra_len,
+        ) = _LOCAL_FILE_HEADER_STRUCT.unpack(header_bytes)
+
+        if signature != zipfile.stringFileHeader:
+            raise InvalidRequest(detail)
+        if (lfh_flags & _ZIP_ENCRYPTED_FLAG) or lfh_compress_type != info.compress_type:
+            raise InvalidRequest(detail)
+
+        fname_bytes = _read_exact(stream, fname_len, detail)
+        fname_encoding = "utf-8" if (lfh_flags & _ZIP_UTF8_FLAG) else "cp437"
+        if fname_bytes.decode(fname_encoding) != info.filename:
+            raise InvalidRequest(detail)
+
+        if extra_len:
+            _read_exact(stream, extra_len, detail)
+
+        has_data_descriptor = bool(lfh_flags & _ZIP_DATA_DESCRIPTOR_FLAG)
+        if not has_data_descriptor:
+            if lfh_crc != info.CRC:
+                raise InvalidRequest(detail)
+            if lfh_comp_size != _ZIP64_SENTINEL_32 and lfh_comp_size != info.compress_size:
+                raise InvalidRequest(detail)
+            if lfh_uncomp_size != _ZIP64_SENTINEL_32 and lfh_uncomp_size != info.file_size:
+                raise InvalidRequest(detail)
+        else:
+            if lfh_crc != 0 and lfh_crc != info.CRC:
+                raise InvalidRequest(detail)
+            if lfh_comp_size not in (0, _ZIP64_SENTINEL_32) and lfh_comp_size != info.compress_size:
+                raise InvalidRequest(detail)
+            if lfh_uncomp_size not in (0, _ZIP64_SENTINEL_32) and lfh_uncomp_size != info.file_size:
+                raise InvalidRequest(detail)
+
+        part_too_large = (
+            f"Part '{info.filename}' of this {kind.upper()} would unpack to more "
+            f"than {MAX_OFFICE_PART_MB} MB and was refused."
+        )
+        total_too_large = (
+            f"This {kind.upper()} would unpack to more than "
+            f"{MAX_OFFICE_TOTAL_MB} MB and was refused."
+        )
+
+        entry_bytes = 0
+        crc = 0
+        remaining = info.compress_size
+
+        if info.compress_type == zipfile.ZIP_STORED:
+            if info.compress_size != info.file_size:
+                raise InvalidRequest(detail)
+            while remaining > 0:
+                chunk = stream.read(min(_ZIP_STREAM_CHUNK_SIZE, remaining))
+                if not chunk:
+                    raise InvalidRequest(detail)
+                remaining -= len(chunk)
+                entry_bytes += len(chunk)
+                total_bytes += len(chunk)
+                if entry_bytes > max_part_bytes:
+                    raise InvalidRequest(part_too_large)
+                if total_bytes > max_total_bytes:
+                    raise InvalidRequest(total_too_large)
+                crc = zlib.crc32(chunk, crc)
+        else:
+            decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+            while remaining > 0:
+                compressed_chunk = stream.read(min(_ZIP_STREAM_CHUNK_SIZE, remaining))
+                if not compressed_chunk:
+                    raise InvalidRequest(detail)
+                remaining -= len(compressed_chunk)
+                if decompressor.eof:
+                    raise InvalidRequest(detail)
+
+                pending = compressed_chunk
+                while pending:
+                    out = decompressor.decompress(pending, _ZIP_STREAM_CHUNK_SIZE)
+                    if out:
+                        entry_bytes += len(out)
+                        total_bytes += len(out)
+                        if entry_bytes > max_part_bytes:
+                            raise InvalidRequest(part_too_large)
+                        if total_bytes > max_total_bytes:
+                            raise InvalidRequest(total_too_large)
+                        crc = zlib.crc32(out, crc)
+                    if decompressor.eof:
+                        if decompressor.unused_data:
+                            raise InvalidRequest(detail)
+                        break
+                    next_pending = decompressor.unconsumed_tail
+                    if not out and next_pending == pending:
+                        raise InvalidRequest(detail)
+                    pending = next_pending
+
+            if not decompressor.eof or decompressor.unused_data:
+                raise InvalidRequest(detail)
+
+        if entry_bytes != info.file_size:
+            raise InvalidRequest(detail)
+        if (crc & 0xFFFFFFFF) != info.CRC:
+            raise InvalidRequest(detail)
+
+
 def validate_office_content(file: UploadFile, kind: str) -> None:
     """Reject a file that merely has a .docx/.pptx extension before a native tool sees it.
 
@@ -214,10 +379,10 @@ def validate_office_content(file: UploadFile, kind: str) -> None:
                         f"than {MAX_OFFICE_PART_MB} MB and was refused."
                     )
             main_part = "word/document.xml" if kind == "docx" else "ppt/presentation.xml"
-            if "[Content_Types].xml" not in archive.namelist() or main_part not in archive.namelist():
+            names = {info.filename for info in infos}
+            if "[Content_Types].xml" not in names or main_part not in names:
                 raise InvalidRequest(detail)
-            if archive.testzip() is not None:
-                raise InvalidRequest(detail)
+        _verify_office_zip_entries(file.file, infos, kind=kind, detail=detail)
     except InvalidRequest:
         raise
     except Exception:

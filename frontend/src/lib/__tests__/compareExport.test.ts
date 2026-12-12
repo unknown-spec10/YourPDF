@@ -55,6 +55,15 @@ describe('compareExport', () => {
     expect(md).toContain('Page added in Modified PDF.')
   })
 
+  it('notes partial page windows in Markdown when has_more is true', () => {
+    const md = buildCompareMarkdown(
+      { ...sampleResult, has_more: true, total_pairs: 120 },
+      'contract_v1.pdf',
+      'contract_v2.pdf',
+    )
+    expect(md).toContain('Only the first 50 of 120 aligned page pairs are included in this export')
+  })
+
   it('builds valid JSON containing file names, aggregate counts, and all returned changes', () => {
     const raw = buildCompareJson(sampleResult, 'contract_v1.pdf', 'contract_v2.pdf')
     const parsed = JSON.parse(raw)

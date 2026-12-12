@@ -75,6 +75,11 @@ export function buildCompareMarkdown(
   if (result.timed_out) {
     lines.push('- **Note:** Comparison stopped early; showing partial results.')
   }
+  if (result.has_more) {
+    lines.push(
+      `- **Note:** Only the first ${result.page_limit} of ${result.total_pairs} aligned page pairs are included in this export; more pages were compared on the server.`,
+    )
+  }
 
   lines.push('', '## Changes by Page', '')
 
@@ -152,6 +157,8 @@ export function downloadTextFile(content: string, mimeType: string, filename: st
   try {
     triggerBrowserDownload(url, filename)
   } finally {
-    URL.revokeObjectURL(url)
+    // Defer revocation: revoking synchronously after click() is racy in
+    // Firefox/Safari, where the download may read the blob lazily.
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 }

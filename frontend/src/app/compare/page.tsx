@@ -342,6 +342,9 @@ export default function ComparePage() {
     [allChanges],
   )
 
+  // Render cap: the backend can return thousands of changes; mounting them all
+  // as DOM buttons stalls typing in the search box over live PDF canvases.
+  const CHANGE_RENDER_LIMIT = 200
   const filteredChanges = useMemo(() => {
     const query = changeQuery.trim().toLowerCase()
     return allChanges.filter((item) => {
@@ -1371,7 +1374,8 @@ export default function ComparePage() {
                       </button>
                     </div>
                   ) : (
-                    filteredChanges.map((item) => {
+                    <>
+                      {filteredChanges.slice(0, CHANGE_RENDER_LIMIT).map((item) => {
                       const isSelected = activeChange?.id === item.id
                       const pageNum =
                         item.kind === 'removed'
@@ -1420,7 +1424,14 @@ export default function ComparePage() {
                           </p>
                         </button>
                       )
-                    })
+                      })}
+                      {filteredChanges.length > CHANGE_RENDER_LIMIT ? (
+                        <p className="px-2 py-3 text-center text-[11px] text-muted">
+                          Showing first {CHANGE_RENDER_LIMIT} of {filteredChanges.length} changes —
+                          refine your search to narrow the list.
+                        </p>
+                      ) : null}
+                    </>
                   )}
                 </div>
               </aside>

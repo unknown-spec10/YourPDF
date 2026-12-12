@@ -144,7 +144,17 @@ def convert_office_to_pdf(
                 "unsupported features."
             )
     finally:
-        shutil.rmtree(profile_dir, ignore_errors=True)
+        # A cleanup failure (e.g. a still-locking soffice.exe on Windows) must never mask
+        # the conversion's own success/error result; leftovers are reaped by prune_tmp()
+        # at instance startup.
+        try:
+            shutil.rmtree(profile_dir, ignore_errors=True)
+        except OSError:
+            logger.warning(
+                "Failed to remove LibreOffice profile dir %s; prune_tmp will reap it",
+                profile_dir,
+                exc_info=True,
+            )
 
     base_name = os.path.splitext(os.path.basename(file_path))[0]
     generated_pdf = os.path.join(output_dir, f"{base_name}.pdf")

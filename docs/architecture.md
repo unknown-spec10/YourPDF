@@ -203,7 +203,7 @@ The heavy document work is CPU- and memory-bound and shells out to single-thread
 Run runs with **ingress concurrency 8** (letting static assets, Next.js RSC payloads, and `/health`
 stream concurrently on the asyncio event loop) paired with `ApiConcurrencyMiddleware` splitting
 `POST /api/*` routes across two bounded FIFO lanes: **heavy** (1 active, 2 queued, 60 s timeout)
-for subprocess/worker jobs and any unclassified path, and **light** (2 active, 4 queued, 15 s
+for subprocess/worker jobs and any unclassified path, and **light** (2 active, 4 queued, 60 s
 timeout) for low-memory in-process PDF/image routes — each failing fast with `503` +
 `Retry-After: 5` on overflow or timeout. Slots release at `http.response.start` so slow downloads
 do not hold compute capacity, while pre-header work stays shielded so disconnects cannot overlap

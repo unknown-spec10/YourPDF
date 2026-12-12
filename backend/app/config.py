@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     max_concurrent_light_jobs: int = Field(2, ge=1, validation_alias="MAX_CONCURRENT_LIGHT_JOBS")
     max_queued_light_jobs: int = Field(4, ge=0, validation_alias="MAX_QUEUED_LIGHT_JOBS")
     api_light_queue_timeout_sec: float = Field(
-        15.0, gt=0, validation_alias="API_LIGHT_QUEUE_TIMEOUT_SEC"
+        60.0, gt=0, validation_alias="API_LIGHT_QUEUE_TIMEOUT_SEC"
     )
     api_retry_after_sec: int = Field(5, ge=1, validation_alias="API_RETRY_AFTER_SEC")
     # Bounded LRU pool of warm per-module Python workers. Keeps heavy native stacks

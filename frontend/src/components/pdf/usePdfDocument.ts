@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
+import { loadPdfjs } from '@/lib/pdfjsLoader'
 
 /**
  * Anything PDF.js can open: a picked file, a blob, or an object URL.
@@ -30,20 +31,6 @@ interface CacheEntry {
   promise: Promise<PDFDocumentProxy>
   disposed: boolean
   disposeScheduled: boolean
-}
-
-// PDF.js is ~440 KB. Pages import this hook at first paint (compare opens with two empty
-// document handles), so the library is fetched only when a file actually has to be parsed.
-// The promise is cached: two files, or two components, share one load.
-let pdfjsPromise: Promise<PdfjsModule> | null = null
-
-function loadPdfjs(): Promise<PdfjsModule> {
-  pdfjsPromise ??= import('pdfjs-dist').then((module) => {
-    // Same worker URL as `lib/pdfjs`; set here so this chunk stays self-contained.
-    module.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
-    return module
-  })
-  return pdfjsPromise
 }
 
 // Module-level reference-counted document cache keyed by PdfSource identity.
@@ -242,4 +229,127 @@ export function usePdfDocument(
   }, [source])
 
   return { doc, pageCount, error, loading }
+}
+
+export interface CachedPdfDocument {
+  doc: PDFDocumentProxy | null
+  pageCount: number
+  error: string | null
+  isEncrypted: boolean
+  loading: boolean
+}
+
+interface MultiFileCacheEntry {
+  loadingTask: ReturnType<PdfjsModule['getDocument']> | null
+  cancelled: boolean
+  state: CachedPdfDocument
+}
+
+/**
+ * Shared PDF.js document cache for multi-file and multi-page workspaces.
+ *
+ * Parses each uploaded `File` once and keeps its `PDFDocumentProxy` alive until that file
+ * entry is removed or the caller unmounts, so rendering dozens of page thumbnails never
+ * re-parses the PDF bytes.
+ */
+export function usePdfDocumentCache(
+  entries: ReadonlyArray<{ id: string; file: File }>,
+): Record<string, CachedPdfDocument> {
+  const cacheRef = useRef<Map<string, MultiFileCacheEntry>>(new Map())
+  const [snapshot, setSnapshot] = useState<Record<string, CachedPdfDocument>>({})
+
+  const emitSnapshot = () => {
+    const next: Record<string, CachedPdfDocument> = {}
+    cacheRef.current.forEach((entry, id) => {
+      next[id] = entry.state
+    })
+    setSnapshot(next)
+  }
+
+  useEffect(() => {
+    const cache = cacheRef.current
+    const activeIds = new Set(entries.map((entry) => entry.id))
+    let changed = false
+
+    // Destroy documents for removed files.
+    for (const [id, entry] of Array.from(cache.entries())) {
+      if (!activeIds.has(id)) {
+        entry.cancelled = true
+        void entry.loadingTask?.destroy()
+        cache.delete(id)
+        changed = true
+      }
+    }
+
+    // Parse newly added files once.
+    for (const { id, file } of entries) {
+      if (cache.has(id)) continue
+      const record: MultiFileCacheEntry = {
+        loadingTask: null,
+        cancelled: false,
+        state: {
+          doc: null,
+          pageCount: 0,
+          error: null,
+          isEncrypted: false,
+          loading: true,
+        },
+      }
+      cache.set(id, record)
+      changed = true
+
+      const load = async () => {
+        const { getDocument } = await loadPdfjs()
+        if (record.cancelled) return
+        const data = new Uint8Array(await file.arrayBuffer())
+        if (record.cancelled) return
+        const loadingTask = getDocument({ data })
+        record.loadingTask = loadingTask
+        const loaded = await loadingTask.promise
+        if (record.cancelled) {
+          void loadingTask.destroy()
+          return
+        }
+        record.state = {
+          doc: loaded,
+          pageCount: loaded.numPages,
+          error: null,
+          isEncrypted: false,
+          loading: false,
+        }
+        emitSnapshot()
+      }
+
+      load().catch((reason: unknown) => {
+        if (record.cancelled) return
+        const err = reason as { name?: string; message?: string }
+        const isEncrypted = err?.name === 'PasswordException'
+        record.state = {
+          doc: null,
+          pageCount: 0,
+          error: isEncrypted
+            ? 'This PDF is password-protected. Unlock it first before organizing its pages.'
+            : err?.message || 'Could not open this PDF.',
+          isEncrypted,
+          loading: false,
+        }
+        emitSnapshot()
+      })
+    }
+
+    if (changed) emitSnapshot()
+  }, [entries])
+
+  useEffect(() => {
+    const cache = cacheRef.current
+    return () => {
+      for (const entry of cache.values()) {
+        entry.cancelled = true
+        void entry.loadingTask?.destroy()
+      }
+      cache.clear()
+    }
+  }, [])
+
+  return snapshot
 }

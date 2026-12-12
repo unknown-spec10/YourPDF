@@ -18,10 +18,11 @@ import zipfile
 import img2pdf
 from pdf2image import convert_from_path
 from pdf2image.exceptions import PDFInfoNotInstalledError, PDFPopplerTimeoutError
+from PIL import Image, ImageOps
 from pypdf import PdfReader
 
 from app.errors import DomainError, InvalidRequest
-from app.limits import validate_pdf_page_pixels, validate_render_budget
+from app.limits import MAX_IMAGE_DIMENSION, validate_pdf_page_pixels, validate_render_budget
 from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
@@ -242,11 +243,134 @@ def pdf_to_images_task(
         cleanup_paths(file_path)
 
 
-def images_to_pdf_task(file_paths: list[str], original_filename: str | None = None) -> FileArtifact:
+_PAGE_SIZES_MM: dict[str, tuple[float, float]] = {
+    "a4": (210.0, 297.0),
+    "letter": (215.9, 279.4),
+}
+
+_MARGIN_MM: dict[str, float] = {
+    "none": 0.0,
+    "small": 10.0,
+    "large": 20.0,
+}
+
+_DIRECT_IMG2PDF_FORMATS = frozenset({"JPEG", "PNG"})
+_DIRECT_IMG2PDF_MODES = frozenset({"RGB", "L"})
+_ALPHA_MODES = frozenset({"RGBA", "LA", "PA"})
+
+
+def _build_images_to_pdf_layout(page_size: str, orientation: str, margin: str):
+    """Build an ``img2pdf`` layout function for the requested page box, orientation, and margin."""
+    size_norm = page_size.strip().lower()
+    if size_norm != "fit" and size_norm not in _PAGE_SIZES_MM:
+        raise InvalidRequest("Invalid page size. Choose fit, a4, or letter.")
+
+    orient_norm = orientation.strip().lower()
+    if orient_norm not in {"auto", "portrait", "landscape"}:
+        raise InvalidRequest("Invalid orientation. Choose auto, portrait, or landscape.")
+
+    margin_norm = margin.strip().lower()
+    if margin_norm not in _MARGIN_MM:
+        raise InvalidRequest("Invalid margin. Choose none, small, or large.")
+
+    pagesize: tuple[float, float] | None = None
+    auto_orient = False
+    if size_norm != "fit":
+        width_mm, height_mm = _PAGE_SIZES_MM[size_norm]
+        if orient_norm == "landscape":
+            width_mm, height_mm = height_mm, width_mm
+        elif orient_norm == "auto":
+            auto_orient = True
+        pagesize = (img2pdf.mm_to_pt(width_mm), img2pdf.mm_to_pt(height_mm))
+
+    margin_mm = _MARGIN_MM[margin_norm]
+    border = (img2pdf.mm_to_pt(margin_mm), img2pdf.mm_to_pt(margin_mm)) if margin_mm > 0 else None
+
+    return img2pdf.get_layout_fun(pagesize=pagesize, border=border, auto_orient=auto_orient)
+
+
+def _prepare_image_for_img2pdf(path: str, tmp_dir: str) -> tuple[str, bool]:
+    """Return ``(ready_path, was_normalized)`` for ``img2pdf.convert``.
+
+    Opaque RGB or grayscale JPEG and PNG files are passed straight through without decoding or
+    re-encoding. Other supported raster formats (WebP, BMP, TIFF, GIF) and images with alpha
+    transparency are normalized via Pillow with ``MAX_IMAGE_DIMENSION`` enforced before decode.
+    """
+    with Image.open(path) as img:
+        width, height = img.size
+        if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
+            raise InvalidRequest(
+                f"Image dimensions must be at most {MAX_IMAGE_DIMENSION} pixels on each side."
+            )
+
+        is_animated = getattr(img, "is_animated", False)
+        has_transparency = img.mode in _ALPHA_MODES or "transparency" in img.info
+        if (
+            img.format in _DIRECT_IMG2PDF_FORMATS
+            and img.mode in _DIRECT_IMG2PDF_MODES
+            and not has_transparency
+            and not is_animated
+        ):
+            return path, False
+
+        if getattr(img, "n_frames", 1) > 1:
+            img.seek(0)
+
+        working: Image.Image = img
+        owned: list[Image.Image] = []
+        try:
+            if not is_animated:
+                transposed = ImageOps.exif_transpose(working)
+                if transposed is not working:
+                    owned.append(transposed)
+                    working = transposed
+
+            if working.width > MAX_IMAGE_DIMENSION or working.height > MAX_IMAGE_DIMENSION:
+                raise InvalidRequest(
+                    f"Image dimensions must be at most {MAX_IMAGE_DIMENSION} pixels on each side."
+                )
+
+            if working.mode in _ALPHA_MODES or (
+                working.mode == "P" and "transparency" in working.info
+            ):
+                rgba = working.convert("RGBA")
+                owned.append(rgba)
+                background = Image.new("RGB", rgba.size, (255, 255, 255))
+                owned.append(background)
+                background.paste(rgba, mask=rgba.getchannel("A"))
+                working = background
+            elif working.mode not in _DIRECT_IMG2PDF_MODES:
+                converted = working.convert("RGB")
+                owned.append(converted)
+                working = converted
+
+            norm_path = os.path.join(tmp_dir, f"norm_{uuid.uuid4()}.png")
+            working.save(norm_path, format="PNG")
+            return norm_path, True
+        finally:
+            for extra in owned:
+                extra.close()
+
+
+def images_to_pdf_task(
+    file_paths: list[str],
+    original_filename: str | None = None,
+    *,
+    page_size: str = "fit",
+    orientation: str = "auto",
+    margin: str = "none",
+) -> FileArtifact:
     """Compile images into a single PDF and return a file-backed artifact."""
-    logger.info(f"Starting Images to PDF task for files: {file_paths}")
+    logger.info(
+        "Starting Images to PDF task for %d file(s) (page_size=%s, orientation=%s, margin=%s)",
+        len(file_paths),
+        page_size,
+        orientation,
+        margin,
+    )
 
     resolved_paths = resolve_paths(file_paths)
+    normalized_paths: list[str] = []
 
     output_filename = f"compiled_{uuid.uuid4()}.pdf"
     tmp_dir = ensure_tmp_dir()
@@ -254,20 +378,36 @@ def images_to_pdf_task(file_paths: list[str], original_filename: str | None = No
     keep_output = False
 
     try:
+        layout_fun = _build_images_to_pdf_layout(page_size, orientation, margin)
+
         valid_paths = [fp for fp in resolved_paths if os.path.exists(fp)]
         if not valid_paths:
-            raise Exception("No valid image files exist to compile.")
+            raise InvalidRequest("No valid image files exist to compile.")
+
+        prepared_paths: list[str] = []
+        for fp in valid_paths:
+            ready_path, was_normalized = _prepare_image_for_img2pdf(fp, tmp_dir)
+            if was_normalized:
+                normalized_paths.append(ready_path)
+            prepared_paths.append(ready_path)
 
         with open(output_path, "wb") as out_fh:
-            img2pdf.convert(valid_paths, rotation=img2pdf.Rotation.ifvalid, outputstream=out_fh)
+            img2pdf.convert(
+                prepared_paths,
+                layout_fun=layout_fun,
+                rotation=img2pdf.Rotation.ifvalid,
+                outputstream=out_fh,
+            )
 
         download_name = output_name("compiled", original_filename, extension=".pdf")
         keep_output = True
         return FileArtifact(path=output_path, download_name=download_name)
+    except DomainError:
+        raise
     except Exception as e:
         logger.error(f"Images to PDF task failed: {e}")
         raise e
     finally:
-        cleanup_paths(*resolved_paths)
+        cleanup_paths(*resolved_paths, *normalized_paths)
         if not keep_output:
             cleanup_paths(output_path)

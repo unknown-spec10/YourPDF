@@ -57,7 +57,7 @@ export interface Tool {
   accepts: readonly InputCategory[]
   /**
    * Optional MIME allowlist when a tool accepts only a subset of its category
-   * (e.g. Images to PDF accepts PNG/JPEG only; standard image tools accept JPG/PNG/WEBP).
+   * (e.g. Images to PDF accepts raster formats; standard image tools accept JPG/PNG/WEBP).
    */
   acceptedMimeTypes?: readonly string[]
   /** Lower number = higher priority in the quick-chain bar (1 = highest). */
@@ -76,7 +76,14 @@ const CONVERT_IMAGE_MIMES = [
   'image/gif',
   'image/svg+xml',
 ] as const
-const IMAGES_TO_PDF_MIMES = ['image/png', 'image/jpeg'] as const
+const IMAGES_TO_PDF_MIMES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/bmp',
+  'image/tiff',
+  'image/gif',
+] as const
 
 export interface HomepageSuite {
   id: ToolCategory
@@ -151,11 +158,11 @@ export const PDF_TOOLS: Tool[] = [
   },
   {
     name: 'Images to PDF',
-    description: 'Convert PNG, JPG or JPEG images into a single PDF document.',
+    description: 'Convert PNG, JPG, WebP, BMP, TIFF, and GIF images into a single PDF document.',
     href: '/images-to-pdf',
     suite: 'pdf',
     tone: 'convert',
-    keywords: ['png', 'jpg', 'jpeg', 'photo', 'picture', 'combine'],
+    keywords: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff', 'gif', 'photo', 'picture', 'combine'],
     icon: FileImage,
     accepts: ['image'],
     acceptedMimeTypes: IMAGES_TO_PDF_MIMES,

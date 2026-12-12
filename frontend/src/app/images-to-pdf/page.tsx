@@ -14,8 +14,26 @@ import { formatBytes, formatPages } from '@/lib/format'
 import { MAX_TOTAL_UPLOAD_MB } from '@/lib/limits'
 import { IMAGES_TO_PDF_ACCEPT } from '@/lib/uploads'
 
-const imagesToPdfSubmitter = (files: File[]) =>
-  submitJob('/api/v1/images-to-pdf', buildMultiFileFormData(files))
+type PageSize = 'fit' | 'a4' | 'letter'
+type Orientation = 'auto' | 'portrait' | 'landscape'
+type Margin = 'none' | 'small' | 'large'
+
+interface ImagesToPdfJobArgs {
+  files: File[]
+  pageSize: PageSize
+  orientation: Orientation
+  margin: Margin
+}
+
+const imagesToPdfSubmitter = ({ files, pageSize, orientation, margin }: ImagesToPdfJobArgs) =>
+  submitJob(
+    '/api/v1/images-to-pdf',
+    buildMultiFileFormData(files, {
+      page_size: pageSize,
+      orientation,
+      margin,
+    }),
+  )
 
 export default function ImagesToPdfPage() {
   const {
@@ -27,11 +45,15 @@ export default function ImagesToPdfPage() {
     remove: removeFile,
     reset: resetFiles,
   } = useOrderedList<File>()
+  const [pageSize, setPageSize] = useState<PageSize>('fit')
+  const [orientation, setOrientation] = useState<Orientation>('auto')
+  const [margin, setMargin] = useState<Margin>('none')
+  const [failedPreviews, setFailedPreviews] = useState<Record<string, true>>({})
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const previewUrls = useObjectUrlMap(files, (_, index) => fileEntries[index]?.key ?? String(index))
 
-  const job = useFileJob<File[]>(imagesToPdfSubmitter)
+  const job = useFileJob<ImagesToPdfJobArgs>(imagesToPdfSubmitter)
 
   const handleSubmit = async () => {
     setFormError(null)
@@ -39,11 +61,12 @@ export default function ImagesToPdfPage() {
       setFormError('Please select at least 1 image file.')
       return
     }
-    await job.submit(files)
+    await job.submit({ files, pageSize, orientation, margin })
   }
 
   const handleReset = () => {
     resetFiles()
+    setFailedPreviews({})
     setFormError(null)
     job.reset()
   }
@@ -53,10 +76,10 @@ export default function ImagesToPdfPage() {
       <ToolShell
         icon={<FileImage className="h-5 w-5" />}
         title="Images to PDF"
-        subtitle="Convert PNG and JPG images into a single PDF document."
+        subtitle="Convert PNG, JPG, WebP, BMP, TIFF, and GIF images into a single PDF document."
         accept={IMAGES_TO_PDF_ACCEPT}
-        replaceAccept=".png,.jpg,.jpeg,image/png,image/jpeg"
-        dropzoneText="Drop your PNG or JPG images here"
+        replaceAccept=".png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.gif,image/png,image/jpeg,image/webp,image/bmp,image/tiff,image/gif"
+        dropzoneText="Drop your PNG, JPG, WebP, BMP, TIFF, or GIF images here"
         files={files}
         onFilesAccepted={appendFiles}
         onReset={handleReset}
@@ -74,9 +97,52 @@ export default function ImagesToPdfPage() {
         doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
         errorTitle="Compilation Failed"
         settings={
-          <p className="text-xs text-muted leading-relaxed">
-            Page order follows the list. First thumbnail becomes page one of the PDF.
-          </p>
+          <div className="flex flex-col gap-3">
+            <span className="text-[13px] font-semibold">Layout settings</span>
+
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
+              <span>Page size</span>
+              <select
+                value={pageSize}
+                onChange={(event) => setPageSize(event.target.value as PageSize)}
+                className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+              >
+                <option value="fit">Fit to image</option>
+                <option value="a4">A4 (210 × 297 mm)</option>
+                <option value="letter">US Letter (8.5 × 11 in)</option>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
+              <span>Orientation</span>
+              <select
+                value={orientation}
+                onChange={(event) => setOrientation(event.target.value as Orientation)}
+                className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+              >
+                <option value="auto">Auto</option>
+                <option value="portrait">Portrait</option>
+                <option value="landscape">Landscape</option>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
+              <span>Margin</span>
+              <select
+                value={margin}
+                onChange={(event) => setMargin(event.target.value as Margin)}
+                className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+              >
+                <option value="none">None (0 mm)</option>
+                <option value="small">Small (10 mm)</option>
+                <option value="large">Large (20 mm)</option>
+              </select>
+            </label>
+
+            <p className="text-xs text-muted leading-relaxed">
+              Page order follows the list. First thumbnail becomes page one.
+            </p>
+          </div>
         }
         preview={{
           title: 'Page order',
@@ -95,13 +161,21 @@ export default function ImagesToPdfPage() {
                         Page {index + 1}
                       </div>
                       <div className="relative w-full flex-1 min-h-0 rounded border border-card-border bg-surface overflow-hidden mb-1.5">
-                        {url ? (
+                        {url && !failedPreviews[key] ? (
                           <img
                             src={url}
                             alt={`Page ${index + 1} — ${file.name}`}
                             loading="lazy"
+                            onError={() => setFailedPreviews((prev) => ({ ...prev, [key]: true }))}
                             className="absolute inset-0 h-full w-full object-cover"
                           />
+                        ) : failedPreviews[key] ? (
+                          <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-muted">
+                            <FileImage className="h-6 w-6 opacity-60" aria-hidden="true" />
+                            <span className="font-mono text-[10px] uppercase">
+                              {file.name.split('.').pop() || 'IMG'}
+                            </span>
+                          </div>
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-[10px] text-muted">
                             Loading…

@@ -547,3 +547,16 @@ def test_cloud_run_concurrency_is_guarded_by_api_concurrency_middleware():
             "AGENTS.md contradicts deploy-web.yml --concurrency > 1"
         )
         assert "ApiConcurrencyMiddleware" in agents_md
+
+
+def test_no_base_http_middleware_is_registered():
+    """All custom middlewares must be pure ASGI to avoid BaseHTTPMiddleware overhead."""
+    from starlette.middleware.base import BaseHTTPMiddleware
+
+    offenders = [
+        m.cls.__name__
+        for m in client_app.user_middleware
+        if m.cls is BaseHTTPMiddleware
+        or (isinstance(m.cls, type) and issubclass(m.cls, BaseHTTPMiddleware))
+    ]
+    assert not offenders, f"BaseHTTPMiddleware registered on app: {offenders}"

@@ -97,6 +97,10 @@ const MIME_EXTENSIONS: Record<string, string> = {
   'image/png': '.png',
   'image/jpeg': '.jpg',
   'image/webp': '.webp',
+  'image/bmp': '.bmp',
+  'image/tiff': '.tiff',
+  'image/gif': '.gif',
+  'image/svg+xml': '.svg',
   'text/plain': '.txt',
   'text/markdown': '.md',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
@@ -350,15 +354,26 @@ export function useBatchJob({
         if (contentType.includes('application/json')) {
           const data = (await response.json()) as Record<string, unknown>
           const isMarkdown = typeof data.markdown === 'string'
+          const isText = !isMarkdown && typeof data.text === 'string'
           resultText = isMarkdown
             ? (data.markdown as string)
-            : JSON.stringify(data, null, 2)
+            : isText
+              ? (data.text as string)
+              : JSON.stringify(data, null, 2)
           resultBlob = new Blob([resultText], {
-            type: isMarkdown ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8',
+            type: isMarkdown
+              ? 'text/markdown;charset=utf-8'
+              : isText
+                ? 'text/plain;charset=utf-8'
+                : 'application/json;charset=utf-8',
           })
           downloadName =
             config.jsonName?.(item.file) ??
-            outputFileName(config.operation, item.file.name, isMarkdown ? '.md' : '.json')
+            outputFileName(
+              config.operation,
+              item.file.name,
+              isMarkdown ? '.md' : isText ? '.txt' : '.json',
+            )
         } else {
           resultBlob = await response.blob()
           downloadName =

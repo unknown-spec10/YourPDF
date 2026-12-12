@@ -10,6 +10,8 @@ import DisclosureSection from '@/components/tool/DisclosureSection'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import { outputFileName } from '@/lib/filenames'
+import { BATCH_CONCURRENCY } from '@/lib/limits'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
@@ -239,6 +241,14 @@ export default function ExtractTextPage() {
         subtitle="Extract text content from PDF files and download as txt or view instantly."
         file={file}
         onFileAccepted={setFile}
+        supportsBatch
+        batch={{
+          endpoint: '/api/v1/extract-text',
+          buildFormData: (forFile) => buildSingleFileFormData(forFile, { export_txt: true }),
+          concurrency: BATCH_CONCURRENCY,
+          operation: 'extracted',
+          jsonName: (forFile) => outputFileName('extracted', forFile.name, '.txt'),
+        }}
         onReset={handleReset}
         onRetry={job.reset}
         fileMeta={exportTxt ? 'download as TXT' : 'view in browser'}

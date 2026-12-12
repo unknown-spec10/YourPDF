@@ -135,6 +135,7 @@ describe('ToolShell batch mode', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
 
     await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+    expect(screen.getByLabelText('ZIP filename')).toHaveValue('compressed_doc-1')
     expect(screen.getByRole('button', { name: 'Download All (.zip)' })).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Download All (.zip)' }))

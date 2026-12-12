@@ -7,6 +7,7 @@ import ImageSourcePreview from '@/components/tool/ImageSourcePreview'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
+import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
 
 type RotateImageArgs = { file: File; angle: number }
@@ -60,6 +61,13 @@ export default function RotateImagePage() {
       replaceAccept=".jpg,.jpeg,.png,.webp"
       file={file}
       onFileAccepted={setFile}
+      supportsBatch
+      batch={{
+        endpoint: '/api/v1/image/rotate',
+        buildFormData: (forFile) => buildSingleFileFormData(forFile, { angle }),
+        concurrency: LIGHT_BATCH_CONCURRENCY,
+        operation: 'rotated',
+      }}
       onReset={handleReset}
       onRetry={job.reset}
       fileMeta={`rotation ${angle}°`}

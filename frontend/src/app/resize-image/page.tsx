@@ -8,11 +8,17 @@ import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
-import { MAX_IMAGE_DIMENSION } from '@/lib/limits'
+import { LIGHT_BATCH_CONCURRENCY, MAX_IMAGE_DIMENSION } from '@/lib/limits'
 
 type ResizeImageArgs = { file: File; mode: 'pixels' | 'percentage'; width: string; height: string; maintain_aspect: boolean; percentage: number }
 
-const resizeImageSubmitter = ({ file, mode, width, height, maintain_aspect, percentage }: ResizeImageArgs) => {
+function buildResizeParams({
+  mode,
+  width,
+  height,
+  maintain_aspect,
+  percentage,
+}: Omit<ResizeImageArgs, 'file'>): Record<string, string | number | boolean> {
   const params: Record<string, string | number | boolean> = { maintain_aspect }
   if (mode === 'percentage') {
     params.percentage = percentage
@@ -20,8 +26,11 @@ const resizeImageSubmitter = ({ file, mode, width, height, maintain_aspect, perc
     if (width) params.width = width
     if (height) params.height = height
   }
-  return submitJob('/api/v1/image/resize', buildSingleFileFormData(file, params))
+  return params
 }
+
+const resizeImageSubmitter = ({ file, ...options }: ResizeImageArgs) =>
+  submitJob('/api/v1/image/resize', buildSingleFileFormData(file, buildResizeParams(options)))
 
 export default function ResizeImagePage() {
   const [file, setFile] = useState<File | null>(null)
@@ -67,6 +76,17 @@ export default function ResizeImagePage() {
       replaceAccept=".jpg,.jpeg,.png,.webp"
       file={file}
       onFileAccepted={setFile}
+      supportsBatch
+      batch={{
+        endpoint: '/api/v1/image/resize',
+        buildFormData: (forFile) =>
+          buildSingleFileFormData(
+            forFile,
+            buildResizeParams({ mode, width, height, maintain_aspect: maintainAspect, percentage }),
+          ),
+        concurrency: LIGHT_BATCH_CONCURRENCY,
+        operation: 'resized',
+      }}
       onReset={handleReset}
       onRetry={job.reset}
       fileMeta={mode === 'percentage' ? `${percentage}%` : undefined}

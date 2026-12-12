@@ -8,7 +8,14 @@ import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
+import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
+
+const QUALITY_MAP = {
+  low: 40,
+  medium: 70,
+  high: 90,
+} as const
 
 type CompressImageArgs = { file: File; quality: number }
 
@@ -25,15 +32,7 @@ export default function CompressImagePage() {
   const handleSubmit = async () => {
     if (!file) return
 
-    // Map quality presets to integer values
-    const qualityMap = {
-      low: 40,
-      medium: 70,
-      high: 90,
-    }
-    const qualityVal = qualityMap[qualityPreset]
-
-    await job.submit({ file, quality: qualityVal })
+    await job.submit({ file, quality: QUALITY_MAP[qualityPreset] })
   }
 
   const handleReset = () => {
@@ -52,6 +51,14 @@ export default function CompressImagePage() {
       replaceAccept=".jpg,.jpeg,.png,.webp"
       file={file}
       onFileAccepted={setFile}
+      supportsBatch
+      batch={{
+        endpoint: '/api/v1/image/compress',
+        buildFormData: (forFile) =>
+          buildSingleFileFormData(forFile, { quality: QUALITY_MAP[qualityPreset] }),
+        concurrency: LIGHT_BATCH_CONCURRENCY,
+        operation: 'compressed',
+      }}
       onReset={handleReset}
       onRetry={job.reset}
       job={job}

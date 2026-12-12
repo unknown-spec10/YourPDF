@@ -174,7 +174,7 @@ export const PDF_TOOLS: Tool[] = [
   },
   {
     name: 'True Redact',
-    description: 'Permanently remove text, images, widgets, and hidden metadata.',
+    description: 'Permanently remove text, images, form fields, and hidden metadata.',
     href: '/redact',
     suite: 'pdf',
     tone: 'security',

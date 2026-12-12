@@ -166,10 +166,10 @@ describe('Redact page', () => {
     selectFile()
     await screen.findByRole('button', { name: /Apply Redaction/ })
 
-    fireEvent.click(screen.getByRole('button', { name: /Detect PII/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Scan for sensitive info/ }))
 
     expect(
-      await screen.findByText(/No PII matches found for the selected categories/),
+      await screen.findByText(/No sensitive information found for the selected categories/),
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Apply Redaction/ })).toBeDisabled()
   })
@@ -179,7 +179,7 @@ describe('Redact page', () => {
     const file = selectFile()
     await screen.findByRole('button', { name: /Apply Redaction/ })
 
-    fireEvent.click(screen.getByRole('button', { name: /Detect PII/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Scan for sensitive info/ }))
     expect(await screen.findByText('j***@example.com')).toBeInTheDocument()
     expect(screen.getByText(/1\/500 boxes/)).toBeInTheDocument()
     expect(screen.getByText(/Pages 2 are scanned/)).toBeInTheDocument()

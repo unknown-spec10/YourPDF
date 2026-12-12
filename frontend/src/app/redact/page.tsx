@@ -362,7 +362,7 @@ export default function RedactPage() {
       <ToolShell
         icon={<Highlighter className="h-5 w-5" />}
         title="True Redact"
-        subtitle="Permanently remove text, images, links, widgets, and hidden metadata."
+        subtitle="Permanently remove text, images, links, form fields, and hidden metadata."
         accept={{ 'application/pdf': ['.pdf'] }}
         file={file}
         onFileAccepted={(next) => {
@@ -402,7 +402,7 @@ export default function RedactPage() {
           ) : null
         }
         errorTitle="Redaction failed"
-        dropzoneHint="Up to 300 pages. Detected PII is review-only until you apply the redactions."
+        dropzoneHint="Up to 300 pages. Detected sensitive information is review-only until you apply the redactions."
         workspace={
           <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
             <aside className="flex min-w-0 flex-col gap-3">
@@ -440,7 +440,7 @@ export default function RedactPage() {
               </div>
 
               <div className="rounded-xl border border-border bg-surface p-3">
-                <p className="mb-2 text-[13px] font-semibold">Auto-detect PII</p>
+                <p className="mb-2 text-[13px] font-semibold">Auto-detect sensitive info</p>
                 <div className="grid grid-cols-2 gap-1.5">
                   {PII_CATEGORIES.map(([id, label]) => (
                     <label key={id} className="flex items-center gap-2 text-xs text-muted">
@@ -487,7 +487,7 @@ export default function RedactPage() {
                   className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground disabled:opacity-50"
                 >
                   {detecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanSearch className="h-3.5 w-3.5" />}
-                  {detecting ? 'Scanning…' : 'Detect PII'}
+                  {detecting ? 'Scanning…' : 'Scan for sensitive info'}
                 </button>
                 {detectError && <p className="mt-2 text-[11px] text-danger">{detectError}</p>}
                 {hasDetected && !detecting && matches.length === 0 && !timedOut && (
@@ -495,8 +495,8 @@ export default function RedactPage() {
                     role="status"
                     className="mt-2 rounded-lg border border-border bg-background px-2.5 py-2 text-[11px] leading-relaxed text-muted"
                   >
-                    No PII matches found for the selected categories. Draw boxes manually or
-                    enable more categories.
+                    No sensitive information found for the selected categories. Draw boxes
+                    manually or enable more categories.
                   </p>
                 )}
                 {timedOut && (

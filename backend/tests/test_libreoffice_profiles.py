@@ -7,7 +7,6 @@ import re
 import stat
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
@@ -15,6 +14,7 @@ from urllib.request import url2pathname
 import pytest
 
 from app.errors import DomainError, InvalidRequest
+from app.tasks import libreoffice as libreoffice_tasks
 from app.tasks import office_tasks
 from app.tasks.pdf import text as text_tasks
 
@@ -54,7 +54,7 @@ def test_office_convert_passes_unique_profile_and_cleans_up_on_success(tmp_path,
         _write_dummy_pdf(cmd)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(office_tasks, "run_tool", fake_run_tool)
+    monkeypatch.setattr(libreoffice_tasks, "run_tool", fake_run_tool)
 
     out_dir = tmp_path / "out"
     out_dir.mkdir()
@@ -72,21 +72,21 @@ def test_office_convert_passes_unique_profile_and_cleans_up_on_success(tmp_path,
     assert not seen_profiles[1].exists()
 
 
-def _failing_tempdir_rmtree(cls, name, ignore_errors=False, **kwargs):
-    if not ignore_errors:
-        raise PermissionError(f"locked: {name}")
+def _failing_rmtree(name, ignore_errors=False, **kwargs):
+    raise PermissionError(f"locked: {name}")
 
 
 def test_office_convert_cleanup_failure_does_not_mask_success(tmp_path, monkeypatch):
     """An undeletable profile dir must not turn a successful conversion into an error.
 
-    The Python tasks pass ignore_cleanup_errors=True; leftovers are reaped by
-    prune_tmp() at startup. On the unfixed code TemporaryDirectory.__exit__
-    re-raises the rmtree PermissionError and masks the result.
+    The shared converter removes the profile in a finally block and swallows
+    cleanup failures; leftovers are reaped by prune_tmp() at startup. On the
+    unfixed code the rmtree PermissionError propagates out of the finally block
+    and masks the result.
     """
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
     monkeypatch.setattr(office_tasks.shutil, "which", lambda name: "/usr/local/bin/soffice" if name == "soffice" else None)
-    monkeypatch.setattr(tempfile.TemporaryDirectory, "_rmtree", classmethod(_failing_tempdir_rmtree))
+    monkeypatch.setattr(libreoffice_tasks.shutil, "rmtree", _failing_rmtree)
 
     seen_profiles: list[Path] = []
 
@@ -97,7 +97,7 @@ def test_office_convert_cleanup_failure_does_not_mask_success(tmp_path, monkeypa
         _write_dummy_pdf(cmd)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(office_tasks, "run_tool", fake_run_tool)
+    monkeypatch.setattr(libreoffice_tasks, "run_tool", fake_run_tool)
 
     out_dir = tmp_path / "out"
     out_dir.mkdir()
@@ -113,7 +113,7 @@ def test_docx_to_pdf_task_cleanup_failure_does_not_mask_result(tmp_path, monkeyp
     """A profile cleanup failure must not mask docx_to_pdf_task's conversion result."""
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
     monkeypatch.setattr(text_tasks.shutil, "which", lambda name: "/usr/local/bin/soffice" if name == "soffice" else None)
-    monkeypatch.setattr(tempfile.TemporaryDirectory, "_rmtree", classmethod(_failing_tempdir_rmtree))
+    monkeypatch.setattr(libreoffice_tasks.shutil, "rmtree", _failing_rmtree)
 
     seen_profiles: list[Path] = []
 
@@ -124,7 +124,7 @@ def test_docx_to_pdf_task_cleanup_failure_does_not_mask_result(tmp_path, monkeyp
         _write_dummy_pdf(cmd)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(text_tasks, "run_tool", fake_run_tool)
+    monkeypatch.setattr(libreoffice_tasks, "run_tool", fake_run_tool)
 
     src = tmp_path / "sample.docx"
     src.write_bytes(b"fake-docx")
@@ -157,7 +157,7 @@ def test_office_convert_cleans_profile_on_failure_or_timeout(
         seen_profiles.append(profile_dir)
         raise exc
 
-    monkeypatch.setattr(office_tasks, "run_tool", fake_run_tool)
+    monkeypatch.setattr(libreoffice_tasks, "run_tool", fake_run_tool)
 
     src = tmp_path / "bad.docx"
     src.write_bytes(b"fake-docx")
@@ -186,7 +186,7 @@ def test_docx_to_pdf_task_passes_unique_profile_and_cleans_up_on_success(tmp_pat
         _write_dummy_pdf(cmd)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(text_tasks, "run_tool", fake_run_tool)
+    monkeypatch.setattr(libreoffice_tasks, "run_tool", fake_run_tool)
 
     for idx in range(2):
         src = tmp_path / f"doc_{idx}.docx"
@@ -223,7 +223,7 @@ def test_docx_to_pdf_task_cleans_profile_on_failure_or_timeout(
         seen_profiles.append(profile_dir)
         raise exc
 
-    monkeypatch.setattr(text_tasks, "run_tool", fake_run_tool)
+    monkeypatch.setattr(libreoffice_tasks, "run_tool", fake_run_tool)
 
     src = tmp_path / "broken.docx"
     src.write_bytes(b"fake-docx")

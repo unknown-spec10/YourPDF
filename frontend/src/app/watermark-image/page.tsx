@@ -1,15 +1,13 @@
 'use client'
 
 import { useState } from 'react'
-import { Type, Image as ImageIcon } from 'lucide-react'
-import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
+import { Type } from 'lucide-react'
+import ImageResultCompare from '@/components/compare/ImageResultCompare'
+import ImageSourcePreview from '@/components/tool/ImageSourcePreview'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
-import { formatBytes } from '@/lib/format'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
-import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 type WatermarkImageArgs = { file: File; text: string; color: string; opacity: number; position: WatermarkPosition }
 
@@ -24,7 +22,6 @@ export default function WatermarkImagePage() {
   const [color, setColor] = useState<string>('gray')
   const [opacity, setOpacity] = useState<number>(0.3)
   const [position, setPosition] = useState<WatermarkPosition>('center')
-  const imgSrc = useObjectUrl(file)
 
   const job = useFileJob<WatermarkImageArgs>(watermarkImageSubmitter)
 
@@ -94,15 +91,11 @@ export default function WatermarkImagePage() {
       doneBody="Your watermarked image is ready. Preview it below, then download."
       downloadLabel="Download image"
       doneCompare={
-        file && job.resultBlob ? (
-          <ImageBeforeAfter
-            beforeFile={file}
-            afterBlob={job.resultBlob}
-            beforeLabel={`Before • ${formatBytes(file.size)}`}
-            afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
-            alt="Watermarked image"
-          />
-        ) : null
+        <ImageResultCompare
+          beforeFile={file}
+          afterBlob={job.resultBlob}
+          alt="Watermarked image"
+        />
       }
       errorTitle="Processing failed"
       settings={
@@ -187,48 +180,36 @@ export default function WatermarkImagePage() {
         title: 'Live preview',
         aside: positionLabel,
         children: (
-          <ScrollableRegion
-            variant="image"
-            aria-label="Watermark image preview"
-            className="flex items-center justify-center bg-background rounded-lg border border-border p-3"
-          >
-            {imgSrc ? (
-              <div className="relative inline-block max-w-full min-w-0">
-                <img
-                  src={imgSrc}
-                  alt="Watermark preview"
-                  className="max-h-[48vh] lg:max-h-[62vh] w-auto max-w-full object-contain select-none rounded-md"
-                />
-                {position === 'tile' ? (
-                  <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3 place-items-center gap-1 overflow-hidden p-4">
-                    {Array.from({ length: 9 }).map((_, i) => (
-                      <span
-                        key={i}
-                        className="text-xs sm:text-sm font-bold break-words text-center max-w-full"
-                        style={{ color: color === 'gray' ? '#808080' : color, opacity }}
-                      >
-                        {text || 'Your Watermark'}
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <div className={`pointer-events-none absolute inset-0 flex p-4 ${overlayPositionClass}`}>
+          <ImageSourcePreview
+            file={file}
+            ariaLabel="Watermark image preview"
+            alt="Watermark preview"
+            imgClassName="rounded-md"
+            overlay={
+              position === 'tile' ? (
+                <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3 place-items-center gap-1 overflow-hidden p-4">
+                  {Array.from({ length: 9 }).map((_, i) => (
                     <span
-                      className="text-lg sm:text-xl font-bold break-words max-w-full"
+                      key={i}
+                      className="text-xs sm:text-sm font-bold break-words text-center max-w-full"
                       style={{ color: color === 'gray' ? '#808080' : color, opacity }}
                     >
                       {text || 'Your Watermark'}
                     </span>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="flex flex-col items-center text-xs text-muted p-6">
-                <ImageIcon className="h-7 w-7 text-muted/40 mb-2" />
-                <span>Loading preview…</span>
-              </div>
-            )}
-          </ScrollableRegion>
+                  ))}
+                </div>
+              ) : (
+                <div className={`pointer-events-none absolute inset-0 flex p-4 ${overlayPositionClass}`}>
+                  <span
+                    className="text-lg sm:text-xl font-bold break-words max-w-full"
+                    style={{ color: color === 'gray' ? '#808080' : color, opacity }}
+                  >
+                    {text || 'Your Watermark'}
+                  </span>
+                </div>
+              )
+            }
+          />
         ),
       }}
     />

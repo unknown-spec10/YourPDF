@@ -55,7 +55,7 @@ type OrganizePlanEntry =
 type OrganizeArgs = { files: File[]; plan: string }
 
 const organizeSubmitter = ({ files, plan }: OrganizeArgs) =>
-  submitJob('/api/organize', buildMultiFileFormData(files, { plan }))
+  submitJob('/api/v1/organize', buildMultiFileFormData(files, { plan }))
 
 interface ZoomTarget {
   fileId: string

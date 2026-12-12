@@ -23,7 +23,7 @@ import ResultCompare from '@/components/compare/ResultCompare'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { formatBytes, formatPages, pluralize } from '@/lib/format'
-import { pdfPageCount, submitJob, API_URL, resolveApiPath, apiKeyHeaders } from '@/lib/api'
+import { pdfPageCount, submitJob, API_URL, apiKeyHeaders } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import {
   CanvasPositionControls,
@@ -641,7 +641,7 @@ type SignArgs = {
 
 const signSubmitter = ({ file, fields }: SignArgs) => {
   const formData = buildSignFormData(file, fields)
-  return submitJob('/api/sign', formData)
+  return submitJob('/api/v1/sign', formData)
 }
 
 /* ---------------------------------- page ---------------------------------- */
@@ -792,7 +792,7 @@ export default function SignPage() {
         fd.append('format', 'png')
         fd.append('dpi', '110')
         fd.append('pages', String(previewPage))
-        const res = await fetch(`${API_URL}${resolveApiPath('/api/pdf-to-images')}`, {
+        const res = await fetch(`${API_URL}/api/v1/pdf-to-images`, {
           method: 'POST',
           body: fd,
           headers: apiKeyHeaders(),

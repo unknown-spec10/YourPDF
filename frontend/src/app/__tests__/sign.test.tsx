@@ -147,7 +147,7 @@ describe('Sign PDF multi-field workspace', () => {
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
 
     const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
-    expect(endpoint).toBe('/api/sign')
+    expect(endpoint).toBe('/api/v1/sign')
     const placements = JSON.parse(String(formData.get('placements')))
     expect(placements).toHaveLength(2)
     expect(placements[0].type).toBe('signature')
@@ -234,11 +234,93 @@ describe('Sign PDF multi-field workspace', () => {
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
 
     const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
-    expect(endpoint).toBe('/api/sign')
+    expect(endpoint).toBe('/api/v1/sign')
     const placements = JSON.parse(String(formData.get('placements')))
     expect(placements).toHaveLength(1)
     expect(placements[0].cx).toBe(41)
     expect(placements[0].cy).toBe(54)
     expect(placements[0].width).toBe(25)
+  })
+
+  it('renders the signature resize handle as a focusable 24px slider and resizes with keyboard keys clamped to 6-60%', async () => {
+    localStorage.setItem(
+      LIBRARY_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'saved_1',
+          kind: 'signature',
+          label: 'Alex Morgan',
+          dataUrl: SAMPLE_PNG,
+          aspect: 3,
+          color: '#1E3A8A',
+        },
+      ]),
+    )
+
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 700,
+      right: 500,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    fireEvent.click(stage, { clientX: 250, clientY: 350 })
+
+    const resizeButton = await screen.findByRole('slider', { name: 'Resize signature' })
+    expect(resizeButton.tagName).toBe('BUTTON')
+    expect(resizeButton).toHaveAttribute('type', 'button')
+    expect(resizeButton).toHaveAttribute('aria-valuemin', '6')
+    expect(resizeButton).toHaveAttribute('aria-valuemax', '60')
+    expect(resizeButton).toHaveAttribute('aria-valuenow', '24')
+    expect(resizeButton).toHaveAttribute('aria-valuetext', '24% of page width')
+    expect(resizeButton).toHaveClass('h-6', 'w-6', 'min-h-6', 'min-w-6', '-bottom-3', '-right-3')
+
+    resizeButton.focus()
+    expect(resizeButton).toHaveFocus()
+
+    const widthSlider = screen.getByLabelText('Width') as HTMLInputElement
+    expect(widthSlider.value).toBe('24')
+
+    const rightEvent = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+    resizeButton.dispatchEvent(rightEvent)
+    expect(rightEvent.defaultPrevented).toBe(true)
+    await waitFor(() => expect(widthSlider.value).toBe('25'))
+
+    fireEvent.keyDown(resizeButton, { key: 'ArrowUp' })
+    await waitFor(() => expect(widthSlider.value).toBe('26'))
+
+    fireEvent.keyDown(resizeButton, { key: 'ArrowLeft' })
+    await waitFor(() => expect(widthSlider.value).toBe('25'))
+
+    fireEvent.keyDown(resizeButton, { key: 'ArrowDown' })
+    await waitFor(() => expect(widthSlider.value).toBe('24'))
+
+    // Clamp at lower bound (6%)
+    fireEvent.keyDown(resizeButton, { key: 'Home' })
+    await waitFor(() => expect(widthSlider.value).toBe('6'))
+    expect(resizeButton).toHaveAttribute('aria-valuenow', '6')
+    fireEvent.keyDown(resizeButton, { key: 'ArrowLeft' })
+    expect(widthSlider.value).toBe('6')
+
+    // Clamp at upper bound (60%)
+    fireEvent.keyDown(resizeButton, { key: 'End' })
+    await waitFor(() => expect(widthSlider.value).toBe('60'))
+    expect(resizeButton).toHaveAttribute('aria-valuenow', '60')
+    fireEvent.keyDown(resizeButton, { key: 'ArrowRight' })
+    expect(widthSlider.value).toBe('60')
+
+    // PageDown steps by 10%
+    fireEvent.keyDown(resizeButton, { key: 'PageDown' })
+    await waitFor(() => expect(widthSlider.value).toBe('50'))
+    expect(resizeButton).toHaveAttribute('aria-valuetext', '50% of page width')
   })
 })

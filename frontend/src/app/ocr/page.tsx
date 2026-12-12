@@ -67,7 +67,7 @@ function buildOcrFormData({
   })
 }
 
-const ocrSubmitter = (args: OcrArgs) => submitJob('/api/ocr', buildOcrFormData(args))
+const ocrSubmitter = (args: OcrArgs) => submitJob('/api/v1/ocr', buildOcrFormData(args))
 
 export default function OcrPage() {
   const { languages: availableLanguages, maxLanguages, loadedFromServer } = useOcrLanguages()
@@ -137,7 +137,7 @@ export default function OcrPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/ocr',
+          endpoint: '/api/v1/ocr',
           buildFormData: (forFile) =>
             buildOcrFormData({
               file: forFile,

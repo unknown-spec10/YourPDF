@@ -149,7 +149,7 @@ describe('Redact page', () => {
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
 
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/redact/apply')
+    expect(endpoint).toBe('/api/v1/redact/apply')
     const redactions = JSON.parse((form as FormData).get('redactions') as string)
     expect(redactions).toEqual([{ page: 0, x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.2 }])
     expect((form as FormData).get('strip_metadata')).toBe('true')
@@ -185,10 +185,10 @@ describe('Redact page', () => {
     selectFile()
     await screen.findByRole('button', { name: /Apply Redaction/ })
 
-    fireEvent.click(screen.getByRole('button', { name: /Detect PII/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Scan for sensitive info/ }))
 
     expect(
-      await screen.findByText(/No PII matches found for the selected categories/),
+      await screen.findByText(/No sensitive information found for the selected categories/),
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Apply Redaction/ })).toBeDisabled()
   })
@@ -198,7 +198,7 @@ describe('Redact page', () => {
     const file = selectFile()
     await screen.findByRole('button', { name: /Apply Redaction/ })
 
-    fireEvent.click(screen.getByRole('button', { name: /Detect PII/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Scan for sensitive info/ }))
     expect(await screen.findByText('j***@example.com')).toBeInTheDocument()
     expect(screen.getByText(/1\/500 boxes/)).toBeInTheDocument()
     expect(screen.getByText(/Pages 2 are scanned/)).toBeInTheDocument()
@@ -274,5 +274,26 @@ describe('Redact page', () => {
     fireEvent.click(commitBtn)
 
     expect(screen.getByText(/1\/500 boxes/)).toBeInTheDocument()
+  })
+
+  it('enforces 24px accessible targets for PII checkboxes, metadata checkbox, and remove button', async () => {
+    render(<RedactPage />)
+    selectFile()
+    await screen.findByRole('button', { name: /Apply Redaction/ })
+
+    for (const labelText of ['Email', 'Phone', 'Card', 'SSN', 'Aadhaar', 'PAN', 'IP']) {
+      const checkbox = screen.getByLabelText(labelText)
+      expect(checkbox).toHaveClass('h-4', 'w-4')
+      const label = checkbox.closest('label')
+      expect(label).toHaveClass('min-h-6', 'cursor-pointer')
+    }
+
+    const metadataCheckbox = screen.getByLabelText('Strip metadata & thumbnails')
+    expect(metadataCheckbox).toHaveClass('h-4', 'w-4')
+    expect(metadataCheckbox.closest('label')).toHaveClass('min-h-6')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'mock draw' }))
+    const removeButton = screen.getByRole('button', { name: 'Remove redaction box' })
+    expect(removeButton).toHaveClass('h-6', 'w-6', 'min-h-6', 'min-w-6', '-right-3', '-top-3')
   })
 })

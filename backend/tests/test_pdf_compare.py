@@ -6,14 +6,15 @@ import numpy as np
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib.pagesizes import A4, letter
 from reportlab.pdfgen import canvas
 
 from app.config import settings
-from app.errors import InvalidRequest
+from app.errors import DomainError, InvalidRequest
 from app.tasks.pdf.compare import compare_text_task, compare_visual_task
-from app.tasks.pdf.compare import engine
+from app.tasks.pdf.compare import engine, visual
 from app.tasks.pdf.compare.align import (
     WordToken,
     align_pages,
@@ -50,6 +51,16 @@ def _blank_pdf(path, pages: int = 1) -> str:
     doc = pymupdf.open()
     for _ in range(pages):
         doc.new_page()
+    doc.save(path)
+    doc.close()
+    return str(path)
+
+
+def _sized_pdf(path, width: float, height: float, *, rotation: int = 0) -> str:
+    doc = pymupdf.open()
+    page = doc.new_page(width=width, height=height)
+    if rotation:
+        page.set_rotation(rotation)
     doc.save(path)
     doc.close()
     return str(path)
@@ -406,6 +417,153 @@ def test_visual_compose_skips_contour_when_mask_is_empty():
     assert np.all(composite[:, :, 0] == composite[:, :, 1])
 
 
+def test_visual_diff_rejects_oversized_combined_canvas_before_render(tmp_path, monkeypatch):
+    # Each page alone is 6000x10 = 60,000 px (well below MAX_VISUAL_PIXELS),
+    # but their padded canvas is 6000x6000 = 36,000,000 px (> 25,000,000).
+    wide = _sized_pdf(tmp_path / "wide.pdf", width=2880.0, height=4.8)
+    tall = _sized_pdf(tmp_path / "tall.pdf", width=4.8, height=2880.0)
+
+    def fail_if_rendered(_page):
+        raise AssertionError("_render should not be called for an oversized page pair")
+
+    monkeypatch.setattr(visual, "_render", fail_if_rendered)
+
+    with pytest.raises(DomainError) as excinfo:
+        visual_diff(wide, tall, page_a=0, page_b=0)
+
+    assert excinfo.value.http_status == 400
+    assert "too large to compare visually" in excinfo.value.detail
+
+
+def test_visual_diff_rejects_single_side_exceeding_dimension_cap(tmp_path, monkeypatch):
+    # 9000 pt at 150 DPI is 18,750 px (> MAX_VISUAL_DIMENSION = 16,384) even though
+    # total pixels (18,750 x 3 = 56,250) is well under MAX_VISUAL_PIXELS.
+    extreme = _sized_pdf(tmp_path / "extreme.pdf", width=9000.0, height=1.0)
+    normal = _sized_pdf(tmp_path / "normal.pdf", width=100.0, height=100.0)
+
+    def fail_if_rendered(_page):
+        raise AssertionError("_render should not be called when a side exceeds MAX_VISUAL_DIMENSION")
+
+    monkeypatch.setattr(visual, "_render", fail_if_rendered)
+
+    with pytest.raises(DomainError) as excinfo:
+        visual_diff(extreme, normal, page_a=0, page_b=0)
+
+    assert excinfo.value.http_status == 400
+    assert "too large to compare visually" in excinfo.value.detail
+
+
+def test_visual_diff_rechecks_rendered_dimensions_before_padding(tmp_path, monkeypatch):
+    small_a = _sized_pdf(tmp_path / "small_a.pdf", width=10.0, height=10.0)
+    small_b = _sized_pdf(tmp_path / "small_b.pdf", width=10.0, height=10.0)
+    rendered = iter(
+        [
+            np.zeros((10, 6000, 3), dtype=np.uint8),
+            np.zeros((6000, 10, 3), dtype=np.uint8),
+        ]
+    )
+
+    monkeypatch.setattr(visual, "_render", lambda _page: next(rendered))
+
+    def fail_if_padded(*args, **kwargs):
+        raise AssertionError("_pad_to should not be called for an oversized rendered canvas")
+
+    monkeypatch.setattr(visual, "_pad_to", fail_if_padded)
+
+    with pytest.raises(DomainError) as excinfo:
+        visual_diff(small_a, small_b, page_a=0, page_b=0)
+
+    assert excinfo.value.http_status == 400
+    assert "too large to compare visually" in excinfo.value.detail
+
+
+def test_visual_diff_canvas_size_exact_boundaries():
+    # Exact MAX_VISUAL_PIXELS (5000 * 5000 = 25,000,000) is allowed.
+    visual._check_canvas_size(5000, 5000)
+    visual._check_canvas_size(5000, 5000, combined=True)
+    with pytest.raises(DomainError) as excinfo:
+        visual._check_canvas_size(5000, 5001, combined=True)
+    assert excinfo.value.http_status == 400
+
+    # Exact MAX_VISUAL_DIMENSION (16,384) is allowed on either axis; 16,385 is rejected.
+    visual._check_canvas_size(visual.MAX_VISUAL_DIMENSION, 1)
+    visual._check_canvas_size(1, visual.MAX_VISUAL_DIMENSION)
+    for dims in ((visual.MAX_VISUAL_DIMENSION + 1, 1), (1, visual.MAX_VISUAL_DIMENSION + 1)):
+        with pytest.raises(DomainError) as excinfo:
+            visual._check_canvas_size(*dims)
+        assert excinfo.value.http_status == 400
+
+
+def test_visual_diff_dimension_cap_exact_boundary_real_pdf(tmp_path, monkeypatch):
+    # 7864.32 pt at 150 DPI is exactly 16,384 px (MAX_VISUAL_DIMENSION).
+    at_limit = _sized_pdf(tmp_path / "at_limit.pdf", width=7864.32, height=4.8)
+    data, percent = visual_diff(at_limit, at_limit, page_a=0, page_b=0)
+    assert data.startswith(b"\x89PNG")
+    assert percent == 0.0
+    with Image.open(io.BytesIO(data)) as img:
+        assert img.width == visual.MAX_VISUAL_DIMENSION
+
+    # 7864.8 pt at 150 DPI is 16,385 px (MAX_VISUAL_DIMENSION + 1) and must fail before render.
+    over_limit = _sized_pdf(tmp_path / "over_limit.pdf", width=7864.8, height=4.8)
+
+    def fail_if_rendered(_page):
+        raise AssertionError("_render should not be called at MAX_VISUAL_DIMENSION + 1")
+
+    monkeypatch.setattr(visual, "_render", fail_if_rendered)
+    with pytest.raises(DomainError) as excinfo:
+        visual_diff(over_limit, at_limit, page_a=0, page_b=0)
+    assert excinfo.value.http_status == 400
+
+
+def test_visual_diff_pixel_budget_exact_boundary_real_pdf(tmp_path, monkeypatch):
+    # 2400.0 pt at 150 DPI is exactly 5000 px; combined canvas is 5000x5000 = 25,000,000 px.
+    wide_ok = _sized_pdf(tmp_path / "wide_ok.pdf", width=2400.0, height=4.8)
+    tall_ok = _sized_pdf(tmp_path / "tall_ok.pdf", width=4.8, height=2400.0)
+    with pymupdf.open(wide_ok) as doc_a, pymupdf.open(tall_ok) as doc_b:
+        visual._check_page_pair_size(doc_a[0], doc_b[0])
+
+    # 2400.48 pt at 150 DPI is 5001 px; combined canvas is 5001x5000 = 25,005,000 px (> 25M).
+    wide_over = _sized_pdf(tmp_path / "wide_over.pdf", width=2400.48, height=4.8)
+
+    def fail_if_rendered(_page):
+        raise AssertionError("_render should not be called when combined canvas exceeds 25M px")
+
+    monkeypatch.setattr(visual, "_render", fail_if_rendered)
+    with pytest.raises(DomainError) as excinfo:
+        visual_diff(wide_over, tall_ok, page_a=0, page_b=0)
+    assert excinfo.value.http_status == 400
+
+
+def test_visual_diff_rotated_page_renders_with_rotated_dimensions(tmp_path):
+    landscape = _sized_pdf(tmp_path / "landscape.pdf", width=200.0, height=100.0)
+    rotated = _sized_pdf(tmp_path / "rotated.pdf", width=200.0, height=100.0, rotation=90)
+
+    data, percent = visual_diff(landscape, rotated, page_a=0, page_b=0)
+
+    assert data.startswith(b"\x89PNG")
+    assert percent == 0.0
+    with Image.open(io.BytesIO(data)) as img:
+        # 200 pt at 150 DPI is 417 px; padding 417x209 against rotated 209x417 yields 417x417.
+        assert img.size == (417, 417)
+
+
+def test_visual_diff_rejects_rotated_oversized_combined_canvas_before_render(tmp_path, monkeypatch):
+    # Both pages have the same unrotated 2880.0x4.8 pt mediabox, but rotating one by 90 deg
+    # turns it into 4.8x2880.0 pt so their padded canvas is 6000x6000 = 36,000,000 px.
+    unrotated = _sized_pdf(tmp_path / "unrotated.pdf", width=2880.0, height=4.8)
+    rotated = _sized_pdf(tmp_path / "rotated_over.pdf", width=2880.0, height=4.8, rotation=90)
+
+    def fail_if_rendered(_page):
+        raise AssertionError("_render should not be called for a rotated oversized page pair")
+
+    monkeypatch.setattr(visual, "_render", fail_if_rendered)
+    with pytest.raises(DomainError) as excinfo:
+        visual_diff(unrotated, rotated, page_a=0, page_b=0)
+
+    assert excinfo.value.http_status == 400
+    assert "too large to compare visually" in excinfo.value.detail
+
+
 # --- endpoints ------------------------------------------------------------------------
 
 
@@ -469,6 +627,23 @@ def test_compare_visual_out_of_range_is_400(client: TestClient, tmp_path):
 
     assert response.status_code == 400
     assert "outside this document" in response.json()["detail"]
+
+
+def test_compare_visual_swapped_aspect_ratio_oversized_canvas_is_400(client: TestClient, tmp_path):
+    wide = _sized_pdf(tmp_path / "wide.pdf", width=2880.0, height=4.8)
+    tall = _sized_pdf(tmp_path / "tall.pdf", width=4.8, height=2880.0)
+
+    response = client.post(
+        "/api/v1/compare/visual",
+        files={
+            "file_a": _upload(wide, "wide.pdf"),
+            "file_b": _upload(tall, "tall.pdf"),
+        },
+        data={"page_a": "0", "page_b": "0"},
+    )
+
+    assert response.status_code == 400
+    assert "too large to compare visually" in response.json()["detail"]
 
 
 def test_compare_total_size_is_413(client: TestClient, monkeypatch):

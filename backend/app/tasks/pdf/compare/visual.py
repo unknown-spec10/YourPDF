@@ -8,6 +8,7 @@ brand terracotta, so the eye lands on the differences rather than on two page sc
 from __future__ import annotations
 
 import io
+import math
 
 import numpy as np
 import pymupdf
@@ -21,6 +22,7 @@ CHANGE_THRESHOLD = 25
 CHANGE_COLOR = (212, 101, 55)  # --accent-signal
 CONTOUR_COLOR = (31, 33, 31)  # --foreground (1px dark charcoal outline for non-color contrast)
 MAX_VISUAL_PIXELS = 25_000_000
+MAX_VISUAL_DIMENSION = 16_384
 
 
 def _render(page: pymupdf.Page) -> np.ndarray:
@@ -41,14 +43,35 @@ def _pad_to(array: np.ndarray, height: int, width: int) -> np.ndarray:
     return padded
 
 
-def _check_page_size(page: pymupdf.Page) -> None:
-    width = page.rect.width / 72.0 * DPI
-    height = page.rect.height / 72.0 * DPI
-    if width * height > MAX_VISUAL_PIXELS:
+def _estimated_pixel_size(page: pymupdf.Page) -> tuple[int, int]:
+    width = max(0, math.ceil(page.rect.width / 72.0 * DPI))
+    height = max(0, math.ceil(page.rect.height / 72.0 * DPI))
+    return width, height
+
+
+def _check_canvas_size(width: int, height: int, *, combined: bool = False) -> None:
+    if (
+        width > MAX_VISUAL_DIMENSION
+        or height > MAX_VISUAL_DIMENSION
+        or width * height > MAX_VISUAL_PIXELS
+    ):
+        if combined:
+            raise DomainError(
+                "These pages are too large to compare visually together at 150 DPI. "
+                "Reduce the page size or compare them as text."
+            )
         raise DomainError(
             "This page is too large to compare visually at 150 DPI. "
             "Reduce the page size or compare it as text."
         )
+
+
+def _check_page_pair_size(page_a: pymupdf.Page, page_b: pymupdf.Page) -> None:
+    width_a, height_a = _estimated_pixel_size(page_a)
+    width_b, height_b = _estimated_pixel_size(page_b)
+    _check_canvas_size(width_a, height_a)
+    _check_canvas_size(width_b, height_b)
+    _check_canvas_size(max(width_a, width_b), max(height_a, height_b), combined=True)
 
 
 def _compose(a: np.ndarray, b: np.ndarray, changed: np.ndarray) -> np.ndarray:
@@ -100,13 +123,13 @@ def visual_diff(
 
         source_a = doc_a[page_a]
         source_b = doc_b[page_b]
-        _check_page_size(source_a)
-        _check_page_size(source_b)
+        _check_page_pair_size(source_a, source_b)
 
         image_a = _render(source_a)
         image_b = _render(source_b)
         height = max(image_a.shape[0], image_b.shape[0])
         width = max(image_a.shape[1], image_b.shape[1])
+        _check_canvas_size(width, height, combined=True)
         image_a = _pad_to(image_a, height, width)
         image_b = _pad_to(image_b, height, width)
 

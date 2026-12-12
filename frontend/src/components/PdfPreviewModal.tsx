@@ -5,29 +5,14 @@ import type { KeyboardEvent } from 'react'
 import { ChevronLeft, ChevronRight, Loader2, Minus, Plus, X } from 'lucide-react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
+import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
+import { usePdfDocument } from './pdf/usePdfDocument'
 
 interface PdfPreviewModalProps {
   isOpen: boolean
   onClose: () => void
   pdfUrl: string
   fileName?: string
-}
-
-type PdfjsModule = typeof import('pdfjs-dist')
-
-// PDF.js is ~440 KB and this lightbox opens only after a job finishes, yet seventeen tool pages
-// import this component. Loading the library statically meant every one of those pages paid for
-// it on first paint. The import is deferred until a preview actually opens; the static CSS entry
-// is gone with it (the viewer styles live in `components/pdf/PdfCanvasViewer`).
-let pdfjsPromise: Promise<PdfjsModule> | null = null
-
-function loadPdfjs(): Promise<PdfjsModule> {
-  pdfjsPromise ??= import('pdfjs-dist').then((module) => {
-    // Same worker URL as `lib/pdfjs`; set here so this chunk stays self-contained.
-    module.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
-    return module
-  })
-  return pdfjsPromise
 }
 
 const MIN_ZOOM = 50
@@ -60,15 +45,19 @@ export default function PdfPreviewModal({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const renderTaskRef = useRef<RenderTask | null>(null)
 
-  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null)
-  const [pageCount, setPageCount] = useState(0)
+  const {
+    doc: pdfDoc,
+    pageCount,
+    error: docError,
+    loading,
+  } = usePdfDocument(isOpen && pdfUrl ? pdfUrl : null)
   const [pageNumber, setPageNumber] = useState(1)
   const [pageSize, setPageSize] = useState<{ width: number; height: number } | null>(null)
   const [zoomMode, setZoomMode] = useState<'fit' | 'custom'>('fit')
   const [zoomPercent, setZoomPercent] = useState(100)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [renderError, setRenderError] = useState<string | null>(null)
   const [viewportSize, setViewportSize] = useState({ width: 1024, height: 768 })
+  const error = docError ? 'This PDF could not be previewed in the browser.' : renderError
 
   // Open and close the native modal. The dialog element stays mounted so `showModal` can be
   // called the moment React says the lightbox is open.
@@ -89,58 +78,16 @@ export default function PdfPreviewModal({
     return () => dialog.removeEventListener('close', handleClose)
   }, [onClose])
 
-  // Load one document per open. PDF.js v6 no longer exposes `destroy()` on the document proxy;
-  // destroying the loading task releases the document, transport and worker resources, whether
-  // the load is still pending or already settled.
+  // Reset view state whenever the lightbox opens, closes, or switches to a new document.
   useEffect(() => {
-    if (!isOpen || !pdfUrl) {
-      setPdfDoc(null)
-      setPageCount(0)
-      setPageSize(null)
-      setPageNumber(1)
-      setZoomMode('fit')
-      setZoomPercent(100)
-      setLoading(false)
-      setError(null)
-      return
-    }
-
-    let disposed = false
-    let loadingTask: { promise: Promise<PDFDocumentProxy>; destroy: () => Promise<void> } | null =
-      null
-
-    setPdfDoc(null)
-    setPageCount(0)
     setPageSize(null)
     setPageNumber(1)
     setZoomMode('fit')
     setZoomPercent(100)
-    setLoading(true)
-    setError(null)
-
-    const load = async () => {
-      try {
-        const { getDocument } = await loadPdfjs()
-        if (disposed) return
-        loadingTask = getDocument({ url: pdfUrl })
-        const doc = await loadingTask.promise
-        if (disposed) return
-        setPdfDoc(doc)
-        setPageCount(doc.numPages)
-        setLoading(false)
-      } catch {
-        if (disposed) return
-        setError('This PDF could not be previewed in the browser.')
-        setLoading(false)
-      }
-    }
-    void load()
-
+    setRenderError(null)
     return () => {
-      disposed = true
       renderTaskRef.current?.cancel()
       renderTaskRef.current = null
-      void loadingTask?.destroy()
     }
   }, [isOpen, pdfUrl])
 
@@ -172,7 +119,7 @@ export default function PdfPreviewModal({
         setPageSize({ width: viewport.width, height: viewport.height })
       })
       .catch(() => {
-        if (!cancelled) setError('This page could not be rendered.')
+        if (!cancelled) setRenderError('This page could not be rendered.')
       })
     return () => {
       cancelled = true
@@ -196,7 +143,7 @@ export default function PdfPreviewModal({
   useEffect(() => {
     if (!isOpen || !pdfDoc || !pageSize) return
     let cancelled = false
-    setError(null)
+    setRenderError(null)
     renderTaskRef.current?.cancel()
     renderTaskRef.current = null
 
@@ -207,32 +154,20 @@ export default function PdfPreviewModal({
       const canvas = canvasRef.current
       if (!canvas) return
 
-      const ratio = Math.min(
-        window.devicePixelRatio || 1,
-        2,
-        3200 / Math.max(pageViewport.width, pageViewport.height, 1),
-      )
-      canvas.width = Math.max(1, Math.floor(pageViewport.width * ratio))
-      canvas.height = Math.max(1, Math.floor(pageViewport.height * ratio))
-      canvas.style.width = `${pageViewport.width}px`
-      canvas.style.height = `${pageViewport.height}px`
-
-      const context = canvas.getContext('2d')
-      if (!context) return
-      const renderTask = page.render({
-        canvas,
-        canvasContext: context,
-        viewport: pageViewport,
-        transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
+      const renderTask = renderPdfPageToCanvas(page, canvas, pageViewport, {
+        maxDpr: 2,
+        maxPixels: 3200,
+        pixelCapAxis: 'both',
       })
+      if (!renderTask) return
       renderTaskRef.current = renderTask
       await renderTask.promise
       if (renderTaskRef.current === renderTask) renderTaskRef.current = null
     }
 
     render().catch((reason: unknown) => {
-      if ((reason as { name?: string })?.name === 'RenderingCancelledException') return
-      if (!cancelled) setError('This page could not be rendered.')
+      if (isRenderCancelledError(reason)) return
+      if (!cancelled) setRenderError('This page could not be rendered.')
     })
 
     return () => {

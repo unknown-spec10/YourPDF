@@ -38,7 +38,7 @@ describe('unlock page', () => {
 
   function upload() {
     const file = new File(['%PDF-1.4'], 'restricted.pdf', { type: 'application/pdf' })
-    const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
+    const dropzone = screen.getByRole('button', { name: /drop/i })
     fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
   }
 
@@ -52,7 +52,7 @@ describe('unlock page', () => {
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/unlock')
+    expect(endpoint).toBe('/api/v1/unlock')
     // An empty password is dropped by multipart, which is what the backend now expects
     // for an owner-only file - the page must not block the submit locally.
     expect(form.get('file')).toBeInstanceOf(File)

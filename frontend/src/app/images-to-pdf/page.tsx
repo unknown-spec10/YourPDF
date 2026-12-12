@@ -13,7 +13,7 @@ import { MAX_TOTAL_UPLOAD_MB } from '@/lib/limits'
 import { IMAGES_TO_PDF_ACCEPT } from '@/lib/uploads'
 
 const imagesToPdfSubmitter = (files: File[]) =>
-  submitJob('/api/images-to-pdf', buildMultiFileFormData(files))
+  submitJob('/api/v1/images-to-pdf', buildMultiFileFormData(files))
 
 export default function ImagesToPdfPage() {
   const [files, setFiles] = useState<File[]>([])

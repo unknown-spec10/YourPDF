@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -289,6 +289,27 @@ describe('Multi-file reorder controls and reset behavior', () => {
 
     expect(screen.getByRole('button', { name: 'Move block 1 (charlie.pdf) up' })).toBeDisabled()
   })
+
+  it('blocks over-cap Interleave plans in the UI instead of after upload', async () => {
+    mocks.pdfPageCount.mockResolvedValue(150)
+    render(<MergePage />)
+    dropFiles([
+      new File(['%PDF-1.4'], 'alpha.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-1.4'], 'beta.pdf', { type: 'application/pdf' }),
+    ])
+
+    await screen.findByRole('button', { name: 'Move alpha.pdf down' })
+    fireEvent.click(screen.getByRole('button', { name: /Custom Sequence/ }))
+    // Interleave needs loaded page counts; the merge button enables once they land.
+    const mergeButton = await screen.findByRole('button', { name: /Merge sequence/ })
+    await waitFor(() => expect(mergeButton).not.toBeDisabled())
+    fireEvent.click(screen.getByRole('button', { name: /Interleave pages/ }))
+
+    // 2 × 150 interleaved pages = 300 blocks, over the 200-block server cap.
+    expect(await screen.findByText(/limit is 200/)).toBeInTheDocument()
+    expect(mergeButton).toBeDisabled()
+    expect(mocks.submitJob).not.toHaveBeenCalled()
+  }, 20000)
 
   it('sends add_bookmarks=true only when Generate table of contents bookmarks is checked', async () => {
     mocks.pdfPageCount.mockResolvedValue(2)

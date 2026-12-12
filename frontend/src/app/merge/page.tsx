@@ -14,6 +14,7 @@ import { pdfPageCount, submitJob, buildMultiFileFormData } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { parsePageSpec } from '@/lib/pageRanges'
 import { formatBytes, formatPages } from '@/lib/format'
+import { MAX_MERGE_PLAN_BLOCKS, MAX_MERGE_PLAN_PAGES } from '@/lib/limits'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { PREVIEW_TILE_LIMIT, PreviewOverflowTile } from '@/components/tool/PreviewPane'
@@ -359,6 +360,23 @@ export default function MergePage() {
   const hasInvalidBlock = blockDetails.some((d) => !d.parsed.valid)
   const totalOutputPages = blockDetails.reduce((sum, d) => sum + (d.parsed.valid ? d.parsed.pages.length : 0), 0)
 
+  // Mirror the server plan budgets so an over-cap plan is refused in the UI with an
+  // explanation instead of after upload (e.g. Interleave can build >200 blocks).
+  const simpleTotalPages =
+    fileEntries.length > 0 && fileEntries.every((e) => pageCounts[e.key] !== undefined)
+      ? fileEntries.reduce((sum, e) => sum + (pageCounts[e.key] ?? 0), 0)
+      : null
+  const planCapError =
+    mode === 'custom'
+      ? blocks.length > MAX_MERGE_PLAN_BLOCKS
+        ? `This plan has ${blocks.length} blocks; the limit is ${MAX_MERGE_PLAN_BLOCKS}. Remove some blocks or merge in smaller batches.`
+        : totalOutputPages > MAX_MERGE_PLAN_PAGES
+          ? `This plan produces ${formatPages(totalOutputPages)}; the limit is ${formatPages(MAX_MERGE_PLAN_PAGES)} per merge.`
+          : null
+      : simpleTotalPages !== null && simpleTotalPages > MAX_MERGE_PLAN_PAGES
+        ? `These files total ${formatPages(simpleTotalPages)}; the limit is ${formatPages(MAX_MERGE_PLAN_PAGES)} per merge.`
+        : null
+
   const outputTiles: Array<{ key: string; fileKey: string; fileIndex: number; page: number; resultIndex: number }> = []
   blockDetails.forEach((d) => {
     if (!d.parsed.valid) return
@@ -382,6 +400,10 @@ export default function MergePage() {
     setFormError(null)
     if (files.length < 2) {
       setFormError('Please select at least 2 PDF files to merge.')
+      return
+    }
+    if (planCapError) {
+      setFormError(planCapError)
       return
     }
     if (mode === 'custom') {
@@ -503,7 +525,7 @@ export default function MergePage() {
           mode === 'custom' ? `${formatPages(totalOutputPages)} planned` : 'whole files'
         }`}
         job={jobState}
-        validationError={formError}
+        validationError={formError ?? planCapError}
         busyMessage="Merging PDF files..."
         doneTitle="Merge Completed!"
         doneBody="Your combined PDF file is ready. Click below to download."
@@ -960,6 +982,7 @@ export default function MergePage() {
                   disabled={
                     files.length < 2 ||
                     isSubmitting ||
+                    planCapError !== null ||
                     (mode === 'custom' && (hasInvalidBlock || countsLoading || blocks.length === 0))
                   }
                   className="w-full h-11 sm:h-12 flex items-center justify-center rounded-xl bg-accent text-accent-foreground font-semibold hover:bg-accent-hover hover:scale-[1.01] active:scale-[0.99] motion-reduce:transform-none motion-reduce:scale-100 motion-reduce:transition-none disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 cursor-pointer"

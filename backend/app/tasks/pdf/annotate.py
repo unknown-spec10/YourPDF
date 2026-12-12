@@ -211,7 +211,7 @@ def watermark_pdf_task(
     rotation: int = 45,
     font_size: int = 48,
     pages: str = "all",
-    original_filename: str = None,
+    original_filename: str | None = None,
 ) -> tuple[bytes, str]:
     """Apply a text watermark to selected PDF pages and return the bytes."""
     logger.info(f"Starting PDF watermarking task for {file_path}")
@@ -309,7 +309,7 @@ def sign_pdf_task(
     date_text: str | None = None,
     date_size: float = 12.0,
     date_position: str = "below",
-    original_filename: str = None,
+    original_filename: str | None = None,
 ) -> tuple[bytes, str]:
     """Overlay a signature image onto selected PDF pages and return the bytes.
 
@@ -486,7 +486,7 @@ def add_page_numbers_task(
     font_size: int = 10,
     color: str = "gray",
     margin: float = 36.0,
-    original_filename: str = None,
+    original_filename: str | None = None,
 ) -> tuple[bytes, str]:
     """Stamp configurable page numbers onto selected PDF pages and return the bytes."""
     logger.info(f"Starting page numbering task for {file_path}. Position: {position}")

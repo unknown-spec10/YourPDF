@@ -165,7 +165,7 @@ def _run_ocrmypdf(
 def ocr_pdf_task(
     file_path: str,
     language: str = "eng",
-    original_filename: str = None,
+    original_filename: str | None = None,
     *,
     lossless: bool = False,
 ) -> tuple[bytes, str]:
@@ -220,7 +220,7 @@ class PreprocessedOcrResult:
 def preprocess_ocr_task(
     file_path: str,
     language: str = "eng",
-    original_filename: str = None,
+    original_filename: str | None = None,
     *,
     options: EnhanceOptions | None = None,
 ) -> PreprocessedOcrResult:

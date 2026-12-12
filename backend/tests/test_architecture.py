@@ -496,12 +496,13 @@ def test_unexpected_errors_are_logged_not_leaked():
 
 
 def test_cloud_run_concurrency_is_guarded_by_api_concurrency_middleware():
-    """Machine-check the Cloud Run ingress concurrency vs in-process API gate invariant.
+    """Machine-check the Cloud Run ingress concurrency vs in-process two-lane API gate invariant.
 
     If deploy-web.yml sets Cloud Run --concurrency > 1, the FastAPI app MUST register
-    ApiConcurrencyMiddleware with 1 active /api/ slot, a bounded FIFO queue, and an acquire
-    timeout well below Cloud Run's --timeout so heavy soffice/ocrmypdf jobs cannot overlap or
-    head-of-line-block ingress slots. AGENTS.md must also stay consistent with the deploy config.
+    ApiConcurrencyMiddleware with 1 active heavy slot, 2 active light slots, bounded FIFO
+    queues per lane, and acquire timeouts well below Cloud Run's --timeout so heavy
+    soffice/ocrmypdf jobs cannot overlap or head-of-line-block ingress slots. AGENTS.md must
+    also stay consistent with the deploy config.
     """
     from app.config import settings
     from app.middleware import ApiConcurrencyMiddleware
@@ -537,9 +538,16 @@ def test_cloud_run_concurrency_is_guarded_by_api_concurrency_middleware():
             f"deploy-web.yml sets --concurrency {ingress_concurrency} without "
             "ApiConcurrencyMiddleware registered in app.main"
         )
-        assert settings.max_concurrent_api_jobs == 1
-        assert 0 <= settings.max_queued_api_jobs < ingress_concurrency
+        # Heavy lane: serialized at 1 active job to prevent OOM on 4 GiB RAM.
+        assert settings.max_concurrent_heavy_jobs == 1
+        assert settings.max_queued_heavy_jobs == 2
+        assert 0 <= settings.max_queued_heavy_jobs < ingress_concurrency
         assert 0 < settings.api_queue_timeout_sec < cloud_run_timeout / 10
+        # Light lane: utilizes both vCPUs (2 active) with a bounded FIFO queue.
+        assert settings.max_concurrent_light_jobs == 2
+        assert settings.max_queued_light_jobs == 4
+        assert 0 <= settings.max_queued_light_jobs < ingress_concurrency
+        assert 0 < settings.api_light_queue_timeout_sec < cloud_run_timeout / 10
         assert settings.api_retry_after_sec >= 1
 
         agents_md = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
@@ -547,3 +555,32 @@ def test_cloud_run_concurrency_is_guarded_by_api_concurrency_middleware():
             "AGENTS.md contradicts deploy-web.yml --concurrency > 1"
         )
         assert "ApiConcurrencyMiddleware" in agents_md
+
+
+def test_all_post_api_routes_are_explicitly_classified_into_concurrency_lanes():
+    """Every POST route in pdf.py, image.py, and office.py must be in API_ROUTE_LANES."""
+    from fastapi.routing import APIRoute
+
+    from app.middleware import API_ROUTE_LANES, LANE_HEAVY, LANE_LIGHT, classify_api_lane
+    from app.routers import image_router, office_router, pdf_router
+
+    registered_post_routes: set[str] = set()
+    for router in (pdf_router, image_router, office_router):
+        for route in router.routes:
+            if isinstance(route, APIRoute) and "POST" in (route.methods or set()):
+                registered_post_routes.add(route.path)
+
+    registry_routes = set(API_ROUTE_LANES.keys())
+    missing = sorted(registered_post_routes - registry_routes)
+    stale = sorted(registry_routes - registered_post_routes)
+    assert not missing, f"POST routes missing from API_ROUTE_LANES: {missing}"
+    assert not stale, f"Stale entries in API_ROUTE_LANES not registered on routers: {stale}"
+    assert set(API_ROUTE_LANES.values()) == {LANE_HEAVY, LANE_LIGHT}
+
+    # Verify both /api/* and /api/v1/* prefixes resolve identically for every registered route,
+    # and that unknown paths fail safe to the heavy lane.
+    for suffix, expected_lane in API_ROUTE_LANES.items():
+        assert classify_api_lane(f"/api{suffix}") == expected_lane
+        assert classify_api_lane(f"/api/v1{suffix}") == expected_lane
+    assert classify_api_lane("/api/v1/unclassified-new-route") == LANE_HEAVY
+    assert classify_api_lane("/api/unclassified-new-route") == LANE_HEAVY

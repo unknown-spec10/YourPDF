@@ -82,11 +82,12 @@ gcloud run services remove-iam-policy-binding yourpdf-web \
 
 Why each flag (full reasoning in [`docs/web-cloud-run.md`](web-cloud-run.md) §4):
 `--concurrency 8` lets static assets, Next.js RSC payloads, and `/health` stream concurrently on
-the asyncio event loop while `ApiConcurrencyMiddleware` caps heavy `/api/` jobs per container to 1
-active + 2 FIFO-queued with a 60 s acquire timeout (`503` + `Retry-After: 5`, retried client-side) and shielded worker
-slot release on disconnect; `--timeout 900` exceeds both the 600 s in-process command cap and the
-120 s OCR-cleanup workflow chain; `--memory 4Gi` because `/tmp` is in-memory; `--cpu-boost` and
-gen2 cut cold start.
+the asyncio event loop while `ApiConcurrencyMiddleware` splits `POST /api/*` routes into a heavy
+lane (1 active + 2 FIFO-queued, 60 s timeout) and a light lane (2 active + 4 FIFO-queued, 15 s
+timeout), failing fast per lane with `503` + `Retry-After: 5` (retried client-side), releasing
+slots at `http.response.start`, and shielding pre-header work on disconnect; `--timeout 900`
+exceeds both the 600 s in-process command cap and the 120 s OCR-cleanup workflow chain;
+`--memory 4Gi` because `/tmp` is in-memory; `--cpu-boost` and gen2 cut cold start.
 
 The worker-backed tools are different: `HEAVY_TASK_TIMEOUT_SEC=60` and
 `WORKFLOW_TIMEOUT_SEC=60` are their *whole-job* budget, because a spawned worker owns one

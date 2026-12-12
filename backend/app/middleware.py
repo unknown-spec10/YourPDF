@@ -17,7 +17,7 @@ import uuid
 import zlib
 from collections import deque
 from collections.abc import Awaitable, Callable, MutableMapping
-from typing import Any
+from typing import Any, Literal
 
 import anyio
 
@@ -352,8 +352,78 @@ class _AdmissionGate:
         self.active = max(0, self.active - 1)
 
 
+LANE_HEAVY: Literal["heavy"] = "heavy"
+LANE_LIGHT: Literal["light"] = "light"
+ApiLane = Literal["heavy", "light"]
+
+# Explicit classification of every registered POST /api/* and /api/v1/* route.
+# Memory-intensive subprocess/worker routes stay serialized in the heavy lane;
+# low-memory in-process routes run in the light lane. Any unclassified POST /api/*
+# path defaults to the heavy lane so new endpoints fail safe on memory.
+API_ROUTE_LANES: dict[str, ApiLane] = {
+    # Heavy lane: subprocess and worker-backed routes.
+    "/ocr": LANE_HEAVY,
+    "/compress": LANE_HEAVY,
+    "/pdf-to-images": LANE_HEAVY,
+    "/pdf-to-markdown": LANE_HEAVY,
+    "/pdf-to-docx": LANE_HEAVY,
+    "/docx-to-pdf": LANE_HEAVY,
+    "/markdown-to-pdf": LANE_HEAVY,
+    "/html-to-pdf": LANE_HEAVY,
+    "/compare/text": LANE_HEAVY,
+    "/compare/visual": LANE_HEAVY,
+    "/redact/detect-pii": LANE_HEAVY,
+    "/redact/apply": LANE_HEAVY,
+    "/workflow/run": LANE_HEAVY,
+    "/office/merge-docx": LANE_HEAVY,
+    "/office/docx-to-images": LANE_HEAVY,
+    "/office/pptx-to-pdf": LANE_HEAVY,
+    "/office/pptx-to-images": LANE_HEAVY,
+    "/office/merge-pptx": LANE_HEAVY,
+    # Light lane: low-memory in-process PDF and image routes.
+    "/pdf-info": LANE_LIGHT,
+    "/protect": LANE_LIGHT,
+    "/unlock": LANE_LIGHT,
+    "/rotate": LANE_LIGHT,
+    "/merge": LANE_LIGHT,
+    "/split": LANE_LIGHT,
+    "/organize": LANE_LIGHT,
+    "/watermark": LANE_LIGHT,
+    "/add-page-numbers": LANE_LIGHT,
+    "/sign": LANE_LIGHT,
+    "/extract-text": LANE_LIGHT,
+    "/images-to-pdf": LANE_LIGHT,
+    "/image/compress": LANE_LIGHT,
+    "/image/resize": LANE_LIGHT,
+    "/image/crop": LANE_LIGHT,
+    "/image/convert": LANE_LIGHT,
+    "/image/rotate": LANE_LIGHT,
+    "/image/watermark": LANE_LIGHT,
+}
+
+
+def normalize_api_route(path: str) -> str | None:
+    """Strip ``/api/v1`` or ``/api`` prefix and trailing slash from an API request path."""
+    if path.startswith("/api/v1/"):
+        suffix = path[len("/api/v1") :]
+    elif path.startswith("/api/"):
+        suffix = path[len("/api") :]
+    else:
+        return None
+    normalized = suffix.rstrip("/")
+    return normalized or "/"
+
+
+def classify_api_lane(path: str) -> ApiLane:
+    """Return the concurrency lane for an ``/api/*`` path, failing safe to ``heavy``."""
+    route = normalize_api_route(path)
+    if route is None:
+        return LANE_HEAVY
+    return API_ROUTE_LANES.get(route, LANE_HEAVY)
+
+
 class ApiConcurrencyMiddleware:
-    """Serialize heavy ``/api/`` requests per container with a bounded, timed FIFO queue.
+    """Gate ``/api/`` requests per container across separate heavy and light FIFO lanes.
 
     Pure ASGI so multipart uploads and chunked downloads are never buffered, and queued or
     rejected requests never read multipart bodies before admission. ``/health``, ``OPTIONS``
@@ -362,14 +432,20 @@ class ApiConcurrencyMiddleware:
     the asyncio event loop.
 
     Design properties:
+    - **Two-lane isolation**: heavy subprocess/worker routes stay serialized (default 1 active,
+      2 queued, 60 s timeout) while lightweight in-process routes utilize both vCPUs (default
+      2 active, 4 queued, 15 s timeout). Unclassified ``POST /api/*`` routes default to heavy.
+    - **Early slot release on streaming start**: a request's lane slot is released once when
+      ``guarded_send`` observes ``http.response.start`` (after compute completes), so slow
+      client downloads do not pin compute slots. ``finally`` remains an idempotent fallback.
     - **No import-time loop binding**: asyncio primitives are created lazily per running loop.
-    - **Bounded & timed queue**: excess or timed-out requests fail fast with HTTP ``503`` and
-      ``Retry-After`` well under Cloud Run's 900 s timeout so clients can retry onto a free
-      instance instead of piling up behind a long OCR/``soffice`` job.
-    - **Cancellation-safe for sync handlers**: heavy routes run in Starlette's threadpool and
-      shell out to subprocesses. Once admitted, the inner ASGI call runs inside a shielded task
-      whose ``finally`` releases the slot only after the worker thread actually exits, so an
-      ASGI disconnect/cancellation cannot admit a second concurrent ``soffice`` process.
+    - **Bounded & timed queues**: excess or timed-out requests fail fast per lane with HTTP
+      ``503`` and ``Retry-After`` well under Cloud Run's 900 s timeout so clients can retry
+      onto a free instance instead of piling up behind a long OCR/``soffice`` job.
+    - **Cancellation-safe for sync handlers**: before ``http.response.start``, the inner ASGI
+      call stays shielded so an ASGI disconnect/cancellation cannot release the slot until the
+      sync threadpool worker and its subprocess exit. Once ``http.response.start`` has released
+      the slot, cancellation propagates to abort streaming and trigger temp-file cleanup.
     """
 
     def __init__(
@@ -379,29 +455,77 @@ class ApiConcurrencyMiddleware:
         max_queued: int | None = None,
         acquire_timeout_sec: float | None = None,
         retry_after_sec: int | None = None,
+        *,
+        max_concurrent_heavy: int | None = None,
+        max_queued_heavy: int | None = None,
+        heavy_acquire_timeout_sec: float | None = None,
+        max_concurrent_light: int | None = None,
+        max_queued_light: int | None = None,
+        light_acquire_timeout_sec: float | None = None,
     ) -> None:
         self.app = app
-        limit = settings.max_concurrent_api_jobs if max_concurrent is None else max_concurrent
-        queued = settings.max_queued_api_jobs if max_queued is None else max_queued
-        timeout = (
-            settings.api_queue_timeout_sec if acquire_timeout_sec is None else acquire_timeout_sec
+        heavy_limit = (
+            max_concurrent_heavy
+            if max_concurrent_heavy is not None
+            else (
+                max_concurrent if max_concurrent is not None else settings.max_concurrent_heavy_jobs
+            )
+        )
+        heavy_queued = (
+            max_queued_heavy
+            if max_queued_heavy is not None
+            else (max_queued if max_queued is not None else settings.max_queued_heavy_jobs)
+        )
+        heavy_timeout = (
+            heavy_acquire_timeout_sec
+            if heavy_acquire_timeout_sec is not None
+            else (
+                acquire_timeout_sec
+                if acquire_timeout_sec is not None
+                else settings.api_queue_timeout_sec
+            )
+        )
+        light_limit = (
+            settings.max_concurrent_light_jobs
+            if max_concurrent_light is None
+            else max_concurrent_light
+        )
+        light_queued = (
+            settings.max_queued_light_jobs if max_queued_light is None else max_queued_light
+        )
+        light_timeout = (
+            settings.api_light_queue_timeout_sec
+            if light_acquire_timeout_sec is None
+            else light_acquire_timeout_sec
         )
         retry_after = settings.api_retry_after_sec if retry_after_sec is None else retry_after_sec
 
-        self.max_concurrent = max(1, int(limit))
-        self.max_queued = max(0, int(queued))
-        self.acquire_timeout_sec = max(0.001, float(timeout))
+        self.max_concurrent_heavy = max(1, int(heavy_limit))
+        self.max_queued_heavy = max(0, int(heavy_queued))
+        self.heavy_acquire_timeout_sec = max(0.001, float(heavy_timeout))
+        self.max_concurrent_light = max(1, int(light_limit))
+        self.max_queued_light = max(0, int(light_queued))
+        self.light_acquire_timeout_sec = max(0.001, float(light_timeout))
         self.retry_after_sec = max(1, int(retry_after))
 
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._gate: _AdmissionGate | None = None
+        # Legacy attribute aliases pointing to the heavy lane.
+        self.max_concurrent = self.max_concurrent_heavy
+        self.max_queued = self.max_queued_heavy
+        self.acquire_timeout_sec = self.heavy_acquire_timeout_sec
 
-    def _get_gate(self) -> tuple[asyncio.AbstractEventLoop, _AdmissionGate]:
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._heavy_gate: _AdmissionGate | None = None
+        self._light_gate: _AdmissionGate | None = None
+
+    def _get_gate(self, lane: ApiLane) -> tuple[asyncio.AbstractEventLoop, _AdmissionGate, float]:
         loop = asyncio.get_running_loop()
-        if self._loop is not loop or self._gate is None:
+        if self._loop is not loop or self._heavy_gate is None or self._light_gate is None:
             self._loop = loop
-            self._gate = _AdmissionGate(self.max_concurrent, self.max_queued)
-        return loop, self._gate
+            self._heavy_gate = _AdmissionGate(self.max_concurrent_heavy, self.max_queued_heavy)
+            self._light_gate = _AdmissionGate(self.max_concurrent_light, self.max_queued_light)
+        if lane == LANE_LIGHT:
+            return loop, self._light_gate, self.light_acquire_timeout_sec
+        return loop, self._heavy_gate, self.heavy_acquire_timeout_sec
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") != "http":
@@ -414,11 +538,13 @@ class ApiConcurrencyMiddleware:
             await self.app(scope, receive, send)
             return
 
-        loop, gate = self._get_gate()
-        rejection = await gate.acquire(self.acquire_timeout_sec)
+        lane = classify_api_lane(path)
+        loop, gate, timeout_sec = self._get_gate(lane)
+        rejection = await gate.acquire(timeout_sec)
         if rejection is not None:
             concurrency_log.warning(
-                "api_concurrency_rejected reason=%s path=%s active=%d queued=%d retry_after=%ds",
+                "api_concurrency_rejected lane=%s reason=%s path=%s active=%d queued=%d retry_after=%ds",
+                lane,
                 rejection,
                 path,
                 gate.active,
@@ -429,6 +555,13 @@ class ApiConcurrencyMiddleware:
             return
 
         detached = False
+        released = False
+
+        def release_once() -> None:
+            nonlocal released
+            if not released:
+                released = True
+                gate.release()
 
         async def guarded_receive() -> Message:
             if detached:
@@ -436,6 +569,11 @@ class ApiConcurrencyMiddleware:
             return await receive()
 
         async def guarded_send(message: Message) -> None:
+            if (
+                message.get("type") == "http.response.start"
+                and int(message.get("status", 200)) >= 200
+            ):
+                release_once()
             if detached:
                 return
             await send(message)
@@ -450,7 +588,7 @@ class ApiConcurrencyMiddleware:
                     return
                 raise
             finally:
-                gate.release()
+                release_once()
 
         inner_task = loop.create_task(_run_inner())
         gate.background_tasks.add(inner_task)
@@ -459,6 +597,10 @@ class ApiConcurrencyMiddleware:
             await asyncio.shield(inner_task)
         except asyncio.CancelledError:
             detached = True
+            if released and not inner_task.done():
+                # Compute is finished and the lane slot is already released; cancel streaming
+                # promptly so response cleanup runs without holding open file handles or /tmp.
+                inner_task.cancel()
             raise
 
 

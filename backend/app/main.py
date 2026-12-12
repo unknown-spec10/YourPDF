@@ -40,15 +40,19 @@ app = FastAPI(
     lifespan=_lifespan,
 )
 
-# Serialize heavy /api/ jobs per container with a bounded, timed FIFO queue while letting
-# /health, OPTIONS, and static assets stream. Placed inside CORSMiddleware so 503 responses
-# still carry CORS headers in split-origin setups, while api_key_auth runs outside so 401s
-# never consume a concurrency slot.
+# Gate /api/ jobs per container across separate heavy (serialized) and light (2-way parallel)
+# bounded FIFO lanes while letting /health, OPTIONS, and static assets stream. Slots release at
+# http.response.start so slow downloads never hold compute capacity. Placed inside CORSMiddleware
+# so 503 responses still carry CORS headers in split-origin setups, while api_key_auth runs
+# outside so 401s never consume a concurrency slot.
 app.add_middleware(
     ApiConcurrencyMiddleware,
-    max_concurrent=settings.max_concurrent_api_jobs,
-    max_queued=settings.max_queued_api_jobs,
-    acquire_timeout_sec=settings.api_queue_timeout_sec,
+    max_concurrent_heavy=settings.max_concurrent_heavy_jobs,
+    max_queued_heavy=settings.max_queued_heavy_jobs,
+    heavy_acquire_timeout_sec=settings.api_queue_timeout_sec,
+    max_concurrent_light=settings.max_concurrent_light_jobs,
+    max_queued_light=settings.max_queued_light_jobs,
+    light_acquire_timeout_sec=settings.api_light_queue_timeout_sec,
     retry_after_sec=settings.api_retry_after_sec,
 )
 

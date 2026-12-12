@@ -40,7 +40,7 @@ export const metadata: Metadata = {
   applicationName: "YourPDF",
   // The light lockup on brand cream doubles as the social card.
   icons: {
-    icon: [{ url: "/brand/yourpdf-icon-light.png", type: "image/png", sizes: "512x512" }],
+    icon: [{ url: "/brand/yourpdf-favicon-dark.png", type: "image/png", sizes: "64x64" }],
     apple: [{ url: "/brand/yourpdf-icon-180.png", sizes: "180x180" }],
   },
   openGraph: {

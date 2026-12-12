@@ -155,9 +155,10 @@ MAX_OFFICE_ENTRIES = 4_096
 # ~200 KB form field could name 100,000 organize outputs (a 49 MB answer from a 2 KB PDF) or a
 # merge plan with unbounded blocks. Page selections are capped by the source-page limit (see
 # source_page_cap and parse_page_selection); a merge plan gets its own block and output-page
-# budgets.
+# budgets. Raw page-spec strings are also length-capped upfront before splitting.
 MAX_MERGE_PLAN_BLOCKS = 200
 MAX_MERGE_PLAN_PAGES = 3_000
+MAX_PAGES_SPEC_CHARS = 16_384
 
 
 def source_page_cap() -> int:

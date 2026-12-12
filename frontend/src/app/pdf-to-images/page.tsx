@@ -117,7 +117,7 @@ export default function PdfToImagesPage() {
                       onClick={() => setFormat(fmt)}
                       className={`py-2 px-2 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer ${
                         format === fmt
-                          ? 'bg-accent/10 border-accent text-accent'
+                          ? 'bg-accent/10 border-accent text-accent-text'
                           : 'border-border hover:border-accent/50'
                       }`}
                     >
@@ -170,7 +170,7 @@ export default function PdfToImagesPage() {
                       onClick={() => setDpi(resolution)}
                       className={`py-2 px-2 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer ${
                         dpi === resolution
-                          ? 'bg-accent/10 border-accent text-accent'
+                          ? 'bg-accent/10 border-accent text-accent-text'
                           : 'border-border hover:border-accent/50'
                       }`}
                     >

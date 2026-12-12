@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
+import { loadPdfjs } from '@/lib/pdfjsLoader'
 
 /**
  * Anything PDF.js can open: a picked file, a blob, or an object URL.
@@ -19,20 +20,6 @@ export interface PdfDocumentState {
 }
 
 type PdfjsModule = typeof import('pdfjs-dist')
-
-// PDF.js is ~440 KB. Pages import this hook at first paint (compare opens with two empty
-// document handles), so the library is fetched only when a file actually has to be parsed.
-// The promise is cached: two files, or two components, share one load.
-let pdfjsPromise: Promise<PdfjsModule> | null = null
-
-function loadPdfjs(): Promise<PdfjsModule> {
-  pdfjsPromise ??= import('pdfjs-dist').then((module) => {
-    // Same worker URL as `lib/pdfjs`; set here so this chunk stays self-contained.
-    module.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
-    return module
-  })
-  return pdfjsPromise
-}
 
 /**
  * Load a PDF once and expose it to any number of page components.

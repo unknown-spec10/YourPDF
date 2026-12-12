@@ -7,7 +7,6 @@ import {
   API_URL,
   apiKeyHeaders,
   parseFilenameFromDisposition,
-  resolveApiPath,
 } from '@/lib/api'
 import { detailToMessage, messageForStatus } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
@@ -293,7 +292,7 @@ export function useBatchJob({
       )
 
       try {
-        const response = await fetch(`${API_URL}${resolveApiPath(config.endpoint)}`, {
+        const response = await fetch(`${API_URL}${config.endpoint}`, {
           method: 'POST',
           body: config.buildFormData(item.file),
           signal: controller.signal,

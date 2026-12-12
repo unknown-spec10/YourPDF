@@ -17,7 +17,7 @@ import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 type ProtectArgs = { file: File; password: string }
 
 const protectSubmitter = ({ file, password }: ProtectArgs) =>
-  submitJob('/api/protect', buildSingleFileFormData(file, { password }))
+  submitJob('/api/v1/protect', buildSingleFileFormData(file, { password }))
 
 export default function ProtectPage() {
   const [file, setFile] = useState<File | null>(null)
@@ -53,7 +53,7 @@ export default function ProtectPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/protect',
+          endpoint: '/api/v1/protect',
           buildFormData: (forFile) => buildSingleFileFormData(forFile, { password }),
           concurrency: LIGHT_BATCH_CONCURRENCY,
           operation: 'protected',

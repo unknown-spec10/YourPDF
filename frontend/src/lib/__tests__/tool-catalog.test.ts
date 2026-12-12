@@ -3,7 +3,17 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { getChainableTools, TOOLS } from '@/lib/tools'
+import {
+  HOMEPAGE_SUITES,
+  IMAGE_TOOLS,
+  OFFICE_TOOLS,
+  PDF_TOOLS,
+  TOOL_COUNT,
+  TOOLS,
+  getChainableTools,
+  groupToolsByTone,
+  searchTools,
+} from '@/lib/tools'
 
 /**
  * The tool catalog and the App Router are two hand-maintained lists of the same thing.
@@ -92,5 +102,76 @@ describe('tool catalog', () => {
     // BMP is only offered to Convert Image
     const bmpTools = getChainableTools({ mimeType: 'image/bmp', fileName: 'photo.bmp' }).all
     expect(bmpTools.map((t) => t.href)).toEqual(['/convert-image'])
+  })
+
+  it('every tool has explicit suite matching its catalog list and non-empty keywords', () => {
+    expect(TOOL_COUNT).toBe(TOOLS.length)
+    expect(PDF_TOOLS.every((tool) => tool.suite === 'pdf')).toBe(true)
+    expect(IMAGE_TOOLS.every((tool) => tool.suite === 'image')).toBe(true)
+    expect(OFFICE_TOOLS.every((tool) => tool.suite === 'office')).toBe(true)
+    expect(TOOLS.every((tool) => tool.keywords.length > 0)).toBe(true)
+  })
+
+  it('assigns Word to PDF and PPT to PDF to the same suite consistently', () => {
+    const wordToPdf = TOOLS.find((tool) => tool.href === '/docx-to-pdf')
+    const pptToPdf = TOOLS.find((tool) => tool.href === '/pptx-to-pdf')
+
+    expect(wordToPdf).toBeDefined()
+    expect(pptToPdf).toBeDefined()
+    expect(wordToPdf?.suite).toBe('office')
+    expect(pptToPdf?.suite).toBe('office')
+  })
+
+  it('searches across all suites including format synonyms', () => {
+    const names = (query: string) => searchTools(query).map((tool) => tool.name)
+
+    expect(names('ppt')).toContain('PPT to PDF')
+    expect(names('pptx')).toContain('PPT to PDF')
+    expect(names('powerpoint')).toContain('PPT to PDF')
+    expect(names('word')).toContain('Word to PDF')
+    expect(names('docx')).toContain('Word to PDF')
+    expect(names('resize')).toContain('Resize Image')
+    expect(names('crop')).toContain('Crop Image')
+    expect(names('merge word')).toContain('Merge Word')
+    // Tokenized AND semantics: token order does not matter, every token must match.
+    expect(names('word merge')).toContain('Merge Word')
+    expect(names('pdf word')).toContain('Word to PDF')
+    expect(names('merge word')).not.toContain('Word to PDF')
+  })
+
+  it('groups tools into Organize, Convert, and Security sections without empty groups', () => {
+    const allGrouped = groupToolsByTone(TOOLS)
+    expect(allGrouped.map((section) => section.label)).toEqual(['Organize', 'Convert', 'Security'])
+    expect(allGrouped.reduce((sum, section) => sum + section.tools.length, 0)).toBe(TOOL_COUNT)
+
+    const officeGrouped = groupToolsByTone(OFFICE_TOOLS)
+    expect(officeGrouped.map((section) => section.label)).toEqual(['Organize', 'Convert'])
+  })
+
+  it('homepage showcase links resolve to valid catalog entries and real App Router pages', () => {
+    const routes = new Set(pageRoutes())
+    const catalogByHref = new Map(TOOLS.map((tool) => [tool.href, tool]))
+
+    expect(HOMEPAGE_SUITES.map((suite) => suite.id)).toEqual(['pdf', 'image', 'office'])
+    expect(HOMEPAGE_SUITES.reduce((sum, suite) => sum + suite.toolCount, 0)).toBe(TOOL_COUNT)
+
+    const expectedCounts = {
+      pdf: PDF_TOOLS.length,
+      image: IMAGE_TOOLS.length,
+      office: OFFICE_TOOLS.length,
+    }
+
+    for (const suite of HOMEPAGE_SUITES) {
+      expect(suite.toolCount).toBe(expectedCounts[suite.id])
+      expect(suite.featuredTools.length).toBeGreaterThan(0)
+      expect(suite.featuredTools.length).toBeLessThanOrEqual(4)
+      expect(suite.href).toBe(`/tools?category=${suite.id}`)
+      expect(routes.has('/tools')).toBe(true)
+
+      for (const tool of suite.featuredTools) {
+        expect(catalogByHref.get(tool.href)).toEqual(tool)
+        expect(routes.has(tool.href)).toBe(true)
+      }
+    }
   })
 })

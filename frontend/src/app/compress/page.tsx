@@ -1,11 +1,12 @@
 'use client'
 
 import { lazy, Suspense, useState } from 'react'
-import { motion } from 'framer-motion'
 import { Settings } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import DisclosureSection from '@/components/tool/DisclosureSection'
+import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
@@ -155,29 +156,15 @@ export default function CompressPage() {
         errorTitle="Processing Failed"
         settings={
           <>
-            <span className="text-[13px] font-semibold">01 — Compression</span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setMode('preset')}
-                aria-pressed={!isTarget}
-                className={`py-2 px-2 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer ${
-                  !isTarget ? 'bg-accent/10 border-accent text-accent' : 'border-border hover:border-accent/50'
-                }`}
-              >
-                Quality preset
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('target')}
-                aria-pressed={isTarget}
-                className={`py-2 px-2 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer ${
-                  isTarget ? 'bg-accent/10 border-accent text-accent' : 'border-border hover:border-accent/50'
-                }`}
-              >
-                Target size
-              </button>
-            </div>
+            <SegmentedControl
+              label="01 — Compression"
+              options={[
+                { value: 'preset', label: 'Quality preset' },
+                { value: 'target', label: 'Target size' },
+              ]}
+              value={mode}
+              onChange={setMode}
+            />
 
             {isTarget ? (
               <div className="flex flex-col gap-2.5 rounded-xl bg-background border border-border p-3">
@@ -191,7 +178,7 @@ export default function CompressPage() {
                   max={TARGET_KB_MAX}
                   value={targetKb}
                   onChange={(event) => setTargetKb(event.target.value)}
-                  className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm tabular-nums"
+                  className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm tabular-nums"
                 />
                 <div className="grid grid-cols-4 gap-2">
                   {TARGET_PRESETS_KB.map((kb) => (
@@ -222,64 +209,48 @@ export default function CompressPage() {
                 )}
               </div>
             ) : (
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setShowAdvanced(!showAdvanced)}
-                  className="inline-flex items-center gap-2 text-[13px] font-semibold text-muted hover:text-foreground transition-colors cursor-pointer"
-                >
-                  <Settings className="h-4 w-4" />
-                  <span>Advanced options</span>
-                </button>
-
-                {showAdvanced ? (
-                  <motion.div
-                    initial={{ opacity: 0, height: 0 }}
-                    animate={{ opacity: 1, height: 'auto' }}
-                    className="mt-2.5 flex flex-col gap-2.5 rounded-xl bg-background border border-border p-3"
-                  >
-                    <span className="text-[13px] font-semibold">Compression Level</span>
-                    <div className="grid grid-cols-3 gap-2">
-                      {(Object.keys(LEVELS) as Quality[]).map((key) => (
-                        <button
-                          key={key}
-                          type="button"
-                          onClick={() => setQuality(key)}
-                          className={`py-2 px-2 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer ${
-                            quality === key
-                              ? 'bg-accent/10 border-accent text-accent'
-                              : 'border-border hover:border-accent/50'
-                          }`}
-                        >
-                          {LEVELS[key].label}
-                        </button>
-                      ))}
-                    </div>
-                    <span className="text-xs text-muted leading-relaxed flex flex-col gap-1.5">
-                      <span>
-                        <strong>
-                          {level.label} Compression ({level.dpi})
-                        </strong>
-                        :{' '}
-                        {quality === 'low'
-                          ? 'Minimal compression, highest print quality. Recommended for printing.'
-                          : quality === 'medium'
-                            ? 'Balanced compression and quality. Recommended for e-books and general use.'
-                            : 'Maximum file size reduction. Recommended for web and screens.'}
-                      </span>
-                      {estimated && (
-                        <span className="text-accent font-semibold">
-                          Estimated size: ~{estimated} ({level.reduction} reduction)
-                        </span>
-                      )}
-                    </span>
-                  </motion.div>
-                ) : (
+              <DisclosureSection
+                open={showAdvanced}
+                onToggle={() => setShowAdvanced(!showAdvanced)}
+                label="Advanced options"
+                icon={<Settings className="h-4 w-4" aria-hidden="true" />}
+                panelClassName="mt-2.5 flex flex-col gap-2.5 rounded-xl bg-background border border-border p-3"
+                collapsedSummary={
                   <p className="mt-1.5 text-xs text-muted leading-relaxed">
                     {level.label} ({level.dpi}){estimated ? ` \u00b7 ~${estimated} estimated.` : '.'}
                   </p>
-                )}
-              </div>
+                }
+              >
+                <SegmentedControl
+                  label="Compression Level"
+                  options={(Object.keys(LEVELS) as Quality[]).map((key) => ({
+                    value: key,
+                    label: LEVELS[key].label,
+                  }))}
+                  value={quality}
+                  onChange={setQuality}
+                  className="flex flex-col gap-2.5"
+                  groupClassName="grid grid-cols-3 gap-2"
+                />
+                <span className="text-xs text-muted leading-relaxed flex flex-col gap-1.5">
+                  <span>
+                    <strong>
+                      {level.label} Compression ({level.dpi})
+                    </strong>
+                    :{' '}
+                    {quality === 'low'
+                      ? 'Minimal compression, highest print quality. Recommended for printing.'
+                      : quality === 'medium'
+                        ? 'Balanced compression and quality. Recommended for e-books and general use.'
+                        : 'Maximum file size reduction. Recommended for web and screens.'}
+                  </span>
+                  {estimated && (
+                    <span className="text-accent font-semibold">
+                      Estimated size: ~{estimated} ({level.reduction} reduction)
+                    </span>
+                  )}
+                </span>
+              </DisclosureSection>
             )}
           </>
         }

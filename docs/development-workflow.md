@@ -47,7 +47,7 @@ Before assessing a spec, read the files that constrain it:
 - `backend/app/http_io.py` — how files are returned.
 - The relevant router(s) and task package.
 - `frontend/src/lib/api.ts`, `useFileJob`, `ToolShell`, `lib/tools.ts`, `handoff.ts`.
-- `backend/requirements*.lock`, `frontend/package.json` / lockfile.
+- `backend/requirements-image.lock`, `frontend/package.json` / lockfile.
 - `web/Dockerfile`, `docs/deploy.md` when the change affects deployment.
 - Tests that enforce architecture or contracts (`test_architecture.py`,
   `test_service_limits.py`, `web/tests/smoke_endpoints.py`).
@@ -260,8 +260,8 @@ In the same phase:
 - update `README.md` for tool counts/behaviour,
 - update `docs/deploy.md` and `web/Dockerfile` for env changes,
 - put a **runtime** dependency in `backend/requirements.txt` and a **test-only** one in
-  `backend/requirements-dev.txt`; regenerate `requirements.lock` (Windows) and
-  `requirements-image.lock` (Linux base) when Python deps change,
+  `backend/requirements-dev.txt`; regenerate `backend/requirements-image.lock` (Linux base)
+  when Python deps change,
 - update `frontend/package.json` / `package-lock.json` when frontend deps change,
 - keep generated assets (e.g. `public/pdf.worker.min.mjs`) out of git if a build script
   creates them, but make sure the Docker/`npm ci` path creates them,

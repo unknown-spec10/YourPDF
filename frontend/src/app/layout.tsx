@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
-import Providers from "@/components/Providers";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import RefreshOnHistoryNavigation from "@/components/RefreshOnHistoryNavigation";
@@ -97,19 +96,17 @@ export default function RootLayout({
         >
           Skip to main content
         </a>
-        <Providers>
-          <RefreshOnHistoryNavigation />
-          {/* Floating Ambient Mesh */}
-          <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden opacity-60 select-none dark:opacity-40">
-            <div className="absolute top-[-10%] left-[8%] h-[42rem] w-[42rem] rounded-full bg-accent/[0.07] blur-[140px] animate-orb-1" />
-            <div className="absolute right-[-8%] bottom-[-15%] h-[46rem] w-[46rem] rounded-full bg-accent/[0.05] blur-[150px] animate-orb-2" />
-          </div>
-          <Navbar />
-          <main id="main-content" tabIndex={-1} className="flex-1 flex flex-col w-full relative z-10 focus:outline-none">
-            {children}
-          </main>
-          <Footer />
-        </Providers>
+        <RefreshOnHistoryNavigation />
+        {/* Floating Ambient Mesh */}
+        <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden opacity-60 select-none dark:opacity-40">
+          <div className="absolute top-[-10%] left-[8%] h-[42rem] w-[42rem] rounded-full bg-accent/[0.07] blur-[140px] animate-orb-1" />
+          <div className="absolute right-[-8%] bottom-[-15%] h-[46rem] w-[46rem] rounded-full bg-accent/[0.05] blur-[150px] animate-orb-2" />
+        </div>
+        <Navbar />
+        <main id="main-content" tabIndex={-1} className="flex-1 flex flex-col w-full relative z-10 focus:outline-none">
+          {children}
+        </main>
+        <Footer />
       </body>
     </html>
   );

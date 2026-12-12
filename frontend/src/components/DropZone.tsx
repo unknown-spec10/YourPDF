@@ -2,7 +2,6 @@
 
 import { useCallback, useId, useState } from 'react'
 import { useDropzone, Accept } from 'react-dropzone'
-import { motion, useReducedMotion } from 'framer-motion'
 import { UploadCloud, AlertCircle } from 'lucide-react'
 import { MAX_TOTAL_UPLOAD_BYTES } from '@/lib/limits'
 
@@ -41,7 +40,6 @@ export default function DropZone({
 }: DropZoneProps) {
   const Heading = headingLevel
   const messageId = useId()
-  const reduceMotion = useReducedMotion()
   const [localError, setLocalError] = useState<string | null>(null)
   const limitLabel = sizeLimitLabel ?? `${maxSize / 1024 / 1024} MB per request`
 
@@ -116,25 +114,18 @@ export default function DropZone({
       {/* Explicit tabIndex -1: the root is the single tab stop regardless of
           react-dropzone's getInputProps defaults. */}
       <input {...getInputProps({ 'aria-label': placeholderText, tabIndex: -1 })} />
-      <motion.div
-        whileHover={reduceMotion || disabled ? undefined : { scale: 1.005, y: -1 }}
-        whileTap={reduceMotion || disabled ? undefined : { scale: 0.998 }}
-        animate={{
-          borderColor: hasError
-            ? 'var(--danger)'
+      <div
+        className={`flex flex-col items-center justify-center rounded-xl border border-dashed p-6 text-center transition-all duration-200 ease-out motion-reduce:transform-none motion-reduce:transition-none sm:p-10 ${
+          disabled
+            ? 'cursor-not-allowed opacity-50'
+            : 'hover:scale-[1.005] hover:-translate-y-px active:scale-[0.998]'
+        } ${
+          hasError
+            ? 'border-danger bg-danger-subtle'
             : isDragActive
-              ? 'var(--accent-signal)'
-              : 'var(--input-border)',
-          backgroundColor: hasError
-            ? 'var(--danger-subtle)'
-            : isDragActive
-              ? 'var(--accent-subtle)'
-              : 'var(--surface)',
-        }}
-        transition={{ duration: 0.2, ease: 'easeOut' }}
-        className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-input-border bg-surface p-6 text-center transition-shadow duration-200 sm:p-10 ${
-          disabled ? 'cursor-not-allowed opacity-50' : ''
-        } ${!hasError && !isDragActive ? 'hover:border-[var(--accent-signal)]' : ''}`}
+              ? 'border-[var(--accent-signal)] bg-accent-subtle'
+              : `border-input-border bg-surface ${disabled ? '' : 'hover:border-[var(--accent-signal)]'}`
+        }`}
         style={{ boxShadow: isDragActive ? 'var(--shadow-lg)' : 'var(--shadow-sm)' }}
       >
         <div
@@ -150,7 +141,7 @@ export default function DropZone({
             <AlertCircle className="h-6 w-6" />
           ) : (
             <UploadCloud
-              className={`h-6 w-6 transition-transform duration-300 ${
+              className={`h-6 w-6 transition-transform duration-300 motion-reduce:transform-none motion-reduce:transition-none ${
                 isDragActive ? '-translate-y-0.5 scale-110' : 'animate-float-soft'
               }`}
             />
@@ -171,7 +162,7 @@ export default function DropZone({
         <p className="mt-3 font-mono text-xs tabular-nums text-muted">
           Maximum {limitLabel}
         </p>
-      </motion.div>
+      </div>
     </div>
   )
 }

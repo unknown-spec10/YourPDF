@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { motion, AnimatePresence } from 'framer-motion'
 import { stashFile } from '@/lib/handoff'
 import {
   IMAGE_TOOLS,
@@ -43,21 +42,6 @@ const CATEGORIES: {
   { id: 'image', label: 'Image', icon: ImageIcon },
   { id: 'office', label: 'Office', icon: Presentation },
 ]
-
-const CONTAINER_VARIANTS = {
-  hidden: { opacity: 0 },
-  show: {
-    opacity: 1,
-    transition: {
-      staggerChildren: 0.015,
-    },
-  },
-}
-
-const ITEM_VARIANTS = {
-  hidden: { opacity: 0, y: 10 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.22, ease: 'easeOut' as const } },
-}
 
 export default function ToolsPage() {
   const [activeCategory, setActiveCategory] = useState<Category>('pdf')
@@ -115,7 +99,7 @@ export default function ToolsPage() {
     const Icon = tool.icon
     const CardHeading = isSearching ? 'h2' : 'h3'
     return (
-      <motion.div key={tool.href} variants={ITEM_VARIANTS}>
+      <div key={tool.href}>
         <Link
           href={tool.href}
           // Disable eager route prefetching on viewport entry so opening /tools/
@@ -166,7 +150,7 @@ export default function ToolsPage() {
             {tool.description}
           </p>
         </Link>
-      </motion.div>
+      </div>
     )
   }
 
@@ -194,10 +178,9 @@ export default function ToolsPage() {
                   }`}
                 >
                   {isActive && (
-                    <motion.div
-                      layoutId="activeCategoryPill"
-                      className="absolute inset-0 rounded-full bg-surface-2 ring-1 ring-border"
-                      transition={{ type: 'spring', stiffness: 400, damping: 34 }}
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 rounded-full bg-surface-2 ring-1 ring-border transition-opacity duration-150 motion-reduce:transition-none"
                     />
                   )}
                   <span className="relative flex items-center gap-1.5">
@@ -243,14 +226,7 @@ export default function ToolsPage() {
                 : `${displayedTools.length} ${CATEGORY_LABEL[activeCategory]} ${displayedTools.length === 1 ? 'tool' : 'tools'}`}
           </p>
 
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              key={isSearching ? 'search' : activeCategory}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.2, ease: 'easeInOut' }}
-            >
+          <div key={isSearching ? 'search' : activeCategory}>
               {displayedTools.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-border bg-surface px-6 py-16 text-center">
                   <p className="text-[15px] font-semibold text-foreground">No tools found</p>
@@ -287,20 +263,14 @@ export default function ToolsPage() {
                           {section.tools.length}
                         </span>
                       </div>
-                      <motion.div
-                        variants={CONTAINER_VARIANTS}
-                        initial="hidden"
-                        animate="show"
-                        className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
-                      >
+                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                         {section.tools.map((tool) => renderToolCard(tool))}
-                      </motion.div>
+                      </div>
                     </section>
                   ))}
                 </div>
               )}
-            </motion.div>
-          </AnimatePresence>
+          </div>
         </TabPanel>
       </Tabs>
     </div>

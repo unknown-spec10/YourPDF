@@ -1,7 +1,4 @@
-'use client'
-
 import Link from 'next/link'
-import { motion } from 'framer-motion'
 import {
   ArrowLeft,
   ArrowRight,
@@ -16,21 +13,6 @@ import {
 } from 'lucide-react'
 
 export default function HowItWorksPage() {
-  const containerVariants = {
-    hidden: { opacity: 0 },
-    show: {
-      opacity: 1,
-      transition: {
-        staggerChildren: 0.08,
-      },
-    },
-  }
-
-  const itemVariants = {
-    hidden: { opacity: 0, y: 16 },
-    show: { opacity: 1, y: 0, transition: { duration: 0.4, ease: 'easeOut' as const } },
-  }
-
   const guardrails = [
     {
       value: '30 MB',
@@ -65,32 +47,17 @@ export default function HowItWorksPage() {
           <ArrowLeft className="h-4 w-4" />
           <span>Back to home</span>
         </Link>
-        <motion.h1
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.4 }}
-          className="text-3xl font-extrabold tracking-tight text-foreground md:text-4xl"
-        >
+        <h1 className="text-3xl font-extrabold tracking-tight text-foreground md:text-4xl">
           How it works
-        </motion.h1>
-        <motion.p
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.4, delay: 0.08 }}
-          className="mt-2 max-w-2xl text-[15px] leading-relaxed text-muted md:text-base"
-        >
+        </h1>
+        <p className="mt-2 max-w-2xl text-[15px] leading-relaxed text-muted md:text-base">
           One request, one job. Your file is validated, processed in a single synchronous request, streamed back, and deleted. There is no database, queue or result store behind any tool.
-        </motion.p>
+        </p>
       </div>
 
-      <motion.div
-        variants={containerVariants}
-        initial="hidden"
-        animate="show"
-        className="flex flex-col gap-4 md:gap-5"
-      >
+      <div className="flex flex-col gap-4 md:gap-5">
         {/* Core principles */}
-        <motion.section variants={itemVariants} className="grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-5">
+        <section className="grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-5">
           <div className="rounded-2xl border border-border bg-surface p-6 shadow-sm">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-success-subtle text-success">
               <UploadCloud className="h-5 w-5" strokeWidth={1.8} />
@@ -114,11 +81,11 @@ export default function HowItWorksPage() {
               </p>
             </div>
           </div>
-        </motion.section>
+        </section>
 
         {/* Deep dive — the footer's "Privacy" link lands here: this section is the
             privacy story (no storage layer, upload deleted in `finally`). */}
-        <motion.section id="privacy" variants={itemVariants} className="rounded-2xl border border-border bg-surface p-6 shadow-sm md:p-8">
+        <section id="privacy" className="rounded-2xl border border-border bg-surface p-6 shadow-sm md:p-8">
           <h2 className="flex items-center gap-2.5 text-lg font-semibold tracking-tight text-foreground md:text-xl">
             <ShieldCheck className="h-5 w-5 text-accent" />
             <span>No job queue, no storage layer</span>
@@ -159,10 +126,10 @@ export default function HowItWorksPage() {
               Processing happens in a single container that serves both the UI and the API. The same <code className="rounded bg-surface-2 px-1.5 py-0.5 text-[13px] text-foreground">web/Dockerfile</code> used in production is in the repository, so the whole service can be run locally.
             </p>
           </div>
-        </motion.section>
+        </section>
 
         {/* Guardrails */}
-        <motion.section variants={itemVariants} className="rounded-2xl border border-border bg-surface p-6 shadow-sm md:p-8">
+        <section className="rounded-2xl border border-border bg-surface p-6 shadow-sm md:p-8">
           <h2 className="flex items-center gap-2.5 text-lg font-semibold tracking-tight text-foreground md:text-xl">
             <ShieldCheck className="h-5 w-5 text-accent" />
             <span>Guardrails, stated up front</span>
@@ -176,10 +143,10 @@ export default function HowItWorksPage() {
               </div>
             ))}
           </div>
-        </motion.section>
+        </section>
 
         {/* Data lifecycle */}
-        <motion.section variants={itemVariants} className="flex flex-col gap-4">
+        <section className="flex flex-col gap-4">
           <h2 className="text-[15px] font-semibold tracking-tight text-foreground">Data lifecycle</h2>
           <div className="flex flex-col items-stretch gap-2 rounded-2xl border border-border bg-surface p-4 shadow-sm md:flex-row md:items-stretch md:p-5">
             {lifecycle.map((step, index) => {
@@ -198,19 +165,19 @@ export default function HowItWorksPage() {
               )
             })}
           </div>
-        </motion.section>
+        </section>
 
         {/* Call to action */}
-        <motion.section variants={itemVariants} className="pt-6 text-center">
+        <section className="pt-6 text-center">
           <Link
             href="/tools"
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-foreground px-6 text-sm font-semibold text-background shadow-md transition-all duration-150 hover:opacity-90 active:scale-[0.98]"
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-foreground px-6 text-sm font-semibold text-background shadow-md transition-all duration-150 hover:opacity-90 active:scale-[0.98] motion-reduce:transform-none motion-reduce:transition-none"
           >
             Browse tools
             <ArrowUpRight className="h-4 w-4" />
           </Link>
-        </motion.section>
-      </motion.div>
+        </section>
+      </div>
     </div>
   )
 }

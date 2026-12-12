@@ -1,7 +1,6 @@
 'use client'
 
 import { useState } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
 import { Lock, Key, Eye, EyeOff } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
@@ -122,59 +121,51 @@ export default function ProtectPage() {
               >
                 {fileUrl && (
                   <div className="absolute inset-0 bg-overlay backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center">
-                      <AnimatePresence mode="wait">
-                        {password ? (
-                          <motion.div
-                            key="locked-state"
-                            initial={{ opacity: 0, scale: 0.95 }}
-                            animate={{ opacity: 1, scale: 1 }}
-                            exit={{ opacity: 0, scale: 0.95 }}
-                            className="flex flex-col items-center gap-2.5 w-full"
+                    {password ? (
+                      <div
+                        key="locked-state"
+                        className="animate-panel-scale-in flex flex-col items-center gap-2.5 w-full"
+                      >
+                        <div className="h-12 w-12 rounded-full bg-success-subtle text-success flex items-center justify-center">
+                          <Lock className="h-6 w-6" />
+                        </div>
+                        <div className="text-sm font-semibold text-foreground">Document Secured</div>
+                        <p className="text-xs text-muted max-w-[26ch]">
+                          This file is locked. Confirm your password below before processing.
+                        </p>
+                        <div className="mt-1 w-full max-w-[240px] bg-surface border border-card-border rounded-lg p-2.5 flex items-center justify-between gap-2">
+                          <span className="text-xs font-mono text-foreground truncate select-none">
+                            {showPassword ? password : '•'.repeat(password.length)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword(!showPassword)}
+                            className="text-muted hover:text-foreground cursor-pointer transition-colors p-1"
+                            aria-label={showPassword ? 'Hide password' : 'Show password'}
+                            title={showPassword ? 'Hide password' : 'Show password'}
                           >
-                            <div className="h-12 w-12 rounded-full bg-success-subtle text-success flex items-center justify-center">
-                              <Lock className="h-6 w-6" />
-                            </div>
-                            <div className="text-sm font-semibold text-foreground">Document Secured</div>
-                            <p className="text-xs text-muted max-w-[26ch]">
-                              This file is locked. Confirm your password below before processing.
-                            </p>
-                            <div className="mt-1 w-full max-w-[240px] bg-surface border border-card-border rounded-lg p-2.5 flex items-center justify-between gap-2">
-                              <span className="text-xs font-mono text-foreground truncate select-none">
-                                {showPassword ? password : '•'.repeat(password.length)}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => setShowPassword(!showPassword)}
-                                className="text-muted hover:text-foreground cursor-pointer transition-colors p-1"
-                                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                                title={showPassword ? 'Hide password' : 'Show password'}
-                              >
-                                {showPassword ? (
-                                  <EyeOff className="h-4 w-4" aria-hidden="true" />
-                                ) : (
-                                  <Eye className="h-4 w-4" aria-hidden="true" />
-                                )}
-                              </button>
-                            </div>
-                          </motion.div>
-                        ) : (
-                          <motion.div
-                            key="unlocked-state"
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            exit={{ opacity: 0 }}
-                            className="flex flex-col items-center gap-2"
-                          >
-                            <div className="h-11 w-11 rounded-full bg-surface-2 text-muted flex items-center justify-center">
-                              <Lock className="h-5 w-5" />
-                            </div>
-                            <div className="text-xs font-bold text-muted">No Password Set</div>
-                            <p className="text-[11px] text-muted max-w-[26ch]">
-                              Enter an open password in the form to preview the encrypted state.
-                            </p>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
+                            {showPassword ? (
+                              <EyeOff className="h-4 w-4" aria-hidden="true" />
+                            ) : (
+                              <Eye className="h-4 w-4" aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        key="unlocked-state"
+                        className="animate-panel-fade flex flex-col items-center gap-2"
+                      >
+                        <div className="h-11 w-11 rounded-full bg-surface-2 text-muted flex items-center justify-center">
+                          <Lock className="h-5 w-5" />
+                        </div>
+                        <div className="text-xs font-bold text-muted">No Password Set</div>
+                        <p className="text-[11px] text-muted max-w-[26ch]">
+                          Enter an open password in the form to preview the encrypted state.
+                        </p>
+                      </div>
+                    )}
                   </div>
                 )}
               </PdfFirstPage>

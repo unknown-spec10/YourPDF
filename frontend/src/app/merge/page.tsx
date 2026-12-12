@@ -1,7 +1,6 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { motion } from 'framer-motion'
 import { Layers, ArrowUp, ArrowDown, X, Plus, ZoomIn, FileText, ArrowLeftRight, ListOrdered, ArrowUpDown } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
@@ -428,12 +427,7 @@ export default function MergePage() {
         workspace={
               <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,440px)_minmax(0,1fr)] gap-4 sm:gap-6 lg:items-start">
                 {/* Stage 01 — Plan: mode toggle plus the sequence editor (single arrangement place) */}
-              <motion.section
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.05 }}
-                className="flex min-w-0 flex-col gap-3 sm:gap-4"
-              >
+              <section className="animate-panel-enter flex min-w-0 flex-col gap-3 sm:gap-4">
                 {modeToggle}
 
                 {mode === 'custom' && (
@@ -702,7 +696,7 @@ export default function MergePage() {
                       )}
                     </div>
                   )}
-                </motion.section>
+                </section>
 
                 {/* Stage 02 - Result: live output plus the merge action */}
                 <div className="flex min-w-0 flex-col gap-3 sm:gap-4">
@@ -803,12 +797,7 @@ export default function MergePage() {
                       </>
                     )}
 
-              <motion.section
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.12 }}
-                className="sticky bottom-2 z-10 flex flex-col gap-2 rounded-xl border-t border-border bg-surface/95 px-3 pt-3 pb-2 backdrop-blur-sm sm:gap-3 sm:pt-4"
-              >
+              <section className="animate-panel-enter sticky bottom-2 z-10 flex flex-col gap-2 rounded-xl border-t border-border bg-surface/95 px-3 pt-3 pb-2 backdrop-blur-sm sm:gap-3 sm:pt-4">
                 <button
                   onClick={handleSubmit}
                   disabled={
@@ -816,7 +805,7 @@ export default function MergePage() {
                     isSubmitting ||
                     (mode === 'custom' && (hasInvalidBlock || countsLoading || blocks.length === 0))
                   }
-                  className="w-full h-11 sm:h-12 flex items-center justify-center rounded-xl bg-accent text-accent-foreground font-semibold hover:bg-accent-hover hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 cursor-pointer"
+                  className="w-full h-11 sm:h-12 flex items-center justify-center rounded-xl bg-accent text-accent-foreground font-semibold hover:bg-accent-hover hover:scale-[1.01] active:scale-[0.99] motion-reduce:transform-none motion-reduce:transition-none disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 cursor-pointer"
                 >
                   {isSubmitting
                     ? 'Initializing...'
@@ -827,7 +816,7 @@ export default function MergePage() {
                 {files.length < 2 && (
                   <p className="text-xs text-muted text-center leading-relaxed">Add at least 2 PDFs to enable the merge button.</p>
                 )}
-                </motion.section>
+                </section>
                 </div>
               </div>
               </div>

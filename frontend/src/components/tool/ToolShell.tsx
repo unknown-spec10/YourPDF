@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 
 import DropZone from '@/components/DropZone'
+import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
 import ProgressBar from '@/components/ProgressBar'
 import AlertBanner from '@/components/tool/AlertBanner'
@@ -230,6 +231,14 @@ export default function ToolShell({
   const overBudget = exceedsUploadBudget(selected)
   const isWorkspace = hasFiles && !batchMode && !isDone && !isError && !isSubmitting
   const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
+  const fileResetKey = useMemo(
+    () => selected.map((item) => `${item.name}:${item.size}:${item.lastModified}`).join('|'),
+    [selected],
+  )
+  const previewResetKeys = useMemo(
+    () => (isMulti ? [route, fileResetKey] : [route, file, fileResetKey]),
+    [route, isMulti, file, fileResetKey],
+  )
   const reset = useCallback(() => {
     batchJob.reset()
     setShareStatus(null)
@@ -624,7 +633,21 @@ export default function ToolShell({
 
             {workspace ? (
               <div className="flex min-w-0 flex-col gap-4">
-                {workspace}
+                {/* Coarse boundary by necessity: `workspace` is an opaque node
+                    (editor chrome + preview together), so a crash here replaces
+                    the whole workspace, Export controls included. Tools whose
+                    workspace mixes editor and preview must add their own inner
+                    boundary around the preview (WebToPdfWorkspace does) for
+                    finer isolation; render-errors only — async pdf.js failures
+                    surface via load state, not this boundary. */}
+                <ErrorBoundary
+                  resetKeys={previewResetKeys}
+                  fallbackTitle="Workspace preview could not render"
+                  fallbackDescription="This document could not be previewed in your browser."
+                  fallbackNote="Try retrying the preview or replacing the file above."
+                >
+                  {workspace}
+                </ErrorBoundary>
               </div>
             ) : (
             /* Settings + preview */
@@ -663,7 +686,20 @@ export default function ToolShell({
                       </span>
                     )}
                   </div>
-                  <div className="p-3 sm:p-4">{preview.children}</div>
+                  <div className="p-3 sm:p-4">
+                    <ErrorBoundary
+                      resetKeys={previewResetKeys}
+                      fallbackTitle="Preview could not render"
+                      fallbackDescription="This PDF could not be previewed in your browser, but your file is still ready to process."
+                      fallbackNote={
+                        submitLabel
+                          ? `Click ${submitLabel} on the left to continue without preview.`
+                          : 'Server processing still works without a browser preview.'
+                      }
+                    >
+                      {preview.children}
+                    </ErrorBoundary>
+                  </div>
                 </div>
               )}
             </div>
@@ -695,7 +731,16 @@ export default function ToolShell({
             )}
 
             {isDone && doneContent && doneCompare && (
-              <div className="mt-1 w-full max-w-4xl min-w-0">{doneCompare}</div>
+              <div className="mt-1 w-full max-w-4xl min-w-0">
+                <ErrorBoundary
+                  resetKeys={[route, downloadUrl, fileResetKey]}
+                  fallbackTitle="Comparison preview could not render"
+                  fallbackDescription="The before-and-after preview could not render in your browser."
+                  fallbackNote="Your processed result is still ready above."
+                >
+                  {doneCompare}
+                </ErrorBoundary>
+              </div>
             )}
 
             {isDone && !doneContent && downloadUrl && (
@@ -703,7 +748,16 @@ export default function ToolShell({
                 <div className="flex h-14 w-14 items-center justify-center rounded-full bg-success-subtle text-success mb-1">
                   <Download className="h-7 w-7" />
                 </div>
-                {doneMedia}
+                {doneMedia && (
+                  <ErrorBoundary
+                    resetKeys={[route, downloadUrl, fileResetKey]}
+                    fallbackTitle="Preview could not render"
+                    fallbackDescription="The result preview could not render in your browser."
+                    fallbackNote="Your processed file is still ready to download below."
+                  >
+                    {doneMedia}
+                  </ErrorBoundary>
+                )}
                 <div className="min-w-0">
                   <h2 className="text-2xl font-bold">{doneTitle}</h2>
                   <p className="text-sm text-muted mt-1">{doneBody}</p>
@@ -714,7 +768,16 @@ export default function ToolShell({
                   )}
                 </div>
                 {doneCompare && (
-                  <div className="w-full max-w-4xl min-w-0">{doneCompare}</div>
+                  <div className="w-full max-w-4xl min-w-0">
+                    <ErrorBoundary
+                      resetKeys={[route, downloadUrl, fileResetKey]}
+                      fallbackTitle="Comparison preview could not render"
+                      fallbackDescription="The before-and-after preview could not render in your browser."
+                      fallbackNote="Your processed file is still ready to download below."
+                    >
+                      {doneCompare}
+                    </ErrorBoundary>
+                  </div>
                 )}
                 <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 mt-2 w-full max-w-full justify-center items-stretch sm:items-center">
                   <a

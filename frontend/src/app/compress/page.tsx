@@ -12,7 +12,7 @@ import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { outputFileName } from '@/lib/filenames'
 import { LIGHT_BATCH_CONCURRENCY, TARGET_KB_MAX, TARGET_KB_MIN } from '@/lib/limits'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 // The comparison slider pulls in PDF.js, so it is fetched when the result appears, not when
 // the tool page loads.
@@ -259,12 +259,12 @@ export default function CompressPage() {
           title: '02 — First page preview',
           aside: isTarget ? `Target ≤ ${targetKb} KB` : `${level.label} · ${level.qualityLabel}`,
           children: (
-            <div className={PREVIEW_PANE_CLASS}>
+            <ScrollableRegion variant="pdf" aria-label="First page preview">
               <PdfFirstPage file={file} />
               <p className="mt-2.5 text-center text-xs text-muted">
                 Compression preserves layout. Download the result to verify final size and quality.
               </p>
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

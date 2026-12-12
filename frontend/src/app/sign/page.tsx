@@ -32,7 +32,7 @@ import {
   useCanvasKeyboardMovement,
   useCanvasLiveAnnouncement,
 } from '@/components/pdf/CanvasPositionControls'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { Tab, TabList, TabPanel, Tabs } from '@/components/ui/Tabs'
 import {
   AssetKind,
@@ -1802,7 +1802,11 @@ export default function SignPage() {
           ),
           children: (
             <div className="flex flex-col items-center">
-              <div className={`${PREVIEW_PANE_CLASS} flex w-full flex-col items-center`}>
+              <ScrollableRegion
+                variant="pdf"
+                aria-label="Signature placement preview"
+                className="flex w-full flex-col items-center"
+              >
                 {pageError && !serverPageUrl ? (
                   <div className="flex min-h-[280px] flex-col items-center justify-center gap-2 text-center">
                     <AlertTriangle className="h-6 w-6 text-danger" />
@@ -1977,7 +1981,7 @@ export default function SignPage() {
                     <span className="animate-pulse-soft text-sm text-muted">Rendering page…</span>
                   </div>
                 )}
-              </div>
+              </ScrollableRegion>
               <p className="mt-3 text-center text-xs text-muted">
                 Click anywhere on the page to place the selected field. Drag any field, use arrow keys when focused (Shift for 5%, +/− to resize, Delete to remove), or edit the position controls.
               </p>

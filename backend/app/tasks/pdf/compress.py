@@ -741,6 +741,7 @@ def compress_pdf_task(
                     output_size=lossless_size,
                     already_optimized=False,
                     notice_code=None,
+                    strategy="lossless_pypdf",
                     returned_original=False,
                     signatures_invalidated=signatures_invalidated,
                 )

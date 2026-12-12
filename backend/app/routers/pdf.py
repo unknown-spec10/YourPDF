@@ -369,9 +369,10 @@ def compress_pdf(
                 "X-Compressed-Bytes": str(result.output_size),
                 "X-Target-Bytes": str(result.target_bytes),
                 "X-Target-Reached": "true" if result.target_reached else "false",
-                "X-Compression-Strategy": result.strategy or "",
             }
         )
+    if result.strategy:
+        headers["X-Compression-Strategy"] = result.strategy
     return file_response(result.output, result.download_name, headers=headers)
 
 

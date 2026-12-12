@@ -28,6 +28,8 @@ export interface PdfBeforeAfterProps {
   pageA?: number | null
   pageB?: number | null
   initialPosition?: number
+  /** Zoom the comparison opens at. '200' makes resampling/quality differences visible. */
+  initialZoom?: 'fit' | '200'
   ariaLabel?: string
 }
 
@@ -162,6 +164,7 @@ export default function PdfBeforeAfter({
   pageA,
   pageB,
   initialPosition = 50,
+  initialZoom = 'fit',
   ariaLabel,
 }: PdfBeforeAfterProps) {
   const before = usePdfDocument(beforeFile)
@@ -181,7 +184,7 @@ export default function PdfBeforeAfter({
   const [frameWidth, setFrameWidth] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(420)
   const [scroll, setScroll] = useState({ x: 0, y: 0 })
-  const [zoom, setZoom] = useState<'fit' | '200'>('fit')
+  const [zoom, setZoom] = useState<'fit' | '200'>(initialZoom)
   const [pageIndex, setPageIndex] = useState(0)
 
   useEffect(() => {

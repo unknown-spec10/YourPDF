@@ -52,6 +52,8 @@ export interface UseFileJobReturn<TArgs> {
   notice: string | null
   /** Stable code for that note (`X-Job-Code`); branch on this, never on the prose. */
   noticeCode: string | null
+  /** Compression strategy from `X-Compression-Strategy` (compress tool only), else null. */
+  compressionStrategy: string | null
   isDone: boolean
   isError: boolean
 }
@@ -75,6 +77,7 @@ export function useFileJob<TArgs>(
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [noticeCode, setNoticeCode] = useState<string | null>(null)
+  const [compressionStrategy, setCompressionStrategy] = useState<string | null>(null)
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null)
   const [resultBlob, setResultBlob] = useState<Blob | null>(null)
   const [fileName, setFileName] = useState<string | null>(null)
@@ -109,6 +112,7 @@ export function useFileJob<TArgs>(
       setSubmitError(null)
       setNotice(null)
       setNoticeCode(null)
+      setCompressionStrategy(null)
       setIsError(false)
       setIsDone(false)
       setData(null)
@@ -132,6 +136,7 @@ export function useFileJob<TArgs>(
         }
         setNotice(res.headers.get('x-job-notice'))
         setNoticeCode(res.headers.get('x-job-code'))
+        setCompressionStrategy(res.headers.get('x-compression-strategy'))
         const contentType = res.headers.get('content-type') ?? ''
         if (contentType.includes('application/json')) {
           const json = (await res.json()) as DirectResult
@@ -160,6 +165,7 @@ export function useFileJob<TArgs>(
           setFileName(null)
           setData(null)
           setSubmitError(null)
+          setCompressionStrategy(null)
           setIsDone(false)
           setIsError(false)
           return true
@@ -184,6 +190,7 @@ export function useFileJob<TArgs>(
     setSubmitError(null)
     setNotice(null)
     setNoticeCode(null)
+    setCompressionStrategy(null)
     setIsDone(false)
     setIsError(false)
   }, [revokeUrl])
@@ -199,6 +206,7 @@ export function useFileJob<TArgs>(
     submitError,
     notice,
     noticeCode,
+    compressionStrategy,
     isDone,
     isError,
   }

@@ -57,6 +57,9 @@ export default function CompressPage() {
     /^[0-9]+$/.test(targetKb) && targetKbValue >= TARGET_KB_MIN && targetKbValue <= TARGET_KB_MAX
   const estimated = file && !isTarget ? formatBytes(file.size * level.factor) : null
   const alreadyOptimized = job.noticeCode === 'ALREADY_OPTIMIZED'
+  // Lossless results render pixel-identically, so a comparison slider can only
+  // look broken; lossy (Ghostscript) results open zoomed, where quality loss shows.
+  const isLosslessResult = job.compressionStrategy?.startsWith('lossless_pypdf') ?? false
   const sizeDelta =
     file && job.resultBlob
       ? `${formatBytes(file.size)} \u2192 ${formatBytes(job.resultBlob.size)}`
@@ -136,7 +139,7 @@ export default function CompressPage() {
         downloadLabel="Download PDF"
         doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
         doneCompare={
-          file && job.resultBlob && !alreadyOptimized ? (
+          file && job.resultBlob && !alreadyOptimized && !isLosslessResult ? (
             <Suspense
               fallback={
                 <div className="flex min-h-[220px] items-center justify-center rounded-xl border border-dashed border-border bg-surface text-xs text-muted">
@@ -147,6 +150,7 @@ export default function CompressPage() {
               <PdfBeforeAfter
                 beforeFile={file}
                 afterBlob={job.resultBlob}
+                initialZoom="200"
                 beforeLabel={`Before • ${formatBytes(file.size)}`}
                 afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
               />

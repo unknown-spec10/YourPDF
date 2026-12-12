@@ -50,6 +50,20 @@ describe('PdfBeforeAfter', () => {
     await waitFor(() => expect(mockDoc.getPage).toHaveBeenCalled())
   })
 
+  it('opens at 200% zoom when initialZoom is 200, and at Fit by default', async () => {
+    const { unmount } = render(
+      <PdfBeforeAfter beforeFile={beforeFile} afterBlob={afterFile} initialZoom="200" />,
+    )
+    expect(screen.getByRole('button', { name: '200%' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Fit' })).toHaveAttribute('aria-pressed', 'false')
+    unmount()
+
+    render(<PdfBeforeAfter beforeFile={beforeFile} afterBlob={afterFile} />)
+    expect(screen.getByRole('button', { name: 'Fit' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: '200%' })).toHaveAttribute('aria-pressed', 'false')
+    await waitFor(() => expect(mockDoc.getPage).toHaveBeenCalled())
+  })
+
   it('keeps default canvas aria-labels when descriptions are omitted', async () => {
     render(<PdfBeforeAfter beforeFile={beforeFile} afterBlob={afterFile} pageA={0} pageB={0} />)
 

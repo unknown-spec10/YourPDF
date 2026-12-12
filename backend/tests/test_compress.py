@@ -403,6 +403,7 @@ def test_zero_image_pdf_skips_ghostscript_in_preset_and_target_modes(tmp_path: P
     assert res1.already_optimized is False
     assert res1.returned_original is False
     assert res1.notice_code is None
+    assert res1.strategy == "lossless_pypdf"
     assert not src1.exists()
 
     # From here on Ghostscript *should* run: when the lossless pass cannot shrink a

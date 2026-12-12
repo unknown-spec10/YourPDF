@@ -109,7 +109,7 @@ describe('OCR page controls and language picker', () => {
 
     fireEvent.focus(search)
     fireEvent.change(search, { target: { value: 'ger' } })
-    fireEvent.click(await screen.findByRole('button', { name: /German/ }))
+    fireEvent.click(await screen.findByRole('option', { name: /German/ }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Make Searchable' }))
 
@@ -182,7 +182,7 @@ describe('OCR page controls and language picker', () => {
     const search = screen.getByLabelText('Document language') as HTMLInputElement
     fireEvent.focus(search)
     fireEvent.change(search, { target: { value: 'ben' } })
-    fireEvent.click(await screen.findByRole('button', { name: /Bengali/ }))
+    fireEvent.click(await screen.findByRole('option', { name: /Bengali/ }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Make Searchable' }))
 

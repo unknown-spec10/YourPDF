@@ -56,10 +56,13 @@ export default function OcrLanguagePicker({
     })
   }, [languages, selectedSet, query])
 
+  const showListbox = isOpen && !atLimit && filtered.length > 0
+  const showEmptyState = isOpen && !atLimit && filtered.length === 0
+
   const safeActiveIndex =
     filtered.length > 0 ? Math.min(Math.max(activeIndex, 0), filtered.length - 1) : -1
   const activeOptionId =
-    isOpen && !atLimit && safeActiveIndex >= 0
+    showListbox && safeActiveIndex >= 0
       ? `${inputId}-option-${filtered[safeActiveIndex].code}`
       : undefined
 
@@ -107,16 +110,16 @@ export default function OcrLanguagePicker({
               return (
                 <span
                   key={code}
-                  className="inline-flex items-center gap-1 rounded-md border border-accent-border bg-accent-subtle px-2 py-0.5 text-xs font-medium text-accent"
+                  className="inline-flex items-center gap-0.5 rounded-md border border-accent-border bg-accent-subtle pl-2 pr-0.5 py-0.5 text-xs font-medium text-accent"
                 >
                   <span>{label}</span>
                   <button
                     type="button"
                     aria-label={`Remove ${label}`}
                     onClick={() => removeLanguage(code)}
-                    className="rounded p-0.5 text-accent/80 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    className="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-accent/80 hover:bg-accent/15 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </span>
               )
@@ -129,8 +132,8 @@ export default function OcrLanguagePicker({
           type="text"
           role="combobox"
           aria-label={ariaLabel}
-          aria-expanded={isOpen && !atLimit}
-          aria-controls={`${inputId}-listbox`}
+          aria-expanded={showListbox}
+          aria-controls={showListbox ? `${inputId}-listbox` : undefined}
           aria-autocomplete="list"
           aria-activedescendant={activeOptionId}
           value={query}
@@ -190,45 +193,47 @@ export default function OcrLanguagePicker({
         />
       </div>
 
-      {isOpen && !atLimit && (
+      {showListbox && (
         <ul
           id={`${inputId}-listbox`}
           role="listbox"
           aria-label="Available OCR languages"
           className="absolute left-0 right-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-lg border border-border bg-surface py-1 shadow-md"
         >
-          {filtered.length === 0 ? (
-            <li className="px-3 py-2 text-xs text-muted">No matching languages</li>
-          ) : (
-            filtered.map((item, index) => {
-              const isActive = index === safeActiveIndex
-              return (
-                <li
-                  key={item.code}
-                  id={`${inputId}-option-${item.code}`}
-                  ref={(node) => {
-                    optionRefs.current[index] = node
-                  }}
-                  role="option"
-                  aria-selected={isActive}
-                >
-                  <button
-                    type="button"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onMouseEnter={() => setActiveIndex(index)}
-                    onClick={() => addLanguage(item.code)}
-                    className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-foreground hover:bg-surface-2 focus:bg-surface-2 focus:outline-none ${
-                      isActive ? 'bg-surface-2' : ''
-                    }`}
-                  >
-                    <span>{item.label}</span>
-                    <span className="font-mono text-[11px] text-muted">{item.code}</span>
-                  </button>
-                </li>
-              )
-            })
-          )}
+          {filtered.map((item, index) => {
+            const isActive = index === safeActiveIndex
+            return (
+              <li
+                key={item.code}
+                id={`${inputId}-option-${item.code}`}
+                ref={(node) => {
+                  optionRefs.current[index] = node
+                }}
+                role="option"
+                aria-selected={isActive}
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseEnter={() => setActiveIndex(index)}
+                onClick={() => addLanguage(item.code)}
+                className={`flex w-full cursor-pointer items-center justify-between px-3 py-1.5 text-left text-xs text-foreground hover:bg-surface-2 ${
+                  isActive ? 'bg-surface-2' : ''
+                }`}
+              >
+                <span>{item.label}</span>
+                <span className="font-mono text-[11px] text-muted">{item.code}</span>
+              </li>
+            )
+          })}
         </ul>
+      )}
+
+      {showEmptyState && (
+        <p
+          role="status"
+          aria-live="polite"
+          className="absolute left-0 right-0 z-20 mt-1 rounded-lg border border-border bg-surface px-3 py-2 text-xs text-muted shadow-md"
+        >
+          No matching languages
+        </p>
       )}
 
       {showServerCount && (

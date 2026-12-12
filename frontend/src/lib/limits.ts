@@ -22,6 +22,8 @@ export const MAX_IMAGE_DIMENSION = 8000
 /** Target-size compression range, mirrored from backend/app/limits.py. */
 export const TARGET_KB_MIN = 10
 export const TARGET_KB_MAX = 20480
+/** Maximum number of custom split ranges per request, mirrored from backend/app/limits.py. */
+export const MAX_SPLIT_RANGES = 200
 /** Heavy tools (OCR, PDF→Markdown, LibreOffice, WeasyPrint) keep two workers. */
 export const BATCH_CONCURRENCY = 2
 /** Compress/Rotate/Protect/Watermark are cheap enough for three. */
@@ -36,8 +38,6 @@ export function totalBytes(files: Array<{ size: number }>): number {
 export function exceedsUploadBudget(files: Array<{ size: number }>): boolean {
   return totalBytes(files) > MAX_TOTAL_UPLOAD_BYTES
 }
-
-export const UPLOAD_LIMIT_SHORT = `Up to ${MAX_TOTAL_UPLOAD_MB} MB per request, all files together.`
 
 export const UPLOAD_LIMIT_MESSAGE =
   `These files are over the ${MAX_TOTAL_UPLOAD_MB} MB limit for one request. ` +

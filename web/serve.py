@@ -222,7 +222,16 @@ def main() -> None:
     )
     # access_log=False: RequestContextMiddleware logs every request with its id and duration,
     # so uvicorn's own line would just duplicate it without the id.
-    uvicorn.run(app, host=host, port=port, log_level=os.environ.get("WEB_LOG_LEVEL", "info").lower(), access_log=False)
+    # proxy_headers=False: uvicorn trusts X-Forwarded-For from 127.0.0.1 by default and
+    # rewrites request.client.host before the app runs, which would bypass TRUSTED_PROXIES.
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        log_level=os.environ.get("WEB_LOG_LEVEL", "info").lower(),
+        access_log=False,
+        proxy_headers=False,
+    )
 
 
 if __name__ == "__main__":

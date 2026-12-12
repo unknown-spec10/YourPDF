@@ -17,15 +17,16 @@ import zipfile
 from pypdf import PdfReader, PdfWriter
 
 from app.tasks.common import (
+    FileArtifact,
     cleanup_paths,
     ensure_tmp_dir,
-    read_bytes,
     resolve_path,
     resolve_paths,
 )
 
 from app.errors import InvalidRequest
 from app.limits import MAX_MERGE_PLAN_PAGES
+from app.pdf_signatures import has_digital_signature_reader
 
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.pages_spec import parse_page_selection
@@ -38,9 +39,9 @@ logger = logging.getLogger(__name__)
 
 
 def merge_pdfs_task(
-    file_paths: list[str], original_filename: str = None, plan=None
-) -> tuple[bytes, str]:
-    """Combine PDFs in order and return the merged PDF bytes.
+    file_paths: list[str], original_filename: str | None = None, plan=None
+) -> FileArtifact:
+    """Combine PDFs in order and return a file-backed FileArtifact.
 
     When ``plan`` is missing/empty, appends each file whole (legacy
     behavior). Otherwise ``plan`` is a JSON string (or decoded list) of
@@ -58,11 +59,16 @@ def merge_pdfs_task(
     output_path = os.path.join(tmp_dir, output_filename)
 
     merger = PdfWriter()
+    keep_output = False
+    signatures_invalidated = False
     try:
         if parsed_plan is None:
             for fp in resolved_paths:
                 if os.path.exists(fp):
-                    merger.append(fp)
+                    reader = PdfReader(fp)
+                    if not signatures_invalidated:
+                        signatures_invalidated = has_digital_signature_reader(reader, fp)
+                    merger.append(reader)
                 else:
                     logger.error(f"Merge file not found: {fp}")
                     raise FileNotFoundError(f"File to merge not found: {fp}")
@@ -73,7 +79,10 @@ def merge_pdfs_task(
                 if not os.path.exists(fp):
                     logger.error(f"Merge file not found: {fp}")
                     raise FileNotFoundError(f"File to merge not found: {fp}")
-                readers.append(PdfReader(fp))
+                reader = PdfReader(fp)
+                if not signatures_invalidated:
+                    signatures_invalidated = has_digital_signature_reader(reader, fp)
+                readers.append(reader)
             for block in parsed_plan:
                 file_index = block["file"]
                 pages_spec = block["pages"]
@@ -99,9 +108,14 @@ def merge_pdfs_task(
             merger.write(f)
         merger.close()
 
-        data = read_bytes(output_path)
         download_name = output_name("merged", original_filename, extension=".pdf")
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
 
     except Exception as e:
         logger.error(f"Merge task failed: {e}")
@@ -111,20 +125,12 @@ def merge_pdfs_task(
             merger.close()
         except Exception:
             pass
-        for fp in resolved_paths:
-            if fp and os.path.exists(fp):
-                try:
-                    os.remove(fp)
-                except Exception as err:
-                    logger.warning(f"Failed to remove input PDF: {err}")
-        if os.path.exists(output_path):
-            try:
-                os.remove(output_path)
-            except Exception:
-                pass
+        cleanup_paths(*resolved_paths)
+        if not keep_output:
+            cleanup_paths(output_path)
 
-def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename: str = None) -> tuple[bytes, str]:
-    """Split by custom range (PDF) or every page (ZIP) and return the bytes."""
+def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename: str | None = None) -> FileArtifact:
+    """Split by custom range (PDF) or every page (ZIP) and return a FileArtifact."""
     logger.info(f"Starting split task. Mode: {mode}, Spec: {pages_spec}")
 
     file_path = resolve_path(file_path)
@@ -132,15 +138,15 @@ def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File to split not found: {file_path}")
 
-    require_pypdf_unlocked(file_path, "Unlock this PDF before splitting it.")
-
     tmp_dir = ensure_tmp_dir()
 
     output_filename = ""
     output_path = ""
+    keep_output = False
 
     try:
-        reader = PdfReader(file_path)
+        reader = require_pypdf_unlocked(file_path, "Unlock this PDF before splitting it.")
+        signatures_invalidated = has_digital_signature_reader(reader, file_path)
         total_pages = len(reader.pages)
 
         if mode.lower() == "all" and total_pages > 1:
@@ -179,11 +185,18 @@ def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename
 
             download_name = output_name("split", original_filename, extension=".pdf")
 
-        data = read_bytes(output_path)
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
 
     except Exception as e:
         logger.error(f"Split task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)

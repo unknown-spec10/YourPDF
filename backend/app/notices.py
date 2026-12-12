@@ -12,7 +12,6 @@ Before this, the same header was authored in a task, in the router and in a mapp
 
 from __future__ import annotations
 
-from app.errors import DomainError
 from app.limits import MAX_PII_MATCHES
 
 NOTICE_HEADER = "X-Job-Notice"
@@ -70,7 +69,3 @@ def headers(code: str | None) -> dict[str, str]:
     if not code:
         return {}
     return {NOTICE_HEADER: message_for(code) or code, CODE_HEADER: code}
-
-
-class NoticeError(DomainError):
-    """A refusal that also carries a notice code, e.g. a truncated PII scan."""

@@ -8,6 +8,7 @@ back as a ``Response``. ``extract_text`` is the exception: with
 with JSON.
 """
 
+from collections import OrderedDict
 import io
 import logging
 import math
@@ -15,11 +16,12 @@ import os
 import uuid
 
 from app.errors import DomainError, InvalidRequest
+from app.pdf_signatures import has_digital_signature_reader
 from pypdf import PdfReader, PdfWriter, Transformation
 
 from app.tasks.common import (
+    FileArtifact,
     cleanup_paths,
-    read_bytes,
     resolve_path,
 )
 
@@ -34,6 +36,10 @@ logger = logging.getLogger(__name__)
 WATERMARK_MARGIN = 0.05
 # Below this the mark is unreadable, so oversized text is allowed to clip instead.
 MIN_WATERMARK_FONT_SIZE = 6.0
+# Cap per-request overlay cache entries so a PDF with many distinct page sizes
+# cannot retain unbounded parsed overlay PageObjects (especially sign overlays,
+# where each entry embeds the signature PNG XObject).
+MAX_OVERLAY_CACHE_ENTRIES = 64
 
 WATERMARK_POSITIONS = {
     "top-left",
@@ -221,10 +227,7 @@ def create_watermark_pdf(
 
     c.save()
 
-def create_page_number_pdf(output_path, width, height, current_page, total_pages, position):
-    from reportlab.pdfgen import canvas
-
-    c = canvas.Canvas(output_path, pagesize=(width, height))
+def _draw_page_number(c, width, height, current_page, total_pages, position):
     c.setFont("Helvetica", 10)
     c.setFillColorRGB(0.5, 0.5, 0.5)
 
@@ -253,6 +256,12 @@ def create_page_number_pdf(output_path, width, height, current_page, total_pages
     else:
         c.drawCentredString(x, y, text)
 
+
+def create_page_number_pdf(output_path, width, height, current_page, total_pages, position):
+    from reportlab.pdfgen import canvas
+
+    c = canvas.Canvas(output_path, pagesize=(width, height))
+    _draw_page_number(c, width, height, current_page, total_pages, position)
     c.save()
 
 def watermark_pdf_task(
@@ -270,8 +279,8 @@ def watermark_pdf_task(
     tile: bool = False,
     layer: str = "over",
     image_scale: float = 0.25,
-) -> tuple[bytes, str]:
-    """Apply a text or image watermark to selected PDF pages and return the bytes.
+) -> FileArtifact:
+    """Apply a text or image watermark to selected PDF pages and return a FileArtifact.
 
     When both ``image_path`` and ``text`` are provided, ``image_path`` takes
     precedence over ``text``.
@@ -287,6 +296,7 @@ def watermark_pdf_task(
     output_dir = os.path.dirname(file_path)
     output_filename = f"watermarked_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
 
     try:
         image_bytes: bytes | None = None
@@ -337,19 +347,22 @@ def watermark_pdf_task(
         if reader.is_encrypted:
             raise InvalidRequest("This PDF is password-protected. Unlock it first, then watermark it.")
 
+        signatures_invalidated = has_digital_signature_reader(reader, file_path)
         total_pages = len(reader.pages)
         target_indices = set(_parse_watermark_pages(pages, total_pages))
         merge_over = layer == "over"
 
         writer = PdfWriter()
+        overlay_cache = OrderedDict()
         for idx, page in enumerate(reader.pages):
+            out_page = writer.add_page(page)
             if idx in target_indices:
                 # The overlay used to be a Letter page merged with no transform. That put the
                 # mark 25 pt below centre on A4 and left it in Letter's centre on larger or
-                # landscape pages. Build one overlay per page instead, and un-rotate it for
-                # pages carrying /Rotate (same corner math as sign_pdf_task).
-                rotation_deg = float(page.rotation or 0) % 360
-                box = page.cropbox if "/CropBox" in page else page.mediabox
+                # landscape pages. Build one overlay per unique displayed size, and un-rotate
+                # it for pages carrying /Rotate (same corner math as sign_pdf_task).
+                rotation_deg = float(out_page.rotation or 0) % 360
+                box = out_page.cropbox if "/CropBox" in out_page else out_page.mediabox
                 x0, y0 = float(box.left), float(box.bottom)
                 page_width, page_height = float(box.width), float(box.height)
                 if rotation_deg % 180 == 90:
@@ -357,26 +370,35 @@ def watermark_pdf_task(
                 else:
                     disp_w, disp_h = page_width, page_height
 
-                overlay_buffer = io.BytesIO()
-                create_watermark_pdf(
-                    overlay_buffer,
-                    text,
-                    (disp_w, disp_h),
-                    color,
-                    opacity,
-                    rotation,
-                    font_size,
-                    image_bytes=image_bytes,
-                    image_size=image_size,
-                    position=position,
-                    tile=tile,
-                    image_scale=image_scale,
-                )
-                overlay_buffer.seek(0)
-                overlay_page = PdfReader(overlay_buffer).pages[0]
+                size_key = (disp_w, disp_h)
+                overlay_page = overlay_cache.get(size_key)
+                if overlay_page is not None:
+                    overlay_cache.move_to_end(size_key)
+                else:
+                    overlay_buffer = io.BytesIO()
+                    create_watermark_pdf(
+                        overlay_buffer,
+                        text,
+                        size_key,
+                        color,
+                        opacity,
+                        rotation,
+                        font_size,
+                        image_bytes=image_bytes,
+                        image_size=image_size,
+                        position=position,
+                        tile=tile,
+                        image_scale=image_scale,
+                    )
+                    overlay_buffer.seek(0)
+                    overlay_page = PdfReader(overlay_buffer).pages[0]
+                    if MAX_OVERLAY_CACHE_ENTRIES > 0:
+                        while len(overlay_cache) >= MAX_OVERLAY_CACHE_ENTRIES:
+                            overlay_cache.popitem(last=False)
+                        overlay_cache[size_key] = overlay_page
 
                 if rotation_deg == 0:
-                    page.merge_page(overlay_page, over=merge_over)
+                    out_page.merge_page(overlay_page, over=merge_over)
                 else:
                     rad = math.radians(rotation_deg)
                     cos_a = math.cos(rad)
@@ -387,22 +409,28 @@ def watermark_pdf_task(
                     transform = Transformation().rotate(rotation_deg).translate(
                         x0 - min(xs), y0 - min(ys)
                     )
-                    page.merge_transformed_page(overlay_page, transform, over=merge_over)
-            writer.add_page(page)
+                    out_page.merge_transformed_page(overlay_page, transform, over=merge_over)
 
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "watermarked", original_filename, extension=".pdf"
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
     except Exception as e:
         logger.error(f"Watermark task failed: {e}")
         raise e
     finally:
-        cleanup_paths(*(p for p in (file_path, resolved_image_path, output_path) if p))
+        cleanup_paths(*(p for p in (file_path, resolved_image_path) if p))
+        if not keep_output:
+            cleanup_paths(output_path)
 
 def _format_sign_date(dt) -> str:
     """Format like "Oct 5, 2026" (no leading zero on day)."""
@@ -483,6 +511,7 @@ def sign_pdf_task(
     output_dir = os.path.dirname(file_path)
     output_filename = f"signed_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
 
     try:
         from reportlab.lib.colors import HexColor
@@ -490,19 +519,22 @@ def sign_pdf_task(
         from reportlab.pdfgen import canvas
 
         reader = PdfReader(file_path)
+        signatures_invalidated = has_digital_signature_reader(reader, file_path)
         total_pages = len(reader.pages)
         target_indices = set(_parse_watermark_pages(pages, total_pages))
 
         writer = PdfWriter()
+        img_reader = ImageReader(io.BytesIO(png_bytes)) if target_indices else None
+        overlay_cache = OrderedDict()
         for idx, page in enumerate(reader.pages):
+            out_page = writer.add_page(page)
             if idx not in target_indices:
-                writer.add_page(page)
                 continue
 
-            existing_rot = float(page.rotation or 0)
+            existing_rot = float(out_page.rotation or 0)
             rot_norm = existing_rot % 360
 
-            box = page.cropbox if "/CropBox" in page else page.mediabox
+            box = out_page.cropbox if "/CropBox" in out_page else out_page.mediabox
             x0, y0 = float(box.left), float(box.bottom)
             x1, y1 = float(box.right), float(box.top)
             w = x1 - x0
@@ -514,48 +546,56 @@ def sign_pdf_task(
             else:
                 disp_w, disp_h = w, h
 
-            sig_box_w = disp_w * float(width) / 100.0
-            # Guard against degenerate widths (router blocks 0, but be safe).
-            if sig_box_w <= 0:
-                sig_box_w = 1.0
-            sig_box_h = sig_box_w * (float(src_h) / float(src_w))
+            size_key = (disp_w, disp_h)
+            overlay_page = overlay_cache.get(size_key)
+            if overlay_page is not None:
+                overlay_cache.move_to_end(size_key)
+            else:
+                sig_box_w = disp_w * float(width) / 100.0
+                # Guard against degenerate widths (router blocks 0, but be safe).
+                if sig_box_w <= 0:
+                    sig_box_w = 1.0
+                sig_box_h = sig_box_w * (float(src_h) / float(src_w))
 
-            x_center = float(cx) / 100.0 * disp_w
-            y_center = disp_h - float(cy) / 100.0 * disp_h
+                x_center = float(cx) / 100.0 * disp_w
+                y_center = disp_h - float(cy) / 100.0 * disp_h
 
-            overlay_buf = io.BytesIO()
-            c = canvas.Canvas(overlay_buf, pagesize=(disp_w, disp_h))
-            c.saveState()
-            c.translate(x_center, y_center)
-            # reportlab rotate() is CCW; clockwise `rotation` => rotate(-rotation).
-            c.rotate(-float(rotation))
-            img_reader = ImageReader(io.BytesIO(png_bytes))
-            c.drawImage(
-                img_reader,
-                -sig_box_w / 2.0,
-                -sig_box_h / 2.0,
-                width=sig_box_w,
-                height=sig_box_h,
-                mask="auto",
-            )
-            if add_date:
-                font_size = max(6.0, sig_box_w * float(date_size) / 100.0)
-                c.setFont("Helvetica", font_size)
-                c.setFillColor(HexColor("#444444"))
-                gap = 4.0
-                if date_position == "above":
-                    y_date = sig_box_h / 2.0 + gap
-                else:
-                    y_date = -sig_box_h / 2.0 - gap - font_size
-                c.drawCentredString(0, y_date, _date_text)
-            c.restoreState()
-            c.showPage()
-            c.save()
-            overlay_buf.seek(0)
-            overlay_page = PdfReader(overlay_buf).pages[0]
+                overlay_buf = io.BytesIO()
+                c = canvas.Canvas(overlay_buf, pagesize=size_key)
+                c.saveState()
+                c.translate(x_center, y_center)
+                # reportlab rotate() is CCW; clockwise `rotation` => rotate(-rotation).
+                c.rotate(-float(rotation))
+                c.drawImage(
+                    img_reader,
+                    -sig_box_w / 2.0,
+                    -sig_box_h / 2.0,
+                    width=sig_box_w,
+                    height=sig_box_h,
+                    mask="auto",
+                )
+                if add_date:
+                    font_size = max(6.0, sig_box_w * float(date_size) / 100.0)
+                    c.setFont("Helvetica", font_size)
+                    c.setFillColor(HexColor("#444444"))
+                    gap = 4.0
+                    if date_position == "above":
+                        y_date = sig_box_h / 2.0 + gap
+                    else:
+                        y_date = -sig_box_h / 2.0 - gap - font_size
+                    c.drawCentredString(0, y_date, _date_text)
+                c.restoreState()
+                c.showPage()
+                c.save()
+                overlay_buf.seek(0)
+                overlay_page = PdfReader(overlay_buf).pages[0]
+                if MAX_OVERLAY_CACHE_ENTRIES > 0:
+                    while len(overlay_cache) >= MAX_OVERLAY_CACHE_ENTRIES:
+                        overlay_cache.popitem(last=False)
+                    overlay_cache[size_key] = overlay_page
 
             if rot_norm == 0:
-                page.merge_page(overlay_page)
+                out_page.merge_page(overlay_page)
             else:
                 # Un-rotate overlay (DISPLAY -> unrotated) with corner math,
                 # same pattern as rotate_pdf_task's arbitrary-angle path.
@@ -569,27 +609,33 @@ def sign_pdf_task(
                 tx = x0 - min(xs)
                 ty = y0 - min(ys)
                 transform = Transformation().rotate(rot_norm).translate(tx, ty)
-                page.merge_transformed_page(overlay_page, transform)
-            writer.add_page(page)
+                out_page.merge_transformed_page(overlay_page, transform)
 
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        data = read_bytes(output_path)
         download_name = output_name("signed", original_filename, extension=".pdf")
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
     except DomainError:
         raise
     except Exception as e:
         logger.error(f"Sign task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, signature_path, output_path)
+        cleanup_paths(file_path, signature_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 def add_page_numbers_task(
     file_path: str, position: str = "bottom-center", original_filename: str | None = None
-) -> tuple[bytes, str]:
-    """Stamp page numbers onto all PDF pages and return the bytes."""
+) -> FileArtifact:
+    """Stamp page numbers onto all PDF pages and return a FileArtifact."""
     logger.info(f"Starting page numbering task for {file_path}. Position: {position}")
 
     file_path = resolve_path(file_path)
@@ -600,37 +646,51 @@ def add_page_numbers_task(
     output_dir = os.path.dirname(file_path)
     output_filename = f"numbered_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
 
     try:
         reader = PdfReader(file_path)
+        signatures_invalidated = has_digital_signature_reader(reader, file_path)
         writer = PdfWriter()
         total_pages = len(reader.pages)
 
-        for idx, page in enumerate(reader.pages):
-            box = page.mediabox
-            width = float(box.width)
-            height = float(box.height)
+        if total_pages > 0:
+            from reportlab.pdfgen import canvas
 
-            temp_pagenum_pdf = os.path.join(output_dir, f"temp_num_{uuid.uuid4()}.pdf")
-            create_page_number_pdf(temp_pagenum_pdf, width, height, idx + 1, total_pages, position)
+            overlay_buf = io.BytesIO()
+            c = canvas.Canvas(overlay_buf)
+            for idx, page in enumerate(reader.pages):
+                box = page.mediabox
+                width = float(box.width)
+                height = float(box.height)
+                c.setPageSize((width, height))
+                _draw_page_number(c, width, height, idx + 1, total_pages, position)
+                c.showPage()
+            c.save()
+            overlay_buf.seek(0)
 
-            num_reader = PdfReader(temp_pagenum_pdf)
-            page.merge_page(num_reader.pages[0])
-            writer.add_page(page)
-
-            if os.path.exists(temp_pagenum_pdf):
-                os.remove(temp_pagenum_pdf)
+            num_reader = PdfReader(overlay_buf)
+            for idx, page in enumerate(reader.pages):
+                out_page = writer.add_page(page)
+                out_page.merge_page(num_reader.pages[idx])
 
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "numbered", original_filename, extension=".pdf"
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
     except Exception as e:
         logger.error(f"Page numbering task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)

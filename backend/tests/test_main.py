@@ -614,6 +614,138 @@ def test_add_page_numbers_roundtrip(client):
     assert len(PdfReader(io.BytesIO(response.content)).pages) == 1
 
 
+def test_watermark_caches_overlay_on_uniform_multipage_pdf(client, monkeypatch):
+    from app.tasks.pdf import annotate
+
+    calls = []
+    orig = annotate.create_watermark_pdf
+
+    def spy(*args, **kwargs):
+        calls.append(args[2] if len(args) > 2 else kwargs.get("page_size"))
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(annotate, "create_watermark_pdf", spy)
+
+    response = client.post(
+        "/api/watermark",
+        files=_pdf_file(pages=5),
+        data={"text": "DRAFT", "color": "gray", "opacity": "0.5", "rotation": "0"},
+    )
+    assert response.status_code == 200
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 5
+    for page in reader.pages:
+        assert "DRAFT" in (page.extract_text() or "")
+    assert len(calls) == 1
+
+
+def test_watermark_caches_overlay_per_unique_size_and_rotation(client, monkeypatch):
+    from app.tasks.pdf import annotate
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=595.28, height=841.89)  # disp (595.28, 841.89)
+    writer.add_blank_page(width=612.0, height=792.0)   # disp (612.0, 792.0)
+    writer.add_blank_page(width=595.28, height=841.89)  # cache hit
+    p_rot1 = writer.add_blank_page(width=595.28, height=841.89)
+    p_rot1.rotate(90)  # disp (841.89, 595.28)
+    p_rot2 = writer.add_blank_page(width=595.28, height=841.89)
+    p_rot2.rotate(90)  # cache hit
+    source = io.BytesIO()
+    writer.write(source)
+
+    calls = []
+    orig = annotate.create_watermark_pdf
+
+    def spy(*args, **kwargs):
+        calls.append(args[2] if len(args) > 2 else kwargs.get("page_size"))
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(annotate, "create_watermark_pdf", spy)
+
+    response = client.post(
+        "/api/watermark",
+        files={"file": ("mixed.pdf", source.getvalue(), "application/pdf")},
+        data={"text": "CONFIDENTIAL", "rotation": "0", "opacity": "1"},
+    )
+    assert response.status_code == 200
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 5
+    for page in reader.pages:
+        assert "CONFIDENTIAL" in (page.extract_text() or "")
+    assert len(calls) == 3
+
+
+def test_add_page_numbers_batches_in_memory_without_temp_files(client, monkeypatch):
+    from reportlab.pdfgen import canvas as rl_canvas
+    from app.tasks.pdf import annotate
+
+    canvas_targets = []
+    orig_canvas = rl_canvas.Canvas
+
+    def spy_canvas(filename, *args, **kwargs):
+        canvas_targets.append(filename)
+        return orig_canvas(filename, *args, **kwargs)
+
+    helper_calls = 0
+
+    def spy_helper(*args, **kwargs):
+        nonlocal helper_calls
+        helper_calls += 1
+        raise AssertionError("add_page_numbers_task should not call create_page_number_pdf per page")
+
+    monkeypatch.setattr(rl_canvas, "Canvas", spy_canvas)
+    monkeypatch.setattr(annotate, "create_page_number_pdf", spy_helper)
+
+    response = client.post(
+        "/api/add-page-numbers",
+        files=_pdf_file(pages=5),
+        data={"position": "bottom-center"},
+    )
+    assert response.status_code == 200
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 5
+    for idx, page in enumerate(reader.pages):
+        assert f"Page {idx + 1} of 5" in (page.extract_text() or "")
+    assert helper_calls == 0
+    assert len(canvas_targets) == 1
+    assert isinstance(canvas_targets[0], io.BytesIO)
+
+
+def test_add_page_numbers_mixed_page_sizes(client, monkeypatch):
+    from reportlab.pdfgen import canvas as rl_canvas
+
+    sizes = [(595.28, 841.89), (612.0, 792.0), (841.89, 595.28)]
+    writer = PdfWriter()
+    for w, h in sizes:
+        writer.add_blank_page(width=w, height=h)
+    source = io.BytesIO()
+    writer.write(source)
+
+    canvas_targets = []
+    orig_canvas = rl_canvas.Canvas
+
+    def spy_canvas(filename, *args, **kwargs):
+        canvas_targets.append(filename)
+        return orig_canvas(filename, *args, **kwargs)
+
+    monkeypatch.setattr(rl_canvas, "Canvas", spy_canvas)
+
+    response = client.post(
+        "/api/add-page-numbers",
+        files={"file": ("mixed.pdf", source.getvalue(), "application/pdf")},
+        data={"position": "top-left"},
+    )
+    assert response.status_code == 200
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == len(sizes)
+    for idx, (page, (w, h)) in enumerate(zip(reader.pages, sizes)):
+        assert abs(float(page.mediabox.width) - w) < 0.01
+        assert abs(float(page.mediabox.height) - h) < 0.01
+        assert f"Page {idx + 1} of {len(sizes)}" in (page.extract_text() or "")
+    assert len(canvas_targets) == 1
+    assert isinstance(canvas_targets[0], io.BytesIO)
+
+
 def test_image_invalid_extension(client):
     files = {"file": ("test.pdf", b"%PDF-1.4 dummy", "application/pdf")}
     response = client.post("/api/image/compress", files=files, data={"quality": "75"})

@@ -42,31 +42,122 @@ def _field_is_signature(field: object) -> bool:
     return False
 
 
+_SCAN_CHUNK_SIZE = 64 * 1024
+_SCAN_OVERLAP = 32
+
+
+def _reader_has_signature(reader: PdfReader | None) -> bool:
+    if reader is None or getattr(reader, "is_encrypted", False):
+        return False
+    try:
+        root = reader.trailer.get("/Root") or {}
+        acroform = root.get("/AcroForm")
+        if acroform is not None:
+            form = acroform.get_object() if isinstance(acroform, IndirectObject) else acroform
+            if form.get("/SigFlags"):
+                return True
+            fields = form.get("/Fields")
+            if fields and any(_field_is_signature(field) for field in fields):
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _stream_has_sig_markers(stream: io.BufferedIOBase | io.RawIOBase | io.BytesIO) -> bool:
+    """Scan a binary stream in fixed 64 KiB chunks without loading the whole file into RAM."""
+    has_byte_range = False
+    has_type_sig = False
+    tail = b""
+    pos: int | None = None
+    try:
+        pos = stream.tell()
+    except Exception:
+        pos = None
+    try:
+        stream.seek(0)
+        while True:
+            chunk = stream.read(_SCAN_CHUNK_SIZE)
+            if not chunk:
+                break
+            window = tail + chunk
+            if not has_byte_range and b"/ByteRange" in window:
+                has_byte_range = True
+            if not has_type_sig and (b"/Type /Sig" in window or b"/Type/Sig" in window):
+                has_type_sig = True
+            if has_byte_range and has_type_sig:
+                return True
+            tail = window[-_SCAN_OVERLAP:]
+    except Exception:
+        return False
+    finally:
+        if pos is not None:
+            try:
+                stream.seek(pos)
+            except Exception:
+                pass
+    return False
+
+
+def _path_has_sig_markers(path: str) -> bool:
+    try:
+        with open(path, "rb") as handle:
+            return _stream_has_sig_markers(handle)
+    except Exception:
+        return False
+
+
 def _signed(reader: PdfReader | None, blob: bytes) -> bool:
-    if reader is not None:
-        try:
-            root = reader.trailer.get("/Root") or {}
-            acroform = root.get("/AcroForm")
-            if acroform is not None:
-                form = acroform.get_object() if isinstance(acroform, IndirectObject) else acroform
-                if form.get("/SigFlags"):
-                    return True
-                fields = form.get("/Fields")
-                if fields and any(_field_is_signature(field) for field in fields):
-                    return True
-        except Exception:
-            pass
+    if _reader_has_signature(reader):
+        return True
     # Fallback for writers that keep the signature outside an AcroForm.
     return b"/ByteRange" in blob and (b"/Type /Sig" in blob or b"/Type/Sig" in blob)
 
 
-def _reader_for(source: io.BytesIO) -> PdfReader | None:
+def _reader_for(source: io.BytesIO | io.BufferedIOBase) -> PdfReader | None:
     try:
         reader = PdfReader(source)
         # A locked document is refused elsewhere; do not guess about its contents.
         return None if reader.is_encrypted else reader
     except Exception:
         return None
+
+
+def has_digital_signature_reader(reader: PdfReader | None, path: str | None = None) -> bool:
+    """Detect a signature using an already-open ``PdfReader`` without reopening the PDF."""
+    if _reader_has_signature(reader):
+        return True
+    stream = getattr(reader, "stream", None) if reader is not None else None
+    if stream is not None and not getattr(stream, "closed", False):
+        if _stream_has_sig_markers(stream):
+            return True
+        return False
+    if path:
+        return _path_has_sig_markers(path)
+    return False
+
+
+def has_digital_signature_pymupdf(doc: object, path: str | None = None) -> bool:
+    """Detect a signature using an already-open PyMuPDF document, falling back to chunked scan."""
+    try:
+        get_sigflags = getattr(doc, "get_sigflags", None)
+        if callable(get_sigflags) and int(get_sigflags() or 0) > 0:
+            return True
+        for page in doc:  # type: ignore[union-attr]
+            for widget in page.widgets() or ():
+                if getattr(widget, "field_type_string", "") == "Signature":
+                    return True
+                if getattr(widget, "field_type", None) == 6:  # PDF_WIDGET_TYPE_SIGNATURE
+                    return True
+    except Exception:
+        pass
+    if path:
+        # Fall back to the pypdf AcroForm check: a /FT /Sig field with no widget
+        # on any page, SigFlags unset, and no /ByteRange-/Type /Sig markers is
+        # invisible to the PyMuPDF checks above (sigflags -1, no widgets) but was
+        # flagged by has_digital_signature before the streaming refactor.
+        return has_digital_signature(path)
+    return False
 
 
 def has_digital_signature_bytes(data: bytes) -> bool:
@@ -77,21 +168,28 @@ def has_digital_signature_bytes(data: bytes) -> bool:
 def has_digital_signature(path: str) -> bool:
     """True when the PDF at ``path`` carries a signature field or signature data.
 
-    Routers hand us the ``tmp/...`` relative path the upload helper returned, so it is resolved
-    through the same helper the tasks use before opening it.
+    Opens the file once and streams in 64 KiB chunks rather than calling ``handle.read()``.
     """
     from app.tasks.common import resolve_path
 
     try:
-        with open(resolve_path(path), "rb") as handle:
-            blob = handle.read()
+        resolved = resolve_path(path)
+        with open(resolved, "rb") as handle:
+            reader = _reader_for(handle)
+            if _reader_has_signature(reader):
+                return True
+            return _stream_has_sig_markers(handle)
     except Exception:
         return False
-    return _signed(_reader_for(io.BytesIO(blob)), blob)
 
 
 def _headers(signed: bool) -> dict[str, str]:
     return notices.headers(notices.SIGNATURES_INVALIDATED) if signed else {}
+
+
+def signature_headers_for(signed: bool) -> dict[str, str]:
+    """Headers telling the client its signed input was rewritten by this operation."""
+    return _headers(signed)
 
 
 def signature_headers(paths: list[str] | str | None) -> dict[str, str]:

@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.config import settings
@@ -35,7 +35,18 @@ class WorkerTimeout(DomainError):
 @dataclass(frozen=True)
 class WorkerRun:
     payload: dict
-    files: dict[str, bytes]
+    file_paths: dict[str, Path] = field(default_factory=dict)
+    work_dir: Path | None = None
+
+    @property
+    def files(self) -> dict[str, bytes]:
+        """Lazy bytes view for callers/tests that expect in-memory artifact bytes."""
+        return {name: path.read_bytes() for name, path in self.file_paths.items()}
+
+    def cleanup(self) -> None:
+        """Remove the worker's temporary directory."""
+        if self.work_dir is not None:
+            shutil.rmtree(self.work_dir, ignore_errors=True)
 
 
 def _tail(path: Path, limit: int = 4000) -> str:
@@ -113,6 +124,7 @@ def run_json_worker(
         part for part in (backend, env.get("PYTHONPATH", "")) if part
     )
 
+    keep_root = False
     try:
         with open(log_path, "w", encoding="utf-8", errors="replace") as log:
             process = subprocess.Popen(
@@ -160,12 +172,19 @@ def run_json_worker(
         if not data.get("ok"):
             _raise_worker_error(data, log_path)
 
-        files: dict[str, bytes] = {}
+        file_paths: dict[str, Path] = {}
         for name, value in (data.get("artifacts") or {}).items():
             if not value:
                 continue
-            files[str(name)] = _artifact_path(root, str(value)).read_bytes()
+            artifact = _artifact_path(root, str(value))
+            if not artifact.is_file():
+                raise FileNotFoundError(artifact)
+            file_paths[str(name)] = artifact
 
-        return WorkerRun(payload=data, files=files)
+        if file_paths:
+            keep_root = True
+            return WorkerRun(payload=data, file_paths=file_paths, work_dir=root)
+        return WorkerRun(payload=data, file_paths={}, work_dir=None)
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        if not keep_root:
+            shutil.rmtree(root, ignore_errors=True)

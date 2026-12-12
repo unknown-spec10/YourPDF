@@ -335,7 +335,6 @@ def render_markdown(
     orientation: str,
     margins: str,
     preset: str,
-    allow_remote_images: bool,
 ) -> str:
     """Render Markdown to a complete, sanitized HTML document."""
     size = presets.page_size(page_size)
@@ -364,7 +363,6 @@ def render_html(
     page_size: str,
     orientation: str,
     margins: str,
-    allow_remote_images: bool,
 ) -> str:
     """Sanitize an HTML document and add page geometry plus defensive print CSS."""
     size = presets.page_size(page_size)
@@ -408,7 +406,6 @@ def render_to_pdf(
             orientation=orientation,
             margins=margins,
             preset=preset,
-            allow_remote_images=allow_remote_images,
         )
     elif mode == "html":
         html = render_html(
@@ -416,7 +413,6 @@ def render_to_pdf(
             page_size=page_size,
             orientation=orientation,
             margins=margins,
-            allow_remote_images=allow_remote_images,
         )
     else:
         raise DomainError("Unknown document mode.")

@@ -92,7 +92,7 @@ class ImageCompressResult:
 
 
 def compress_image_task(
-    file_path: str, quality: int, original_filename: str = None
+    file_path: str, quality: int, original_filename: str | None = None
 ) -> ImageCompressResult:
     """Compress an image (JPEG, PNG, WEBP), never returning a larger file than the input.
 
@@ -210,11 +210,11 @@ def compress_image_task(
 
 def resize_image_task(
     file_path: str,
-    width: int = None,
-    height: int = None,
-    percentage: int = None,
+    width: int | None = None,
+    height: int | None = None,
+    percentage: int | None = None,
     maintain_aspect: bool = True,
-    original_filename: str = None,
+    original_filename: str | None = None,
 ) -> FileArtifact:
     """Resize an image by width/height pixels or percentage; return a FileArtifact."""
     logger.info(f"Starting image resize task for {file_path}")
@@ -282,7 +282,7 @@ def resize_image_task(
 
 
 def crop_image_task(
-    file_path: str, x: int, y: int, width: int, height: int, original_filename: str = None
+    file_path: str, x: int, y: int, width: int, height: int, original_filename: str | None = None
 ) -> FileArtifact:
     """Crop an image to a bounding box and return a FileArtifact."""
     logger.info(f"Starting image crop task for {file_path} at x={x}, y={y}, w={width}, h={height}")
@@ -334,7 +334,7 @@ def crop_image_task(
 
 
 def convert_image_task(
-    file_path: str, target_format: str, original_filename: str = None, render_width: int | None = None
+    file_path: str, target_format: str, original_filename: str | None = None, render_width: int | None = None
 ) -> FileArtifact:
     """Convert an image to the target format and return a FileArtifact."""
     logger.info(f"Starting image conversion task for {file_path} to format {target_format}")
@@ -408,7 +408,7 @@ def convert_image_task(
     keep_output = False
     try:
         if input_ext == ".svg":
-            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+            with open(file_path, encoding="utf-8", errors="ignore") as f:
                 svg_text = f.read()
             try:
                 import resvg_py
@@ -481,7 +481,7 @@ def convert_image_task(
             cleanup_paths(output_path)
 
 
-def rotate_image_task(file_path: str, angle: int, original_filename: str = None) -> FileArtifact:
+def rotate_image_task(file_path: str, angle: int, original_filename: str | None = None) -> FileArtifact:
     """Rotate an image by 90/180/270 degrees and return a FileArtifact."""
     logger.info(f"Starting image rotation task for {file_path} with angle={angle}")
 
@@ -533,7 +533,7 @@ def watermark_image_task(
     color: str = "gray",
     opacity: float = 0.3,
     position: str = "center",
-    original_filename: str = None,
+    original_filename: str | None = None,
 ) -> FileArtifact:
     """Overlay a text watermark on an image and return a FileArtifact."""
     logger.info("Starting image watermark task for %s with %d-character text", file_path, len(text))
@@ -573,7 +573,7 @@ def watermark_image_task(
                     font = ImageFont.truetype("arial.ttf", font_size)
                 else:
                     font = ImageFont.truetype("LiberationSans-Regular.ttf", font_size)
-            except IOError:
+            except OSError:
                 font = ImageFont.load_default()
 
             w, h = img.size

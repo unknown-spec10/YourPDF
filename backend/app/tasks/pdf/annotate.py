@@ -138,7 +138,7 @@ def watermark_pdf_task(
     rotation: int = 45,
     font_size: int = 48,
     pages: str = "all",
-    original_filename: str = None,
+    original_filename: str | None = None,
 ) -> FileArtifact:
     """Apply a text watermark to selected PDF pages and return a FileArtifact."""
     logger.info(f"Starting PDF watermarking task for {file_path}")
@@ -245,7 +245,7 @@ def sign_pdf_task(
     date_text: str | None = None,
     date_size: float = 12.0,
     date_position: str = "below",
-    original_filename: str = None,
+    original_filename: str | None = None,
 ) -> tuple[bytes, str]:
     """Overlay a signature image onto selected PDF pages and return the bytes.
 
@@ -421,7 +421,7 @@ def sign_pdf_task(
             cleanup_paths(output_path)
 
 def add_page_numbers_task(
-    file_path: str, position: str = "bottom-center", original_filename: str = None
+    file_path: str, position: str = "bottom-center", original_filename: str | None = None
 ) -> FileArtifact:
     """Stamp page numbers onto all PDF pages and return a FileArtifact."""
     logger.info(f"Starting page numbering task for {file_path}. Position: {position}")

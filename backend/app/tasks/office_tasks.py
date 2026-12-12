@@ -4,14 +4,10 @@ import logging
 import os
 import shutil
 import uuid
-import zipfile
-
-from pdf2image import convert_from_path
 
 from app.tasks.common import (
     FileArtifact,
     cleanup_paths,
-    count_pdf_pages,
     ensure_tmp_dir,
     output_filename as output_name,
     resolve_path,
@@ -19,7 +15,7 @@ from app.tasks.common import (
 )
 from app.tasks.libreoffice import convert_office_to_pdf
 from app.errors import DomainError, InvalidRequest
-from app.limits import validate_render_budget
+from app.tasks.pdf.rasterise import rasterise_pdf_to_images
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +28,7 @@ def _convert_docx_or_pptx_to_pdf(file_path: str, output_dir: str) -> str:
     return convert_office_to_pdf(file_path, output_dir)
 
 
-def merge_docx_task(file_paths: list[str], original_filename: str = None) -> FileArtifact:
+def merge_docx_task(file_paths: list[str], original_filename: str | None = None) -> FileArtifact:
     """Combine Word documents into one file and return a FileArtifact."""
     logger.info(f"Starting DOCX merge task for files: {file_paths}")
 
@@ -85,36 +81,8 @@ def merge_docx_task(file_paths: list[str], original_filename: str = None) -> Fil
             cleanup_paths(output_path)
 
 
-def _render_selected_pages(pdf_path: str, dpi: int, pages: str | None, unit: str):
-    """Rasterise the requested pages of an already-converted document.
-
-    The selection is applied to the *converted* PDF because a DOCX/PPTX has no page count until
-    LibreOffice lays it out — which is also why the render budget can only be checked here. When
-    a range is given, only those pages are rendered at all, so a 400-page deck with a 10-page
-    selection costs 10 pages of memory instead of being refused outright.
-    """
-    from app.tasks.pdf.pages_spec import _parse_watermark_pages
-
-    total = count_pdf_pages(pdf_path)
-    spec = (pages or "all").strip()
-    if not spec or spec.lower() == "all":
-        validate_render_budget(total, unit)
-        images = convert_from_path(pdf_path, dpi=dpi)
-        return images, list(range(1, len(images) + 1))
-
-    target = _parse_watermark_pages(spec, total)
-    validate_render_budget(len(target), unit)
-    images = []
-    numbers: list[int] = []
-    for index in target:
-        part = convert_from_path(pdf_path, dpi=dpi, first_page=index + 1, last_page=index + 1)
-        images.extend(part)
-        numbers.extend([index + 1] * len(part))
-    return images, numbers
-
-
 def docx_to_images_task(
-    file_path: str, img_format: str, dpi: int, original_filename: str = None, pages: str = "all"
+    file_path: str, img_format: str, dpi: int, original_filename: str | None = None, pages: str = "all"
 ) -> FileArtifact:
     """Convert DOCX to PDF first, rasterize pages, return single image or ZIP FileArtifact."""
     logger.info(f"Starting DOCX to image task. Format: {img_format}, DPI: {dpi}, Pages: {pages}")
@@ -124,45 +92,20 @@ def docx_to_images_task(
         raise FileNotFoundError(f"Input file not found: {file_path}")
 
     tmp_dir = ensure_tmp_dir()
-
     pdf_path = None
-    output_filename = ""
-    output_path = ""
-    keep_output = False
-
     try:
         pdf_path = _convert_docx_or_pptx_to_pdf(file_path, tmp_dir)
-        images, page_numbers = _render_selected_pages(pdf_path, dpi, pages, "pages")
-
-        if len(images) == 1:
-            output_filename = f"image_{uuid.uuid4()}.{img_format.lower()}"
-            output_path = os.path.join(tmp_dir, output_filename)
-            images[0].save(output_path, format=img_format.upper())
-
-            download_name = output_name(
-                "image", original_filename, extension=f".{img_format.lower()}"
-            )
-        else:
-            output_filename = f"images_{uuid.uuid4()}.zip"
-            output_path = os.path.join(tmp_dir, output_filename)
-            with zipfile.ZipFile(output_path, "w") as zipf:
-                for index, img in enumerate(images):
-                    page_no = page_numbers[index] if index < len(page_numbers) else index + 1
-                    img_name = f"page_{page_no}.{img_format.lower()}"
-                    temp_img_path = os.path.join(tmp_dir, f"tmpimg_{uuid.uuid4()}_{index}.{img_format.lower()}")
-                    img.save(temp_img_path, format=img_format.upper())
-                    zipf.write(temp_img_path, img_name)
-                    os.remove(temp_img_path)
-
-            download_name = output_name(
-                "images", original_filename, extension=".zip"
-            )
-
-        keep_output = True
-        return FileArtifact(
-            path=output_path,
-            download_name=download_name,
-            cleanup_paths=(output_path,),
+        return rasterise_pdf_to_images(
+            pdf_path,
+            img_format,
+            dpi,
+            tmp_dir=tmp_dir,
+            pages=pages,
+            original_filename=original_filename,
+            budget_unit="pages",
+            single_prefix="image",
+            archive_prefix="images",
+            entry_prefix="page",
         )
     except DomainError:
         raise
@@ -171,11 +114,9 @@ def docx_to_images_task(
         raise e
     finally:
         cleanup_paths(file_path, pdf_path)
-        if not keep_output:
-            cleanup_paths(output_path)
 
 
-def pptx_to_pdf_task(file_path: str, original_filename: str = None) -> FileArtifact:
+def pptx_to_pdf_task(file_path: str, original_filename: str | None = None) -> FileArtifact:
     """Convert a PPTX to PDF and return a FileArtifact."""
     logger.info(f"Starting PPTX to PDF task for {file_path}")
 
@@ -212,7 +153,7 @@ def pptx_to_pdf_task(file_path: str, original_filename: str = None) -> FileArtif
 
 
 def pptx_to_images_task(
-    file_path: str, img_format: str, dpi: int, original_filename: str = None, pages: str = "all"
+    file_path: str, img_format: str, dpi: int, original_filename: str | None = None, pages: str = "all"
 ) -> FileArtifact:
     """Convert PPTX to PDF first, rasterize slides, return single image or ZIP FileArtifact."""
     logger.info(f"Starting PPTX to images task for {file_path}. Pages: {pages}")
@@ -222,45 +163,20 @@ def pptx_to_images_task(
         raise FileNotFoundError(f"Input file not found: {file_path}")
 
     tmp_dir = ensure_tmp_dir()
-
     pdf_path = None
-    output_filename = ""
-    output_path = ""
-    keep_output = False
-
     try:
         pdf_path = _convert_docx_or_pptx_to_pdf(file_path, tmp_dir)
-        images, slide_numbers = _render_selected_pages(pdf_path, dpi, pages, "slides")
-
-        if len(images) == 1:
-            output_filename = f"slide_{uuid.uuid4()}.{img_format.lower()}"
-            output_path = os.path.join(tmp_dir, output_filename)
-            images[0].save(output_path, format=img_format.upper())
-
-            download_name = output_name(
-                "slide", original_filename, extension=f".{img_format.lower()}"
-            )
-        else:
-            output_filename = f"slides_{uuid.uuid4()}.zip"
-            output_path = os.path.join(tmp_dir, output_filename)
-            with zipfile.ZipFile(output_path, "w") as zipf:
-                for index, img in enumerate(images):
-                    slide_no = slide_numbers[index] if index < len(slide_numbers) else index + 1
-                    img_name = f"slide_{slide_no}.{img_format.lower()}"
-                    temp_img_path = os.path.join(tmp_dir, f"tmpimg_{uuid.uuid4()}_{index}.{img_format.lower()}")
-                    img.save(temp_img_path, format=img_format.upper())
-                    zipf.write(temp_img_path, img_name)
-                    os.remove(temp_img_path)
-
-            download_name = output_name(
-                "slides", original_filename, extension=".zip"
-            )
-
-        keep_output = True
-        return FileArtifact(
-            path=output_path,
-            download_name=download_name,
-            cleanup_paths=(output_path,),
+        return rasterise_pdf_to_images(
+            pdf_path,
+            img_format,
+            dpi,
+            tmp_dir=tmp_dir,
+            pages=pages,
+            original_filename=original_filename,
+            budget_unit="slides",
+            single_prefix="slide",
+            archive_prefix="slides",
+            entry_prefix="slide",
         )
     except DomainError:
         raise
@@ -269,11 +185,9 @@ def pptx_to_images_task(
         raise e
     finally:
         cleanup_paths(file_path, pdf_path)
-        if not keep_output:
-            cleanup_paths(output_path)
 
 
-def merge_pptx_task(file_paths: list[str], original_filename: str = None) -> FileArtifact:
+def merge_pptx_task(file_paths: list[str], original_filename: str | None = None) -> FileArtifact:
     """Combine PowerPoint files into one deck and return a FileArtifact."""
     logger.info(f"Starting PPTX merge task for files: {file_paths}")
 

@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 
 
 def merge_pdfs_task(
-    file_paths: list[str], original_filename: str = None, plan=None
+    file_paths: list[str], original_filename: str | None = None, plan=None
 ) -> FileArtifact:
     """Combine PDFs in order and return a file-backed FileArtifact.
 
@@ -129,7 +129,7 @@ def merge_pdfs_task(
         if not keep_output:
             cleanup_paths(output_path)
 
-def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename: str = None) -> FileArtifact:
+def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename: str | None = None) -> FileArtifact:
     """Split by custom range (PDF) or every page (ZIP) and return a FileArtifact."""
     logger.info(f"Starting split task. Mode: {mode}, Spec: {pages_spec}")
 

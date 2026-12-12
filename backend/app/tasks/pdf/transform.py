@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 
 
-def rotate_pdf_task(file_path: str, rotation: float, original_filename: str = None) -> FileArtifact:
+def rotate_pdf_task(file_path: str, rotation: float, original_filename: str | None = None) -> FileArtifact:
     """Rotate all PDF pages and return a FileArtifact.
 
     Multiples of 90 use the fast ``/Rotate`` path. Any other angle rotates
@@ -106,7 +106,7 @@ def rotate_pdf_task(file_path: str, rotation: float, original_filename: str = No
         if not keep_output:
             cleanup_paths(output_path)
 
-def organize_pdf_task(file_path: str, page_order: str, original_filename: str = None) -> FileArtifact:
+def organize_pdf_task(file_path: str, page_order: str, original_filename: str | None = None) -> FileArtifact:
     """Reorder/delete PDF pages and return a FileArtifact."""
     # The order spec is user content: log its shape, not its text (it can be megabytes long
     # and would fill the rotating log the 500 tracebacks rely on).

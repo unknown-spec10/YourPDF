@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 
 def extract_text_task(
-    file_path: str, export_txt: bool, original_filename: str = None
+    file_path: str, export_txt: bool, original_filename: str | None = None
 ) -> tuple[bytes | str, str | None]:
     """Extract text; export_txt=True returns (txt bytes, name), else (text, None)."""
     logger.info(f"Starting text extraction task. export_txt: {export_txt}")
@@ -171,10 +171,10 @@ def _pdf_text_layout(file_path: str) -> str:
     Every page with displayed (non-invisible) text is ``digital``; a page with only
     invisible text has an OCR layer; a page with neither is a raw scan.
     """
-    import fitz
+    import pymupdf
 
     try:
-        with fitz.open(file_path) as doc:
+        with pymupdf.open(file_path) as doc:
             total = doc.page_count
             displayed = 0
             hidden = 0
@@ -201,7 +201,7 @@ def _docx_has_text(file_path: str) -> bool:
 
 def pdf_to_docx_task(
     file_path: str,
-    original_filename: str = None,
+    original_filename: str | None = None,
     *,
     preprocess: bool = True,
 ) -> PdfToDocxResult:
@@ -360,7 +360,7 @@ def pdf_to_docx_task(
         if not keep_output:
             cleanup_paths(output_path)
 
-def docx_to_pdf_task(file_path: str, original_filename: str = None) -> FileArtifact:
+def docx_to_pdf_task(file_path: str, original_filename: str | None = None) -> FileArtifact:
     """Convert a DOCX to PDF via LibreOffice and return a file-backed artifact.
 
     LibreOffice is the only converter, on every platform: the old Windows MS Word COM

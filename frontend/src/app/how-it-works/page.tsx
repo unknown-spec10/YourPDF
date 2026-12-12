@@ -96,7 +96,7 @@ export default function HowItWorksPage() {
               <UploadCloud className="h-5 w-5" strokeWidth={1.8} />
             </div>
             <div className="mt-4">
-              <h3 className="text-[16px] font-semibold tracking-tight text-foreground">1. Upload and validate</h3>
+              <h2 className="text-[16px] font-semibold tracking-tight text-foreground">1. Upload and validate</h2>
               <p className="mt-2 text-sm leading-relaxed text-muted">
                 Each tool is one multipart request. Before anything runs, the API checks the file type, the total size and — for rasterising jobs — the page budget. Invalid input is refused with a specific 400 or 413 message, never a silent failure.
               </p>
@@ -108,7 +108,7 @@ export default function HowItWorksPage() {
               <Server className="h-5 w-5" strokeWidth={1.8} />
             </div>
             <div className="mt-4">
-              <h3 className="text-[16px] font-semibold tracking-tight text-foreground">2. Process in the request</h3>
+              <h2 className="text-[16px] font-semibold tracking-tight text-foreground">2. Process in the request</h2>
               <p className="mt-2 text-sm leading-relaxed text-muted">
                 The task runs synchronously and returns the bytes. A few heavy PDF operations — Markdown, redaction, comparison, web capture and the workflow chain — run in an isolated worker process with a deadline, so a hang or crash cannot take the API down.
               </p>
@@ -180,7 +180,7 @@ export default function HowItWorksPage() {
 
         {/* Data lifecycle */}
         <motion.section variants={itemVariants} className="flex flex-col gap-4">
-          <h3 className="text-[15px] font-semibold tracking-tight text-foreground">Data lifecycle</h3>
+          <h2 className="text-[15px] font-semibold tracking-tight text-foreground">Data lifecycle</h2>
           <div className="flex flex-col items-stretch gap-2 rounded-2xl border border-border bg-surface p-4 shadow-sm md:flex-row md:items-stretch md:p-5">
             {lifecycle.map((step, index) => {
               const Icon = step.icon

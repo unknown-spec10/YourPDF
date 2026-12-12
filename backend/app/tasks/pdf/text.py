@@ -19,6 +19,7 @@ from pypdf import PdfReader
 
 from app.errors import DomainError, InvalidRequest
 from app.limits import validate_source_pages
+from app.tasks.artifacts import ArtifactResultBase
 from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
     FileArtifact,
@@ -103,7 +104,7 @@ def extract_text_task(
         cleanup_paths(file_path)
 
 
-class PdfToDocxResult:
+class PdfToDocxResult(ArtifactResultBase):
     def __init__(
         self,
         data: bytes | FileArtifact | None = None,
@@ -120,12 +121,7 @@ class PdfToDocxResult:
         *,
         artifact: FileArtifact | None = None,
     ) -> None:
-        if isinstance(data, FileArtifact) and artifact is None:
-            artifact = data
-            data = None
-        self._data = data
-        self.artifact = artifact
-        self.download_name = download_name or (artifact.download_name if artifact else "")
+        super().__init__(data=data, download_name=download_name, artifact=artifact)
         self.ocr_applied = ocr_applied
         self.notice = notice
         self.cleanup_applied = cleanup_applied
@@ -135,20 +131,6 @@ class PdfToDocxResult:
         self.max_deskew_deg = max_deskew_deg
         self.signatures_invalidated = signatures_invalidated
         self.cleanup_skipped = cleanup_skipped
-
-    @property
-    def output(self) -> FileArtifact | bytes:
-        if self.artifact is not None:
-            return self.artifact
-        return self._data if self._data is not None else b""
-
-    @property
-    def data(self) -> bytes:
-        if self._data is not None:
-            return self._data
-        if self.artifact is not None:
-            return self.artifact.read_bytes()
-        return b""
 
 
 def _page_text_flags(page) -> tuple[bool, bool]:

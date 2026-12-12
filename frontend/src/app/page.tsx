@@ -198,7 +198,7 @@ export default function Home() {
           {/* Server-Side Flow: immediate deletion */}
           <div className="flex flex-col rounded-xl border border-border bg-background p-6">
             <div>
-              <div className="mb-4 inline-flex items-center gap-1.5 rounded-full bg-accent-subtle px-3 py-1 text-xs font-semibold text-accent">
+              <div className="mb-4 inline-flex items-center gap-1.5 rounded-full bg-accent-subtle px-3 py-1 text-xs font-semibold text-accent-text">
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>Deleted immediately, never stored</span>
               </div>

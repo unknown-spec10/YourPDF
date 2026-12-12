@@ -1,0 +1,105 @@
+import { render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import ImageSourcePreview from '../ImageSourcePreview'
+import { IMAGE_PREVIEW_PANE_CLASS } from '../PreviewPane'
+
+const originalCreate = URL.createObjectURL
+const originalRevoke = URL.revokeObjectURL
+
+beforeEach(() => {
+  URL.createObjectURL = vi.fn(() => 'blob:source-preview')
+  URL.revokeObjectURL = vi.fn()
+})
+
+afterEach(() => {
+  URL.createObjectURL = originalCreate
+  URL.revokeObjectURL = originalRevoke
+  vi.restoreAllMocks()
+})
+
+describe('ImageSourcePreview', () => {
+  it('renders the loaded image inside an image ScrollableRegion and revokes the URL on unmount', () => {
+    const file = new File(['image-bytes'], 'photo.png', { type: 'image/png' })
+    const { unmount } = render(<ImageSourcePreview file={file} />)
+
+    const region = screen.getByRole('region', { name: 'Source image preview' })
+    expect(region.className).toContain(IMAGE_PREVIEW_PANE_CLASS)
+    expect(region.className).toContain('bg-background')
+    expect(region.className).toContain('rounded-lg')
+    expect(region.className).toContain('border-border')
+
+    const img = screen.getByAltText('Source image preview')
+    expect(img).toHaveAttribute('src', 'blob:source-preview')
+    expect(img.className).toContain('w-auto')
+    expect(img.className).toContain('max-w-full')
+    expect(img.className).toContain('object-contain')
+    expect(img.className).toContain('select-none')
+    expect(img.className).toContain('max-h-[50vh]')
+    expect(img.className).toContain('lg:max-h-[66vh]')
+    expect(screen.queryByText('Loading preview…')).toBeNull()
+
+    unmount()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:source-preview')
+  })
+
+  it('renders the loading fallback when file is null', () => {
+    render(<ImageSourcePreview file={null} ariaLabel="Rotated image preview" />)
+
+    expect(screen.getByRole('region', { name: 'Rotated image preview' })).toBeInTheDocument()
+    expect(screen.getByText('Loading preview…')).toBeInTheDocument()
+    expect(screen.queryByRole('img')).toBeNull()
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+  })
+
+  it('applies custom imgStyle and imgClassName to the preview image', () => {
+    const file = new File(['image-bytes'], 'photo.png', { type: 'image/png' })
+    render(
+      <ImageSourcePreview
+        file={file}
+        ariaLabel="Rotated image preview"
+        alt="Rotation preview"
+        imgStyle={{ transform: 'rotate(90deg)' }}
+        imgClassName="transition-transform duration-300 ease-out rounded-md shadow-sm"
+      />,
+    )
+
+    const img = screen.getByAltText('Rotation preview')
+    expect(img).toHaveStyle({ transform: 'rotate(90deg)' })
+    expect(img.className).toContain('transition-transform')
+    expect(img.className).toContain('rounded-md')
+    expect(img.className).toContain('shadow-sm')
+    expect(img.className).toContain('max-h-[50vh]')
+  })
+
+  it('wraps image and overlay in a relative inline-block container when overlay is provided', () => {
+    const file = new File(['image-bytes'], 'photo.png', { type: 'image/png' })
+    render(
+      <ImageSourcePreview
+        file={file}
+        ariaLabel="Watermark image preview"
+        alt="Watermark preview"
+        overlay={<div data-testid="watermark-overlay">CONFIDENTIAL</div>}
+      />,
+    )
+
+    const img = screen.getByAltText('Watermark preview')
+    const overlay = screen.getByTestId('watermark-overlay')
+    const wrapper = img.parentElement
+
+    expect(wrapper).not.toBeNull()
+    expect(wrapper).toContainElement(overlay)
+    expect(wrapper?.className).toContain('relative')
+    expect(wrapper?.className).toContain('inline-block')
+    expect(wrapper?.className).toContain('max-w-full')
+    expect(wrapper?.className).toContain('min-w-0')
+  })
+
+  it('does not wrap the image in an overlay container when overlay is omitted', () => {
+    const file = new File(['image-bytes'], 'photo.png', { type: 'image/png' })
+    render(<ImageSourcePreview file={file} />)
+
+    const region = screen.getByRole('region', { name: 'Source image preview' })
+    const img = screen.getByAltText('Source image preview')
+    expect(img.parentElement).toBe(region)
+  })
+})

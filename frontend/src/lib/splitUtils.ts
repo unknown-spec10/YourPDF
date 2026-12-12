@@ -20,6 +20,27 @@ export interface FixedChunk {
   pages: number[]
 }
 
+export interface WindowedGroupSlice<T extends { pages: number[] }> {
+  group: T
+  groupIndex: number
+  visiblePages: number[]
+  /** True when this window includes the first page of `group.pages`. */
+  showsGroupStart: boolean
+  /** True when this window includes the final page of `group.pages`. */
+  showsGroupEnd: boolean
+  /** True when the next visible slice in this window is the immediately following group. */
+  hasNextVisibleAdjacent: boolean
+}
+
+export interface GroupedWindowResult<T extends { pages: number[] }> {
+  groups: WindowedGroupSlice<T>[]
+  totalItems: number
+  totalWindows: number
+  safeWindow: number
+  windowStart: number
+  windowEnd: number
+}
+
 export type SizeUnit = 'KB' | 'MB'
 
 const ASCII_INT = /^[0-9]+$/
@@ -301,4 +322,71 @@ export function parseMaxSizeKb(
     }
   }
   return { valid: true, error: null, kb }
+}
+
+/**
+ * Slice a list of page groups (e.g. custom ranges or fixed-interval chunks) into a bounded
+ * `pageSize`-tile window indexed by `windowIndex`, clamping out-of-range window indices.
+ */
+export function sliceGroupedPagesWindow<T extends { pages: number[] }>(
+  groups: readonly T[],
+  windowIndex: number,
+  pageSize: number,
+): GroupedWindowResult<T> {
+  const safePageSize = Math.max(1, Math.floor(pageSize))
+  const totalItems = groups.reduce((sum, group) => sum + group.pages.length, 0)
+  const totalWindows = Math.max(1, Math.ceil(totalItems / safePageSize))
+  const safeWindow = Math.max(0, Math.min(windowIndex, totalWindows - 1))
+
+  if (totalItems === 0) {
+    return {
+      groups: [],
+      totalItems: 0,
+      totalWindows: 1,
+      safeWindow: 0,
+      windowStart: 0,
+      windowEnd: 0,
+    }
+  }
+
+  const startOffset = safeWindow * safePageSize
+  const endOffset = Math.min(totalItems, startOffset + safePageSize)
+  const rawSlices: Omit<WindowedGroupSlice<T>, 'hasNextVisibleAdjacent'>[] = []
+
+  let cursor = 0
+  for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+    const group = groups[groupIndex]
+    const groupStart = cursor
+    const groupEnd = cursor + group.pages.length
+    cursor = groupEnd
+
+    const sliceStart = Math.max(0, startOffset - groupStart)
+    const sliceEnd = Math.min(group.pages.length, endOffset - groupStart)
+    if (sliceStart < sliceEnd) {
+      rawSlices.push({
+        group,
+        groupIndex,
+        visiblePages: group.pages.slice(sliceStart, sliceEnd),
+        showsGroupStart: sliceStart === 0,
+        showsGroupEnd: sliceEnd === group.pages.length,
+      })
+    }
+  }
+
+  const slices: WindowedGroupSlice<T>[] = rawSlices.map((slice, idx) => {
+    const nextSlice = rawSlices[idx + 1]
+    return {
+      ...slice,
+      hasNextVisibleAdjacent: Boolean(nextSlice && nextSlice.groupIndex === slice.groupIndex + 1),
+    }
+  })
+
+  return {
+    groups: slices,
+    totalItems,
+    totalWindows,
+    safeWindow,
+    windowStart: startOffset + 1,
+    windowEnd: endOffset,
+  }
 }

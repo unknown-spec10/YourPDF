@@ -63,14 +63,39 @@ describe('Tool page accessibility primitives', () => {
     URL.revokeObjectURL = vi.fn()
   })
 
-  it('wires labels and disclosure state on /watermark', async () => {
+  it('wires labels and toggle states on /watermark', async () => {
     render(<WatermarkPage />)
     dropPdfs(['doc.pdf'])
 
-    const textInput = await screen.findByLabelText('01 — Watermark Text')
+    const textInput = await screen.findByLabelText('Watermark text')
     expect(textInput.id).toBeTruthy()
 
-    const disclosure = screen.getByRole('button', { name: 'Advanced options' })
+    const typeGroup = screen.getByRole('group', { name: 'Watermark type' })
+    expect(typeGroup).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Text' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Image' })).toHaveAttribute('aria-pressed', 'false')
+
+    const layerGroup = screen.getByRole('group', { name: 'Layer' })
+    expect(layerGroup).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Over content' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Below content' })).toHaveAttribute('aria-pressed', 'false')
+
+    expect(screen.getByLabelText(/Pages to stamp/).id).toBeTruthy()
+    expect(screen.getByLabelText(/Opacity/).id).toBeTruthy()
+    expect(screen.getByLabelText(/Rotation/).id).toBeTruthy()
+    expect(screen.getByLabelText(/Font Size/).id).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Image' }))
+    expect(screen.getByRole('button', { name: 'Image' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Text' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByLabelText(/Image Size/).id).toBeTruthy()
+  })
+
+  it('wires disclosure and compression level toggle states on /compress', async () => {
+    render(<CompressPage />)
+    dropPdfs(['doc.pdf'])
+
+    const disclosure = await screen.findByRole('button', { name: 'Advanced options' })
     expect(disclosure).toHaveAttribute('aria-expanded', 'false')
     // Closed: panel unmounted, so no dangling aria-controls reference.
     expect(disclosure).not.toHaveAttribute('aria-controls')
@@ -80,22 +105,6 @@ describe('Tool page accessibility primitives', () => {
     const panelId = disclosure.getAttribute('aria-controls')
     expect(panelId).toBeTruthy()
     expect(document.getElementById(panelId!)).toBeInTheDocument()
-
-    expect(screen.getByLabelText('Text Color').id).toBeTruthy()
-    expect(screen.getByLabelText(/Opacity/).id).toBeTruthy()
-    expect(screen.getByLabelText(/Rotation/).id).toBeTruthy()
-    expect(screen.getByLabelText(/Font Size/).id).toBeTruthy()
-  })
-
-  it('wires disclosure and compression level toggle states on /compress', async () => {
-    render(<CompressPage />)
-    dropPdfs(['doc.pdf'])
-
-    const disclosure = await screen.findByRole('button', { name: 'Advanced options' })
-    expect(disclosure).toHaveAttribute('aria-expanded', 'false')
-
-    fireEvent.click(disclosure)
-    expect(disclosure).toHaveAttribute('aria-expanded', 'true')
 
     const group = screen.getByRole('group', { name: 'Compression Level' })
     expect(group).toBeInTheDocument()

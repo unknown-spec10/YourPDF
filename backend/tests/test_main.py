@@ -2,6 +2,7 @@
 import io
 import zipfile
 
+import pytest
 from pypdf import PdfReader, PdfWriter
 from PIL import Image
 
@@ -282,6 +283,327 @@ def test_watermark_shrinks_long_text_to_fit_the_page():
     assert 6.0 <= size < 200
 
 
+def test_watermark_color_palette_matches_frontend():
+    from app.tasks.pdf.annotate import WATERMARK_COLORS
+
+    assert WATERMARK_COLORS == {
+        "red": "#DC2626",
+        "green": "#16A34A",
+        "blue": "#2563EB",
+        "gray": "#808080",
+        "black": "#111111",
+    }
+
+
+def _make_rgba_png_bytes(width: int = 40, height: int = 20) -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    img = Image.new("RGBA", (width, height), (217, 107, 67, 180))
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_watermark_image_png_roundtrip_and_rotated_page(client):
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=595.28, height=841.89)
+    page.rotate(90)
+    source = io.BytesIO()
+    writer.write(source)
+
+    response = client.post(
+        "/api/watermark",
+        files={
+            "file": ("rotated.pdf", source.getvalue(), "application/pdf"),
+            "image": ("logo.png", _make_rgba_png_bytes(), "image/png"),
+        },
+        data={
+            "opacity": "0.35",
+            "rotation": "45",
+            "position": "bottom-right",
+            "tile": "false",
+            "layer": "over",
+            "image_scale": "0.25",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/pdf"
+    out_page = PdfReader(io.BytesIO(response.content)).pages[0]
+    resources = out_page.get("/Resources", {})
+    xobjects = resources.get("/XObject", {}) if hasattr(resources, "get") else {}
+    assert len(xobjects) >= 1, "expected embedded watermark image XObject"
+
+
+def test_watermark_oversized_image_is_downscaled_before_embedding(client):
+    # A 4000x3000 upload must be downscaled to <=2000px per side before the RGBA
+    # conversion/embed, bounding decode memory and output size. The embedded
+    # XObject dimensions are the observable: pymupdf reports the stored raster.
+    pytest.importorskip("pymupdf")
+    import pymupdf
+    from PIL import Image as PILImage
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=595.28, height=841.89)
+    source = io.BytesIO()
+    writer.write(source)
+
+    big = PILImage.new("RGBA", (4000, 3000), (255, 0, 0, 128))
+    img_buf = io.BytesIO()
+    big.save(img_buf, format="PNG")
+
+    response = client.post(
+        "/api/watermark",
+        files={
+            "file": ("plain.pdf", source.getvalue(), "application/pdf"),
+            "image": ("huge-logo.png", img_buf.getvalue(), "image/png"),
+        },
+        data={"opacity": "0.5", "rotation": "0", "image_scale": "0.25"},
+    )
+    assert response.status_code == 200, response.text
+
+    doc = pymupdf.open(stream=response.content, filetype="pdf")
+    try:
+        dims = [(img[2], img[3]) for img in doc[0].get_images(full=True)]
+    finally:
+        doc.close()
+    assert dims, "expected an embedded watermark image"
+    assert all(w <= 2000 and h <= 2000 for w, h in dims), dims
+
+
+def test_watermark_nine_point_placement(client):
+    writer = PdfWriter()
+    writer.add_blank_page(width=595.28, height=841.89)
+    source = io.BytesIO()
+    writer.write(source)
+    pdf_bytes = source.getvalue()
+
+    def _stamp_pos(position: str) -> tuple[float, float]:
+        response = client.post(
+            "/api/watermark",
+            files={"file": ("a4.pdf", pdf_bytes, "application/pdf")},
+            data={
+                "text": "MARK",
+                "rotation": "0",
+                "font_size": "24",
+                "opacity": "1",
+                "position": position,
+            },
+        )
+        assert response.status_code == 200, response.text
+        coords = []
+
+        def visit(text, cm, tm, font_dict, size):
+            if text.strip():
+                coords.append(
+                    (
+                        tm[4] * cm[0] + tm[5] * cm[2] + cm[4],
+                        tm[4] * cm[1] + tm[5] * cm[3] + cm[5],
+                    )
+                )
+
+        PdfReader(io.BytesIO(response.content)).pages[0].extract_text(visitor_text=visit)
+        assert coords, f"missing text for position={position}"
+        return coords[0]
+
+    tl_x, tl_y = _stamp_pos("top-left")
+    c_x, c_y = _stamp_pos("center")
+    br_x, br_y = _stamp_pos("bottom-right")
+
+    assert tl_x < c_x < br_x
+    assert br_y < c_y < tl_y
+
+
+def test_watermark_mosaic_tiling(client):
+    writer = PdfWriter()
+    writer.add_blank_page(width=595.28, height=841.89)
+    source = io.BytesIO()
+    writer.write(source)
+
+    response = client.post(
+        "/api/watermark",
+        files={"file": ("a4.pdf", source.getvalue(), "application/pdf")},
+        data={
+            "text": "TILE",
+            "rotation": "45",
+            "font_size": "24",
+            "opacity": "0.3",
+            "tile": "true",
+        },
+    )
+    assert response.status_code == 200, response.text
+    extracted = PdfReader(io.BytesIO(response.content)).pages[0].extract_text()
+    assert extracted.count("TILE") == 9
+
+
+def test_watermark_layer_below_and_over(client):
+    from reportlab.pdfgen import canvas
+
+    source = io.BytesIO()
+    c = canvas.Canvas(source, pagesize=(595.28, 841.89))
+    c.drawString(100, 400, "ORIGINAL_BODY")
+    c.save()
+    pdf_bytes = source.getvalue()
+
+    below_resp = client.post(
+        "/api/watermark",
+        files={"file": ("doc.pdf", pdf_bytes, "application/pdf")},
+        data={"text": "WATERMARK_BELOW", "rotation": "0", "layer": "below"},
+    )
+    assert below_resp.status_code == 200, below_resp.text
+    below_text = PdfReader(io.BytesIO(below_resp.content)).pages[0].extract_text()
+    assert below_text.index("WATERMARK_BELOW") < below_text.index("ORIGINAL_BODY")
+
+    over_resp = client.post(
+        "/api/watermark",
+        files={"file": ("doc.pdf", pdf_bytes, "application/pdf")},
+        data={"text": "WATERMARK_OVER", "rotation": "0", "layer": "over"},
+    )
+    assert over_resp.status_code == 200, over_resp.text
+    over_text = PdfReader(io.BytesIO(over_resp.content)).pages[0].extract_text()
+    assert over_text.index("ORIGINAL_BODY") < over_text.index("WATERMARK_OVER")
+
+
+def test_watermark_rotated_page_layer_below(client):
+    from reportlab.pdfgen import canvas
+
+    source = io.BytesIO()
+    c = canvas.Canvas(source, pagesize=(595.28, 841.89))
+    c.drawString(100, 400, "ORIGINAL_BODY")
+    c.save()
+
+    reader = PdfReader(io.BytesIO(source.getvalue()))
+    writer = PdfWriter()
+    page = reader.pages[0]
+    page.rotate(90)
+    writer.add_page(page)
+    rotated_buf = io.BytesIO()
+    writer.write(rotated_buf)
+    rotated_bytes = rotated_buf.getvalue()
+
+    below_resp = client.post(
+        "/api/watermark",
+        files={"file": ("rotated.pdf", rotated_bytes, "application/pdf")},
+        data={"text": "WATERMARK_BELOW", "rotation": "0", "layer": "below"},
+    )
+    assert below_resp.status_code == 200, below_resp.text
+    below_text = PdfReader(io.BytesIO(below_resp.content)).pages[0].extract_text()
+    assert below_text.index("WATERMARK_BELOW") < below_text.index("ORIGINAL_BODY")
+
+    over_resp = client.post(
+        "/api/watermark",
+        files={"file": ("rotated.pdf", rotated_bytes, "application/pdf")},
+        data={"text": "WATERMARK_OVER", "rotation": "0", "layer": "over"},
+    )
+    assert over_resp.status_code == 200, over_resp.text
+    over_text = PdfReader(io.BytesIO(over_resp.content)).pages[0].extract_text()
+    assert over_text.index("ORIGINAL_BODY") < over_text.index("WATERMARK_OVER")
+
+
+def test_watermark_image_exif_transpose(client):
+    pytest.importorskip("pymupdf")
+    import pymupdf
+    from PIL import Image as PILImage
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=595.28, height=841.89)
+    source = io.BytesIO()
+    writer.write(source)
+
+    # 120x60 JPEG with EXIF Orientation=6 (90° CW) must embed as 60x120.
+    raw = PILImage.new("RGB", (120, 60), (40, 120, 200))
+    exif = raw.getexif()
+    exif[274] = 6
+    jpg_buf = io.BytesIO()
+    raw.save(jpg_buf, format="JPEG", exif=exif.tobytes())
+
+    response = client.post(
+        "/api/watermark",
+        files={
+            "file": ("plain.pdf", source.getvalue(), "application/pdf"),
+            "image": ("phone-logo.jpg", jpg_buf.getvalue(), "image/jpeg"),
+        },
+        data={"opacity": "0.5", "rotation": "0", "image_scale": "0.25"},
+    )
+    assert response.status_code == 200, response.text
+
+    doc = pymupdf.open(stream=response.content, filetype="pdf")
+    try:
+        dims = [(img[2], img[3]) for img in doc[0].get_images(full=True)]
+    finally:
+        doc.close()
+    assert dims, "expected an embedded watermark image"
+    assert (60, 120) in dims, f"expected EXIF-transposed (60, 120), got {dims}"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        {"text": "   "},
+        {"text": "MARK", "position": "diagonal-weird"},
+        {"text": "MARK", "layer": "middle"},
+        {"text": "MARK", "color": "neon"},
+        {"text": "MARK", "font_size": "8"},
+    ],
+)
+def test_watermark_invalid_parameters_return_400(client, data):
+    response = client.post("/api/watermark", files=_pdf_file(), data=data)
+    assert response.status_code == 400, response.text
+
+
+@pytest.mark.parametrize("bad_scale", ["0.01", "1.5"])
+def test_watermark_invalid_image_scale_returns_400(client, bad_scale):
+    response = client.post(
+        "/api/watermark",
+        files={
+            **_pdf_file(),
+            "image": ("logo.png", _make_rgba_png_bytes(), "image/png"),
+        },
+        data={"image_scale": bad_scale},
+    )
+    assert response.status_code == 400, response.text
+
+
+def test_watermark_mode_scoped_validation_and_image_precedence(client):
+    # Image mode ignores irrelevant text-only fields (color, font_size) and
+    # takes precedence over text when both are provided.
+    img_resp = client.post(
+        "/api/watermark",
+        files={
+            **_pdf_file(),
+            "image": ("logo.png", _make_rgba_png_bytes(), "image/png"),
+        },
+        data={"text": "IGNORED_TEXT", "color": "not-a-color", "font_size": "1"},
+    )
+    assert img_resp.status_code == 200, img_resp.text
+    out_page = PdfReader(io.BytesIO(img_resp.content)).pages[0]
+    assert "IGNORED_TEXT" not in (out_page.extract_text() or "")
+    resources = out_page.get("/Resources", {})
+    xobjects = resources.get("/XObject", {}) if hasattr(resources, "get") else {}
+    assert len(xobjects) >= 1
+
+    # Text mode ignores irrelevant image-only fields (image_scale).
+    txt_resp = client.post(
+        "/api/watermark",
+        files=_pdf_file(),
+        data={"text": "ONLY_TEXT", "image_scale": "99"},
+    )
+    assert txt_resp.status_code == 200, txt_resp.text
+    assert "ONLY_TEXT" in (PdfReader(io.BytesIO(txt_resp.content)).pages[0].extract_text() or "")
+
+
+def test_watermark_invalid_image_extension_returns_400(client):
+    response = client.post(
+        "/api/watermark",
+        files={
+            **_pdf_file(),
+            "image": ("logo.txt", b"not an image", "text/plain"),
+        },
+        data={"layer": "over"},
+    )
+    assert response.status_code == 400, response.text
+
+
 def test_add_page_numbers_roundtrip(client):
     response = client.post(
         "/api/add-page-numbers", files=_pdf_file(), data={"position": "bottom-right"}
@@ -290,6 +612,138 @@ def test_add_page_numbers_roundtrip(client):
     assert response.headers["content-type"] == "application/pdf"
     assert "numbered_doc" in response.headers.get("content-disposition", "")
     assert len(PdfReader(io.BytesIO(response.content)).pages) == 1
+
+
+def test_watermark_caches_overlay_on_uniform_multipage_pdf(client, monkeypatch):
+    from app.tasks.pdf import annotate
+
+    calls = []
+    orig = annotate.create_watermark_pdf
+
+    def spy(*args, **kwargs):
+        calls.append(args[2] if len(args) > 2 else kwargs.get("page_size"))
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(annotate, "create_watermark_pdf", spy)
+
+    response = client.post(
+        "/api/watermark",
+        files=_pdf_file(pages=5),
+        data={"text": "DRAFT", "color": "gray", "opacity": "0.5", "rotation": "0"},
+    )
+    assert response.status_code == 200
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 5
+    for page in reader.pages:
+        assert "DRAFT" in (page.extract_text() or "")
+    assert len(calls) == 1
+
+
+def test_watermark_caches_overlay_per_unique_size_and_rotation(client, monkeypatch):
+    from app.tasks.pdf import annotate
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=595.28, height=841.89)  # disp (595.28, 841.89)
+    writer.add_blank_page(width=612.0, height=792.0)   # disp (612.0, 792.0)
+    writer.add_blank_page(width=595.28, height=841.89)  # cache hit
+    p_rot1 = writer.add_blank_page(width=595.28, height=841.89)
+    p_rot1.rotate(90)  # disp (841.89, 595.28)
+    p_rot2 = writer.add_blank_page(width=595.28, height=841.89)
+    p_rot2.rotate(90)  # cache hit
+    source = io.BytesIO()
+    writer.write(source)
+
+    calls = []
+    orig = annotate.create_watermark_pdf
+
+    def spy(*args, **kwargs):
+        calls.append(args[2] if len(args) > 2 else kwargs.get("page_size"))
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(annotate, "create_watermark_pdf", spy)
+
+    response = client.post(
+        "/api/watermark",
+        files={"file": ("mixed.pdf", source.getvalue(), "application/pdf")},
+        data={"text": "CONFIDENTIAL", "rotation": "0", "opacity": "1"},
+    )
+    assert response.status_code == 200
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 5
+    for page in reader.pages:
+        assert "CONFIDENTIAL" in (page.extract_text() or "")
+    assert len(calls) == 3
+
+
+def test_add_page_numbers_batches_in_memory_without_temp_files(client, monkeypatch):
+    from reportlab.pdfgen import canvas as rl_canvas
+    from app.tasks.pdf import annotate
+
+    canvas_targets = []
+    orig_canvas = rl_canvas.Canvas
+
+    def spy_canvas(filename, *args, **kwargs):
+        canvas_targets.append(filename)
+        return orig_canvas(filename, *args, **kwargs)
+
+    helper_calls = 0
+
+    def spy_helper(*args, **kwargs):
+        nonlocal helper_calls
+        helper_calls += 1
+        raise AssertionError("add_page_numbers_task should not call create_page_number_pdf per page")
+
+    monkeypatch.setattr(rl_canvas, "Canvas", spy_canvas)
+    monkeypatch.setattr(annotate, "create_page_number_pdf", spy_helper)
+
+    response = client.post(
+        "/api/add-page-numbers",
+        files=_pdf_file(pages=5),
+        data={"position": "bottom-center"},
+    )
+    assert response.status_code == 200
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 5
+    for idx, page in enumerate(reader.pages):
+        assert f"Page {idx + 1} of 5" in (page.extract_text() or "")
+    assert helper_calls == 0
+    assert len(canvas_targets) == 1
+    assert isinstance(canvas_targets[0], io.BytesIO)
+
+
+def test_add_page_numbers_mixed_page_sizes(client, monkeypatch):
+    from reportlab.pdfgen import canvas as rl_canvas
+
+    sizes = [(595.28, 841.89), (612.0, 792.0), (841.89, 595.28)]
+    writer = PdfWriter()
+    for w, h in sizes:
+        writer.add_blank_page(width=w, height=h)
+    source = io.BytesIO()
+    writer.write(source)
+
+    canvas_targets = []
+    orig_canvas = rl_canvas.Canvas
+
+    def spy_canvas(filename, *args, **kwargs):
+        canvas_targets.append(filename)
+        return orig_canvas(filename, *args, **kwargs)
+
+    monkeypatch.setattr(rl_canvas, "Canvas", spy_canvas)
+
+    response = client.post(
+        "/api/add-page-numbers",
+        files={"file": ("mixed.pdf", source.getvalue(), "application/pdf")},
+        data={"position": "top-left"},
+    )
+    assert response.status_code == 200
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == len(sizes)
+    for idx, (page, (w, h)) in enumerate(zip(reader.pages, sizes)):
+        assert abs(float(page.mediabox.width) - w) < 0.01
+        assert abs(float(page.mediabox.height) - h) < 0.01
+        assert f"Page {idx + 1} of {len(sizes)}" in (page.extract_text() or "")
+    assert len(canvas_targets) == 1
+    assert isinstance(canvas_targets[0], io.BytesIO)
 
 
 def test_image_invalid_extension(client):

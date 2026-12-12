@@ -5,6 +5,7 @@ import { Type, ZoomIn, ImagePlus, Upload } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ResultCompare from '@/components/compare/ResultCompare'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import FormField from '@/components/tool/FormField'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -16,7 +17,8 @@ import { parsePageSpec } from '@/lib/pageRanges'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
+import { PREVIEW_ZOOM_OVERLAY_CLASS } from '@/components/tool/PreviewTriggerButton'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 type WatermarkMode = 'text' | 'image'
@@ -121,7 +123,7 @@ function buildWatermarkFormData(file: File, args: Omit<WatermarkArgs, 'file'>): 
 }
 
 const watermarkSubmitter = ({ file, ...rest }: WatermarkArgs) =>
-  submitJob('/api/watermark', buildWatermarkFormData(file, rest))
+  submitJob('/api/v1/watermark', buildWatermarkFormData(file, rest))
 
 interface WatermarkOverlayProps {
   mode: WatermarkMode
@@ -281,12 +283,12 @@ export default function WatermarkPage() {
       setNumPages(null)
       return
     }
-    let alive = true
-    void pdfPageCount(file).then((count) => {
-      if (alive && count !== null) setNumPages(count)
+    const controller = new AbortController()
+    void pdfPageCount(file, controller.signal).then((count) => {
+      if (!controller.signal.aborted && count !== null) setNumPages(count)
     })
     return () => {
-      alive = false
+      controller.abort()
     }
   }, [file])
 
@@ -297,6 +299,11 @@ export default function WatermarkPage() {
   const parsedPages = parsePageSpec(pagesTrimmed, numPages ?? undefined)
   const selectedPages = new Set(parsedPages.pages)
   const pagesValid = numPages === null ? true : parsedPages.valid
+  const pagesInvalid = numPages !== null && pagesTrimmed !== '' && !pagesValid
+  const pagesErrorMessage = pagesInvalid
+    ? (parsedPages.error ??
+        `No valid pages selected. Check the range against this file's ${pluralize(numPages, 'page')}.`)
+    : ''
 
   const hasWatermarkContent = mode === 'image' ? Boolean(imageFile) : Boolean(text.trim())
 
@@ -405,7 +412,7 @@ export default function WatermarkPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/watermark',
+          endpoint: '/api/v1/watermark',
           buildFormData: (forFile) =>
             buildWatermarkFormData(forFile, {
               mode,
@@ -671,42 +678,48 @@ export default function WatermarkPage() {
             />
 
             {/* Pages to Stamp */}
-            <FormField
-              label={
-                <>
-                  <span>Pages to stamp</span>
-                  <span className="text-[11px] text-muted font-normal">
-                    {numPages !== null ? formatPages(numPages) : 'e.g. all, 1-3, 1,4'}
-                  </span>
-                </>
-              }
-              labelClassName="flex items-baseline justify-between gap-2 text-xs font-medium text-foreground"
-              hint={
-                <>
-                  e.g., <span className="font-mono text-accent">all</span>,{' '}
-                  <span className="font-mono text-accent">1-3</span>,{' '}
-                  <span className="font-mono text-accent">1,4</span>
-                </>
-              }
-              hintClassName="text-[11px] text-muted leading-relaxed"
-              error={
-                numPages !== null && pagesTrimmed !== '' && !pagesValid
-                  ? (parsedPages.error ??
-                    `No valid pages selected. Check the range against this file's ${pluralize(numPages, 'page')}.`)
-                  : undefined
-              }
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  type="text"
-                  value={pages}
-                  onChange={(e) => setPages(e.target.value)}
-                  placeholder="e.g. all or 1-3, 5"
-                  className="w-full h-9 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-xs font-mono"
-                />
-              )}
-            </FormField>
+            <div className="flex flex-col gap-1.5 min-w-0">
+              <FormField
+                id="watermark-pages"
+                label={
+                  <>
+                    <span>Pages to stamp</span>
+                    <span className="text-[11px] text-muted font-normal">
+                      {numPages !== null ? formatPages(numPages) : 'e.g. all, 1-3, 1,4'}
+                    </span>
+                  </>
+                }
+                labelClassName="flex items-baseline justify-between gap-2 text-xs font-medium text-foreground"
+                hint={
+                  <>
+                    e.g., <span className="font-mono text-accent">all</span>,{' '}
+                    <span className="font-mono text-accent">1-3</span>,{' '}
+                    <span className="font-mono text-accent">1,4</span>
+                  </>
+                }
+                hintClassName="text-[11px] text-muted leading-relaxed"
+                invalid={pagesInvalid}
+                describedBy={pagesInvalid ? 'watermark-pages-error' : undefined}
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="text"
+                    value={pages}
+                    onChange={(e) => setPages(e.target.value)}
+                    placeholder="e.g. all or 1-3, 5"
+                    className="w-full h-9 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-xs font-mono"
+                  />
+                )}
+              </FormField>
+              <LiveStatusRegion
+                id="watermark-pages-error"
+                politeness="polite"
+                visuallyHidden={!pagesInvalid}
+                className={pagesInvalid ? 'text-xs text-danger leading-relaxed' : ''}
+                message={pagesErrorMessage}
+              />
+            </div>
 
             {/* Sliders: Opacity, Rotation, Font Size / Image Size */}
             <div className="flex flex-col gap-3.5 pt-1">
@@ -820,13 +833,18 @@ export default function WatermarkPage() {
           }`,
           aside: previewAside,
           children: (
-            <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
+            <ScrollableRegion
+              variant="pdf"
+              aria-label="Watermark preview"
+              className="flex flex-col items-center"
+            >
               <PdfFirstPage
                 url={fileUrl}
                 title="Watermark Preview Viewport"
-                onClick={() => fileUrl && setIsZoomOpen(true)}
+                buttonAriaLabel="Zoom watermark preview"
+                onClick={fileUrl ? () => setIsZoomOpen(true) : undefined}
                 style={{ containerType: 'inline-size' }}
-                className={`group transition-colors ${fileUrl ? 'cursor-pointer hover:border-accent' : ''}`}
+                className={`transition-colors ${fileUrl ? 'hover:border-accent' : ''}`}
               >
                 {fileUrl && (
                   <>
@@ -844,7 +862,7 @@ export default function WatermarkPage() {
                       layer={layer}
                       paddingClass="p-5"
                     />
-                    <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
+                    <div className={PREVIEW_ZOOM_OVERLAY_CLASS}>
                       <div className="p-2 rounded-full bg-accent text-accent-foreground">
                         <ZoomIn className="h-4 w-4" />
                       </div>
@@ -864,7 +882,7 @@ export default function WatermarkPage() {
                     ? 'Upload a PNG, JPG, or WEBP image to preview the watermark here.'
                     : 'Type watermark text to preview the overlay here.'}
               </p>
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

@@ -88,7 +88,7 @@ describe('Markdown/HTML to PDF workspace', () => {
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
 
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/markdown-to-pdf')
+    expect(endpoint).toBe('/api/v1/markdown-to-pdf')
     expect((form as FormData).get('content')).toContain('# Hello')
     expect((form as FormData).get('page_size')).toBe('A4')
     expect((form as FormData).get('orientation')).toBe('portrait')
@@ -118,7 +118,7 @@ describe('Markdown/HTML to PDF workspace', () => {
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
 
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/html-to-pdf')
+    expect(endpoint).toBe('/api/v1/html-to-pdf')
     expect((form as FormData).get('preset')).toBeNull()
     expect((form as FormData).get('content')).toContain('<h1>Title</h1>')
   })
@@ -173,5 +173,42 @@ describe('Markdown/HTML to PDF workspace', () => {
 
     expect(await screen.findByText(/Content is over the 5 MB limit/)).toBeInTheDocument()
     expect(screen.getByText('Export failed')).toBeInTheDocument()
+  })
+
+  it('omits the top file bar, shows the active filename in the editor header, and clears cleanly', async () => {
+    render(<WebToPdfWorkspace mode="html" />)
+
+    // No top selected-file bar actions (Replace / Remove file)
+    expect(screen.queryByRole('button', { name: 'Replace' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Remove file' })).toBeNull()
+
+    // Default filename pill appears in the editor header
+    expect(screen.getByText('document.html')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Clear editor' })).toBeNull()
+
+    // Loading a .html file updates content and header filename
+    const file = new File(['<h1>Loaded</h1>'], 'report.html', { type: 'text/html' })
+    fireEvent.change(screen.getByLabelText('Load HTML file'), {
+      target: { files: [file] },
+    })
+
+    await waitFor(() =>
+      expect((screen.getByLabelText('HTML source') as HTMLTextAreaElement).value).toBe(
+        '<h1>Loaded</h1>',
+      ),
+    )
+    expect(screen.getByText('report.html')).toBeInTheDocument()
+
+    // Clear button resets editor content and filename
+    fireEvent.click(screen.getByRole('button', { name: 'Clear editor' }))
+    expect((screen.getByLabelText('HTML source') as HTMLTextAreaElement).value).toBe('')
+    expect(screen.getByText('document.html')).toBeInTheDocument()
+  })
+
+  it('does not submit on Enter when the editor is empty', () => {
+    render(<WebToPdfWorkspace mode="html" />)
+
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(mocks.submitJob).not.toHaveBeenCalled()
   })
 })

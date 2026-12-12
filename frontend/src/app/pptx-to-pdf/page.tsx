@@ -12,7 +12,7 @@ import { formatBytes } from '@/lib/format'
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 
 const pptxToPdfSubmitter = (file: File) =>
-  submitJob('/api/office/pptx-to-pdf', buildSingleFileFormData(file))
+  submitJob('/api/v1/office/pptx-to-pdf', buildSingleFileFormData(file))
 
 export default function PptxToPdfPage() {
   const [file, setFile] = useState<File | null>(null)

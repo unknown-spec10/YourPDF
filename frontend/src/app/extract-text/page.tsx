@@ -4,12 +4,13 @@ import { useDeferredValue, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { FileText, Settings, RefreshCw, Copy, Check, Search } from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import FormField from '@/components/tool/FormField'
 import DisclosureSection from '@/components/tool/DisclosureSection'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { stashFile } from '@/lib/handoff'
@@ -17,7 +18,7 @@ import { stashFile } from '@/lib/handoff'
 type ExtractTextArgs = { file: File; export_txt: boolean }
 
 const extractTextSubmitter = ({ file, export_txt }: ExtractTextArgs) =>
-  submitJob('/api/extract-text', buildSingleFileFormData(file, { export_txt }))
+  submitJob('/api/v1/extract-text', buildSingleFileFormData(file, { export_txt }))
 
 const HIGHLIGHT_LIMIT = 200
 const NO_TEXT_SENTINEL = 'No text could be extracted from this document.'
@@ -192,9 +193,13 @@ export default function ExtractTextPage() {
                     : ''}
                 </p>
               )}
-              <div className="h-[min(24rem,55vh)] overflow-y-auto rounded-lg border border-border bg-background p-4 font-mono text-sm leading-relaxed whitespace-pre-wrap break-words select-text selection:bg-accent/30">
+              <ScrollableRegion
+                variant="custom"
+                aria-label="Extracted text"
+                className="h-[min(24rem,55vh)] overflow-y-auto rounded-lg border border-border bg-background p-4 font-mono text-sm leading-relaxed whitespace-pre-wrap break-words select-text selection:bg-accent/30"
+              >
                 {highlighted}
-              </div>
+              </ScrollableRegion>
             </div>
           </div>
         </div>
@@ -227,6 +232,7 @@ export default function ExtractTextPage() {
 
   return (
     <>
+      <LiveStatusRegion politeness="polite" message={copied ? 'Text copied to clipboard' : ''} />
       <ToolShell
         icon={<FileText className="h-5 w-5" />}
         title="Extract Text"
@@ -287,13 +293,12 @@ export default function ExtractTextPage() {
           title: '02 — Source preview',
           aside: 'page 1',
           children: (
-            <div className={PREVIEW_PANE_CLASS}>
-
+            <ScrollableRegion variant="pdf" aria-label="Source document preview">
               <PdfFirstPage url={fileUrl} />
               <p className="mt-2.5 text-center text-xs text-muted">
                 {exportTxt ? 'Output downloads as a .txt file.' : 'Output renders as searchable text after extraction.'}
               </p>
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

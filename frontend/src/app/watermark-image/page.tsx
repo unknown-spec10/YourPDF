@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { Type, Image as ImageIcon } from 'lucide-react'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
@@ -9,12 +9,12 @@ import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
-import { IMAGE_PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 type WatermarkImageArgs = { file: File; text: string; color: string; opacity: number; position: WatermarkPosition }
 
 const watermarkImageSubmitter = ({ file, text, color, opacity, position }: WatermarkImageArgs) =>
-  submitJob('/api/image/watermark', buildSingleFileFormData(file, { text, color, opacity, position }))
+  submitJob('/api/v1/image/watermark', buildSingleFileFormData(file, { text, color, opacity, position }))
 
 type WatermarkPosition = 'center' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'tile'
 
@@ -187,7 +187,11 @@ export default function WatermarkImagePage() {
         title: 'Live preview',
         aside: positionLabel,
         children: (
-          <div className={`${IMAGE_PREVIEW_PANE_CLASS} flex items-center justify-center bg-background rounded-lg border border-border p-3`}>
+          <ScrollableRegion
+            variant="image"
+            aria-label="Watermark image preview"
+            className="flex items-center justify-center bg-background rounded-lg border border-border p-3"
+          >
             {imgSrc ? (
               <div className="relative inline-block max-w-full min-w-0">
                 <img
@@ -224,7 +228,7 @@ export default function WatermarkImagePage() {
                 <span>Loading preview…</span>
               </div>
             )}
-          </div>
+          </ScrollableRegion>
         ),
       }}
     />

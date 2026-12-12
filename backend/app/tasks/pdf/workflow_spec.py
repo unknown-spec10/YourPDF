@@ -24,6 +24,8 @@ MAX_STEPS_JSON = 20_000
 
 TOOLS = {
     "merge",
+    "split_range",
+    "organize",
     "compress",
     "rotate",
     "watermark",
@@ -103,6 +105,18 @@ def _normalize_step(step: Any, index: int) -> dict:
     if tool == "merge":
         _reject_unknown(options, set(), tool)
         return {"tool": tool, "options": {}}
+
+    if tool == "split_range":
+        _reject_unknown(options, {"pages"}, tool)
+        pages = _string(options.get("pages"), "split_range.pages", maximum=200)
+        return {"tool": tool, "options": {"pages": pages}}
+
+    if tool == "organize":
+        _reject_unknown(options, {"page_order"}, tool)
+        page_order = _string(
+            options.get("page_order"), "organize.page_order", maximum=500
+        )
+        return {"tool": tool, "options": {"page_order": page_order}}
 
     if tool == "compress":
         _reject_unknown(options, {"level", "target_kb"}, tool)

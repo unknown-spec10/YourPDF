@@ -82,7 +82,7 @@ describe('PDF to Word scan cleanup', () => {
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/pdf-to-docx')
+    expect(endpoint).toBe('/api/v1/pdf-to-docx')
     expect((form as FormData).get('preprocess')).toBe('true')
     expect(await screen.findByText('Download Word File')).toBeInTheDocument()
   })

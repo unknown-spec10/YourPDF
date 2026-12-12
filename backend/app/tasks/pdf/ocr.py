@@ -7,6 +7,7 @@ page count; the router names the download.
 
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import uuid
@@ -387,7 +388,15 @@ def preprocess_ocr_task(
         else:
             enhanced_artifact = getattr(enhanced, "artifact", None)
             if enhanced_artifact is not None and os.path.exists(enhanced_artifact.path):
-                ocr_source = enhanced_artifact.path
+                # Copy out of the worker's work dir before OCR: ocr_pdf_task writes
+                # its output beside its input, and the finally below deletes the
+                # enhanced artifact's work dir — which would take the OCR output
+                # with it before the router can stream it (empty 200 in smoke).
+                enhanced_path = os.path.join(
+                    os.path.dirname(resolved), f"enhanced_{uuid.uuid4()}.pdf"
+                )
+                shutil.copyfile(enhanced_artifact.path, enhanced_path)
+                ocr_source = enhanced_path
             else:
                 enhanced_path = os.path.join(
                     os.path.dirname(resolved), f"enhanced_{uuid.uuid4()}.pdf"

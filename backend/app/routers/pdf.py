@@ -1,4 +1,5 @@
 """PDF route handlers (synchronous in-request processing)."""
+import json
 import logging
 
 from fastapi import APIRouter, Request, UploadFile, File, Form
@@ -16,7 +17,7 @@ from app.limits import (
     WEB_CONTENT_MAX_MB,
 )
 from app.pdf_security import protect_pdf_bytes, unlock_pdf_bytes
-from app.tasks.common import FileArtifact, output_filename
+from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
 from app.tasks import (
     compress_pdf_task,
     merge_pdfs_task,
@@ -40,6 +41,9 @@ from app.tasks import (
     preprocess_ocr_task,
     pdf_to_markdown_task,
     sign_pdf_task,
+    MAX_SIGN_ASSETS,
+    validate_page_number_options,
+    validate_sign_placements,
     workflow_task,
 )
 from app.tasks.pdf.markdown.warnings import notice_for
@@ -665,59 +669,153 @@ def organize_pdf(
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
+WATERMARK_POSITIONS = {
+    "top-left",
+    "top-center",
+    "top-right",
+    "middle-left",
+    "center",
+    "middle-right",
+    "bottom-left",
+    "bottom-center",
+    "bottom-right",
+}
+
+
 @router.post("/watermark")
 def watermark_pdf(
     file: UploadFile = File(...),
-    text: str = Form(...),
+    text: str | None = Form(None),
+    image: UploadFile | None = File(None),
     color: str = Form("gray"),
     opacity: float = Form(0.3),
     rotation: int = Form(45),
     font_size: int = Form(48),
-    pages: str = Form("all")
+    pages: str = Form("all"),
+    position: str = Form("center"),
+    tile: bool = Form(False),
+    layer: str = Form("over"),
+    image_scale: float = Form(0.25),
 ):
+    """Apply a text or image watermark to selected PDF pages.
+
+    Either ``text`` or ``image`` must be provided. When both are supplied,
+    ``image`` takes precedence over ``text`` (``color`` and ``font_size`` apply
+    only in text mode; ``image_scale`` applies only in image mode).
+    """
     validate_pdf_upload(file)
 
-    if not text.strip():
-        raise InvalidRequest("Watermark text cannot be empty.")
+    clean_text = (text or "").strip()
+    has_image = image is not None and bool(image.filename)
+    if has_image:
+        validate_file_size(image, 5)
+        validate_extension(
+            image.filename,
+            (".png", ".jpg", ".jpeg", ".webp"),
+            "Only PNG, JPG, JPEG, and WEBP watermark images are supported.",
+        )
+        validate_image_content(image)
+        validate_total_size([file, image])
+    elif not clean_text:
+        raise InvalidRequest("Provide either watermark text or a watermark image.")
+
     validate_opacity(opacity)
+    if rotation < -360 or rotation > 360:
+        raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees.")
     validate_choice(
-        color.lower(),
-        {"red", "green", "blue", "gray", "black"},
-        "Invalid color. Choose red, green, blue, gray or black.",
+        position,
+        WATERMARK_POSITIONS,
+        "Invalid watermark position.",
     )
-    if rotation < 0 or rotation > 359:
-        raise InvalidRequest("Invalid rotation angle. Must be between 0 and 359 degrees.")
-    if font_size < 12 or font_size > 200:
-        raise InvalidRequest("Invalid font size. Must be between 12 and 200.")
+    validate_choice(
+        layer,
+        {"over", "below"},
+        "Invalid watermark layer. Choose 'over' or 'below'.",
+    )
+    if has_image:
+        if not (0.05 <= image_scale <= 1.0):
+            raise InvalidRequest("Invalid image scale. Must be between 0.05 and 1.0.")
+    else:
+        validate_choice(
+            color.lower(),
+            {"red", "green", "blue", "gray", "black"},
+            "Invalid color. Choose red, green, blue, gray or black.",
+        )
+        if font_size < 12 or font_size > 200:
+            raise InvalidRequest("Invalid font size. Must be between 12 and 200.")
 
     relative_path = save_upload_file(file, ".pdf")
+    image_relative_path = None
+    if has_image:
+        _, image_relative_path = save_uploaded_image(image, "watermark")
 
-    artifact = watermark_pdf_task(relative_path, text, color, opacity, rotation, font_size, pages, original_filename=file.filename)
+    artifact = watermark_pdf_task(
+        relative_path,
+        clean_text,
+        color,
+        opacity,
+        rotation,
+        font_size,
+        pages,
+        original_filename=file.filename,
+        image_path=image_relative_path,
+        position=position,
+        tile=tile,
+        layer=layer,
+        image_scale=image_scale,
+    )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
 @router.post("/add-page-numbers")
 def add_page_numbers(
     file: UploadFile = File(...),
-    position: str = Form("bottom-center")
+    position: str = Form("bottom-center"),
+    pages: str = Form("all"),
+    skip_first: int = Form(0),
+    start_number: int = Form(1),
+    format_template: str = Form("Page {n} of {total}"),
+    font_name: str = Form("Helvetica"),
+    font_size: int = Form(10),
+    color: str = Form("gray"),
+    margin: float = Form(36.0),
 ):
     validate_pdf_upload(file)
-    validate_choice(
-        position,
-        {"bottom-left", "bottom-center", "bottom-right", "top-left", "top-center", "top-right"},
-        "Invalid page number position.",
+    color_key, template = validate_page_number_options(
+        position=position,
+        skip_first=skip_first,
+        start_number=start_number,
+        format_template=format_template,
+        font_name=font_name,
+        font_size=font_size,
+        color=color,
+        margin=margin,
     )
 
     relative_path = save_upload_file(file, ".pdf")
 
-    artifact = add_page_numbers_task(relative_path, position, original_filename=file.filename)
+    artifact = add_page_numbers_task(
+        relative_path,
+        position=position,
+        pages=pages,
+        skip_first=skip_first,
+        start_number=start_number,
+        format_template=template,
+        font_name=font_name,
+        font_size=font_size,
+        color=color_key,
+        margin=margin,
+        original_filename=file.filename,
+    )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
 @router.post("/sign")
 def sign_pdf(
     file: UploadFile = File(...),
-    signature: UploadFile = File(...),
+    signature: UploadFile | None = File(None),
+    assets: list[UploadFile] | None = File(None),
+    placements: str | None = Form(None),
     pages: str = Form("all"),
     cx: float = Form(50.0),
     cy: float = Form(50.0),
@@ -729,6 +827,67 @@ def sign_pdf(
     date_position: str = Form("below"),
 ):
     validate_pdf_upload(file)
+
+    if placements is not None and placements.strip() != "":
+        if signature is not None:
+            # Defined precedence: exactly one signing mode per request. Silently
+            # ignoring the legacy signature (and excluding it from the total-size
+            # check) was the previous behavior.
+            raise InvalidRequest(
+                "Send either the legacy signature image or a placements manifest, not both."
+            )
+        if len(placements) > 262_144:
+            raise InvalidRequest("Placements manifest is too large.")
+        try:
+            raw_placements = json.loads(placements)
+        except json.JSONDecodeError:
+            raise InvalidRequest("Invalid placements JSON.")
+
+        asset_files = list(assets or [])
+        if len(asset_files) > MAX_SIGN_ASSETS:
+            raise InvalidRequest(
+                f"Too many signature assets ({len(asset_files)}). Maximum is {MAX_SIGN_ASSETS}."
+            )
+
+        for asset in asset_files:
+            validate_file_size(asset, 5)
+            validate_extension(
+                asset.filename or "",
+                (".png", ".jpg", ".jpeg"),
+                "Only PNG, JPG, and JPEG signature images are supported.",
+            )
+            validate_image_content(asset)
+
+        # Enforce the 30 MB aggregate limit across the PDF and every uploaded image asset.
+        validate_total_size([file, *asset_files])
+
+        validated_placements = validate_sign_placements(
+            raw_placements, asset_count=len(asset_files)
+        )
+
+        relative_path = save_upload_file(file, ".pdf")
+        saved_asset_paths: list[str] = []
+        try:
+            for asset in asset_files:
+                _, asset_rel = save_uploaded_image(asset, "sign")
+                saved_asset_paths.append(asset_rel)
+        except Exception:
+            cleanup_paths(
+                resolve_path(relative_path),
+                *[resolve_path(p) for p in saved_asset_paths],
+            )
+            raise
+
+        artifact = sign_pdf_task(
+            relative_path,
+            original_filename=file.filename,
+            placements=validated_placements,
+            asset_paths=saved_asset_paths,
+        )
+        return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+    if signature is None:
+        raise InvalidRequest("A signature image or placements manifest is required.")
 
     validate_file_size(signature, 5)
     validate_extension(

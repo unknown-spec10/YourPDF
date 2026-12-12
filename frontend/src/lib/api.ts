@@ -1,4 +1,4 @@
-import { loadPdfjs } from '@/lib/pdfjsLoader'
+import { loadPdfjs } from '@/lib/pdfjs'
 
 // Same-origin by default: the service serves this export and the API from one container, so an
 // empty base URL means "this origin" and no CORS applies. NEXT_PUBLIC_API_URL exists only for a

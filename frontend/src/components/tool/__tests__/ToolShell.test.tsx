@@ -21,6 +21,14 @@ vi.mock('@/lib/handoff', () => ({
 
 import ToolShell from '../ToolShell'
 
+// Shared defaults for describes that don't set their own: takeFile must
+// resolve (mount effect chains .then on it) and stash/clear must not throw.
+beforeEach(() => {
+  mocks.takeFile.mockResolvedValue(null)
+  mocks.stashFile.mockResolvedValue(undefined)
+  mocks.clearHandoff.mockResolvedValue(undefined)
+})
+
 function pdfResponse(name = 'compressed_doc.pdf') {
   return {
     ok: true,
@@ -171,6 +179,44 @@ describe('ToolShell batch mode', () => {
     resolveFirst(pdfResponse())
     await waitFor(() => expect(addMoreBtn).not.toBeDisabled())
   })
+
+  it('enables Resume after cancelling a batch and completes the queue', async () => {
+    let cancelFirstRun = true
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        if (cancelFirstRun) {
+          return new Promise((_resolve, reject) => {
+            const signal = init?.signal as AbortSignal
+            signal.addEventListener('abort', () => {
+              reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+            })
+          })
+        }
+        return Promise.resolve(pdfResponse())
+      }),
+    )
+    renderShell()
+
+    dropFiles(makeFiles(2))
+    expect(await screen.findByText('doc-1.pdf')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' })
+    fireEvent.click(cancelBtn)
+
+    expect(await screen.findByText('2 cancelled')).toBeTruthy()
+    expect(screen.getByRole('status')).toHaveTextContent('0 of 2 files complete, 2 cancelled.')
+    const resumeBtn = screen.getByRole('button', { name: 'Resume 2 files' })
+    expect(resumeBtn).not.toBeDisabled()
+
+    cancelFirstRun = false
+    fireEvent.click(resumeBtn)
+
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+    expect(screen.getByRole('button', { name: 'Download All (.zip)' })).toBeTruthy()
+  })
 })
 
 describe('ToolShell result screen', () => {
@@ -253,7 +299,7 @@ describe('ToolShell result screen', () => {
     expect(clickSpy).toHaveBeenCalled()
     expect(createdLinks.at(-1)?.download).toBe('q4_board_deck-final.pdf')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign' }))
     await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledTimes(1))
     const [targetRoute, stashedFile] = mocks.stashFile.mock.calls[0] as [string, File]
     expect(targetRoute).toBe('/sign')
@@ -277,14 +323,15 @@ describe('ToolShell result screen', () => {
 
     // Recommended quick-chain buttons (Compress excluded as current route):
     // Redact, Protect, Page Numbers, Sign — Watermark is in More tools now.
-    expect(screen.getByRole('button', { name: 'Sign PDF' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Protect PDF' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'True Redact' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Add Page Numbers' })).toBeInTheDocument()
+    // (Keeper #59 ChainBar shows the short labels, not full tool names.)
+    expect(screen.getByRole('button', { name: 'Sign' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Protect' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Redact' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Page Numbers' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Watermark PDF' })).toBeNull()
 
     // Open More tools popover
-    fireEvent.click(screen.getByRole('button', { name: 'More tools' }))
+    fireEvent.click(screen.getByRole('button', { name: /More tools/ }))
     expect(screen.getByText('Organize')).toBeInTheDocument()
     expect(screen.getByText('Convert')).toBeInTheDocument()
     expect(screen.getByText('Security')).toBeInTheDocument()
@@ -298,7 +345,7 @@ describe('ToolShell result screen', () => {
     expect(screen.queryByRole('button', { name: 'Compress PDF' })).toBeNull()
 
     // Search filters tools
-    const searchInput = screen.getByRole('textbox', { name: 'Search compatible tools' })
+    const searchInput = screen.getByRole('searchbox', { name: 'Search PDF tools' })
     fireEvent.change(searchInput, { target: { value: 'OCR' } })
     expect(screen.getByRole('button', { name: 'OCR PDF' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Split PDF' })).toBeNull()
@@ -346,11 +393,11 @@ describe('ToolShell result screen', () => {
     fireEvent.keyDown(filenameInput, { key: 'Escape' })
     expect(onReset).not.toHaveBeenCalled()
 
-    fireEvent.click(screen.getByRole('button', { name: 'More tools' }))
-    const searchInput = screen.getByRole('textbox', { name: 'Search compatible tools' })
+    fireEvent.click(screen.getByRole('button', { name: /More tools/ }))
+    const searchInput = screen.getByRole('searchbox', { name: 'Search PDF tools' })
     fireEvent.keyDown(searchInput, { key: 'Escape' })
     expect(onReset).not.toHaveBeenCalled()
-    expect(screen.queryByRole('textbox', { name: 'Search compatible tools' })).toBeNull()
+    expect(screen.queryByRole('searchbox', { name: 'Search PDF tools' })).toBeNull()
   })
 })
 
@@ -581,3 +628,136 @@ describe('ToolShell keyboard shortcuts', () => {
     expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('ToolShell preview error boundaries', () => {
+  it('isolates a preview crash while keeping settings and submit controls functional, and resets on Retry preview', () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const onSubmit = vi.fn()
+    let shouldCrash = true
+
+    function CrashingPreview() {
+      if (shouldCrash) {
+        throw new Error('pdfjs-dist malformed xref crash')
+      }
+      return <div data-testid="recovered-pdf-canvas">Page 1 rendered</div>
+    }
+
+    try {
+      renderShell({
+        file: new File(['%PDF-1.4'], 'broken.pdf', { type: 'application/pdf' }),
+        onSubmit,
+        settings: <div data-testid="compression-settings">Compression settings</div>,
+        preview: {
+          title: '02 — First page preview',
+          aside: 'Page 1',
+          children: <CrashingPreview />,
+        },
+      })
+
+      expect(screen.getByText('broken.pdf')).toBeInTheDocument()
+      expect(screen.getByTestId('compression-settings')).toBeInTheDocument()
+
+      const alert = screen.getByRole('alert')
+      expect(alert).toBeInTheDocument()
+      expect(screen.getByText('Preview could not render')).toBeInTheDocument()
+      expect(screen.getByText(/Click Compress PDF on the left to continue without preview/i)).toBeInTheDocument()
+      expect(alert).not.toHaveTextContent('malformed xref')
+
+      const submitBtn = screen.getByRole('button', { name: 'Compress PDF' })
+      expect(submitBtn).toBeEnabled()
+      fireEvent.click(submitBtn)
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+
+      shouldCrash = false
+      fireEvent.click(screen.getByRole('button', { name: /retry preview/i }))
+      expect(screen.getByTestId('recovered-pdf-canvas')).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).toBeNull()
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
+  })
+
+  it('automatically resets the preview boundary when the selected file is replaced', () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    function PreviewByName({ name }: { name: string }) {
+      if (name === 'malformed.pdf') {
+        throw new Error('broken stream')
+      }
+      return <div data-testid="healthy-pdf-preview">Preview for {name}</div>
+    }
+
+    const firstFile = new File(['%PDF-1.4'], 'malformed.pdf', { type: 'application/pdf' })
+    const secondFile = new File(['%PDF-1.4'], 'valid.pdf', { type: 'application/pdf' })
+
+    try {
+      const { rerender } = renderShell({
+        file: firstFile,
+        preview: {
+          title: '02 — First page preview',
+          children: <PreviewByName name={firstFile.name} />,
+        },
+      })
+
+      expect(screen.getByText('Preview could not render')).toBeInTheDocument()
+
+      rerender(
+        <ToolShell
+          icon={<span />}
+          title="Compress PDF"
+          subtitle="Reduce size"
+          file={secondFile}
+          onFileAccepted={vi.fn()}
+          onReset={vi.fn()}
+          job={baseJob}
+          onSubmit={vi.fn()}
+          submitLabel="Compress PDF"
+          busyMessage="Compressing..."
+          doneTitle="Done"
+          doneBody="Ready"
+          downloadLabel="Download PDF"
+          errorTitle="Failed"
+          preview={{
+            title: '02 — First page preview',
+            children: <PreviewByName name={secondFile.name} />,
+          }}
+        />,
+      )
+
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByTestId('healthy-pdf-preview')).toHaveTextContent('Preview for valid.pdf')
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
+  })
+
+  it('isolates doneCompare crashes without losing the Download PDF action', () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    function CrashingCompare(): never {
+      throw new Error('comparison canvas boom')
+    }
+
+    try {
+      renderShell({
+        file: new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' }),
+        job: {
+          ...baseJob,
+          isDone: true,
+          downloadUrl: 'blob:compressed-report',
+          fileName: 'compressed_report.pdf',
+          resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+        },
+        doneCompare: <CrashingCompare />,
+      })
+
+      expect(screen.getByText('Comparison preview could not render')).toBeInTheDocument()
+      const downloadLink = screen.getByRole('link', { name: /download pdf/i })
+      expect(downloadLink).toHaveAttribute('href', 'blob:compressed-report')
+      expect(screen.getByRole('button', { name: /start over/i })).toBeInTheDocument()
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
+  })
+})
+

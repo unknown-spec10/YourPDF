@@ -253,6 +253,7 @@ export function BatchItemRow({
 export function BatchToolbar({
   summary,
   isRunning,
+  isZipping = false,
   canStart,
   disabledReason,
   zipStem,
@@ -266,6 +267,7 @@ export function BatchToolbar({
 }: {
   summary: BatchSummary
   isRunning: boolean
+  isZipping?: boolean
   canStart: boolean
   disabledReason?: ReactNode
   zipStem?: string
@@ -280,6 +282,17 @@ export function BatchToolbar({
   const completed = summary.done + summary.failed
   const remaining = summary.total - completed
   const hasRerunnable = summary.total > summary.queued + summary.processing
+  const runnable = summary.queued + summary.cancelled
+  const statusLabel =
+    summary.processing > 0
+      ? `${summary.processing} processing`
+      : summary.cancelled > 0
+        ? `${summary.cancelled} cancelled`
+        : `${remaining} remaining`
+  const actionLabel =
+    runnable === 0
+      ? 'Process'
+      : `${summary.cancelled > 0 ? 'Resume' : 'Process'} ${runnable} file${runnable === 1 ? '' : 's'}`
 
   return (
     <div className="rounded-xl border border-card-border bg-surface p-3 shadow-sm">
@@ -290,7 +303,7 @@ export function BatchToolbar({
               {completed} / {summary.total} completed
             </p>
             <span className="font-mono text-[10px] tabular-nums text-muted">
-              {summary.processing > 0 ? `${summary.processing} processing` : `${remaining} remaining`}
+              {statusLabel}
             </span>
           </div>
           <progress
@@ -301,7 +314,8 @@ export function BatchToolbar({
           />
           <p className="sr-only" role="status" aria-live="polite">
             {summary.done} of {summary.total} files complete
-            {summary.failed ? `, ${summary.failed} failed` : ''}.
+            {summary.failed ? `, ${summary.failed} failed` : ''}
+            {summary.cancelled ? `, ${summary.cancelled} cancelled` : ''}.
           </p>
         </div>
 
@@ -318,11 +332,11 @@ export function BatchToolbar({
             <button
               type="button"
               onClick={onStart}
-              disabled={!canStart || summary.queued === 0}
+              disabled={!canStart || runnable === 0}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[11px] font-semibold text-accent-foreground hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
             >
               <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              {summary.queued > 0 ? `Process ${summary.queued} file${summary.queued === 1 ? '' : 's'}` : 'Process'}
+              {actionLabel}
             </button>
           )}
 
@@ -369,10 +383,16 @@ export function BatchToolbar({
               <button
                 type="button"
                 onClick={onDownloadAll}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent/40 bg-accent-subtle px-2.5 text-[11px] font-semibold text-accent hover:bg-surface-2 cursor-pointer"
+                disabled={isZipping}
+                aria-busy={isZipping}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent/40 bg-accent-subtle px-2.5 text-[11px] font-semibold text-accent hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
-                <FileArchive className="h-3.5 w-3.5" aria-hidden="true" />
-                Download All (.zip)
+                {isZipping ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <FileArchive className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {isZipping ? 'Creating ZIP...' : 'Download All (.zip)'}
               </button>
             </div>
           ) : null}

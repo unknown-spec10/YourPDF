@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
+  CHAIN_TARGETS,
   HOMEPAGE_SUITES,
   IMAGE_TOOLS,
   OFFICE_TOOLS,
@@ -102,6 +103,19 @@ describe('tool catalog', () => {
     // BMP is only offered to Convert Image
     const bmpTools = getChainableTools({ mimeType: 'image/bmp', fileName: 'photo.bmp' }).all
     expect(bmpTools.map((t) => t.href)).toEqual(['/convert-image'])
+  })
+
+  it('chain targets cover all 18 PDF-accepting tools and exclude non-PDF inputs', () => {
+    const hrefs = new Set(CHAIN_TARGETS.map((target) => target.href))
+
+    expect(CHAIN_TARGETS).toHaveLength(18)
+    expect(hrefs.has('/images-to-pdf')).toBe(false)
+    expect(hrefs.has('/markdown-to-pdf')).toBe(false)
+    expect(hrefs.has('/html-to-pdf')).toBe(false)
+    expect(hrefs.has('/docx-to-pdf')).toBe(false)
+    expect(hrefs.has('/sign')).toBe(true)
+    expect(hrefs.has('/redact')).toBe(true)
+    expect(hrefs.has('/workflows')).toBe(true)
   })
 
   it('every tool has explicit suite matching its catalog list and non-empty keywords', () => {

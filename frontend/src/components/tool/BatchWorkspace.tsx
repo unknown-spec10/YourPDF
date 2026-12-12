@@ -55,6 +55,7 @@ export default function BatchWorkspace({
       <BatchToolbar
         summary={batchJob.summary}
         isRunning={batchJob.isRunning}
+        isZipping={batchJob.isZipping}
         canStart={!submitDisabled}
         disabledReason={
           submitDisabled

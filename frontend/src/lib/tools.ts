@@ -62,6 +62,8 @@ export interface Tool {
   acceptedMimeTypes?: readonly string[]
   /** Lower number = higher priority in the quick-chain bar (1 = highest). */
   chainPriority?: number
+  /** Whether the tool accepts a PDF file as input (used to derive post-result chaining targets). */
+  acceptsPdf?: boolean
 }
 
 const STANDARD_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp'] as const
@@ -97,6 +99,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: Layers,
     accepts: ['pdf'],
     chainPriority: 13,
+    acceptsPdf: true,
   },
   {
     name: 'Custom Workflows',
@@ -108,6 +111,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: Workflow,
     accepts: ['pdf'],
     chainPriority: 17,
+    acceptsPdf: true,
   },
   {
     name: 'Split PDF',
@@ -119,6 +123,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: Scissors,
     accepts: ['pdf'],
     chainPriority: 7,
+    acceptsPdf: true,
   },
   {
     name: 'Compress PDF',
@@ -130,6 +135,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: FileSpreadsheet,
     accepts: ['pdf'],
     chainPriority: 1,
+    acceptsPdf: true,
   },
   {
     name: 'PDF to Images',
@@ -141,6 +147,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: ImageIcon,
     accepts: ['pdf'],
     chainPriority: 12,
+    acceptsPdf: true,
   },
   {
     name: 'Images to PDF',
@@ -153,6 +160,7 @@ export const PDF_TOOLS: Tool[] = [
     accepts: ['image'],
     acceptedMimeTypes: IMAGES_TO_PDF_MIMES,
     chainPriority: 4,
+    acceptsPdf: false,
   },
   {
     name: 'Extract Text',
@@ -164,6 +172,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: FileText,
     accepts: ['pdf'],
     chainPriority: 18,
+    acceptsPdf: true,
   },
   {
     name: 'PDF to Markdown',
@@ -175,6 +184,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: FileText,
     accepts: ['pdf'],
     chainPriority: 14,
+    acceptsPdf: true,
   },
   {
     name: 'Compare PDF',
@@ -186,6 +196,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: GitCompareArrows,
     accepts: ['pdf'],
     chainPriority: 16,
+    acceptsPdf: true,
   },
   {
     name: 'Markdown to PDF',
@@ -196,6 +207,7 @@ export const PDF_TOOLS: Tool[] = [
     keywords: ['md', 'gfm', 'print', 'export'],
     icon: FileCode2,
     accepts: [],
+    acceptsPdf: false,
   },
   {
     name: 'HTML to PDF',
@@ -206,6 +218,7 @@ export const PDF_TOOLS: Tool[] = [
     keywords: ['webpage', 'css', 'web', 'print', 'export'],
     icon: Globe,
     accepts: [],
+    acceptsPdf: false,
   },
   {
     name: 'PDF to Word',
@@ -217,6 +230,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: FileText,
     accepts: ['pdf'],
     chainPriority: 11,
+    acceptsPdf: true,
   },
   {
     name: 'True Redact',
@@ -228,6 +242,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: Highlighter,
     accepts: ['pdf'],
     chainPriority: 2,
+    acceptsPdf: true,
   },
   {
     name: 'Protect PDF',
@@ -239,6 +254,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: Lock,
     accepts: ['pdf'],
     chainPriority: 3,
+    acceptsPdf: true,
   },
   {
     name: 'Unlock PDF',
@@ -250,6 +266,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: Unlock,
     accepts: ['pdf'],
     chainPriority: 15,
+    acceptsPdf: true,
   },
   {
     name: 'Rotate PDF',
@@ -261,6 +278,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: RotateCw,
     accepts: ['pdf'],
     chainPriority: 9,
+    acceptsPdf: true,
   },
   {
     name: 'Organize PDF',
@@ -272,6 +290,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: Grid,
     accepts: ['pdf'],
     chainPriority: 8,
+    acceptsPdf: true,
   },
   {
     name: 'Watermark PDF',
@@ -283,6 +302,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: Type,
     accepts: ['pdf'],
     chainPriority: 6,
+    acceptsPdf: true,
   },
   {
     name: 'Add Page Numbers',
@@ -294,6 +314,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: Hash,
     accepts: ['pdf'],
     chainPriority: 4,
+    acceptsPdf: true,
   },
   {
     name: 'OCR PDF',
@@ -305,6 +326,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: Eye,
     accepts: ['pdf'],
     chainPriority: 10,
+    acceptsPdf: true,
   },
   {
     name: 'Sign PDF',
@@ -316,6 +338,7 @@ export const PDF_TOOLS: Tool[] = [
     icon: PenLine,
     accepts: ['pdf'],
     chainPriority: 5,
+    acceptsPdf: true,
   },
 ]
 
@@ -465,8 +488,6 @@ export const OFFICE_TOOLS: Tool[] = [
 
 /** Flat view over the three sections — the single list code should iterate. */
 export const TOOLS: Tool[] = [...PDF_TOOLS, ...IMAGE_TOOLS, ...OFFICE_TOOLS]
-
-export const TOOL_COUNT = TOOLS.length
 
 export interface ToolSection {
   tone: ToolTone
@@ -619,21 +640,21 @@ const SHORT_CHAIN_LABELS: Record<string, string> = {
 /**
  * The "continue with this file" chain offered after a PDF result.
  *
- * Derived directly from `PDF_TOOLS` via `accepts`, so every PDF-accepting tool is reachable
- * and any removed route is caught by the catalog test. Kept alongside
- * `getChainableTools` (the MIME/category-aware resolver) because earlier callers
- * (#59's ChainBar) import this shape — deleting it breaks them at compile time.
+ * Derived directly from `PDF_TOOLS` via `acceptsPdf`, so every PDF-accepting tool is reachable
+ * and any removed route is caught by the catalog test.
  */
-export const CHAIN_TARGETS: ChainTarget[] = PDF_TOOLS.filter((tool) =>
-  tool.accepts.includes('pdf'),
-).map((tool) => ({
-  label: SHORT_CHAIN_LABELS[tool.href] ?? tool.name,
-  name: tool.name,
-  href: tool.href,
-  tone: tool.tone,
-  description: tool.description,
-  icon: tool.icon,
-}))
+export const CHAIN_TARGETS: ChainTarget[] = PDF_TOOLS.filter((tool) => tool.acceptsPdf).map(
+  (tool) => ({
+    label: SHORT_CHAIN_LABELS[tool.href] ?? tool.name,
+    name: tool.name,
+    href: tool.href,
+    tone: tool.tone,
+    description: tool.description,
+    icon: tool.icon,
+  }),
+)
+
+export const TOOL_COUNT = TOOLS.length
 
 function pickTools(catalog: Tool[], hrefs: readonly string[]): Tool[] {
   const byHref = new Map(catalog.map((tool) => [tool.href, tool]))

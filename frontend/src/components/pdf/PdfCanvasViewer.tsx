@@ -9,7 +9,8 @@ import {
   type RenderTask,
 } from 'pdfjs-dist'
 import 'pdfjs-dist/web/pdf_viewer.css'
-import '@/lib/pdfjs'
+import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { createCenteredNormalizedRect } from './CanvasPositionControls'
 import { usePdfDocument } from './usePdfDocument'
 
@@ -31,6 +32,7 @@ interface PdfCanvasViewerProps {
   onDrawBox?: (pageIndex: number, rect: NormalizedRect) => void
   onTextSelection?: (pageIndex: number, rects: NormalizedRect[]) => void
   onDocumentLoaded?: (pageCount: number) => void
+  ariaLabel?: string
   registerCommitTextSelection?: (commit: (() => boolean) | null) => void
   className?: string
 }
@@ -133,20 +135,8 @@ export function PdfPageCanvas({
       if (!canvas || !container) return
 
       setSize({ width: viewport.width, height: viewport.height })
-      const outputScale = window.devicePixelRatio || 1
-      canvas.width = Math.floor(viewport.width * outputScale)
-      canvas.height = Math.floor(viewport.height * outputScale)
-      canvas.style.width = `${viewport.width}px`
-      canvas.style.height = `${viewport.height}px`
-      const context = canvas.getContext('2d')
-      if (!context) return
-
-      renderTask = page.render({
-        canvas,
-        canvasContext: context,
-        viewport,
-        transform: outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined,
-      })
+      renderTask = renderPdfPageToCanvas(page, canvas, viewport)
+      if (!renderTask) return
       await renderTask.promise
       if (cancelled) return
 
@@ -163,7 +153,7 @@ export function PdfPageCanvas({
     }
 
     render().catch((error) => {
-      if ((error as { name?: string })?.name !== 'RenderingCancelledException') {
+      if (!isRenderCancelledError(error)) {
         console.error('PDF page render failed', error)
       }
     })
@@ -316,10 +306,13 @@ export default function PdfCanvasViewer({
   onDrawBox,
   onTextSelection,
   onDocumentLoaded,
+  ariaLabel,
   registerCommitTextSelection,
   className = '',
 }: PdfCanvasViewerProps) {
   const { doc, pageCount, error, loading } = usePdfDocument(file, onDocumentLoaded)
+  const regionLabel =
+    ariaLabel ?? (file.name ? `PDF document viewer: ${file.name}` : 'PDF document viewer')
   const pageCommittersRef = useRef(new Map<number, () => boolean>())
 
   const handleRegisterPageCommit = useCallback(
@@ -352,7 +345,11 @@ export default function PdfCanvasViewer({
   }
 
   return (
-    <div className={`relative min-h-[280px] min-w-0 overflow-x-auto ${className}`}>
+    <ScrollableRegion
+      variant="custom"
+      aria-label={regionLabel}
+      className={`relative min-h-[280px] min-w-0 overflow-x-auto ${className}`}
+    >
       {onZoomChange && (
         <div className="sticky top-2 z-30 mb-2 flex justify-end gap-1">
           <button
@@ -401,6 +398,6 @@ export default function PdfCanvasViewer({
             onRegisterCommitTextSelection={handleRegisterPageCommit}
           />
         ))}
-    </div>
+    </ScrollableRegion>
   )
 }

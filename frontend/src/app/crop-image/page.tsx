@@ -10,7 +10,7 @@ import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
-import { IMAGE_PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 import 'react-image-crop/dist/ReactCrop.css'
 import './crop-image.css'
@@ -418,7 +418,11 @@ export default function CropImagePage() {
             ? `${pixelRect.width} × ${pixelRect.height} px`
             : '—',
         children: (
-          <div className={`${IMAGE_PREVIEW_PANE_CLASS} flex justify-center items-start bg-background rounded-lg border border-border p-4`}>
+          <ScrollableRegion
+            variant="image"
+            aria-label="Image crop preview"
+            className="flex justify-center items-start bg-background rounded-lg border border-border p-4"
+          >
             {imgSrc ? (
               <ReactCrop
                 crop={crop}
@@ -441,7 +445,7 @@ export default function CropImagePage() {
                 <span>Loading preview…</span>
               </div>
             )}
-          </div>
+          </ScrollableRegion>
         ),
       }}
     />

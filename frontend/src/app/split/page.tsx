@@ -10,9 +10,9 @@ import { buildSingleFileFormData, pdfPageCount, submitJob } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import {
-  PREVIEW_PANE_CLASS,
   PREVIEW_TILE_LIMIT,
   PreviewOverflowTile,
+  ScrollableRegion,
 } from '@/components/tool/PreviewPane'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { formatPages, pluralize } from '@/lib/format'
@@ -1265,9 +1265,9 @@ export default function SplitPage() {
           title: 'Result preview',
           aside: previewAside,
           children: (
-            <div ref={previewPaneRef} className={PREVIEW_PANE_CLASS}>
+            <ScrollableRegion ref={previewPaneRef} variant="pdf" aria-label="Split result preview">
               {renderPreviewContent()}
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

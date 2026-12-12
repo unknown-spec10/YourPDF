@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 
 import DropZone from '@/components/DropZone'
+import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
 import ProgressBar from '@/components/ProgressBar'
 import AlertBanner from '@/components/tool/AlertBanner'
@@ -29,6 +30,7 @@ import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
 import { formatBytes } from '@/lib/format'
 import { buildEditedFileName, outputFileName, splitFileName } from '@/lib/filenames'
+import { blobToFile, handoffResultFile } from '@/lib/chainHandoff'
 import { clearHandoff, stashFile, takeFile } from '@/lib/handoff'
 import {
   MAX_BATCH_FILES,
@@ -264,7 +266,6 @@ export default function ToolShell({
   const overBudget = exceedsUploadBudget(selected)
   const isWorkspace = hasFiles && !batchMode && !isDone && !isError && !isSubmitting
   const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
-
   const fileKey = `${downloadUrl ?? ''}|${fileName ?? ''}`
   const { stem: defaultStem, extension } = useMemo(
     () =>
@@ -281,6 +282,14 @@ export default function ToolShell({
     [currentStem, extension, defaultStem],
   )
 
+  const fileResetKey = useMemo(
+    () => selected.map((item) => `${item.name}:${item.size}:${item.lastModified}`).join('|'),
+    [selected],
+  )
+  const previewResetKeys = useMemo(
+    () => (isMulti ? [route, fileResetKey] : [route, file, fileResetKey]),
+    [route, isMulti, file, fileResetKey],
+  )
   const reset = useCallback(() => {
     batchJob.reset()
     setShareStatus(null)
@@ -408,15 +417,8 @@ export default function ToolShell({
     )
   }, [])
 
-  const asFile = (): File | null => {
-    if (!resultBlob) return null
-    return new File([resultBlob], resolvedFileName, {
-      type: resultBlob.type || 'application/pdf',
-    })
-  }
-
   const shareResult = async () => {
-    const file = asFile()
+    const file = blobToFile(resultBlob, fileName)
     if (!file) return
     setShareStatus(null)
     try {
@@ -436,12 +438,22 @@ export default function ToolShell({
   // Chaining re-uses the same IndexedDB handoff as drag-to-card: stash the result for the next
   // route, then navigate. The next tool opens with the file already loaded.
   const chainTo = async (target: string) => {
-    const file = asFile()
-    if (!file || file.size > MAX_FILE_SIZE_BYTES) return
     setChainBusy(target)
+    setShareStatus(null)
     try {
-      await stashFile(target, file)
-      router.push(target)
+      const handed = await handoffResultFile(target, resultBlob, resolvedFileName, (href) =>
+        router.push(href),
+      )
+      if (!handed) {
+        setShareStatus(
+          'This result is too large for another tool (30 MB limit) — download it and open it there manually.',
+        )
+      }
+    } catch {
+      // IndexedDB quota/unavailable: surface instead of failing silently.
+      setShareStatus(
+        'Could not prepare this result for the next tool — download it and open it there manually.',
+      )
     } finally {
       setChainBusy(null)
     }
@@ -697,7 +709,21 @@ export default function ToolShell({
 
             {workspace ? (
               <div className="flex min-w-0 flex-col gap-4">
-                {workspace}
+                {/* Coarse boundary by necessity: `workspace` is an opaque node
+                    (editor chrome + preview together), so a crash here replaces
+                    the whole workspace, Export controls included. Tools whose
+                    workspace mixes editor and preview must add their own inner
+                    boundary around the preview (WebToPdfWorkspace does) for
+                    finer isolation; render-errors only — async pdf.js failures
+                    surface via load state, not this boundary. */}
+                <ErrorBoundary
+                  resetKeys={previewResetKeys}
+                  fallbackTitle="Workspace preview could not render"
+                  fallbackDescription="This document could not be previewed in your browser."
+                  fallbackNote="Try retrying the preview or replacing the file above."
+                >
+                  {workspace}
+                </ErrorBoundary>
               </div>
             ) : (
             /* Settings + preview */
@@ -736,7 +762,20 @@ export default function ToolShell({
                       </span>
                     )}
                   </div>
-                  <div className="p-3 sm:p-4">{preview.children}</div>
+                  <div className="p-3 sm:p-4">
+                    <ErrorBoundary
+                      resetKeys={previewResetKeys}
+                      fallbackTitle="Preview could not render"
+                      fallbackDescription="This PDF could not be previewed in your browser, but your file is still ready to process."
+                      fallbackNote={
+                        submitLabel
+                          ? `Click ${submitLabel} on the left to continue without preview.`
+                          : 'Server processing still works without a browser preview.'
+                      }
+                    >
+                      {preview.children}
+                    </ErrorBoundary>
+                  </div>
                 </div>
               )}
             </div>
@@ -768,7 +807,16 @@ export default function ToolShell({
             )}
 
             {isDone && doneContent && doneCompare && (
-              <div className="mt-1 w-full max-w-4xl min-w-0">{doneCompare}</div>
+              <div className="mt-1 w-full max-w-4xl min-w-0">
+                <ErrorBoundary
+                  resetKeys={[route, downloadUrl, fileResetKey]}
+                  fallbackTitle="Comparison preview could not render"
+                  fallbackDescription="The before-and-after preview could not render in your browser."
+                  fallbackNote="Your processed result is still ready above."
+                >
+                  {doneCompare}
+                </ErrorBoundary>
+              </div>
             )}
 
             {isDone && !doneContent && downloadUrl && (
@@ -776,7 +824,16 @@ export default function ToolShell({
                 <div className="mb-1 flex h-14 w-14 items-center justify-center rounded-full border border-success/20 bg-success-subtle text-success">
                   <Check className="h-7 w-7" aria-hidden="true" />
                 </div>
-                {doneMedia}
+                {doneMedia && (
+                  <ErrorBoundary
+                    resetKeys={[route, downloadUrl, fileResetKey]}
+                    fallbackTitle="Preview could not render"
+                    fallbackDescription="The result preview could not render in your browser."
+                    fallbackNote="Your processed file is still ready to download below."
+                  >
+                    {doneMedia}
+                  </ErrorBoundary>
+                )}
                 <div className="min-w-0">
                   <h2 className="text-2xl font-bold">{doneTitle}</h2>
                   <p className="text-sm text-muted mt-1">{doneBody}</p>
@@ -787,7 +844,16 @@ export default function ToolShell({
                   )}
                 </div>
                 {doneCompare && (
-                  <div className="w-full max-w-4xl min-w-0">{doneCompare}</div>
+                  <div className="w-full max-w-4xl min-w-0">
+                    <ErrorBoundary
+                      resetKeys={[route, downloadUrl, fileResetKey]}
+                      fallbackTitle="Comparison preview could not render"
+                      fallbackDescription="The before-and-after preview could not render in your browser."
+                      fallbackNote="Your processed file is still ready to download below."
+                    >
+                      {doneCompare}
+                    </ErrorBoundary>
+                  </div>
                 )}
                 <div className="w-full max-w-md mt-1">
                   <label className="sr-only" htmlFor="output-filename-input">

@@ -146,7 +146,7 @@ describe('OrganizePage visual organizer', () => {
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
     const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
-    expect(endpoint).toBe('/api/organize')
+    expect(endpoint).toBe('/api/v1/organize')
     const submittedPlan = JSON.parse(String(formData.get('plan')))
     expect(submittedPlan).toEqual([
       { file: 0, page: 2, rotation: 0 },

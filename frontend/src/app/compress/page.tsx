@@ -22,7 +22,7 @@ type CompressArgs = { file: File; quality?: string; targetKb?: number }
 
 const compressSubmitter = ({ file, quality, targetKb }: CompressArgs) =>
   submitJob(
-    '/api/compress',
+    '/api/v1/compress',
     buildSingleFileFormData(
       file,
       targetKb !== undefined ? { target_kb: targetKb } : { quality: quality ?? 'medium' },
@@ -84,7 +84,7 @@ export default function CompressPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/compress',
+          endpoint: '/api/v1/compress',
           buildFormData: (forFile) =>
             buildSingleFileFormData(
               forFile,

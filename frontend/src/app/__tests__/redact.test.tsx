@@ -130,7 +130,7 @@ describe('Redact page', () => {
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
 
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/redact/apply')
+    expect(endpoint).toBe('/api/v1/redact/apply')
     const redactions = JSON.parse((form as FormData).get('redactions') as string)
     expect(redactions).toEqual([{ page: 0, x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.2 }])
     expect((form as FormData).get('strip_metadata')).toBe('true')

@@ -473,7 +473,7 @@ export default function RotatePage() {
                         applyCustomAngleValue(Math.max(-45, Math.min(45, parsed)))
                       }}
                       aria-label="Custom rotation angle in degrees (clockwise)"
-                      className="w-16 px-2 py-1 text-right text-xs font-mono tabular-nums rounded-md border border-border bg-background text-foreground focus:outline-none focus:border-accent"
+                      className="w-16 px-2 py-1 text-right text-xs font-mono tabular-nums rounded-md border border-input-border bg-background text-foreground focus:outline-none focus:border-accent"
                     />
                     <span className="text-xs text-muted shrink-0">° clockwise</span>
                   </div>

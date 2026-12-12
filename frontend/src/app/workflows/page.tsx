@@ -143,7 +143,7 @@ function StepOptions({
             aria-label="Step compression mode"
             value={isTarget ? 'target' : 'level'}
             onChange={(event) => onChange('__compress_mode', event.target.value)}
-            className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
           >
             <option value="level">Quality preset</option>
             <option value="target">Target size</option>
@@ -159,7 +159,7 @@ function StepOptions({
               max={TARGET_KB_MAX}
               value={step.options.target_kb === undefined ? '' : String(step.options.target_kb)}
               onChange={(event) => onChange('target_kb', event.target.value)}
-              className="h-8 w-24 rounded-md border border-border bg-background px-2 text-xs text-foreground tabular-nums"
+              className="h-8 w-24 rounded-md border border-input-border bg-background px-2 text-xs text-foreground tabular-nums"
             />
           </label>
         ) : (
@@ -169,7 +169,7 @@ function StepOptions({
               aria-label="Step compression level"
               value={String(step.options.level ?? 'medium')}
               onChange={(event) => onChange('level', event.target.value)}
-              className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+              className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
             >
               <option value="low">Low</option>
               <option value="medium">Medium</option>
@@ -189,7 +189,7 @@ function StepOptions({
           aria-label="Step rotation angle"
           value={String(step.options.angle ?? 90)}
           onChange={(event) => onChange('angle', Number(event.target.value))}
-          className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+          className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
         >
           <option value="90">90°</option>
           <option value="180">180°</option>
@@ -207,7 +207,7 @@ function StepOptions({
           value={String(step.options.text ?? '')}
           onChange={(event) => onChange('text', event.target.value)}
           placeholder="Watermark text"
-          className="h-8 rounded-md border border-border bg-background px-2 text-xs"
+          className="h-8 rounded-md border border-input-border bg-background px-2 text-xs"
         />
         <div className="grid grid-cols-2 gap-1.5">
           <label className="flex items-center gap-1.5 text-[10px] text-muted">
@@ -219,7 +219,7 @@ function StepOptions({
               step={0.05}
               value={Number(step.options.opacity ?? 0.3)}
               onChange={(event) => onChange('opacity', Number(event.target.value))}
-              className="h-7 w-full rounded-md border border-border bg-background px-1.5 text-xs"
+              className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs"
             />
           </label>
           <input
@@ -227,7 +227,7 @@ function StepOptions({
             value={String(step.options.pages ?? 'all')}
             onChange={(event) => onChange('pages', event.target.value)}
             placeholder="pages: all"
-            className="h-7 rounded-md border border-border bg-background px-1.5 text-[10px]"
+            className="h-7 rounded-md border border-input-border bg-background px-1.5 text-[10px]"
           />
         </div>
       </div>
@@ -242,7 +242,7 @@ function StepOptions({
           aria-label="Page number position"
           value={String(step.options.position ?? 'bottom-center')}
           onChange={(event) => onChange('position', event.target.value)}
-          className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+          className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
         >
           {PAGE_NUMBER_POSITIONS.map(([value, label]) => (
             <option key={value} value={value}>
@@ -276,7 +276,7 @@ function StepOptions({
             aria-label="Workflow OCR mode"
             value={String(step.options.ocr_mode ?? 'skip')}
             onChange={(event) => onChange('ocr_mode', event.target.value)}
-            className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
           >
             {OCR_MODE_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
@@ -318,7 +318,7 @@ function StepOptions({
         value={String(step.options.password ?? '')}
         onChange={(event) => onChange('password', event.target.value)}
         placeholder="Enter when running"
-        className="h-8 rounded-md border border-border bg-background px-2 text-xs"
+        className="h-8 rounded-md border border-input-border bg-background px-2 text-xs"
       />
     </label>
   )
@@ -754,7 +754,7 @@ export default function WorkflowsPage() {
           if (event.target.value) addStep(event.target.value as WorkflowTool)
           event.target.value = ''
         }}
-        className="mt-2 h-9 w-full rounded-lg border border-border bg-background px-2 text-xs disabled:opacity-50"
+        className="mt-2 h-9 w-full rounded-lg border border-input-border bg-background px-2 text-xs disabled:opacity-50"
       >
         <option value="">Add a step…</option>
         {ADD_ORDER.map((tool) => (
@@ -777,7 +777,7 @@ export default function WorkflowsPage() {
           value={name}
           onChange={(event) => setName(event.target.value)}
           placeholder="Name this workflow"
-          className="h-9 rounded-lg border border-border bg-background px-2.5 text-xs"
+          className="h-9 rounded-lg border border-input-border bg-background px-2.5 text-xs"
         />
         <div className="grid grid-cols-2 gap-1.5">
           <button

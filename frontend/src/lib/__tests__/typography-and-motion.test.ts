@@ -30,6 +30,7 @@ describe('self-hosted typography and reduced-motion guards', () => {
     expect(layout).toContain('--font-geist-mono')
     expect(layout).toMatch(/inter\.variable/)
     expect(layout).toMatch(/geistMono\.variable/)
+    expect(layout).toMatch(/const geistMono = localFont\(\{[\s\S]*?preload:\s*false[\s\S]*?\}\)/)
   })
 
   it('wires font CSS variables ahead of system fallbacks and retains Inter stylistic alternates', () => {

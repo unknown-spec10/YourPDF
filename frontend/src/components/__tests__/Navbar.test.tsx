@@ -54,4 +54,15 @@ describe('Navbar accessibility attributes', () => {
     expect(menuButton).toHaveAttribute('aria-expanded', 'false')
     expect(document.activeElement).toBe(menuButton)
   })
+
+  it('defers both theme lockup images with lazy loading and async decoding', () => {
+    render(<Navbar />)
+
+    const lockups = screen.getAllByAltText('YourPDF')
+    expect(lockups).toHaveLength(2)
+    for (const img of lockups) {
+      expect(img).toHaveAttribute('loading', 'lazy')
+      expect(img).toHaveAttribute('decoding', 'async')
+    }
+  })
 })

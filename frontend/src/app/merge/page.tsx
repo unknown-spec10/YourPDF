@@ -55,6 +55,24 @@ export default function MergePage() {
   const [zoom, setZoom] = useState<ZoomTarget | null>(null)
   const keyCounter = useRef(0)
   const blockCounter = useRef(0)
+  const countControllersRef = useRef<Map<string, AbortController>>(new Map())
+
+  const abortPageCount = (key: string) => {
+    const controller = countControllersRef.current.get(key)
+    if (controller) {
+      controller.abort()
+      countControllersRef.current.delete(key)
+    }
+  }
+
+  const abortAllPageCounts = () => {
+    for (const controller of countControllersRef.current.values()) {
+      controller.abort()
+    }
+    countControllersRef.current.clear()
+  }
+
+  useEffect(() => () => abortAllPageCounts(), [])
 
   const {
     isSubmitting,
@@ -68,8 +86,14 @@ export default function MergePage() {
   } = useFileJob<MergeArgs>(mergeSubmitter)
 
   const fetchPageCount = (file: File, key: string) => {
-    void pdfPageCount(file).then((count) => {
-      if (count !== null) {
+    abortPageCount(key)
+    const controller = new AbortController()
+    countControllersRef.current.set(key, controller)
+    void pdfPageCount(file, controller.signal).then((count) => {
+      if (countControllersRef.current.get(key) === controller) {
+        countControllersRef.current.delete(key)
+      }
+      if (!controller.signal.aborted && count !== null) {
         setPageCounts((prev) => (prev[key] !== undefined ? prev : { ...prev, [key]: count }))
       }
     })
@@ -97,6 +121,7 @@ export default function MergePage() {
     setFiles((prev) => prev.filter((_, i) => i !== index))
     setFileKeys((prev) => prev.filter((_, i) => i !== index))
     if (key !== undefined) {
+      abortPageCount(key)
       setBlocks((prev) => prev.filter((b) => b.fileKey !== key))
       setPageCounts((prev) => {
         if (!(key in prev)) return prev
@@ -193,6 +218,7 @@ export default function MergePage() {
         setFiles((prev) => prev.filter((_, i) => i !== fileIndex))
         setFileKeys((prev) => prev.filter((_, i) => i !== fileIndex))
         if (key !== undefined) {
+          abortPageCount(key)
           setPageCounts((prev) => {
             if (!(key in prev)) return prev
             const copy = { ...prev }
@@ -301,6 +327,7 @@ export default function MergePage() {
   }
 
   const handleReset = () => {
+    abortAllPageCounts()
     // Clearing the file list is enough: the URL map follows it and revokes the rest.
     setFiles([])
     setFileKeys([])

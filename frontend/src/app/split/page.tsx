@@ -134,11 +134,11 @@ export default function SplitPage() {
       setPageCountLoading(false)
       return
     }
-    let alive = true
+    const controller = new AbortController()
     setPageCountLoading(true)
     setNumPages(null)
-    void pdfPageCount(file).then((count) => {
-      if (!alive) return
+    void pdfPageCount(file, controller.signal).then((count) => {
+      if (controller.signal.aborted) return
       setPageCountLoading(false)
       if (count !== null) {
         setNumPages(count)
@@ -146,7 +146,7 @@ export default function SplitPage() {
       }
     })
     return () => {
-      alive = false
+      controller.abort()
     }
   }, [file])
 

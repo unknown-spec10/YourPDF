@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Image as ImageIcon, Settings } from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
@@ -38,20 +38,27 @@ export default function PdfToImagesPage() {
     await job.submit({ file, format, dpi, pages: pages.trim() || 'all' })
   }
 
-  /**
-   * Page count is fetched only when the user actually touches the range control: calling
-   * /api/pdf-info re-uploads the file, so the common "all pages" path pays nothing.
-   */
-  const loadPageCount = async () => {
-    if (!file || pageCount !== null || countingPages) return
-    setCountingPages(true)
-    try {
-      const count = await pdfPageCount(file)
-      if (count !== null) setPageCount(count)
-    } finally {
+  // Page count is read locally with pdfjs-dist (falling back to /api/v1/pdf-info only on error).
+  useEffect(() => {
+    if (!file) {
+      setPageCount(null)
       setCountingPages(false)
+      return
     }
-  }
+    const controller = new AbortController()
+    setPageCount(null)
+    setCountingPages(true)
+    void pdfPageCount(file, controller.signal)
+      .then((count) => {
+        if (!controller.signal.aborted && count !== null) setPageCount(count)
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setCountingPages(false)
+      })
+    return () => {
+      controller.abort()
+    }
+  }, [file])
 
   const overBudget = pages.trim().toLowerCase() === 'all' && pageCount !== null && pageCount > MAX_RENDER_PAGES
 
@@ -135,7 +142,6 @@ export default function PdfToImagesPage() {
                   type="text"
                   value={pages}
                   onChange={(event) => setPages(event.target.value)}
-                  onFocus={() => void loadPageCount()}
                   placeholder="all"
                   aria-label="Pages to render"
                   className="h-10 w-full rounded-lg border border-input-border bg-transparent px-3 font-mono text-[13px] outline-none transition-colors focus:border-accent"

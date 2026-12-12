@@ -1,7 +1,6 @@
 'use client'
 
 import Link from 'next/link'
-import { motion } from 'framer-motion'
 import {
   ArrowRight,
   ChevronRight,
@@ -19,42 +18,22 @@ export default function Home() {
     <div className="mx-auto w-full max-w-6xl px-5 py-14 sm:px-6 md:py-24">
       {/* 1. Hero Section */}
       <section className="mb-20 flex flex-col items-center text-center md:mb-28">
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45 }}
-          className="mb-6 inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3.5 py-1.5 text-[13px] font-medium text-muted"
-        >
+        <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3.5 py-1.5 text-[13px] font-medium text-muted">
           <span className="h-1.5 w-1.5 rounded-full bg-success" />
           <span>Privacy-first · Open source</span>
-        </motion.div>
+        </div>
 
-        <motion.h1
-          initial={{ opacity: 0, y: 14 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.06 }}
-          className="max-w-3xl text-4xl leading-[1.05] font-extrabold tracking-tight text-foreground sm:text-5xl md:text-6xl"
-        >
+        <h1 className="max-w-3xl text-4xl leading-[1.05] font-extrabold tracking-tight text-foreground sm:text-5xl md:text-6xl">
           Your PDF tools.
           <br />
           <span className="text-muted">Private by default.</span>
-        </motion.h1>
+        </h1>
 
-        <motion.p
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.5, delay: 0.14 }}
-          className="mt-5 max-w-xl text-base leading-relaxed text-muted md:text-lg"
-        >
+        <p className="mt-5 max-w-xl text-base leading-relaxed text-muted md:text-lg">
           No account. No subscription. No trackers. Files are processed on our servers and hard-deleted the moment your task finishes.
-        </motion.p>
+        </p>
 
-        <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.2 }}
-          className="mt-8 flex w-full flex-col gap-3 sm:w-auto sm:flex-row"
-        >
+        <div className="mt-8 flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
           <Link
             href="/tools"
             className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-accent px-6 text-sm font-semibold text-accent-foreground shadow-md transition-all duration-150 hover:bg-accent-hover active:scale-[0.98]"
@@ -68,7 +47,7 @@ export default function Home() {
           >
             How it works
           </Link>
-        </motion.div>
+        </div>
       </section>
 
       {/* 2. Categorized Features Showcase */}

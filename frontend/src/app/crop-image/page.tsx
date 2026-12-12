@@ -17,7 +17,7 @@ import 'react-image-crop/dist/ReactCrop.css'
 type CropImageArgs = { file: File; x: number; y: number; width: number; height: number }
 
 const cropImageSubmitter = ({ file, x, y, width, height }: CropImageArgs) =>
-  submitJob('/api/image/crop', buildSingleFileFormData(file, { x, y, width, height }))
+  submitJob('/api/v1/image/crop', buildSingleFileFormData(file, { x, y, width, height }))
 
 export default function CropImagePage() {
   const [file, setFile] = useState<File | null>(null)

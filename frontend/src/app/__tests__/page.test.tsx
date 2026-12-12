@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
 import { HOMEPAGE_SUITES } from '@/lib/tools'
 import Home from '../page'
@@ -30,4 +31,12 @@ test('renders catalog-driven suite cards with clickable tool links and suite dee
 
   const workflowsLink = screen.getByRole('link', { name: /Open Workflows/i })
   expect(workflowsLink).toHaveAttribute('href', '/workflows')
+})
+
+test('renders initial SSR markup without inline opacity:0', () => {
+  const html = renderToStaticMarkup(<Home />)
+  expect(html).toContain('Your PDF tools.')
+  expect(html).toContain('Get started')
+  expect(html).toContain('Complete toolkit for every workflow')
+  expect(html).not.toMatch(/style="[^"]*opacity\s*:\s*0(?:[;\s"]|$)/i)
 })

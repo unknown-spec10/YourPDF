@@ -151,7 +151,7 @@ describe('Sign PDF multi-field workspace', () => {
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
 
     const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
-    expect(endpoint).toBe('/api/sign')
+    expect(endpoint).toBe('/api/v1/sign')
     const placements = JSON.parse(String(formData.get('placements')))
     expect(placements).toHaveLength(2)
     expect(placements[0].type).toBe('signature')

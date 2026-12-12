@@ -91,7 +91,7 @@ describe('Split PDF workspace', () => {
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/split')
+    expect(endpoint).toBe('/api/v1/split')
     expect(form.get('mode')).toBe('ranges')
     expect(form.get('merge_ranges')).toBe('false')
     expect(JSON.parse(String(form.get('ranges_json')))).toEqual([

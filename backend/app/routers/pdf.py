@@ -16,7 +16,7 @@ from app.limits import (
     WEB_CONTENT_MAX_MB,
 )
 from app.pdf_security import protect_pdf_bytes, unlock_pdf_bytes
-from app.tasks.common import output_filename
+from app.tasks.common import FileArtifact, output_filename
 from app.tasks import (
     compress_pdf_task,
     merge_pdfs_task,
@@ -69,11 +69,18 @@ from app.validation import (
     validate_pdf_pair,
     validate_pdf_upload,
 )
-from app.pdf_signatures import signature_headers, signature_headers_bytes
+from app.pdf_signatures import signature_headers_bytes, signature_headers_for
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _artifact_sig_headers(artifact: object) -> dict[str, str]:
+    metadata = getattr(artifact, "metadata", None)
+    if isinstance(metadata, dict):
+        return signature_headers_for(bool(metadata.get("signatures_invalidated")))
+    return {}
 
 
 @router.post("/redact/detect-pii")
@@ -124,9 +131,6 @@ def redact_apply(
     validate_pdf_upload(file)
 
     relative_path = save_upload_file(file, ".pdf")
-    # Computed before the task runs (it deletes its input in a finally block); path-based, so
-    # the 30 MB upload is not held in RAM across the worker call.
-    sig_headers = signature_headers(relative_path)
     result = apply_redaction_task(
         relative_path,
         redactions=parsed_redactions,
@@ -134,8 +138,8 @@ def redact_apply(
         fill_color=fill_color,
         original_filename=file.filename,
     )
-    headers = dict(sig_headers)
-    return file_response(result.data, result.download_name, headers=headers)
+    headers = signature_headers_for(result.signatures_invalidated)
+    return file_response(result.output, result.download_name, headers=headers)
 
 
 @router.post("/compare/text")
@@ -192,7 +196,7 @@ def compare_visual(
     # `X-Changed-Percent` is exposed globally by `main.py`'s CORS config; a per-response copy
     # was a no-op that implied the global list was not authoritative.
     headers = {"X-Changed-Percent": f"{result.changed_percent:.2f}"}
-    return file_response(result.data, result.download_name, headers=headers)
+    return file_response(result.output, result.download_name, headers=headers)
 
 
 _WEB_CONTENT_EXTENSIONS = (".md", ".markdown", ".txt", ".html", ".htm")
@@ -257,7 +261,7 @@ def markdown_to_pdf(
         allow_remote_images=allow_remote_images,
         original_filename=original_filename,
     )
-    return file_response(result.data, result.download_name)
+    return file_response(result.output, result.download_name)
 
 
 @router.post("/html-to-pdf")
@@ -278,7 +282,7 @@ def html_to_pdf(
         allow_remote_images=allow_remote_images,
         original_filename=original_filename,
     )
-    return file_response(result.data, result.download_name)
+    return file_response(result.output, result.download_name)
 
 
 @router.post("/workflow/run")
@@ -302,7 +306,7 @@ def run_workflow(
         steps=normalized_steps,
         original_filename=files[0].filename if files else None,
     )
-    return file_response(result.data, result.download_name)
+    return file_response(result.output, result.download_name)
 
 
 @router.post("/compress")
@@ -327,15 +331,13 @@ def compress_pdf(
 
     relative_path = save_upload_file(file, ".pdf")
 
-    # Computed before the task runs: the task deletes its input in a finally block.
-
-    sig_headers = signature_headers(relative_path)
     result = compress_pdf_task(
         relative_path,
         quality,
         original_filename=file.filename,
         target_kb=target_kb,
     )
+    sig_headers = signature_headers_for(result.signatures_invalidated)
     # Notice precedence: when the bytes handed back are a rewrite of a signed input, the
     # signature advisory outranks the compression notice (a TARGET_NOT_REACHED rewrite really
     # did invalidate the signature). When the original is returned unchanged the compression
@@ -354,7 +356,7 @@ def compress_pdf(
                 "X-Compression-Strategy": result.strategy or "",
             }
         )
-    return file_response(result.data, result.download_name, headers=headers)
+    return file_response(result.output, result.download_name, headers=headers)
 
 
 @router.post("/merge")
@@ -375,13 +377,10 @@ def merge_pdfs(
 
     saved_paths = save_multi_upload(files, ".pdf")
 
-    # Computed before the task runs: the task deletes its input in a finally block.
-
-    sig_headers = signature_headers(saved_paths)
-    data, download_name = merge_pdfs_task(
+    artifact = merge_pdfs_task(
         saved_paths, original_filename=files[0].filename, plan=plan
     )
-    return file_response(data, download_name, headers=sig_headers)
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
 @router.post("/split")
@@ -402,11 +401,8 @@ def split_pdf(
 
     relative_path = save_upload_file(file, ".pdf")
 
-    # Computed before the task runs: the task deletes its input in a finally block.
-
-    sig_headers = signature_headers(relative_path)
-    data, download_name = split_pdf_task(relative_path, mode, pages_spec, original_filename=file.filename)
-    return file_response(data, download_name, headers=sig_headers)
+    artifact = split_pdf_task(relative_path, mode, pages_spec, original_filename=file.filename)
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
 @router.post("/pdf-to-images")
@@ -423,10 +419,10 @@ def pdf_to_images(
 
     validate_dpi(dpi)
     relative_path = save_upload_file(file, ".pdf")
-    data, download_name = pdf_to_images_task(
+    artifact = pdf_to_images_task(
         relative_path, format, dpi, original_filename=file.filename, pages=pages
     )
-    return file_response(data, download_name)
+    return file_response(artifact)
 
 
 @router.post("/images-to-pdf")
@@ -445,8 +441,8 @@ def images_to_pdf(
         validate_image_content(file)
 
     saved_paths = save_multi_upload(files, preserve_extension=True, error_prefix="Failed to save image uploads")
-    data, download_name = images_to_pdf_task(saved_paths, original_filename=files[0].filename)
-    return file_response(data, download_name)
+    artifact = images_to_pdf_task(saved_paths, original_filename=files[0].filename)
+    return file_response(artifact)
 
 
 @router.post("/extract-text")
@@ -491,9 +487,10 @@ def pdf_to_markdown(
             headers[notices.CODE_HEADER] = result.warnings[0]
 
     if result.content_type == "application/zip":
-        if not isinstance(result.data, bytes):
+        output = result.output
+        if not isinstance(output, (bytes, FileArtifact)):
             raise DomainError("This job did not produce a downloadable file.")
-        return file_response(result.data, result.download_name, headers=headers)
+        return file_response(output, result.download_name, headers=headers)
 
     payload = {
         "markdown": result.markdown or "",
@@ -539,7 +536,7 @@ def pdf_to_docx(
         headers[notices.NOTICE_HEADER] = result.notice
         if result.ocr_applied:
             headers[notices.CODE_HEADER] = notices.OCR_APPLIED
-    return file_response(result.data, result.download_name, headers=headers)
+    return file_response(result.output, result.download_name, headers=headers)
 
 
 @router.post("/docx-to-pdf")
@@ -551,8 +548,8 @@ def docx_to_pdf(
     validate_office_content(file, "docx")
 
     relative_path = save_upload_file(file, ".docx")
-    data, download_name = docx_to_pdf_task(relative_path, original_filename=file.filename)
-    return file_response(data, download_name)
+    artifact = docx_to_pdf_task(relative_path, original_filename=file.filename)
+    return file_response(artifact)
 
 
 @router.post("/protect")
@@ -638,11 +635,8 @@ def rotate_pdf(
 
     relative_path = save_upload_file(file, ".pdf")
 
-    # Computed before the task runs: the task deletes its input in a finally block.
-
-    sig_headers = signature_headers(relative_path)
-    data, download_name = rotate_pdf_task(relative_path, rotation, original_filename=file.filename)
-    return file_response(data, download_name, headers=sig_headers)
+    artifact = rotate_pdf_task(relative_path, rotation, original_filename=file.filename)
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
 @router.post("/organize")
@@ -657,11 +651,8 @@ def organize_pdf(
 
     relative_path = save_upload_file(file, ".pdf")
 
-    # Computed before the task runs: the task deletes its input in a finally block.
-
-    sig_headers = signature_headers(relative_path)
-    data, download_name = organize_pdf_task(relative_path, page_order, original_filename=file.filename)
-    return file_response(data, download_name, headers=sig_headers)
+    artifact = organize_pdf_task(relative_path, page_order, original_filename=file.filename)
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
 @router.post("/watermark")
@@ -691,11 +682,8 @@ def watermark_pdf(
 
     relative_path = save_upload_file(file, ".pdf")
 
-    # Computed before the task runs: the task deletes its input in a finally block.
-
-    sig_headers = signature_headers(relative_path)
-    data, download_name = watermark_pdf_task(relative_path, text, color, opacity, rotation, font_size, pages, original_filename=file.filename)
-    return file_response(data, download_name, headers=sig_headers)
+    artifact = watermark_pdf_task(relative_path, text, color, opacity, rotation, font_size, pages, original_filename=file.filename)
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
 @router.post("/add-page-numbers")
@@ -712,11 +700,8 @@ def add_page_numbers(
 
     relative_path = save_upload_file(file, ".pdf")
 
-    # Computed before the task runs: the task deletes its input in a finally block.
-
-    sig_headers = signature_headers(relative_path)
-    data, download_name = add_page_numbers_task(relative_path, position, original_filename=file.filename)
-    return file_response(data, download_name, headers=sig_headers)
+    artifact = add_page_numbers_task(relative_path, position, original_filename=file.filename)
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
 @router.post("/sign")
@@ -766,11 +751,8 @@ def sign_pdf(
 
     relative_path = save_upload_file(file, ".pdf")
 
-    # Computed before the task runs: the task deletes its input in a finally block.
-
-    sig_headers = signature_headers(relative_path)
     _, sig_relative_path = save_uploaded_image(signature, "sign")
-    data, download_name = sign_pdf_task(
+    artifact = sign_pdf_task(
         relative_path,
         sig_relative_path,
         pages=pages,
@@ -784,7 +766,7 @@ def sign_pdf(
         date_position=date_position,
         original_filename=file.filename,
     )
-    return file_response(data, download_name, headers=sig_headers)
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
 @router.get("/ocr/languages")
@@ -823,13 +805,13 @@ def ocr_pdf(
 
     relative_path = save_upload_file(file, ".pdf")
     if not preprocess_scans:
-        data, download_name = ocr_pdf_task(
+        artifact = ocr_pdf_task(
             relative_path,
             language,
             original_filename=file.filename,
             **ocr_kwargs,
         )
-        return file_response(data, download_name)
+        return file_response(artifact)
 
     cleanup_options = parse_options(
         mode=mode,
@@ -859,7 +841,7 @@ def ocr_pdf(
         headers.update(notices.headers(notices.CLEANUP_SKIPPED))
     elif result.signatures_invalidated:
         headers.update(notices.headers(notices.SIGNATURES_INVALIDATED))
-    return file_response(result.data, result.download_name, headers=headers)
+    return file_response(result.output, result.download_name, headers=headers)
 
 
 @router.post("/pdf-info")

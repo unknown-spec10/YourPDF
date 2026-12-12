@@ -74,10 +74,31 @@ export default function Navbar() {
   // icon is swapped from the same state that drives the `dark` class. The tab icon then matches
   // what the user is actually looking at, not what their desktop is set to.
   useEffect(() => {
-    const href = theme === 'dark' ? '/brand/yourpdf-icon-dark.png' : '/brand/yourpdf-icon-light.png'
-    document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]').forEach((link) => {
-      link.href = href
-    })
+    const targetPath =
+      theme === 'dark' ? '/brand/yourpdf-favicon-dark.png' : '/brand/yourpdf-favicon-light.png'
+    const iconLinks = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]'))
+    if (iconLinks.length === 0) return
+
+    const getPathname = (link: HTMLLinkElement): string | null => {
+      const rawHref = link.getAttribute('href')
+      if (!rawHref) return null
+      try {
+        return new URL(rawHref, window.location.origin).pathname
+      } catch {
+        return rawHref
+      }
+    }
+
+    const activeLink = iconLinks.find((link) => getPathname(link) === targetPath) ?? iconLinks[0]
+    for (const link of iconLinks) {
+      if (link !== activeLink) {
+        link.remove()
+      }
+    }
+
+    if (getPathname(activeLink) !== targetPath) {
+      activeLink.href = targetPath
+    }
   }, [theme])
 
   // The mobile panel is a disclosure, not a modal, so it needs no focus trap — but it does need
@@ -154,19 +175,15 @@ export default function Navbar() {
         <Link href="/" className="group flex items-center" aria-label="YourPDF — home">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src="/brand/yourpdf-lockup-light.png"
+            src={
+              theme === 'dark'
+                ? '/brand/yourpdf-lockup-dark.png'
+                : '/brand/yourpdf-lockup-light.png'
+            }
             alt="YourPDF"
-            width={419}
+            width={theme === 'dark' ? 428 : 414}
             height={140}
-            className="h-8 w-auto transition-transform duration-200 group-hover:scale-[1.02] dark:hidden"
-          />
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src="/brand/yourpdf-lockup-dark.png"
-            alt="YourPDF"
-            width={428}
-            height={140}
-            className="hidden h-8 w-auto transition-transform duration-200 group-hover:scale-[1.02] dark:block"
+            className="h-8 w-auto transition-transform duration-200 group-hover:scale-[1.02]"
           />
         </Link>
 

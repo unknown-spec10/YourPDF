@@ -1,7 +1,6 @@
 'use client'
 
 import { useId } from 'react'
-import { motion } from 'framer-motion'
 
 export interface DisclosureSectionProps {
   open: boolean
@@ -49,14 +48,12 @@ export default function DisclosureSection({
       </button>
 
       {open ? (
-        <motion.div
+        <div
           id={panelId}
-          initial={{ opacity: 0, height: 0 }}
-          animate={{ opacity: 1, height: 'auto' }}
-          className={panelClassName}
+          className={`animate-disclosure-enter ${panelClassName}`.trim()}
         >
           {children}
-        </motion.div>
+        </div>
       ) : (
         collapsedSummary ?? null
       )}

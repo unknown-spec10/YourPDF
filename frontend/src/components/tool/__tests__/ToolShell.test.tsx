@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -822,5 +823,31 @@ describe('ToolShell preview error boundaries', () => {
     } finally {
       consoleErrorSpy.mockRestore()
     }
+  })
+})
+
+describe('ToolShell initial SSR markup', () => {
+  it('renders the initial upload region at opacity 1 with zero inline opacity:0 styles', () => {
+    const html = renderToStaticMarkup(
+      <ToolShell
+        icon={<span />}
+        title="Merge PDF"
+        subtitle="Combine multiple PDF files into one document."
+        file={null}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Merge PDFs"
+        busyMessage="Merging..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+      />,
+    )
+
+    expect(html).toContain('aria-label="Merge PDF upload"')
+    expect(html).not.toMatch(/style="[^"]*opacity\s*:\s*0(?:[;\s"]|$)/i)
   })
 })

@@ -94,8 +94,10 @@ describe('Multi-file reorder controls and reset behavior', () => {
       'Remove second.png',
     ])
 
-    const imgFirstBefore = screen.getByAltText('Page 1 — first.png')
-    const imgSecondBefore = screen.getByAltText('Page 2 — second.png')
+    // Object URLs populate in an effect after the tiles' first paint (Loading…
+    // fallback), so query asynchronously rather than racing the commit.
+    const imgFirstBefore = await screen.findByAltText('Page 1 — first.png')
+    const imgSecondBefore = await screen.findByAltText('Page 2 — second.png')
     const srcFirst = imgFirstBefore.getAttribute('src')
     const srcSecond = imgSecondBefore.getAttribute('src')
     expect(srcFirst).toBe('blob:item-0')

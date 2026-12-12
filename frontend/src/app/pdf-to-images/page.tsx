@@ -1,7 +1,6 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { motion } from 'framer-motion'
 import { Image as ImageIcon, Settings } from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -102,11 +101,7 @@ export default function PdfToImagesPage() {
           </button>
 
           {showAdvanced && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              className="mt-2.5 rounded-xl bg-background border border-border p-3 flex flex-col gap-3.5"
-            >
+            <div className="animate-disclosure-enter mt-2.5 rounded-xl bg-background border border-border p-3 flex flex-col gap-3.5">
               <div className="flex flex-col gap-1.5">
                 <span className="text-[13px] font-semibold">Output Format</span>
                 <div className="grid grid-cols-3 gap-2">
@@ -185,7 +180,7 @@ export default function PdfToImagesPage() {
                   {dpi === 300 && 'Super High: High resolution print standard. Large file size.'}
                 </span>
               </div>
-            </motion.div>
+            </div>
           )}
         </div>
       }

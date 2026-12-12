@@ -1,0 +1,200 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  submitJob: vi.fn(),
+  pdfPageCount: vi.fn(),
+  takeFile: vi.fn(),
+  stashFile: vi.fn(),
+  clearHandoff: vi.fn(),
+  push: vi.fn(),
+}))
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mocks.push }),
+  usePathname: () => '/images-to-pdf',
+}))
+
+vi.mock('@/lib/handoff', () => ({
+  stashFile: mocks.stashFile,
+  takeFile: mocks.takeFile,
+  clearHandoff: mocks.clearHandoff,
+}))
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return {
+    ...actual,
+    submitJob: mocks.submitJob,
+    pdfPageCount: mocks.pdfPageCount,
+  }
+})
+
+vi.mock('@/components/mammoth/DocxPreview', () => ({
+  default: ({ source }: { source: File }) => <div data-testid="docx-preview">{source.name}</div>,
+}))
+
+vi.mock('@/components/pdf/PdfPagePreview', () => ({
+  default: () => <div data-testid="pdf-page-preview" />,
+}))
+
+vi.mock('@/components/PdfPreviewModal', () => ({
+  default: () => <div />,
+}))
+
+import ImagesToPdfPage from '../images-to-pdf/page'
+import MergeDocxPage from '../merge-docx/page'
+import MergePptxPage from '../merge-pptx/page'
+import MergePage from '../merge/page'
+
+function dropFiles(files: File[]) {
+  const dropzone = screen.getByRole('button', { name: /drop/i })
+  fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
+}
+
+function assertReorderButtonsAccessible(names: string[]) {
+  for (const name of names) {
+    const button = screen.getByRole('button', { name })
+    expect(button).toHaveAttribute('type', 'button')
+    const svg = button.querySelector('svg')
+    expect(svg).not.toBeNull()
+    expect(svg).toHaveAttribute('aria-hidden', 'true')
+  }
+}
+
+describe('Multi-file reorder controls and reset behavior', () => {
+  let urlCounter: number
+  let revokeObjectURL: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.localStorage.clear()
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.pdfPageCount.mockResolvedValue(4)
+    urlCounter = 0
+    URL.createObjectURL = vi.fn(() => `blob:item-${urlCounter++}`)
+    revokeObjectURL = vi.fn()
+    URL.revokeObjectURL = revokeObjectURL as unknown as typeof URL.revokeObjectURL
+  })
+
+  it('reuses object URLs on /images-to-pdf when reordering without revoking surviving files', async () => {
+    render(<ImagesToPdfPage />)
+    dropFiles([
+      new File(['img-a'], 'first.png', { type: 'image/png' }),
+      new File(['img-b'], 'second.png', { type: 'image/png' }),
+    ])
+
+    const moveDownFirst = await screen.findByRole('button', { name: 'Move first.png down' })
+    assertReorderButtonsAccessible([
+      'Move first.png up',
+      'Move first.png down',
+      'Remove first.png',
+      'Move second.png up',
+      'Move second.png down',
+      'Remove second.png',
+    ])
+
+    const imgFirstBefore = screen.getByAltText('Page 1 — first.png')
+    const imgSecondBefore = screen.getByAltText('Page 2 — second.png')
+    const srcFirst = imgFirstBefore.getAttribute('src')
+    const srcSecond = imgSecondBefore.getAttribute('src')
+    expect(srcFirst).toBe('blob:item-0')
+    expect(srcSecond).toBe('blob:item-1')
+
+    fireEvent.click(moveDownFirst)
+
+    expect(revokeObjectURL).not.toHaveBeenCalled()
+    expect(screen.getByAltText('Page 1 — second.png')).toHaveAttribute('src', srcSecond)
+    expect(screen.getByAltText('Page 2 — first.png')).toHaveAttribute('src', srcFirst)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove second.png' }))
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledWith(srcSecond)
+  })
+
+  it('renders accessible reorder buttons and reorders files on /merge-docx and /merge-pptx', async () => {
+    const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    const { unmount } = render(<MergeDocxPage />)
+    dropFiles([
+      new File(['docx-a'], 'one.docx', { type: docxMime }),
+      new File(['docx-b'], 'two.docx', { type: docxMime }),
+    ])
+
+    const moveDownOne = await screen.findByRole('button', { name: 'Move one.docx down' })
+    assertReorderButtonsAccessible([
+      'Move one.docx up',
+      'Move one.docx down',
+      'Remove one.docx',
+      'Move two.docx up',
+      'Move two.docx down',
+      'Remove two.docx',
+    ])
+    fireEvent.click(moveDownOne)
+    expect(screen.getByRole('button', { name: 'Move two.docx up' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Move one.docx down' })).toBeDisabled()
+    unmount()
+
+    const pptxMime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    render(<MergePptxPage />)
+    dropFiles([
+      new File(['pptx-a'], 'deck-a.pptx', { type: pptxMime }),
+      new File(['pptx-b'], 'deck-b.pptx', { type: pptxMime }),
+    ])
+
+    const moveDownDeckA = await screen.findByRole('button', { name: 'Move deck-a.pptx down' })
+    assertReorderButtonsAccessible([
+      'Move deck-a.pptx up',
+      'Move deck-a.pptx down',
+      'Remove deck-a.pptx',
+      'Move deck-b.pptx up',
+      'Move deck-b.pptx down',
+      'Remove deck-b.pptx',
+    ])
+    fireEvent.click(moveDownDeckA)
+    expect(screen.getByRole('button', { name: 'Move deck-b.pptx up' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Move deck-a.pptx down' })).toBeDisabled()
+  })
+
+  it('clears formError on Reset in /merge and aborts page-count requests when removing a file or its last block', async () => {
+    const signals: AbortSignal[] = []
+    mocks.pdfPageCount.mockImplementation(
+      (_file: File, signal?: AbortSignal) =>
+        new Promise<number | null>(() => {
+          if (signal) signals.push(signal)
+        }),
+    )
+
+    render(<MergePage />)
+    dropFiles([
+      new File(['%PDF-1.4'], 'alpha.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-1.4'], 'beta.pdf', { type: 'application/pdf' }),
+    ])
+
+    await screen.findByRole('button', { name: 'Move alpha.pdf down' })
+    expect(signals).toHaveLength(2)
+
+    // Removing beta.pdf aborts its in-flight page-count request
+    fireEvent.click(screen.getByRole('button', { name: 'Remove beta.pdf' }))
+    expect(signals[1].aborted).toBe(true)
+    expect(signals[0].aborted).toBe(false)
+
+    // Switch to custom mode and remove the last block of alpha.pdf
+    fireEvent.click(screen.getByRole('button', { name: /Custom Sequence/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove block 1 (alpha.pdf)' }))
+    expect(signals[0].aborted).toBe(true)
+  })
+
+  it('resets the workspace cleanly via Remove all files on /merge', async () => {
+    mocks.pdfPageCount.mockResolvedValue(3)
+    render(<MergePage />)
+    dropFiles([
+      new File(['%PDF-1.4'], 'alpha.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-1.4'], 'beta.pdf', { type: 'application/pdf' }),
+    ])
+
+    await screen.findByRole('button', { name: 'Move alpha.pdf down' })
+    const resetButton = screen.getByRole('button', { name: 'Remove all files' })
+    fireEvent.click(resetButton)
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+  })
+})

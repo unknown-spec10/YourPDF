@@ -346,7 +346,7 @@ export default function RedactPage() {
                 aria-label="Remove redaction box"
                 onClick={() => dispatch({ type: 'remove', id: box.id })}
                 onPointerDown={(event) => event.stopPropagation()}
-                className="pointer-events-auto absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full border border-white bg-danger text-white shadow-sm"
+                className="pointer-events-auto absolute -right-3 -top-3 flex h-6 w-6 min-h-6 min-w-6 items-center justify-center rounded-full border border-white bg-danger text-white shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -441,9 +441,9 @@ export default function RedactPage() {
 
               <div className="rounded-xl border border-border bg-surface p-3">
                 <p className="mb-2 text-[13px] font-semibold">Auto-detect sensitive info</p>
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-2 gap-2">
                   {PII_CATEGORIES.map(([id, label]) => (
-                    <label key={id} className="flex items-center gap-2 text-xs text-muted">
+                    <label key={id} className="flex min-h-6 cursor-pointer items-center gap-2 text-xs text-muted">
                       <input
                         type="checkbox"
                         checked={categories.includes(id)}
@@ -455,7 +455,7 @@ export default function RedactPage() {
                               : current.filter((item) => item !== id),
                           )
                         }}
-                        className="h-3.5 w-3.5 accent-[var(--accent-signal)]"
+                        className="h-4 w-4 accent-[var(--accent-signal)]"
                       />
                       {label}
                     </label>
@@ -587,13 +587,13 @@ export default function RedactPage() {
                     </button>
                   </div>
                 </div>
-                <label className="mt-2 flex items-center justify-between gap-2 text-xs text-muted">
+                <label className="mt-2 flex min-h-6 cursor-pointer items-center justify-between gap-2 text-xs text-muted">
                   <span>Strip metadata &amp; thumbnails</span>
                   <input
                     type="checkbox"
                     checked={stripMetadata}
                     onChange={(event) => setStripMetadata(event.target.checked)}
-                    className="h-3.5 w-3.5 accent-[var(--accent-signal)]"
+                    className="h-4 w-4 accent-[var(--accent-signal)]"
                   />
                 </label>
                 <label className="mt-2 flex items-center justify-between gap-2 text-xs text-muted">

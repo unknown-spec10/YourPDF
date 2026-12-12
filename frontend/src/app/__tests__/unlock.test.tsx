@@ -38,7 +38,7 @@ describe('unlock page', () => {
 
   function upload() {
     const file = new File(['%PDF-1.4'], 'restricted.pdf', { type: 'application/pdf' })
-    const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
+    const dropzone = screen.getByRole('button', { name: /drop/i })
     fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
   }
 

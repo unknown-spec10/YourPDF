@@ -472,7 +472,7 @@ export default function MergePage() {
                               onChange={(e) => handleBlockPagesChange(block.id, e.target.value)}
                               placeholder="all, 1-3, 5"
                               aria-invalid={invalid}
-                              className={`min-w-0 flex-1 h-9 px-2.5 rounded-lg border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm ${invalid ? 'border-danger' : 'border-border'}`}
+                              className={`min-w-0 flex-1 h-9 px-2.5 rounded-lg border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm ${invalid ? 'border-danger' : 'border-input-border'}`}
                             />
                             <p className={`text-xs font-semibold shrink-0 ${invalid ? 'text-danger' : 'text-muted'}`}>
                               {parsed.valid ? formatPages(parsed.pages.length) : 'Invalid'}
@@ -517,7 +517,7 @@ export default function MergePage() {
                       <select
                         value={addFileKey || fileKeys[0] || ''}
                         onChange={(e) => setAddFileKey(e.target.value)}
-                        className="w-full sm:flex-1 h-10 px-3 rounded-lg border border-border bg-surface text-foreground focus:outline-none focus:border-accent transition-colors text-sm cursor-pointer"
+                        className="w-full sm:flex-1 h-10 px-3 rounded-lg border border-input-border bg-surface text-foreground focus:outline-none focus:border-accent transition-colors text-sm cursor-pointer"
                       >
                         {files.map((file, index) => (
                           <option key={fileKeys[index]} value={fileKeys[index]}>

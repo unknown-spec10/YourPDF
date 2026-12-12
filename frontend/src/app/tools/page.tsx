@@ -99,7 +99,7 @@ export default function ToolsPage() {
               onChange={(e) => setQuery(e.target.value)}
               placeholder={`Search ${activeCategory} tools…`}
               aria-label="Search tools"
-              className="h-10 w-full rounded-lg border border-border bg-surface pr-3 pl-10 text-sm text-foreground placeholder:text-muted/70 focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+              className="h-10 w-full rounded-lg border border-input-border bg-surface pr-3 pl-10 text-sm text-foreground placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
             />
           </label>
       </div>
@@ -141,17 +141,15 @@ export default function ToolsPage() {
               animate="show"
               className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
             >
-              {displayedTools.map((tool, index) => {
+              {displayedTools.map((tool) => {
                 const Icon = tool.icon
                 return (
                   <motion.div key={tool.name} variants={itemVariants}>
                     <Link
                       href={tool.href}
-                      // Prefetching every route chunk on viewport entry pulled megabytes of JS before a click.
-                      // Cap to the first 8 cards; the rest load on click. /compare is 9th in
-                      // PDF_TOOLS, so this also keeps the pdf.js chunk off this page.
-                      // prefetch={false} skips hover prefetching too.
-                      prefetch={index < 8}
+                      // Disable eager route prefetching on viewport entry so opening /tools/
+                      // does not fire concurrent background requests; routes load on click.
+                      prefetch={false}
                       // Drop a file straight on the card: it is stashed in IndexedDB and picked up
                       // by the destination page, so the user skips the empty upload state.
                       onDragOver={(event) => {

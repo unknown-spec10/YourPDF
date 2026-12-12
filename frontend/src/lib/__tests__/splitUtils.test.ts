@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  buildFixedChunks,
+  formatPagesToSpec,
+  mergeAdjacentRanges,
+  parseMaxSizeKb,
+  splitRangeAtPage,
+  validateCustomRanges,
+} from '../splitUtils'
+
+describe('splitUtils', () => {
+  it('formats page lists into compact range specs', () => {
+    expect(formatPagesToSpec([])).toBe('')
+    expect(formatPagesToSpec([5, 1, 2, 3, 7, 8, 2])).toBe('1-3, 5, 7-8')
+    expect(formatPagesToSpec([4])).toBe('4')
+  })
+
+  it('splits a range at a page boundary and merges it back', () => {
+    const initial = [{ id: 'r1', from: '1', to: '12' }]
+    const split1 = splitRangeAtPage(initial, 0, 4)
+    expect(split1.map((r) => `${r.from}-${r.to}`)).toEqual(['1-4', '5-12'])
+
+    const split2 = splitRangeAtPage(split1, 1, 8)
+    expect(split2.map((r) => `${r.from}-${r.to}`)).toEqual(['1-4', '5-8', '9-12'])
+
+    const merged = mergeAdjacentRanges(split2, 0)
+    expect(merged.map((r) => `${r.from}-${r.to}`)).toEqual(['1-8', '9-12'])
+  })
+
+  it('does not merge non-contiguous ranges', () => {
+    const ranges = [
+      { id: 'r1', from: '1', to: '3' },
+      { id: 'r2', from: '6', to: '8' },
+    ]
+    expect(mergeAdjacentRanges(ranges, 0)).toEqual(ranges)
+  })
+
+  it('validates custom ranges against document bounds', () => {
+    const ok = validateCustomRanges(
+      [
+        { id: 'r1', from: '1', to: '4' },
+        { id: 'r2', from: '5', to: '12' },
+      ],
+      12,
+    )
+    expect(ok.valid).toBe(true)
+    expect(ok.totalOutputPages).toBe(12)
+
+    const outOfRange = validateCustomRanges([{ id: 'r1', from: '1', to: '15' }], 12)
+    expect(outOfRange.valid).toBe(false)
+    expect(outOfRange.error).toContain('outside the document')
+
+    const inverted = validateCustomRanges([{ id: 'r1', from: '8', to: '4' }], 12)
+    expect(inverted.valid).toBe(false)
+    expect(inverted.error).toContain('cannot exceed')
+  })
+
+  it('builds fixed chunks including remainder chunk', () => {
+    const result = buildFixedChunks(12, '5')
+    expect(result.valid).toBe(true)
+    expect(result.chunks.map((c) => `${c.from}-${c.to}`)).toEqual(['1-5', '6-10', '11-12'])
+
+    expect(buildFixedChunks(12, '0').valid).toBe(false)
+    expect(buildFixedChunks(12, 'abc').valid).toBe(false)
+  })
+
+  it('parses KB and MB max size values within TARGET_KB bounds', () => {
+    expect(parseMaxSizeKb('500', 'KB')).toEqual({ valid: true, error: null, kb: 500 })
+    expect(parseMaxSizeKb('2', 'MB')).toEqual({ valid: true, error: null, kb: 2048 })
+    expect(parseMaxSizeKb('1.5', 'MB')).toEqual({ valid: true, error: null, kb: 1536 })
+    expect(parseMaxSizeKb('5', 'KB').valid).toBe(false)
+    expect(parseMaxSizeKb('25', 'MB').valid).toBe(false)
+  })
+})

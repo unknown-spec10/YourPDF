@@ -1,7 +1,7 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { Hash, ZoomIn } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { ChevronDown, ChevronUp, Hash, ZoomIn } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
@@ -11,47 +11,314 @@ import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { outputFileName } from '@/lib/filenames'
-import { formatBytes } from '@/lib/format'
-import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import { formatBytes, formatPages, pluralize } from '@/lib/format'
+import { buildSingleFileFormData, pdfPageCount, submitJob } from '@/lib/api'
+import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import { parsePageSpec } from '@/lib/pageRanges'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 
-type AddPageNumbersArgs = { file: File; position: string }
+type AddPageNumbersArgs = {
+  file: File
+  position: string
+  pages: string
+  skip_first: number
+  start_number: number
+  format_template: string
+  font_name: string
+  font_size: number
+  color: string
+  margin: number
+}
 
-const addPageNumbersSubmitter = ({ file, position }: AddPageNumbersArgs) =>
-  submitJob('/api/v1/add-page-numbers', buildSingleFileFormData(file, { position }))
+const addPageNumbersSubmitter = ({
+  file,
+  position,
+  pages,
+  skip_first,
+  start_number,
+  format_template,
+  font_name,
+  font_size,
+  color,
+  margin,
+}: AddPageNumbersArgs) =>
+  submitJob(
+    '/api/v1/add-page-numbers',
+    buildSingleFileFormData(file, {
+      position,
+      pages,
+      skip_first,
+      start_number,
+      format_template,
+      font_name,
+      font_size,
+      color,
+      margin,
+    }),
+  )
 
 const POSITION_LABELS: Record<string, string> = {
-  'bottom-left': 'Footer Left',
   'bottom-center': 'Footer Center',
+  'bottom-left': 'Footer Left',
   'bottom-right': 'Footer Right',
-  'top-left': 'Header Left',
   'top-center': 'Header Center',
+  'top-left': 'Header Left',
   'top-right': 'Header Right',
+}
+
+const FORMAT_PRESETS = [
+  { label: 'Page {n} of {total}', value: 'Page {n} of {total}' },
+  { label: '{n} / {total}', value: '{n} / {total}' },
+  { label: '{n}', value: '{n}' },
+  { label: 'Page {n}', value: 'Page {n}' },
+  { label: 'Custom…', value: 'custom' },
+] as const
+
+const MARGIN_PRESETS = [
+  { label: 'Small', value: 18 },
+  { label: 'Recommended', value: 36 },
+  { label: 'Large', value: 54 },
+] as const
+
+const FONT_OPTIONS = [
+  {
+    label: 'Helvetica',
+    value: 'Helvetica',
+    cssFamily: 'ui-sans-serif, system-ui, -apple-system, sans-serif',
+    cssWeight: 400,
+  },
+  {
+    label: 'Helvetica Bold',
+    value: 'Helvetica-Bold',
+    cssFamily: 'ui-sans-serif, system-ui, -apple-system, sans-serif',
+    cssWeight: 700,
+  },
+  {
+    label: 'Times Roman',
+    value: 'Times-Roman',
+    cssFamily: 'ui-serif, Georgia, "Times New Roman", serif',
+    cssWeight: 400,
+  },
+  {
+    label: 'Courier',
+    value: 'Courier',
+    cssFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+    cssWeight: 400,
+  },
+] as const
+
+const COLOR_OPTIONS = [
+  { label: 'Gray', value: 'gray', hex: '#808080' },
+  { label: 'Black', value: 'black', hex: '#000000' },
+  { label: 'Dark Blue', value: 'dark-blue', hex: '#1E3A8A' },
+] as const
+
+// Letter dimensions in points, used to keep preview typography and margins proportional.
+const LETTER_WIDTH_PT = 612
+const LETTER_HEIGHT_PT = 792
+
+function formatPageNumber(template: string, current: number, total: number): string {
+  return template.replaceAll('{n}', String(current)).replaceAll('{total}', String(total))
 }
 
 export default function AddPageNumbersPage() {
   const [file, setFile] = useState<File | null>(null)
+  const [numPages, setNumPages] = useState<number | null>(null)
   const [position, setPosition] = useState('bottom-center')
+  const [skipFirst, setSkipFirst] = useState(0)
+  const [lastNonZeroSkip, setLastNonZeroSkip] = useState(1)
+  const [pages, setPages] = useState('all')
+  const [startNumber, setStartNumber] = useState(1)
+  const [formatPreset, setFormatPreset] = useState('Page {n} of {total}')
+  const [customTemplate, setCustomTemplate] = useState('Page {n} of {total}')
+  const [margin, setMargin] = useState(36)
+  const [fontName, setFontName] = useState('Helvetica')
+  const [fontSize, setFontSize] = useState(10)
+  const [color, setColor] = useState('gray')
+  const [showAdvanced, setShowAdvanced] = useState(false)
+  const [formError, setFormError] = useState<string | null>(null)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
-  const fileUrl = useObjectUrl(file)
   const [isZoomOpen, setIsZoomOpen] = useState(false)
+  const fileUrl = useObjectUrl(file)
 
-  // Manage local file URL for preview
+  // Page count is advisory: the server validates the real selection.
+  useEffect(() => {
+    if (!file) {
+      setNumPages(null)
+      return
+    }
+    let alive = true
+    void pdfPageCount(file).then((count) => {
+      if (alive && count !== null) setNumPages(count)
+    })
+    return () => {
+      alive = false
+    }
+  }, [file])
+
+  const effectiveTemplate = formatPreset === 'custom' ? customTemplate : formatPreset
+  const templateTrimmed = effectiveTemplate.trim()
+  const templateError =
+    templateTrimmed.length === 0
+      ? 'Format template cannot be empty.'
+      : effectiveTemplate.length > 80
+        ? 'Format template must be 80 characters or fewer.'
+        : null
+
+  const pagesTrimmed = pages.trim()
+  const parsedPages = useMemo(
+    () => parsePageSpec(pagesTrimmed, numPages ?? undefined),
+    [pagesTrimmed, numPages],
+  )
+  const pagesValid = numPages === null ? true : parsedPages.valid
+
+  const effectiveSelectedPages = useMemo(() => {
+    if (numPages === null || !parsedPages.valid) return []
+    const unique = new Set(parsedPages.pages.filter((p) => p > skipFirst))
+    return [...unique].sort((a, b) => a - b)
+  }, [numPages, parsedPages, skipFirst])
+
+  const allSkipped = numPages !== null && parsedPages.valid && effectiveSelectedPages.length === 0
+
+  const previewPageNumber =
+    effectiveSelectedPages.length > 0
+      ? effectiveSelectedPages[0]
+      : numPages !== null
+        ? Math.min(numPages, Math.max(1, skipFirst + 1))
+        : 1
+
+  const numberedCount =
+    effectiveSelectedPages.length > 0
+      ? effectiveSelectedPages.length
+      : numPages !== null
+        ? Math.max(1, numPages - skipFirst)
+        : 1
+
+  const safeStartNumber = Number.isFinite(startNumber) && startNumber >= 1 ? Math.floor(startNumber) : 1
+  const effectiveTotal = safeStartNumber + numberedCount - 1
+  const previewText = formatPageNumber(
+    templateTrimmed ? effectiveTemplate : 'Page {n} of {total}',
+    safeStartNumber,
+    effectiveTotal,
+  )
+
+  const selectedFont = FONT_OPTIONS.find((f) => f.value === fontName) ?? FONT_OPTIONS[0]
+  const selectedColor = COLOR_OPTIONS.find((c) => c.value === color) ?? COLOR_OPTIONS[0]
 
   const job = useFileJob<AddPageNumbersArgs>(addPageNumbersSubmitter)
 
+  const handleToggleSkipCover = () => {
+    if (skipFirst > 0) {
+      setLastNonZeroSkip(skipFirst)
+      setSkipFirst(0)
+    } else {
+      setSkipFirst(lastNonZeroSkip > 0 ? lastNonZeroSkip : 1)
+    }
+  }
+
+  const handleSkipFirstChange = (raw: string) => {
+    const parsed = parseInt(raw, 10)
+    const next = Number.isNaN(parsed) ? 0 : Math.max(0, parsed)
+    setSkipFirst(next)
+    if (next > 0) setLastNonZeroSkip(next)
+  }
+
+  const handleStartNumberChange = (raw: string) => {
+    const parsed = parseInt(raw, 10)
+    setStartNumber(Number.isNaN(parsed) ? 1 : Math.max(1, Math.min(1_000_000, parsed)))
+  }
+
   const handleSubmit = async () => {
+    setFormError(null)
     if (!file) return
-    await job.submit({ file, position })
+    if (!pagesTrimmed) {
+      setFormError('Please enter pages to number (e.g. all or 2-5).')
+      return
+    }
+    if (numPages !== null && !pagesValid) {
+      setFormError(parsedPages.error ?? 'Pages range is invalid or out of range for this file.')
+      return
+    }
+    if (allSkipped) {
+      setFormError('All selected pages are skipped. Reduce "Skip first" or adjust the page range.')
+      return
+    }
+    if (templateError) {
+      setFormError(templateError)
+      return
+    }
+    await job.submit({
+      file,
+      position,
+      pages: pagesTrimmed || 'all',
+      skip_first: skipFirst,
+      start_number: safeStartNumber,
+      format_template: effectiveTemplate,
+      font_name: fontName,
+      font_size: fontSize,
+      color,
+      margin,
+    })
   }
 
   const handleReset = () => {
     setFile(null)
+    setNumPages(null)
     setPosition('bottom-center')
+    setSkipFirst(0)
+    setLastNonZeroSkip(1)
+    setPages('all')
+    setStartNumber(1)
+    setFormatPreset('Page {n} of {total}')
+    setCustomTemplate('Page {n} of {total}')
+    setMargin(36)
+    setFontName('Helvetica')
+    setFontSize(10)
+    setColor('gray')
+    setShowAdvanced(false)
+    setFormError(null)
     setIsZoomOpen(false)
     setIsPreviewOpen(false)
     job.reset()
   }
+
+  const overlayStyle = {
+    top: position.startsWith('top') ? `${((margin / LETTER_HEIGHT_PT) * 100).toFixed(2)}%` : 'auto',
+    bottom: position.startsWith('bottom') ? `${((margin / LETTER_HEIGHT_PT) * 100).toFixed(2)}%` : 'auto',
+    left: position.endsWith('left')
+      ? `${((margin / LETTER_WIDTH_PT) * 100).toFixed(2)}%`
+      : position.endsWith('center')
+        ? '50%'
+        : 'auto',
+    right: position.endsWith('right') ? `${((margin / LETTER_WIDTH_PT) * 100).toFixed(2)}%` : 'auto',
+    transform: position.endsWith('center') ? 'translateX(-50%)' : 'none',
+    color: selectedColor.hex,
+    fontFamily: selectedFont.cssFamily,
+    fontWeight: selectedFont.cssWeight,
+    fontSize: `clamp(9px, ${((fontSize / LETTER_WIDTH_PT) * 100).toFixed(3)}cqw, 28px)`,
+    lineHeight: 1,
+  } as const
+
+  const skipSummary =
+    skipFirst === 1 ? 'Cover skipped' : skipFirst > 1 ? `First ${skipFirst} skipped` : null
+
+  const fileMetaParts = [
+    numPages !== null ? formatPages(numPages) : null,
+    POSITION_LABELS[position] ?? position,
+    skipSummary,
+  ].filter(Boolean)
+
+  const previewCaption = allSkipped
+    ? `All selected pages are skipped (skip first ${skipFirst} on ${numPages !== null ? formatPages(numPages) : 'this file'}).`
+    : skipFirst === 1
+      ? `Page 1 (cover) is skipped. Previewing page ${previewPageNumber} as ${previewText}.`
+      : skipFirst > 1
+        ? `First ${skipFirst} pages are skipped. Previewing page ${previewPageNumber} as ${previewText}.`
+        : `Previewing page ${previewPageNumber} as ${previewText}${
+            pagesTrimmed.toLowerCase() !== 'all' && numPages !== null
+              ? ` (${pluralize(numberedCount, 'page')} numbered)`
+              : ''
+          }.`
 
   return (
     <>
@@ -61,13 +328,33 @@ export default function AddPageNumbersPage() {
         subtitle="Stamp dynamic page numbers onto headers or footers in your PDF document."
         file={file}
         onFileAccepted={setFile}
+        supportsBatch
+        batch={{
+          endpoint: '/api/v1/add-page-numbers',
+          buildFormData: (forFile) =>
+            buildSingleFileFormData(forFile, {
+              position,
+              pages: pagesTrimmed || 'all',
+              skip_first: skipFirst,
+              start_number: safeStartNumber,
+              format_template: effectiveTemplate,
+              font_name: fontName,
+              font_size: fontSize,
+              color,
+              margin,
+            }),
+          concurrency: LIGHT_BATCH_CONCURRENCY,
+          operation: 'numbered',
+        }}
         onReset={handleReset}
         onRetry={job.reset}
-        fileMeta={POSITION_LABELS[position] ?? position}
+        fileMeta={fileMetaParts.join(' · ')}
         job={job}
+        validationError={formError}
         onSubmit={handleSubmit}
         submitLabel="Add Page Numbers"
-        dropzoneHint="Choose header or footer placement. Badge preview updates live before you submit."
+        submitDisabled={!pagesValid || allSkipped || Boolean(templateError)}
+        dropzoneHint="Skip cover pages, pick a page range, and customize format, margins, and typography with a live preview."
         busyMessage="Numbering PDF pages..."
         doneTitle="Page Numbers Added!"
         doneBody="Your numbered PDF is ready. Click below to download."
@@ -85,56 +372,301 @@ export default function AddPageNumbersPage() {
         }
         errorTitle="Numbering Failed"
         settings={
-          <div className="flex flex-col gap-1.5 min-w-0">
-            <span className="text-[13px] font-semibold">01 — Number Location / Position</span>
-            <select
-              value={position}
-              onChange={(e) => setPosition(e.target.value)}
-              className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
-            >
-              <option value="bottom-left">Footer Left</option>
-              <option value="bottom-center">Footer Center</option>
-              <option value="bottom-right">Footer Right</option>
-              <option value="top-left">Header Left</option>
-              <option value="top-center">Header Center</option>
-              <option value="top-right">Header Right</option>
-            </select>
-            <p className="text-xs text-muted leading-relaxed">
-              Numbers scale dynamically across all pages.
-            </p>
+          <div className="flex flex-col gap-4 min-w-0">
+            <div className="border-b border-border pb-2.5">
+              <span className="text-xs font-semibold uppercase tracking-wider text-muted">
+                01 — Numbering Settings
+              </span>
+            </div>
+
+            {/* Position */}
+            <div className="flex flex-col gap-1.5 min-w-0">
+              <label htmlFor="page-num-position" className="text-xs font-medium text-foreground">
+                Position
+              </label>
+              <select
+                id="page-num-position"
+                value={position}
+                onChange={(e) => setPosition(e.target.value)}
+                className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
+              >
+                <option value="bottom-center">Footer Center</option>
+                <option value="bottom-left">Footer Left</option>
+                <option value="bottom-right">Footer Right</option>
+                <option value="top-center">Header Center</option>
+                <option value="top-left">Header Left</option>
+                <option value="top-right">Header Right</option>
+              </select>
+            </div>
+
+            {/* Skip Cover Page Row */}
+            <div className="flex items-center justify-between gap-2 py-2 px-2.5 rounded-lg bg-background border border-border">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  id="skip-cover-toggle"
+                  type="button"
+                  role="switch"
+                  aria-checked={skipFirst > 0}
+                  onClick={handleToggleSkipCover}
+                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    skipFirst > 0 ? 'bg-accent' : 'bg-border'
+                  }`}
+                >
+                  <span className="sr-only">Skip cover page</span>
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 ${
+                      skipFirst > 0 ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+                <label
+                  htmlFor="skip-cover-toggle"
+                  className="text-xs font-medium text-foreground cursor-pointer select-none whitespace-nowrap"
+                >
+                  Skip cover
+                </label>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <label htmlFor="skip-first-input" className="text-[11px] text-muted whitespace-nowrap">
+                  Skip first
+                </label>
+                <input
+                  id="skip-first-input"
+                  type="number"
+                  min={0}
+                  max={numPages !== null ? Math.max(0, numPages) : 999}
+                  value={skipFirst}
+                  onChange={(e) => handleSkipFirstChange(e.target.value)}
+                  className="w-12 h-8 rounded-md border border-input-border bg-surface px-1.5 text-xs text-center text-foreground focus:outline-none focus:border-accent transition-colors"
+                />
+              </div>
+            </div>
+
+            {/* Pages to number & Start numbering at */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="flex flex-col gap-1.5 min-w-0">
+                <label htmlFor="pages-to-number" className="text-xs font-medium text-foreground">
+                  Pages to number
+                </label>
+                <input
+                  id="pages-to-number"
+                  type="text"
+                  value={pages}
+                  onChange={(e) => setPages(e.target.value)}
+                  placeholder="all or 2-5, 8"
+                  className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                />
+              </div>
+              <div className="flex flex-col gap-1.5 min-w-0">
+                <label htmlFor="start-numbering-at" className="text-xs font-medium text-foreground">
+                  Start numbering at
+                </label>
+                <input
+                  id="start-numbering-at"
+                  type="number"
+                  min={1}
+                  max={1000000}
+                  value={startNumber}
+                  onChange={(e) => handleStartNumberChange(e.target.value)}
+                  className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
+                />
+              </div>
+            </div>
+
+            {numPages !== null && pagesTrimmed !== '' && !pagesValid && (
+              <p className="text-xs text-danger leading-relaxed -mt-2">
+                {parsedPages.error ??
+                  `No valid pages selected. Check the range against this file's ${pluralize(numPages, 'page')}.`}
+              </p>
+            )}
+            {allSkipped && (
+              <p className="text-xs text-danger leading-relaxed -mt-2">
+                Skip first ({skipFirst}) skips every selected page. Lower the skip count or expand the page range.
+              </p>
+            )}
+
+            {/* Format selector + live token preview */}
+            <div className="flex flex-col gap-1.5 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="format-select" className="text-xs font-medium text-foreground">
+                  Format
+                </label>
+                <span className="text-[11px] font-mono text-accent truncate max-w-[60%]">
+                  {previewText}
+                </span>
+              </div>
+              <select
+                id="format-select"
+                value={formatPreset}
+                onChange={(e) => {
+                  const next = e.target.value
+                  setFormatPreset(next)
+                  if (next !== 'custom') setCustomTemplate(next)
+                }}
+                className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
+              >
+                {FORMAT_PRESETS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+
+              {formatPreset === 'custom' && (
+                <div className="mt-1 flex flex-col gap-1">
+                  <input
+                    id="custom-format-input"
+                    type="text"
+                    maxLength={80}
+                    value={customTemplate}
+                    onChange={(e) => setCustomTemplate(e.target.value)}
+                    placeholder="e.g. Page {n} of {total}"
+                    className="w-full h-9 px-3 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                  />
+                  <p className="text-[11px] text-muted">
+                    Use <span className="font-mono text-accent">{'{n}'}</span> for the current number and{' '}
+                    <span className="font-mono text-accent">{'{total}'}</span> for the last number (max 80 chars).
+                  </p>
+                </div>
+              )}
+
+              {templateError && (
+                <p className="text-xs text-danger leading-relaxed">{templateError}</p>
+              )}
+            </div>
+
+            {/* Collapsible Advanced Options */}
+            <div className="rounded-xl bg-background border border-border">
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((prev) => !prev)}
+                aria-expanded={showAdvanced}
+                className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-semibold text-foreground hover:text-accent transition-colors cursor-pointer"
+              >
+                <span>Advanced options</span>
+                {showAdvanced ? (
+                  <ChevronUp className="h-4 w-4 text-muted" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-muted" />
+                )}
+              </button>
+
+              {showAdvanced && (
+                <div className="px-3.5 pb-3.5 pt-1 flex flex-col gap-3.5 border-t border-border/60">
+                  {/* Margin segmented control */}
+                  <div className="flex flex-col gap-1.5 pt-2">
+                    <span className="text-xs font-medium text-muted">Margin</span>
+                    <div
+                      role="group"
+                      aria-label="Margin size"
+                      className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-1 p-1 rounded-lg bg-surface border border-border"
+                    >
+                      {MARGIN_PRESETS.map((preset) => {
+                        const active = margin === preset.value
+                        return (
+                          <button
+                            key={preset.value}
+                            type="button"
+                            onClick={() => setMargin(preset.value)}
+                            aria-pressed={active}
+                            className={`py-1.5 px-2.5 text-[11px] font-medium rounded-md whitespace-nowrap transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-accent/15 text-foreground border border-accent/40 shadow-sm'
+                                : 'text-muted hover:text-foreground border border-transparent'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Font & Text Color */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="flex flex-col gap-1.5">
+                      <label htmlFor="font-select" className="text-xs font-medium text-muted">
+                        Font
+                      </label>
+                      <select
+                        id="font-select"
+                        value={fontName}
+                        onChange={(e) => setFontName(e.target.value)}
+                        className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
+                      >
+                        {FONT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <label htmlFor="color-select" className="text-xs font-medium text-muted">
+                        Text Color
+                      </label>
+                      <select
+                        id="color-select"
+                        value={color}
+                        onChange={(e) => setColor(e.target.value)}
+                        className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
+                      >
+                        {COLOR_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Font Size Slider */}
+                  <div className="flex flex-col gap-1.5">
+                    <label htmlFor="font-size-slider" className="text-xs font-medium text-muted">
+                      Font Size ({fontSize}pt)
+                    </label>
+                    <input
+                      id="font-size-slider"
+                      type="range"
+                      min={8}
+                      max={18}
+                      step={1}
+                      value={fontSize}
+                      onChange={(e) => setFontSize(parseInt(e.target.value, 10))}
+                      className="w-full h-6 cursor-pointer accent-accent"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         }
         preview={{
           title: '02 — Placement preview',
-          aside: POSITION_LABELS[position] ?? position,
+          aside: `${POSITION_LABELS[position] ?? position} · ${fontSize}pt ${selectedColor.label}`,
           children: (
             <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
               <PdfFirstPage
                 url={fileUrl}
+                page={previewPageNumber}
                 title="Page Numbering Preview Viewport"
                 onClick={() => fileUrl && setIsZoomOpen(true)}
+                style={{ containerType: 'inline-size' }}
                 className={`group transition-colors ${fileUrl ? 'cursor-pointer hover:border-accent' : ''}`}
               >
                 {fileUrl && (
                   <>
-                    <div className="absolute inset-0 pointer-events-none p-8">
-                      <span
-                        className="absolute text-[10px] font-mono font-bold bg-accent/90 text-accent-foreground px-2 py-0.5 rounded shadow-md border border-accent/20 transition-all duration-300 ease-in-out whitespace-nowrap"
-                        style={{
-                          top: position.startsWith('top') ? '24px' : 'auto',
-                          bottom: position.startsWith('bottom') ? '24px' : 'auto',
-                          left: position.endsWith('left')
-                            ? '24px'
-                            : position.endsWith('center')
-                              ? '50%'
-                              : 'auto',
-                          right: position.endsWith('right') ? '24px' : 'auto',
-                          transform: position.endsWith('center') ? 'translateX(-50%)' : 'none',
-                        }}
-                      >
-                        Page 1
-                      </span>
-                    </div>
+                    {!allSkipped && (
+                      <div className="absolute inset-0 pointer-events-none">
+                        <span
+                          className="absolute whitespace-nowrap select-none transition-all duration-200"
+                          style={overlayStyle}
+                        >
+                          {previewText}
+                        </span>
+                      </div>
+                    )}
                     <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
                       <div className="p-2 rounded-full bg-accent text-accent-foreground">
                         <ZoomIn className="h-4 w-4" />
@@ -143,8 +675,12 @@ export default function AddPageNumbersPage() {
                   </>
                 )}
               </PdfFirstPage>
-              <p className="mt-2.5 text-center text-xs text-muted max-w-[40ch]">
-                Showing visual layout preview. Numbers will dynamically scale across all pages.
+              <p
+                className={`mt-3 text-center text-xs max-w-[44ch] ${
+                  allSkipped ? 'text-danger' : 'text-muted'
+                }`}
+              >
+                {previewCaption}
               </p>
             </div>
           ),
@@ -165,30 +701,26 @@ export default function AddPageNumbersPage() {
         open={isZoomOpen && Boolean(fileUrl)}
         onClose={() => setIsZoomOpen(false)}
         title="Placement Live Zoom"
-        subtitle="Inspect page numbering position and scaling layout."
+        subtitle={previewCaption}
       >
         {fileUrl && (
-          <>
-            <PdfPagePreview source={fileUrl} title="Page Numbering Zoom Preview Frame" />
-            <div className="absolute inset-0 pointer-events-none p-12">
+          <div className="relative h-full w-full" style={{ containerType: 'inline-size' }}>
+            <PdfPagePreview
+              source={fileUrl}
+              page={previewPageNumber}
+              title="Page Numbering Zoom Preview Frame"
+            />
+            {!allSkipped && (
+              <div className="absolute inset-0 pointer-events-none">
                 <span
-                  className="absolute text-xs sm:text-sm font-mono font-bold bg-accent/90 text-accent-foreground px-3 py-1 rounded shadow-lg border border-accent/30 transition-all duration-300 ease-in-out whitespace-nowrap"
-                  style={{
-                    top: position.startsWith('top') ? '32px' : 'auto',
-                    bottom: position.startsWith('bottom') ? '32px' : 'auto',
-                    left: position.endsWith('left')
-                      ? '32px'
-                      : position.endsWith('center')
-                        ? '50%'
-                        : 'auto',
-                    right: position.endsWith('right') ? '32px' : 'auto',
-                    transform: position.endsWith('center') ? 'translateX(-50%)' : 'none',
-                  }}
+                  className="absolute whitespace-nowrap select-none transition-all duration-200"
+                  style={overlayStyle}
                 >
-                  Page 1
+                  {previewText}
                 </span>
-            </div>
-          </>
+              </div>
+            )}
+          </div>
         )}
       </ZoomDialog>
     </>

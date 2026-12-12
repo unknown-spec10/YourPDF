@@ -110,7 +110,7 @@ export default function PptxToImagesPage() {
                   onChange={(event) => setPages(event.target.value)}
                   placeholder="all"
                   aria-label="Pages to render"
-                  className="h-10 w-full rounded-lg border border-border bg-surface px-3 font-mono text-[13px] outline-none transition-colors focus:border-accent"
+                  className="h-10 w-full rounded-lg border border-input-border bg-surface px-3 font-mono text-[13px] outline-none transition-colors focus:border-accent"
                 />
                 <p className="text-xs text-muted leading-relaxed">
                   <code>all</code>, or a range like <code>1-3, 5</code>. Renders up to{' '}

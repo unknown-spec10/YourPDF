@@ -285,7 +285,7 @@ export default function PdfToMarkdownPage() {
               value={pages}
               onChange={(event) => setPages(event.target.value)}
               placeholder="all, or 1-3, 5"
-              className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted/70 focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+              className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
             />
           </label>
 

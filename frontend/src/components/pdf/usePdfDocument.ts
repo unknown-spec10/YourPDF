@@ -242,7 +242,7 @@ export interface CachedPdfDocument {
   loading: boolean
 }
 
-interface DocumentCacheRecord {
+interface MultiFileCacheEntry {
   loadingTask: ReturnType<PdfjsModule['getDocument']> | null
   cancelled: boolean
   state: CachedPdfDocument
@@ -258,7 +258,7 @@ interface DocumentCacheRecord {
 export function usePdfDocumentCache(
   entries: ReadonlyArray<{ id: string; file: File }>,
 ): Record<string, CachedPdfDocument> {
-  const cacheRef = useRef<Map<string, DocumentCacheRecord>>(new Map())
+  const cacheRef = useRef<Map<string, MultiFileCacheEntry>>(new Map())
   const [snapshot, setSnapshot] = useState<Record<string, CachedPdfDocument>>({})
 
   const emitSnapshot = () => {
@@ -287,7 +287,7 @@ export function usePdfDocumentCache(
     // Parse newly added files once.
     for (const { id, file } of entries) {
       if (cache.has(id)) continue
-      const record: DocumentCacheRecord = {
+      const record: MultiFileCacheEntry = {
         loadingTask: null,
         cancelled: false,
         state: {

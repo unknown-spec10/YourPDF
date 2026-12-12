@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RenderTask } from 'pdfjs-dist'
 import {
   PenLine,
@@ -27,6 +27,11 @@ import { formatBytes, formatPages, pluralize } from '@/lib/format'
 import { pdfPageCount, submitJob, API_URL, apiKeyHeaders } from '@/lib/api'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import {
+  CanvasPositionControls,
+  useCanvasKeyboardMovement,
+  useCanvasLiveAnnouncement,
+} from '@/components/pdf/CanvasPositionControls'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 import { Tab, TabList, TabPanel, Tabs } from '@/components/ui/Tabs'
 import {
@@ -691,6 +696,27 @@ export default function SignPage() {
     fieldType: FieldType
     moved: boolean
   } | null>(null)
+  const fieldsRef = useRef<SignField[]>(fields)
+  const selectedFieldIdRef = useRef<string | null>(selectedFieldId)
+  useEffect(() => {
+    fieldsRef.current = fields
+  }, [fields])
+  useEffect(() => {
+    selectedFieldIdRef.current = selectedFieldId
+  }, [selectedFieldId])
+  const { announcement: liveStatus, announce } = useCanvasLiveAnnouncement(250)
+
+  const announceField = useCallback(
+    (field: Pick<SignField, 'type' | 'cx' | 'cy' | 'width' | 'fontSize'>) => {
+      const label = FIELD_LABELS[field.type]
+      const sizeText =
+        field.type === 'date' || field.type === 'text'
+          ? `font size ${field.fontSize}pt`
+          : `width ${field.width.toFixed(field.type === 'checkmark' ? 1 : 0)}%`
+      announce(`${label} at X ${field.cx.toFixed(0)}%, Y ${field.cy.toFixed(0)}%, ${sizeText}`)
+    },
+    [announce],
+  )
 
   const { doc, pageCount: docPageCount, error: docError } = usePdfDocument(file)
   const numPages = docPageCount > 0 ? docPageCount : fallbackNumPages
@@ -937,9 +963,79 @@ export default function SignPage() {
     setStudioOpen(false)
   }
 
-  const updateField = (id: string, patch: Partial<SignField>) => {
-    setFields((prev) => prev.map((f) => (f.id === id ? { ...f, ...patch } : f)))
-  }
+  const updateField = useCallback((id: string, patch: Partial<SignField>) => {
+    setFields((prev) => {
+      const next = prev.map((f) => (f.id === id ? { ...f, ...patch } : f))
+      fieldsRef.current = next
+      return next
+    })
+  }, [])
+
+  const getActiveField = useCallback((): SignField | null => {
+    const id = selectedFieldIdRef.current
+    if (!id) return null
+    return fieldsRef.current.find((f) => f.id === id) ?? null
+  }, [])
+
+  const updateFieldX = useCallback(
+    (field: SignField, nextValue: number) => {
+      const nextCx = clamp(nextValue, 0, 100)
+      updateField(field.id, { cx: nextCx })
+      announceField({ ...field, cx: nextCx })
+    },
+    [announceField, updateField],
+  )
+
+  const updateFieldY = useCallback(
+    (field: SignField, nextValue: number) => {
+      const nextCy = clamp(nextValue, 0, 100)
+      updateField(field.id, { cy: nextCy })
+      announceField({ ...field, cy: nextCy })
+    },
+    [announceField, updateField],
+  )
+
+  const nudgeActiveField = useCallback(
+    (dx: number, dy: number) => {
+      const current = getActiveField()
+      if (!current) return
+      const nextCx = clamp(current.cx + dx, 0, 100)
+      const nextCy = clamp(current.cy + dy, 0, 100)
+      updateField(current.id, { cx: nextCx, cy: nextCy })
+      announceField({ ...current, cx: nextCx, cy: nextCy })
+    },
+    [announceField, getActiveField, updateField],
+  )
+
+  const jumpActiveFieldHorizontalEdge = useCallback(
+    (edge: 'start' | 'end') => {
+      const current = getActiveField()
+      if (!current) return
+      const nextCx = edge === 'start' ? 0 : 100
+      updateField(current.id, { cx: nextCx })
+      announceField({ ...current, cx: nextCx })
+    },
+    [announceField, getActiveField, updateField],
+  )
+
+  const scaleActiveField = useCallback(
+    (delta: number) => {
+      const current = getActiveField()
+      if (!current) return
+      if (current.type === 'date' || current.type === 'text') {
+        const nextFontSize = clamp(Math.round(current.fontSize + delta), 8, 36)
+        updateField(current.id, { fontSize: nextFontSize })
+        announceField({ ...current, fontSize: nextFontSize })
+      } else {
+        const min = current.type === 'checkmark' ? 2 : 6
+        const max = current.type === 'checkmark' ? 15 : 60
+        const nextWidth = clamp(Number((current.width + delta).toFixed(1)), min, max)
+        updateField(current.id, { width: nextWidth })
+        announceField({ ...current, width: nextWidth })
+      }
+    },
+    [announceField, getActiveField, updateField],
+  )
 
   const handleFieldColorChange = async (field: SignField, hex: InkColorHex) => {
     setActiveColor(hex)
@@ -1103,8 +1199,8 @@ export default function SignPage() {
     const current = isFont ? field.fontSize : field.width
     const step = e.shiftKey ? (isFont ? 2 : 5) : 1
     let next: number | null = null
-    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = current + step
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = current - step
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === '+' || e.key === '=') next = current + step
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown' || e.key === '-' || e.key === '_') next = current - step
     else if (e.key === 'PageUp') next = current + (isFont ? 4 : 10)
     else if (e.key === 'PageDown') next = current - (isFont ? 4 : 10)
     else if (e.key === 'Home') next = min
@@ -1113,12 +1209,15 @@ export default function SignPage() {
     e.preventDefault()
     e.stopPropagation()
     const clamped = clamp(next, min, max)
-    updateField(
-      field.id,
-      isFont
-        ? { fontSize: Math.round(clamped) }
-        : { width: Number(clamped.toFixed(1)) },
-    )
+    if (isFont) {
+      const fontSize = Math.round(clamped)
+      updateField(field.id, { fontSize })
+      announceField({ ...field, fontSize })
+    } else {
+      const width = Number(clamped.toFixed(1))
+      updateField(field.id, { width })
+      announceField({ ...field, width })
+    }
   }
 
   const handleApplyRepeat = () => {
@@ -1135,15 +1234,43 @@ export default function SignPage() {
     setRepeatNotice(`Copied to ${pluralize(res.added, 'more page')}.`)
   }
 
-  const handleDeleteField = (id: string) => {
-    setFields((prev) => prev.filter((f) => f.id !== id))
-    if (selectedFieldId === id) {
-      setSelectedFieldId(null)
-      setRepeatSpec('')
-      setRepeatError(null)
-      setRepeatNotice(null)
-    }
-  }
+  const handleDeleteField = useCallback(
+    (id: string) => {
+      const deleted = fieldsRef.current.find((f) => f.id === id)
+      setFields((prev) => {
+        const next = prev.filter((f) => f.id !== id)
+        fieldsRef.current = next
+        return next
+      })
+      if (selectedFieldIdRef.current === id) {
+        selectedFieldIdRef.current = null
+        setSelectedFieldId(null)
+        setRepeatSpec('')
+        setRepeatError(null)
+        setRepeatNotice(null)
+      }
+      if (deleted) {
+        announce(`${FIELD_LABELS[deleted.type]} removed`)
+      }
+    },
+    [announce],
+  )
+
+  const deleteActiveField = useCallback(() => {
+    const current = getActiveField()
+    if (!current) return
+    handleDeleteField(current.id)
+  }, [getActiveField, handleDeleteField])
+
+  const handleFieldKeyDown = useCanvasKeyboardMovement({
+    step: 1,
+    shiftStep: 5,
+    scaleStep: 1,
+    onMove: nudgeActiveField,
+    onHorizontalEdge: jumpActiveFieldHorizontalEdge,
+    onScale: scaleActiveField,
+    onDelete: deleteActiveField,
+  })
 
   const handleSubmit = async () => {
     setFormError(null)
@@ -1516,6 +1643,17 @@ export default function SignPage() {
                     </div>
                   )}
 
+                  {/* Position & nudge controls */}
+                  <CanvasPositionControls
+                    idPrefix="sign-position"
+                    targetLabel={FIELD_LABELS[selectedField.type].toLowerCase()}
+                    x={selectedField.cx}
+                    y={selectedField.cy}
+                    onChangeX={(nextX) => updateFieldX(selectedField, nextX)}
+                    onChangeY={(nextY) => updateFieldY(selectedField, nextY)}
+                    onNudge={nudgeActiveField}
+                  />
+
                   {/* Rotation & Page assignment */}
                   <div className="grid grid-cols-2 gap-2">
                     <div className="flex flex-col gap-1">
@@ -1715,19 +1853,34 @@ export default function SignPage() {
                       const isSelected = field.id === selectedFieldId
                       const isImageField = field.type === 'signature' || field.type === 'initials'
                       const isCheckmark = field.type === 'checkmark'
+                      const fieldLabel = FIELD_LABELS[field.type]
+                      const sizeLabel =
+                        field.type === 'date' || field.type === 'text'
+                          ? `font size ${field.fontSize} points`
+                          : `width ${field.width.toFixed(isCheckmark ? 1 : 0)} percent`
 
                       return (
                         <div
                           key={field.id}
                           data-testid={`placed-field-${field.type}`}
+                          tabIndex={0}
+                          role="group"
+                          aria-roledescription={`movable ${fieldLabel.toLowerCase()}`}
+                          aria-label={`${fieldLabel} field at ${field.cx.toFixed(0)} percent across, ${field.cy.toFixed(0)} percent down, ${sizeLabel}, rotated ${field.rotation} degrees`}
                           onClick={(e) => e.stopPropagation()}
-                          onPointerDown={(e) => handleFieldPointerDown(e, field)}
+                          onFocus={() => {
+                            selectedFieldIdRef.current = field.id
+                            setSelectedFieldId(field.id)
+                          }}
+                          onPointerDown={(e) => {
+                            selectedFieldIdRef.current = field.id
+                            handleFieldPointerDown(e, field)
+                          }}
                           onPointerMove={handleFieldPointerMove}
                           onPointerUp={handlePointerUp}
                           onPointerCancel={handlePointerUp}
-                          role="application"
-                          aria-label={`${FIELD_LABELS[field.type]} field at ${field.cx.toFixed(0)} percent across, ${field.cy.toFixed(0)} percent down`}
-                          className={`absolute cursor-move touch-none rounded-[2px] ${
+                          onKeyDown={handleFieldKeyDown}
+                          className={`absolute cursor-move touch-none rounded-[2px] focus:outline-none focus-visible:ring-4 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background ${
                             isSelected
                               ? 'ring-2 ring-accent bg-accent/5 z-20'
                               : 'ring-1 ring-transparent hover:ring-accent/60 z-10'
@@ -1811,7 +1964,7 @@ export default function SignPage() {
                               onPointerUp={handlePointerUp}
                               onPointerCancel={handlePointerUp}
                               onKeyDown={(e) => handleResizeKeyDown(e, field)}
-                              aria-label={`Resize ${FIELD_LABELS[field.type].toLowerCase()}`}
+                              aria-label={`Resize ${fieldLabel.toLowerCase()}`}
                               className="absolute -bottom-3 -right-3 h-6 w-6 min-h-6 min-w-6 cursor-nwse-resize touch-none rounded-full border-2 border-white bg-accent shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1"
                             />
                           )}
@@ -1826,8 +1979,11 @@ export default function SignPage() {
                 )}
               </div>
               <p className="mt-3 text-center text-xs text-muted">
-                Click anywhere on the page to place the selected field. Drag any field to move it.
+                Click anywhere on the page to place the selected field. Drag any field, use arrow keys when focused (Shift for 5%, +/− to resize, Delete to remove), or edit the position controls.
               </p>
+              <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+                {liveStatus}
+              </div>
             </div>
           ),
         }}

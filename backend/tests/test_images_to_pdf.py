@@ -3,6 +3,7 @@
 import io
 import os
 import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 import img2pdf
@@ -222,7 +223,9 @@ def test_opaque_jpeg_and_png_passthrough_without_reencoding():
         with patch("app.tasks.pdf.rasterise.img2pdf.convert", side_effect=spy_convert):
             data, name = images_to_pdf_task([jpg_path, png_path], "rgb.jpg")
 
-        assert captured_paths == [jpg_path, png_path]
+        # Production may hand img2pdf POSIX-style paths; compare as Paths so the
+        # assertion is separator-agnostic (Windows vs Linux tmp dirs).
+        assert [Path(p) for p in captured_paths] == [Path(jpg_path), Path(png_path)]
         assert data.startswith(b"%PDF")
         assert name == "compiled_rgb.pdf"
         assert not os.path.exists(jpg_path)

@@ -113,18 +113,28 @@ export default function ImagesToPdfPage() {
               </select>
             </label>
 
-            <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
-              <span>Orientation</span>
+            <div className="flex flex-col gap-1.5 text-xs font-medium text-muted">
+              <label className="flex flex-col gap-1.5" htmlFor="images-orientation">
+                <span>Orientation</span>
+              </label>
               <select
+                id="images-orientation"
                 value={orientation}
                 onChange={(event) => setOrientation(event.target.value as Orientation)}
-                className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+                disabled={pageSize === 'fit'}
+                aria-describedby={pageSize === 'fit' ? 'orientation-fit-hint' : undefined}
+                className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <option value="auto">Auto</option>
                 <option value="portrait">Portrait</option>
                 <option value="landscape">Landscape</option>
               </select>
-            </label>
+              {pageSize === 'fit' ? (
+                <span id="orientation-fit-hint" className="text-[11px] text-muted">
+                  With Fit to image, each page follows its image’s orientation.
+                </span>
+              ) : null}
+            </div>
 
             <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
               <span>Margin</span>

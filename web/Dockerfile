@@ -100,8 +100,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
               /usr/share/tesseract-ocr/*/tessdata/osd.traineddata \
     && rm -rf /var/lib/apt/lists/*
 
-# The Linux-resolved lock: the Windows-era lock pinned pikepdf 10.7.3, which ocrmypdf 17 refuses
-# (it needs >=10.15). This one was generated on this base image with ocrmypdf installed.
+# The Linux-resolved lock generated on this base image with ocrmypdf installed.
 COPY backend/requirements-image.lock /tmp/requirements.lock
 #
 # One RUN on purpose: deleting or rewriting files in a *later* layer does not shrink the image —
@@ -121,11 +120,33 @@ RUN pip install --no-cache-dir -r /tmp/requirements.lock \
     && rm -rf /usr/local/lib/python3.12/site-packages/pip \
               /usr/local/lib/python3.12/site-packages/pip-*.dist-info
 
-# One LibreOffice profile per invocation. A killed soffice leaves the shared profile locked, and
-# at concurrency 1 that means every later Office job fails until the instance is recycled.
-RUN printf '#!/bin/sh\nexec /usr/lib/libreoffice/program/soffice -env:UserInstallation=file:///tmp/lo-$$ "$@"\n' \
-      > /usr/local/bin/soffice \
-    && chmod +x /usr/local/bin/soffice
+# One hardened LibreOffice profile per invocation. A killed soffice leaves a shared profile
+# locked, and at concurrency 1 that means every later Office job fails until the instance is
+# recycled. Seeding a locked registrymodifications.xcu disables automatic external link updates
+# and macro execution even if soffice is invoked directly without the Python helper. When the
+# caller already passes -env:UserInstallation=, delegate directly; otherwise create a temp
+# profile (under $TMPDIR) and remove it on exit so /tmp does not fill up. The trap cannot run
+# under SIGKILL (the subprocess-timeout path), so profiles orphaned that way are reaped by
+# prune_tmp() in web/serve.py at instance startup.
+COPY web/libreoffice-registrymodifications.xcu /etc/libreoffice/hardened-registrymodifications.xcu
+RUN cat <<'EOF' > /usr/local/bin/soffice && chmod +x /usr/local/bin/soffice
+#!/bin/sh
+set -eu
+for arg in "$@"; do
+  case "$arg" in
+    -env:UserInstallation=*)
+      exec /usr/lib/libreoffice/program/soffice "$@"
+      ;;
+  esac
+done
+profile=$(mktemp -d "${TMPDIR:-/tmp}/lo-XXXXXX") || exit 1
+trap 'rm -rf "$profile"' EXIT INT TERM
+mkdir -p "$profile/user"
+cp /etc/libreoffice/hardened-registrymodifications.xcu "$profile/user/registrymodifications.xcu"
+/usr/lib/libreoffice/program/soffice "-env:UserInstallation=file://$profile" "$@"
+status=$?
+exit "$status"
+EOF
 
 WORKDIR /app
 COPY backend/ /app/backend/

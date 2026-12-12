@@ -41,7 +41,7 @@ const STATUS_COPY: Record<BatchItemStatus, string> = {
 
 const STATUS_STYLES: Record<BatchItemStatus, string> = {
   queued: 'border-border bg-surface-2 text-muted',
-  processing: 'border-accent/40 bg-accent-subtle text-accent',
+  processing: 'border-accent/40 bg-accent-subtle text-accent-text',
   done: 'border-success/40 bg-success-subtle text-success',
   error: 'border-danger/40 bg-danger-subtle text-danger',
   cancelled: 'border-border bg-background text-muted',
@@ -155,7 +155,7 @@ export function BatchItemRow({
             }}
             className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors cursor-pointer ${
               menuOpen
-                ? 'border-accent bg-accent-subtle text-accent'
+                ? 'border-accent bg-accent-subtle text-accent-text'
                 : 'border-border text-muted hover:border-accent/50 hover:bg-surface-2 hover:text-foreground'
             }`}
           >
@@ -389,7 +389,7 @@ export function BatchToolbar({
                 onClick={onDownloadAll}
                 disabled={isZipping}
                 aria-busy={isZipping}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent/40 bg-accent-subtle px-2.5 text-[11px] font-semibold text-accent hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent/40 bg-accent-subtle px-2.5 text-[11px] font-semibold text-accent-text hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
                 {isZipping ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

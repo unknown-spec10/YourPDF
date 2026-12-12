@@ -7,12 +7,14 @@ import os
 import sys
 import uuid
 from dataclasses import dataclass, field
+from typing import ClassVar
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from app.errors import DomainError, InvalidRequest
 from app.limits import MAX_IMAGE_DIMENSION
 from app.notices import IMAGE_ALREADY_OPTIMIZED
+from app.tasks.artifacts import ArtifactResultMixin
 from app.tasks.common import (
     FileArtifact,
     cleanup_paths,
@@ -46,8 +48,10 @@ def _apply_exif_orientation(img: Image.Image) -> Image.Image:
 
 
 @dataclass(frozen=True)
-class ImageCompressResult:
+class ImageCompressResult(ArtifactResultMixin):
     """Compressed file artifact plus the size facts the router reports back."""
+
+    _require_payload: ClassVar[bool] = True
 
     download_name: str
     original_size: int
@@ -75,20 +79,6 @@ class ImageCompressResult:
         object.__setattr__(self, "already_optimized", already_optimized)
         object.__setattr__(self, "artifact", artifact)
         object.__setattr__(self, "_data", data)
-
-    @property
-    def output(self) -> FileArtifact | bytes:
-        if self.artifact is not None:
-            return self.artifact
-        assert self._data is not None
-        return self._data
-
-    @property
-    def data(self) -> bytes:
-        if self._data is not None:
-            return self._data
-        assert self.artifact is not None
-        return self.artifact.read_bytes()
 
 
 def compress_image_task(

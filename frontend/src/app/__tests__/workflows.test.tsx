@@ -274,7 +274,7 @@ describe('Custom Workflows page', () => {
     const langInput = await screen.findByLabelText('OCR language')
     fireEvent.focus(langInput)
     fireEvent.change(langInput, { target: { value: 'German' } })
-    fireEvent.click(await screen.findByRole('button', { name: /German/ }))
+    fireEvent.click(await screen.findByRole('option', { name: /German/ }))
 
     fireEvent.change(screen.getByLabelText('Workflow OCR mode'), {
       target: { value: 'redo' },

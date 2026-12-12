@@ -7,11 +7,38 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() }),
 }))
 
+vi.mock('next/link', () => ({
+  default: ({
+    href,
+    prefetch,
+    children,
+    ...rest
+  }: {
+    href: string
+    prefetch?: boolean
+    children: React.ReactNode
+    [key: string]: unknown
+  }) => (
+    <a href={href} data-prefetch={String(prefetch)} {...rest}>
+      {children}
+    </a>
+  ),
+}))
+
 describe('ToolsPage', () => {
   test('renders initial SSR markup without inline opacity:0', () => {
     const html = renderToStaticMarkup(<ToolsPage />)
     expect(html).toContain('Merge PDF')
     expect(html).not.toMatch(/style="[^"]*opacity\s*:\s*0(?:[;\s"]|$)/i)
+  })
+
+  test('disables eager prefetching on all tool card links', () => {
+    render(<ToolsPage />)
+    const links = screen.getAllByRole('link')
+    expect(links.length).toBeGreaterThan(8)
+    for (const link of links) {
+      expect(link).toHaveAttribute('data-prefetch', 'false')
+    }
   })
 
   test('switches category tabs and filters tools via search', async () => {

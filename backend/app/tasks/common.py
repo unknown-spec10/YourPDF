@@ -11,7 +11,10 @@ Centralizes the boilerplate shared across every processing module:
 import logging
 import os
 import re
+import shutil
 import subprocess
+from dataclasses import dataclass, field
+from typing import Any
 
 from app.process import kill_tree as _kill_tree, popen_group_kwargs
 
@@ -58,14 +61,72 @@ def ensure_tmp_dir() -> str:
     return tmp_dir
 
 
-def cleanup_paths(*paths: str | None) -> None:
-    """Best-effort removal of temporary files, ignoring missing/failed deletes."""
+def cleanup_paths(*paths: str | os.PathLike[str] | None) -> None:
+    """Best-effort removal of temporary files and directories, ignoring missing/failed deletes."""
     for path in paths:
-        if path and os.path.exists(path):
-            try:
-                os.remove(path)
-            except Exception:
-                pass
+        if not path:
+            continue
+        target = os.fspath(path)
+        if not target:
+            continue
+        try:
+            if os.path.isdir(target) and not os.path.islink(target):
+                shutil.rmtree(target, ignore_errors=True)
+            elif os.path.lexists(target):
+                os.remove(target)
+        except Exception:
+            pass
+
+
+@dataclass(frozen=True)
+class FileArtifact:
+    """Framework-agnostic descriptor for a file-backed task output.
+
+    Tasks return a ``FileArtifact`` instead of buffering the output into ``bytes``.
+    Routers pass it straight to :func:`app.http_io.file_response`, which streams
+    ``path`` in fixed chunks and removes ``cleanup_paths`` after streaming ends.
+    """
+
+    path: str
+    download_name: str
+    cleanup_paths: tuple[str, ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        normalized_path = os.fspath(self.path)
+        object.__setattr__(self, "path", normalized_path)
+        if not self.cleanup_paths:
+            object.__setattr__(self, "cleanup_paths", (normalized_path,))
+        else:
+            object.__setattr__(
+                self,
+                "cleanup_paths",
+                tuple(os.fspath(p) for p in self.cleanup_paths if p),
+            )
+
+    def read_bytes(self) -> bytes:
+        with open(self.path, "rb") as handle:
+            return handle.read()
+
+    @property
+    def data(self) -> bytes:
+        """Lazy bytes read for direct Python/test callers; HTTP routes stream ``path``."""
+        return self.read_bytes()
+
+    def cleanup(self) -> None:
+        cleanup_paths(*self.cleanup_paths)
+
+    def __iter__(self):
+        """Support legacy ``data, download_name = task(...)`` unpacking in direct callers."""
+        yield self.read_bytes()
+        yield self.download_name
+
+    def __getitem__(self, index: int):
+        if index == 0:
+            return self.read_bytes()
+        if index == 1:
+            return self.download_name
+        raise IndexError(index)
 
 
 def read_bytes(path: str) -> bytes:

@@ -4,13 +4,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import {
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
+  ChevronDown,
+  Download,
   FileText,
   GitCompareArrows,
   Loader2,
   MoveHorizontal,
+  PanelRightClose,
+  PanelRightOpen,
   RotateCcw,
   ScanEye,
+  Search,
   TextSearch,
   X,
 } from 'lucide-react'
@@ -26,41 +32,33 @@ import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { PreviewTriggerButton } from '@/components/tool/PreviewTriggerButton'
 import { errorMessageFor } from '@/lib/job-errors'
 import { submitJob } from '@/lib/api'
+import {
+  buildCompareJson,
+  buildCompareMarkdown,
+  downloadTextFile,
+  triggerBrowserDownload,
+  type ChangeKind,
+  type ComparePair,
+  type CompareResponse,
+  type PairStatus,
+} from '@/lib/compareExport'
+import { outputFileName } from '@/lib/filenames'
 import { clearHandoff, takeFile } from '@/lib/handoff'
 import { MAX_SOURCE_PAGES, MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_MB } from '@/lib/limits'
 import { formatBytes } from '@/lib/format'
 
-type PairStatus = 'same' | 'changed' | 'inserted' | 'deleted'
 type ViewMode = 'text' | 'visual' | 'slider'
 type WindowSelect = 'first' | 'first-change' | 'last-change'
+type ChangeFilter = 'all' | 'added' | 'removed'
 
-interface ComparePair {
+interface IndexedChange {
+  id: string
+  pairIndex: number
+  kind: ChangeKind
+  text: string
   page_a: number | null
   page_b: number | null
-  status: PairStatus
-  diffs_a: number[][]
-  diffs_b: number[][]
-}
-
-interface CompareSummary {
-  added: number
-  removed: number
-  inserted_pages: number
-  deleted_pages: number
-}
-
-interface CompareResponse {
-  recommended_mode: 'text' | 'visual'
-  page_count_a: number
-  page_count_b: number
-  total_pairs: number
-  page_offset: number
-  page_limit: number
-  has_more: boolean
-  timed_out: boolean
-  truncated: boolean
-  summary: CompareSummary
-  pairs: ComparePair[]
+  rect_index: number
 }
 
 const PAGE_WINDOW = 50
@@ -296,8 +294,14 @@ export default function ComparePage() {
   const [visual, setVisual] = useState<{ url: string; percent: number } | null>(null)
   const [visualLoading, setVisualLoading] = useState(false)
   const [visualError, setVisualError] = useState<string | null>(null)
+  const [changesOpen, setChangesOpen] = useState(true)
+  const [changeFilter, setChangeFilter] = useState<ChangeFilter>('all')
+  const [changeQuery, setChangeQuery] = useState('')
+  const [activeChange, setActiveChange] = useState<IndexedChange | null>(null)
+  const [exportMenuOpen, setExportMenuOpen] = useState(false)
   const scrollerRef = useRef<HTMLDivElement>(null)
   const visualUrlRef = useRef<string | null>(null)
+  const exportMenuRef = useRef<HTMLDivElement>(null)
 
   const documentA = usePdfDocument(fileA)
   const documentB = usePdfDocument(fileB)
@@ -309,6 +313,46 @@ export default function ComparePage() {
   const totalSize = (fileA?.size ?? 0) + (fileB?.size ?? 0)
   const overBudget = totalSize > MAX_TOTAL_UPLOAD_BYTES
   const canCompare = Boolean(fileA && fileB && !overBudget && !loading)
+
+  const allChanges = useMemo<IndexedChange[]>(() => {
+    const items: IndexedChange[] = []
+    pairs.forEach((pair, pairIndex) => {
+      for (const change of pair.changes ?? []) {
+        items.push({
+          id: `${pairIndex}-${change.kind}-${change.rect_index}`,
+          pairIndex,
+          kind: change.kind,
+          text: change.text,
+          page_a: change.page_a ?? pair.page_a,
+          page_b: change.page_b ?? pair.page_b,
+          rect_index: change.rect_index,
+        })
+      }
+    })
+    return items
+  }, [pairs])
+
+  const addedChangeCount = useMemo(
+    () => allChanges.filter((item) => item.kind === 'added').length,
+    [allChanges],
+  )
+
+  const removedChangeCount = useMemo(
+    () => allChanges.filter((item) => item.kind === 'removed').length,
+    [allChanges],
+  )
+
+  // Render cap: the backend can return thousands of changes; mounting them all
+  // as DOM buttons stalls typing in the search box over live PDF canvases.
+  const CHANGE_RENDER_LIMIT = 200
+  const filteredChanges = useMemo(() => {
+    const query = changeQuery.trim().toLowerCase()
+    return allChanges.filter((item) => {
+      if (changeFilter !== 'all' && item.kind !== changeFilter) return false
+      if (query && !item.text.toLowerCase().includes(query)) return false
+      return true
+    })
+  }, [allChanges, changeFilter, changeQuery])
 
   const diffsA = useMemo(() => {
     const map = new Map<number, number[][]>()
@@ -329,33 +373,47 @@ export default function ComparePage() {
   const renderOverlayA = useCallback(
     (pageIndex: number) => (
       <>
-        {(diffsA.get(pageIndex) ?? []).map((rect, index) => (
-          <div
-            key={index}
-            aria-hidden="true"
-            className="diff-overlay-removed absolute"
-            style={rectStyle(rect)}
-          />
-        ))}
+        {(diffsA.get(pageIndex) ?? []).map((rect, index) => {
+          const isActive =
+            activeChange?.kind === 'removed' &&
+            activeChange.page_a === pageIndex &&
+            activeChange.rect_index === index
+          return (
+            <div
+              key={index}
+              aria-hidden="true"
+              data-active-diff={isActive ? 'true' : undefined}
+              className={`diff-overlay-removed absolute ${isActive ? 'diff-overlay-active' : ''}`}
+              style={rectStyle(rect)}
+            />
+          )
+        })}
       </>
     ),
-    [diffsA],
+    [diffsA, activeChange],
   )
 
   const renderOverlayB = useCallback(
     (pageIndex: number) => (
       <>
-        {(diffsB.get(pageIndex) ?? []).map((rect, index) => (
-          <div
-            key={index}
-            aria-hidden="true"
-            className="diff-overlay-added absolute"
-            style={rectStyle(rect)}
-          />
-        ))}
+        {(diffsB.get(pageIndex) ?? []).map((rect, index) => {
+          const isActive =
+            activeChange?.kind === 'added' &&
+            activeChange.page_b === pageIndex &&
+            activeChange.rect_index === index
+          return (
+            <div
+              key={index}
+              aria-hidden="true"
+              data-active-diff={isActive ? 'true' : undefined}
+              className={`diff-overlay-added absolute ${isActive ? 'diff-overlay-active' : ''}`}
+              style={rectStyle(rect)}
+            />
+          )
+        })}
       </>
     ),
-    [diffsB],
+    [diffsB, activeChange],
   )
 
   const resetComparison = useCallback(() => {
@@ -367,7 +425,57 @@ export default function ComparePage() {
     setNotice(null)
     setVisual(null)
     setVisualError(null)
+    setActiveChange(null)
+    setChangeQuery('')
+    setChangeFilter('all')
+    setExportMenuOpen(false)
   }, [])
+
+  const handleSwapFiles = useCallback(() => {
+    if (!fileA && !fileB) return
+    setFileA(fileB)
+    setFileB(fileA)
+    resetComparison()
+  }, [fileA, fileB, resetComparison])
+
+  const handleSelectChange = useCallback((item: IndexedChange) => {
+    setActiveChange(item)
+    setActivePair(item.pairIndex)
+    setMode((current) => (current === 'text' ? current : 'text'))
+  }, [])
+
+  const handleDownloadVisualPng = useCallback(() => {
+    if (!visual || !active || active.page_a == null || active.page_b == null) return
+    const filename = outputFileName(
+      `compared_p${active.page_a + 1}p${active.page_b + 1}`,
+      fileA?.name,
+      '.png',
+    )
+    triggerBrowserDownload(visual.url, filename)
+  }, [visual, active, fileA])
+
+  const handleExportSummary = useCallback(
+    (format: 'markdown' | 'json') => {
+      if (!result) return
+      const nameA = fileA?.name ?? 'original.pdf'
+      const nameB = fileB?.name ?? 'modified.pdf'
+      if (format === 'markdown') {
+        downloadTextFile(
+          buildCompareMarkdown(result, nameA, nameB),
+          'text/markdown;charset=utf-8',
+          outputFileName('compare_summary', fileA?.name, '.md'),
+        )
+      } else {
+        downloadTextFile(
+          buildCompareJson(result, nameA, nameB),
+          'application/json;charset=utf-8',
+          outputFileName('compare_summary', fileA?.name, '.json'),
+        )
+      }
+      setExportMenuOpen(false)
+    },
+    [result, fileA, fileB],
+  )
 
   const chooseFileA = useCallback(
     (file: File) => {
@@ -414,6 +522,7 @@ export default function ComparePage() {
         const body = (await response.json()) as CompareResponse
         setResult(body)
         setActivePair(selectedIndex(body.pairs, select))
+        setActiveChange(null)
         setRecommendedVisual(body.recommended_mode === 'visual')
         setNotice(response.headers.get('x-job-notice'))
         if (applyRecommendation) {
@@ -478,6 +587,7 @@ export default function ComparePage() {
   // Keep the active pair in view. One scroll container holds both columns, so the panes
   // cannot drift apart the way two independent scrollports would.
   useEffect(() => {
+    if (mode !== 'text') return
     const container = scrollerRef.current
     if (!container || !result) return
     const row = container.querySelector<HTMLElement>(`[data-pair-index="${activePair}"]`)
@@ -487,7 +597,26 @@ export default function ComparePage() {
       container.getBoundingClientRect().top +
       container.scrollTop
     container.scrollTop = Math.max(0, top - 8)
-  }, [activePair, result])
+  }, [activePair, result, mode, activeChange])
+
+  // Close the Export summary dropdown on outside click or Escape.
+  useEffect(() => {
+    if (!exportMenuOpen) return
+    const onMouseDown = (event: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
+        setExportMenuOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setExportMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [exportMenuOpen])
 
   // Visual mode compares one page pair at a time. Revoke the previous object URL so the
   // browser does not retain every diff image for the life of the page.
@@ -589,7 +718,7 @@ export default function ComparePage() {
 
       {!result && (
         <div className="flex flex-col gap-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 items-center gap-3 sm:grid-cols-[1fr_auto_1fr]">
             <UploadSlot
               label="Original PDF"
               hint="The version before the edits"
@@ -600,6 +729,17 @@ export default function ComparePage() {
                 resetComparison()
               }}
             />
+            <div className="flex justify-center sm:pt-6">
+              <button
+                type="button"
+                onClick={handleSwapFiles}
+                disabled={!fileA && !fileB}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-semibold text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+                Swap files
+              </button>
+            </div>
             <UploadSlot
               label="Modified PDF"
               hint="The version after the edits"
@@ -778,19 +918,84 @@ export default function ComparePage() {
               </div>
             )}
 
+            <button
+              type="button"
+              onClick={handleSwapFiles}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+              Swap files
+            </button>
+
             <span className="font-mono text-[10px] tabular-nums text-muted">
               {active?.page_a != null ? `p${active.page_a + 1}` : '—'} vs{' '}
               {active?.page_b != null ? `p${active.page_b + 1}` : '—'}
             </span>
 
-            <button
-              type="button"
-              onClick={handleReset}
-              className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[11px] font-semibold text-muted hover:bg-surface-2 hover:text-foreground"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Start over
-            </button>
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                aria-expanded={changesOpen}
+                onClick={() => setChangesOpen((open) => !open)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+              >
+                {changesOpen ? (
+                  <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                Changes ({allChanges.length})
+              </button>
+
+              <div ref={exportMenuRef} className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={exportMenuOpen}
+                  onClick={() => setExportMenuOpen((open) => !open)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold text-foreground transition-colors hover:bg-surface-2"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  Export summary
+                  <ChevronDown className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+                </button>
+                {exportMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Export summary format"
+                    className="absolute right-0 z-30 mt-1.5 w-44 rounded-lg border border-card-border bg-surface py-1 shadow-lg"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleExportSummary('markdown')}
+                      className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-surface-2"
+                    >
+                      <span>Markdown</span>
+                      <span className="font-mono text-[10px] text-muted">.md</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleExportSummary('json')}
+                      className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-surface-2"
+                    >
+                      <span>JSON</span>
+                      <span className="font-mono text-[10px] text-muted">.json</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleReset}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-[11px] font-semibold text-muted hover:bg-surface-2 hover:text-foreground"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Start over
+              </button>
+            </div>
           </div>
 
           {recommendedVisual && mode === 'visual' && (
@@ -805,7 +1010,9 @@ export default function ComparePage() {
             </AlertBanner>
           )}
 
-          {mode === 'text' ? (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 lg:flex-row">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              {mode === 'text' ? (
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
               <div className="mb-2 grid shrink-0 grid-cols-2 gap-2 text-[11px] font-semibold">
                 <span className="truncate text-muted">Original · {fileA?.name}</span>
@@ -992,9 +1199,19 @@ export default function ComparePage() {
                       <span className="text-muted">
                         Original p{active.page_a + 1} vs Modified p{active.page_b + 1}
                       </span>
-                      <span className="rounded-full bg-accent-subtle px-2 py-0.5 font-mono text-[10px] font-semibold text-accent-text">
-                        {visual.percent.toFixed(2)}% changed
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-full bg-accent-subtle px-2 py-0.5 font-mono text-[10px] font-semibold text-accent-text">
+                          {visual.percent.toFixed(2)}% changed
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleDownloadVisualPng}
+                          className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold text-foreground transition-colors hover:bg-surface-2"
+                        >
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          Download PNG
+                        </button>
+                      </div>
                     </div>
                     <ScrollableRegion
                       variant="custom"
@@ -1053,6 +1270,173 @@ export default function ComparePage() {
               )}
             </div>
           )}
+            </div>
+
+            {changesOpen && (
+              <aside
+                aria-label="Changes panel"
+                className="flex max-h-[340px] w-full shrink-0 flex-col rounded-xl border border-card-border bg-surface shadow-sm lg:max-h-none lg:w-[320px] xl:w-[350px]"
+              >
+                <div className="border-b border-border px-3.5 pt-3 pb-2.5">
+                  <div className="mb-2.5 flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-foreground">Changes</h2>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] tabular-nums text-muted">
+                        {allChanges.length} total
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Hide changes panel"
+                        onClick={() => setChangesOpen(false)}
+                        className="flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="relative mb-2.5">
+                    <Search
+                      className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={changeQuery}
+                      onChange={(event) => setChangeQuery(event.target.value)}
+                      aria-label="Search changes"
+                      placeholder="Search changes..."
+                      className="h-8 w-full rounded-lg border border-input-border bg-background pr-3 pl-8 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+                    />
+                  </div>
+
+                  <div
+                    role="group"
+                    aria-label="Filter changes by type"
+                    className="grid grid-cols-3 gap-0.5 rounded-lg border border-border bg-background p-0.5"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={changeFilter === 'all'}
+                      onClick={() => setChangeFilter('all')}
+                      className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+                        changeFilter === 'all'
+                          ? 'bg-surface-2 text-foreground'
+                          : 'text-muted hover:text-foreground'
+                      }`}
+                    >
+                      All {allChanges.length}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={changeFilter === 'added'}
+                      onClick={() => setChangeFilter('added')}
+                      className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+                        changeFilter === 'added'
+                          ? 'bg-surface-2 text-foreground'
+                          : 'text-muted hover:text-foreground'
+                      }`}
+                    >
+                      Additions {addedChangeCount}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={changeFilter === 'removed'}
+                      onClick={() => setChangeFilter('removed')}
+                      className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+                        changeFilter === 'removed'
+                          ? 'bg-surface-2 text-foreground'
+                          : 'text-muted hover:text-foreground'
+                      }`}
+                    >
+                      Deletions {removedChangeCount}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
+                  {allChanges.length === 0 ? (
+                    <p className="px-2 py-6 text-center text-xs text-muted">
+                      No text changes in this page window.
+                    </p>
+                  ) : filteredChanges.length === 0 ? (
+                    <div className="flex flex-col items-center gap-2 px-2 py-6 text-center">
+                      <p className="text-xs text-muted">No matching changes.</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setChangeQuery('')
+                          setChangeFilter('all')
+                        }}
+                        className="rounded-lg border border-border px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-surface-2"
+                      >
+                        Clear filter
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      {filteredChanges.slice(0, CHANGE_RENDER_LIMIT).map((item) => {
+                      const isSelected = activeChange?.id === item.id
+                      const pageNum =
+                        item.kind === 'removed'
+                          ? item.page_a ?? item.page_b
+                          : item.page_b ?? item.page_a
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => handleSelectChange(item)}
+                          className={`relative w-full overflow-hidden rounded-lg border p-2.5 pl-3.5 text-left transition-colors ${
+                            isSelected
+                              ? 'border-accent bg-surface-2 ring-1 ring-accent/50'
+                              : 'border-border bg-background/60 hover:bg-surface-2'
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`absolute top-0 bottom-0 left-0 w-[3px] ${
+                              item.kind === 'added' ? 'bg-success' : 'bg-danger'
+                            }`}
+                          />
+                          <div className="mb-1 flex items-center justify-between gap-2">
+                            <span
+                              className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                item.kind === 'added'
+                                  ? 'bg-success-subtle text-success'
+                                  : 'bg-danger-subtle text-danger'
+                              }`}
+                            >
+                              {item.kind === 'added' ? '+ Added' : '- Removed'}
+                            </span>
+                            {pageNum != null && (
+                              <span
+                                className={`font-mono text-[10px] tabular-nums ${
+                                  isSelected ? 'font-semibold text-accent-text' : 'text-muted'
+                                }`}
+                              >
+                                p{pageNum + 1}
+                              </span>
+                            )}
+                          </div>
+                          <p className="line-clamp-2 text-xs text-foreground">
+                            {item.text || '(formatting change)'}
+                          </p>
+                        </button>
+                      )
+                      })}
+                      {filteredChanges.length > CHANGE_RENDER_LIMIT ? (
+                        <p className="px-2 py-3 text-center text-[11px] text-muted">
+                          Showing first {CHANGE_RENDER_LIMIT} of {filteredChanges.length} changes —
+                          refine your search to narrow the list.
+                        </p>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+              </aside>
+            )}
+          </div>
         </div>
       )}
     </ToolPageLayout>

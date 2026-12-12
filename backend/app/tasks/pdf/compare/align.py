@@ -17,6 +17,7 @@ from difflib import SequenceMatcher
 # A normal inter-word space is 2-4 pt, so this joins a changed phrase without spanning the
 # gap between columns.
 MERGE_GAP_PT = 8.0
+MAX_SNIPPET_CHARS = 160
 
 STATUS_SAME = "same"
 STATUS_CHANGED = "changed"
@@ -119,12 +120,20 @@ def _normalized_rect(x0: float, y0: float, x1: float, y1: float, width: float, h
     return [round(nx0, 5), round(ny0, 5), round(nx1, 5), round(ny1, 5)]
 
 
+def _bound_snippet(words: list[str]) -> str:
+    """Join normalized word tokens into a snippet capped at MAX_SNIPPET_CHARS."""
+    text = _WHITESPACE.sub(" ", " ".join(word for word in words if word)).strip()
+    if len(text) <= MAX_SNIPPET_CHARS:
+        return text
+    return text[: MAX_SNIPPET_CHARS - 1].rstrip() + "…"
+
+
 def _rects_for_tokens(
     tokens: list[WordToken],
     width: float,
     height: float,
-) -> list[list[float]]:
-    """Merge adjacent changed words on one line into tight normalized boxes."""
+) -> list[tuple[list[float], str]]:
+    """Merge adjacent changed words on one line into tight normalized boxes and snippets."""
     if width <= 0 or height <= 0:
         return []
 
@@ -135,6 +144,7 @@ def _rects_for_tokens(
         if token.x1 <= token.x0 or token.y1 <= token.y0:
             continue
 
+        word_text = _token_text(token)
         if merged:
             last = merged[-1]
             if (
@@ -145,6 +155,8 @@ def _rects_for_tokens(
                 last["x1"] = max(last["x1"], token.x1)
                 last["y0"] = min(last["y0"], token.y0)
                 last["y1"] = max(last["y1"], token.y1)
+                if word_text:
+                    last["words"].append(word_text)
                 continue
 
         merged.append(
@@ -154,15 +166,16 @@ def _rects_for_tokens(
                 "y0": token.y0,
                 "x1": token.x1,
                 "y1": token.y1,
+                "words": [word_text] if word_text else [],
             }
         )
 
-    rects: list[list[float]] = []
+    results: list[tuple[list[float], str]] = []
     for item in merged:
         rect = _normalized_rect(item["x0"], item["y0"], item["x1"], item["y1"], width, height)
         if rect is not None:
-            rects.append(rect)
-    return rects
+            results.append((rect, _bound_snippet(item["words"])))
+    return results
 
 
 def diff_words(
@@ -173,10 +186,13 @@ def diff_words(
     height_a: float,
     width_b: float,
     height_b: float,
+    page_a: int | None = None,
+    page_b: int | None = None,
 ) -> dict:
     """Word-level diff for one aligned page pair.
 
-    Returns normalized boxes for both sides plus the number of tokens added and removed.
+    Returns normalized boxes for both sides, bounded change snippets linked by rect index,
+    and the number of tokens added and removed.
     """
     tokens_a = [_token_text(token) for token in words_a]
     tokens_b = [_token_text(token) for token in words_b]
@@ -184,6 +200,7 @@ def diff_words(
 
     diffs_a: list[list[float]] = []
     diffs_b: list[list[float]] = []
+    changes: list[dict] = []
     added = 0
     removed = 0
 
@@ -192,14 +209,37 @@ def diff_words(
             continue
         if tag in {"replace", "delete"}:
             removed += max(0, i2 - i1)
-            diffs_a.extend(_rects_for_tokens(words_a[i1:i2], width_a, height_a))
+            for rect, snippet in _rects_for_tokens(words_a[i1:i2], width_a, height_a):
+                rect_index = len(diffs_a)
+                diffs_a.append(rect)
+                changes.append(
+                    {
+                        "kind": "removed",
+                        "text": snippet,
+                        "page_a": page_a,
+                        "page_b": page_b,
+                        "rect_index": rect_index,
+                    }
+                )
         if tag in {"replace", "insert"}:
             added += max(0, j2 - j1)
-            diffs_b.extend(_rects_for_tokens(words_b[j1:j2], width_b, height_b))
+            for rect, snippet in _rects_for_tokens(words_b[j1:j2], width_b, height_b):
+                rect_index = len(diffs_b)
+                diffs_b.append(rect)
+                changes.append(
+                    {
+                        "kind": "added",
+                        "text": snippet,
+                        "page_a": page_a,
+                        "page_b": page_b,
+                        "rect_index": rect_index,
+                    }
+                )
 
     return {
         "diffs_a": diffs_a,
         "diffs_b": diffs_b,
+        "changes": changes,
         "added": added,
         "removed": removed,
     }

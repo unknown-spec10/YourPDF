@@ -28,10 +28,11 @@
   --surface: #faf8f3;
   --surface-2: #efece4;
   --border: #e2ddd2;
+  --input-border: #878277;
   --card-border: #e9e4da;
 
-  --accent: #b04e27;
-  --accent-hover: #9a4320;
+  --accent: #9f4520;
+  --accent-hover: #8a3b1a;
   --accent-foreground: #fff8f3;
   /* The exact brand hex, for borders, rings and tints only: 3.29:1 as a non-text signal,
      but only 3.67:1 against white text, so it is never a fill behind type. */
@@ -63,7 +64,7 @@
      needed for a focus indicator. */
   --ring: var(--accent-signal);
 
-  --accent-rgb: 176, 78, 39;
+  --accent-rgb: 159, 69, 32;
 
   /* Semantic tints for the tool directory: three muted families so 16 identical cards become
      scannable without shouting. Organise = terracotta, Convert = sage, Security = plum. */
@@ -96,6 +97,7 @@
   --surface: #1f1e1c;
   --surface-2: #292825;
   --border: #33312d;
+  --input-border: #76736b;
   --card-border: #383631;
 
   --accent: #e07a4f;
@@ -147,6 +149,7 @@
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
   --color-border: var(--border);
+  --color-input-border: var(--input-border);
   --color-card-border: var(--card-border);
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
@@ -269,13 +272,6 @@ p {
   animation: float-orb-2 32s infinite alternate ease-in-out;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .animate-orb-1,
-  .animate-orb-2 {
-    animation: none;
-  }
-}
-
 /* Soft UI pulses (replaces ad-hoc subtle utilities) */
 @keyframes pulse-soft {
   0%, 100% {
@@ -300,7 +296,15 @@ p {
 }
 
 .animate-float-soft {
-  animation: float-soft 3.2s ease-in-out infinite;
+  animation: float-soft 3.2s ease-in-out 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-orb-1,
+  .animate-orb-2,
+  .animate-float-soft {
+    animation: none;
+  }
 }
 
 /* Thin refined scrollbar */

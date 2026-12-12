@@ -1,10 +1,14 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { LIBRARY_STORAGE_KEY } from '@/lib/sign'
 
 const mocks = vi.hoisted(() => ({
-  pdfPageCount: vi.fn(),
   submitJob: vi.fn(),
+  pdfPageCount: vi.fn(),
   push: vi.fn(),
+  takeFile: vi.fn(),
+  stashFile: vi.fn(),
+  clearHandoff: vi.fn(),
 }))
 
 vi.mock('next/navigation', () => ({
@@ -12,118 +16,230 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/sign',
 }))
 
+vi.mock('@/lib/handoff', () => ({
+  stashFile: mocks.stashFile,
+  takeFile: mocks.takeFile,
+  clearHandoff: mocks.clearHandoff,
+}))
+
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>()
   return {
     ...actual,
-    pdfPageCount: mocks.pdfPageCount,
     submitJob: mocks.submitJob,
+    pdfPageCount: mocks.pdfPageCount,
   }
 })
 
 import SignPage from '../sign/page'
 
-const MOCK_SIGNATURE_DATA_URL =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+const SAMPLE_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
-function selectFile() {
+function pdfResponse() {
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) => {
+        const lower = name.toLowerCase()
+        if (lower === 'content-type') return 'application/pdf'
+        if (lower === 'content-disposition') return 'attachment; filename="signed_contract.pdf"'
+        return null
+      },
+    },
+    json: async () => ({}),
+    blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+  }
+}
+
+function dropPdf() {
   const file = new File(['%PDF-1.4'], 'contract.pdf', { type: 'application/pdf' })
-  // Drop on the hidden file input and let the event bubble to the DropZone root.
-  // (Not [role="presentation"]: #8 removes that role from the DropZone root.)
-  const input = document.querySelector('input[type="file"]') as HTMLElement
-  fireEvent.drop(input, { dataTransfer: { files: [file], types: ['Files'] } })
+  const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
+  fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
   return file
 }
 
-describe('Sign page', () => {
-  const originalImage = globalThis.Image
-
+describe('Sign PDF multi-field workspace', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    localStorage.setItem('yourpdf.signature', MOCK_SIGNATURE_DATA_URL)
-    mocks.pdfPageCount.mockResolvedValue(2)
+    localStorage.clear()
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.pdfPageCount.mockResolvedValue(4)
+    mocks.submitJob.mockResolvedValue(pdfResponse())
     URL.createObjectURL = vi.fn(() => 'blob:page-preview')
     URL.revokeObjectURL = vi.fn()
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        blob: async () => new Blob(['png'], { type: 'image/png' }),
-      }),
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      blob: async () => new Blob(['png'], { type: 'image/png' }),
+    }) as unknown as typeof fetch
+  })
+
+  it('keeps saved library ready without opening the studio on PDF upload', async () => {
+    localStorage.setItem(
+      LIBRARY_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'saved_1',
+          kind: 'signature',
+          label: 'Alex Morgan',
+          dataUrl: SAMPLE_PNG,
+          aspect: 3,
+          color: '#1E3A8A',
+        },
+      ]),
     )
-    class MockImage {
-      naturalWidth = 200
-      naturalHeight = 80
-      onload: (() => void) | null = null
-      onerror: (() => void) | null = null
-      set src(_value: string) {
-        queueMicrotask(() => this.onload?.())
-      }
-    }
-    vi.stubGlobal('Image', MockImage)
-  })
 
-  afterEach(() => {
-    localStorage.clear()
-    vi.unstubAllGlobals()
-    globalThis.Image = originalImage
-  })
-
-  it('renders the signature resize handle as a focusable 24px slider and resizes with arrow keys clamped to 5-90%', async () => {
     render(<SignPage />)
-    selectFile()
+    dropPdf()
+
+    expect(await screen.findByText('Alex Morgan')).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Draw' })).not.toBeInTheDocument()
+  })
+
+  it('supports click-to-place, rejects reversed repeat range 5-2, and submits placements', async () => {
+    localStorage.setItem(
+      LIBRARY_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'saved_1',
+          kind: 'signature',
+          label: 'Alex Morgan',
+          dataUrl: SAMPLE_PNG,
+          aspect: 3,
+          color: '#1E3A8A',
+        },
+      ]),
+    )
+
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 700,
+      right: 500,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    // Click to place armed saved signature
+    fireEvent.click(stage, { clientX: 250, clientY: 350 })
+    expect(screen.getByTestId('placed-field-signature')).toBeInTheDocument()
+
+    // Reversed range 5-2 shows inline validation error
+    const repeatInput = screen.getByLabelText('Repeat on pages')
+    fireEvent.change(repeatInput, { target: { value: '5-2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/start page exceeds end page/i)
+
+    // Place a Date field with crimson ink
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    fireEvent.click(stage, { clientX: 350, clientY: 500 })
+    expect(screen.getByTestId('placed-field-date')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Crimson red ink' }))
+
+    // Submit
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+
+    const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
+    expect(endpoint).toBe('/api/sign')
+    const placements = JSON.parse(String(formData.get('placements')))
+    expect(placements).toHaveLength(2)
+    expect(placements[0].type).toBe('signature')
+    expect(placements[0].cx).toBeCloseTo(50, 0)
+    expect(placements[0].cy).toBeCloseTo(50, 0)
+    expect(placements[1].type).toBe('date')
+    expect(placements[1].color).toBe('#B91C1C')
+  })
+
+  it('renders the signature resize handle as a focusable 24px slider and resizes with keyboard keys clamped to 6-60%', async () => {
+    localStorage.setItem(
+      LIBRARY_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: 'saved_1',
+          kind: 'signature',
+          label: 'Alex Morgan',
+          dataUrl: SAMPLE_PNG,
+          aspect: 3,
+          color: '#1E3A8A',
+        },
+      ]),
+    )
+
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 700,
+      right: 500,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    fireEvent.click(stage, { clientX: 250, clientY: 350 })
 
     const resizeButton = await screen.findByRole('slider', { name: 'Resize signature' })
     expect(resizeButton.tagName).toBe('BUTTON')
     expect(resizeButton).toHaveAttribute('type', 'button')
-    expect(resizeButton).toHaveAttribute('aria-valuemin', '5')
-    expect(resizeButton).toHaveAttribute('aria-valuemax', '90')
-    expect(resizeButton).toHaveAttribute('aria-valuenow', '25')
-    expect(resizeButton).toHaveAttribute('aria-valuetext', '25% of page width')
+    expect(resizeButton).toHaveAttribute('aria-valuemin', '6')
+    expect(resizeButton).toHaveAttribute('aria-valuemax', '60')
+    expect(resizeButton).toHaveAttribute('aria-valuenow', '24')
+    expect(resizeButton).toHaveAttribute('aria-valuetext', '24% of page width')
     expect(resizeButton).toHaveClass('h-6', 'w-6', 'min-h-6', 'min-w-6', '-bottom-3', '-right-3')
 
     resizeButton.focus()
     expect(resizeButton).toHaveFocus()
 
-    const widthSlider = screen.getByLabelText('Signature width as percent of page width') as HTMLInputElement
-    expect(widthSlider.value).toBe('25')
+    const widthSlider = screen.getByLabelText('Width') as HTMLInputElement
+    expect(widthSlider.value).toBe('24')
 
     const rightEvent = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
     resizeButton.dispatchEvent(rightEvent)
     expect(rightEvent.defaultPrevented).toBe(true)
-    await waitFor(() => expect(widthSlider.value).toBe('26'))
-
-    fireEvent.keyDown(resizeButton, { key: 'ArrowUp' })
-    await waitFor(() => expect(widthSlider.value).toBe('27'))
-
-    fireEvent.keyDown(resizeButton, { key: 'ArrowLeft' })
-    await waitFor(() => expect(widthSlider.value).toBe('26'))
-
-    fireEvent.keyDown(resizeButton, { key: 'ArrowDown' })
     await waitFor(() => expect(widthSlider.value).toBe('25'))
 
-    // Clamp at lower bound (5%)
-    fireEvent.change(widthSlider, { target: { value: '5' } })
-    await waitFor(() => expect(widthSlider.value).toBe('5'))
+    fireEvent.keyDown(resizeButton, { key: 'ArrowUp' })
+    await waitFor(() => expect(widthSlider.value).toBe('26'))
+
     fireEvent.keyDown(resizeButton, { key: 'ArrowLeft' })
-    expect(widthSlider.value).toBe('5')
+    await waitFor(() => expect(widthSlider.value).toBe('25'))
 
-    // Clamp at upper bound (90%)
-    fireEvent.change(widthSlider, { target: { value: '90' } })
-    await waitFor(() => expect(widthSlider.value).toBe('90'))
-    fireEvent.keyDown(resizeButton, { key: 'ArrowRight' })
-    expect(widthSlider.value).toBe('90')
+    fireEvent.keyDown(resizeButton, { key: 'ArrowDown' })
+    await waitFor(() => expect(widthSlider.value).toBe('24'))
 
-    // APG slider keys: Home/End jump to min/max, PageDown steps by 10, and
-    // aria-valuenow tracks the mirrored width slider.
+    // Clamp at lower bound (6%)
     fireEvent.keyDown(resizeButton, { key: 'Home' })
-    await waitFor(() => expect(widthSlider.value).toBe('5'))
-    expect(resizeButton).toHaveAttribute('aria-valuenow', '5')
+    await waitFor(() => expect(widthSlider.value).toBe('6'))
+    expect(resizeButton).toHaveAttribute('aria-valuenow', '6')
+    fireEvent.keyDown(resizeButton, { key: 'ArrowLeft' })
+    expect(widthSlider.value).toBe('6')
+
+    // Clamp at upper bound (60%)
     fireEvent.keyDown(resizeButton, { key: 'End' })
-    await waitFor(() => expect(widthSlider.value).toBe('90'))
+    await waitFor(() => expect(widthSlider.value).toBe('60'))
+    expect(resizeButton).toHaveAttribute('aria-valuenow', '60')
+    fireEvent.keyDown(resizeButton, { key: 'ArrowRight' })
+    expect(widthSlider.value).toBe('60')
+
+    // PageDown steps by 10%
     fireEvent.keyDown(resizeButton, { key: 'PageDown' })
-    await waitFor(() => expect(widthSlider.value).toBe('80'))
-    expect(resizeButton).toHaveAttribute('aria-valuetext', '80% of page width')
+    await waitFor(() => expect(widthSlider.value).toBe('50'))
+    expect(resizeButton).toHaveAttribute('aria-valuetext', '50% of page width')
   })
 })

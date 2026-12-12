@@ -41,7 +41,7 @@ def compress_image(
     _, relative_path = save_uploaded_image(file, "compress")
     result = compress_image_task(relative_path, quality, original_filename=file.filename)
     return file_response(
-        result.data,
+        result.output,
         result.download_name,
         headers={
             **notice_headers(result.notice_code),
@@ -69,8 +69,9 @@ def resize_image(
     # task, where the source size is known.
     validate_dimension(percentage, "Percentage", maximum=1000)
     _, relative_path = save_uploaded_image(file, "resize")
-    data, download_name = resize_image_task(relative_path, width, height, percentage, maintain_aspect, original_filename=file.filename)
-    return file_response(data, download_name)
+    return file_response(
+        resize_image_task(relative_path, width, height, percentage, maintain_aspect, original_filename=file.filename)
+    )
 
 
 @router.post("/image/crop")
@@ -88,8 +89,9 @@ def crop_image(
     validate_dimension(width, "Width")
     validate_dimension(height, "Height")
     _, relative_path = save_uploaded_image(file, "crop")
-    data, download_name = crop_image_task(relative_path, x, y, width, height, original_filename=file.filename)
-    return file_response(data, download_name)
+    return file_response(
+        crop_image_task(relative_path, x, y, width, height, original_filename=file.filename)
+    )
 
 
 @router.post("/image/convert")
@@ -111,8 +113,9 @@ def convert_image(
     if target_format not in ["jpg", "jpeg", "png", "webp", "bmp", "tiff", "svg"]:
         raise HTTPException(status_code=400, detail="Invalid target format. Supported: JPG, JPEG, PNG, WEBP, BMP, TIFF, SVG.")
     _, relative_path = save_uploaded_image(file, "convert")
-    data, download_name = convert_image_task(relative_path, target_format, original_filename=file.filename, render_width=render_width)
-    return file_response(data, download_name)
+    return file_response(
+        convert_image_task(relative_path, target_format, original_filename=file.filename, render_width=render_width)
+    )
 
 
 @router.post("/image/rotate")
@@ -125,8 +128,9 @@ def rotate_image(
     if angle not in [90, 180, 270]:
         raise HTTPException(status_code=400, detail="Invalid rotation angle. Must be 90, 180, or 270.")
     _, relative_path = save_uploaded_image(file, "rotate")
-    data, download_name = rotate_image_task(relative_path, angle, original_filename=file.filename)
-    return file_response(data, download_name)
+    return file_response(
+        rotate_image_task(relative_path, angle, original_filename=file.filename)
+    )
 
 
 @router.post("/image/watermark")
@@ -153,5 +157,6 @@ def watermark_image(
         "Invalid position specification.",
     )
     _, relative_path = save_uploaded_image(file, "watermark")
-    data, download_name = watermark_image_task(relative_path, text, color, opacity, position, original_filename=file.filename)
-    return file_response(data, download_name)
+    return file_response(
+        watermark_image_task(relative_path, text, color, opacity, position, original_filename=file.filename)
+    )

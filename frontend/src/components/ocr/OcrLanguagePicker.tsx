@@ -107,7 +107,7 @@ export default function OcrLanguagePicker({
               return (
                 <span
                   key={code}
-                  className="inline-flex items-center gap-1 rounded-md border border-accent-border bg-accent-subtle px-2 py-0.5 text-xs font-medium text-accent"
+                  className="inline-flex items-center gap-1 rounded-md border border-accent-border bg-accent-subtle px-2 py-0.5 text-xs font-medium text-accent-text"
                 >
                   <span>{label}</span>
                   <button

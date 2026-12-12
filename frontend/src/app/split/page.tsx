@@ -601,7 +601,7 @@ export default function SplitPage() {
                 e.stopPropagation()
                 onSplitAfter()
               }}
-              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium text-muted hover:text-accent hover:bg-accent/10 border border-transparent hover:border-accent/40 transition-colors cursor-pointer shrink-0"
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium text-muted hover:text-accent-text hover:bg-accent/10 border border-transparent hover:border-accent/40 transition-colors cursor-pointer shrink-0"
             >
               <Scissors className="h-2.5 w-2.5" />
               <span className="sr-only sm:not-sr-only">Split</span>
@@ -1098,7 +1098,7 @@ export default function SplitPage() {
                           aria-pressed={fixedInterval === String(n)}
                           className={`py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                             fixedInterval === String(n)
-                              ? 'bg-accent/10 border-accent text-accent'
+                              ? 'bg-accent/10 border-accent text-accent-text'
                               : 'border-border text-muted hover:text-foreground hover:border-accent/50'
                           }`}
                         >
@@ -1242,7 +1242,7 @@ export default function SplitPage() {
                         }}
                         className={`py-1.5 px-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                           isSelected
-                            ? 'bg-accent/10 border-accent text-accent'
+                            ? 'bg-accent/10 border-accent text-accent-text'
                             : 'border-border text-muted hover:text-foreground hover:border-accent/50'
                         }`}
                       >

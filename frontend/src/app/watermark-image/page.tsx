@@ -130,7 +130,7 @@ export default function WatermarkImagePage() {
                   aria-pressed={color === c.value}
                   className={`py-1.5 px-3 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer ${
                     color === c.value
-                      ? 'bg-accent/10 border-accent text-accent'
+                      ? 'bg-accent/10 border-accent text-accent-text'
                       : 'border-border hover:border-accent/50'
                   }`}
                 >
@@ -172,7 +172,7 @@ export default function WatermarkImagePage() {
                   aria-pressed={position === pos.value}
                   className={`py-2 text-center text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                     position === pos.value
-                      ? 'bg-accent/10 border-accent text-accent'
+                      ? 'bg-accent/10 border-accent text-accent-text'
                       : 'border-border hover:border-accent/50'
                   }`}
                 >

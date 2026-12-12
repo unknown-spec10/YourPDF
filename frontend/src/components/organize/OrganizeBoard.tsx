@@ -193,7 +193,7 @@ export default function OrganizeBoard({
             aria-controls="organize-advanced-panel"
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
               advancedOpen
-                ? 'bg-accent-subtle text-accent border-accent/40'
+                ? 'bg-accent-subtle text-accent-text border-accent/40'
                 : 'text-foreground/85 bg-surface border-border hover:bg-surface-2 hover:text-foreground'
             }`}
           >

@@ -95,7 +95,7 @@ export default function OrganizerTile({
             </span>
             {isHighlighted && (
               <span
-                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-accent-subtle text-accent"
+                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-accent-subtle text-accent-text"
                 aria-hidden="true"
               >
                 <Move className="h-2.5 w-2.5" />

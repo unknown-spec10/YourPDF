@@ -41,6 +41,26 @@ MIN_WATERMARK_FONT_SIZE = 6.0
 # where each entry embeds the signature PNG XObject).
 MAX_OVERLAY_CACHE_ENTRIES = 64
 
+WATERMARK_POSITIONS = {
+    "top-left",
+    "top-center",
+    "top-right",
+    "middle-left",
+    "center",
+    "middle-right",
+    "bottom-left",
+    "bottom-center",
+    "bottom-right",
+}
+
+WATERMARK_COLORS = {
+    "red": "#DC2626",
+    "green": "#16A34A",
+    "blue": "#2563EB",
+    "gray": "#808080",
+    "black": "#111111",
+}
+
 
 def _watermark_font_size(text, font_size, width, height, rotation):
     """Largest size <= ``font_size`` whose rotated text box fits inside the page.
@@ -67,38 +87,144 @@ def _watermark_font_size(text, font_size, width, height, rotation):
     return max(MIN_WATERMARK_FONT_SIZE, round(font_size * scale, 2))
 
 
+def _resolve_watermark_coords(
+    position: str,
+    width: float,
+    height: float,
+    box_width: float,
+    box_height: float,
+) -> tuple[float, float]:
+    """Return the PDF (x, y) draw center for one of the 9 grid anchors."""
+    margin_x = width * WATERMARK_MARGIN
+    margin_y = height * WATERMARK_MARGIN
+
+    if "left" in position:
+        x = min(width / 2.0, margin_x + box_width / 2.0)
+    elif "right" in position:
+        x = max(width / 2.0, width - margin_x - box_width / 2.0)
+    else:
+        x = width / 2.0
+
+    if "top" in position:
+        y = max(height / 2.0, height - margin_y - box_height / 2.0)
+    elif "bottom" in position:
+        y = min(height / 2.0, margin_y + box_height / 2.0)
+    else:
+        y = height / 2.0
+
+    return x, y
+
+
+def _tile_centers(width: float, height: float, cols: int = 3, rows: int = 3) -> list[tuple[float, float]]:
+    """Return evenly spaced grid centers for mosaic tiling."""
+    cell_w = width / cols
+    cell_h = height / rows
+    centers: list[tuple[float, float]] = []
+    for row in range(rows):
+        cy = (row + 0.5) * cell_h
+        for col in range(cols):
+            cx = (col + 0.5) * cell_w
+            centers.append((cx, cy))
+    return centers
+
+
 def create_watermark_pdf(
     output_path,
-    text,
-    page_size,
+    text="",
+    page_size=(612.0, 792.0),
     color="gray",
     opacity=0.3,
     rotation=45,
     font_size=48,
+    *,
+    image_bytes: bytes | None = None,
+    image_size: tuple[int, int] | None = None,
+    position: str = "center",
+    tile: bool = False,
+    image_scale: float = 0.25,
 ):
-    """Draw one watermark overlay sized and centred for ``page_size`` (points)."""
-    from reportlab.pdfgen import canvas
+    """Draw one watermark overlay (text or RGBA image) sized and positioned for ``page_size``.
+
+    When ``image_bytes`` and ``image_size`` are supplied, the image watermark
+    takes precedence over ``text``.
+    """
     from reportlab.lib.colors import HexColor
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    from reportlab.pdfgen import canvas
 
     width, height = page_size
-    effective_size = _watermark_font_size(text, font_size, width, height, rotation)
+    angle = math.radians(rotation % 360)
+    cos_a, sin_a = abs(math.cos(angle)), abs(math.sin(angle))
 
     c = canvas.Canvas(output_path, pagesize=(width, height))
-    c.translate(width / 2.0, height / 2.0)
-    c.rotate(rotation)
-    c.setFillAlpha(opacity)
 
-    colors_map = {
-        "red": "#FF0000",
-        "green": "#00FF00",
-        "blue": "#0000FF",
-        "gray": "#808080",
-        "black": "#000000",
-    }
-    hex_color = colors_map.get(color.lower(), "#808080")
-    c.setFillColor(HexColor(hex_color))
-    c.setFont("Helvetica", effective_size)
-    c.drawCentredString(0, 0, text)
+    if image_bytes is not None and image_size is not None:
+        src_w, src_h = image_size
+        aspect = float(src_h) / float(src_w) if src_w > 0 else 1.0
+        img_w = max(1.0, width * float(image_scale))
+        img_h = img_w * aspect
+        max_h = height * (1.0 - 2 * WATERMARK_MARGIN)
+        if not tile and img_h > max_h:
+            img_h = max_h
+            img_w = img_h / aspect if aspect > 0 else img_w
+        if tile:
+            # Mosaic tiles are cell-sized by definition; without this clamp a
+            # scale of 1.0 draws page-width images at all nine centres.
+            max_tile_w = width / 3.0
+            max_tile_h = height / 3.0
+            if img_w > max_tile_w:
+                img_w = max_tile_w
+                img_h = img_w * aspect
+            if img_h > max_tile_h:
+                img_h = max_tile_h
+                img_w = img_h / aspect if aspect > 0 else img_w
+
+        box_w = img_w * cos_a + img_h * sin_a
+        box_h = img_w * sin_a + img_h * cos_a
+        centers = (
+            _tile_centers(width, height)
+            if tile
+            else [_resolve_watermark_coords(position, width, height, box_w, box_h)]
+        )
+        img_reader = ImageReader(io.BytesIO(image_bytes))
+        for cx, cy in centers:
+            c.saveState()
+            c.translate(cx, cy)
+            c.rotate(rotation)
+            c.drawImage(
+                img_reader,
+                -img_w / 2.0,
+                -img_h / 2.0,
+                width=img_w,
+                height=img_h,
+                mask="auto",
+            )
+            c.restoreState()
+    else:
+        fit_w = width / 3.0 if tile else width
+        fit_h = height / 3.0 if tile else height
+        effective_size = _watermark_font_size(text, font_size, fit_w, fit_h, rotation)
+        text_width = stringWidth(text, "Helvetica", effective_size) if text else 0.0
+        text_height = effective_size * 1.2
+        box_w = text_width * cos_a + text_height * sin_a
+        box_h = text_width * sin_a + text_height * cos_a
+        centers = (
+            _tile_centers(width, height)
+            if tile
+            else [_resolve_watermark_coords(position, width, height, box_w, box_h)]
+        )
+        hex_color = WATERMARK_COLORS.get(color.lower(), "#808080")
+        for cx, cy in centers:
+            c.saveState()
+            c.translate(cx, cy)
+            c.rotate(rotation)
+            c.setFillAlpha(opacity)
+            c.setFillColor(HexColor(hex_color))
+            c.setFont("Helvetica", effective_size)
+            c.drawCentredString(0, 0, text)
+            c.restoreState()
+
     c.save()
 
 def _draw_page_number(c, width, height, current_page, total_pages, position):
@@ -140,18 +266,29 @@ def create_page_number_pdf(output_path, width, height, current_page, total_pages
 
 def watermark_pdf_task(
     file_path: str,
-    text: str,
+    text: str = "",
     color: str = "gray",
     opacity: float = 0.3,
     rotation: int = 45,
     font_size: int = 48,
     pages: str = "all",
     original_filename: str | None = None,
+    *,
+    image_path: str | None = None,
+    position: str = "center",
+    tile: bool = False,
+    layer: str = "over",
+    image_scale: float = 0.25,
 ) -> FileArtifact:
-    """Apply a text watermark to selected PDF pages and return a FileArtifact."""
+    """Apply a text or image watermark to selected PDF pages and return a FileArtifact.
+
+    When both ``image_path`` and ``text`` are provided, ``image_path`` takes
+    precedence over ``text``.
+    """
     logger.info(f"Starting PDF watermarking task for {file_path}")
 
     file_path = resolve_path(file_path)
+    resolved_image_path = resolve_path(image_path) if image_path else None
 
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"Input file not found: {file_path}")
@@ -162,6 +299,48 @@ def watermark_pdf_task(
     keep_output = False
 
     try:
+        image_bytes: bytes | None = None
+        image_size: tuple[int, int] | None = None
+        if resolved_image_path is not None:
+            if not os.path.exists(resolved_image_path):
+                raise InvalidRequest(status_code=400, detail="Watermark image is invalid or unreadable.")
+            try:
+                from PIL import Image as PILImage, ImageOps as PILImageOps
+
+                with PILImage.open(resolved_image_path) as im:
+                    # Bound decode memory BEFORE full-size RGBA ops: an 8000x8000
+                    # PNG (router allows <=5MB at 8000px) fully decoded + converted
+                    # + split/merge held multiple ~256MB buffers at once on the
+                    # concurrency-1 instance. Draft-decode (JPEG) + thumbnail to
+                    # display relevance (<=2000px per side — the watermark never
+                    # renders larger than a page) before transposing EXIF / RGBA.
+                    try:
+                        im.draft("RGB", (2000, 2000))
+                    except Exception:
+                        pass
+                    im.load()
+                    src_w, src_h = im.size
+                    if src_w <= 0 or src_h <= 0:
+                        raise ValueError("empty image")
+                    im.thumbnail((2000, 2000), PILImage.LANCZOS)
+                    oriented = PILImageOps.exif_transpose(im)
+                    try:
+                        rgba = oriented.convert("RGBA")
+                    finally:
+                        if oriented is not im:
+                            oriented.close()
+                    # Scale alpha in place via the band (no split/merge copies).
+                    alpha = rgba.getchannel("A")
+                    rgba.putalpha(alpha.point(lambda p: int(round(p * float(opacity)))))
+                    png_buf = io.BytesIO()
+                    rgba.save(png_buf, format="PNG")
+                    image_bytes = png_buf.getvalue()
+                    image_size = rgba.size
+            except DomainError:
+                raise
+            except Exception:
+                raise InvalidRequest(status_code=400, detail="Watermark image is invalid or unreadable.")
+
         reader = PdfReader(file_path)
         # pypdf raises deep inside page access for encrypted input, which surfaced as an opaque
         # 500 instead of telling the user to unlock the file first.
@@ -171,6 +350,7 @@ def watermark_pdf_task(
         signatures_invalidated = has_digital_signature_reader(reader, file_path)
         total_pages = len(reader.pages)
         target_indices = set(_parse_watermark_pages(pages, total_pages))
+        merge_over = layer == "over"
 
         writer = PdfWriter()
         overlay_cache = OrderedDict()
@@ -204,6 +384,11 @@ def watermark_pdf_task(
                         opacity,
                         rotation,
                         font_size,
+                        image_bytes=image_bytes,
+                        image_size=image_size,
+                        position=position,
+                        tile=tile,
+                        image_scale=image_scale,
                     )
                     overlay_buffer.seek(0)
                     overlay_page = PdfReader(overlay_buffer).pages[0]
@@ -213,7 +398,7 @@ def watermark_pdf_task(
                         overlay_cache[size_key] = overlay_page
 
                 if rotation_deg == 0:
-                    out_page.merge_page(overlay_page)
+                    out_page.merge_page(overlay_page, over=merge_over)
                 else:
                     rad = math.radians(rotation_deg)
                     cos_a = math.cos(rad)
@@ -224,7 +409,7 @@ def watermark_pdf_task(
                     transform = Transformation().rotate(rotation_deg).translate(
                         x0 - min(xs), y0 - min(ys)
                     )
-                    out_page.merge_transformed_page(overlay_page, transform)
+                    out_page.merge_transformed_page(overlay_page, transform, over=merge_over)
 
         with open(output_path, "wb") as f:
             writer.write(f)
@@ -243,7 +428,7 @@ def watermark_pdf_task(
         logger.error(f"Watermark task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path)
+        cleanup_paths(*(p for p in (file_path, resolved_image_path) if p))
         if not keep_output:
             cleanup_paths(output_path)
 

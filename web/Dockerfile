@@ -100,8 +100,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
               /usr/share/tesseract-ocr/*/tessdata/osd.traineddata \
     && rm -rf /var/lib/apt/lists/*
 
-# The Linux-resolved lock: the Windows-era lock pinned pikepdf 10.7.3, which ocrmypdf 17 refuses
-# (it needs >=10.15). This one was generated on this base image with ocrmypdf installed.
+# The Linux-resolved lock generated on this base image with ocrmypdf installed.
 COPY backend/requirements-image.lock /tmp/requirements.lock
 #
 # One RUN on purpose: deleting or rewriting files in a *later* layer does not shrink the image —

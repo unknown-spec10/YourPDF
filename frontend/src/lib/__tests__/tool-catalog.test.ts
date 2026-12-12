@@ -3,7 +3,7 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { CHAIN_TARGETS, TOOL_COUNT, TOOLS } from '@/lib/tools'
+import { CHAIN_TARGETS, TOOLS } from '@/lib/tools'
 
 /**
  * The tool catalog and the App Router are two hand-maintained lists of the same thing.

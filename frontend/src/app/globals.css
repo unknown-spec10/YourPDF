@@ -245,25 +245,6 @@ p {
   border-radius: 6px;
 }
 
-/* Refined surfaces */
-.glass-panel {
-  background: color-mix(in srgb, var(--surface) 78%, transparent);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid var(--card-border);
-  box-shadow: var(--shadow-md);
-}
-
-.glass-panel-hover {
-  transition: transform 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease, background-color 0.25s ease;
-}
-
-.glass-panel-hover:hover {
-  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
-  box-shadow: var(--shadow-lg);
-  transform: translateY(-2px);
-}
-
 /* Ambient mesh — very subtle, Linear style */
 @keyframes float-orb-1 {
   0%, 100% {
@@ -289,33 +270,6 @@ p {
 
 .animate-orb-2 {
   animation: float-orb-2 32s infinite alternate ease-in-out;
-}
-
-/* Uploader dashed pulse */
-@keyframes marching-ants {
-  to {
-    stroke-dashoffset: -20;
-  }
-}
-
-.animate-marching-ants {
-  stroke-dasharray: 6, 4;
-  animation: marching-ants 1s infinite linear;
-}
-
-/* Progress sheen */
-@keyframes sweep {
-  from {
-    background-position: 0% 0%;
-  }
-  to {
-    background-position: 200% 0%;
-  }
-}
-
-.animate-sweep {
-  background-size: 200% 100%;
-  animation: sweep 1.8s infinite linear;
 }
 
 /* Soft UI pulses (replaces ad-hoc subtle utilities) */
@@ -348,7 +302,6 @@ p {
 @media (prefers-reduced-motion: reduce) {
   .animate-orb-1,
   .animate-orb-2,
-  .animate-sweep,
   .animate-float-soft {
     animation: none;
   }

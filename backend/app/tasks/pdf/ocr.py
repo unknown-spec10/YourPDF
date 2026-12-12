@@ -14,6 +14,7 @@ import uuid
 
 from app.errors import DomainError, InvalidRequest
 from app.limits import validate_source_pages
+from app.tasks.artifacts import ArtifactResultBase
 from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
@@ -299,7 +300,7 @@ def ocr_pdf_task(
             cleanup_paths(sidecar_path)
 
 
-class PreprocessedOcrResult:
+class PreprocessedOcrResult(ArtifactResultBase):
     def __init__(
         self,
         data: bytes | FileArtifact | None = None,
@@ -314,12 +315,7 @@ class PreprocessedOcrResult:
         *,
         artifact: FileArtifact | None = None,
     ) -> None:
-        if isinstance(data, FileArtifact) and artifact is None:
-            artifact = data
-            data = None
-        self._data = data
-        self.artifact = artifact
-        self.download_name = download_name or (artifact.download_name if artifact else "")
+        super().__init__(data=data, download_name=download_name, artifact=artifact)
         self.mode = mode
         self.pages_processed = pages_processed
         self.pages_skipped_digital = pages_skipped_digital
@@ -327,20 +323,6 @@ class PreprocessedOcrResult:
         self.signatures_invalidated = signatures_invalidated
         self.cleanup_applied = cleanup_applied
         self.cleanup_skipped = cleanup_skipped
-
-    @property
-    def output(self) -> FileArtifact | bytes:
-        if self.artifact is not None:
-            return self.artifact
-        return self._data if self._data is not None else b""
-
-    @property
-    def data(self) -> bytes:
-        if self._data is not None:
-            return self._data
-        if self.artifact is not None:
-            return self.artifact.read_bytes()
-        return b""
 
 
 def preprocess_ocr_task(

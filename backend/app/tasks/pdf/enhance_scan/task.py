@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import asdict
 
 from app.config import settings
+from app.tasks.artifacts import ArtifactResultBase, run_worker_session
 from app.tasks.common import FileArtifact, cleanup_paths, resolve_path
 from app.tasks.pdf.enhance_scan.spec import (
     ENHANCE_TIME_BUDGET_SEC,
@@ -19,7 +20,7 @@ from app.tasks.pdf.enhance_scan.spec import (
 from app.workers.runner import run_json_worker
 
 
-class EnhanceScanResult:
+class EnhanceScanResult(ArtifactResultBase):
     def __init__(
         self,
         data: bytes | FileArtifact | None = None,
@@ -31,34 +32,12 @@ class EnhanceScanResult:
         *,
         artifact: FileArtifact | None = None,
     ) -> None:
-        if isinstance(data, FileArtifact) and artifact is None:
-            artifact = data
-            data = None
-        self._data = data
-        self.artifact = artifact
+        super().__init__(data=data, artifact=artifact)
         self.mode = mode
         self.pages_processed = pages_processed
         self.pages_skipped_digital = pages_skipped_digital
         self.max_deskew_deg = max_deskew_deg
         self.signatures_invalidated = signatures_invalidated
-
-    @property
-    def output(self) -> FileArtifact | bytes:
-        if self.artifact is not None:
-            return self.artifact
-        return self._data if self._data is not None else b""
-
-    @property
-    def data(self) -> bytes:
-        if self._data is not None:
-            return self._data
-        if self.artifact is not None:
-            return self.artifact.read_bytes()
-        return b""
-
-    def cleanup(self) -> None:
-        if self.artifact is not None:
-            self.artifact.cleanup()
 
 
 def enhance_scan_task(
@@ -74,8 +53,6 @@ def enhance_scan_task(
     it after OCR; direct callers can leave it false.
     """
     resolved = resolve_path(file_path)
-    run = None
-    keep_run = False
     try:
         request = {
             "version": 1,
@@ -86,48 +63,30 @@ def enhance_scan_task(
             "max_scanned_pages": MAX_SCANNED_PAGES,
             "max_page_pixels": MAX_ENHANCE_PIXELS,
         }
-        run = run_json_worker(
+        with run_worker_session(
             "app.workers.pdf_enhance_scan_worker",
             request,
             timeout_sec=settings.heavy_task_timeout_sec,
             prefix="enhance_",
-        )
-        payload = run.payload
-        file_paths = getattr(run, "file_paths", None)
-        file_artifact_path = file_paths.get("file") if file_paths else None
-        if file_artifact_path is not None:
-            work_dir = getattr(run, "work_dir", None)
-            cleanup = (str(work_dir),) if work_dir is not None else ()
-            keep_run = True
+            worker=run_json_worker,
+        ) as session:
+            payload = session.payload
+            output = session.take_artifact(
+                "file",
+                download_name="enhanced.pdf",
+                missing_error="The scan cleanup worker returned no PDF.",
+            )
             return EnhanceScanResult(
-                artifact=FileArtifact(
-                    path=str(file_artifact_path),
-                    download_name="enhanced.pdf",
-                    cleanup_paths=cleanup,
-                ),
+                output,
                 mode=str(payload.get("mode") or options.mode),
                 pages_processed=int(payload.get("pages_processed") or 0),
                 pages_skipped_digital=int(payload.get("pages_skipped_digital") or 0),
                 max_deskew_deg=float(payload.get("max_deskew_deg") or 0.0),
                 signatures_invalidated=bool(payload.get("signatures_invalidated")),
             )
-
-        data = run.files.get("file")
-        if not data:
-            raise RuntimeError("The scan cleanup worker returned no PDF.")
-        return EnhanceScanResult(
-            data=data,
-            mode=str(payload.get("mode") or options.mode),
-            pages_processed=int(payload.get("pages_processed") or 0),
-            pages_skipped_digital=int(payload.get("pages_skipped_digital") or 0),
-            max_deskew_deg=float(payload.get("max_deskew_deg") or 0.0),
-            signatures_invalidated=bool(payload.get("signatures_invalidated")),
-        )
     finally:
         if not keep_input:
             cleanup_paths(resolved)
-        if run is not None and not keep_run and hasattr(run, "cleanup"):
-            run.cleanup()
 
 
 __all__ = ["EnhanceScanResult", "enhance_scan_task"]

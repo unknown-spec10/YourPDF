@@ -110,14 +110,14 @@ export default function OcrLanguagePicker({
               return (
                 <span
                   key={code}
-                  className="inline-flex items-center gap-0.5 rounded-md border border-accent-border bg-accent-subtle pl-2 pr-0.5 py-0.5 text-xs font-medium text-accent"
+                  className="inline-flex items-center gap-0.5 rounded-md border border-accent-border bg-accent-subtle pl-2 pr-0.5 py-0.5 text-xs font-medium text-accent-text"
                 >
                   <span>{label}</span>
                   <button
                     type="button"
                     aria-label={`Remove ${label}`}
                     onClick={() => removeLanguage(code)}
-                    className="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-accent/80 hover:bg-accent/15 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    className="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-accent-text hover:bg-accent/15 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                   >
                     <X className="h-3 w-3" aria-hidden="true" />
                   </button>

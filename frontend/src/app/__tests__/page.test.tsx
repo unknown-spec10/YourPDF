@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
 import { HOMEPAGE_SUITES } from '@/lib/tools'
@@ -15,8 +15,12 @@ test('renders catalog-driven suite cards with clickable tool links and suite dee
   render(<Home />)
 
   for (const suite of HOMEPAGE_SUITES) {
-    expect(screen.getByRole('heading', { name: suite.title })).toBeInTheDocument()
-    expect(screen.getByText(`${suite.toolCount} tools`)).toBeInTheDocument()
+    const suiteHeading = screen.getByRole('heading', { name: suite.title })
+    expect(suiteHeading).toBeInTheDocument()
+    // Two suites can share a tool count (Image and Office both have 6), so
+    // scope the badge assertion to this suite's card.
+    const suiteCard = suiteHeading.closest('article')!
+    expect(within(suiteCard).getByText(`${suite.toolCount} tools`)).toBeInTheDocument()
 
     for (const tool of suite.featuredTools) {
       const toolLink = screen.getByRole('link', { name: tool.name })

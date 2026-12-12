@@ -159,21 +159,37 @@ describe('PdfPreviewModal', () => {
     renderModal()
     await screen.findByTestId('pdf-preview-canvas')
 
-    const fitButton = screen.getByRole('button', { name: 'Switch to 100% zoom' })
+    const fitButton = screen.getByRole('button', { name: 'Fit, switch to 100% zoom' })
     expect(fitButton).toHaveTextContent('Fit')
+    expect(fitButton.getAttribute('aria-label')?.startsWith(fitButton.textContent ?? '')).toBe(true)
 
     fireEvent.click(fitButton)
-    const hundredButton = screen.getByRole('button', { name: 'Fit page to screen' })
+    const hundredButton = screen.getByRole('button', { name: '100%, fit page to screen' })
     expect(hundredButton).toHaveTextContent('100%')
+    expect(
+      hundredButton.getAttribute('aria-label')?.startsWith(hundredButton.textContent ?? ''),
+    ).toBe(true)
 
     fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-    expect(screen.getByRole('button', { name: 'Fit page to screen' })).toHaveTextContent('125%')
+    const zoomedInButton = screen.getByRole('button', { name: '125%, fit page to screen' })
+    expect(zoomedInButton).toHaveTextContent('125%')
+    expect(
+      zoomedInButton.getAttribute('aria-label')?.startsWith(zoomedInButton.textContent ?? ''),
+    ).toBe(true)
 
     fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
-    expect(screen.getByRole('button', { name: 'Fit page to screen' })).toHaveTextContent('100%')
+    const zoomedOutButton = screen.getByRole('button', { name: '100%, fit page to screen' })
+    expect(zoomedOutButton).toHaveTextContent('100%')
+    expect(
+      zoomedOutButton.getAttribute('aria-label')?.startsWith(zoomedOutButton.textContent ?? ''),
+    ).toBe(true)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Fit page to screen' }))
-    expect(screen.getByRole('button', { name: 'Switch to 100% zoom' })).toHaveTextContent('Fit')
+    fireEvent.click(zoomedOutButton)
+    const resetFitButton = screen.getByRole('button', { name: 'Fit, switch to 100% zoom' })
+    expect(resetFitButton).toHaveTextContent('Fit')
+    expect(
+      resetFitButton.getAttribute('aria-label')?.startsWith(resetFitButton.textContent ?? ''),
+    ).toBe(true)
   })
 
   it('closes on Escape', async () => {

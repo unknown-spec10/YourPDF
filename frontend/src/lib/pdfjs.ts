@@ -67,12 +67,8 @@ export function renderPdfPageToCanvas(
   canvas.style.width = `${viewport.width}px`
   canvas.style.height = `${viewport.height}px`
 
-  const context = canvas.getContext('2d')
-  if (!context) return null
-
   return page.render({
     canvas,
-    canvasContext: context,
     viewport,
     transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
   })

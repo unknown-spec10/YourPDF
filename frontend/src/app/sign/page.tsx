@@ -836,12 +836,8 @@ export default function SignPage() {
       canvas.width = Math.max(1, Math.round(viewport.width * ratio))
       canvas.height = Math.max(1, Math.round(viewport.height * ratio))
 
-      const context = canvas.getContext('2d')
-      if (!context) return
-
       task = pdfPage.render({
         canvas,
-        canvasContext: context,
         viewport,
         transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
       })
@@ -1385,7 +1381,7 @@ export default function SignPage() {
                       onClick={() => handleSelectTool(tool.id)}
                       className={`flex flex-col items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs font-medium transition-colors cursor-pointer ${
                         active
-                          ? 'border-accent bg-accent/15 text-accent'
+                          ? 'border-accent bg-accent/15 text-accent-text'
                           : 'border-border bg-surface-2/60 text-muted hover:bg-surface-2 hover:text-foreground'
                       }`}
                     >

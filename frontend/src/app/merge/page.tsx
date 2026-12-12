@@ -365,7 +365,7 @@ export default function MergePage() {
       optionClassName={(selected) =>
         `py-2 sm:py-3 px-3 sm:px-4 rounded-lg text-sm font-semibold border transition-all cursor-pointer text-center flex flex-col gap-0.5 sm:gap-1 ${
           selected
-            ? 'bg-accent/10 border-accent text-accent'
+            ? 'bg-accent/10 border-accent text-accent-text'
             : 'border-border bg-surface hover:bg-background'
         }`
       }
@@ -490,7 +490,7 @@ export default function MergePage() {
                                 </p>
                               </div>
                               <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                                <span className="inline-flex items-center rounded-full bg-accent/10 border border-accent/20 px-2.5 py-0.5 text-xs font-bold text-accent">
+                                <span className="inline-flex items-center rounded-full bg-accent/10 border border-accent/20 px-2.5 py-0.5 text-xs font-bold text-accent-text">
                                   {total !== undefined ? formatPages(total) : 'Reading pages…'}
                                 </span>
                                 {file && <span className="text-xs text-muted">{formatBytes(file.size)}</span>}
@@ -653,7 +653,7 @@ export default function MergePage() {
                                   </p>
                                 </div>
                                 <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                                  <span className="inline-flex items-center rounded-full bg-accent/10 border border-accent/20 px-2.5 py-0.5 text-xs font-bold text-accent">
+                                  <span className="inline-flex items-center rounded-full bg-accent/10 border border-accent/20 px-2.5 py-0.5 text-xs font-bold text-accent-text">
                                     {total !== undefined ? formatPages(total) : 'Reading pages…'}
                                   </span>
                                   <span className="text-xs text-muted">{formatBytes(file.size)}</span>

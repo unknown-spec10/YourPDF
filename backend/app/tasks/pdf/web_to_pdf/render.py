@@ -91,15 +91,204 @@ SAFE_ATTRIBUTES = {
 
 SAFE_URL_SCHEMES = {"http", "https", "data", "mailto"}
 
-_STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>(.*?)</style\s*>", re.IGNORECASE | re.DOTALL)
-_BODY_RE = re.compile(r"<body\b[^>]*>(.*?)</body\s*>", re.IGNORECASE | re.DOTALL)
-_HEAD_RE = re.compile(r"<head\b[^>]*>.*?</head\s*>", re.IGNORECASE | re.DOTALL)
-_LANG_RE = re.compile(r"<html\b[^>]*\blang\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE)
+_ASCII_LOWER = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "abcdefghijklmnopqrstuvwxyz",
+)
+_HTML_WHITESPACE = frozenset(" \t\r\n\f")
+_HTML_TAG_BOUNDARY = frozenset(" \t\r\n\f/>")
+_WRAPPER_TAGS = frozenset({"html", "body"})
+_LANG_VALUE_RE = re.compile(r"[A-Za-z0-9_-]{1,35}")
 
 
 def _safe_css(css: str) -> str:
     """Never let a style block close the generated <style> element."""
     return re.sub(r"</style", r"<\\/style", css or "", flags=re.IGNORECASE)
+
+
+def _find_close_tag(lower: str, tag: str, start: int) -> tuple[int, int] | None:
+    """Return ``(close_start, close_end)`` for the first ``</tag ...>`` at or after ``start``."""
+    needle = f"</{tag}"
+    needle_len = len(needle)
+    n = len(lower)
+    pos = start
+    while pos < n:
+        idx = lower.find(needle, pos)
+        if idx == -1:
+            return None
+        end = idx + needle_len
+        while end < n and lower[end] in _HTML_WHITESPACE:
+            end += 1
+        if end < n and lower[end] == ">":
+            return idx, end + 1
+        pos = end
+    return None
+
+
+def _extract_tag_blocks(
+    text: str,
+    tag: str,
+    lower: str | None = None,
+) -> tuple[str, list[str]]:
+    """Remove matched ``<tag ...>...</tag>`` blocks in linear time.
+
+    Returns ``(text_without_blocks, extracted_block_contents)``. Unclosed opening tags
+    are left untouched so downstream HTML sanitization handles them safely.
+    """
+    if lower is None:
+        lower = text.translate(_ASCII_LOWER)
+    open_needle = f"<{tag}"
+    open_len = len(open_needle)
+    n = len(lower)
+    parts: list[str] = []
+    blocks: list[str] = []
+    cursor = 0
+    pos = 0
+
+    while pos < n:
+        start = lower.find(open_needle, pos)
+        if start == -1:
+            break
+        after_name = start + open_len
+        if after_name >= n or lower[after_name] not in _HTML_TAG_BOUNDARY:
+            pos = after_name
+            continue
+        gt = lower.find(">", after_name)
+        if gt == -1:
+            break
+        close = _find_close_tag(lower, tag, gt + 1)
+        if close is None:
+            break
+        close_start, close_end = close
+        parts.append(text[cursor:start])
+        blocks.append(text[gt + 1 : close_start])
+        cursor = close_end
+        pos = close_end
+
+    if cursor == 0:
+        return text, blocks
+    parts.append(text[cursor:])
+    return "".join(parts), blocks
+
+
+def _extract_first_tag_inner(
+    text: str,
+    tag: str,
+    lower: str | None = None,
+) -> str | None:
+    """Return the inner HTML of the first matched ``<tag ...>...</tag>`` in linear time."""
+    if lower is None:
+        lower = text.translate(_ASCII_LOWER)
+    open_needle = f"<{tag}"
+    open_len = len(open_needle)
+    n = len(lower)
+    pos = 0
+
+    while pos < n:
+        start = lower.find(open_needle, pos)
+        if start == -1:
+            return None
+        after_name = start + open_len
+        if after_name >= n or lower[after_name] not in _HTML_TAG_BOUNDARY:
+            pos = after_name
+            continue
+        gt = lower.find(">", after_name)
+        if gt == -1:
+            return None
+        close = _find_close_tag(lower, tag, gt + 1)
+        if close is None:
+            return None
+        return text[gt + 1 : close[0]]
+    return None
+
+
+def _strip_tags(text: str, tags: frozenset[str]) -> str:
+    """Remove opening and closing tags for ``tags`` in linear time."""
+    lower = text.translate(_ASCII_LOWER)
+    n = len(lower)
+    parts: list[str] = []
+    cursor = 0
+    pos = 0
+
+    while pos < n:
+        lt = lower.find("<", pos)
+        if lt == -1:
+            break
+        name_start = lt + 1
+        if name_start < n and lower[name_start] == "/":
+            name_start += 1
+        name_end = name_start
+        while name_end < n and "a" <= lower[name_end] <= "z":
+            name_end += 1
+        if (
+            name_end > name_start
+            and lower[name_start:name_end] in tags
+            and name_end < n
+            and lower[name_end] in _HTML_TAG_BOUNDARY
+        ):
+            gt = lower.find(">", name_end)
+            if gt == -1:
+                break
+            parts.append(text[cursor:lt])
+            cursor = gt + 1
+            pos = gt + 1
+        else:
+            pos = lt + 1
+
+    if cursor == 0:
+        return text
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def _extract_html_lang(raw: str, lower: str | None = None) -> str | None:
+    """Extract the first valid ``lang`` attribute from an ``<html>`` start tag in linear time."""
+    if lower is None:
+        lower = raw.translate(_ASCII_LOWER)
+    n = len(lower)
+    pos = 0
+
+    while pos < n:
+        start = lower.find("<html", pos)
+        if start == -1:
+            return None
+        after_name = start + 5
+        if after_name >= n or lower[after_name] not in _HTML_TAG_BOUNDARY:
+            pos = after_name
+            continue
+        gt = lower.find(">", after_name)
+        if gt == -1:
+            return None
+        attr_pos = after_name
+        while attr_pos < gt:
+            idx = lower.find("lang", attr_pos, gt)
+            if idx == -1:
+                break
+            if idx > after_name and lower[idx - 1] not in _HTML_WHITESPACE:
+                attr_pos = idx + 4
+                continue
+            eq = idx + 4
+            while eq < gt and lower[eq] in _HTML_WHITESPACE:
+                eq += 1
+            if eq >= gt or lower[eq] != "=":
+                attr_pos = eq
+                continue
+            val_start = eq + 1
+            while val_start < gt and lower[val_start] in _HTML_WHITESPACE:
+                val_start += 1
+            if val_start >= gt or lower[val_start] not in ("'", '"'):
+                attr_pos = val_start
+                continue
+            quote = lower[val_start]
+            val_end = lower.find(quote, val_start + 1, gt)
+            if val_end == -1:
+                break
+            candidate = raw[val_start + 1 : val_end].strip()
+            if _LANG_VALUE_RE.fullmatch(candidate):
+                return candidate
+            attr_pos = val_end + 1
+        pos = gt + 1
+    return None
 
 
 def _sanitize_fragment(raw: str) -> tuple[str, str, str | None]:
@@ -109,14 +298,8 @@ def _sanitize_fragment(raw: str) -> tuple[str, str, str | None]:
     the document keeps its CSS without giving nh3 raw-text element handling a say.
     """
     raw = raw or ""
-    styles: list[str] = []
-
-    def _extract_style(match: re.Match[str]) -> str:
-        styles.append(match.group(1))
-        return ""
-
-    # One scan over up to 5 MB: findall() plus sub() walked the whole document twice.
-    without_styles, _ = _STYLE_BLOCK_RE.subn(_extract_style, raw)
+    raw_lower = raw.translate(_ASCII_LOWER)
+    without_styles, styles = _extract_tag_blocks(raw, "style", raw_lower)
     cleaned = nh3.clean(
         without_styles,
         tags=SAFE_TAGS,
@@ -126,18 +309,13 @@ def _sanitize_fragment(raw: str) -> tuple[str, str, str | None]:
         strip_comments=True,
     )
 
-    body_match = _BODY_RE.search(cleaned)
-    if body_match:
-        body = body_match.group(1)
-    else:
-        body = _HEAD_RE.sub("", cleaned)
-        body = re.sub(r"</?(?:html|body)\b[^>]*>", "", body, flags=re.IGNORECASE)
+    cleaned_lower = cleaned.translate(_ASCII_LOWER)
+    body = _extract_first_tag_inner(cleaned, "body", cleaned_lower)
+    if body is None:
+        body, _ = _extract_tag_blocks(cleaned, "head", cleaned_lower)
+        body = _strip_tags(body, _WRAPPER_TAGS)
 
-    lang_match = _LANG_RE.search(raw)
-    lang = lang_match.group(1).strip() if lang_match else None
-    if lang and not re.fullmatch(r"[A-Za-z0-9_-]{1,35}", lang):
-        lang = None
-
+    lang = _extract_html_lang(raw, raw_lower)
     return body, _safe_css("\n".join(styles)), lang
 
 

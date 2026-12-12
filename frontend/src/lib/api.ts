@@ -3,21 +3,6 @@
 // split deployment (static export on a CDN, API elsewhere).
 export const API_URL: string = process.env.NEXT_PUBLIC_API_URL ?? ''
 
-// Canonical versioned API prefix. Legacy /api/* paths keep serving for backward
-// compatibility; new calls should use /api/v1/*.
-export const API_PREFIX: string = process.env.NEXT_PUBLIC_API_PREFIX ?? '/api/v1'
-
-/**
- * Normalize a legacy endpoint string to the versioned prefix.
- * '/api/merge' -> '/api/v1/merge'; already-versioned or relative
- * paths pass through unchanged so existing pages need zero edits.
- */
-export function resolveApiPath(endpoint: string): string {
-  if (endpoint.startsWith(`${API_PREFIX}/`) || endpoint === API_PREFIX) return endpoint
-  if (endpoint.startsWith('/api/')) return `${API_PREFIX}${endpoint.slice(4)}`
-  return endpoint
-}
-
 // Optional shared key for a locked-down deployment. Set NEXT_PUBLIC_API_KEY to match the
 // backend API_KEY; unset means the backend has auth disabled.
 export const API_KEY: string = process.env.NEXT_PUBLIC_API_KEY ?? ''
@@ -25,11 +10,6 @@ export const API_KEY: string = process.env.NEXT_PUBLIC_API_KEY ?? ''
 /** Headers carrying the API key for raw fetch() call sites. Empty when unset. */
 export function apiKeyHeaders(): Record<string, string> {
   return API_KEY ? { 'X-API-Key': API_KEY } : {}
-}
-
-export interface DirectDownload {
-  blobUrl: string
-  fileName: string | null
 }
 
 // Only one tool job runs at a time (the backend is a single synchronous
@@ -61,7 +41,7 @@ export async function submitJob(
   }
   activeController = controller
   try {
-    return await fetch(`${API_URL}${resolveApiPath(endpoint)}`, {
+    return await fetch(`${API_URL}${endpoint}`, {
       method: 'POST',
       body: formData,
       signal: controller.signal,
@@ -115,7 +95,7 @@ export async function pdfPageCount(file: File | Blob): Promise<number | null> {
   const formData = new FormData()
   formData.append('file', file, file instanceof File ? file.name : 'document.pdf')
   try {
-    const response = await submitJob('/api/pdf-info', formData)
+    const response = await submitJob('/api/v1/pdf-info', formData)
     if (!response.ok) return null
     const payload = (await response.json()) as { num_pages?: unknown }
     const count = Number(payload?.num_pages)

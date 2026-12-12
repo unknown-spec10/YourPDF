@@ -88,7 +88,7 @@ describe('Markdown/HTML to PDF workspace', () => {
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
 
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/markdown-to-pdf')
+    expect(endpoint).toBe('/api/v1/markdown-to-pdf')
     expect((form as FormData).get('content')).toContain('# Hello')
     expect((form as FormData).get('page_size')).toBe('A4')
     expect((form as FormData).get('orientation')).toBe('portrait')
@@ -118,7 +118,7 @@ describe('Markdown/HTML to PDF workspace', () => {
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
 
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/html-to-pdf')
+    expect(endpoint).toBe('/api/v1/html-to-pdf')
     expect((form as FormData).get('preset')).toBeNull()
     expect((form as FormData).get('content')).toContain('<h1>Title</h1>')
   })

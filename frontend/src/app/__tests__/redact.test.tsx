@@ -82,7 +82,7 @@ function pdfResponse() {
 
 function selectFile() {
   const file = new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' })
-  const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
+  const dropzone = screen.getByRole('button', { name: /drop/i })
   fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
   return file
 }
@@ -130,7 +130,7 @@ describe('Redact page', () => {
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
 
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/redact/apply')
+    expect(endpoint).toBe('/api/v1/redact/apply')
     const redactions = JSON.parse((form as FormData).get('redactions') as string)
     expect(redactions).toEqual([{ page: 0, x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.2 }])
     expect((form as FormData).get('strip_metadata')).toBe('true')
@@ -166,10 +166,10 @@ describe('Redact page', () => {
     selectFile()
     await screen.findByRole('button', { name: /Apply Redaction/ })
 
-    fireEvent.click(screen.getByRole('button', { name: /Detect PII/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Scan for sensitive info/ }))
 
     expect(
-      await screen.findByText(/No PII matches found for the selected categories/),
+      await screen.findByText(/No sensitive information found for the selected categories/),
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Apply Redaction/ })).toBeDisabled()
   })
@@ -179,7 +179,7 @@ describe('Redact page', () => {
     const file = selectFile()
     await screen.findByRole('button', { name: /Apply Redaction/ })
 
-    fireEvent.click(screen.getByRole('button', { name: /Detect PII/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Scan for sensitive info/ }))
     expect(await screen.findByText('j***@example.com')).toBeInTheDocument()
     expect(screen.getByText(/1\/500 boxes/)).toBeInTheDocument()
     expect(screen.getByText(/Pages 2 are scanned/)).toBeInTheDocument()

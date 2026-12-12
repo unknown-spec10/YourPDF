@@ -697,6 +697,28 @@ def test_parse_categories_validates_regex_when_enabled():
     assert regex_terms == [r"DE\d{2}\s?\d{4,18}"]
 
 
+def test_parse_categories_rejects_catastrophic_regex_shapes():
+    # Nested quantifiers backtrack inside a single finditer call, where the
+    # between-patterns time budget cannot interrupt them: refuse up front (400).
+    for pattern in (r"(a+)+$", r"(x+x+)+y", r"(\w+\s?)*$"):
+        with pytest.raises(InvalidRequest) as excinfo:
+            parse_categories("[]", json.dumps([pattern]), use_regex=True)
+        assert excinfo.value.http_status == 400
+        assert "not allowed" in str(excinfo.value)
+
+    # Ordinary quantified patterns stay allowed.
+    for pattern in (r"(ab)+", r"\d{4}-\d{2}", r"a+", r"(?:ab|cd)+", r"DE\d{2}\s?\d{4,18}"):
+        _, terms = parse_categories("[]", json.dumps([pattern]), use_regex=True)
+        assert terms == [pattern]
+
+
+def test_compile_custom_pattern_rejects_nested_quantifiers_directly():
+    with pytest.raises(ValueError, match="nested quantifiers"):
+        compile_custom_pattern("(a+)+$", use_regex=True)
+    # Literal mode never parses the term as a pattern.
+    compile_custom_pattern("(a+)+$", use_regex=False)
+
+
 def test_detect_pii_endpoint_match_modes_and_invalid_regex_400(client: TestClient, tmp_path):
     source = _pdf(
         tmp_path / "modes.pdf",

@@ -860,7 +860,7 @@ export default function RedactPage() {
                             type="button"
                             aria-label={`Remove ${term}`}
                             onClick={() => removeCustomTerm(term)}
-                            className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded text-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            className="inline-flex min-h-6 min-w-6 shrink-0 cursor-pointer items-center justify-center rounded text-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                           >
                             <X className="h-3 w-3" aria-hidden="true" />
                           </button>

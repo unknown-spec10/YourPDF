@@ -12,6 +12,15 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+try:  # Python 3.12 still ships the sre_* modules; 3.13+ moved them under re.
+    import sre_constants
+    import sre_parse
+except ImportError:  # pragma: no cover - depends on interpreter version
+    from re import (
+        _constants as sre_constants,  # type: ignore[attr-defined]
+        _parser as sre_parse,  # type: ignore[attr-defined]
+    )
+
 from app.limits import MAX_PII_MATCHES
 
 CATEGORIES = ("email", "phone", "credit_card", "ssn", "aadhaar", "pan", "ip")
@@ -206,6 +215,59 @@ def _take(iterable, limit: int) -> list:
     return result
 
 
+_REPEAT_OPS = frozenset({sre_constants.MAX_REPEAT, sre_constants.MIN_REPEAT})
+
+
+def _subtree_has_repeat(parsed) -> bool:
+    """True when any repeat operator appears anywhere inside a parsed subpattern."""
+    for op, arg in parsed:
+        if op in _REPEAT_OPS:
+            return True
+        if op is sre_constants.SUBPATTERN and _subtree_has_repeat(arg[-1]):
+            return True
+        if op is sre_constants.BRANCH and any(_subtree_has_repeat(b) for b in arg[1]):
+            return True
+        if op is sre_constants.ATOMIC_GROUP and _subtree_has_repeat(arg):
+            return True
+    return False
+
+
+def _has_nested_repeat(parsed) -> bool:
+    """True when a repeat with ``hi != 1`` wraps a body containing another repeat.
+
+    ``(a+)+``, ``(x+x+)+y`` and friends backtrack catastrophically inside a single
+    ``finditer`` call, where no between-patterns budget check can interrupt them.
+    Python's ``re`` has no per-call timeout, so such shapes are refused up front.
+    """
+    for op, arg in parsed:
+        if op in _REPEAT_OPS:
+            _lo, hi, sub = arg
+            if hi != 1 and _subtree_has_repeat(sub):
+                return True
+            if _has_nested_repeat(sub):
+                return True
+        elif op is sre_constants.SUBPATTERN:
+            if _has_nested_repeat(arg[-1]):
+                return True
+        elif op is sre_constants.BRANCH:
+            if any(_has_nested_repeat(branch) for branch in arg[1]):
+                return True
+        elif op is sre_constants.ATOMIC_GROUP:
+            if _has_nested_repeat(arg):
+                return True
+    return False
+
+
+def reject_nested_quantifiers(term: str, flags: int) -> None:
+    """Raise ``ValueError`` for user regexes with catastrophic-backtracking shapes."""
+    parsed = sre_parse.parse(term, flags)
+    if _has_nested_repeat(parsed):
+        raise ValueError(
+            "nested quantifiers (a quantified group containing another quantifier) "
+            "can hang the matcher; simplify the pattern"
+        )
+
+
 def compile_custom_pattern(
     term: str,
     *,
@@ -215,9 +277,11 @@ def compile_custom_pattern(
 ) -> re.Pattern[str]:
     """Compile a custom search term into a regex with optional match-mode flags."""
     body = term if use_regex else re.escape(term)
+    flags = 0 if case_sensitive else re.IGNORECASE
+    if use_regex:
+        reject_nested_quantifiers(term, flags)
     if whole_word:
         body = rf"(?<!\w)(?:{body})(?!\w)"
-    flags = 0 if case_sensitive else re.IGNORECASE
     return re.compile(body, flags)
 
 

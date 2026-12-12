@@ -72,6 +72,8 @@ def parse_categories(
                 )
             except re.error as exc:
                 raise InvalidRequest(f"Invalid regular expression {term!r}: {exc}") from exc
+            except ValueError as exc:
+                raise InvalidRequest(f"Regular expression {term!r} is not allowed: {exc}") from exc
 
     if not categories and not cleaned_terms:
         raise InvalidRequest("Choose at least one PII category or custom term.")

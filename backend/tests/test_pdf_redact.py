@@ -319,6 +319,203 @@ def test_form_widget_inside_redaction_is_deleted(tmp_path):
     doc.close()
 
 
+def test_overlapping_annotations_and_links_are_deleted_while_preserving_others(tmp_path):
+    source = tmp_path / "annots.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=800)
+    target_rect = pymupdf.Rect(100, 100, 320, 130)
+    page.insert_text((105, 120), "canary@example.test", fontsize=12)
+
+    # Overlapping annotations inside (80, 80, 340, 180)
+    page.add_text_annot((150, 115), "CANARY_TEXT_NOTE")
+    hl = page.add_highlight_annot(target_rect)
+    hl.set_info(content="CANARY_HIGHLIGHT_COMMENT")
+    # Place linked popup outside the redaction box to verify it is not orphaned.
+    hl.set_popup(pymupdf.Rect(420, 500, 560, 600))
+    hl.update()
+    page.add_freetext_annot(pymupdf.Rect(100, 135, 300, 155), "CANARY_FREETEXT")
+    page.insert_link(
+        {
+            "kind": pymupdf.LINK_URI,
+            "from": pymupdf.Rect(100, 155, 260, 175),
+            "uri": "https://secret.example.test",
+        }
+    )
+
+    # Non-overlapping annotations outside the redaction box
+    page.add_text_annot((400, 700), "KEEP_TEXT_NOTE")
+    keep_hl = page.add_highlight_annot(pymupdf.Rect(400, 650, 520, 670))
+    keep_hl.set_info(content="KEEP_HIGHLIGHT_COMMENT")
+    keep_hl.update()
+    page.add_freetext_annot(pymupdf.Rect(400, 600, 540, 620), "KEEP_FREETEXT")
+    page.insert_link(
+        {
+            "kind": pymupdf.LINK_URI,
+            "from": pymupdf.Rect(400, 740, 540, 760),
+            "uri": "https://keep.example.test",
+        }
+    )
+
+    doc.save(source)
+    doc.close()
+
+    result = apply_redaction_task(
+        str(source),
+        redactions=[
+            {
+                "page": 0,
+                "x0": 80 / 600,
+                "y0": 80 / 800,
+                "x1": 340 / 600,
+                "y1": 180 / 800,
+            }
+        ],
+        strip_metadata=True,
+        fill_color="#000000",
+        original_filename="annots.pdf",
+    )
+
+    out_doc = pymupdf.open(stream=result.data, filetype="pdf")
+    out_page = out_doc[0]
+    remaining_annots = list(out_page.annots() or [])
+    remaining_contents = {a.info.get("content") for a in remaining_annots}
+    remaining_links = list(out_page.get_links() or [])
+    remaining_uris = {link.get("uri") for link in remaining_links}
+
+    assert remaining_contents == {
+        "KEEP_TEXT_NOTE",
+        "KEEP_HIGHLIGHT_COMMENT",
+        "KEEP_FREETEXT",
+    }
+    assert remaining_uris == {"https://keep.example.test"}
+
+    # Ensure no overlapping markers or orphaned popup remain in raw bytes or /Annots.
+    for marker in (
+        b"CANARY_TEXT_NOTE",
+        b"CANARY_HIGHLIGHT_COMMENT",
+        b"CANARY_FREETEXT",
+        b"secret.example.test",
+    ):
+        assert marker not in result.data
+    for xref in range(1, out_doc.xref_length()):
+        try:
+            stream = out_doc.xref_stream(xref)
+        except Exception:
+            continue
+        if stream is not None:
+            for marker in (
+                b"CANARY_TEXT_NOTE",
+                b"CANARY_HIGHLIGHT_COMMENT",
+                b"CANARY_FREETEXT",
+                b"secret.example.test",
+            ):
+                assert marker not in stream
+
+    out_doc.close()
+
+
+def test_redact_apply_endpoint_removes_overlapping_annotations(client: TestClient):
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=800)
+    target_rect = pymupdf.Rect(100, 100, 320, 130)
+    page.insert_text((105, 120), "canary@example.test", fontsize=12)
+    page.add_text_annot((150, 115), "CANARY_TEXT_NOTE")
+    hl = page.add_highlight_annot(target_rect)
+    hl.set_info(content="CANARY_HIGHLIGHT_COMMENT")
+    hl.update()
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    redactions = [
+        {
+            "page": 0,
+            "x0": 80 / 600,
+            "y0": 80 / 800,
+            "x1": 340 / 600,
+            "y1": 150 / 800,
+        }
+    ]
+    response = client.post(
+        "/api/v1/redact/apply",
+        files={"file": ("annots.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "redactions": json.dumps(redactions),
+            "strip_metadata": "true",
+            "fill_color": "#000000",
+        },
+    )
+    assert response.status_code == 200, response.text
+    out_bytes = response.content
+    out_doc = pymupdf.open(stream=out_bytes, filetype="pdf")
+    assert list(out_doc[0].annots() or []) == []
+    assert b"CANARY_TEXT_NOTE" not in out_bytes
+    assert b"CANARY_HIGHLIGHT_COMMENT" not in out_bytes
+    assert "canary@example.test" not in out_doc[0].get_text()
+    out_doc.close()
+
+
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+def test_overlapping_annotations_deleted_on_rotated_and_cropped_pages(tmp_path, rotation):
+    source = tmp_path / f"rotated-annot-{rotation}.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=800)
+    page.set_cropbox(pymupdf.Rect(50, 50, 550, 750))
+    page.set_rotation(rotation)
+    w, h = page.rect.width, page.rect.height
+    page.add_text_annot((0.2 * w, 0.2 * h), f"ROT_SECRET_{rotation}")
+    page.add_text_annot((0.8 * w, 0.8 * h), f"ROT_KEEP_{rotation}")
+    doc.save(source)
+    doc.close()
+
+    result = apply_redaction_task(
+        str(source),
+        redactions=[{"page": 0, "x0": 0.1, "y0": 0.1, "x1": 0.35, "y1": 0.35}],
+        strip_metadata=True,
+        fill_color="#000000",
+        original_filename="rotated-annot.pdf",
+    )
+    out_doc = pymupdf.open(stream=result.data, filetype="pdf")
+    contents = {a.info.get("content") for a in (out_doc[0].annots() or [])}
+    assert contents == {f"ROT_KEEP_{rotation}"}
+    assert f"ROT_SECRET_{rotation}".encode() not in result.data
+    out_doc.close()
+
+
+def test_malformed_annotation_failure_does_not_abort_other_deletions(tmp_path, monkeypatch):
+    import app.tasks.pdf.redact.engine as engine
+
+    source = tmp_path / "malformed.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=800)
+    page.add_text_annot((120, 120), "FIRST_NOTE")
+    page.add_text_annot((160, 120), "SECOND_NOTE")
+    doc.save(source)
+    doc.close()
+
+    original_delete = pymupdf.Page.delete_annot
+    calls = {"count": 0}
+
+    def flaky_delete(self, annot):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise RuntimeError("simulated malformed annotation")
+        return original_delete(self, annot)
+
+    monkeypatch.setattr(pymupdf.Page, "delete_annot", flaky_delete)
+
+    out_bytes = engine.apply_redactions(
+        str(source),
+        redactions=[{"page": 0, "x0": 0.1, "y0": 0.1, "x1": 0.4, "y1": 0.3}],
+        strip_metadata=True,
+        fill_color="#000000",
+    )
+    out_doc = pymupdf.open(stream=out_bytes, filetype="pdf")
+    contents = {a.info.get("content") for a in (out_doc[0].annots() or [])}
+    assert "SECOND_NOTE" not in contents
+    assert b"SECOND_NOTE" not in out_bytes
+    out_doc.close()
+
+
 def test_metadata_is_cleared(tmp_path):
     source = _pdf(tmp_path / "meta.pdf")
     doc = pymupdf.open(source)

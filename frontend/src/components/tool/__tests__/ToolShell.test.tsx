@@ -140,6 +140,37 @@ describe('ToolShell batch mode', () => {
     expect(await screen.findByText(/Only 20 files fit in one batch/)).toBeTruthy()
     expect(screen.getByTestId('batch-queue').children).toHaveLength(20)
   })
+
+  it('disables the Add more files button while a batch is running', async () => {
+    let resolveFirst!: (value: unknown) => void
+    let callCount = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => {
+        callCount += 1
+        if (callCount === 1) {
+          return new Promise((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+        return Promise.resolve(pdfResponse())
+      }),
+    )
+    renderShell()
+
+    dropFiles(makeFiles(2))
+
+    const addMoreBtn = await screen.findByRole('button', { name: 'Add more files' })
+    expect(addMoreBtn).toHaveAttribute('type', 'button')
+    expect(addMoreBtn).not.toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+
+    await waitFor(() => expect(addMoreBtn).toBeDisabled())
+
+    resolveFirst(pdfResponse())
+    await waitFor(() => expect(addMoreBtn).not.toBeDisabled())
+  })
 })
 
 describe('ToolShell result screen', () => {
@@ -179,6 +210,30 @@ describe('ToolShell file picker', () => {
       expect(screen.getByText(/only \.PDF files are supported/i)).toBeInTheDocument(),
     )
     expect(onFilesAccepted).not.toHaveBeenCalled()
+  })
+
+  it('exposes accessible native Replace and Add files buttons with hidden inputs', () => {
+    const { unmount } = renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      supportsBatch: false,
+      batch: undefined,
+    })
+
+    const replaceBtn = screen.getByRole('button', { name: 'Replace' })
+    expect(replaceBtn).toHaveAttribute('type', 'button')
+    expect(replaceBtn).toHaveAttribute('aria-label', 'Replace')
+    unmount()
+
+    renderShell({
+      files: [new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' })],
+      onFilesAccepted: vi.fn(),
+      supportsBatch: false,
+      batch: undefined,
+    })
+
+    const addFilesBtn = screen.getByRole('button', { name: 'Add files' })
+    expect(addFilesBtn).toHaveAttribute('type', 'button')
+    expect(addFilesBtn).toHaveAttribute('aria-label', 'Add files')
   })
 })
 

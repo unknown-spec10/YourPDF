@@ -8,6 +8,7 @@ import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
+import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { CONVERT_IMAGE_ACCEPT } from '@/lib/uploads'
 
 type ConvertImageArgs = { file: File; target_format: ImageFormat; render_width?: string }
@@ -31,6 +32,7 @@ export default function ConvertImagePage() {
   const job = useFileJob<ConvertImageArgs>(convertImageSubmitter)
 
   const isSvg = file?.name.toLowerCase().endsWith('.svg') ?? false
+  const showSvgRenderWidth = !file || isSvg
 
   const handleSubmit = async () => {
     if (!file) return
@@ -68,6 +70,22 @@ export default function ConvertImagePage() {
       replaceAccept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.gif,.svg"
       file={file}
       onFileAccepted={setFile}
+      supportsBatch
+      batch={{
+        endpoint: '/api/v1/image/convert',
+        buildFormData: (forFile) => {
+          const trimmedWidth = renderWidth.trim()
+          const isSvgFile = forFile.name.toLowerCase().endsWith('.svg')
+          return buildSingleFileFormData(
+            forFile,
+            isSvgFile && trimmedWidth !== ''
+              ? { target_format: targetFormat, render_width: trimmedWidth }
+              : { target_format: targetFormat },
+          )
+        },
+        concurrency: LIGHT_BATCH_CONCURRENCY,
+        operation: 'converted',
+      }}
       onReset={handleReset}
       onRetry={job.reset}
       fileMeta={`to ${targetFormat.toUpperCase()}`}
@@ -125,7 +143,7 @@ export default function ConvertImagePage() {
             </div>
           </div>
 
-          {isSvg && (
+          {showSvgRenderWidth && (
             <div className="flex flex-col gap-1.5 min-w-0">
               <label htmlFor="svg-render-width" className="text-[13px] font-semibold">Render width (px)</label>
               <input
@@ -140,7 +158,9 @@ export default function ConvertImagePage() {
                 className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
               />
               <p className="text-xs text-muted leading-relaxed">
-                SVG is vector — it renders at this width with aspect preserved. Leave empty for the original size.
+                {file
+                  ? 'SVG is vector — it renders at this width with aspect preserved. Leave empty for the original size.'
+                  : 'Applies only to SVG files in the batch — renders at this width with aspect preserved. Leave empty for the original size.'}
               </p>
             </div>
           )}

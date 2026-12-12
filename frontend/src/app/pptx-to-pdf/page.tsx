@@ -8,6 +8,7 @@ import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
+import { BATCH_CONCURRENCY } from '@/lib/limits'
 
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 
@@ -42,6 +43,13 @@ export default function PptxToPdfPage() {
         dropzoneText='Drop your PowerPoint presentation (.pptx) here'
         file={file}
         onFileAccepted={setFile}
+        supportsBatch
+        batch={{
+          endpoint: '/api/v1/office/pptx-to-pdf',
+          buildFormData: (forFile) => buildSingleFileFormData(forFile),
+          concurrency: BATCH_CONCURRENCY,
+          operation: 'converted',
+        }}
         onReset={handleReset}
         onRetry={job.reset}
         fileMeta='.pptx'

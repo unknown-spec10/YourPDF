@@ -41,6 +41,9 @@ MIN_WATERMARK_FONT_SIZE = 6.0
 # cannot retain unbounded parsed overlay PageObjects (especially sign overlays,
 # where each entry embeds the signature PNG XObject).
 MAX_OVERLAY_CACHE_ENTRIES = 64
+# Bound decoded signature image dimensions before RGBA conversion (matching
+# watermark_pdf_task) so large uploads cannot allocate huge full-size RGBA buffers.
+MAX_SIGN_IMAGE_SIDE = 2000
 
 WATERMARK_POSITIONS = {
     "top-left",
@@ -695,20 +698,34 @@ def validate_sign_placements(
     return normalized
 
 
-def _load_rgba_png(image_path: str) -> tuple[bytes, int, int]:
-    """Decode an image file with Pillow and return (rgba_png_bytes, width, height)."""
+def _load_rgba_png(image_path: str, max_side: int = MAX_SIGN_IMAGE_SIDE) -> tuple[bytes, int, int]:
+    """Decode an image file with Pillow, bound its size, and return (rgba_png_bytes, width, height)."""
     try:
-        from PIL import Image as PILImage
+        from PIL import Image as PILImage, ImageOps as PILImageOps
 
         with PILImage.open(image_path) as im:
+            try:
+                im.draft("RGB", (max_side, max_side))
+            except Exception:
+                pass
             im.load()
             src_w, src_h = im.size
             if src_w <= 0 or src_h <= 0:
                 raise ValueError("empty image")
-            rgba = im.convert("RGBA")
-            png_buf = io.BytesIO()
-            rgba.save(png_buf, format="PNG")
-            return png_buf.getvalue(), src_w, src_h
+            im.thumbnail((max_side, max_side), PILImage.LANCZOS)
+            oriented = PILImageOps.exif_transpose(im)
+            rgba = None
+            try:
+                rgba = oriented.convert("RGBA")
+                png_buf = io.BytesIO()
+                rgba.save(png_buf, format="PNG")
+                out_w, out_h = rgba.size
+                return png_buf.getvalue(), out_w, out_h
+            finally:
+                if rgba is not None and rgba is not oriented and rgba is not im:
+                    rgba.close()
+                if oriented is not im:
+                    oriented.close()
     except DomainError:
         raise
     except Exception:
@@ -805,9 +822,9 @@ def sign_pdf_task(
                 total_pages=total_pages,
             )
 
-            # Decode only referenced assets once.
+            # Decode only referenced assets once and reuse one ImageReader per asset.
             referenced_assets = {p["asset_index"] for p in validated if "asset_index" in p}
-            decoded_assets: dict[int, tuple[bytes, int, int]] = {}
+            decoded_assets: dict[int, tuple[ImageReader, int, int]] = {}
             for asset_idx in referenced_assets:
                 path = resolved_asset_paths[asset_idx]
                 if not os.path.exists(path):
@@ -815,7 +832,8 @@ def sign_pdf_task(
                         status_code=400,
                         detail="Signature image is invalid or unreadable.",
                     )
-                decoded_assets[asset_idx] = _load_rgba_png(path)
+                png_bytes, src_w, src_h = _load_rgba_png(path)
+                decoded_assets[asset_idx] = (ImageReader(io.BytesIO(png_bytes)), src_w, src_h)
 
             by_page: dict[int, list[dict]] = {}
             for p in validated:
@@ -854,10 +872,9 @@ def sign_pdf_task(
 
                     ftype = item["type"]
                     if ftype in ("signature", "initials"):
-                        png_bytes, src_w, src_h = decoded_assets[item["asset_index"]]
+                        img_reader, src_w, src_h = decoded_assets[item["asset_index"]]
                         box_w = max(1.0, disp_w * item["width"] / 100.0)
                         box_h = box_w * (float(src_h) / float(src_w))
-                        img_reader = ImageReader(io.BytesIO(png_bytes))
                         c.drawImage(
                             img_reader,
                             -box_w / 2.0,
@@ -898,6 +915,7 @@ def sign_pdf_task(
                 out_page = writer.add_page(page)
                 _merge_display_overlay(out_page, overlay_page, rot_norm, x0, y0, disp_w, disp_h)
 
+            decoded_assets.clear()
             with open(output_path, "wb") as f:
                 writer.write(f)
 
@@ -1029,6 +1047,7 @@ def sign_pdf_task(
 
             _merge_display_overlay(out_page, overlay_page, rot_norm, x0, y0, disp_w, disp_h)
 
+        img_reader = None
         with open(output_path, "wb") as f:
             writer.write(f)
 

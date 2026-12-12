@@ -158,6 +158,8 @@ export default function Navbar() {
             alt="YourPDF"
             width={419}
             height={140}
+            loading="lazy"
+            decoding="async"
             className="h-8 w-auto transition-transform duration-200 group-hover:scale-[1.02] dark:hidden"
           />
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -166,6 +168,8 @@ export default function Navbar() {
             alt="YourPDF"
             width={428}
             height={140}
+            loading="lazy"
+            decoding="async"
             className="hidden h-8 w-auto transition-transform duration-200 group-hover:scale-[1.02] dark:block"
           />
         </Link>

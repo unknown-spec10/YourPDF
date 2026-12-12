@@ -16,7 +16,7 @@ def _clean_windows():
     rate_limit.reset()
 
 
-def _protected_pdf() -> bytes:
+def _protected_pdf(password: str = "right-password") -> bytes:
     """A user-password-protected PDF, so every unlock attempt really fails."""
     import io
 
@@ -24,16 +24,21 @@ def _protected_pdf() -> bytes:
 
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
-    writer.encrypt("right-password", algorithm="AES-256")
+    writer.encrypt(password, algorithm="AES-256")
     buffer = io.BytesIO()
     writer.write(buffer)
     return buffer.getvalue()
 
 
-def _attempt(client: TestClient, password: str = "wrong", headers=None):
+def _attempt(
+    client: TestClient,
+    password: str = "wrong",
+    headers=None,
+    pdf_bytes: bytes | None = None,
+):
     return client.post(
         "/api/unlock",
-        files={"file": ("a.pdf", _protected_pdf(), "application/pdf")},
+        files={"file": ("a.pdf", pdf_bytes or _protected_pdf(), "application/pdf")},
         data={"password": password},
         headers=headers or {},
     )
@@ -47,12 +52,21 @@ def test_failed_attempts_are_limited(client: TestClient):
     assert "Wait a minute" in limited.json()["detail"]
 
 
-def test_success_clears_the_window(client: TestClient):
+def test_decoy_success_does_not_clear_the_window(client: TestClient):
+    target_pdf = _protected_pdf("target-password")
+    decoy_pdf = _protected_pdf("decoy-password")
+
     for _ in range(rate_limit.MAX_FAILURES - 1):
-        assert _attempt(client).status_code == 400
-    assert _attempt(client, password="right-password").status_code == 200
-    # A fresh window: the next wrong attempt is a normal 400, not a 429.
-    assert _attempt(client).status_code == 400
+        assert _attempt(client, password="wrong", pdf_bytes=target_pdf).status_code == 400
+
+    # A valid unlock on an attacker-controlled decoy PDF must not reset the failure window.
+    assert _attempt(client, password="decoy-password", pdf_bytes=decoy_pdf).status_code == 200
+
+    # The 20th failure still returns 400, and the 21st attempt hits HTTP 429.
+    assert _attempt(client, password="wrong", pdf_bytes=target_pdf).status_code == 400
+    limited = _attempt(client, password="wrong", pdf_bytes=target_pdf)
+    assert limited.status_code == 429
+    assert "Wait a minute" in limited.json()["detail"]
 
 
 def test_window_expires(monkeypatch):
@@ -215,7 +229,7 @@ def test_keys_are_independent(client: TestClient, monkeypatch):
 
 
 def test_concurrent_rate_limit_updates_are_thread_safe():
-    """Parallel calls to record_failure / is_limited / record_success must not race on _failures."""
+    """Parallel calls to record_failure / is_limited must not race on _failures."""
     from concurrent.futures import ThreadPoolExecutor
 
     shared_key = "198.51.100.42"
@@ -229,8 +243,6 @@ def test_concurrent_rate_limit_updates_are_thread_safe():
             # Also create unique keys to exercise the >1024 pruning path under contention.
             unique = f"worker-{worker_id}-{i}"
             rate_limit.record_failure(unique)
-            if i % 3 == 0:
-                rate_limit.record_success(unique)
 
     with ThreadPoolExecutor(max_workers=threads) as pool:
         futures = [pool.submit(worker, wid) for wid in range(threads)]
@@ -253,8 +265,6 @@ def test_concurrent_access_is_thread_safe():
                 key = f"client-{worker_id}-{i}"
                 rate_limit.record_failure(key)
                 rate_limit.is_limited(key)
-                if i % 5 == 0:
-                    rate_limit.record_success(key)
         except BaseException as exc:
             errors.append(exc)
 
@@ -323,16 +333,23 @@ def test_workflow_unlock_legacy_mount_is_rate_limited(client: TestClient):
     assert "Wait a minute" in limited.json()["detail"]
 
 
-def test_workflow_unlock_success_clears_the_window(client: TestClient):
-    pdf_bytes = _protected_pdf()
+def test_workflow_unlock_decoy_success_does_not_clear_the_window(client: TestClient):
+    target_pdf = _protected_pdf("target-password")
+    decoy_pdf = _protected_pdf("decoy-password")
     wrong_steps = [{"tool": "unlock", "options": {"password": "wrong"}}]
-    right_steps = [{"tool": "unlock", "options": {"password": "right-password"}}]
+    decoy_steps = [{"tool": "unlock", "options": {"password": "decoy-password"}}]
 
     for _ in range(rate_limit.MAX_FAILURES - 1):
-        assert _workflow_attempt(client, wrong_steps, pdf_bytes).status_code == 400
+        assert _workflow_attempt(client, wrong_steps, target_pdf).status_code == 400
 
-    assert _workflow_attempt(client, right_steps, pdf_bytes).status_code == 200
-    assert _workflow_attempt(client, wrong_steps, pdf_bytes).status_code == 400
+    # A valid workflow unlock on a decoy PDF must not clear the failure window.
+    assert _workflow_attempt(client, decoy_steps, decoy_pdf).status_code == 200
+
+    # The 20th failure still returns 400, and the 21st attempt hits HTTP 429.
+    assert _workflow_attempt(client, wrong_steps, target_pdf).status_code == 400
+    limited = _workflow_attempt(client, wrong_steps, target_pdf)
+    assert limited.status_code == 429
+    assert "Wait a minute" in limited.json()["detail"]
 
 
 def test_unlock_and_workflow_share_one_window_and_reject_before_io(client: TestClient, monkeypatch):

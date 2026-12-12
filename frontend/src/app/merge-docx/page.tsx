@@ -104,7 +104,7 @@ export default function MergeDocxPage() {
                 className="flex flex-col gap-2.5 min-w-0 rounded-lg border border-border bg-background p-2.5"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-accent/10 text-accent text-xs font-bold tabular-nums">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-accent/10 text-accent-text text-xs font-bold tabular-nums">
                     {index + 1}
                   </span>
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-muted">

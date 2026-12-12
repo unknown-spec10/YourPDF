@@ -135,7 +135,7 @@ function pairStatusLabel(status: PairStatus): string {
 function pairStatusBadgeClass(status: PairStatus): string {
   switch (status) {
     case 'changed':
-      return 'border-accent/40 bg-accent-subtle text-accent'
+      return 'border-accent/40 bg-accent-subtle text-accent-text'
     case 'inserted':
       return 'border-success/40 bg-success-subtle text-success'
     case 'deleted':
@@ -243,7 +243,7 @@ function UploadSlot({
       </div>
       {file ? (
         <div className="flex h-full min-h-[132px] items-center gap-3 rounded-xl border border-card-border bg-surface px-3 py-3 shadow-sm">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent-text">
             <FileText className="h-5 w-5" />
           </div>
           <div className="min-w-0 flex-1">
@@ -992,7 +992,7 @@ export default function ComparePage() {
                       <span className="text-muted">
                         Original p{active.page_a + 1} vs Modified p{active.page_b + 1}
                       </span>
-                      <span className="rounded-full bg-accent-subtle px-2 py-0.5 font-mono text-[10px] font-semibold text-accent">
+                      <span className="rounded-full bg-accent-subtle px-2 py-0.5 font-mono text-[10px] font-semibold text-accent-text">
                         {visual.percent.toFixed(2)}% changed
                       </span>
                     </div>

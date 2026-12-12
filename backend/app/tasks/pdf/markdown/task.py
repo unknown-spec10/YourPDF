@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Literal
 
 from app.config import settings
+from app.tasks.artifacts import ArtifactResultBase, run_worker_session
 from app.tasks.common import (
     FileArtifact,
     cleanup_paths,
@@ -19,7 +20,7 @@ from app.tasks.common import (
 from app.workers.runner import run_json_worker
 
 
-class PdfToMarkdownResult:
+class PdfToMarkdownResult(ArtifactResultBase):
     def __init__(
         self,
         data: bytes | str | FileArtifact | None = None,
@@ -34,12 +35,7 @@ class PdfToMarkdownResult:
         *,
         artifact: FileArtifact | None = None,
     ) -> None:
-        if isinstance(data, FileArtifact) and artifact is None:
-            artifact = data
-            data = None
-        self._data = data
-        self.artifact = artifact
-        self.download_name = download_name or (artifact.download_name if artifact else "")
+        super().__init__(data=data, download_name=download_name, artifact=artifact)
         self.content_type = content_type
         self.markdown = markdown
         self.page_count = page_count
@@ -47,20 +43,6 @@ class PdfToMarkdownResult:
         self.scanned_pages = list(scanned_pages) if scanned_pages is not None else []
         self.warnings = list(warnings) if warnings is not None else []
         self.images_truncated = images_truncated
-
-    @property
-    def output(self) -> FileArtifact | bytes | str:
-        if self.artifact is not None:
-            return self.artifact
-        return self._data if self._data is not None else b""
-
-    @property
-    def data(self) -> bytes | str:
-        if self._data is not None:
-            return self._data
-        if self.artifact is not None:
-            return self.artifact.read_bytes()
-        return b""
 
 
 def pdf_to_markdown_task(
@@ -72,10 +54,8 @@ def pdf_to_markdown_task(
     original_filename: str | None = None,
 ) -> PdfToMarkdownResult:
     resolved = resolve_path(file_path)
-    run = None
-    keep_run = False
     try:
-        run = run_json_worker(
+        with run_worker_session(
             "app.workers.pdf_markdown_worker",
             {
                 "version": 1,
@@ -87,66 +67,36 @@ def pdf_to_markdown_task(
                 "max_images": 200,
             },
             timeout_sec=settings.heavy_task_timeout_sec,
-        )
+            worker=run_json_worker,
+        ) as session:
+            payload = session.payload
+            common_meta = {
+                "page_count": int(payload.get("page_count", 0)),
+                "word_count": int(payload.get("word_count", 0)),
+                "scanned_pages": list(payload.get("scanned_pages") or []),
+                "warnings": list(payload.get("warnings") or []),
+                "images_truncated": bool(payload.get("images_truncated")),
+            }
 
-        payload = run.payload
-        file_paths = getattr(run, "file_paths", None)
-        zip_path = file_paths.get("zip") if file_paths else None
-        if zip_path is not None:
-            download_name = output_name("markdown", original_filename, extension=".zip")
-            work_dir = getattr(run, "work_dir", None)
-            cleanup = (str(work_dir),) if work_dir is not None else ()
-            keep_run = True
-            return PdfToMarkdownResult(
-                artifact=FileArtifact(
-                    path=str(zip_path),
-                    download_name=download_name,
-                    cleanup_paths=cleanup,
-                ),
-                download_name=download_name,
-                content_type="application/zip",
-                markdown=None,
-                page_count=int(payload.get("page_count", 0)),
-                word_count=int(payload.get("word_count", 0)),
-                scanned_pages=list(payload.get("scanned_pages") or []),
-                warnings=list(payload.get("warnings") or []),
-                images_truncated=bool(payload.get("images_truncated")),
-            )
-
-        if file_paths is None:
-            zip_bytes = run.files.get("zip")
-            if zip_bytes:
+            zip_download_name = output_name("markdown", original_filename, extension=".zip")
+            zip_output = session.take_artifact("zip", download_name=zip_download_name)
+            if zip_output is not None:
                 return PdfToMarkdownResult(
-                    data=zip_bytes,
-                    download_name=output_name("markdown", original_filename, extension=".zip"),
+                    zip_output,
+                    download_name=zip_download_name,
                     content_type="application/zip",
                     markdown=None,
-                    page_count=int(payload.get("page_count", 0)),
-                    word_count=int(payload.get("word_count", 0)),
-                    scanned_pages=list(payload.get("scanned_pages") or []),
-                    warnings=list(payload.get("warnings") or []),
-                    images_truncated=bool(payload.get("images_truncated")),
+                    **common_meta,
                 )
 
-        md_path = file_paths.get("markdown") if file_paths else None
-        if md_path is not None:
-            markdown = md_path.read_text(encoding="utf-8", errors="replace")
-        else:
-            markdown_bytes = run.files.get("markdown", b"")
-            markdown = markdown_bytes.decode("utf-8", errors="replace")
-        markdown = markdown.replace("\r\n", "\n").replace("\r", "\n")
-        return PdfToMarkdownResult(
-            data=markdown,
-            download_name=output_name("markdown", original_filename, extension=".md"),
-            content_type="application/json",
-            markdown=markdown,
-            page_count=int(payload.get("page_count", 0)),
-            word_count=int(payload.get("word_count", 0)),
-            scanned_pages=list(payload.get("scanned_pages") or []),
-            warnings=list(payload.get("warnings") or []),
-            images_truncated=bool(payload.get("images_truncated")),
-        )
+            markdown = session.read_text("markdown")
+            markdown = markdown.replace("\r\n", "\n").replace("\r", "\n")
+            return PdfToMarkdownResult(
+                data=markdown,
+                download_name=output_name("markdown", original_filename, extension=".md"),
+                content_type="application/json",
+                markdown=markdown,
+                **common_meta,
+            )
     finally:
         cleanup_paths(resolved)
-        if run is not None and not keep_run and hasattr(run, "cleanup"):
-            run.cleanup()

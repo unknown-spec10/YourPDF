@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,6 +10,7 @@ from app.config import settings
 from app.errors import DomainError
 from app.logging_setup import configure_logging
 from app.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
+from app.workers.runner import shutdown_worker_pool
 
 logger = logging.getLogger(__name__)
 
@@ -16,10 +18,20 @@ logger = logging.getLogger(__name__)
 # request id in a 500 body still has a traceback the operator can find after the fact.
 configure_logging()
 
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        shutdown_worker_pool()
+
+
 app = FastAPI(
     title="YourPDF API",
     description="Backend processing engine for YourPDF tools.",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=_lifespan,
 )
 
 # Enable CORS for a split deployment (static export on another origin).

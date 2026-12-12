@@ -23,14 +23,14 @@ One image serves both halves of the app: the Next.js static export at `/` and th
 ## Two ways to deploy
 
 1. **CI (normal path).** Push to `main` touching `web/**`, `backend/**`, `frontend/**` or the workflow
-   itself, or run the workflow by hand (`gh workflow run "Deploy Web"`). It builds, smokes, deploys.
+   itself, or run the workflow by hand (`gh workflow run "Deploy Web"`). It verifies, builds, smokes, deploys.
 2. **Manual (break-glass).** Below. Use it when CI is broken or you need a one-off flag change.
 
 ### What a push does — and does not create
 
 | Change pushed to `main` | Result |
 |---|---|
-| `web/**`, `backend/**`, `frontend/**`, `.github/workflows/deploy-web.yml` | one image build, smoke gate, one deploy |
+| `web/**`, `backend/**`, `frontend/**`, `.github/workflows/deploy-web.yml` | CI verification, one image build, smoke gate, one deploy |
 | anything else (`docs/**`, `AGENTS.md`, `README.md`, `site/**` unless a path above matches) | nothing — no build, no revision |
 
 A deploy produces **one** image tag and **one** Cloud Run revision, never a new version per push:
@@ -130,9 +130,16 @@ gcloud run services update-traffic yourpdf-web --region asia-south1 --remove-tag
 
 ## What CI does
 
-`.github/workflows/deploy-web.yml`, two jobs:
+`.github/workflows/deploy-web.yml`, three jobs:
 
-**build-and-push** — logs into Docker Hub (`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets), runs
+**verify** — calls the reusable `.github/workflows/deploy.yml` workflow (`workflow_call`) before any
+container build starts. It runs both `Backend Tests` (`python -m pytest tests` and
+`python -c "import web.serve; web.serve.build_app()"`) and `Frontend Lint & Tests` (Node 24 with
+`npm@11.6.1`, `npm ci --no-audit --no-fund`, `npx tsc --noEmit`, `npm run lint`, and `npm run test`),
+matching the local verification commands in `AGENTS.md`. If any check fails, the pipeline stops
+before touching Docker Hub or Cloud Run.
+
+**build-and-push** — depends on `verify`, logs into Docker Hub (`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets), runs
 `docker buildx build --platform linux/amd64 --provenance=false --sbom=false` and pushes a **single
 mutable tag, `:latest`**, overwriting the previous build. There are no per-commit or date-stamped
 tags: the registry holds exactly one tag per repo, and the exact bytes of every deploy live in the

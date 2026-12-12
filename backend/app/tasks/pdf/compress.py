@@ -448,19 +448,31 @@ def _inspect_resources_for_images(
             has_images = True
             total_bytes += _stream_byte_length(xobj)
         elif subtype_name == "/Form":
+            # A Form XObject without its own /Resources inherits the resources of the
+            # page (or enclosing form) that invokes it; recursing with the containing
+            # dict covers that case. `visited` still bounds re-entry per XObject.
             nested_resources = xobj.get("/Resources")
-            if nested_resources is not None:
-                nested = _inspect_resources_for_images(nested_resources, visited, depth + 1)
-                if nested is None:
-                    return None
-                child_has_images, child_bytes = nested
-                has_images = has_images or child_has_images
-                total_bytes += child_bytes
+            nested = _inspect_resources_for_images(
+                nested_resources if nested_resources is not None else resources,
+                visited,
+                depth + 1,
+            )
+            if nested is None:
+                return None
+            child_has_images, child_bytes = nested
+            has_images = has_images or child_has_images
+            total_bytes += child_bytes
     return has_images, total_bytes
 
 
 def _inspect_pdf_images(reader: object) -> tuple[bool, int]:
-    """Detect embedded image XObjects across all pages, falling back to ``True`` on anomalies."""
+    """Detect embedded image XObjects across all pages, falling back to ``True`` on anomalies.
+
+    Known blind spots (misclassification only loses compression opportunity — the lossless
+    path clones every object, so output stays valid and never larger): inline images
+    (``BI … EI`` in content streams, no XObject exists), annotation appearance streams,
+    tiling patterns, and Type3 CharProcs are not inspected.
+    """
     visited: set[tuple[int, int] | tuple[str, int]] = set()
     has_images = False
     total_bytes = 0
@@ -605,14 +617,14 @@ def compress_pdf_task(
                     signatures_invalidated=signatures_invalidated,
                 )
 
+            lossless_size: int | None = None
             if not profile.has_images:
                 lossless_size = _compress_lossless_pypdf(file_path, output_path)
-                if lossless_size is not None and lossless_size < original_size:
-                    reached = lossless_size <= target_bytes
-                    notice_code = None if reached else TARGET_NOT_REACHED
-                    strategy = (
-                        "lossless_pypdf" if reached else f"lossless_pypdf bytes={lossless_size}"
-                    )
+                if (
+                    lossless_size is not None
+                    and lossless_size < original_size
+                    and lossless_size <= target_bytes
+                ):
                     keep_output = True
                     return CompressResult(
                         artifact=FileArtifact(
@@ -624,41 +636,46 @@ def compress_pdf_task(
                         original_size=original_size,
                         output_size=lossless_size,
                         already_optimized=False,
-                        notice_code=notice_code,
+                        notice_code=None,
                         target_bytes=target_bytes,
-                        target_reached=reached,
-                        strategy=strategy,
+                        target_reached=True,
+                        strategy="lossless_pypdf",
                         returned_original=False,
                         signatures_invalidated=signatures_invalidated,
                     )
-
-                os.replace(file_path, output_path)
-                keep_output = True
-                return CompressResult(
-                    artifact=FileArtifact(
-                        path=output_path,
-                        download_name=download_name,
-                        cleanup_paths=(output_path,),
-                    ),
-                    download_name=download_name,
-                    original_size=original_size,
-                    output_size=original_size,
-                    already_optimized=True,
-                    notice_code=TARGET_NOT_REACHED,
-                    target_bytes=target_bytes,
-                    target_reached=False,
-                    strategy="no_improvement",
-                    returned_original=True,
-                    signatures_invalidated=signatures_invalidated,
+                # Fall through to the Ghostscript ladder: lossless failed, made no gain,
+                # or shrank without reaching the target (GS can still win on zero-image
+                # PDFs via font subsetting and stream recompression). The ladder starts
+                # from the untouched original; the smaller result is picked below.
+                logger.info(
+                    "Lossless pass did not reach target (%s -> %s, target %s bytes); "
+                    "falling through to Ghostscript ladder.",
+                    original_size,
+                    lossless_size,
+                    target_bytes,
                 )
 
             result_path, reached, strategy, notice_code = _compress_to_target(
                 file_path, original_size, target_bytes, output_dir
             )
             result_size = os.path.getsize(result_path)
+            if (
+                lossless_size is not None
+                and lossless_size < original_size
+                and lossless_size < result_size
+            ):
+                # Lossless beat every ladder rung (or the ladder never improved on the
+                # original): hand back the lossless bytes, still honestly unreached.
+                if result_path != file_path:
+                    cleanup_paths(result_path)
+                final_path = output_path
+                final_size = lossless_size
+                reached = False
+                notice_code = TARGET_NOT_REACHED
+                strategy = f"lossless_pypdf bytes={lossless_size}"
             # Defence in depth: pdfwrite rebuilds the document and can occasionally grow an
             # already-compact vector/text PDF. Never hand back a larger file than the upload.
-            if result_size >= original_size:
+            elif result_size >= original_size:
                 logger.info(
                     "Target compression result %s bytes is not smaller than %s; returning original",
                     result_size,
@@ -719,43 +736,36 @@ def compress_pdf_task(
     keep_output = False
 
     if not profile.has_images:
-        try:
-            lossless_size = _compress_lossless_pypdf(file_path, output_path)
-            if lossless_size is not None and lossless_size < original_size:
-                already_optimized = False
-                notice_code = None
-                final_size = lossless_size
-            else:
-                already_optimized = True
-                notice_code = ALREADY_OPTIMIZED
-                logger.info(
-                    "Lossless optimization made no size improvement (%s -> %s bytes); "
-                    "returning original.",
-                    original_size,
-                    lossless_size,
-                )
-                os.replace(file_path, output_path)
-                final_size = original_size
-
+        lossless_size = _compress_lossless_pypdf(file_path, output_path)
+        if lossless_size is not None and lossless_size < original_size:
             keep_output = True
-            return CompressResult(
-                artifact=FileArtifact(
-                    path=output_path,
+            try:
+                return CompressResult(
+                    artifact=FileArtifact(
+                        path=output_path,
+                        download_name=download_name,
+                        cleanup_paths=(output_path,),
+                    ),
                     download_name=download_name,
-                    cleanup_paths=(output_path,),
-                ),
-                download_name=download_name,
-                original_size=original_size,
-                output_size=final_size,
-                already_optimized=already_optimized,
-                notice_code=notice_code,
-                returned_original=already_optimized,
-                signatures_invalidated=signatures_invalidated,
-            )
-        finally:
-            cleanup_paths(file_path)
-            if not keep_output:
-                cleanup_paths(output_path)
+                    original_size=original_size,
+                    output_size=lossless_size,
+                    already_optimized=False,
+                    notice_code=None,
+                    returned_original=False,
+                    signatures_invalidated=signatures_invalidated,
+                )
+            finally:
+                cleanup_paths(file_path)
+        # Lossless failed or made no gain: Ghostscript can still shrink zero-image
+        # PDFs (font subsetting, stream recompression), so fall through to it instead
+        # of claiming the file is already optimized. Its own finally owns cleanup.
+        logger.info(
+            "Lossless optimization failed or made no improvement (%s -> %s bytes); "
+            "falling through to Ghostscript.",
+            original_size,
+            lossless_size,
+        )
+        cleanup_paths(output_path)
 
     gs_cmd = [
         _resolve_ghostscript_binary(),

@@ -1,12 +1,35 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { Sun, Moon, Menu, X, ShieldCheck, ArrowLeftRight } from 'lucide-react'
+import { Sun, Moon, Menu, X, ShieldCheck, ArrowLeftRight, ChevronDown } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useAppStore } from '@/lib/store'
 import { IAP_ENABLED, buildSwitchAccountHref } from '@/lib/iap'
+import type { SuiteId } from './NavbarToolsMenu'
+
+const DesktopToolsMenu = dynamic(
+  () => import('./NavbarToolsMenu').then((mod) => mod.DesktopToolsMenu),
+  {
+    ssr: false,
+    loading: () => <div className="py-6 text-center text-xs text-muted">Loading tools…</div>,
+  },
+)
+
+const MobileToolSuites = dynamic(
+  () => import('./NavbarToolsMenu').then((mod) => mod.MobileToolSuites),
+  {
+    ssr: false,
+    loading: () => <div className="py-3 text-center text-xs text-muted">Loading tools…</div>,
+  },
+)
+
+function normalizePath(path: string | null): string {
+  if (!path || path === '/') return '/'
+  return path.replace(/\/+$/, '')
+}
 
 function GithubIcon({ className }: { className?: string }) {
   return (
@@ -29,10 +52,15 @@ function GithubIcon({ className }: { className?: string }) {
 
 export default function Navbar() {
   const pathname = usePathname()
+  const normalizedPathname = normalizePath(pathname)
   const { theme, toggleTheme, setTheme } = useAppStore()
   const [mounted, setMounted] = useState(false)
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
+  const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false)
+  const [expandedMobileSuite, setExpandedMobileSuite] = useState<SuiteId | null>(null)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
+  const toolsButtonRef = useRef<HTMLButtonElement>(null)
+  const toolsMenuRef = useRef<HTMLDivElement>(null)
 
   /// Where the account chooser should return to. Built on the client because the static export
   // cannot know the current query string at build time.
@@ -66,6 +94,28 @@ export default function Navbar() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [isMobileMenuOpen])
 
+  // Desktop tools switcher disclosure: Escape closes and restores focus to the trigger button,
+  // and clicking outside closes the menu.
+  useEffect(() => {
+    if (!isToolsMenuOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setIsToolsMenuOpen(false)
+      toolsButtonRef.current?.focus()
+    }
+    const onPointerDown = (event: MouseEvent) => {
+      if (!toolsMenuRef.current?.contains(event.target as Node)) {
+        setIsToolsMenuOpen(false)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('mousedown', onPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('mousedown', onPointerDown)
+    }
+  }, [isToolsMenuOpen])
+
   // Avoid hydration mismatch by waiting until mounted on client
   useEffect(() => {
     setMounted(true)
@@ -83,16 +133,17 @@ export default function Navbar() {
     }
   }, [setTheme])
 
-  // Close mobile menu when pathname changes
+  // Close menus when pathname changes
   useEffect(() => {
     setIsMobileMenuOpen(false)
+    setIsToolsMenuOpen(false)
+    setExpandedMobileSuite(null)
   }, [pathname])
 
-  const navLinks = [
-    { name: 'Tools', href: '/tools' },
-    { name: 'Workflows', href: '/workflows' },
-    { name: 'How It Works', href: '/how-it-works' },
-  ]
+  const isWorkflowsActive = normalizedPathname === '/workflows'
+  const isHowItWorksActive = normalizedPathname === '/how-it-works'
+  const isToolsActive =
+    normalizedPathname !== '/' && !isWorkflowsActive && !isHowItWorksActive
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-border/70 bg-background/80 backdrop-blur-xl">
@@ -121,28 +172,99 @@ export default function Navbar() {
 
         {/* Navigation (Desktop) */}
         <nav className="hidden items-center gap-1 text-sm font-medium md:flex" aria-label="Primary">
-          {navLinks.map((link) => {
-            const isActive = pathname === link.href
-            return (
-              <Link
-                key={link.href}
-                href={link.href}
-                aria-current={isActive ? 'page' : undefined}
-                className={`relative rounded-md px-3 py-2 transition-colors duration-150 ${
-                  isActive ? 'text-foreground' : 'text-muted hover:text-foreground'
+          <div className="relative flex items-center" ref={toolsMenuRef}>
+            <Link
+              href="/tools"
+              onClick={() => setIsToolsMenuOpen(false)}
+              aria-current={normalizedPathname === '/tools' ? 'page' : undefined}
+              className={`rounded-l-md py-2 pr-1.5 pl-3 transition-colors duration-150 ${
+                isToolsActive || isToolsMenuOpen
+                  ? 'text-foreground'
+                  : 'text-muted hover:text-foreground'
+              }`}
+            >
+              Tools
+            </Link>
+            <button
+              ref={toolsButtonRef}
+              type="button"
+              onClick={() => setIsToolsMenuOpen((open) => !open)}
+              aria-label="Toggle tools menu"
+              aria-expanded={isToolsMenuOpen}
+              aria-controls={isToolsMenuOpen ? 'desktop-tools-menu' : undefined}
+              className={`inline-flex items-center justify-center rounded-r-md py-2 pr-2.5 pl-1 transition-colors duration-150 cursor-pointer ${
+                isToolsActive || isToolsMenuOpen
+                  ? 'text-foreground'
+                  : 'text-muted hover:text-foreground'
+              }`}
+            >
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                  isToolsMenuOpen ? 'rotate-180 text-foreground' : 'text-muted'
                 }`}
-              >
-                <span>{link.name}</span>
-                {isActive && (
-                  <motion.div
-                    layoutId="navbarActiveIndicator"
-                    className="absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent"
-                    transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                aria-hidden="true"
+              />
+            </button>
+            {isToolsActive && (
+              <motion.div
+                layoutId="navbarActiveIndicator"
+                className="pointer-events-none absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent"
+                transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+              />
+            )}
+
+            <AnimatePresence>
+              {isToolsMenuOpen && (
+                <motion.div
+                  id="desktop-tools-menu"
+                  initial={{ opacity: 0, y: 6, x: '-50%' }}
+                  animate={{ opacity: 1, y: 0, x: '-50%' }}
+                  exit={{ opacity: 0, y: 6, x: '-50%' }}
+                  transition={{ duration: 0.15, ease: 'easeOut' }}
+                  className="absolute top-full left-1/2 mt-2.5 w-[min(46rem,calc(100vw-2.5rem))] rounded-2xl border border-border bg-surface p-4 shadow-lg"
+                >
+                  <DesktopToolsMenu
+                    normalizedPathname={normalizedPathname}
+                    onSelect={() => setIsToolsMenuOpen(false)}
                   />
-                )}
-              </Link>
-            )
-          })}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          <Link
+            href="/workflows"
+            aria-current={isWorkflowsActive ? 'page' : undefined}
+            className={`relative rounded-md px-3 py-2 transition-colors duration-150 ${
+              isWorkflowsActive ? 'text-foreground' : 'text-muted hover:text-foreground'
+            }`}
+          >
+            <span>Workflows</span>
+            {isWorkflowsActive && (
+              <motion.div
+                layoutId="navbarActiveIndicator"
+                className="absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent"
+                transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+              />
+            )}
+          </Link>
+
+          <Link
+            href="/how-it-works"
+            aria-current={isHowItWorksActive ? 'page' : undefined}
+            className={`relative rounded-md px-3 py-2 transition-colors duration-150 ${
+              isHowItWorksActive ? 'text-foreground' : 'text-muted hover:text-foreground'
+            }`}
+          >
+            <span>How It Works</span>
+            {isHowItWorksActive && (
+              <motion.div
+                layoutId="navbarActiveIndicator"
+                className="absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent"
+                transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+              />
+            )}
+          </Link>
         </nav>
 
         {/* Action Buttons */}
@@ -231,24 +353,54 @@ export default function Navbar() {
             transition={{ duration: 0.18, ease: 'easeInOut' }}
             className="overflow-hidden border-t border-border/70 bg-background/95 backdrop-blur-xl md:hidden"
           >
-            <nav className="flex flex-col gap-1 px-5 py-4 text-[15px] font-medium" aria-label="Mobile">
-              {navLinks.map((link) => {
-                const isActive = pathname === link.href
-                return (
-                  <Link
-                    key={link.href}
-                    href={link.href}
-                    aria-current={isActive ? 'page' : undefined}
-                    className={`rounded-lg px-3 py-2.5 transition-colors duration-150 ${
-                      isActive
-                        ? 'bg-surface-2 text-foreground'
-                        : 'text-muted hover:bg-surface-2 hover:text-foreground'
-                    }`}
-                  >
-                    {link.name}
-                  </Link>
-                )
-              })}
+            <nav className="flex max-h-[calc(100dvh-4rem)] flex-col gap-1 overflow-y-auto px-5 py-4 text-[15px] font-medium" aria-label="Mobile">
+              <Link
+                href="/tools"
+                onClick={() => setIsMobileMenuOpen(false)}
+                aria-current={normalizedPathname === '/tools' ? 'page' : undefined}
+                className={`rounded-lg px-3 py-2.5 transition-colors duration-150 ${
+                  normalizedPathname === '/tools'
+                    ? 'bg-surface-2 text-foreground'
+                    : 'text-muted hover:bg-surface-2 hover:text-foreground'
+                }`}
+              >
+                All tools
+              </Link>
+
+              <MobileToolSuites
+                normalizedPathname={normalizedPathname}
+                expandedSuite={expandedMobileSuite}
+                onToggleSuite={(suiteId) =>
+                  setExpandedMobileSuite((current) => (current === suiteId ? null : suiteId))
+                }
+                onSelect={() => setIsMobileMenuOpen(false)}
+              />
+
+              <Link
+                href="/workflows"
+                onClick={() => setIsMobileMenuOpen(false)}
+                aria-current={isWorkflowsActive ? 'page' : undefined}
+                className={`rounded-lg px-3 py-2.5 transition-colors duration-150 ${
+                  isWorkflowsActive
+                    ? 'bg-surface-2 text-foreground'
+                    : 'text-muted hover:bg-surface-2 hover:text-foreground'
+                }`}
+              >
+                Workflows
+              </Link>
+
+              <Link
+                href="/how-it-works"
+                onClick={() => setIsMobileMenuOpen(false)}
+                aria-current={isHowItWorksActive ? 'page' : undefined}
+                className={`rounded-lg px-3 py-2.5 transition-colors duration-150 ${
+                  isHowItWorksActive
+                    ? 'bg-surface-2 text-foreground'
+                    : 'text-muted hover:bg-surface-2 hover:text-foreground'
+                }`}
+              >
+                How It Works
+              </Link>
               <a
                 href="https://github.com/unknown-spec10/YourPDF"
                 target="_blank"

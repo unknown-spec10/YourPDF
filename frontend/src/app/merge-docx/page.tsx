@@ -1,10 +1,12 @@
 'use client'
 
 import { useState } from 'react'
-import { ArrowDown, ArrowUp, FileText, X } from 'lucide-react'
+import { FileText } from 'lucide-react'
 import DocxPreview from '@/components/mammoth/DocxPreview'
+import ReorderControls from '@/components/tool/ReorderControls'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useOrderedList } from '@/hooks/useOrderedList'
 import { buildMultiFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { MAX_TOTAL_UPLOAD_MB } from '@/lib/limits'
@@ -15,39 +17,19 @@ const mergeDocxSubmitter = (files: File[]) =>
   submitJob('/api/v1/office/merge-docx', buildMultiFileFormData(files))
 
 export default function MergeDocxPage() {
-  const [files, setFiles] = useState<File[]>([])
+  const {
+    entries: fileEntries,
+    items: files,
+    append: appendFiles,
+    moveUp: moveFileUp,
+    moveDown: moveFileDown,
+    remove: removeFile,
+    reset: resetFiles,
+  } = useOrderedList<File>()
+  const [formError, setFormError] = useState<string | null>(null)
 
   const job = useFileJob<File[]>(mergeDocxSubmitter)
   const canMerge = files.length >= 2
-
-  const handleRemove = (index: number) => {
-    setFiles((prev) => prev.filter((_, i) => i !== index))
-  }
-
-  const handleMoveUp = (index: number) => {
-    if (index === 0) return
-    setFiles((prev) => {
-      const copy = [...prev]
-      const temp = copy[index]
-      copy[index] = copy[index - 1]
-      copy[index - 1] = temp
-      return copy
-    })
-  }
-
-  const handleMoveDown = (index: number) => {
-    if (index === files.length - 1) return
-    setFiles((prev) => {
-      const copy = [...prev]
-      const temp = copy[index]
-      copy[index] = copy[index + 1]
-      copy[index + 1] = temp
-      return copy
-    })
-  }
-
-  const [formError, setFormError] = useState<string | null>(null)
-
 
   const handleSubmit = async () => {
     setFormError(null)
@@ -59,7 +41,8 @@ export default function MergeDocxPage() {
   }
 
   const handleReset = () => {
-    setFiles([])
+    resetFiles()
+    setFormError(null)
     job.reset()
   }
 
@@ -71,7 +54,7 @@ export default function MergeDocxPage() {
       accept={{ [DOCX_MIME]: ['.docx'] }}
       replaceAccept={`.docx,${DOCX_MIME}`}
       files={files}
-      onFilesAccepted={(next) => setFiles((prev) => [...prev, ...next])}
+      onFilesAccepted={appendFiles}
       onReset={handleReset}
       onRetry={job.reset}
       fileMeta={`top merges first · ${MAX_TOTAL_UPLOAD_MB} MB total`}
@@ -98,9 +81,9 @@ export default function MergeDocxPage() {
         aside: `${files.length} file${files.length === 1 ? '' : 's'}`,
         children: (
           <div className="flex flex-col gap-2 min-w-0">
-            {files.map((file, index) => (
+            {fileEntries.map(({ key, item: file }, index) => (
               <div
-                key={`${file.name}-${index}`}
+                key={key}
                 className="flex flex-col gap-2.5 min-w-0 rounded-lg border border-border bg-background p-2.5"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -114,34 +97,17 @@ export default function MergeDocxPage() {
                     <p className="truncate text-sm font-semibold tracking-tight">{file.name}</p>
                     <p className="mt-0.5 font-mono text-[11px] tabular-nums text-muted">{formatBytes(file.size)}</p>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      onClick={() => handleMoveUp(index)}
-                      disabled={index === 0}
-                      className="h-8 w-8 flex items-center justify-center rounded-lg text-muted hover:bg-surface hover:text-foreground transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                      title="Move Up"
-                      aria-label={`Move ${file.name} up`}
-                    >
-                      <ArrowUp className="h-4 w-4" />
-                    </button>
-                    <button
-                      onClick={() => handleMoveDown(index)}
-                      disabled={index === files.length - 1}
-                      className="h-8 w-8 flex items-center justify-center rounded-lg text-muted hover:bg-surface hover:text-foreground transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                      title="Move Down"
-                      aria-label={`Move ${file.name} down`}
-                    >
-                      <ArrowDown className="h-4 w-4" />
-                    </button>
-                    <button
-                      onClick={() => handleRemove(index)}
-                      className="h-8 w-8 flex items-center justify-center rounded-lg text-muted hover:bg-danger-subtle hover:text-danger transition-colors cursor-pointer"
-                      title="Delete"
-                      aria-label={`Remove ${file.name}`}
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
+                  <ReorderControls
+                    index={index}
+                    count={fileEntries.length}
+                    onMoveUp={() => moveFileUp(index)}
+                    onMoveDown={() => moveFileDown(index)}
+                    onRemove={() => removeFile(index)}
+                    moveUpLabel={`Move ${file.name} up`}
+                    moveDownLabel={`Move ${file.name} down`}
+                    removeLabel={`Remove ${file.name}`}
+                    removeTitle="Remove file"
+                  />
                 </div>
                 <DocxPreview
                   source={file}

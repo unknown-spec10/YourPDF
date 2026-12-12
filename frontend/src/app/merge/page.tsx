@@ -1,13 +1,15 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import { Layers, ArrowUp, ArrowDown, X, Plus, ZoomIn, FileText, ArrowLeftRight, ListOrdered, ArrowUpDown } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Layers, Plus, ZoomIn, FileText, ArrowLeftRight, ListOrdered, ArrowUpDown } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
+import ReorderControls from '@/components/tool/ReorderControls'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrlMap } from '@/hooks/useObjectUrlMap'
+import { swapAt, useOrderedList } from '@/hooks/useOrderedList'
 import { pdfPageCount, submitJob, buildMultiFileFormData } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { parsePageSpec } from '@/lib/pageRanges'
@@ -45,18 +47,26 @@ interface ZoomTarget {
 }
 
 export default function MergePage() {
-  const [files, setFiles] = useState<File[]>([])
+  const {
+    entries: fileEntries,
+    items: files,
+    append: appendFiles,
+    moveUp: moveFileUp,
+    moveDown: moveFileDown,
+    remove: removeFile,
+    removeByKey: removeFileByKey,
+    reset: resetFiles,
+  } = useOrderedList<File>()
   const [mode, setMode] = useState<MergeMode>('simple')
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
-  const [fileKeys, setFileKeys] = useState<string[]>([])
+  const fileKeys = useMemo(() => fileEntries.map((entry) => entry.key), [fileEntries])
   // URLs follow the file list by key; the hook revokes a departed file's URL and everything
   // on unmount, so no page-local revoke bookkeeping is needed.
-  const fileUrls = useObjectUrlMap(files, (_, index) => fileKeys[index])
+  const fileUrls = useObjectUrlMap(files, (_, index) => fileEntries[index]?.key ?? String(index))
   const [pageCounts, setPageCounts] = useState<Record<string, number>>({})
   const [blocks, setBlocks] = useState<SequenceBlock[]>([])
   const [addFileKey, setAddFileKey] = useState<string>('')
   const [zoom, setZoom] = useState<ZoomTarget | null>(null)
-  const keyCounter = useRef(0)
   const blockCounter = useRef(0)
   const countControllersRef = useRef<Map<string, AbortController>>(new Map())
 
@@ -111,18 +121,22 @@ export default function MergePage() {
     }
   }, [fileKeys, addFileKey])
 
-  const handleFileAccepted = (file: File) => {
-    const key = `file-${Date.now()}-${keyCounter.current++}`
-    setFiles((prev) => [...prev, file])
-    setFileKeys((prev) => [...prev, key])
-    setBlocks((prev) => [...prev, { id: `block-${Date.now()}-${blockCounter.current++}`, fileKey: key, pages: 'all' }])
-    fetchPageCount(file, key)
+  const makeBlock = (fileKey: string, pages: string): SequenceBlock => ({
+    id: `block-${Date.now()}-${blockCounter.current++}`,
+    fileKey,
+    pages,
+  })
+
+  const handleFilesAccepted = (next: File[]) => {
+    const added = appendFiles(next)
+    if (added.length === 0) return
+    setBlocks((prev) => [...prev, ...added.map(({ key }) => makeBlock(key, 'all'))])
+    added.forEach(({ key, item }) => fetchPageCount(item, key))
   }
 
   const handleRemove = (index: number) => {
-    const key = fileKeys[index]
-    setFiles((prev) => prev.filter((_, i) => i !== index))
-    setFileKeys((prev) => prev.filter((_, i) => i !== index))
+    const key = fileEntries[index]?.key
+    removeFile(index)
     if (key !== undefined) {
       abortPageCount(key)
       setBlocks((prev) => prev.filter((b) => b.fileKey !== key))
@@ -135,46 +149,10 @@ export default function MergePage() {
     }
   }
 
-  const handleMoveUp = (index: number) => {
-    if (index === 0) return
-    setFiles((prev) => {
-      const copy = [...prev]
-      const temp = copy[index]
-      copy[index] = copy[index - 1]
-      copy[index - 1] = temp
-      return copy
-    })
-    setFileKeys((prev) => {
-      const copy = [...prev]
-      const temp = copy[index]
-      copy[index] = copy[index - 1]
-      copy[index - 1] = temp
-      return copy
-    })
-  }
-
-  const handleMoveDown = (index: number) => {
-    if (index === files.length - 1) return
-    setFiles((prev) => {
-      const copy = [...prev]
-      const temp = copy[index]
-      copy[index] = copy[index + 1]
-      copy[index + 1] = temp
-      return copy
-    })
-    setFileKeys((prev) => {
-      const copy = [...prev]
-      const temp = copy[index]
-      copy[index] = copy[index + 1]
-      copy[index + 1] = temp
-      return copy
-    })
-  }
-
   const handleAddBlock = () => {
     const key = addFileKey || fileKeys[0]
     if (!key) return
-    setBlocks((prev) => [...prev, { id: `block-${Date.now()}-${blockCounter.current++}`, fileKey: key, pages: 'all' }])
+    setBlocks((prev) => [...prev, makeBlock(key, 'all')])
   }
 
   const handleBlockPagesChange = (id: string, pages: string) => {
@@ -182,25 +160,11 @@ export default function MergePage() {
   }
 
   const handleBlockMoveUp = (index: number) => {
-    if (index === 0) return
-    setBlocks((prev) => {
-      const copy = [...prev]
-      const temp = copy[index]
-      copy[index] = copy[index - 1]
-      copy[index - 1] = temp
-      return copy
-    })
+    setBlocks((prev) => swapAt(prev, index, index - 1))
   }
 
   const handleBlockMoveDown = (index: number) => {
-    if (index === blocks.length - 1) return
-    setBlocks((prev) => {
-      const copy = [...prev]
-      const temp = copy[index]
-      copy[index] = copy[index + 1]
-      copy[index + 1] = temp
-      return copy
-    })
+    setBlocks((prev) => swapAt(prev, index, index + 1))
   }
 
   const handleBlockRemove = (id: string) => {
@@ -215,29 +179,17 @@ export default function MergePage() {
     // file list, so removal here is just state (the hook revokes the URL).
     const stillUsed = nextBlocks.some((b) => b.fileKey === target.fileKey)
     if (!stillUsed) {
-      const fileIndex = fileKeys.indexOf(target.fileKey)
-      if (fileIndex >= 0) {
-        const key = fileKeys[fileIndex]
-        setFiles((prev) => prev.filter((_, i) => i !== fileIndex))
-        setFileKeys((prev) => prev.filter((_, i) => i !== fileIndex))
-        if (key !== undefined) {
-          abortPageCount(key)
-          setPageCounts((prev) => {
-            if (!(key in prev)) return prev
-            const copy = { ...prev }
-            delete copy[key]
-            return copy
-          })
-        }
-      }
+      const key = target.fileKey
+      removeFileByKey(key)
+      abortPageCount(key)
+      setPageCounts((prev) => {
+        if (!(key in prev)) return prev
+        const copy = { ...prev }
+        delete copy[key]
+        return copy
+      })
     }
   }
-
-  const makeBlock = (fileKey: string, pages: string): SequenceBlock => ({
-    id: `block-${Date.now()}-${blockCounter.current++}`,
-    fileKey,
-    pages,
-  })
 
   const handlePresetAppend = () => {
     setBlocks(fileKeys.map((key) => makeBlock(key, 'all')))
@@ -332,12 +284,12 @@ export default function MergePage() {
   const handleReset = () => {
     abortAllPageCounts()
     // Clearing the file list is enough: the URL map follows it and revokes the rest.
-    setFiles([])
-    setFileKeys([])
+    resetFiles()
     setPageCounts({})
     setBlocks([])
     setAddFileKey('')
     setZoom(null)
+    setFormError(null)
     reset()
   }
 
@@ -410,7 +362,7 @@ export default function MergePage() {
         dropzoneText="Drop your PDFs here"
         dropzoneHint="Add two or more PDFs to begin. You will arrange the order visually, then merge and download."
         files={files}
-        onFilesAccepted={(next: File[]) => next.forEach(handleFileAccepted)}
+        onFilesAccepted={handleFilesAccepted}
         onReset={handleReset}
         onRetry={reset}
         fileMeta={`${files.length} PDF${files.length === 1 ? '' : 's'} · ${
@@ -514,37 +466,19 @@ export default function MergePage() {
                             <p className={`text-xs font-semibold shrink-0 ${invalid ? 'text-danger' : 'text-muted'}`}>
                               {parsed.valid ? formatPages(parsed.pages.length) : 'Invalid'}
                             </p>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handleBlockMoveUp(blockIndex)}
-                                disabled={blockIndex === 0}
-                                className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:bg-background hover:text-foreground transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                                aria-label={`Move block ${blockIndex + 1} (${file?.name ?? 'Removed file'}) up`}
-                                title="Move block up"
-                              >
-                                <ArrowUp className="h-4 w-4" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleBlockMoveDown(blockIndex)}
-                                disabled={blockIndex === blocks.length - 1}
-                                className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:bg-background hover:text-foreground transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                                aria-label={`Move block ${blockIndex + 1} (${file?.name ?? 'Removed file'}) down`}
-                                title="Move block down"
-                              >
-                                <ArrowDown className="h-4 w-4" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleBlockRemove(block.id)}
-                                className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:text-danger hover:border-danger/40 hover:bg-danger-subtle transition-all cursor-pointer"
-                                aria-label={`Remove block ${blockIndex + 1} (${file?.name ?? 'Removed file'})`}
-                                title="Remove block"
-                              >
-                                <X className="h-4 w-4" aria-hidden="true" />
-                              </button>
-                            </div>
+                            <ReorderControls
+                              index={blockIndex}
+                              count={blocks.length}
+                              onMoveUp={() => handleBlockMoveUp(blockIndex)}
+                              onMoveDown={() => handleBlockMoveDown(blockIndex)}
+                              onRemove={() => handleBlockRemove(block.id)}
+                              moveUpLabel={`Move block ${blockIndex + 1} (${file?.name ?? 'Removed file'}) up`}
+                              moveDownLabel={`Move block ${blockIndex + 1} (${file?.name ?? 'Removed file'}) down`}
+                              removeLabel={`Remove block ${blockIndex + 1} (${file?.name ?? 'Removed file'})`}
+                              moveUpTitle="Move block up"
+                              moveDownTitle="Move block down"
+                              removeTitle="Remove block"
+                            />
                           </div>
 
                           {invalid && (
@@ -569,8 +503,8 @@ export default function MergePage() {
                             onChange={(e) => setAddFileKey(e.target.value)}
                             className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-foreground focus:outline-none focus:border-accent transition-colors text-sm cursor-pointer"
                           >
-                            {files.map((file, index) => (
-                              <option key={fileKeys[index]} value={fileKeys[index]}>
+                            {fileEntries.map(({ key, item: file }) => (
+                              <option key={key} value={key}>
                                 {file.name}
                               </option>
                             ))}
@@ -604,14 +538,13 @@ export default function MergePage() {
                       <p className="text-xs text-muted leading-relaxed">
                         Each file merges whole, in listed order. Use the arrows to reorder.
                       </p>
-                      {files.map((file, index) => {
-                        const key = fileKeys[index]
-                        const url = key !== undefined ? fileUrls[key] : undefined
-                        const total = key !== undefined ? pageCounts[key] : undefined
+                      {fileEntries.map(({ key, item: file }, index) => {
+                        const url = fileUrls[key]
+                        const total = pageCounts[key]
                         const color = fileColor(index)
                         return (
                           <div
-                            key={`${key ?? index}-${file.name}-${index}`}
+                            key={key}
                             className="flex flex-col gap-2 rounded-xl border border-border p-2.5 sm:p-3 bg-surface"
                           >
                             <div className="flex items-center gap-2 min-w-0">
@@ -654,37 +587,17 @@ export default function MergePage() {
                                   <span className="text-xs font-semibold text-muted">Whole file · all pages</span>
                                 </div>
                               </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => handleMoveUp(index)}
-                                  disabled={index === 0}
-                                  className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:bg-background hover:text-foreground transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                                  aria-label={`Move ${file.name} up`}
-                                  title="Move up"
-                                >
-                                  <ArrowUp className="h-4 w-4" aria-hidden="true" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleMoveDown(index)}
-                                  disabled={index === files.length - 1}
-                                  className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:bg-background hover:text-foreground transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                                  aria-label={`Move ${file.name} down`}
-                                  title="Move down"
-                                >
-                                  <ArrowDown className="h-4 w-4" aria-hidden="true" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemove(index)}
-                                  className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:text-danger hover:border-danger/40 hover:bg-danger-subtle transition-all cursor-pointer"
-                                  aria-label={`Remove ${file.name}`}
-                                  title="Remove file"
-                                >
-                                  <X className="h-4 w-4" aria-hidden="true" />
-                                </button>
-                              </div>
+                              <ReorderControls
+                                index={index}
+                                count={fileEntries.length}
+                                onMoveUp={() => moveFileUp(index)}
+                                onMoveDown={() => moveFileDown(index)}
+                                onRemove={() => handleRemove(index)}
+                                moveUpLabel={`Move ${file.name} up`}
+                                moveDownLabel={`Move ${file.name} down`}
+                                removeLabel={`Remove ${file.name}`}
+                                removeTitle="Remove file"
+                              />
                             </div>
                           </div>
                         )

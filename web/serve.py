@@ -46,6 +46,17 @@ from app.middleware import negotiate_encoding, tag_etag  # noqa: E402
 OUT_DIR = Path(os.environ.get("YOURPDF_OUT") or (REPO / "frontend" / "out"))
 SERVE_STATIC = os.environ.get("YOURPDF_SERVE_STATIC", "1") != "0"
 
+# Minimal container images (e.g. python:3.12-slim-bookworm) omit /etc/mime.types,
+# so modern web font and image extensions must be registered explicitly to prevent
+# falling back to a generic type or triggering runtime gzip on already-compressed assets.
+for _media_type, _ext in (
+    ("font/woff2", ".woff2"),
+    ("font/woff", ".woff"),
+    ("image/webp", ".webp"),
+    ("image/avif", ".avif"),
+):
+    mimetypes.add_type(_media_type, _ext)
+
 
 class StaticCacheHeadersMiddleware:
     """Explicit cache policy for the exported frontend.
@@ -253,7 +264,7 @@ class PrecompressedStaticFiles(StaticFiles):
             if chosen is not None:
                 selected_path, selected_stat = sidecars[chosen]
 
-        original_media_type = mimetypes.guess_type(raw_path)[0] or "text/plain"
+        original_media_type = mimetypes.guess_type(raw_path)[0] or "application/octet-stream"
         response = FileResponse(
             selected_path,
             status_code=status_code,

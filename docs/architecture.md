@@ -194,7 +194,7 @@ opt in, because their existing multi-file/editor semantics are the point of thos
 | State | Stateless per request; any instance can serve any request; no affinity needed |
 | Cleanup | `cleanup_paths()` in a `finally` block; the entrypoint also prunes `upload_*`/`output_*` debris at startup |
 | Logs | stdout plus a 5 MiB rotating file (`LOG_FILE`, default `<tmp>/yourpdf.log`); a 500's `X-Request-ID` maps to a persisted traceback |
-| Unlock limiter | `/unlock` decrypts with a user password, so it is also a cracking oracle: 20 **failed** attempts per 60 s per client (`rate_limit.py`), keyed on the rightmost `X-Forwarded-For` entry (the leftmost are spoofable). A success clears the window. In-process, so each Cloud Run instance has its own window |
+| Unlock limiter | `/unlock` (and unlock workflow steps) decrypts with a user password, so it is also a cracking oracle: 20 **failed** attempts per 60 s per client (`rate_limit.py`), keyed on the rightmost `X-Forwarded-For` entry (the leftmost are spoofable). Failed attempts remain in the 60 s sliding window until they expire naturally so a decoy unlock cannot reset the counter. In-process, so each Cloud Run instance has its own window |
 | Headers | Every response carries CSP (`frame-ancestors 'none'`, `object-src 'none'`, `connect-src 'self' blob:` - PDF.js fetches its blob URL), `X-Content-Type-Options: nosniff`, a referrer policy and `X-Frame-Options: DENY`. `'unsafe-inline'` for script/style is known debt (the static export boots from inline scripts) |
 
 ## 7. Concurrency and sizing

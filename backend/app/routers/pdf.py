@@ -322,8 +322,6 @@ def run_workflow(
         if key is not None and exc.code == "UNLOCK_FAILED":
             rate_limit.record_failure(key)
         raise
-    if key is not None:
-        rate_limit.record_success(key)
     return file_response(result.output, result.download_name)
 
 
@@ -645,7 +643,6 @@ def unlock_pdf(
     except Exception:
         logger.exception("unlock failed")
         raise InvalidRequest("Failed to unlock PDF: the file could not be decrypted.")
-    rate_limit.record_success(key)
 
     download_name = output_filename("unlocked", file.filename, extension=".pdf")
     return file_response(result, download_name)

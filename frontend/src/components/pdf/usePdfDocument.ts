@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { loadPdfjs } from '@/lib/pdfjsLoader'
+import { loadPdfjs, type PdfjsModule } from '@/lib/pdfjs'
 
 /**
  * Anything PDF.js can open: a picked file, a blob, or an object URL.
@@ -20,7 +20,6 @@ export interface PdfDocumentState {
 }
 
 type NonNullPdfSource = Exclude<PdfSource, null>
-type PdfjsModule = typeof import('pdfjs-dist')
 type PdfLoadingTask = ReturnType<PdfjsModule['getDocument']>
 
 interface CacheEntry {
@@ -32,6 +31,10 @@ interface CacheEntry {
   disposed: boolean
   disposeScheduled: boolean
 }
+
+// The PDF.js library itself is loaded lazily through `loadPdfjs` from `@/lib/pdfjs`
+// (single shared loader: dynamic split until a file actually has to be parsed, cached
+// promise, failure reset). This module owns only the document cache on top of it.
 
 // Module-level reference-counted document cache keyed by PdfSource identity.
 // String URLs live in a Map; File/Blob instances live in a WeakMap so unreferenced

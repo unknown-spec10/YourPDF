@@ -9,7 +9,7 @@ import {
   type RenderTask,
 } from 'pdfjs-dist'
 import 'pdfjs-dist/web/pdf_viewer.css'
-import '@/lib/pdfjs'
+import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
 import { createCenteredNormalizedRect } from './CanvasPositionControls'
 import { usePdfDocument } from './usePdfDocument'
 
@@ -133,20 +133,8 @@ export function PdfPageCanvas({
       if (!canvas || !container) return
 
       setSize({ width: viewport.width, height: viewport.height })
-      const outputScale = window.devicePixelRatio || 1
-      canvas.width = Math.floor(viewport.width * outputScale)
-      canvas.height = Math.floor(viewport.height * outputScale)
-      canvas.style.width = `${viewport.width}px`
-      canvas.style.height = `${viewport.height}px`
-      const context = canvas.getContext('2d')
-      if (!context) return
-
-      renderTask = page.render({
-        canvas,
-        canvasContext: context,
-        viewport,
-        transform: outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined,
-      })
+      renderTask = renderPdfPageToCanvas(page, canvas, viewport)
+      if (!renderTask) return
       await renderTask.promise
       if (cancelled) return
 
@@ -163,7 +151,7 @@ export function PdfPageCanvas({
     }
 
     render().catch((error) => {
-      if ((error as { name?: string })?.name !== 'RenderingCancelledException') {
+      if (!isRenderCancelledError(error)) {
         console.error('PDF page render failed', error)
       }
     })

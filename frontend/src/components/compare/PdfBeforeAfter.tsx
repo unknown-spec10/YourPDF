@@ -5,6 +5,7 @@ import type { UIEvent } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 
+import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import BeforeAfterSlider from './BeforeAfterSlider'
 
@@ -90,29 +91,17 @@ function PdfPageLayer({ doc, pageIndex, scale, loading, side }: PdfPageLayerProp
       const canvas = canvasRef.current
       if (!canvas) return
 
-      const ratio = Math.min(
-        window.devicePixelRatio || 1,
-        2,
-        MAX_RENDER_PIXELS / Math.max(viewport.width, 1),
-      )
-      canvas.width = Math.max(1, Math.floor(viewport.width * ratio))
-      canvas.height = Math.max(1, Math.floor(viewport.height * ratio))
-      canvas.style.width = `${viewport.width}px`
-      canvas.style.height = `${viewport.height}px`
-
-      const context = canvas.getContext('2d')
-      if (!context) return
-      renderTask = page.render({
-        canvas,
-        canvasContext: context,
-        viewport,
-        transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
+      renderTask = renderPdfPageToCanvas(page, canvas, viewport, {
+        maxDpr: 2,
+        maxPixels: MAX_RENDER_PIXELS,
+        pixelCapAxis: 'width',
       })
+      if (!renderTask) return
       await renderTask.promise
     }
 
     render().catch((reason: unknown) => {
-      if ((reason as { name?: string })?.name === 'RenderingCancelledException') return
+      if (isRenderCancelledError(reason)) return
       if (!cancelled) setFailed(true)
     })
 

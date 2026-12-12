@@ -27,7 +27,8 @@ import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { useBatchJob, type BatchConfig } from '@/hooks/useBatchJob'
 import { formatBytes } from '@/lib/format'
 import { outputFileName } from '@/lib/filenames'
-import { clearHandoff, stashFile, takeFile } from '@/lib/handoff'
+import { blobToFile, handoffResultFile } from '@/lib/chainHandoff'
+import { clearHandoff, takeFile } from '@/lib/handoff'
 import {
   MAX_BATCH_FILES,
   MAX_FILE_SIZE_BYTES,
@@ -361,15 +362,8 @@ export default function ToolShell({
     )
   }, [])
 
-  const asFile = (): File | null => {
-    if (!resultBlob) return null
-    return new File([resultBlob], fileName ?? 'yourpdf-result.pdf', {
-      type: resultBlob.type || 'application/pdf',
-    })
-  }
-
   const shareResult = async () => {
-    const file = asFile()
+    const file = blobToFile(resultBlob, fileName)
     if (!file) return
     setShareStatus(null)
     try {
@@ -389,12 +383,22 @@ export default function ToolShell({
   // Chaining re-uses the same IndexedDB handoff as drag-to-card: stash the result for the next
   // route, then navigate. The next tool opens with the file already loaded.
   const chainTo = async (target: string) => {
-    const file = asFile()
-    if (!file) return
     setChainBusy(target)
+    setShareStatus(null)
     try {
-      await stashFile(target, file)
-      router.push(target)
+      const handed = await handoffResultFile(target, resultBlob, fileName, (href) =>
+        router.push(href),
+      )
+      if (!handed) {
+        setShareStatus(
+          'This result is too large for another tool (30 MB limit) — download it and open it there manually.',
+        )
+      }
+    } catch {
+      // IndexedDB quota/unavailable: surface instead of failing silently.
+      setShareStatus(
+        'Could not prepare this result for the next tool — download it and open it there manually.',
+      )
     } finally {
       setChainBusy(null)
     }
@@ -423,7 +427,13 @@ export default function ToolShell({
       // in the capture phase so it sees the open dialog *before* the dialog's own bubble handler
       // closes it — checking `dialog[open]` on the bubble phase was too late (the lightbox's Escape
       // handler closed the dialog first, so the guard saw no dialog and wiped the finished job).
-      if (event.defaultPrevented || document.querySelector('dialog[open]')) return
+      if (
+        event.defaultPrevented ||
+        document.querySelector('dialog[open]') ||
+        document.querySelector('[data-chain-popover="open"]')
+      ) {
+        return
+      }
 
       const target = event.target as HTMLElement | null
       const typing =

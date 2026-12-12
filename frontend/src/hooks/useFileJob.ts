@@ -7,7 +7,7 @@ import { detailToMessage, messageForStatus } from '@/lib/job-errors'
 /**
  * Submits tool args and resolves the raw fetch Response.
  * Pages adapt their endpoint + FormData into this shape, e.g.:
- *   (file) => submitJob('/api/compress', buildSingleFileFormData(file, { quality }))
+ *   (file) => submitJob('/api/v1/compress', buildSingleFileFormData(file, { quality }))
  */
 export type JobSubmitter<TArgs> = (args: TArgs) => Promise<Response>
 

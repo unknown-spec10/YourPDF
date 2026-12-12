@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -15,6 +15,7 @@ import {
   groupToolsByTone,
   searchTools,
   type Tool,
+  type ToolCategory,
   type ToolSuite,
 } from '@/lib/tools'
 import { Tab, TabList, TabPanel, Tabs } from '@/components/ui/Tabs'
@@ -22,7 +23,15 @@ import { ArrowRight, File, Image as ImageIcon, Presentation, Search, X } from 'l
 
 type Category = 'all' | ToolSuite
 
-const CATEGORY_LABEL: Record<ToolSuite, string> = { pdf: 'PDF', image: 'image', office: 'Office' }
+const CATEGORY_LABEL: Record<ToolCategory, string> = { pdf: 'PDF', image: 'image', office: 'Office' }
+
+function parseCategoryParam(value: string | null): ToolCategory | null {
+  const normalized = value?.trim().toLowerCase()
+  if (normalized === 'pdf' || normalized === 'image' || normalized === 'office') {
+    return normalized
+  }
+  return null
+}
 
 const CATEGORIES: {
   id: Category
@@ -77,6 +86,20 @@ export default function ToolsPage() {
     () => (isSearching ? searchTools(trimmedQuery) : activeSuiteTools),
     [isSearching, trimmedQuery, activeSuiteTools],
   )
+
+  // Homepage suite cards deep-link here (?category=image etc.): honor the
+  // param on mount and on back/forward navigation.
+  useEffect(() => {
+    const syncCategoryFromUrl = () => {
+      const category = parseCategoryParam(new URLSearchParams(window.location.search).get('category'))
+      if (category) {
+        setActiveCategory(category)
+      }
+    }
+    syncCategoryFromUrl()
+    window.addEventListener('popstate', syncCategoryFromUrl)
+    return () => window.removeEventListener('popstate', syncCategoryFromUrl)
+  }, [])
 
   const groupedSections = useMemo(
     () => (isSearching ? [] : groupToolsByTone(displayedTools)),
@@ -220,7 +243,7 @@ export default function ToolsPage() {
                 : `${displayedTools.length} ${CATEGORY_LABEL[activeCategory]} ${displayedTools.length === 1 ? 'tool' : 'tools'}`}
           </p>
 
-          <AnimatePresence mode="wait">
+          <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={isSearching ? 'search' : activeCategory}
               initial={{ opacity: 0, y: 8 }}

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   CHAIN_TARGETS,
+  HOMEPAGE_SUITES,
   IMAGE_TOOLS,
   OFFICE_TOOLS,
   PDF_TOOLS,
@@ -117,5 +118,32 @@ describe('tool catalog', () => {
 
     const officeGrouped = groupToolsByTone(OFFICE_TOOLS)
     expect(officeGrouped.map((section) => section.label)).toEqual(['Organize', 'Convert'])
+  })
+
+  it('homepage showcase links resolve to valid catalog entries and real App Router pages', () => {
+    const routes = new Set(pageRoutes())
+    const catalogByHref = new Map(TOOLS.map((tool) => [tool.href, tool]))
+
+    expect(HOMEPAGE_SUITES.map((suite) => suite.id)).toEqual(['pdf', 'image', 'office'])
+    expect(HOMEPAGE_SUITES.reduce((sum, suite) => sum + suite.toolCount, 0)).toBe(TOOL_COUNT)
+
+    const expectedCounts = {
+      pdf: PDF_TOOLS.length,
+      image: IMAGE_TOOLS.length,
+      office: OFFICE_TOOLS.length,
+    }
+
+    for (const suite of HOMEPAGE_SUITES) {
+      expect(suite.toolCount).toBe(expectedCounts[suite.id])
+      expect(suite.featuredTools.length).toBeGreaterThan(0)
+      expect(suite.featuredTools.length).toBeLessThanOrEqual(4)
+      expect(suite.href).toBe(`/tools?category=${suite.id}`)
+      expect(routes.has('/tools')).toBe(true)
+
+      for (const tool of suite.featuredTools) {
+        expect(catalogByHref.get(tool.href)).toEqual(tool)
+        expect(routes.has(tool.href)).toBe(true)
+      }
+    }
   })
 })

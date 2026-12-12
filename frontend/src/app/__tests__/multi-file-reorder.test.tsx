@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -198,5 +198,147 @@ describe('Multi-file reorder controls and reset behavior', () => {
     const resetButton = screen.getByRole('button', { name: 'Remove all files' })
     fireEvent.click(resetButton)
     expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+  })
+
+  it('supports drag-and-drop and Sort A-Z/Z-A in Simple Merge without revoking object URLs or refetching page counts', async () => {
+    mocks.pdfPageCount.mockResolvedValue(2)
+    render(<MergePage />)
+    dropFiles([
+      new File(['%PDF-1.4'], 'Report_10.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-1.4'], 'appendix.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-1.4'], 'Report_2.pdf', { type: 'application/pdf' }),
+    ])
+
+    await screen.findByRole('button', { name: 'Move Report_10.pdf down' })
+    expect(mocks.pdfPageCount).toHaveBeenCalledTimes(3)
+
+    // Sort A-Z (case-insensitive natural order: appendix.pdf, Report_2.pdf, Report_10.pdf)
+    fireEvent.click(screen.getByRole('button', { name: 'Sort A-Z' }))
+    expect(screen.getByRole('button', { name: 'Move appendix.pdf up' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Move Report_10.pdf down' })).toBeDisabled()
+    expect(revokeObjectURL).not.toHaveBeenCalled()
+    expect(mocks.pdfPageCount).toHaveBeenCalledTimes(3)
+
+    // Sort Z-A
+    fireEvent.click(screen.getByRole('button', { name: 'Sort Z-A' }))
+    expect(screen.getByRole('button', { name: 'Move Report_10.pdf up' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Move appendix.pdf down' })).toBeDisabled()
+    expect(revokeObjectURL).not.toHaveBeenCalled()
+    expect(mocks.pdfPageCount).toHaveBeenCalledTimes(3)
+
+    // Drag last card (#3, appendix.pdf) onto first card (#1, Report_10.pdf)
+    const row2 = screen.getByTestId('merge-file-row-2')
+    const row0 = screen.getByTestId('merge-file-row-0')
+    const dataTransfer = {
+      effectAllowed: '',
+      dropEffect: '',
+      setData: vi.fn(),
+      getData: vi.fn(() => '2'),
+    }
+    fireEvent.dragStart(row2, { dataTransfer })
+    fireEvent.dragOver(row0, { dataTransfer })
+    expect(row0.className).toContain('border-accent')
+    fireEvent.drop(row0, { dataTransfer })
+    fireEvent.dragEnd(row2)
+
+    expect(screen.getByRole('button', { name: 'Move appendix.pdf up' })).toBeDisabled()
+    expect(revokeObjectURL).not.toHaveBeenCalled()
+    expect(mocks.pdfPageCount).toHaveBeenCalledTimes(3)
+  })
+
+  it('supports drag-and-drop, Sort A-Z/Z-A, and input drag guard in Custom Sequence', async () => {
+    mocks.pdfPageCount.mockResolvedValue(4)
+    render(<MergePage />)
+    dropFiles([
+      new File(['%PDF-1.4'], 'charlie.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-1.4'], 'alpha.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-1.4'], 'bravo.pdf', { type: 'application/pdf' }),
+    ])
+
+    await screen.findByRole('button', { name: 'Move charlie.pdf down' })
+    fireEvent.click(screen.getByRole('button', { name: /Custom Sequence/ }))
+
+    // Focusing the page range input disables draggable on its block card
+    const block0 = screen.getByTestId('merge-block-row-0')
+    expect(block0).toHaveAttribute('draggable', 'true')
+    const rangeInput = screen.getByLabelText('Page range for block 1 (charlie.pdf)')
+    fireEvent.focus(rangeInput)
+    expect(block0).toHaveAttribute('draggable', 'false')
+    fireEvent.blur(rangeInput)
+    expect(block0).toHaveAttribute('draggable', 'true')
+
+    // Sort A-Z in Custom Sequence presets
+    fireEvent.click(screen.getByRole('button', { name: 'Sort A-Z' }))
+    expect(screen.getByRole('button', { name: 'Move block 1 (alpha.pdf) up' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Move block 3 (charlie.pdf) down' })).toBeDisabled()
+
+    // Drag block #3 (charlie.pdf) onto block #1 (alpha.pdf)
+    const row2 = screen.getByTestId('merge-block-row-2')
+    const row0 = screen.getByTestId('merge-block-row-0')
+    const dataTransfer = {
+      effectAllowed: '',
+      dropEffect: '',
+      setData: vi.fn(),
+      getData: vi.fn(() => '2'),
+    }
+    fireEvent.dragStart(row2, { dataTransfer })
+    fireEvent.dragOver(row0, { dataTransfer })
+    expect(row0.className).toContain('border-accent')
+    fireEvent.drop(row0, { dataTransfer })
+    fireEvent.dragEnd(row2)
+
+    expect(screen.getByRole('button', { name: 'Move block 1 (charlie.pdf) up' })).toBeDisabled()
+  })
+
+  it('blocks over-cap Interleave plans in the UI instead of after upload', async () => {
+    mocks.pdfPageCount.mockResolvedValue(150)
+    render(<MergePage />)
+    dropFiles([
+      new File(['%PDF-1.4'], 'alpha.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-1.4'], 'beta.pdf', { type: 'application/pdf' }),
+    ])
+
+    await screen.findByRole('button', { name: 'Move alpha.pdf down' })
+    fireEvent.click(screen.getByRole('button', { name: /Custom Sequence/ }))
+    // Interleave needs loaded page counts; the merge button enables once they land.
+    const mergeButton = await screen.findByRole('button', { name: /Merge sequence/ })
+    await waitFor(() => expect(mergeButton).not.toBeDisabled())
+    fireEvent.click(screen.getByRole('button', { name: /Interleave pages/ }))
+
+    // 2 × 150 interleaved pages = 300 blocks, over the 200-block server cap.
+    expect(await screen.findByText(/limit is 200/)).toBeInTheDocument()
+    expect(mergeButton).toBeDisabled()
+    expect(mocks.submitJob).not.toHaveBeenCalled()
+  }, 20000)
+
+  it('sends add_bookmarks=true only when Generate table of contents bookmarks is checked', async () => {
+    mocks.pdfPageCount.mockResolvedValue(2)
+    mocks.submitJob.mockResolvedValue({
+      blob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      fileName: 'merged_alpha.pdf',
+      headers: new Headers(),
+    })
+
+    render(<MergePage />)
+    dropFiles([
+      new File(['%PDF-1.4'], 'alpha.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-1.4'], 'beta.pdf', { type: 'application/pdf' }),
+    ])
+
+    const checkbox = await screen.findByRole('checkbox', {
+      name: /Generate table of contents bookmarks/i,
+    })
+    expect(checkbox).not.toBeChecked()
+
+    fireEvent.click(checkbox)
+    expect(checkbox).toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Merge 2 PDFs' }))
+
+    expect(mocks.submitJob).toHaveBeenCalledTimes(1)
+    const [endpoint, formData] = mocks.submitJob.mock.calls[0]
+    expect(endpoint).toBe('/api/v1/merge')
+    expect(formData).toBeInstanceOf(FormData)
+    expect((formData as FormData).get('add_bookmarks')).toBe('true')
   })
 })

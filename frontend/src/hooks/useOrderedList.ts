@@ -11,8 +11,10 @@ export interface UseOrderedListResult<T> {
   entries: OrderedEntry<T>[]
   items: T[]
   append: (nextItems: readonly T[]) => OrderedEntry<T>[]
+  move: (fromIndex: number, toIndex: number) => void
   moveUp: (index: number) => void
   moveDown: (index: number) => void
+  sortBy: (compareFn: (a: T, b: T) => number) => void
   remove: (index: number) => void
   removeByKey: (key: string) => void
   replace: (nextItems: readonly T[]) => OrderedEntry<T>[]
@@ -37,6 +39,27 @@ export function swapAt<T>(items: T[], fromIndex: number, toIndex: number): T[] {
   const temp = copy[fromIndex]
   copy[fromIndex] = copy[toIndex]
   copy[toIndex] = temp
+  return copy
+}
+
+/**
+ * Pure helper that moves an item from `fromIndex` to `toIndex` via splice without
+ * mutating the input. Returns the original array reference when indices are equal
+ * or out of bounds.
+ */
+export function moveAt<T>(items: T[], fromIndex: number, toIndex: number): T[] {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= items.length ||
+    toIndex >= items.length
+  ) {
+    return items
+  }
+  const copy = [...items]
+  const [moved] = copy.splice(fromIndex, 1)
+  copy.splice(toIndex, 0, moved)
   return copy
 }
 
@@ -74,12 +97,25 @@ export function useOrderedList<T>(initialItems: readonly T[] = []): UseOrderedLi
     [makeEntries],
   )
 
+  const move = useCallback((fromIndex: number, toIndex: number) => {
+    setEntries((prev) => moveAt(prev, fromIndex, toIndex))
+  }, [])
+
   const moveUp = useCallback((index: number) => {
     setEntries((prev) => swapAt(prev, index, index - 1))
   }, [])
 
   const moveDown = useCallback((index: number) => {
     setEntries((prev) => swapAt(prev, index, index + 1))
+  }, [])
+
+  const sortBy = useCallback((compareFn: (a: T, b: T) => number) => {
+    setEntries((prev) => {
+      if (prev.length < 2) return prev
+      const next = [...prev].sort((a, b) => compareFn(a.item, b.item))
+      const unchanged = next.every((entry, idx) => entry === prev[idx])
+      return unchanged ? prev : next
+    })
   }, [])
 
   const remove = useCallback((index: number) => {
@@ -115,8 +151,10 @@ export function useOrderedList<T>(initialItems: readonly T[] = []): UseOrderedLi
     entries,
     items,
     append,
+    move,
     moveUp,
     moveDown,
+    sortBy,
     remove,
     removeByKey,
     replace,

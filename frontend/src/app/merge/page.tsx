@@ -1,7 +1,7 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Layers, Plus, ZoomIn, FileText, ArrowLeftRight, ListOrdered, ArrowUpDown } from 'lucide-react'
+import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Layers, Plus, ZoomIn, FileText, ArrowLeftRight, ListOrdered, ArrowUpDown, GripVertical } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
@@ -9,11 +9,12 @@ import ReorderControls from '@/components/tool/ReorderControls'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrlMap } from '@/hooks/useObjectUrlMap'
-import { swapAt, useOrderedList } from '@/hooks/useOrderedList'
+import { moveAt, swapAt, useOrderedList } from '@/hooks/useOrderedList'
 import { pdfPageCount, submitJob, buildMultiFileFormData } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { parsePageSpec } from '@/lib/pageRanges'
 import { formatBytes, formatPages } from '@/lib/format'
+import { MAX_MERGE_PLAN_BLOCKS, MAX_MERGE_PLAN_PAGES } from '@/lib/limits'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { PREVIEW_TILE_LIMIT, PreviewOverflowTile } from '@/components/tool/PreviewPane'
@@ -22,10 +23,20 @@ import {
   PreviewTriggerButton,
 } from '@/components/tool/PreviewTriggerButton'
 
-type MergeArgs = { files: File[]; plan?: string }
+type MergeArgs = { files: File[]; plan?: string; addBookmarks?: boolean }
 
-const mergeSubmitter = ({ files, plan }: MergeArgs) =>
-  submitJob('/api/v1/merge', buildMultiFileFormData(files, plan ? { plan } : undefined))
+const mergeSubmitter = ({ files, plan, addBookmarks }: MergeArgs) => {
+  const params: Record<string, string | boolean> = {}
+  if (plan) params.plan = plan
+  if (addBookmarks) params.add_bookmarks = true
+  return submitJob(
+    '/api/v1/merge',
+    buildMultiFileFormData(files, Object.keys(params).length > 0 ? params : undefined),
+  )
+}
+
+const compareFileNames = (a: string, b: string): number =>
+  a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
 
 type MergeMode = 'simple' | 'custom'
 
@@ -51,14 +62,22 @@ export default function MergePage() {
     entries: fileEntries,
     items: files,
     append: appendFiles,
+    move: moveFile,
     moveUp: moveFileUp,
     moveDown: moveFileDown,
+    sortBy: sortFilesBy,
     remove: removeFile,
     removeByKey: removeFileByKey,
     reset: resetFiles,
   } = useOrderedList<File>()
   const [mode, setMode] = useState<MergeMode>('simple')
+  const [addBookmarks, setAddBookmarks] = useState(false)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
+  const [fileDragIndex, setFileDragIndex] = useState<number | null>(null)
+  const [fileDragOverIndex, setFileDragOverIndex] = useState<number | null>(null)
+  const [blockDragIndex, setBlockDragIndex] = useState<number | null>(null)
+  const [blockDragOverIndex, setBlockDragOverIndex] = useState<number | null>(null)
+  const [focusedBlockInputId, setFocusedBlockInputId] = useState<string | null>(null)
   const fileKeys = useMemo(() => fileEntries.map((entry) => entry.key), [fileEntries])
   // URLs follow the file list by key; the hook revokes a departed file's URL and everything
   // on unmount, so no page-local revoke bookkeeping is needed.
@@ -167,6 +186,116 @@ export default function MergePage() {
     setBlocks((prev) => swapAt(prev, index, index + 1))
   }
 
+  const handleBlockMove = useCallback((fromIndex: number, toIndex: number) => {
+    setBlocks((prev) => moveAt(prev, fromIndex, toIndex))
+  }, [])
+
+  const handleSortFilesAsc = useCallback(() => {
+    sortFilesBy((a, b) => compareFileNames(a.name, b.name))
+  }, [sortFilesBy])
+
+  const handleSortFilesDesc = useCallback(() => {
+    sortFilesBy((a, b) => compareFileNames(b.name, a.name))
+  }, [sortFilesBy])
+
+  const fileNameByKey = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const entry of fileEntries) {
+      map.set(entry.key, entry.item.name)
+    }
+    return map
+  }, [fileEntries])
+
+  const handleSortBlocksAsc = useCallback(() => {
+    setBlocks((prev) => {
+      if (prev.length < 2) return prev
+      return [...prev].sort((a, b) =>
+        compareFileNames(fileNameByKey.get(a.fileKey) ?? '', fileNameByKey.get(b.fileKey) ?? ''),
+      )
+    })
+  }, [fileNameByKey])
+
+  const handleSortBlocksDesc = useCallback(() => {
+    setBlocks((prev) => {
+      if (prev.length < 2) return prev
+      return [...prev].sort((a, b) =>
+        compareFileNames(fileNameByKey.get(b.fileKey) ?? '', fileNameByKey.get(a.fileKey) ?? ''),
+      )
+    })
+  }, [fileNameByKey])
+
+  const handleFileDragStart = useCallback((index: number, event: DragEvent<HTMLElement>) => {
+    setFileDragIndex(index)
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', String(index))
+  }, [])
+
+  const handleFileDragOver = useCallback((index: number, event: DragEvent<HTMLElement>) => {
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    setFileDragOverIndex(index)
+  }, [])
+
+  const handleFileDrop = useCallback(
+    (targetIndex: number, event: DragEvent<HTMLElement>) => {
+      event.preventDefault()
+      const raw = event.dataTransfer?.getData('text/plain')
+      const from = fileDragIndex ?? (raw !== undefined && raw.trim() !== '' ? Number(raw) : NaN)
+      if (Number.isInteger(from) && from !== targetIndex) {
+        moveFile(from, targetIndex)
+      }
+      setFileDragIndex(null)
+      setFileDragOverIndex(null)
+    },
+    [fileDragIndex, moveFile],
+  )
+
+  const handleFileDragEnd = useCallback(() => {
+    setFileDragIndex(null)
+    setFileDragOverIndex(null)
+  }, [])
+
+  const handleBlockDragStart = useCallback(
+    (index: number, blockId: string, event: DragEvent<HTMLElement>) => {
+      if (
+        focusedBlockInputId === blockId ||
+        (event.target instanceof HTMLElement && event.target.closest('input, textarea, select'))
+      ) {
+        event.preventDefault()
+        return
+      }
+      setBlockDragIndex(index)
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('text/plain', String(index))
+    },
+    [focusedBlockInputId],
+  )
+
+  const handleBlockDragOver = useCallback((index: number, event: DragEvent<HTMLElement>) => {
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    setBlockDragOverIndex(index)
+  }, [])
+
+  const handleBlockDrop = useCallback(
+    (targetIndex: number, event: DragEvent<HTMLElement>) => {
+      event.preventDefault()
+      const raw = event.dataTransfer?.getData('text/plain')
+      const from = blockDragIndex ?? (raw !== undefined && raw.trim() !== '' ? Number(raw) : NaN)
+      if (Number.isInteger(from) && from !== targetIndex) {
+        handleBlockMove(from, targetIndex)
+      }
+      setBlockDragIndex(null)
+      setBlockDragOverIndex(null)
+    },
+    [blockDragIndex, handleBlockMove],
+  )
+
+  const handleBlockDragEnd = useCallback(() => {
+    setBlockDragIndex(null)
+    setBlockDragOverIndex(null)
+  }, [])
+
   const handleBlockRemove = (id: string) => {
     const target = blocks.find((b) => b.id === id)
     if (!target) {
@@ -231,6 +360,23 @@ export default function MergePage() {
   const hasInvalidBlock = blockDetails.some((d) => !d.parsed.valid)
   const totalOutputPages = blockDetails.reduce((sum, d) => sum + (d.parsed.valid ? d.parsed.pages.length : 0), 0)
 
+  // Mirror the server plan budgets so an over-cap plan is refused in the UI with an
+  // explanation instead of after upload (e.g. Interleave can build >200 blocks).
+  const simpleTotalPages =
+    fileEntries.length > 0 && fileEntries.every((e) => pageCounts[e.key] !== undefined)
+      ? fileEntries.reduce((sum, e) => sum + (pageCounts[e.key] ?? 0), 0)
+      : null
+  const planCapError =
+    mode === 'custom'
+      ? blocks.length > MAX_MERGE_PLAN_BLOCKS
+        ? `This plan has ${blocks.length} blocks; the limit is ${MAX_MERGE_PLAN_BLOCKS}. Remove some blocks or merge in smaller batches.`
+        : totalOutputPages > MAX_MERGE_PLAN_PAGES
+          ? `This plan produces ${formatPages(totalOutputPages)}; the limit is ${formatPages(MAX_MERGE_PLAN_PAGES)} per merge.`
+          : null
+      : simpleTotalPages !== null && simpleTotalPages > MAX_MERGE_PLAN_PAGES
+        ? `These files total ${formatPages(simpleTotalPages)}; the limit is ${formatPages(MAX_MERGE_PLAN_PAGES)} per merge.`
+        : null
+
   const outputTiles: Array<{ key: string; fileKey: string; fileIndex: number; page: number; resultIndex: number }> = []
   blockDetails.forEach((d) => {
     if (!d.parsed.valid) return
@@ -256,6 +402,10 @@ export default function MergePage() {
       setFormError('Please select at least 2 PDF files to merge.')
       return
     }
+    if (planCapError) {
+      setFormError(planCapError)
+      return
+    }
     if (mode === 'custom') {
       if (blocks.length === 0) {
         setFormError('Add at least one sequence block to merge.')
@@ -273,12 +423,12 @@ export default function MergePage() {
       const plan = blockDetails.map((d) => ({ file: d.fileIndex, pages: d.block.pages.trim() }))
       // The shell's error state renders whatever the server or the network failure was;
       // a second modal blaming "server connection" was both redundant and often wrong.
-      await submit({ files, plan: JSON.stringify(plan) })
+      await submit({ files, plan: JSON.stringify(plan), addBookmarks })
       return
     }
       // The shell's error state renders the real failure; a second modal blaming the
       // server connection was redundant and often wrong.
-      await submit({ files })
+      await submit({ files, addBookmarks })
   }
 
   const handleReset = () => {
@@ -288,6 +438,12 @@ export default function MergePage() {
     setPageCounts({})
     setBlocks([])
     setAddFileKey('')
+    setAddBookmarks(false)
+    setFileDragIndex(null)
+    setFileDragOverIndex(null)
+    setBlockDragIndex(null)
+    setBlockDragOverIndex(null)
+    setFocusedBlockInputId(null)
     setZoom(null)
     setFormError(null)
     reset()
@@ -369,7 +525,7 @@ export default function MergePage() {
           mode === 'custom' ? `${formatPages(totalOutputPages)} planned` : 'whole files'
         }`}
         job={jobState}
-        validationError={formError}
+        validationError={formError ?? planCapError}
         busyMessage="Merging PDF files..."
         doneTitle="Merge Completed!"
         doneBody="Your combined PDF file is ready. Click below to download."
@@ -398,12 +554,37 @@ export default function MergePage() {
                       const invalid = !parsed.valid
                       const url = fileUrls[block.fileKey]
                       const color = fileColor(fileIndex)
+                      const isDragging = blockDragIndex === blockIndex
+                      const isDragTarget = blockDragOverIndex === blockIndex
+                      const isEditingRange = focusedBlockInputId === block.id
                       return (
                         <div
                           key={block.id}
-                          className={`flex flex-col gap-2 rounded-xl border p-2.5 sm:p-3 bg-surface ${invalid ? 'border-danger' : 'border-border'}`}
+                          draggable={!isEditingRange}
+                          onDragStart={(e) => handleBlockDragStart(blockIndex, block.id, e)}
+                          onDragOver={(e) => handleBlockDragOver(blockIndex, e)}
+                          onDrop={(e) => handleBlockDrop(blockIndex, e)}
+                          onDragEnd={handleBlockDragEnd}
+                          data-testid={`merge-block-row-${blockIndex}`}
+                          className={`flex flex-col gap-2 rounded-xl border p-2.5 sm:p-3 bg-surface transition-colors ${
+                            isDragTarget
+                              ? 'border-accent ring-2 ring-accent/25'
+                              : invalid
+                                ? 'border-danger'
+                                : 'border-border'
+                          } ${isDragging ? 'opacity-60 cursor-grabbing' : isEditingRange ? '' : 'cursor-grab'}`}
                         >
                           <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              aria-hidden="true"
+                              className={`shrink-0 transition-colors ${
+                                isDragTarget || isDragging
+                                  ? 'text-accent cursor-grabbing'
+                                  : 'text-muted/70 cursor-grab'
+                              }`}
+                            >
+                              <GripVertical className="h-4 w-4" aria-hidden="true" />
+                            </span>
                             <PreviewTriggerButton
                               onClick={() => fileIndex >= 0 && openFileZoom(fileIndex)}
                               aria-label={`Zoom first page of ${file?.name ?? 'block'}`}
@@ -456,7 +637,16 @@ export default function MergePage() {
                                 <input
                                   {...fieldProps}
                                   type="text"
+                                  draggable={false}
                                   value={block.pages}
+                                  onFocus={() => setFocusedBlockInputId(block.id)}
+                                  onBlur={() =>
+                                    setFocusedBlockInputId((current) => (current === block.id ? null : current))
+                                  }
+                                  onDragStart={(e) => {
+                                    e.preventDefault()
+                                    e.stopPropagation()
+                                  }}
                                   onChange={(e) => handleBlockPagesChange(block.id, e.target.value)}
                                   placeholder="all, 1-3, 5"
                                   className={`w-full min-w-0 h-9 px-2.5 rounded-lg border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm ${invalid ? 'border-danger' : 'border-input-border'}`}
@@ -535,19 +725,61 @@ export default function MergePage() {
                   )}
                   {mode === 'simple' && (
                     <div className="flex flex-col gap-2 sm:gap-3">
-                      <p className="text-xs text-muted leading-relaxed">
-                        Each file merges whole, in listed order. Use the arrows to reorder.
-                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs text-muted leading-relaxed">
+                          Drag to reorder or use arrows
+                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleSortFilesAsc}
+                            disabled={fileEntries.length < 2}
+                            className="inline-flex h-7 items-center rounded-lg border border-border bg-surface px-2.5 text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            Sort A-Z
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSortFilesDesc}
+                            disabled={fileEntries.length < 2}
+                            className="inline-flex h-7 items-center rounded-lg border border-border bg-surface px-2.5 text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            Sort Z-A
+                          </button>
+                        </div>
+                      </div>
                       {fileEntries.map(({ key, item: file }, index) => {
                         const url = fileUrls[key]
                         const total = pageCounts[key]
                         const color = fileColor(index)
+                        const isDragging = fileDragIndex === index
+                        const isDragTarget = fileDragOverIndex === index
                         return (
                           <div
                             key={key}
-                            className="flex flex-col gap-2 rounded-xl border border-border p-2.5 sm:p-3 bg-surface"
+                            draggable
+                            onDragStart={(e) => handleFileDragStart(index, e)}
+                            onDragOver={(e) => handleFileDragOver(index, e)}
+                            onDrop={(e) => handleFileDrop(index, e)}
+                            onDragEnd={handleFileDragEnd}
+                            data-testid={`merge-file-row-${index}`}
+                            className={`flex flex-col gap-2 rounded-xl border p-2.5 sm:p-3 bg-surface transition-colors select-none ${
+                              isDragTarget
+                                ? 'border-accent ring-2 ring-accent/25'
+                                : 'border-border hover:bg-surface-2/40'
+                            } ${isDragging ? 'opacity-60 cursor-grabbing' : 'cursor-grab'}`}
                           >
                             <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                aria-hidden="true"
+                                className={`shrink-0 transition-colors ${
+                                  isDragTarget || isDragging
+                                    ? 'text-accent cursor-grabbing'
+                                    : 'text-muted/70 cursor-grab'
+                                }`}
+                              >
+                                <GripVertical className="h-4 w-4" aria-hidden="true" />
+                              </span>
                               <PreviewTriggerButton
                                 onClick={() => openFileZoom(index)}
                                 aria-label={`Zoom first page of ${file.name}`}
@@ -642,6 +874,22 @@ export default function MergePage() {
                             <ArrowUpDown className="h-3.5 w-3.5 text-accent" />
                             <span>Reverse file order</span>
                           </button>
+                          <button
+                            type="button"
+                            onClick={handleSortBlocksAsc}
+                            disabled={blocks.length < 2}
+                            className="inline-flex h-8 items-center rounded-lg border border-border px-2.5 text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            Sort A-Z
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSortBlocksDesc}
+                            disabled={blocks.length < 2}
+                            className="inline-flex h-8 items-center rounded-lg border border-border px-2.5 text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            Sort Z-A
+                          </button>
                         </div>
                         <div className="flex items-center justify-between gap-2">
                           <p className="text-xs font-bold uppercase tracking-wider text-muted">Live output</p>
@@ -710,12 +958,31 @@ export default function MergePage() {
                       </>
                     )}
 
-              <section className="animate-panel-enter sticky bottom-2 z-10 flex flex-col gap-2 rounded-xl border-t border-border bg-surface/95 px-3 pt-3 pb-2 backdrop-blur-sm sm:gap-3 sm:pt-4">
+              <section className="animate-panel-enter sticky bottom-2 z-10 flex flex-col gap-3 rounded-xl border-t border-border bg-surface/95 px-3 pt-3 pb-2 backdrop-blur-sm sm:gap-4 sm:pt-4">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={addBookmarks}
+                    onChange={(e) => setAddBookmarks(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-border accent-accent cursor-pointer"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-xs sm:text-sm font-semibold text-foreground">
+                      Generate table of contents bookmarks
+                    </span>
+                    <span className="block text-xs text-muted mt-0.5 leading-relaxed">
+                      {mode === 'custom'
+                        ? 'Adds one clickable bookmark per sequence block.'
+                        : 'Adds one clickable bookmark per source file.'}
+                    </span>
+                  </span>
+                </label>
                 <button
                   onClick={handleSubmit}
                   disabled={
                     files.length < 2 ||
                     isSubmitting ||
+                    planCapError !== null ||
                     (mode === 'custom' && (hasInvalidBlock || countsLoading || blocks.length === 0))
                   }
                   className="w-full h-11 sm:h-12 flex items-center justify-center rounded-xl bg-accent text-accent-foreground font-semibold hover:bg-accent-hover hover:scale-[1.01] active:scale-[0.99] motion-reduce:transform-none motion-reduce:scale-100 motion-reduce:transition-none disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 cursor-pointer"

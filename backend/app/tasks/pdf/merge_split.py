@@ -11,6 +11,7 @@ with JSON.
 import io
 import logging
 import os
+import re
 import uuid
 import zipfile
 from collections.abc import Iterator
@@ -45,8 +46,28 @@ from app.tasks.pdf.pages_spec import (
 logger = logging.getLogger(__name__)
 
 
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def _bookmark_title(filename: str | None, index: int) -> str:
+    """Return a clean PDF outline title from an uploaded filename, or ``Document N``."""
+    if filename:
+        base = re.split(r"[\\/]", filename.strip())[-1]
+        if base.lower() != ".pdf":
+            stem = os.path.splitext(base)[0]
+            cleaned = _CONTROL_CHARS.sub(" ", stem).strip()
+            if cleaned:
+                return cleaned[:200]
+    return f"Document {index + 1}"
+
+
 def merge_pdfs_task(
-    file_paths: list[str], original_filename: str | None = None, plan=None
+    file_paths: list[str],
+    original_filename: str | None = None,
+    plan=None,
+    *,
+    add_bookmarks: bool = False,
+    source_filenames: list[str | None] | None = None,
 ) -> FileArtifact:
     """Combine PDFs in order and return a file-backed FileArtifact.
 
@@ -114,8 +135,24 @@ def merge_pdfs_task(
                         f"{MAX_MERGE_PLAN_PAGES} pages and was refused. Merge fewer files or "
                         "use a narrower page range.",
                     )
-            for reader in readers:
-                merger.append(reader)
+            current_page = 0
+            for idx, reader in enumerate(readers):
+                start_page = current_page
+                if add_bookmarks:
+                    merger.append(reader, import_outline=False)
+                    if page_counts[idx] > 0:
+                        filename = (
+                            source_filenames[idx]
+                            if source_filenames and idx < len(source_filenames)
+                            else None
+                        )
+                        merger.add_outline_item(
+                            title=_bookmark_title(filename, idx),
+                            page_number=start_page,
+                        )
+                else:
+                    merger.append(reader)
+                current_page += page_counts[idx]
         else:
             planned_pages = 0
             for block in parsed_plan:
@@ -135,9 +172,20 @@ def merge_pdfs_task(
                         f"{MAX_MERGE_PLAN_PAGES} pages and was refused. Fewer blocks or "
                         "narrower page ranges will fit.",
                     )
+                start_page = planned_pages
                 planned_pages += len(block_pages)
                 for page_num in block_pages:
                     merger.add_page(readers[file_index].pages[page_num])
+                if add_bookmarks and block_pages:
+                    filename = (
+                        source_filenames[file_index]
+                        if source_filenames and file_index < len(source_filenames)
+                        else None
+                    )
+                    merger.add_outline_item(
+                        title=_bookmark_title(filename, file_index),
+                        page_number=start_page,
+                    )
 
         with open(output_path, "wb") as f:
             merger.write(f)

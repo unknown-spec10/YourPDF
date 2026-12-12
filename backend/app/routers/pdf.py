@@ -392,6 +392,7 @@ def compress_pdf(
 def merge_pdfs(
     files: list[UploadFile] = File(...),
     plan: str | None = Form(None),
+    add_bookmarks: bool = Form(False),
 ):
     if len(files) < 2:
         raise InvalidRequest("At least 2 PDF files are required to merge.")
@@ -405,8 +406,15 @@ def merge_pdfs(
         validate_pdf_upload(file, detail=f"File {file.filename} is not a valid PDF document.")
 
     saved_paths = save_multi_upload(files, ".pdf")
+    source_filenames = [file.filename for file in files]
 
-    artifact = merge_pdfs_task(saved_paths, original_filename=files[0].filename, plan=plan)
+    artifact = merge_pdfs_task(
+        saved_paths,
+        original_filename=files[0].filename,
+        plan=plan,
+        add_bookmarks=add_bookmarks,
+        source_filenames=source_filenames,
+    )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 

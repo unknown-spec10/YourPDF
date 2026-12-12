@@ -377,9 +377,6 @@ def test_signature_notice_precedence(client: TestClient, monkeypatch, returned_o
     from app.routers import pdf as pdf_router
     from app.tasks.pdf.compress import CompressResult
 
-    monkeypatch.setattr(
-        pdf_router, "signature_headers", lambda path: notices.headers(notices.SIGNATURES_INVALIDATED)
-    )
     data = _pdf_bytes()
     monkeypatch.setattr(
         pdf_router,
@@ -394,6 +391,7 @@ def test_signature_notice_precedence(client: TestClient, monkeypatch, returned_o
             target_reached=None if returned_original else False,
             strategy=None if returned_original else "best_effort",
             returned_original=returned_original,
+            signatures_invalidated=True,
         ),
     )
     response = client.post(

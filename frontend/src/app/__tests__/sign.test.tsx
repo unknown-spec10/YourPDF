@@ -1,14 +1,25 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { LIBRARY_STORAGE_KEY } from '@/lib/sign'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   pdfPageCount: vi.fn(),
+  push: vi.fn(),
+  takeFile: vi.fn(),
+  stashFile: vi.fn(),
+  clearHandoff: vi.fn(),
 }))
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: mocks.push }),
   usePathname: () => '/sign',
+}))
+
+vi.mock('@/lib/handoff', () => ({
+  stashFile: mocks.stashFile,
+  takeFile: mocks.takeFile,
+  clearHandoff: mocks.clearHandoff,
 }))
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -22,8 +33,8 @@ vi.mock('@/lib/api', async (importOriginal) => {
 
 import SignPage from '../sign/page'
 
-const TINY_PNG_DATA_URL =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+const SAMPLE_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 function pdfResponse() {
   return {
@@ -31,85 +42,162 @@ function pdfResponse() {
     status: 200,
     headers: {
       get: (name: string) => {
-        if (name.toLowerCase() === 'content-type') return 'application/pdf'
-        if (name.toLowerCase() === 'content-disposition') {
-          return 'attachment; filename="signed_doc.pdf"'
-        }
+        const lower = name.toLowerCase()
+        if (lower === 'content-type') return 'application/pdf'
+        if (lower === 'content-disposition') return 'attachment; filename="signed_contract.pdf"'
         return null
       },
     },
     json: async () => ({}),
-    blob: async () => new Blob(['pdf'], { type: 'application/pdf' }),
+    blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
   }
 }
 
-function selectPdfFile() {
+function dropPdf() {
   const file = new File(['%PDF-1.4'], 'contract.pdf', { type: 'application/pdf' })
   const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
   fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
   return file
 }
 
-describe('Sign page keyboard and single-pointer placement', () => {
-  const OriginalImage = globalThis.Image
+function seedSavedSignature() {
+  localStorage.setItem(
+    LIBRARY_STORAGE_KEY,
+    JSON.stringify([
+      {
+        id: 'saved_1',
+        kind: 'signature',
+        label: 'Alex Morgan',
+        dataUrl: SAMPLE_PNG,
+        aspect: 3,
+        color: '#1E3A8A',
+      },
+    ]),
+  )
+}
 
+describe('Sign PDF multi-field workspace', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    localStorage.setItem('yourpdf.signature', TINY_PNG_DATA_URL)
-    mocks.pdfPageCount.mockResolvedValue(2)
+    localStorage.clear()
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.pdfPageCount.mockResolvedValue(4)
     mocks.submitJob.mockResolvedValue(pdfResponse())
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        blob: async () => new Blob(['png'], { type: 'image/png' }),
-      }),
-    )
-
-    class MockImage {
-      naturalWidth = 200
-      naturalHeight = 80
-      onload: (() => void) | null = null
-      onerror: (() => void) | null = null
-      set src(_value: string) {
-        setTimeout(() => this.onload?.(), 0)
-      }
-    }
-    vi.stubGlobal('Image', MockImage)
-
     URL.createObjectURL = vi.fn(() => 'blob:page-preview')
     URL.revokeObjectURL = vi.fn()
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      blob: async () => new Blob(['png'], { type: 'image/png' }),
+    }) as unknown as typeof fetch
   })
 
   afterEach(() => {
     localStorage.clear()
-    vi.stubGlobal('Image', OriginalImage)
-    vi.unstubAllGlobals()
+  })
+
+  it('keeps saved library ready without opening the studio on PDF upload', async () => {
+    seedSavedSignature()
+
+    render(<SignPage />)
+    dropPdf()
+
+    expect(await screen.findByText('Alex Morgan')).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Draw' })).not.toBeInTheDocument()
+  })
+
+  it('supports click-to-place, rejects reversed repeat range 5-2, and submits placements', async () => {
+    seedSavedSignature()
+
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 700,
+      right: 500,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    // Click to place armed saved signature
+    fireEvent.click(stage, { clientX: 250, clientY: 350 })
+    expect(screen.getByTestId('placed-field-signature')).toBeInTheDocument()
+
+    // Reversed range 5-2 shows inline validation error
+    const repeatInput = screen.getByLabelText('Repeat on pages')
+    fireEvent.change(repeatInput, { target: { value: '5-2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/start page exceeds end page/i)
+
+    // Place a Date field with crimson ink
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    fireEvent.click(stage, { clientX: 350, clientY: 500 })
+    expect(screen.getByTestId('placed-field-date')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Crimson red ink' }))
+
+    // Submit
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+
+    const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
+    expect(endpoint).toBe('/api/sign')
+    const placements = JSON.parse(String(formData.get('placements')))
+    expect(placements).toHaveLength(2)
+    expect(placements[0].type).toBe('signature')
+    expect(placements[0].cx).toBeCloseTo(50, 0)
+    expect(placements[0].cy).toBeCloseTo(50, 0)
+    expect(placements[1].type).toBe('date')
+    expect(placements[1].color).toBe('#B91C1C')
   })
 
   it('supports keyboard movement, Shift steps, Home/End, +/- resize, numeric controls, and submits updated coordinates', async () => {
-    render(<SignPage />)
-    selectPdfFile()
+    seedSavedSignature()
 
-    const sigBox = await screen.findByRole('group', { name: /Signature box at 70 percent across/ })
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 700,
+      right: 500,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    // Place a signature at (50%, 50%) with default width 24%
+    fireEvent.click(stage, { clientX: 250, clientY: 350 })
+
+    const sigBox = screen.getByTestId('placed-field-signature')
+    expect(sigBox).toHaveAttribute('role', 'group')
     expect(sigBox).toHaveAttribute('tabindex', '0')
     expect(sigBox).toHaveAttribute('aria-roledescription', 'movable signature')
     expect(document.querySelector('[role="application"]')).toBeNull()
 
+    fireEvent.focus(sigBox)
+
     // Arrow keys nudge by 1%
     fireEvent.keyDown(sigBox, { key: 'ArrowRight' })
     fireEvent.keyDown(sigBox, { key: 'ArrowUp' })
-    expect(screen.getByLabelText('X (%)')).toHaveValue(71)
-    expect(screen.getByLabelText('Y (%)')).toHaveValue(79)
+    expect(screen.getByLabelText('X (%)')).toHaveValue(51)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(49)
 
     // Shift+Arrow nudges by 5%
     fireEvent.keyDown(sigBox, { key: 'ArrowLeft', shiftKey: true })
     fireEvent.keyDown(sigBox, { key: 'ArrowDown', shiftKey: true })
-    expect(screen.getByLabelText('X (%)')).toHaveValue(66)
-    expect(screen.getByLabelText('Y (%)')).toHaveValue(84)
+    expect(screen.getByLabelText('X (%)')).toHaveValue(46)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(54)
 
     // Home/End jump to horizontal edges
     fireEvent.keyDown(sigBox, { key: 'Home' })
@@ -117,11 +205,11 @@ describe('Sign page keyboard and single-pointer placement', () => {
     fireEvent.keyDown(sigBox, { key: 'End' })
     expect(screen.getByLabelText('X (%)')).toHaveValue(100)
 
-    // +/- adjust width by 1%
+    // +/- adjust width by 1% (24 + 1 + 1 - 1 = 25)
     fireEvent.keyDown(sigBox, { key: '+' })
     fireEvent.keyDown(sigBox, { key: '+' })
     fireEvent.keyDown(sigBox, { key: '-' })
-    expect(screen.getByLabelText('Signature width as percent of page width')).toHaveValue('26')
+    expect(screen.getByLabelText('Width')).toHaveValue('25')
 
     // Single-pointer numeric inputs and nudge buttons
     fireEvent.change(screen.getByLabelText('X (%)'), { target: { value: '42' } })
@@ -135,20 +223,22 @@ describe('Sign page keyboard and single-pointer placement', () => {
     await waitFor(
       () => {
         expect(screen.getByRole('status')).toHaveTextContent(
-          /Signature at X 41%, Y 54%, width 26%/,
+          /Signature at X 41%, Y 54%, width 25%/,
         )
       },
       { timeout: 1000 },
     )
 
-    // Submit form data contains updated cx, cy, width
-    fireEvent.click(screen.getByRole('button', { name: /Sign PDF/ }))
-    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
+    // Submit form data contains updated cx, cy, width in placements JSON
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
 
-    const [endpoint, formData] = mocks.submitJob.mock.calls[0]
+    const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
     expect(endpoint).toBe('/api/sign')
-    expect((formData as FormData).get('cx')).toBe('41')
-    expect((formData as FormData).get('cy')).toBe('54')
-    expect((formData as FormData).get('width')).toBe('26')
+    const placements = JSON.parse(String(formData.get('placements')))
+    expect(placements).toHaveLength(1)
+    expect(placements[0].cx).toBe(41)
+    expect(placements[0].cy).toBe(54)
+    expect(placements[0].width).toBe(25)
   })
 })

@@ -1,20 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
-  API_PREFIX,
   parseFilenameFromDisposition,
   pdfPageCount,
-  resolveApiPath,
   submitJob,
 } from '@/lib/api'
-
-describe('resolveApiPath', () => {
-  it('rewrites the legacy prefix, leaves the canonical one and relative paths alone', () => {
-    expect(resolveApiPath('/api/merge')).toBe(`${API_PREFIX}/merge`)
-    expect(resolveApiPath(`${API_PREFIX}/merge`)).toBe(`${API_PREFIX}/merge`)
-    expect(resolveApiPath('/relative')).toBe('/relative')
-  })
-})
 
 describe('pdfPageCount', () => {
   it('returns null for an unreadable response or a non-positive count', async () => {
@@ -48,7 +38,7 @@ describe('submitJob', () => {
       }),
     )
     const controller = new AbortController()
-    const pending = submitJob('/api/compress', new FormData(), controller.signal)
+    const pending = submitJob('/api/v1/compress', new FormData(), controller.signal)
     controller.abort()
     expect(seen?.aborted).toBe(true)
     await pending.catch(() => {})

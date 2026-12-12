@@ -1,4 +1,5 @@
 """PDF route handlers (synchronous in-request processing)."""
+import json
 import logging
 
 from fastapi import APIRouter, Request, UploadFile, File, Form
@@ -16,7 +17,7 @@ from app.limits import (
     WEB_CONTENT_MAX_MB,
 )
 from app.pdf_security import protect_pdf_bytes, unlock_pdf_bytes
-from app.tasks.common import FileArtifact, output_filename
+from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
 from app.tasks import (
     compress_pdf_task,
     merge_pdfs_task,
@@ -40,7 +41,9 @@ from app.tasks import (
     preprocess_ocr_task,
     pdf_to_markdown_task,
     sign_pdf_task,
+    MAX_SIGN_ASSETS,
     validate_page_number_options,
+    validate_sign_placements,
     workflow_task,
 )
 from app.tasks.pdf.markdown.warnings import notice_for
@@ -795,7 +798,9 @@ def add_page_numbers(
 @router.post("/sign")
 def sign_pdf(
     file: UploadFile = File(...),
-    signature: UploadFile = File(...),
+    signature: UploadFile | None = File(None),
+    assets: list[UploadFile] | None = File(None),
+    placements: str | None = Form(None),
     pages: str = Form("all"),
     cx: float = Form(50.0),
     cy: float = Form(50.0),
@@ -807,6 +812,67 @@ def sign_pdf(
     date_position: str = Form("below"),
 ):
     validate_pdf_upload(file)
+
+    if placements is not None and placements.strip() != "":
+        if signature is not None:
+            # Defined precedence: exactly one signing mode per request. Silently
+            # ignoring the legacy signature (and excluding it from the total-size
+            # check) was the previous behavior.
+            raise InvalidRequest(
+                "Send either the legacy signature image or a placements manifest, not both."
+            )
+        if len(placements) > 262_144:
+            raise InvalidRequest("Placements manifest is too large.")
+        try:
+            raw_placements = json.loads(placements)
+        except json.JSONDecodeError:
+            raise InvalidRequest("Invalid placements JSON.")
+
+        asset_files = list(assets or [])
+        if len(asset_files) > MAX_SIGN_ASSETS:
+            raise InvalidRequest(
+                f"Too many signature assets ({len(asset_files)}). Maximum is {MAX_SIGN_ASSETS}."
+            )
+
+        for asset in asset_files:
+            validate_file_size(asset, 5)
+            validate_extension(
+                asset.filename or "",
+                (".png", ".jpg", ".jpeg"),
+                "Only PNG, JPG, and JPEG signature images are supported.",
+            )
+            validate_image_content(asset)
+
+        # Enforce the 30 MB aggregate limit across the PDF and every uploaded image asset.
+        validate_total_size([file, *asset_files])
+
+        validated_placements = validate_sign_placements(
+            raw_placements, asset_count=len(asset_files)
+        )
+
+        relative_path = save_upload_file(file, ".pdf")
+        saved_asset_paths: list[str] = []
+        try:
+            for asset in asset_files:
+                _, asset_rel = save_uploaded_image(asset, "sign")
+                saved_asset_paths.append(asset_rel)
+        except Exception:
+            cleanup_paths(
+                resolve_path(relative_path),
+                *[resolve_path(p) for p in saved_asset_paths],
+            )
+            raise
+
+        artifact = sign_pdf_task(
+            relative_path,
+            original_filename=file.filename,
+            placements=validated_placements,
+            asset_paths=saved_asset_paths,
+        )
+        return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+    if signature is None:
+        raise InvalidRequest("A signature image or placements manifest is required.")
 
     validate_file_size(signature, 5)
     validate_extension(

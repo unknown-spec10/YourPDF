@@ -7,12 +7,15 @@ import type { Accept } from 'react-dropzone'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   AlertTriangle,
+  Check,
   Download,
   Eye,
   FileText,
+  Pencil,
   RefreshCw,
   Repeat,
   Share2,
+  SlidersHorizontal,
   X,
 } from 'lucide-react'
 
@@ -24,11 +27,11 @@ import AlertBanner from '@/components/tool/AlertBanner'
 import BatchWorkspace from '@/components/tool/BatchWorkspace'
 import ChainBar from '@/components/tool/ChainBar'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
-import { useBatchJob, type BatchConfig } from '@/hooks/useBatchJob'
+import { useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
 import { formatBytes } from '@/lib/format'
-import { outputFileName } from '@/lib/filenames'
+import { buildEditedFileName, outputFileName, splitFileName } from '@/lib/filenames'
 import { blobToFile, handoffResultFile } from '@/lib/chainHandoff'
-import { clearHandoff, takeFile } from '@/lib/handoff'
+import { clearHandoff, stashFile, takeFile } from '@/lib/handoff'
 import {
   MAX_BATCH_FILES,
   MAX_FILE_SIZE_BYTES,
@@ -61,6 +64,8 @@ interface JobState {
   submitError: string | null
   downloadUrl: string | null
   resultBlob?: Blob | null
+  /** Reset only the job result, keeping the selected file and settings. */
+  reset?: () => void
   /** Advisory note from a response header (e.g. a signature was invalidated). */
   notice?: string | null
   fileName: string | null
@@ -136,6 +141,13 @@ export interface ToolShellProps {
   errorTitle: string
   /** Clears the job but keeps the file, so "Try again" does not cost another upload. */
   onRetry?: () => void
+  /**
+   * "Adjust settings" on the success screen: reset the job result while keeping the
+   * selected file AND current settings. Defaults to `job.reset()` — deliberately NOT
+   * `onRetry`, because several pages pass an onRetry that clears files/settings
+   * (merge/redact/sign/split/watermark), which would turn Adjust into "Start over".
+   */
+  onAdjustSettings?: () => void
   /** Editor-style tools disable Esc-to-clear so a stray Escape cannot delete typed content. */
   escapeClears?: boolean
 }
@@ -151,6 +163,27 @@ const NO_BATCH: BatchConfig = {
   endpoint: '',
   buildFormData: () => new FormData(),
   operation: 'batch',
+}
+
+const BLOB_MIME_EXTENSIONS: Record<string, string> = {
+  'application/pdf': '.pdf',
+  'application/zip': '.zip',
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/bmp': '.bmp',
+  'image/tiff': '.tiff',
+  'image/gif': '.gif',
+  'image/svg+xml': '.svg',
+  'text/plain': '.txt',
+  'text/markdown': '.md',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+}
+
+function inferExtensionFromMime(mime?: string | null): string {
+  const normalized = (mime ?? '').split(';')[0].trim().toLowerCase()
+  return BLOB_MIME_EXTENSIONS[normalized] ?? ''
 }
 
 const INTERACTIVE_SELECTOR = [
@@ -209,11 +242,13 @@ export default function ToolShell({
   doneContent,
   errorTitle,
   onRetry,
+  onAdjustSettings,
   escapeClears = true,
 }: ToolShellProps) {
   const { isSubmitting, isDone, isError, submitError, downloadUrl, fileName, resultBlob, notice } = job
   const [shareStatus, setShareStatus] = useState<string | null>(null)
   const [fileNotice, setFileNotice] = useState<string | null>(null)
+  const [customStem, setCustomStem] = useState<{ key: string; value: string } | null>(null)
   const router = useRouter()
   const pathname = usePathname()
   const isMulti = Array.isArray(files)
@@ -231,6 +266,22 @@ export default function ToolShell({
   const overBudget = exceedsUploadBudget(selected)
   const isWorkspace = hasFiles && !batchMode && !isDone && !isError && !isSubmitting
   const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
+  const fileKey = `${downloadUrl ?? ''}|${fileName ?? ''}`
+  const { stem: defaultStem, extension } = useMemo(
+    () =>
+      splitFileName(
+        fileName,
+        'yourpdf-result',
+        inferExtensionFromMime(resultBlob?.type) || '.pdf',
+      ),
+    [fileName, resultBlob?.type],
+  )
+  const currentStem = customStem && customStem.key === fileKey ? customStem.value : defaultStem
+  const resolvedFileName = useMemo(
+    () => buildEditedFileName(currentStem, extension, defaultStem),
+    [currentStem, extension, defaultStem],
+  )
+
   const fileResetKey = useMemo(
     () => selected.map((item) => `${item.name}:${item.size}:${item.lastModified}`).join('|'),
     [selected],
@@ -243,10 +294,14 @@ export default function ToolShell({
     batchJob.reset()
     setShareStatus(null)
     setFileNotice(null)
+    setCustomStem(null)
     void clearHandoff(route)
     onReset()
   }, [batchJob, route, onReset])
   const retry = onRetry ?? reset
+  // Adjust settings must keep file+settings: default to the job's own reset,
+  // never onRetry (several pages wire onRetry to file-clearing resets).
+  const handleAdjustSettings = onAdjustSettings ?? job.reset ?? onRetry
 
   const acceptedExtensions = useMemo(() => {
     const values = Object.values(accept ?? { 'application/pdf': ['.pdf'] }).flat()
@@ -367,7 +422,7 @@ export default function ToolShell({
     if (!file) return
     setShareStatus(null)
     try {
-      await navigator.share({ files: [file], title: fileName ?? 'YourPDF result' })
+      await navigator.share({ files: [file], title: resolvedFileName })
       setShareStatus('Shared successfully.')
     } catch (error) {
       // A native share sheet can be cancelled by the user. Desktop browsers that expose
@@ -386,7 +441,7 @@ export default function ToolShell({
     setChainBusy(target)
     setShareStatus(null)
     try {
-      const handed = await handoffResultFile(target, resultBlob, fileName, (href) =>
+      const handed = await handoffResultFile(target, resultBlob, resolvedFileName, (href) =>
         router.push(href),
       )
       if (!handed) {
@@ -403,6 +458,24 @@ export default function ToolShell({
       setChainBusy(null)
     }
   }
+
+  const chainBatchItem = useCallback(
+    async (item: BatchItem, target: string) => {
+      if (!item.resultBlob || item.resultBlob.size > MAX_FILE_SIZE_BYTES) return
+      const name = item.downloadName ?? item.file.name
+      const fileToStash = new File([item.resultBlob], name, {
+        type: item.resultBlob.type || 'application/octet-stream',
+      })
+      setChainBusy(`${item.id}:${target}`)
+      try {
+        await stashFile(target, fileToStash)
+        router.push(target)
+      } finally {
+        setChainBusy(null)
+      }
+    },
+    [router],
+  )
 
   // A file dropped on a tool card (or chained from a previous result) was stashed for this
   // route before navigation. Pick it up once, so the tool opens already loaded.
@@ -451,7 +524,7 @@ export default function ToolShell({
         event.preventDefault()
         const link = document.createElement('a')
         link.href = downloadUrl
-        if (fileName) link.download = fileName
+        link.download = resolvedFileName
         link.click()
         return
       }
@@ -478,7 +551,7 @@ export default function ToolShell({
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [hasFiles, isSubmitting, isDone, downloadUrl, fileName, reset, onSubmit, overBudget, escapeClears])
+  }, [hasFiles, isSubmitting, isDone, downloadUrl, resolvedFileName, reset, onSubmit, overBudget, escapeClears])
 
   // Paste a screenshot or a copied file straight into the tool.
   useEffect(() => {
@@ -551,6 +624,9 @@ export default function ToolShell({
               submitHint={typeof submitHint === 'string' ? submitHint : undefined}
               accept={replaceAccept}
               zipName={batchZipName}
+              route={route}
+              busyChainKey={chainBusy}
+              onChainItem={(item, href) => void chainBatchItem(item, href)}
               onClear={reset}
             />
           </motion.div>
@@ -744,9 +820,9 @@ export default function ToolShell({
             )}
 
             {isDone && !doneContent && downloadUrl && (
-              <div className="flex flex-col items-center gap-4 min-w-0">
-                <div className="flex h-14 w-14 items-center justify-center rounded-full bg-success-subtle text-success mb-1">
-                  <Download className="h-7 w-7" />
+              <div className="flex w-full flex-col items-center gap-4 min-w-0">
+                <div className="mb-1 flex h-14 w-14 items-center justify-center rounded-full border border-success/20 bg-success-subtle text-success">
+                  <Check className="h-7 w-7" aria-hidden="true" />
                 </div>
                 {doneMedia && (
                   <ErrorBoundary
@@ -779,31 +855,67 @@ export default function ToolShell({
                     </ErrorBoundary>
                   </div>
                 )}
-                <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 mt-2 w-full max-w-full justify-center items-stretch sm:items-center">
+                <div className="w-full max-w-md mt-1">
+                  <label className="sr-only" htmlFor="output-filename-input">
+                    Output filename
+                  </label>
+                  <div className="flex items-center rounded-full border border-border bg-surface px-4 py-2 transition-colors focus-within:border-accent/60">
+                    <Pencil className="mr-2.5 h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
+                    <input
+                      id="output-filename-input"
+                      type="text"
+                      value={currentStem}
+                      onChange={(event) =>
+                        setCustomStem({ key: fileKey, value: event.target.value })
+                      }
+                      aria-label="Output filename"
+                      className="w-full min-w-0 border-0 bg-transparent p-0 text-sm text-foreground placeholder:text-muted focus:outline-none focus:ring-0"
+                    />
+                    {extension && (
+                      <span className="ml-2 shrink-0 select-none rounded-full bg-surface-2 px-2 py-0.5 font-mono text-xs text-muted">
+                        {extension}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-col sm:flex-row flex-wrap gap-2.5 sm:gap-3 mt-1 w-full max-w-full justify-center items-stretch sm:items-center">
                   <a
                     href={downloadUrl}
-                    download={fileName ?? undefined}
+                    download={resolvedFileName}
                     className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent px-6 text-sm font-semibold text-accent-foreground hover:bg-accent-hover transition-colors"
                   >
-                    <Download className="h-4 w-4" />
+                    <Download className="h-4 w-4" aria-hidden="true" />
                     <span>{downloadLabel}</span>
                   </a>
                   {canShare && resultBlob && (
                     <button
                       type="button"
                       onClick={() => void shareResult()}
-                      className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer"
+                      className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-5 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer"
                     >
-                      <Share2 className="h-4 w-4" />
+                      <Share2 className="h-4 w-4" aria-hidden="true" />
                       <span>Share</span>
                     </button>
                   )}
                   {doneActions}
+                  {(onAdjustSettings || onRetry) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShareStatus(null)
+                        handleAdjustSettings?.()
+                      }}
+                      className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-5 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer"
+                    >
+                      <SlidersHorizontal className="h-4 w-4 text-muted" aria-hidden="true" />
+                      <span>Adjust settings</span>
+                    </button>
+                  )}
                   <button
+                    type="button"
                     onClick={reset}
-                    className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
+                    className="inline-flex h-11 items-center justify-center gap-2 rounded-xl px-4 text-sm font-medium text-muted hover:text-foreground hover:bg-surface-2 transition-colors cursor-pointer"
                   >
-                    <RefreshCw className="h-4 w-4" />
                     <span>Start over</span>
                   </button>
                 </div>
@@ -813,11 +925,16 @@ export default function ToolShell({
                   </p>
                 )}
 
-                {/* Post-action chaining: the usual next step on the same file, without
-                    re-importing it from disk. Only offered for PDF results and never for the
-                    tool that just produced them. */}
-                {resultBlob && (fileName ?? '').toLowerCase().endsWith('.pdf') && (
-                  <ChainBar route={route} busyTarget={chainBusy} onChain={(href) => void chainTo(href)} />
+                {/* Post-action chaining: compatible next steps on the same file, without
+                    re-importing it from disk. Excludes the tool that just produced it. */}
+                {resultBlob && resultBlob.size <= MAX_FILE_SIZE_BYTES && (
+                  <ChainBar
+                    route={route}
+                    mimeType={resultBlob.type}
+                    fileName={resolvedFileName}
+                    busyTarget={chainBusy}
+                    onChain={(href) => void chainTo(href)}
+                  />
                 )}
               </div>
             )}

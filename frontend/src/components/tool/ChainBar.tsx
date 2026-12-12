@@ -6,6 +6,7 @@ import { ChevronDown, Search } from 'lucide-react'
 import {
   CHAIN_TARGETS,
   QUICK_CHAIN_HREFS,
+  getChainableTools,
   type ChainTarget,
   type ToolTone,
 } from '@/lib/tools'
@@ -13,6 +14,10 @@ import {
 interface ChainBarProps {
   /** Current route, so the tool that produced the file is not offered again. */
   route: string
+  /** Result blob MIME type, used to determine compatible catalog tools. */
+  mimeType?: string | null
+  /** Result filename, used as fallback when MIME type is generic or absent. */
+  fileName?: string | null
   busyTarget: string | null
   onChain: (href: string) => void
 }
@@ -29,7 +34,7 @@ const TONE_GROUPS: ReadonlyArray<{ tone: ToolTone; label: string }> = [
  * Renders the top 4 quick-action buttons plus a searchable "More tools" popover listing every
  * other PDF-accepting tool grouped by Organize, Convert, and Security.
  */
-export default function ChainBar({ route, busyTarget, onChain }: ChainBarProps) {
+export default function ChainBar({ route, mimeType, fileName, busyTarget, onChain }: ChainBarProps) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const containerRef = useRef<HTMLDivElement>(null)
@@ -39,7 +44,21 @@ export default function ChainBar({ route, busyTarget, onChain }: ChainBarProps) 
   const current = route.replace(/\/+$/, '')
 
   const { quickTargets, moreTargets } = useMemo(() => {
-    const available = CHAIN_TARGETS.filter((option) => option.href !== current)
+    // MIME-aware when the caller supplies the result type/name (#72): image
+    // results chain to image tools, ZIP results offer nothing. Without them
+    // (older callers) fall back to the PDF chain targets.
+    const available: ChainTarget[] =
+      mimeType || fileName
+        ? getChainableTools({ route, mimeType, fileName }).all.map((tool) => ({
+            label:
+              CHAIN_TARGETS.find((target) => target.href === tool.href)?.label ?? tool.name,
+            name: tool.name,
+            href: tool.href,
+            tone: tool.tone,
+            description: tool.description,
+            icon: tool.icon,
+          }))
+        : CHAIN_TARGETS.filter((option) => option.href !== current)
     const byHref = new Map(available.map((item) => [item.href, item]))
     const quick: ChainTarget[] = []
     for (const href of QUICK_CHAIN_HREFS) {
@@ -57,7 +76,7 @@ export default function ChainBar({ route, busyTarget, onChain }: ChainBarProps) 
     }
     const more = available.filter((item) => !quickSet.has(item.href))
     return { quickTargets: quick, moreTargets: more }
-  }, [current])
+  }, [current, route, mimeType, fileName])
 
   const groupedMore = useMemo(() => {
     const normalized = query.trim().toLowerCase()

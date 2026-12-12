@@ -29,6 +29,8 @@ export type ToolSuite = 'pdf' | 'image' | 'office'
 
 export type ToolTone = 'organize' | 'convert' | 'security'
 
+export type InputCategory = 'pdf' | 'image' | 'docx' | 'pptx'
+
 export type ToolCategory = 'pdf' | 'image' | 'office'
 
 export const SUITE_LABELS: Record<ToolSuite, string> = {
@@ -51,9 +53,30 @@ export interface Tool {
   tone: ToolTone
   keywords: string[]
   icon: ComponentType<{ className?: string }>
+  /** File categories this tool accepts when chained from another tool's output. */
+  accepts: readonly InputCategory[]
+  /**
+   * Optional MIME allowlist when a tool accepts only a subset of its category
+   * (e.g. Images to PDF accepts PNG/JPEG only; standard image tools accept JPG/PNG/WEBP).
+   */
+  acceptedMimeTypes?: readonly string[]
+  /** Lower number = higher priority in the quick-chain bar (1 = highest). */
+  chainPriority?: number
   /** Whether the tool accepts a PDF file as input (used to derive post-result chaining targets). */
   acceptsPdf?: boolean
 }
+
+const STANDARD_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp'] as const
+const CONVERT_IMAGE_MIMES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/bmp',
+  'image/tiff',
+  'image/gif',
+  'image/svg+xml',
+] as const
+const IMAGES_TO_PDF_MIMES = ['image/png', 'image/jpeg'] as const
 
 export interface HomepageSuite {
   id: ToolCategory
@@ -74,6 +97,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'organize',
     keywords: ['combine', 'join', 'concat', 'append', 'pdf'],
     icon: Layers,
+    accepts: ['pdf'],
+    chainPriority: 13,
     acceptsPdf: true,
   },
   {
@@ -84,6 +109,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'organize',
     keywords: ['pipeline', 'chain', 'recipe', 'automate', 'batch', 'steps'],
     icon: Workflow,
+    accepts: ['pdf'],
+    chainPriority: 17,
     acceptsPdf: true,
   },
   {
@@ -94,6 +121,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'organize',
     keywords: ['extract', 'pages', 'separate', 'divide', 'cut'],
     icon: Scissors,
+    accepts: ['pdf'],
+    chainPriority: 7,
     acceptsPdf: true,
   },
   {
@@ -104,6 +133,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['shrink', 'reduce', 'optimize', 'smaller', 'size', 'ghostscript'],
     icon: FileSpreadsheet,
+    accepts: ['pdf'],
+    chainPriority: 1,
     acceptsPdf: true,
   },
   {
@@ -114,6 +145,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['png', 'jpg', 'jpeg', 'export', 'render', 'raster', 'picture'],
     icon: ImageIcon,
+    accepts: ['pdf'],
+    chainPriority: 12,
     acceptsPdf: true,
   },
   {
@@ -124,6 +157,9 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['png', 'jpg', 'jpeg', 'photo', 'picture', 'combine'],
     icon: FileImage,
+    accepts: ['image'],
+    acceptedMimeTypes: IMAGES_TO_PDF_MIMES,
+    chainPriority: 4,
     acceptsPdf: false,
   },
   {
@@ -134,6 +170,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['txt', 'copy', 'plain text', 'scrape', 'read'],
     icon: FileText,
+    accepts: ['pdf'],
+    chainPriority: 18,
     acceptsPdf: true,
   },
   {
@@ -144,6 +182,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['md', 'markdown', 'export', 'convert'],
     icon: FileText,
+    accepts: ['pdf'],
+    chainPriority: 14,
     acceptsPdf: true,
   },
   {
@@ -154,6 +194,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'security',
     keywords: ['diff', 'difference', 'changes', 'redline', 'versions'],
     icon: GitCompareArrows,
+    accepts: ['pdf'],
+    chainPriority: 16,
     acceptsPdf: true,
   },
   {
@@ -164,6 +206,7 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['md', 'gfm', 'print', 'export'],
     icon: FileCode2,
+    accepts: [],
     acceptsPdf: false,
   },
   {
@@ -174,6 +217,7 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['webpage', 'css', 'web', 'print', 'export'],
     icon: Globe,
+    accepts: [],
     acceptsPdf: false,
   },
   {
@@ -184,6 +228,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['docx', 'doc', 'document', 'editable', 'microsoft word'],
     icon: FileText,
+    accepts: ['pdf'],
+    chainPriority: 11,
     acceptsPdf: true,
   },
   {
@@ -194,6 +240,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'security',
     keywords: ['censor', 'pii', 'blackout', 'privacy', 'sanitize', 'metadata', 'remove'],
     icon: Highlighter,
+    accepts: ['pdf'],
+    chainPriority: 2,
     acceptsPdf: true,
   },
   {
@@ -204,6 +252,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'security',
     keywords: ['password', 'encrypt', 'lock', 'secure'],
     icon: Lock,
+    accepts: ['pdf'],
+    chainPriority: 3,
     acceptsPdf: true,
   },
   {
@@ -214,6 +264,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'security',
     keywords: ['password', 'decrypt', 'remove password', 'unprotect'],
     icon: Unlock,
+    accepts: ['pdf'],
+    chainPriority: 15,
     acceptsPdf: true,
   },
   {
@@ -224,6 +276,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'organize',
     keywords: ['turn', 'orientation', 'landscape', 'portrait', 'angle'],
     icon: RotateCw,
+    accepts: ['pdf'],
+    chainPriority: 9,
     acceptsPdf: true,
   },
   {
@@ -234,6 +288,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'organize',
     keywords: ['reorder', 'rearrange', 'delete pages', 'sort', 'pages'],
     icon: Grid,
+    accepts: ['pdf'],
+    chainPriority: 8,
     acceptsPdf: true,
   },
   {
@@ -244,6 +300,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'security',
     keywords: ['stamp', 'overlay', 'draft', 'confidential', 'text'],
     icon: Type,
+    accepts: ['pdf'],
+    chainPriority: 6,
     acceptsPdf: true,
   },
   {
@@ -254,6 +312,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'organize',
     keywords: ['pagination', 'header', 'footer', 'number', 'stamp'],
     icon: Hash,
+    accepts: ['pdf'],
+    chainPriority: 4,
     acceptsPdf: true,
   },
   {
@@ -264,6 +324,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['scan', 'scanned', 'searchable', 'tesseract', 'deskew', 'recognize'],
     icon: Eye,
+    accepts: ['pdf'],
+    chainPriority: 10,
     acceptsPdf: true,
   },
   {
@@ -274,6 +336,8 @@ export const PDF_TOOLS: Tool[] = [
     tone: 'security',
     keywords: ['signature', 'esign', 'autograph', 'initials', 'stamp'],
     icon: PenLine,
+    accepts: ['pdf'],
+    chainPriority: 5,
     acceptsPdf: true,
   },
 ]
@@ -287,6 +351,9 @@ export const IMAGE_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['jpg', 'jpeg', 'png', 'webp', 'shrink', 'reduce', 'optimize', 'photo'],
     icon: FileSpreadsheet,
+    accepts: ['image'],
+    acceptedMimeTypes: STANDARD_IMAGE_MIMES,
+    chainPriority: 1,
   },
   {
     name: 'Resize Image',
@@ -296,6 +363,9 @@ export const IMAGE_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['scale', 'dimensions', 'width', 'height', 'pixels', 'photo'],
     icon: Maximize,
+    accepts: ['image'],
+    acceptedMimeTypes: STANDARD_IMAGE_MIMES,
+    chainPriority: 2,
   },
   {
     name: 'Crop Image',
@@ -305,6 +375,9 @@ export const IMAGE_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['trim', 'cut', 'frame', 'photo'],
     icon: Crop,
+    accepts: ['image'],
+    acceptedMimeTypes: STANDARD_IMAGE_MIMES,
+    chainPriority: 6,
   },
   {
     name: 'Convert Image',
@@ -314,6 +387,9 @@ export const IMAGE_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tiff', 'format', 'photo'],
     icon: RefreshCw,
+    accepts: ['image'],
+    acceptedMimeTypes: CONVERT_IMAGE_MIMES,
+    chainPriority: 3,
   },
   {
     name: 'Rotate Image',
@@ -323,6 +399,9 @@ export const IMAGE_TOOLS: Tool[] = [
     tone: 'organize',
     keywords: ['turn', 'flip', 'orientation', '90', '180', '270', 'photo'],
     icon: RotateCw,
+    accepts: ['image'],
+    acceptedMimeTypes: STANDARD_IMAGE_MIMES,
+    chainPriority: 7,
   },
   {
     name: 'Watermark Image',
@@ -332,6 +411,9 @@ export const IMAGE_TOOLS: Tool[] = [
     tone: 'security',
     keywords: ['stamp', 'overlay', 'copyright', 'text', 'photo'],
     icon: Type,
+    accepts: ['image'],
+    acceptedMimeTypes: STANDARD_IMAGE_MIMES,
+    chainPriority: 5,
   },
 ]
 
@@ -344,6 +426,8 @@ export const OFFICE_TOOLS: Tool[] = [
     tone: 'organize',
     keywords: ['docx', 'doc', 'word', 'combine', 'join', 'document', 'microsoft word'],
     icon: FileText,
+    accepts: ['docx'],
+    chainPriority: 3,
   },
   {
     name: 'Word to PDF',
@@ -353,6 +437,8 @@ export const OFFICE_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['docx', 'doc', 'word', 'document', 'microsoft word', 'convert', 'pdf'],
     icon: File,
+    accepts: ['docx'],
+    chainPriority: 1,
   },
   {
     name: 'Word to Images',
@@ -362,6 +448,8 @@ export const OFFICE_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['docx', 'doc', 'word', 'png', 'jpg', 'jpeg', 'document', 'microsoft word'],
     icon: ImageIcon,
+    accepts: ['docx'],
+    chainPriority: 2,
   },
   {
     name: 'PPT to PDF',
@@ -371,6 +459,8 @@ export const OFFICE_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['pptx', 'ppt', 'powerpoint', 'slides', 'presentation', 'deck', 'convert', 'pdf'],
     icon: File,
+    accepts: ['pptx'],
+    chainPriority: 1,
   },
   {
     name: 'PPT to Images',
@@ -380,6 +470,8 @@ export const OFFICE_TOOLS: Tool[] = [
     tone: 'convert',
     keywords: ['pptx', 'ppt', 'powerpoint', 'slides', 'presentation', 'deck', 'png', 'jpg'],
     icon: FileImage,
+    accepts: ['pptx'],
+    chainPriority: 2,
   },
   {
     name: 'Merge PPT',
@@ -389,37 +481,13 @@ export const OFFICE_TOOLS: Tool[] = [
     tone: 'organize',
     keywords: ['pptx', 'ppt', 'powerpoint', 'slides', 'presentation', 'deck', 'combine', 'join'],
     icon: Layers,
+    accepts: ['pptx'],
+    chainPriority: 3,
   },
 ]
 
 /** Flat view over the three sections — the single list code should iterate. */
 export const TOOLS: Tool[] = [...PDF_TOOLS, ...IMAGE_TOOLS, ...OFFICE_TOOLS]
-
-export interface ChainTarget {
-  label: string
-  name: string
-  href: string
-  tone: ToolTone
-  description: string
-  icon: ComponentType<{ className?: string }>
-}
-
-/** Priority order for the 4 quick-action buttons in ChainBar. */
-export const QUICK_CHAIN_HREFS = [
-  '/compress',
-  '/redact',
-  '/protect',
-  '/add-page-numbers',
-  '/sign',
-] as const
-
-const SHORT_CHAIN_LABELS: Record<string, string> = {
-  '/compress': 'Compress',
-  '/redact': 'Redact',
-  '/protect': 'Protect',
-  '/add-page-numbers': 'Page Numbers',
-  '/sign': 'Sign',
-}
 
 export interface ToolSection {
   tone: ToolTone
@@ -454,6 +522,119 @@ export function groupToolsByTone(tools: Tool[]): ToolSection[] {
     label,
     tools: tools.filter((tool) => tool.tone === tone),
   })).filter((section) => section.tools.length > 0)
+}
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+
+const EXTENSION_TO_MIME: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.tif': 'image/tiff',
+  '.tiff': 'image/tiff',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.docx': DOCX_MIME,
+  '.pptx': PPTX_MIME,
+}
+
+export function detectInputFile(
+  mimeType?: string | null,
+  fileName?: string | null,
+): { category: InputCategory; mimeType: string } | null {
+  const rawMime = (mimeType ?? '').split(';')[0].trim().toLowerCase()
+  const dot = fileName ? fileName.lastIndexOf('.') : -1
+  const ext = dot >= 0 && fileName ? fileName.slice(dot).toLowerCase() : ''
+
+  if (ext === '.zip' || rawMime === 'application/zip') return null
+
+  const normalizedMime =
+    rawMime && rawMime !== 'application/octet-stream'
+      ? rawMime === 'image/jpg'
+        ? 'image/jpeg'
+        : rawMime
+      : (EXTENSION_TO_MIME[ext] ?? '')
+
+  if (normalizedMime === 'application/pdf') {
+    return { category: 'pdf', mimeType: 'application/pdf' }
+  }
+  if (normalizedMime.startsWith('image/')) {
+    return { category: 'image', mimeType: normalizedMime }
+  }
+  if (normalizedMime === DOCX_MIME) {
+    return { category: 'docx', mimeType: DOCX_MIME }
+  }
+  if (normalizedMime === PPTX_MIME) {
+    return { category: 'pptx', mimeType: PPTX_MIME }
+  }
+  return null
+}
+
+/**
+ * Return compatible next-step tools for a result file, excluding the current route.
+ * `recommended` holds up to four high-frequency quick-chain targets; `all` holds every
+ * compatible tool in the catalog sorted by chain priority.
+ */
+export function getChainableTools({
+  route = '',
+  mimeType,
+  fileName,
+}: {
+  route?: string
+  mimeType?: string | null
+  fileName?: string | null
+}): { recommended: Tool[]; all: Tool[] } {
+  let detected = detectInputFile(mimeType, fileName)
+  if (!detected && route.replace(/\/+$/, '') === '/workflows') {
+    // Workflow completion always produces result.pdf; callers there pass only
+    // route/busyTarget/onChain, so chaining must not silently vanish.
+    detected = { category: 'pdf', mimeType: 'application/pdf' }
+  }
+  if (!detected) return { recommended: [], all: [] }
+
+  const current = route.replace(/\/+$/, '')
+  const compatible = TOOLS.filter((tool) => {
+    if (tool.href === current) return false
+    if (!tool.accepts.includes(detected.category)) return false
+    if (tool.acceptedMimeTypes && !tool.acceptedMimeTypes.includes(detected.mimeType)) {
+      return false
+    }
+    return true
+  }).sort((a, b) => (a.chainPriority ?? 999) - (b.chainPriority ?? 999))
+
+  return {
+    recommended: compatible.slice(0, 4),
+    all: compatible,
+  }
+}
+
+export interface ChainTarget {
+  label: string
+  name: string
+  href: string
+  tone: ToolTone
+  description: string
+  icon: Tool['icon']
+}
+
+export const QUICK_CHAIN_HREFS = [
+  '/compress',
+  '/redact',
+  '/protect',
+  '/add-page-numbers',
+  '/sign',
+] as const
+
+const SHORT_CHAIN_LABELS: Record<string, string> = {
+  '/compress': 'Compress',
+  '/redact': 'Redact',
+  '/protect': 'Protect',
+  '/add-page-numbers': 'Page Numbers',
+  '/sign': 'Sign',
 }
 
 /**

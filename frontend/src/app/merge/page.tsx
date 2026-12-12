@@ -458,11 +458,10 @@ export default function MergePage() {
                           className={`flex flex-col gap-2 rounded-xl border p-2.5 sm:p-3 bg-surface ${invalid ? 'border-danger' : 'border-border'}`}
                         >
                           <div className="flex items-center gap-2 min-w-0">
-                            <button
-                              type="button"
+                            <PreviewTriggerButton
                               onClick={() => fileIndex >= 0 && openFileZoom(fileIndex)}
-                              title="Click to zoom first page"
-                              className="group relative w-11 sm:w-12 shrink-0 aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden cursor-pointer"
+                              aria-label={`Zoom first page of ${file?.name ?? 'block'}`}
+                              className="relative w-11 sm:w-12 shrink-0 aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden"
                             >
                               {url ? (
                                 <>
@@ -470,7 +469,7 @@ export default function MergePage() {
                                     source={url}
                                     title={`${file?.name ?? 'block'} first page`}
                                   />
-                                  <span className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
+                                  <span className={PREVIEW_ZOOM_OVERLAY_CLASS}>
                                     <span className="p-1.5 rounded-full bg-accent/90 text-accent-foreground shadow-lg">
                                       <ZoomIn className="h-3.5 w-3.5" />
                                     </span>
@@ -481,7 +480,7 @@ export default function MergePage() {
                                   <FileText className="h-5 w-5" />
                                 </span>
                               )}
-                            </button>
+                            </PreviewTriggerButton>
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-2 min-w-0">
                                 <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
@@ -622,11 +621,10 @@ export default function MergePage() {
                             className="flex flex-col gap-2 rounded-xl border border-border p-2.5 sm:p-3 bg-surface"
                           >
                             <div className="flex items-center gap-2 min-w-0">
-                              <button
-                                type="button"
+                              <PreviewTriggerButton
                                 onClick={() => openFileZoom(index)}
-                                title="Click to zoom first page"
-                                className="group relative w-11 sm:w-12 shrink-0 aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden cursor-pointer"
+                                aria-label={`Zoom first page of ${file.name}`}
+                                className="relative w-11 sm:w-12 shrink-0 aspect-[3/4] rounded-lg border border-card-border bg-background overflow-hidden"
                               >
                                 {url ? (
                                   <>
@@ -634,7 +632,7 @@ export default function MergePage() {
                                       source={url}
                                       title={`${file.name} first page`}
                                     />
-                                    <span className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
+                                    <span className={PREVIEW_ZOOM_OVERLAY_CLASS}>
                                       <span className="p-1.5 rounded-full bg-accent/90 text-accent-foreground shadow-lg">
                                         <ZoomIn className="h-3.5 w-3.5" />
                                       </span>
@@ -645,7 +643,7 @@ export default function MergePage() {
                                     <FileText className="h-5 w-5" />
                                   </span>
                                 )}
-                              </button>
+                              </PreviewTriggerButton>
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-2 min-w-0">
                                   <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: color }} />

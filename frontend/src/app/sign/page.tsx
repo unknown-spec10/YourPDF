@@ -329,8 +329,9 @@ function DrawStudio({
               key={w}
               type="button"
               onClick={() => setBrush(w)}
+              aria-label={`${w} px pen`}
               aria-pressed={brush === w}
-              className={`flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+              className={`flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 brush === w ? 'border-accent bg-accent-subtle' : 'border-border bg-surface hover:bg-surface-2'
               }`}
               title={`${w} px pen`}
@@ -608,6 +609,7 @@ function UploadStudio({
         <button
           type="button"
           role="switch"
+          aria-label="Remove white background"
           aria-checked={removeWhite}
           onClick={() => toggleWhite(!removeWhite)}
           className={`relative h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${

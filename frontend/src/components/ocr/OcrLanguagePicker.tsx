@@ -114,7 +114,7 @@ export default function OcrLanguagePicker({
                     type="button"
                     aria-label={`Remove ${label}`}
                     onClick={() => removeLanguage(code)}
-                    className="rounded p-0.5 text-accent/80 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    className="rounded p-0.5 text-accent-text hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                   >
                     <X className="h-3 w-3" />
                   </button>

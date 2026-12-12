@@ -79,7 +79,7 @@ function collectTsxFiles(dir: string): string[] {
 }
 
 const TINTED_BG_RE = /\bbg-accent(?:\/(?:10|15|20)|-subtle)\b/
-const RAW_TEXT_ACCENT_RE = /(?:^|[\s'"`:-])(?:hover:)?text-accent(?![-\w])/
+const RAW_TEXT_ACCENT_RE = /(?:^|[\s'"`:-])(?:hover:)?text-accent(?:\/\d+)?(?![-\w])/
 
 describe('accent-text semantic token', () => {
   const css = readFileSync(GLOBALS_CSS, 'utf8')
@@ -140,8 +140,18 @@ describe('accent-text semantic token', () => {
     const offenders: string[] = []
     for (const file of collectTsxFiles(SRC_DIR)) {
       const lines = readFileSync(file, 'utf8').split('\n')
+      // A tinted background inherits to descendants: track it by indentation so a
+      // raw text-accent on a nested child (e.g. the ✕ inside a tinted chip) is
+      // caught even when the bg class sits on an ancestor line. Dedent clears it.
+      let tintIndent: number | null = null
       lines.forEach((line, index) => {
-        if (TINTED_BG_RE.test(line) && RAW_TEXT_ACCENT_RE.test(line)) {
+        const indent = line.match(/^\s*/)?.[0].length ?? 0
+        if (TINTED_BG_RE.test(line)) {
+          tintIndent = indent
+        } else if (tintIndent !== null && line.trim() !== '' && indent <= tintIndent) {
+          tintIndent = null
+        }
+        if (tintIndent !== null && RAW_TEXT_ACCENT_RE.test(line)) {
           offenders.push(`${file.slice(SRC_DIR.length + 1)}:${index + 1}`)
         }
       })

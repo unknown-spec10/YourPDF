@@ -48,7 +48,12 @@ from app.tasks import (
 )
 from app.tasks.pdf.markdown.warnings import notice_for
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
-from app.tasks.pdf.ocr_languages import validate_ocr_language
+from app.tasks.pdf.ocr_languages import (
+    list_ocr_languages_payload,
+    validate_ocr_language,
+    validate_ocr_mode,
+    validate_ocr_output_format,
+)
 from app.tasks.pdf.redact.pii import parse_hex_color
 from app.tasks.pdf.redact.spec import parse_categories, parse_redactions
 from app.tasks.pdf.web_to_pdf import presets as web_presets
@@ -591,7 +596,7 @@ def docx_to_pdf(
 
 
 @router.post("/protect")
-async def protect_pdf(
+def protect_pdf(
     file: UploadFile = File(...),
     password: str = Form(...)
 ):
@@ -600,7 +605,7 @@ async def protect_pdf(
     if not password:
         raise InvalidRequest("Password is required.")
 
-    data = await file.read()
+    data = file.file.read()
 
     try:
         result = protect_pdf_bytes(data, password)
@@ -617,7 +622,7 @@ async def protect_pdf(
 
 
 @router.post("/unlock")
-async def unlock_pdf(
+def unlock_pdf(
     request: Request,
     file: UploadFile = File(...),
     # Optional: restriction-only files (owner password, no open password) open with an
@@ -636,7 +641,7 @@ async def unlock_pdf(
             status_code=429,
         )
 
-    data = await file.read()
+    data = file.file.read()
 
     try:
         result = unlock_pdf_bytes(data, password)
@@ -658,22 +663,33 @@ async def unlock_pdf(
 @router.post("/rotate")
 def rotate_pdf(
     file: UploadFile = File(...),
-    rotation: float = Form(...)
+    rotation: float | None = Form(None),
+    page_rotations: str | None = Form(None),
 ):
     validate_pdf_upload(file)
 
-    # FastAPI's float parser accepts 'nan'/'inf', and `abs(nan) > 360` is False, so NaN
-    # used to reach pypdf and surface as a 500 ("cannot convert float NaN to integer").
-    if rotation != rotation or rotation in (float("inf"), float("-inf")):
-        raise InvalidRequest("Rotation angle must be a finite number.")
-    if rotation == 0:
-        raise InvalidRequest("Rotation angle must be non-zero.")
-    if abs(rotation) > 360:
-        raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees, excluding 0.")
+    has_page_rotations = bool(page_rotations and page_rotations.strip())
+    if rotation is None and not has_page_rotations:
+        raise InvalidRequest("Provide a rotation angle or per-page rotations.")
+
+    if rotation is not None:
+        # FastAPI's float parser accepts 'nan'/'inf', and `abs(nan) > 360` is False, so NaN
+        # used to reach pypdf and surface as a 500 ("cannot convert float NaN to integer").
+        if rotation != rotation or rotation in (float("inf"), float("-inf")):
+            raise InvalidRequest("Rotation angle must be a finite number.")
+        if abs(rotation) > 360:
+            raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees, excluding 0.")
+        if rotation == 0 or rotation % 360 == 0:
+            raise InvalidRequest("Rotation angle must be non-zero (360° and -360° are no-ops).")
 
     relative_path = save_upload_file(file, ".pdf")
 
-    artifact = rotate_pdf_task(relative_path, rotation, original_filename=file.filename)
+    artifact = rotate_pdf_task(
+        relative_path,
+        rotation,
+        original_filename=file.filename,
+        page_rotations=page_rotations,
+    )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
@@ -962,6 +978,11 @@ def sign_pdf(
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
+@router.get("/ocr/languages")
+def get_ocr_languages():
+    return list_ocr_languages_payload()
+
+
 @router.post("/ocr")
 def ocr_pdf(
     file: UploadFile = File(...),
@@ -972,15 +993,32 @@ def ocr_pdf(
     remove_shadows: str | None = Form(None),
     only_scanned_pages: str | None = Form(None),
     dpi: str | None = Form(None),
+    ocr_mode: str | None = Form(None),
+    auto_rotate: str | None = Form(None),
+    output_format: str | None = Form(None),
 ):
     language = validate_ocr_language(language)
+    resolved_ocr_mode = validate_ocr_mode(ocr_mode)
+    resolved_auto_rotate = parse_bool(auto_rotate, "auto_rotate", False)
+    resolved_output_format = validate_ocr_output_format(output_format)
     preprocess_scans = parse_bool(preprocess, "preprocess", False)
     validate_pdf_upload(file)
+
+    ocr_kwargs: dict[str, object] = {}
+    if resolved_ocr_mode != "skip":
+        ocr_kwargs["ocr_mode"] = resolved_ocr_mode
+    if resolved_auto_rotate:
+        ocr_kwargs["auto_rotate"] = resolved_auto_rotate
+    if resolved_output_format != "pdf":
+        ocr_kwargs["output_format"] = resolved_output_format
 
     relative_path = save_upload_file(file, ".pdf")
     if not preprocess_scans:
         artifact = ocr_pdf_task(
-            relative_path, language, original_filename=file.filename
+            relative_path,
+            language,
+            original_filename=file.filename,
+            **ocr_kwargs,
         )
         return file_response(artifact)
 
@@ -996,6 +1034,7 @@ def ocr_pdf(
         language,
         original_filename=file.filename,
         options=cleanup_options,
+        **ocr_kwargs,
     )
     headers = {}
     if result.cleanup_applied:

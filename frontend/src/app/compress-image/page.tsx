@@ -2,11 +2,10 @@
 
 import { useState } from 'react'
 import { Image as ImageIcon } from 'lucide-react'
-import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
-import { ScrollableRegion } from '@/components/tool/PreviewPane'
+import ImageResultCompare from '@/components/compare/ImageResultCompare'
+import ImageSourcePreview from '@/components/tool/ImageSourcePreview'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
@@ -19,7 +18,6 @@ const compressImageSubmitter = ({ file, quality }: CompressImageArgs) =>
 export default function CompressImagePage() {
   const [file, setFile] = useState<File | null>(null)
   const [qualityPreset, setQualityPreset] = useState<'low' | 'medium' | 'high'>('medium')
-  const imgSrc = useObjectUrl(file)
 
   const job = useFileJob<CompressImageArgs>(compressImageSubmitter)
 
@@ -64,15 +62,11 @@ export default function CompressImagePage() {
       doneBody="Your compressed image is ready. Preview it below, then download."
       downloadLabel="Download image"
       doneCompare={
-        file && job.resultBlob ? (
-          <ImageBeforeAfter
-            beforeFile={file}
-            afterBlob={job.resultBlob}
-            beforeLabel={`Before • ${formatBytes(file.size)}`}
-            afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
-            alt="Compressed image"
-          />
-        ) : null
+        <ImageResultCompare
+          beforeFile={file}
+          afterBlob={job.resultBlob}
+          alt="Compressed image"
+        />
       }
       errorTitle="Processing failed"
       settings={
@@ -117,26 +111,7 @@ export default function CompressImagePage() {
       preview={{
         title: 'Source preview',
         aside: file ? `${formatBytes(file.size)}` : undefined,
-        children: (
-          <ScrollableRegion
-            variant="image"
-            aria-label="Source image preview"
-            className="flex items-center justify-center bg-background rounded-lg border border-border"
-          >
-            {imgSrc ? (
-              <img
-                src={imgSrc}
-                alt="Source image preview"
-                className="max-h-[50vh] lg:max-h-[66vh] w-auto max-w-full object-contain select-none"
-              />
-            ) : (
-              <div className="flex flex-col items-center text-xs text-muted p-6">
-                <ImageIcon className="h-7 w-7 text-muted/40 mb-2" />
-                <span>Loading preview…</span>
-              </div>
-            )}
-          </ScrollableRegion>
-        ),
+        children: <ImageSourcePreview file={file} />,
       }}
     />
   )

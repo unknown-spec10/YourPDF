@@ -2,14 +2,12 @@
 
 import { useState } from 'react'
 import { RotateCw, RotateCcw } from 'lucide-react'
-import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
+import ImageResultCompare from '@/components/compare/ImageResultCompare'
+import ImageSourcePreview from '@/components/tool/ImageSourcePreview'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
-import { formatBytes } from '@/lib/format'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
-import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 type RotateImageArgs = { file: File; angle: number }
 
@@ -18,12 +16,9 @@ const rotateImageSubmitter = ({ file, angle }: RotateImageArgs) =>
 
 export default function RotateImagePage() {
   const [file, setFile] = useState<File | null>(null)
-  const imgSrc = useObjectUrl(file)
   const [angle, setAngle] = useState<0 | 90 | 180 | 270>(0)
 
   const job = useFileJob<RotateImageArgs>(rotateImageSubmitter)
-
-  // Object URL preview
 
   const handleRotateLeft = () => {
     setAngle((prev) => {
@@ -77,15 +72,11 @@ export default function RotateImagePage() {
       doneBody="Your rotated image is ready. Preview it below, then download."
       downloadLabel="Download image"
       doneCompare={
-        file && job.resultBlob ? (
-          <ImageBeforeAfter
-            beforeFile={file}
-            afterBlob={job.resultBlob}
-            beforeLabel={`Before • ${formatBytes(file.size)}`}
-            afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
-            alt="Rotated image"
-          />
-        ) : null
+        <ImageResultCompare
+          beforeFile={file}
+          afterBlob={job.resultBlob}
+          alt="Rotated image"
+        />
       }
       errorTitle="Processing failed"
       settings={
@@ -122,20 +113,13 @@ export default function RotateImagePage() {
         title: 'Live preview',
         aside: `${angle}°`,
         children: (
-          <ScrollableRegion
-            variant="image"
-            aria-label="Rotated image preview"
-            className="flex items-center justify-center bg-background rounded-lg border border-border p-4"
-          >
-            {imgSrc ? (
-              <img
-                src={imgSrc}
-                style={{ transform: `rotate(${angle}deg)` }}
-                alt="Rotation preview"
-                className="max-h-[44vh] lg:max-h-[58vh] max-w-full object-contain transition-transform duration-300 ease-out select-none rounded-md shadow-sm"
-              />
-            ) : null}
-          </ScrollableRegion>
+          <ImageSourcePreview
+            file={file}
+            ariaLabel="Rotated image preview"
+            alt="Rotation preview"
+            imgStyle={{ transform: `rotate(${angle}deg)` }}
+            imgClassName="transition-transform duration-300 ease-out rounded-md shadow-sm"
+          />
         ),
       }}
     />

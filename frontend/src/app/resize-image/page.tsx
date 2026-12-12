@@ -1,16 +1,14 @@
 'use client'
 
 import { useState } from 'react'
-import { Maximize, Image as ImageIcon } from 'lucide-react'
-import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
+import { Maximize } from 'lucide-react'
+import ImageResultCompare from '@/components/compare/ImageResultCompare'
+import ImageSourcePreview from '@/components/tool/ImageSourcePreview'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
-import { formatBytes } from '@/lib/format'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
 import { MAX_IMAGE_DIMENSION } from '@/lib/limits'
-import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 type ResizeImageArgs = { file: File; mode: 'pixels' | 'percentage'; width: string; height: string; maintain_aspect: boolean; percentage: number }
 
@@ -36,7 +34,6 @@ export default function ResizeImagePage() {
 
   // Percentage parameters
   const [percentage, setPercentage] = useState<number>(50)
-  const imgSrc = useObjectUrl(file)
 
   const job = useFileJob<ResizeImageArgs>(resizeImageSubmitter)
 
@@ -87,15 +84,11 @@ export default function ResizeImagePage() {
       doneBody="Your resized image is ready. Preview it below, then download."
       downloadLabel="Download image"
       doneCompare={
-        file && job.resultBlob ? (
-          <ImageBeforeAfter
-            beforeFile={file}
-            afterBlob={job.resultBlob}
-            beforeLabel={`Before • ${formatBytes(file.size)}`}
-            afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
-            alt="Resized image"
-          />
-        ) : null
+        <ImageResultCompare
+          beforeFile={file}
+          afterBlob={job.resultBlob}
+          alt="Resized image"
+        />
       }
       errorTitle="Processing failed"
       settings={
@@ -213,26 +206,7 @@ export default function ResizeImagePage() {
       preview={{
         title: 'Source preview',
         aside: mode === 'percentage' ? `${percentage}%` : `${width || 'auto'} × ${height || 'auto'}`,
-        children: (
-          <ScrollableRegion
-            variant="image"
-            aria-label="Source image preview"
-            className="flex items-center justify-center bg-background rounded-lg border border-border"
-          >
-            {imgSrc ? (
-              <img
-                src={imgSrc}
-                alt="Source image preview"
-                className="max-h-[50vh] lg:max-h-[66vh] w-auto max-w-full object-contain select-none"
-              />
-            ) : (
-              <div className="flex flex-col items-center text-xs text-muted p-6">
-                <ImageIcon className="h-7 w-7 text-muted/40 mb-2" />
-                <span>Loading preview…</span>
-              </div>
-            )}
-          </ScrollableRegion>
-        ),
+        children: <ImageSourcePreview file={file} />,
       }}
     />
   )

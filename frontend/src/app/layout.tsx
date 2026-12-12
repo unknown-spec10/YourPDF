@@ -32,7 +32,10 @@ const geistMono = localFont({
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
-  title: "YourPDF — Free & Private PDF, Image and Office Tools",
+  title: {
+    default: "YourPDF — Free & Private PDF, Image and Office Tools",
+    template: "%s | YourPDF",
+  },
   description: "A production-grade, privacy-first, open-source PDF processing platform. All processing runs server-side, and files are hard-deleted immediately after processing.",
   applicationName: "YourPDF",
   // The light lockup on brand cream doubles as the social card.
@@ -88,6 +91,12 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-screen flex flex-col bg-background text-foreground transition-colors duration-200 relative">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-lg focus:bg-accent focus:px-4 focus:py-2.5 focus:text-sm focus:font-semibold focus:text-accent-foreground focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background"
+        >
+          Skip to main content
+        </a>
         <Providers>
           <RefreshOnHistoryNavigation />
           {/* Floating Ambient Mesh */}
@@ -96,7 +105,7 @@ export default function RootLayout({
             <div className="absolute right-[-8%] bottom-[-15%] h-[46rem] w-[46rem] rounded-full bg-accent/[0.05] blur-[150px] animate-orb-2" />
           </div>
           <Navbar />
-          <main className="flex-1 flex flex-col w-full relative z-10">
+          <main id="main-content" tabIndex={-1} className="flex-1 flex flex-col w-full relative z-10 focus:outline-none">
             {children}
           </main>
           <Footer />

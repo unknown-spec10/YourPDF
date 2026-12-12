@@ -32,7 +32,7 @@ ARG NEXT_PUBLIC_IAP_ENABLED=""
 ENV NEXT_PUBLIC_IAP_ENABLED=${NEXT_PUBLIC_IAP_ENABLED}
 # Fail the build, not the deploy, if the export is missing or incomplete. `frontend/out` is
 # git-ignored, so a container built without this step would serve an API with no UI.
-RUN npm run build && test -f out/index.html && test -d out/_next
+RUN npm run build && test -f out/index.html && test -d out/_next && node scripts/precompress-out.mjs out
 
 # ---------------------------------------------------------------------------
 # Stage 2: runtime
@@ -62,18 +62,19 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # found" while every Word path still works. fonts-liberation supplies the font the image
 # watermark loads by name; DejaVu covers LibreOffice's own rendering. WeasyPrint needs
 # Pango/Cairo, gdk-pixbuf for images, and the Noto text/mono fonts (fonts-noto-core includes
-# Devanagari and Bengali). Tesseract language packs add Hindi and Bengali OCR.
+# Devanagari and Bengali). TESSERACT_LANGS installs a curated tessdata_fast bundle covering
+# Latin, Cyrillic, Arabic, CJK, and Indic scripts; self-hosters can override it at build time.
 #
 # `qpdf` is deliberately absent: nothing shells out to the CLI, and pikepdf (ocrmypdf's engine)
 # bundles libqpdf. ocrmypdf's error text mentions `qpdf --decrypt` as advice to a human, not as
 # a dependency.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+ARG TESSERACT_LANGS="eng deu fra spa ita por nld pol ces rus ukr ara fas heb tur hin ben tam tel mar guj jpn kor chi_sim chi_tra vie tha ind"
+RUN TESS_PKGS=$(for lang in $TESSERACT_LANGS; do printf 'tesseract-ocr-%s ' "$(printf '%s' "$lang" | tr '_' '-')"; done) \
+    && apt-get update && apt-get install -y --no-install-recommends \
       ghostscript \
       poppler-utils \
       tesseract-ocr \
-      tesseract-ocr-eng \
-      tesseract-ocr-hin \
-      tesseract-ocr-ben \
+      $TESS_PKGS \
       libreoffice-writer-nogui \
       libreoffice-impress-nogui \
       fonts-liberation \
@@ -91,17 +92,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
     && fc-cache -f \
     # Documentation, the clip-art gallery, the document templates and the second copy of the
-    # LibreOffice registry are never read by a headless conversion. OSD data (11 MB) is only used
-    # for automatic page-rotation detection, which this app never asks for - verified by running
-    # the full smoke suite after removing each of these.
+    # LibreOffice registry are never read by a headless conversion. OSD data (osd.traineddata)
+    # is deliberately retained so ocrmypdf --rotate-pages works offline.
     && rm -rf /usr/share/doc/* /usr/share/man/* \
               /usr/lib/libreoffice/share/gallery /usr/lib/libreoffice/share/template \
               /usr/share/libreoffice \
-              /usr/share/tesseract-ocr/*/tessdata/osd.traineddata \
     && rm -rf /var/lib/apt/lists/*
 
-# The Linux-resolved lock: the Windows-era lock pinned pikepdf 10.7.3, which ocrmypdf 17 refuses
-# (it needs >=10.15). This one was generated on this base image with ocrmypdf installed.
+# The Linux-resolved lock generated on this base image with ocrmypdf installed.
 COPY backend/requirements-image.lock /tmp/requirements.lock
 #
 # One RUN on purpose: deleting or rewriting files in a *later* layer does not shrink the image —
@@ -121,11 +119,33 @@ RUN pip install --no-cache-dir -r /tmp/requirements.lock \
     && rm -rf /usr/local/lib/python3.12/site-packages/pip \
               /usr/local/lib/python3.12/site-packages/pip-*.dist-info
 
-# One LibreOffice profile per invocation. A killed soffice leaves the shared profile locked, and
-# at concurrency 1 that means every later Office job fails until the instance is recycled.
-RUN printf '#!/bin/sh\nexec /usr/lib/libreoffice/program/soffice -env:UserInstallation=file:///tmp/lo-$$ "$@"\n' \
-      > /usr/local/bin/soffice \
-    && chmod +x /usr/local/bin/soffice
+# One hardened LibreOffice profile per invocation. A killed soffice leaves a shared profile
+# locked, and at concurrency 1 that means every later Office job fails until the instance is
+# recycled. Seeding a locked registrymodifications.xcu disables automatic external link updates
+# and macro execution even if soffice is invoked directly without the Python helper. When the
+# caller already passes -env:UserInstallation=, delegate directly; otherwise create a temp
+# profile (under $TMPDIR) and remove it on exit so /tmp does not fill up. The trap cannot run
+# under SIGKILL (the subprocess-timeout path), so profiles orphaned that way are reaped by
+# prune_tmp() in web/serve.py at instance startup.
+COPY web/libreoffice-registrymodifications.xcu /etc/libreoffice/hardened-registrymodifications.xcu
+RUN cat <<'EOF' > /usr/local/bin/soffice && chmod +x /usr/local/bin/soffice
+#!/bin/sh
+set -eu
+for arg in "$@"; do
+  case "$arg" in
+    -env:UserInstallation=*)
+      exec /usr/lib/libreoffice/program/soffice "$@"
+      ;;
+  esac
+done
+profile=$(mktemp -d "${TMPDIR:-/tmp}/lo-XXXXXX") || exit 1
+trap 'rm -rf "$profile"' EXIT INT TERM
+mkdir -p "$profile/user"
+cp /etc/libreoffice/hardened-registrymodifications.xcu "$profile/user/registrymodifications.xcu"
+/usr/lib/libreoffice/program/soffice "-env:UserInstallation=file://$profile" "$@"
+status=$?
+exit "$status"
+EOF
 
 WORKDIR /app
 COPY backend/ /app/backend/

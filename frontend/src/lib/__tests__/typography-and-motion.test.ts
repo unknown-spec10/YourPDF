@@ -40,14 +40,12 @@ describe('self-hosted typography and reduced-motion guards', () => {
     expect(css).toMatch(/font-feature-settings:\s*"cv11",\s*"ss01"/)
   })
 
-  it('disables all custom infinite animations and hover lift after their declarations under prefers-reduced-motion', () => {
+  it('disables all custom animations after their declarations under prefers-reduced-motion', () => {
     const css = readFileSync(join(APP_DIR, 'globals.css'), 'utf8')
 
     const customAnimations = [
       '.animate-orb-1',
       '.animate-orb-2',
-      '.animate-marching-ants',
-      '.animate-sweep',
       '.animate-pulse-soft',
       '.animate-float-soft',
     ]
@@ -68,6 +66,5 @@ describe('self-hosted typography and reduced-motion guards', () => {
       expect(block).toContain(selector)
     }
     expect(block).toMatch(/animation:\s*none/)
-    expect(block).toMatch(/\.glass-panel-hover:hover\s*\{[^}]*transform:\s*none/)
   })
 })

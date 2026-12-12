@@ -39,41 +39,48 @@ def _page_number(text: str) -> int:
     return int(value)
 
 
-def _expand_page_spec(
+def _parse_page_range_spec(
     pages: str,
     total_pages: int,
     *,
-    max_pages: int | None,
-    over_cap_detail: str,
-    reject_leading_dash: bool,
-    empty_detail: str,
-    context_suffix: str = "",
+    file_index: int | None = None,
+    allow_open_start: bool = False,
+    max_pages: int | None = None,
+    over_cap_detail: str = "",
+    empty_detail: str | None = None,
 ) -> list[int]:
-    """Validate and expand a 1-based page specification into zero-based indices.
+    """Parse a 1-based page-range specification into zero-based page indices.
 
-    Enforces ``MAX_PAGES_SPEC_CHARS`` upfront before splitting and checks
-    ``max_pages`` incrementally before appending any page or range so abusive
-    inputs are rejected in O(1) memory and never allocate past the budget.
-    ``max_pages=None`` disables the page-count cap (used when
+    Shared core for ``parse_page_selection``, ``_parse_merge_pages_spec``, and
+    ``_parse_watermark_pages``. Enforces ``MAX_PAGES_SPEC_CHARS`` upfront before
+    splitting and checks ``max_pages`` incrementally before appending any page
+    or range so abusive inputs are rejected in O(1) memory and never allocate
+    past the budget. ``max_pages=None`` disables the page-count cap (used when
     ``source_page_cap() == 0``); ``max_pages=0`` means zero remaining budget.
     """
+    context = f" for file index {file_index}" if file_index is not None else ""
     if not isinstance(pages, str):
         raise InvalidRequest(
             status_code=400,
-            detail=f"Invalid pages specification{context_suffix}: "
+            detail=f"Invalid pages specification{context}: "
             "must be a string like '1-3, 5' or 'all'.",
         )
     if len(pages) > MAX_PAGES_SPEC_CHARS:
         raise InvalidRequest(
             status_code=400,
-            detail=f"Invalid pages specification{context_suffix}: "
+            detail=f"Invalid pages specification{context}: "
             f"input is too long (the limit is {MAX_PAGES_SPEC_CHARS} characters).",
         )
     s = pages.strip()
     if not s:
+        empty_msg = (
+            empty_detail
+            if empty_detail is not None
+            else "no pages selected. Expected formats like '1-3', '5', '3-' or 'all'."
+        )
         raise InvalidRequest(
             status_code=400,
-            detail=empty_detail,
+            detail=f"Invalid pages specification{context}: {empty_msg}",
         )
     if s.lower() == "all":
         if max_pages is not None and total_pages > max_pages:
@@ -85,14 +92,13 @@ def _expand_page_spec(
         part = part.strip()
         if not part:
             continue
-        is_range = "-" in part and (not reject_leading_dash or not part.startswith("-"))
+        is_range = "-" in part and (allow_open_start or not part.startswith("-"))
         if is_range:
             if part.count("-") != 1:
                 raise InvalidRequest(
                     status_code=400,
-                    detail=f"Invalid pages specification '{pages}'{context_suffix}: "
-                    f"could not parse range '{part}'. "
-                    "Expected formats like '1-3', '5', '3-' or 'all'.",
+                    detail=f"Invalid pages specification '{pages}'{context}: could not parse range "
+                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
                 )
             start_str, end_str = part.split("-", 1)
             start_str = start_str.strip()
@@ -100,9 +106,8 @@ def _expand_page_spec(
             if not start_str and not end_str:
                 raise InvalidRequest(
                     status_code=400,
-                    detail=f"Invalid pages specification '{pages}'{context_suffix}: "
-                    f"could not parse range '{part}'. "
-                    "Expected formats like '1-3', '5', '3-' or 'all'.",
+                    detail=f"Invalid pages specification '{pages}'{context}: could not parse range "
+                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
                 )
             try:
                 start = 1 if not start_str else _page_number(start_str)
@@ -110,28 +115,25 @@ def _expand_page_spec(
             except ValueError:
                 raise InvalidRequest(
                     status_code=400,
-                    detail=f"Invalid pages specification '{pages}'{context_suffix}: "
-                    f"could not parse range '{part}'. "
-                    "Expected formats like '1-3', '5', '3-' or 'all'.",
+                    detail=f"Invalid pages specification '{pages}'{context}: could not parse range "
+                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
                 )
             if start < 1 or end < 1:
                 raise InvalidRequest(
                     status_code=400,
-                    detail=f"Invalid pages specification '{pages}'{context_suffix}: "
-                    "page numbers must be >= 1.",
+                    detail=f"Invalid pages specification '{pages}'{context}: page numbers must be >= 1.",
                 )
             if start > end:
                 raise InvalidRequest(
                     status_code=400,
-                    detail=f"Invalid pages specification '{pages}'{context_suffix}: "
-                    f"start page {start} exceeds end page {end} in range '{part}'.",
+                    detail=f"Invalid pages specification '{pages}'{context}: start page {start} exceeds "
+                    f"end page {end} in range '{part}'.",
                 )
             if end > total_pages:
                 bad_page = max(start, total_pages + 1)
                 raise InvalidRequest(
                     status_code=400,
-                    detail=f"Page {bad_page} out of range{context_suffix}: "
-                    f"file has {total_pages} pages.",
+                    detail=f"Page {bad_page} out of range{context}: file has {total_pages} pages.",
                 )
             range_len = end - start + 1
             if max_pages is not None and len(result) + range_len > max_pages:
@@ -143,21 +145,18 @@ def _expand_page_spec(
             except ValueError:
                 raise InvalidRequest(
                     status_code=400,
-                    detail=f"Invalid pages specification '{pages}'{context_suffix}: "
-                    f"could not parse '{part}'. "
+                    detail=f"Invalid pages specification '{pages}'{context}: could not parse '{part}'. "
                     "Expected formats like '1-3', '5', '3-' or 'all'.",
                 )
             if p < 1:
                 raise InvalidRequest(
                     status_code=400,
-                    detail=f"Invalid pages specification '{pages}'{context_suffix}: "
-                    "page numbers must be >= 1.",
+                    detail=f"Invalid pages specification '{pages}'{context}: page numbers must be >= 1.",
                 )
             if p > total_pages:
                 raise InvalidRequest(
                     status_code=400,
-                    detail=f"Page {p} out of range{context_suffix}: "
-                    f"file has {total_pages} pages.",
+                    detail=f"Page {p} out of range{context}: file has {total_pages} pages.",
                 )
             if max_pages is not None and len(result) + 1 > max_pages:
                 raise InvalidRequest(status_code=400, detail=over_cap_detail)
@@ -165,8 +164,8 @@ def _expand_page_spec(
     if not result:
         raise InvalidRequest(
             status_code=400,
-            detail=f"Invalid pages specification '{pages}'{context_suffix}: "
-            "no pages selected. Expected formats like '1-3', '5', '3-' or 'all'.",
+            detail=f"Invalid pages specification '{pages}'{context}: no pages selected. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
         )
     return result
 
@@ -183,18 +182,14 @@ def parse_page_selection(pages: str, total_pages: int) -> list[int]:
     actionable detail rather than leaking a bare ``ValueError``.
     """
     cap = source_page_cap()
-    return _expand_page_spec(
+    return _parse_page_range_spec(
         pages,
         total_pages,
+        allow_open_start=False,
         max_pages=cap if cap > 0 else None,
         over_cap_detail=(
             f"This selection exceeds the limit of {cap} pages per request "
             f"(the limit is {cap})."
-        ),
-        reject_leading_dash=True,
-        empty_detail=(
-            "Invalid pages specification: no pages selected. "
-            "Expected formats like '1-3', '5', '3-' or 'all'."
         ),
     )
 
@@ -295,21 +290,18 @@ def _parse_merge_pages_spec(
     exceeding ``max_pages``.
     """
     limit_display = max(max_pages, MAX_MERGE_PLAN_PAGES)
-    return _expand_page_spec(
+    return _parse_page_range_spec(
         pages_spec,
         total_pages,
+        file_index=file_index,
+        allow_open_start=True,
         max_pages=max_pages,
         over_cap_detail=(
             f"This merge plan would produce more than {limit_display} pages "
             f"(the limit is {limit_display}) and was refused. "
             "Fewer blocks or narrower page ranges will fit."
         ),
-        reject_leading_dash=False,
-        empty_detail=(
-            f"Invalid pages specification for file index {file_index}: "
-            "pages string must not be empty."
-        ),
-        context_suffix=f" for file index {file_index}",
+        empty_detail="pages string must not be empty.",
     )
 
 
@@ -322,17 +314,13 @@ def _parse_watermark_pages(pages: str, total_pages: int) -> list[int]:
     or page numbers beyond ``total_pages``.
     """
     cap = source_page_cap()
-    return _expand_page_spec(
+    return _parse_page_range_spec(
         pages,
         total_pages,
+        allow_open_start=True,
         max_pages=cap if cap > 0 else None,
         over_cap_detail=(
             f"This selection exceeds the limit of {cap} pages per request "
             f"(the limit is {cap})."
-        ),
-        reject_leading_dash=False,
-        empty_detail=(
-            "Invalid pages specification: no pages selected. "
-            "Expected formats like '1-3', '5', '3-' or 'all'."
         ),
     )

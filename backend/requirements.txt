@@ -25,8 +25,7 @@ nh3>=0.2.18,<0.3
 markdown-it-py>=3,<4
 mdit-py-plugins>=0.4,<0.5
 linkify-it-py>=2,<3  # required by MarkdownIt("gfm-like")
-# OCR driver. Not in the Windows-era lock because the desktop build ran the bundled CLI; the
-# container installs this and shells out to the console script it provides.
+# OCR driver. Installed in the container and invoked via `python -m ocrmypdf`.
 ocrmypdf>=17.0,<18
 
 # HTTP client for `web/tests/smoke_endpoints.py`, which runs *inside* the container as the
@@ -40,6 +39,10 @@ reportlab>=4.2.0
 # Word & PowerPoint utilities
 python-docx>=1.1.2
 python-pptx>=0.6.23
+# Direct use by the Office upload gate's OOXML XML parsing. Currently a transitive
+# dependency of ocrmypdf, but validation imports it itself, so keep the pin explicit
+# (same reasoning as pymupdf/numpy/opencv above); the lock pins the exact version.
+lxml>=5.0,<7
 resvg-py>=0.5.0
 
 # Test-only dependencies live in `requirements-dev.txt` so they stay out of the image.

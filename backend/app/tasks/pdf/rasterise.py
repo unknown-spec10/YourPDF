@@ -172,7 +172,7 @@ def rasterise_pdf_to_images(
 
 
 def pdf_to_images_task(
-    file_path: str, img_format: str, dpi: int, original_filename: str = None, pages: str = "all"
+    file_path: str, img_format: str, dpi: int, original_filename: str | None = None, pages: str = "all"
 ) -> tuple[bytes, str]:
     """Rasterize PDF pages; single page returns an image, otherwise a ZIP.
 
@@ -213,7 +213,7 @@ def pdf_to_images_task(
     finally:
         cleanup_paths(file_path)
 
-def images_to_pdf_task(file_paths: list[str], original_filename: str = None) -> tuple[bytes, str]:
+def images_to_pdf_task(file_paths: list[str], original_filename: str | None = None) -> tuple[bytes, str]:
     """Compile images into a single PDF and return the bytes."""
     logger.info(f"Starting Images to PDF task for files: {file_paths}")
 

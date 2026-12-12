@@ -5,6 +5,7 @@ import {
   formatPagesToSpec,
   mergeAdjacentRanges,
   parseMaxSizeKb,
+  sliceGroupedPagesWindow,
   splitRangeAtPage,
   validateCustomRanges,
 } from '../splitUtils'
@@ -71,5 +72,96 @@ describe('splitUtils', () => {
     expect(parseMaxSizeKb('1.5', 'MB')).toEqual({ valid: true, error: null, kb: 1536 })
     expect(parseMaxSizeKb('5', 'KB').valid).toBe(false)
     expect(parseMaxSizeKb('25', 'MB').valid).toBe(false)
+  })
+
+  it('slices grouped page lists into bounded windows and clamps out-of-range indices', () => {
+    const groups = [
+      { id: 'r1', from: 1, to: 5, pages: [1, 2, 3, 4, 5] },
+      { id: 'r2', from: 6, to: 14, pages: [6, 7, 8, 9, 10, 11, 12, 13, 14] },
+      { id: 'r3', from: 15, to: 16, pages: [15, 16] },
+    ]
+
+    const first = sliceGroupedPagesWindow(groups, 0, 12)
+    expect(first.totalItems).toBe(16)
+    expect(first.totalWindows).toBe(2)
+    expect(first.safeWindow).toBe(0)
+    expect(first.windowStart).toBe(1)
+    expect(first.windowEnd).toBe(12)
+    expect(first.firstVisiblePage).toBe(1)
+    expect(first.lastVisiblePage).toBe(12)
+    expect(first.groups).toHaveLength(2)
+    expect(first.groups[0]).toMatchObject({
+      groupIndex: 0,
+      visiblePages: [1, 2, 3, 4, 5],
+      showsGroupStart: true,
+      showsGroupEnd: true,
+      hasNextVisibleAdjacent: true,
+    })
+    expect(first.groups[1]).toMatchObject({
+      groupIndex: 1,
+      visiblePages: [6, 7, 8, 9, 10, 11, 12],
+      showsGroupStart: true,
+      showsGroupEnd: false,
+      hasNextVisibleAdjacent: false,
+    })
+
+    const second = sliceGroupedPagesWindow(groups, 1, 12)
+    expect(second.safeWindow).toBe(1)
+    expect(second.windowStart).toBe(13)
+    expect(second.windowEnd).toBe(16)
+    expect(second.firstVisiblePage).toBe(13)
+    expect(second.lastVisiblePage).toBe(16)
+    expect(second.groups).toHaveLength(2)
+    expect(second.groups[0]).toMatchObject({
+      groupIndex: 1,
+      visiblePages: [13, 14],
+      showsGroupStart: false,
+      showsGroupEnd: true,
+      hasNextVisibleAdjacent: true,
+    })
+    expect(second.groups[1]).toMatchObject({
+      groupIndex: 2,
+      visiblePages: [15, 16],
+      showsGroupStart: true,
+      showsGroupEnd: true,
+      hasNextVisibleAdjacent: false,
+    })
+
+    // Clamps windowIndex above totalWindows - 1 and below 0
+    expect(sliceGroupedPagesWindow(groups, 99, 12).safeWindow).toBe(1)
+    expect(sliceGroupedPagesWindow(groups, -3, 12).safeWindow).toBe(0)
+
+    // Handles empty groups cleanly
+    expect(sliceGroupedPagesWindow([], 2, 12)).toEqual({
+      groups: [],
+      totalItems: 0,
+      totalWindows: 1,
+      safeWindow: 0,
+      windowStart: 0,
+      windowEnd: 0,
+      firstVisiblePage: 0,
+      lastVisiblePage: 0,
+    })
+  })
+
+  it('reports actual page numbers for windows over non-1-based ranges', () => {
+    const groups = [
+      {
+        id: 'r1',
+        from: 20,
+        to: 40,
+        pages: Array.from({ length: 21 }, (_, i) => 20 + i),
+      },
+    ]
+
+    const first = sliceGroupedPagesWindow(groups, 0, 12)
+    expect(first.windowStart).toBe(1)
+    expect(first.windowEnd).toBe(12)
+    expect(first.firstVisiblePage).toBe(20)
+    expect(first.lastVisiblePage).toBe(31)
+
+    const second = sliceGroupedPagesWindow(groups, 1, 12)
+    expect(second.firstVisiblePage).toBe(32)
+    expect(second.lastVisiblePage).toBe(40)
   })
 })

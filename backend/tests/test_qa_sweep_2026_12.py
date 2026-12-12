@@ -504,7 +504,7 @@ def test_standalone_ocr_falls_back_when_the_cleanup_worker_crashes(tmp_path, mon
     def fake_enhance(path, *, options, keep_input=False):
         raise RuntimeError('worker exited without a result')
 
-    def fake_ocr(input_path, language, original_filename=None, *, lossless=False):
+    def fake_ocr(input_path, language, original_filename=None, *, lossless=False, **kwargs):
         seen['input'] = input_path
         return b'%PDF-1.4 ocr', 'ocr.pdf'
 

@@ -1,8 +1,22 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { unzipSync } from 'fflate'
+import type { AsyncZippable, FlateCallback } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { useBatchJob } from '../useBatchJob'
+const zipSpy = vi.hoisted(() => ({
+  fn: vi.fn(),
+}))
+
+vi.mock('fflate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fflate')>()
+  zipSpy.fn.mockImplementation((...args: Parameters<typeof actual.zip>) => actual.zip(...args))
+  return {
+    ...actual,
+    zip: (...args: Parameters<typeof actual.zip>) => zipSpy.fn(...args),
+  }
+})
+
+import { useBatchJob, zipLevelForFilename } from '../useBatchJob'
 
 const objectUrls = new Map<string, Blob>()
 
@@ -67,7 +81,12 @@ function config(overrides: Partial<Parameters<typeof useBatchJob>[0]> = {}) {
 }
 
 describe('useBatchJob', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    const actualFflate = await vi.importActual<typeof import('fflate')>('fflate')
+    zipSpy.fn.mockReset()
+    zipSpy.fn.mockImplementation((...args: Parameters<typeof actualFflate.zip>) =>
+      actualFflate.zip(...args),
+    )
     objectUrls.clear()
     let index = 0
     URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
@@ -268,6 +287,35 @@ describe('useBatchJob', () => {
     expect(entries).toEqual(['compressed_same (1).pdf', 'compressed_same.pdf'])
   })
 
+  it('falls back to synchronous zip when async workers are unavailable', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => fileResponse('compressed_doc.pdf')))
+    // Simulate blocked/unavailable fflate workers: async zip errors every time.
+    zipSpy.fn.mockImplementation((...args: unknown[]) => {
+      const cb = args[1] as (err: Error) => void
+      cb(new Error('workers unavailable'))
+    })
+
+    const { result } = renderHook(() => useBatchJob(config()))
+    act(() => {
+      result.current.addFiles(files(2))
+    })
+    await act(async () => {
+      await result.current.start()
+    })
+    let downloaded = false
+    await act(async () => {
+      downloaded = await result.current.downloadAllZip('batch.zip')
+    })
+
+    expect(downloaded).toBe(true)
+    const zipUrls = [...objectUrls.entries()].filter(([, blob]) => blob.type === 'application/zip')
+    expect(zipUrls).toHaveLength(1)
+    const archived = new Uint8Array(await zipUrls[0][1].arrayBuffer())
+    const entries = Object.keys(unzipSync(archived)).sort()
+    expect(entries).toEqual(['compressed_doc (1).pdf', 'compressed_doc.pdf'])
+    expect(result.current.isZipping).toBe(false)
+  })
+
   it('turns a JSON markdown response into a downloadable .md Blob', async () => {
     vi.stubGlobal(
       'fetch',
@@ -326,5 +374,178 @@ describe('useBatchJob', () => {
 
     expect(result.current.items).toEqual([])
     expect(result.current.addMessage).toContain('30 MB')
+  })
+
+  it('chooses level 0 for already-compressed formats and level 6 for compressible text', () => {
+    expect(zipLevelForFilename('doc.pdf', 'application/pdf')).toBe(0)
+    expect(
+      zipLevelForFilename(
+        'report.docx',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      ),
+    ).toBe(0)
+    expect(zipLevelForFilename('bundle.zip', 'application/zip')).toBe(0)
+    expect(
+      zipLevelForFilename(
+        'deck.pptx',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      ),
+    ).toBe(0)
+    expect(zipLevelForFilename('scan.png', 'image/png')).toBe(0)
+    expect(zipLevelForFilename('photo.jpg', 'image/jpeg')).toBe(0)
+    expect(zipLevelForFilename('photo.jpeg', 'image/jpeg')).toBe(0)
+    expect(zipLevelForFilename('img.webp', 'image/webp')).toBe(0)
+
+    expect(zipLevelForFilename('notes.md', 'text/markdown;charset=utf-8')).toBe(6)
+    expect(zipLevelForFilename('NOTES.MD', '')).toBe(6)
+    expect(zipLevelForFilename('readme.txt', 'text/plain')).toBe(6)
+    expect(zipLevelForFilename('data.json', 'application/json;charset=utf-8')).toBe(6)
+    expect(zipLevelForFilename('output.bin', 'text/csv;charset=utf-8')).toBe(6)
+    expect(zipLevelForFilename('payload.bin', 'application/json')).toBe(6)
+    // SVG is XML text under image/svg+xml (not text/*) — deflate by extension/MIME.
+    expect(zipLevelForFilename('drawing.svg', 'image/svg+xml')).toBe(6)
+    expect(zipLevelForFilename('data.xml', 'application/xml')).toBe(6)
+    expect(zipLevelForFilename('page.html', 'text/html')).toBe(6)
+  })
+
+  it('uses level 0 for .pdf and .docx entries and level 6 for .md entries', async () => {
+    const docxMime =
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const file = (init?.body as FormData).get('file') as File
+        if (file.name === 'a.pdf') {
+          return fileResponse('compressed_a.pdf')
+        }
+        if (file.name === 'b.pdf') {
+          return {
+            ok: true,
+            status: 200,
+            headers: {
+              get: (header: string) => {
+                const lower = header.toLowerCase()
+                if (lower === 'content-type') return docxMime
+                if (lower === 'content-disposition') {
+                  return 'attachment; filename="converted_b.docx"'
+                }
+                return null
+              },
+            },
+            json: async () => ({}),
+            blob: async () => new Blob(['PK\x03\x04docx'], { type: docxMime }),
+          }
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: jsonHeaders(),
+          json: async () => ({ markdown: '# Heading\n\nBody text' }),
+          blob: async () => new Blob(),
+        }
+      }),
+    )
+
+    const { result } = renderHook(() =>
+      useBatchJob(
+        config({
+          operation: 'out',
+          jsonName: (file) => `markdown_${file.name.replace(/\.pdf$/, '')}.md`,
+        }),
+      ),
+    )
+    act(() => {
+      result.current.addFiles([
+        new File(['a'], 'a.pdf', { type: 'application/pdf' }),
+        new File(['b'], 'b.pdf', { type: 'application/pdf' }),
+        new File(['c'], 'c.pdf', { type: 'application/pdf' }),
+      ])
+    })
+    await act(async () => {
+      await result.current.start()
+    })
+    await act(async () => {
+      await result.current.downloadAllZip('mixed.zip')
+    })
+
+    expect(zipSpy.fn).toHaveBeenCalledTimes(1)
+    const entries = zipSpy.fn.mock.calls[0][0] as AsyncZippable
+    const pdfEntry = entries['compressed_a.pdf'] as [Uint8Array, { level?: number }]
+    const docxEntry = entries['converted_b.docx'] as [Uint8Array, { level?: number }]
+    const mdEntry = entries['markdown_c.md'] as [Uint8Array, { level?: number }]
+
+    expect(pdfEntry[1]).toEqual({ level: 0 })
+    expect(docxEntry[1]).toEqual({ level: 0 })
+    expect(mdEntry[1]).toEqual({ level: 6 })
+  })
+
+  it('toggles isZipping during archive creation and ignores concurrent calls', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => fileResponse('compressed_doc.pdf')))
+
+    let finishZip!: () => void
+    zipSpy.fn.mockImplementationOnce((_data: AsyncZippable, cb: FlateCallback) => {
+      finishZip = () => cb(null, new Uint8Array([80, 75, 5, 6]))
+      return () => {}
+    })
+
+    const { result } = renderHook(() => useBatchJob(config()))
+    act(() => {
+      result.current.addFiles(files(1))
+    })
+    await act(async () => {
+      await result.current.start()
+    })
+
+    expect(result.current.isZipping).toBe(false)
+
+    let firstCall!: Promise<boolean>
+    act(() => {
+      firstCall = result.current.downloadAllZip('batch.zip')
+    })
+
+    await waitFor(() => expect(result.current.isZipping).toBe(true))
+    await waitFor(() => expect(zipSpy.fn).toHaveBeenCalledTimes(1))
+
+    let secondResult = true
+    await act(async () => {
+      secondResult = await result.current.downloadAllZip('batch.zip')
+    })
+    expect(secondResult).toBe(false)
+    expect(zipSpy.fn).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      finishZip()
+      const firstResult = await firstCall
+      expect(firstResult).toBe(true)
+    })
+
+    expect(result.current.isZipping).toBe(false)
+  })
+
+  it('recovers via synchronous zip when async zipping rejects and resets isZipping', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => fileResponse('compressed_doc.pdf')))
+
+    zipSpy.fn.mockImplementationOnce((_data: AsyncZippable, cb: FlateCallback) => {
+      cb(Object.assign(new Error('Worker failed'), { code: 1 }), new Uint8Array())
+      return () => {}
+    })
+
+    const { result } = renderHook(() => useBatchJob(config()))
+    act(() => {
+      result.current.addFiles(files(1))
+    })
+    await act(async () => {
+      await result.current.start()
+    })
+
+    // Async worker failure no longer rejects: downloadAllZip falls back to
+    // zipSync and resolves true; isZipping still resets in finally.
+    let downloaded = false
+    await act(async () => {
+      downloaded = await result.current.downloadAllZip('batch.zip')
+    })
+    expect(downloaded).toBe(true)
+
+    expect(result.current.isZipping).toBe(false)
   })
 })

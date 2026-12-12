@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { zipSync } from 'fflate'
+import type { AsyncZippable, Zippable } from 'fflate'
 
 import {
   API_URL,
@@ -76,6 +76,7 @@ export interface AddFilesResult {
 export interface BatchJob {
   items: BatchItem[]
   isRunning: boolean
+  isZipping: boolean
   summary: BatchSummary
   addFiles: (incoming: File[]) => AddFilesResult
   removeFile: (id: string) => void
@@ -118,6 +119,25 @@ function extensionFor(contentType: string): string {
   return MIME_EXTENSIONS[contentType.split(';')[0].trim().toLowerCase()] ?? '.bin'
 }
 
+const COMPRESSIBLE_EXTENSIONS = ['.md', '.txt', '.json', '.svg', '.xml', '.html', '.htm'] as const
+
+/**
+ * Store already-compressed outputs (PDF, Office, raster images, ZIP) at level 0 and deflate
+ * compressible text outputs (.md, .txt, .json, .svg, .xml, .html, text/*, application/json)
+ * at level 6. SVG is XML text (image/svg+xml is not text/*), so it needs the extension check.
+ */
+export function zipLevelForFilename(name: string, mimeType: string): 0 | 6 {
+  const lowerName = name.trim().toLowerCase()
+  if (COMPRESSIBLE_EXTENSIONS.some((ext) => lowerName.endsWith(ext))) {
+    return 6
+  }
+  const normalizedMime = mimeType.split(';')[0].trim().toLowerCase()
+  if (normalizedMime.startsWith('text/') || normalizedMime === 'application/json') {
+    return 6
+  }
+  return 0
+}
+
 /** `report.pdf`, `report.pdf` → `report.pdf`, `report (1).pdf`. */
 export function dedupeFilename(name: string, used: Set<string>): string {
   if (!used.has(name)) {
@@ -146,9 +166,11 @@ export function useBatchJob({
 }: BatchConfig): BatchJob {
   const [items, setItems] = useState<BatchItem[]>([])
   const [isRunning, setIsRunning] = useState(false)
+  const [isZipping, setIsZipping] = useState(false)
   const [addMessage, setAddMessage] = useState<string | null>(null)
   const itemsRef = useRef<BatchItem[]>(items)
   const runningRef = useRef(false)
+  const zippingRef = useRef(false)
   const cancelledRef = useRef(false)
   const runTokenRef = useRef(0)
   const controllersRef = useRef(new Map<string, AbortController>())
@@ -442,34 +464,67 @@ export function useBatchJob({
 
   const downloadAllZip = useCallback(
     async (zipName: string) => {
+      if (zippingRef.current) return false
       const done = itemsRef.current.filter(
         (item) => item.status === 'done' && item.resultBlob,
       )
       if (done.length === 0) return false
 
-      const files: Record<string, Uint8Array> = {}
-      const used = new Set<string>()
-      for (const item of done) {
-        const original =
-          item.downloadName ??
-          outputFileName('batch', item.file.name, extensionFor(item.resultBlob!.type))
-        const name = dedupeFilename(original, used)
-        files[name] = new Uint8Array(await item.resultBlob!.arrayBuffer())
-      }
+      zippingRef.current = true
+      setIsZipping(true)
+      try {
+        const entries: AsyncZippable = {}
+        const used = new Set<string>()
+        for (const item of done) {
+          const resultBlob = item.resultBlob!
+          const original =
+            item.downloadName ??
+            outputFileName('batch', item.file.name, extensionFor(resultBlob.type))
+          const name = dedupeFilename(original, used)
+          const bytes = new Uint8Array(await resultBlob.arrayBuffer())
+          entries[name] = [bytes, { level: zipLevelForFilename(name, resultBlob.type) }]
+        }
 
-      const archive = zipSync(files, { level: 6 })
-      const blob = new Blob([archive], { type: 'application/zip' })
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = zipName
-      link.style.display = 'none'
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      // Revoke after the click has been dispatched; revoking synchronously can race Safari.
-      window.setTimeout(() => URL.revokeObjectURL(url), 0)
-      return true
+        // Async worker zip first; if workers are unavailable/blocked (older Safari,
+        // strict CSP worker-src, spawn failure) fall back to synchronous zip on the
+        // main thread rather than failing the download silently — it may block
+        // briefly, but zipSync always worked. If even that fails, report failure
+        // via the existing boolean contract instead of rejecting into the toolbar.
+        let archive: Uint8Array<ArrayBuffer>
+        try {
+          const fflate = await import('fflate')
+          try {
+            archive = await new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
+              fflate.zip(entries, (err, data) => {
+                if (err) reject(err)
+                else resolve(data as Uint8Array<ArrayBuffer>)
+              })
+            })
+          } catch {
+            // Entries only ever hold [bytes, { level }] tuples (see above), which
+            // is exactly the sync Zippable shape at runtime.
+            archive = fflate.zipSync(entries as unknown as Zippable)
+          }
+        } catch {
+          return false
+        }
+
+        const blob = new Blob([archive], { type: 'application/zip' })
+        const url = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = zipName
+        link.style.display = 'none'
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        // Revoke after the click has been dispatched; revoking synchronously can race Safari.
+        window.setTimeout(() => URL.revokeObjectURL(url), 0)
+        return true
+      } finally {
+        zippingRef.current = false
+        setIsZipping(false)
+      }
     },
     [],
   )
@@ -504,6 +559,7 @@ export function useBatchJob({
     () => ({
       items,
       isRunning,
+      isZipping,
       summary,
       addFiles,
       removeFile,
@@ -517,6 +573,7 @@ export function useBatchJob({
     [
       items,
       isRunning,
+      isZipping,
       summary,
       addFiles,
       removeFile,

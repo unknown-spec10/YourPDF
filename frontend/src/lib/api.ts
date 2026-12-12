@@ -12,11 +12,6 @@ export function apiKeyHeaders(): Record<string, string> {
   return API_KEY ? { 'X-API-Key': API_KEY } : {}
 }
 
-export interface DirectDownload {
-  blobUrl: string
-  fileName: string | null
-}
-
 // Only one tool job runs at a time (the backend is a single synchronous
 // process), so a module-level controller is enough to make Cancel work from
 // the shared progress UI without threading a signal through every page.

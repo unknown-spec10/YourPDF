@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDown,
@@ -22,6 +22,7 @@ import DropZone from '@/components/DropZone'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
+import FormField from '@/components/tool/FormField'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob } from '@/lib/api'
 import { takeFile } from '@/lib/handoff'
@@ -125,6 +126,8 @@ function StepOptions({
   ocrLanguages: readonly OcrLanguageOption[]
   maxOcrLanguages: number
 }) {
+  const preprocessId = useId()
+
   if (step.tool === 'merge') {
     return (
       <p className="text-[11px] text-muted">
@@ -154,7 +157,6 @@ function StepOptions({
             <span>Target (KB)</span>
             <input
               type="number"
-              aria-label="Step target size (KB)"
               min={TARGET_KB_MIN}
               max={TARGET_KB_MAX}
               value={step.options.target_kb === undefined ? '' : String(step.options.target_kb)}
@@ -183,52 +185,80 @@ function StepOptions({
 
   if (step.tool === 'rotate') {
     return (
-      <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
-        <span>Angle (all pages)</span>
-        <select
-          aria-label="Step rotation angle"
-          value={String(step.options.angle ?? 90)}
-          onChange={(event) => onChange('angle', Number(event.target.value))}
-          className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
-        >
-          <option value="90">90°</option>
-          <option value="180">180°</option>
-          <option value="270">270°</option>
-        </select>
-      </div>
+      <FormField
+        label="Angle (all pages)"
+        layout="inline"
+        className="flex items-center justify-between gap-2 text-[11px] text-muted"
+        labelClassName="text-[11px] text-muted"
+      >
+        {(fieldProps) => (
+          <select
+            {...fieldProps}
+            value={String(step.options.angle ?? 90)}
+            onChange={(event) => onChange('angle', Number(event.target.value))}
+            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
+          >
+            <option value="90">90°</option>
+            <option value="180">180°</option>
+            <option value="270">270°</option>
+          </select>
+        )}
+      </FormField>
     )
   }
 
   if (step.tool === 'watermark') {
     return (
       <div className="flex flex-col gap-1.5">
-        <input
-          aria-label="Watermark text"
-          value={String(step.options.text ?? '')}
-          onChange={(event) => onChange('text', event.target.value)}
-          placeholder="Watermark text"
-          className="h-8 rounded-md border border-input-border bg-background px-2 text-xs"
-        />
-        <div className="grid grid-cols-2 gap-1.5">
-          <label className="flex items-center gap-1.5 text-[10px] text-muted">
-            <span>Opacity</span>
+        <FormField
+          label="Watermark text"
+          className="flex flex-col gap-1 min-w-0"
+          labelClassName="text-[10px] text-muted"
+        >
+          {(fieldProps) => (
             <input
-              type="number"
-              min={0.05}
-              max={1}
-              step={0.05}
-              value={Number(step.options.opacity ?? 0.3)}
-              onChange={(event) => onChange('opacity', Number(event.target.value))}
-              className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs"
+              {...fieldProps}
+              value={String(step.options.text ?? '')}
+              onChange={(event) => onChange('text', event.target.value)}
+              placeholder="Watermark text"
+              className="h-8 rounded-md border border-input-border bg-background px-2 text-xs"
             />
-          </label>
-          <input
-            aria-label="Watermark pages"
-            value={String(step.options.pages ?? 'all')}
-            onChange={(event) => onChange('pages', event.target.value)}
-            placeholder="pages: all"
-            className="h-7 rounded-md border border-input-border bg-background px-1.5 text-[10px]"
-          />
+          )}
+        </FormField>
+        <div className="grid grid-cols-2 gap-1.5">
+          <FormField
+            label="Opacity"
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+          >
+            {(fieldProps) => (
+              <input
+                {...fieldProps}
+                type="number"
+                min={0.05}
+                max={1}
+                step={0.05}
+                value={Number(step.options.opacity ?? 0.3)}
+                onChange={(event) => onChange('opacity', Number(event.target.value))}
+                className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs"
+              />
+            )}
+          </FormField>
+          <FormField
+            label="Pages"
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+          >
+            {(fieldProps) => (
+              <input
+                {...fieldProps}
+                value={String(step.options.pages ?? 'all')}
+                onChange={(event) => onChange('pages', event.target.value)}
+                placeholder="pages: all"
+                className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-[10px]"
+              />
+            )}
+          </FormField>
         </div>
       </div>
     )
@@ -295,10 +325,10 @@ function StepOptions({
           />
           <span>Auto-rotate pages</span>
         </label>
-        <label className="flex items-center gap-2 text-[11px] text-muted">
+        <label htmlFor={preprocessId} className="flex items-center gap-2 text-[11px] text-muted">
           <input
+            id={preprocessId}
             type="checkbox"
-            aria-label="Clean scans before workflow OCR"
             checked={step.options.preprocess !== false}
             onChange={(event) => onChange('preprocess', event.target.checked)}
             className="h-3.5 w-3.5 accent-accent"
@@ -772,13 +802,21 @@ export default function WorkflowsPage() {
       </select>
 
       <div className="mt-3 flex flex-col gap-2 border-t border-border pt-3">
-        <input
-          aria-label="Workflow name"
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          placeholder="Name this workflow"
-          className="h-9 rounded-lg border border-input-border bg-background px-2.5 text-xs"
-        />
+        <FormField
+          label="Workflow name"
+          className="flex flex-col gap-1 min-w-0"
+          labelClassName="text-[11px] font-medium text-muted"
+        >
+          {(fieldProps) => (
+            <input
+              {...fieldProps}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="Name this workflow"
+              className="h-9 rounded-lg border border-input-border bg-background px-2.5 text-xs"
+            />
+          )}
+        </FormField>
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
@@ -809,7 +847,7 @@ export default function WorkflowsPage() {
       <div className="flex h-14 w-14 items-center justify-center rounded-full bg-success-subtle text-success">
         <Download className="h-7 w-7" />
       </div>
-      <h3 className="mt-4 text-xl font-bold">Workflow complete</h3>
+      <h2 className="mt-4 text-xl font-bold">Workflow complete</h2>
       <p className="mt-1 max-w-md text-xs text-muted">
         The final PDF is ready. Download it and check the result before sharing.
       </p>

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import FilePickerButton from '@/components/FilePickerButton'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import FormField from '@/components/tool/FormField'
 import ResultCompare from '@/components/compare/ResultCompare'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
@@ -25,6 +26,7 @@ import { formatBytes, formatPages, pluralize } from '@/lib/format'
 import { pdfPageCount, submitJob, API_URL, apiKeyHeaders } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { Tab, TabList, TabPanel, Tabs } from '@/components/ui/Tabs'
 import {
   AssetKind,
   DEFAULT_INK_COLOR,
@@ -431,14 +433,22 @@ function TypeStudio({
 
   return (
     <div className="flex flex-col gap-2.5">
-      <input
-        type="text"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        placeholder={kind === 'initials' ? 'Type your initials (e.g. AM)' : 'Type your full name'}
-        maxLength={kind === 'initials' ? 12 : 60}
-        className="h-9 w-full rounded-lg border border-input-border bg-surface px-3 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none transition-colors"
-      />
+      <FormField
+        label={kind === 'initials' ? 'Initials' : 'Full name'}
+        labelClassName="text-[11px] font-bold uppercase tracking-wide text-muted"
+      >
+        {(fieldProps) => (
+          <input
+            {...fieldProps}
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={kind === 'initials' ? 'Type your initials (e.g. AM)' : 'Type your full name'}
+            maxLength={kind === 'initials' ? 12 : 60}
+            className="h-9 w-full rounded-lg border border-input-border bg-surface px-3 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none transition-colors"
+          />
+        )}
+      </FormField>
       <div className="grid grid-cols-3 gap-1.5">
         {TYPE_FONTS.map((f) => (
           <button
@@ -1216,56 +1226,55 @@ export default function SignPage() {
                       </button>
                     ))}
                   </div>
-                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-surface-2 p-1" role="tablist" aria-label="Signature input methods">
-                    {(
-                      [
-                        { id: 'draw', label: 'Draw', icon: Pencil },
-                        { id: 'type', label: 'Type', icon: Type },
-                        { id: 'upload', label: 'Upload', icon: Upload },
-                      ] as const
-                    ).map((t) => {
-                      const Icon = t.icon
-                      const active = studioTab === t.id
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          onClick={() => setStudioTab(t.id)}
-                          className={`inline-flex h-8 items-center justify-center gap-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                            active ? 'bg-surface text-foreground shadow-sm ring-1 ring-border' : 'text-muted hover:text-foreground'
-                          }`}
-                        >
-                          <Icon className="h-3.5 w-3.5" />
-                          <span>{t.label}</span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                  {studioTab === 'draw' && (
-                    <DrawStudio
-                      kind={studioKind}
-                      color={activeColor}
-                      onColorChange={setActiveColor}
-                      onUse={handleSaveAsset}
-                    />
-                  )}
-                  {studioTab === 'type' && (
-                    <TypeStudio
-                      kind={studioKind}
-                      color={activeColor}
-                      onColorChange={setActiveColor}
-                      onUse={handleSaveAsset}
-                    />
-                  )}
-                  {studioTab === 'upload' && (
-                    <UploadStudio
-                      kind={studioKind}
-                      color={activeColor}
-                      onUse={handleSaveAsset}
-                    />
-                  )}
+                  <Tabs value={studioTab} onValueChange={setStudioTab}>
+                    <TabList className="grid grid-cols-3 gap-1 rounded-lg bg-surface-2 p-1" aria-label="Signature input methods">
+                      {(
+                        [
+                          { id: 'draw', label: 'Draw', icon: Pencil },
+                          { id: 'type', label: 'Type', icon: Type },
+                          { id: 'upload', label: 'Upload', icon: Upload },
+                        ] as const
+                      ).map((t) => {
+                        const Icon = t.icon
+                        const active = studioTab === t.id
+                        return (
+                          <Tab
+                            key={t.id}
+                            value={t.id}
+                            className={`inline-flex h-8 items-center justify-center gap-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                              active ? 'bg-surface text-foreground shadow-sm ring-1 ring-border' : 'text-muted hover:text-foreground'
+                            }`}
+                          >
+                            <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{t.label}</span>
+                          </Tab>
+                        )
+                      })}
+                    </TabList>
+                    <TabPanel value="draw" className="focus:outline-none">
+                      <DrawStudio
+                        kind={studioKind}
+                        color={activeColor}
+                        onColorChange={setActiveColor}
+                        onUse={handleSaveAsset}
+                      />
+                    </TabPanel>
+                    <TabPanel value="type" className="focus:outline-none">
+                      <TypeStudio
+                        kind={studioKind}
+                        color={activeColor}
+                        onColorChange={setActiveColor}
+                        onUse={handleSaveAsset}
+                      />
+                    </TabPanel>
+                    <TabPanel value="upload" className="focus:outline-none">
+                      <UploadStudio
+                        kind={studioKind}
+                        color={activeColor}
+                        onUse={handleSaveAsset}
+                      />
+                    </TabPanel>
+                  </Tabs>
                 </div>
               ) : savedLibrary.length > 0 ? (
                 <div className="grid grid-cols-2 gap-2">

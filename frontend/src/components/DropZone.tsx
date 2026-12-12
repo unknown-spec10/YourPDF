@@ -20,6 +20,7 @@ interface DropZoneProps {
   disabled?: boolean
   placeholderText?: string
   error?: string | null
+  headingLevel?: 'h2' | 'h3' | 'h4'
 }
 
 export default function DropZone({
@@ -36,7 +37,9 @@ export default function DropZone({
   disabled = false,
   placeholderText = 'Drop your PDF here',
   error = null,
+  headingLevel = 'h2',
 }: DropZoneProps) {
+  const Heading = headingLevel
   const messageId = useId()
   const reduceMotion = useReducedMotion()
   const [localError, setLocalError] = useState<string | null>(null)
@@ -154,7 +157,7 @@ export default function DropZone({
           )}
         </div>
 
-        <h3
+        <Heading
           id={messageId}
           className="mt-4 text-[15px] font-semibold tracking-tight text-foreground"
           // A rejected file used to open a blocking alert. The same sentence is now announced
@@ -163,7 +166,7 @@ export default function DropZone({
           aria-live={hasError ? 'polite' : undefined}
         >
           {headingText}
-        </h3>
+        </Heading>
         <p className="mt-1 text-sm text-muted">or click to browse from your device</p>
         <p className="mt-3 font-mono text-xs tabular-nums text-muted">
           Maximum {limitLabel}

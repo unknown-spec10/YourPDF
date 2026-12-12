@@ -1,4 +1,5 @@
 """PDF route handlers (synchronous in-request processing)."""
+import json
 import logging
 
 from fastapi import APIRouter, Request, UploadFile, File, Form
@@ -16,7 +17,7 @@ from app.limits import (
     WEB_CONTENT_MAX_MB,
 )
 from app.pdf_security import protect_pdf_bytes, unlock_pdf_bytes
-from app.tasks.common import FileArtifact, output_filename
+from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
 from app.tasks import (
     compress_pdf_task,
     merge_pdfs_task,
@@ -40,11 +41,19 @@ from app.tasks import (
     preprocess_ocr_task,
     pdf_to_markdown_task,
     sign_pdf_task,
+    MAX_SIGN_ASSETS,
+    validate_page_number_options,
+    validate_sign_placements,
     workflow_task,
 )
 from app.tasks.pdf.markdown.warnings import notice_for
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
-from app.tasks.pdf.ocr_languages import validate_ocr_language
+from app.tasks.pdf.ocr_languages import (
+    list_ocr_languages_payload,
+    validate_ocr_language,
+    validate_ocr_mode,
+    validate_ocr_output_format,
+)
 from app.tasks.pdf.redact.pii import parse_hex_color
 from app.tasks.pdf.redact.spec import parse_categories, parse_redactions
 from app.tasks.pdf.web_to_pdf import presets as web_presets
@@ -282,10 +291,18 @@ def html_to_pdf(
 
 @router.post("/workflow/run")
 def run_workflow(
+    request: Request,
     files: list[UploadFile] = File(...),
     steps: str | None = Form(None),
 ):
     normalized_steps = validate_workflow_steps(steps)
+    has_unlock = any(step["tool"] == "unlock" for step in normalized_steps)
+    key = rate_limit.client_key(request) if has_unlock else None
+    if key is not None and rate_limit.is_limited(key):
+        raise InvalidRequest(
+            "Too many incorrect passwords. Wait a minute and try again.",
+            status_code=429,
+        )
 
     for file in files:
         validate_file_size(file)
@@ -296,11 +313,18 @@ def run_workflow(
     validate_workflow_files(normalized_steps, len(files))
 
     saved_paths = save_multi_upload(files, ".pdf", prefix="workflow")
-    result = workflow_task(
-        saved_paths,
-        steps=normalized_steps,
-        original_filename=files[0].filename if files else None,
-    )
+    try:
+        result = workflow_task(
+            saved_paths,
+            steps=normalized_steps,
+            original_filename=files[0].filename if files else None,
+        )
+    except InvalidRequest as exc:
+        if key is not None and exc.code == "UNLOCK_FAILED":
+            rate_limit.record_failure(key)
+        raise
+    if key is not None:
+        rate_limit.record_success(key)
     return file_response(result.output, result.download_name)
 
 
@@ -382,21 +406,45 @@ def merge_pdfs(
 def split_pdf(
     file: UploadFile = File(...),
     mode: str = Form("custom"),
-    pages_spec: str = Form("")
+    pages_spec: str = Form(""),
+    ranges_json: str = Form(""),
+    merge_ranges: bool = Form(False),
+    fixed_interval: int | None = Form(None),
+    max_size_kb: int | None = Form(None),
 ):
     validate_pdf_upload(file)
 
     # An unrecognised mode used to fall through to the custom branch with an empty spec and
     # answer 200 with a zero-page PDF. Be explicit instead.
-    if mode.lower() not in {"custom", "all"}:
-        raise InvalidRequest("Split mode must be 'custom' or 'all'.")
+    mode_norm = mode.lower()
+    if mode_norm not in {"custom", "all", "ranges", "fixed", "size"}:
+        raise InvalidRequest("Split mode must be 'custom', 'all', 'ranges', 'fixed', or 'size'.")
 
-    if mode.lower() == "custom" and not pages_spec:
+    if mode_norm == "custom" and not pages_spec.strip():
         raise InvalidRequest("Custom pages range specification is required (e.g. 1-3, 5).")
+    if mode_norm == "ranges" and not ranges_json.strip():
+        raise InvalidRequest("At least one page range is required.")
+    if mode_norm == "fixed" and (fixed_interval is None or fixed_interval < 1):
+        raise InvalidRequest("Fixed interval must be a positive integer (>= 1).")
+    if mode_norm == "size" and (
+        max_size_kb is None or max_size_kb < TARGET_KB_MIN or max_size_kb > TARGET_KB_MAX
+    ):
+        raise InvalidRequest(
+            f"Maximum file size must be between {TARGET_KB_MIN} and {TARGET_KB_MAX} KB."
+        )
 
     relative_path = save_upload_file(file, ".pdf")
 
-    artifact = split_pdf_task(relative_path, mode, pages_spec, original_filename=file.filename)
+    artifact = split_pdf_task(
+        relative_path,
+        mode_norm,
+        pages_spec,
+        original_filename=file.filename,
+        ranges_json=ranges_json,
+        merge_ranges=merge_ranges,
+        fixed_interval=fixed_interval,
+        max_size_kb=max_size_kb,
+    )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
@@ -548,7 +596,7 @@ def docx_to_pdf(
 
 
 @router.post("/protect")
-async def protect_pdf(
+def protect_pdf(
     file: UploadFile = File(...),
     password: str = Form(...)
 ):
@@ -557,7 +605,7 @@ async def protect_pdf(
     if not password:
         raise InvalidRequest("Password is required.")
 
-    data = await file.read()
+    data = file.file.read()
 
     try:
         result = protect_pdf_bytes(data, password)
@@ -574,7 +622,7 @@ async def protect_pdf(
 
 
 @router.post("/unlock")
-async def unlock_pdf(
+def unlock_pdf(
     request: Request,
     file: UploadFile = File(...),
     # Optional: restriction-only files (owner password, no open password) open with an
@@ -593,7 +641,7 @@ async def unlock_pdf(
             status_code=429,
         )
 
-    data = await file.read()
+    data = file.file.read()
 
     try:
         result = unlock_pdf_bytes(data, password)
@@ -615,94 +663,230 @@ async def unlock_pdf(
 @router.post("/rotate")
 def rotate_pdf(
     file: UploadFile = File(...),
-    rotation: float = Form(...)
+    rotation: float | None = Form(None),
+    page_rotations: str | None = Form(None),
 ):
     validate_pdf_upload(file)
 
-    # FastAPI's float parser accepts 'nan'/'inf', and `abs(nan) > 360` is False, so NaN
-    # used to reach pypdf and surface as a 500 ("cannot convert float NaN to integer").
-    if rotation != rotation or rotation in (float("inf"), float("-inf")):
-        raise InvalidRequest("Rotation angle must be a finite number.")
-    if rotation == 0:
-        raise InvalidRequest("Rotation angle must be non-zero.")
-    if abs(rotation) > 360:
-        raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees, excluding 0.")
+    has_page_rotations = bool(page_rotations and page_rotations.strip())
+    if rotation is None and not has_page_rotations:
+        raise InvalidRequest("Provide a rotation angle or per-page rotations.")
+
+    if rotation is not None:
+        # FastAPI's float parser accepts 'nan'/'inf', and `abs(nan) > 360` is False, so NaN
+        # used to reach pypdf and surface as a 500 ("cannot convert float NaN to integer").
+        if rotation != rotation or rotation in (float("inf"), float("-inf")):
+            raise InvalidRequest("Rotation angle must be a finite number.")
+        if abs(rotation) > 360:
+            raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees, excluding 0.")
+        if rotation == 0 or rotation % 360 == 0:
+            raise InvalidRequest("Rotation angle must be non-zero (360° and -360° are no-ops).")
 
     relative_path = save_upload_file(file, ".pdf")
 
-    artifact = rotate_pdf_task(relative_path, rotation, original_filename=file.filename)
+    artifact = rotate_pdf_task(
+        relative_path,
+        rotation,
+        original_filename=file.filename,
+        page_rotations=page_rotations,
+    )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
 @router.post("/organize")
 def organize_pdf(
-    file: UploadFile = File(...),
-    page_order: str = Form(...)
+    file: UploadFile | None = File(None),
+    files: list[UploadFile] | None = File(None),
+    page_order: str | None = Form(None),
+    plan: str | None = Form(None),
 ):
-    validate_pdf_upload(file)
+    if file is not None and files:
+        raise InvalidRequest("Provide either 'file' or 'files', not both.")
 
-    if not page_order:
-        raise InvalidRequest("Page order specification is required.")
+    uploads: list[UploadFile] = list(files) if files else ([file] if file is not None else [])
+    if not uploads:
+        raise InvalidRequest("At least one PDF file is required.", status_code=422)
 
-    relative_path = save_upload_file(file, ".pdf")
+    validate_total_size(uploads)
+    for upload in uploads:
+        validate_pdf_upload(
+            upload,
+            detail=f"File {upload.filename} is not a valid PDF document." if len(uploads) > 1 else None,
+        )
 
-    artifact = organize_pdf_task(relative_path, page_order, original_filename=file.filename)
+    has_plan = plan is not None and plan.strip() != ""
+    has_order = page_order is not None and page_order.strip() != ""
+    if not has_plan and not has_order:
+        raise InvalidRequest("Page order specification or plan is required.", status_code=422)
+
+    if has_plan:
+        saved_paths = save_multi_upload(uploads, ".pdf")
+        artifact = organize_pdf_task(
+            saved_paths,
+            original_filename=uploads[0].filename,
+            plan=plan,
+        )
+        return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+    if len(uploads) != 1:
+        raise InvalidRequest(
+            "Legacy page_order supports a single PDF file. Use 'plan' when organizing multiple files."
+        )
+
+    relative_path = save_upload_file(uploads[0], ".pdf")
+    artifact = organize_pdf_task(
+        relative_path, page_order, original_filename=uploads[0].filename
+    )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+
+WATERMARK_POSITIONS = {
+    "top-left",
+    "top-center",
+    "top-right",
+    "middle-left",
+    "center",
+    "middle-right",
+    "bottom-left",
+    "bottom-center",
+    "bottom-right",
+}
 
 
 @router.post("/watermark")
 def watermark_pdf(
     file: UploadFile = File(...),
-    text: str = Form(...),
+    text: str | None = Form(None),
+    image: UploadFile | None = File(None),
     color: str = Form("gray"),
     opacity: float = Form(0.3),
     rotation: int = Form(45),
     font_size: int = Form(48),
-    pages: str = Form("all")
+    pages: str = Form("all"),
+    position: str = Form("center"),
+    tile: bool = Form(False),
+    layer: str = Form("over"),
+    image_scale: float = Form(0.25),
 ):
+    """Apply a text or image watermark to selected PDF pages.
+
+    Either ``text`` or ``image`` must be provided. When both are supplied,
+    ``image`` takes precedence over ``text`` (``color`` and ``font_size`` apply
+    only in text mode; ``image_scale`` applies only in image mode).
+    """
     validate_pdf_upload(file)
 
-    if not text.strip():
-        raise InvalidRequest("Watermark text cannot be empty.")
+    clean_text = (text or "").strip()
+    has_image = image is not None and bool(image.filename)
+    if has_image:
+        validate_file_size(image, 5)
+        validate_extension(
+            image.filename,
+            (".png", ".jpg", ".jpeg", ".webp"),
+            "Only PNG, JPG, JPEG, and WEBP watermark images are supported.",
+        )
+        validate_image_content(image)
+        validate_total_size([file, image])
+    elif not clean_text:
+        raise InvalidRequest("Provide either watermark text or a watermark image.")
+
     validate_opacity(opacity)
+    if rotation < -360 or rotation > 360:
+        raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees.")
     validate_choice(
-        color.lower(),
-        {"red", "green", "blue", "gray", "black"},
-        "Invalid color. Choose red, green, blue, gray or black.",
+        position,
+        WATERMARK_POSITIONS,
+        "Invalid watermark position.",
     )
-    if rotation < 0 or rotation > 359:
-        raise InvalidRequest("Invalid rotation angle. Must be between 0 and 359 degrees.")
-    if font_size < 12 or font_size > 200:
-        raise InvalidRequest("Invalid font size. Must be between 12 and 200.")
+    validate_choice(
+        layer,
+        {"over", "below"},
+        "Invalid watermark layer. Choose 'over' or 'below'.",
+    )
+    if has_image:
+        if not (0.05 <= image_scale <= 1.0):
+            raise InvalidRequest("Invalid image scale. Must be between 0.05 and 1.0.")
+    else:
+        validate_choice(
+            color.lower(),
+            {"red", "green", "blue", "gray", "black"},
+            "Invalid color. Choose red, green, blue, gray or black.",
+        )
+        if font_size < 12 or font_size > 200:
+            raise InvalidRequest("Invalid font size. Must be between 12 and 200.")
 
     relative_path = save_upload_file(file, ".pdf")
+    image_relative_path = None
+    if has_image:
+        _, image_relative_path = save_uploaded_image(image, "watermark")
 
-    artifact = watermark_pdf_task(relative_path, text, color, opacity, rotation, font_size, pages, original_filename=file.filename)
+    artifact = watermark_pdf_task(
+        relative_path,
+        clean_text,
+        color,
+        opacity,
+        rotation,
+        font_size,
+        pages,
+        original_filename=file.filename,
+        image_path=image_relative_path,
+        position=position,
+        tile=tile,
+        layer=layer,
+        image_scale=image_scale,
+    )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
 @router.post("/add-page-numbers")
 def add_page_numbers(
     file: UploadFile = File(...),
-    position: str = Form("bottom-center")
+    position: str = Form("bottom-center"),
+    pages: str = Form("all"),
+    skip_first: int = Form(0),
+    start_number: int = Form(1),
+    format_template: str = Form("Page {n} of {total}"),
+    font_name: str = Form("Helvetica"),
+    font_size: int = Form(10),
+    color: str = Form("gray"),
+    margin: float = Form(36.0),
 ):
     validate_pdf_upload(file)
-    validate_choice(
-        position,
-        {"bottom-left", "bottom-center", "bottom-right", "top-left", "top-center", "top-right"},
-        "Invalid page number position.",
+    color_key, template = validate_page_number_options(
+        position=position,
+        skip_first=skip_first,
+        start_number=start_number,
+        format_template=format_template,
+        font_name=font_name,
+        font_size=font_size,
+        color=color,
+        margin=margin,
     )
 
     relative_path = save_upload_file(file, ".pdf")
 
-    artifact = add_page_numbers_task(relative_path, position, original_filename=file.filename)
+    artifact = add_page_numbers_task(
+        relative_path,
+        position=position,
+        pages=pages,
+        skip_first=skip_first,
+        start_number=start_number,
+        format_template=template,
+        font_name=font_name,
+        font_size=font_size,
+        color=color_key,
+        margin=margin,
+        original_filename=file.filename,
+    )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
 @router.post("/sign")
 def sign_pdf(
     file: UploadFile = File(...),
-    signature: UploadFile = File(...),
+    signature: UploadFile | None = File(None),
+    assets: list[UploadFile] | None = File(None),
+    placements: str | None = Form(None),
     pages: str = Form("all"),
     cx: float = Form(50.0),
     cy: float = Form(50.0),
@@ -714,6 +898,67 @@ def sign_pdf(
     date_position: str = Form("below"),
 ):
     validate_pdf_upload(file)
+
+    if placements is not None and placements.strip() != "":
+        if signature is not None:
+            # Defined precedence: exactly one signing mode per request. Silently
+            # ignoring the legacy signature (and excluding it from the total-size
+            # check) was the previous behavior.
+            raise InvalidRequest(
+                "Send either the legacy signature image or a placements manifest, not both."
+            )
+        if len(placements) > 262_144:
+            raise InvalidRequest("Placements manifest is too large.")
+        try:
+            raw_placements = json.loads(placements)
+        except json.JSONDecodeError:
+            raise InvalidRequest("Invalid placements JSON.")
+
+        asset_files = list(assets or [])
+        if len(asset_files) > MAX_SIGN_ASSETS:
+            raise InvalidRequest(
+                f"Too many signature assets ({len(asset_files)}). Maximum is {MAX_SIGN_ASSETS}."
+            )
+
+        for asset in asset_files:
+            validate_file_size(asset, 5)
+            validate_extension(
+                asset.filename or "",
+                (".png", ".jpg", ".jpeg"),
+                "Only PNG, JPG, and JPEG signature images are supported.",
+            )
+            validate_image_content(asset)
+
+        # Enforce the 30 MB aggregate limit across the PDF and every uploaded image asset.
+        validate_total_size([file, *asset_files])
+
+        validated_placements = validate_sign_placements(
+            raw_placements, asset_count=len(asset_files)
+        )
+
+        relative_path = save_upload_file(file, ".pdf")
+        saved_asset_paths: list[str] = []
+        try:
+            for asset in asset_files:
+                _, asset_rel = save_uploaded_image(asset, "sign")
+                saved_asset_paths.append(asset_rel)
+        except Exception:
+            cleanup_paths(
+                resolve_path(relative_path),
+                *[resolve_path(p) for p in saved_asset_paths],
+            )
+            raise
+
+        artifact = sign_pdf_task(
+            relative_path,
+            original_filename=file.filename,
+            placements=validated_placements,
+            asset_paths=saved_asset_paths,
+        )
+        return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+    if signature is None:
+        raise InvalidRequest("A signature image or placements manifest is required.")
 
     validate_file_size(signature, 5)
     validate_extension(
@@ -764,6 +1009,11 @@ def sign_pdf(
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
+@router.get("/ocr/languages")
+def get_ocr_languages():
+    return list_ocr_languages_payload()
+
+
 @router.post("/ocr")
 def ocr_pdf(
     file: UploadFile = File(...),
@@ -774,15 +1024,32 @@ def ocr_pdf(
     remove_shadows: str | None = Form(None),
     only_scanned_pages: str | None = Form(None),
     dpi: str | None = Form(None),
+    ocr_mode: str | None = Form(None),
+    auto_rotate: str | None = Form(None),
+    output_format: str | None = Form(None),
 ):
     language = validate_ocr_language(language)
+    resolved_ocr_mode = validate_ocr_mode(ocr_mode)
+    resolved_auto_rotate = parse_bool(auto_rotate, "auto_rotate", False)
+    resolved_output_format = validate_ocr_output_format(output_format)
     preprocess_scans = parse_bool(preprocess, "preprocess", False)
     validate_pdf_upload(file)
+
+    ocr_kwargs: dict[str, object] = {}
+    if resolved_ocr_mode != "skip":
+        ocr_kwargs["ocr_mode"] = resolved_ocr_mode
+    if resolved_auto_rotate:
+        ocr_kwargs["auto_rotate"] = resolved_auto_rotate
+    if resolved_output_format != "pdf":
+        ocr_kwargs["output_format"] = resolved_output_format
 
     relative_path = save_upload_file(file, ".pdf")
     if not preprocess_scans:
         artifact = ocr_pdf_task(
-            relative_path, language, original_filename=file.filename
+            relative_path,
+            language,
+            original_filename=file.filename,
+            **ocr_kwargs,
         )
         return file_response(artifact)
 
@@ -798,6 +1065,7 @@ def ocr_pdf(
         language,
         original_filename=file.filename,
         options=cleanup_options,
+        **ocr_kwargs,
     )
     headers = {}
     if result.cleanup_applied:

@@ -13,6 +13,7 @@ import logging
 import os
 import uuid
 import zipfile
+from collections.abc import Iterator
 
 from pypdf import PdfReader, PdfWriter
 
@@ -25,11 +26,16 @@ from app.tasks.common import (
 )
 
 from app.errors import InvalidRequest
-from app.limits import MAX_MERGE_PLAN_PAGES
+from app.limits import (
+    MAX_MERGE_PLAN_PAGES,
+    TARGET_KB_MAX,
+    TARGET_KB_MIN,
+    source_page_cap,
+)
 from app.pdf_signatures import has_digital_signature_reader
 
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
-from app.tasks.pdf.pages_spec import parse_page_selection
+from app.tasks.pdf.pages_spec import parse_page_selection, parse_split_ranges
 from app.tasks.pdf.pages_spec import _parse_merge_pages_spec
 from app.tasks.pdf.pages_spec import _parse_merge_plan
 from app.tasks.common import output_filename as output_name
@@ -129,8 +135,143 @@ def merge_pdfs_task(
         if not keep_output:
             cleanup_paths(output_path)
 
-def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename: str | None = None) -> FileArtifact:
-    """Split by custom range (PDF) or every page (ZIP) and return a FileArtifact."""
+def _serialize_pdf_pages(reader: PdfReader, page_indices: list[int]) -> bytes:
+    """Serialize the selected zero-based pages from ``reader`` into PDF bytes."""
+    writer = PdfWriter()
+    for page_num in page_indices:
+        writer.add_page(reader.pages[page_num])
+    with io.BytesIO() as buf:
+        writer.write(buf)
+        return buf.getvalue()
+
+
+def _write_pdf_pages(reader: PdfReader, page_indices: list[int], output_path: str) -> None:
+    """Write the selected zero-based pages from ``reader`` directly to ``output_path``."""
+    writer = PdfWriter()
+    for page_num in page_indices:
+        writer.add_page(reader.pages[page_num])
+    with open(output_path, "wb") as f:
+        writer.write(f)
+
+
+def _package_split_outputs(
+    chunks: Iterator[tuple[str, bytes]], original_filename: str | None, tmp_dir: str
+) -> tuple[str, str]:
+    """Package streamed chunks onto disk: a single PDF for one chunk, ZIP for many.
+
+    Chunks are serialized one at a time by the caller and written straight into the
+    on-disk output file so the router can stream it in fixed chunks without buffering
+    the whole archive in memory.
+    """
+    iterator = iter(chunks)
+    try:
+        first_name, first_bytes = next(iterator)
+    except StopIteration:
+        raise InvalidRequest("No pages were selected to split.")
+    try:
+        second = next(iterator)
+    except StopIteration:
+        output_path = os.path.join(tmp_dir, f"split_{uuid.uuid4()}.pdf")
+        try:
+            with open(output_path, "wb") as f:
+                f.write(first_bytes)
+        except Exception:
+            cleanup_paths(output_path)
+            raise
+        return output_path, output_name("split", original_filename, extension=".pdf")
+
+    output_path = os.path.join(tmp_dir, f"split_{uuid.uuid4()}.zip")
+    try:
+        with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as zipf:
+            zipf.writestr(first_name, first_bytes)
+            zipf.writestr(second[0], second[1])
+            for entry_name, pdf_bytes in iterator:
+                zipf.writestr(entry_name, pdf_bytes)
+    except Exception:
+        cleanup_paths(output_path)
+        raise
+    return output_path, output_name("split", original_filename, extension=".zip")
+
+
+def _split_by_size(
+    reader: PdfReader, total_pages: int, max_size_kb: int
+) -> Iterator[tuple[str, bytes]]:
+    """Greedily pack sequential pages into PDFs whose serialized size is <= ``max_size_kb`` KB.
+
+    Yields chunks as they fill so callers can stream them into a ZIP without
+    retaining every chunk (candidate re-serialization is bounded by the
+    source-page cap enforced below).
+    """
+    max_bytes = max_size_kb * 1024
+    cap = source_page_cap()
+    if cap > 0 and total_pages > cap:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"This document has {total_pages} pages; size-based splitting supports up to "
+            f"{cap} pages per request.",
+        )
+
+    chunk_count = 0
+    current_pages: list[int] = []
+    current_bytes: bytes = b""
+
+    def _chunk_name(pages: list[int]) -> str:
+        start = pages[0] + 1
+        end = pages[-1] + 1
+        idx = chunk_count + 1
+        return (
+            f"part_{idx}_page_{start}.pdf"
+            if start == end
+            else f"part_{idx}_pages_{start}-{end}.pdf"
+        )
+
+    for page_idx in range(total_pages):
+        candidate_pages = current_pages + [page_idx]
+        candidate_bytes = _serialize_pdf_pages(reader, candidate_pages)
+
+        if len(candidate_bytes) <= max_bytes:
+            current_pages = candidate_pages
+            current_bytes = candidate_bytes
+            continue
+
+        if not current_pages:
+            size_kb = len(candidate_bytes) / 1024
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Page {page_idx + 1} is {size_kb:.1f} KB on its own, which exceeds "
+                f"the {max_size_kb} KB limit. Increase the target size or compress the PDF first.",
+            )
+
+        yield _chunk_name(current_pages), current_bytes
+        chunk_count += 1
+
+        single_bytes = _serialize_pdf_pages(reader, [page_idx])
+        if len(single_bytes) > max_bytes:
+            size_kb = len(single_bytes) / 1024
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Page {page_idx + 1} is {size_kb:.1f} KB on its own, which exceeds "
+                f"the {max_size_kb} KB limit. Increase the target size or compress the PDF first.",
+            )
+        current_pages = [page_idx]
+        current_bytes = single_bytes
+
+    if current_pages:
+        yield _chunk_name(current_pages), current_bytes
+
+
+def split_pdf_task(
+    file_path: str,
+    mode: str,
+    pages_spec: str,
+    original_filename: str | None = None,
+    *,
+    ranges_json: str = "",
+    merge_ranges: bool = False,
+    fixed_interval: int | None = None,
+    max_size_kb: int | None = None,
+) -> FileArtifact:
+    """Split a PDF by custom spec, every page, multi-range list, fixed interval, or max size."""
     logger.info(f"Starting split task. Mode: {mode}, Spec: {pages_spec}")
 
     file_path = resolve_path(file_path)
@@ -138,10 +279,10 @@ def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File to split not found: {file_path}")
 
+    mode_norm = mode.lower()
     tmp_dir = ensure_tmp_dir()
-
-    output_filename = ""
     output_path = ""
+    download_name = ""
     keep_output = False
 
     try:
@@ -149,41 +290,103 @@ def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename
         signatures_invalidated = has_digital_signature_reader(reader, file_path)
         total_pages = len(reader.pages)
 
-        if mode.lower() == "all" and total_pages > 1:
-            output_filename = f"split_{uuid.uuid4()}.zip"
-            output_path = os.path.join(tmp_dir, output_filename)
-
-            with zipfile.ZipFile(output_path, "w") as zipf:
-                for page_num in range(total_pages):
-                    writer = PdfWriter()
-                    writer.add_page(reader.pages[page_num])
-
-                    page_name = f"page_{page_num + 1}.pdf"
-                    with io.BytesIO() as buf:
-                        writer.write(buf)
-                        zipf.writestr(page_name, buf.getvalue())
-
-            download_name = output_name("split", original_filename, extension=".zip")
-        else:
-            if mode.lower() == "all":
-                pages_to_extract = [0]
+        if mode_norm == "all":
+            if total_pages > 1:
+                output_path, download_name = _package_split_outputs(
+                    (
+                        (f"page_{page_num + 1}.pdf", _serialize_pdf_pages(reader, [page_num]))
+                        for page_num in range(total_pages)
+                    ),
+                    original_filename,
+                    tmp_dir,
+                )
             else:
-                # Validate the whole selection before any output file is opened.
-                # Malformed specs now raise InvalidRequest (400) instead of a
-                # bare ValueError falling through to the generic 500 handler.
-                pages_to_extract = parse_page_selection(pages_spec, total_pages)
+                output_path, download_name = _package_split_outputs(
+                    iter([("page_1.pdf", _serialize_pdf_pages(reader, [0]))]),
+                    original_filename,
+                    tmp_dir,
+                )
 
-            writer = PdfWriter()
-            for page_num in pages_to_extract:
-                if 0 <= page_num < total_pages:
-                    writer.add_page(reader.pages[page_num])
-
-            output_filename = f"split_{uuid.uuid4()}.pdf"
-            output_path = os.path.join(tmp_dir, output_filename)
-            with open(output_path, "wb") as f:
-                writer.write(f)
-
+        elif mode_norm == "custom":
+            pages_to_extract = parse_page_selection(pages_spec, total_pages)
+            output_path = os.path.join(tmp_dir, f"split_{uuid.uuid4()}.pdf")
+            _write_pdf_pages(reader, pages_to_extract, output_path)
             download_name = output_name("split", original_filename, extension=".pdf")
+
+        elif mode_norm == "ranges":
+            parsed_ranges = parse_split_ranges(ranges_json, total_pages)
+            if merge_ranges:
+                merged_pages = [p for _, indices in parsed_ranges for p in indices]
+                output_path = os.path.join(tmp_dir, f"split_{uuid.uuid4()}.pdf")
+                _write_pdf_pages(reader, merged_pages, output_path)
+                download_name = output_name("split", original_filename, extension=".pdf")
+            else:
+                def _range_chunks() -> Iterator[tuple[str, bytes]]:
+                    for idx, (label, indices) in enumerate(parsed_ranges, start=1):
+                        entry = (
+                            f"range_{idx}_page_{label}.pdf"
+                            if len(indices) == 1
+                            else f"range_{idx}_pages_{label}.pdf"
+                        )
+                        yield entry, _serialize_pdf_pages(reader, indices)
+
+                output_path, download_name = _package_split_outputs(
+                    _range_chunks(), original_filename, tmp_dir
+                )
+
+        elif mode_norm == "fixed":
+            if fixed_interval is None or isinstance(fixed_interval, bool) or fixed_interval < 1:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail="Fixed interval must be a positive integer (>= 1).",
+                )
+            cap = source_page_cap()
+            if cap > 0 and total_pages > cap:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"This document has {total_pages} pages; fixed-interval splitting "
+                    f"supports up to {cap} pages per request.",
+                )
+
+            def _fixed_chunks() -> Iterator[tuple[str, bytes]]:
+                for chunk_idx, start_idx in enumerate(
+                    range(0, total_pages, fixed_interval), start=1
+                ):
+                    end_idx = min(start_idx + fixed_interval, total_pages)
+                    indices = list(range(start_idx, end_idx))
+                    start_page = start_idx + 1
+                    end_page = end_idx
+                    entry = (
+                        f"part_{chunk_idx}_page_{start_page}.pdf"
+                        if start_page == end_page
+                        else f"part_{chunk_idx}_pages_{start_page}-{end_page}.pdf"
+                    )
+                    yield entry, _serialize_pdf_pages(reader, indices)
+
+            output_path, download_name = _package_split_outputs(
+                _fixed_chunks(), original_filename, tmp_dir
+            )
+
+        elif mode_norm == "size":
+            if (
+                max_size_kb is None
+                or isinstance(max_size_kb, bool)
+                or max_size_kb < TARGET_KB_MIN
+                or max_size_kb > TARGET_KB_MAX
+            ):
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Maximum file size must be between {TARGET_KB_MIN} and {TARGET_KB_MAX} KB.",
+                )
+            output_path, download_name = _package_split_outputs(
+                _split_by_size(reader, total_pages, max_size_kb), original_filename, tmp_dir
+            )
+
+        else:
+            raise InvalidRequest(
+                status_code=400,
+                detail="Split mode must be 'custom', 'all', 'ranges', 'fixed', or 'size'.",
+            )
 
         keep_output = True
         return FileArtifact(

@@ -78,20 +78,24 @@ jobs:
         # NEXT_PUBLIC_IAP_ENABLED is "0" because IAP is off on the service (public, no Google
         # sign-in). With it on "1", the header renders a "Switch account" link next to a hero
         # that promises "No account". Set it back to "1" only when IAP is re-enabled.
-        # --provenance=false --sbom=false are load-bearing: a default buildx push produces
+        # provenance: false and sbom: false are load-bearing: a default buildx push produces
         # an OCI index with an attestation entry, and Cloud Run's mirror.gcr.io rejects that
         # layout with a misleading "Image '...' not found". These flags force a plain Docker
-        # v2 manifest. --platform linux/amd64 because Cloud Run does not run arm64.
-        run: |
-          docker buildx build \
-            --platform linux/amd64 \
-            --provenance=false \
-            --sbom=false \
-            --build-arg NEXT_PUBLIC_SITE_URL="${{ vars.PUBLIC_SITE_URL }}" \
-            --build-arg NEXT_PUBLIC_IAP_ENABLED="0" \
-            -f web/Dockerfile \
-            -t "$IMAGE_REPO:latest" \
-            --push .
+        # v2 manifest. platforms: linux/amd64 because Cloud Run does not run arm64.
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: web/Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ env.IMAGE_REPO }}:latest
+          build-args: |
+            NEXT_PUBLIC_SITE_URL=${{ vars.PUBLIC_SITE_URL }}
+            NEXT_PUBLIC_IAP_ENABLED=0
+          cache-from: type=gha,scope=deploy-web
+          cache-to: type=gha,mode=max,scope=deploy-web
 
       - name: Smoke the image before it can reach users
         # This is the real deploy gate: run the suite against the pushed image itself and

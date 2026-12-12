@@ -14,6 +14,8 @@ interface ToolPageLayoutProps {
    * the dropzone centred.
    */
   active: boolean
+  /** Optional Tailwind max-width class for the idle frame (defaults to `max-w-2xl`). */
+  idleMaxWidth?: string
   children: ReactNode
 }
 
@@ -29,6 +31,7 @@ export default function ToolPageLayout({
   title,
   subtitle,
   active,
+  idleMaxWidth = 'max-w-2xl',
   children,
 }: ToolPageLayoutProps) {
   return (
@@ -37,7 +40,7 @@ export default function ToolPageLayout({
       className={`mx-auto flex w-full min-w-0 flex-1 flex-col px-4 transition-all duration-300 sm:px-6 ${
         active
           ? 'max-w-[1500px] justify-start py-3 sm:py-4 lg:h-[calc(100dvh-var(--navbar-h))] lg:flex-none lg:overflow-hidden'
-          : 'max-w-2xl justify-center py-6 sm:py-10'
+          : `${idleMaxWidth} justify-center py-6 sm:py-10`
       }`}
     >
       <ToolHeader icon={icon} title={title} subtitle={subtitle} compact={active} />

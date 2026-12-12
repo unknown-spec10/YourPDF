@@ -46,18 +46,24 @@ restarts on `.py` edits.
 `requirements-dev.txt` adds pytest and is what CI and your venv use. Do not put a test-only
 package in `requirements.txt` — it ships in the image.
 
-**Frontend** (from `frontend/`):
+**Frontend** (from `frontend/`, Node 24 + `npm@11.6.1` with `npm ci`):
 ```powershell
+npm i -g npm@11.6.1
+npm ci --no-audit --no-fund
 npm run dev -- --webpack --port 3000 --hostname 127.0.0.1
 npx tsc --noEmit ; npm run lint ; npm test
+$env:NEXT_PUBLIC_API_URL='' ; npm run build
 ```
 `--webpack` is required: Turbopack dev 404s every sub-route. Open `http://localhost:3000`
 (the CORS allow-list only contains `localhost:3000`), not `127.0.0.1:3000`.
+Pin `npm@11.6.1` before `npm ci` so local installs match CI and `web/Dockerfile` (npm 10
+fails `npm ci` with `Missing: @emnapi/runtime`). Leave `NEXT_PUBLIC_API_URL` empty for
+same-origin static builds served by `web.serve`.
 
 **Whole app, one origin** (from the repo root):
 ```powershell
 # dev: same app as production, reloads on backend/ and web/ .py edits
-.\myenv\Scripts\python.exe -m uvicorn web.serve:build_app --factory --host 0.0.0.0 --port 8080 --reload --reload-dir backend --reload-dir web
+.\myenv\Scripts\python.exe -m uvicorn web.serve:build_app --factory --no-proxy-headers --host 0.0.0.0 --port 8080 --reload --reload-dir backend --reload-dir web
 
 # closest to production: one entrypoint, no reloader
 .\myenv\Scripts\python.exe -m web.serve          # http://127.0.0.1:8080
@@ -83,9 +89,8 @@ docker run -d --name yourpdf -p 8090:8080 yourpdf-web:local
 docker exec yourpdf python -m web.tests.smoke_endpoints --base http://127.0.0.1:8080 --fail-on-skip
 ```
 `--fail-on-skip` is the deploy gate: a missing native tool must fail the build, not quietly
-reduce coverage. `backend/requirements-image.lock` is the Linux-resolved set (the Windows
-`requirements.lock` pins `pikepdf 10.7.3`, which `ocrmypdf` 17 refuses); regenerate it on the
-same base image if a dependency changes.
+reduce coverage. `backend/requirements-image.lock` is the Linux-resolved set; regenerate it on
+the same base image if a dependency changes.
 
 ## Limits (do not regress these)
 
@@ -138,18 +143,23 @@ same base image if a dependency changes.
   the streamed body all live in RAM, so memory sizing is not just about LibreOffice.
 - **Cloud Run must run this with concurrency 1.** The work is CPU-bound and shells out; the
   default of 80 would thrash a single vCPU and OOM `soffice`.
-- **`pypdf` is pinned `<7`**: 7 removed `PageObject.replace_contents()`, which sign, watermark
-  and add-page-numbers still use.
+- **Overlay merges must target writer-attached pages.** pypdf 7 removed
+  `PageObject.replace_contents()`, which `merge_page` on an unattached reader page used
+  internally; `annotate.py` attaches via `writer.add_page(page)` first and merges onto that
+  page. Don't reintroduce `merge_page` on reader pages. pypdf is capped `<8` for the same
+  reason majors are audited deliberately (see `backend/requirements.txt`).
 - **WeasyPrint needs a native Pango/Cairo stack, not just the Python wheel.** The image installs
   `libpango*`, `libgdk-pixbuf`, `shared-mime-info` and Noto fonts. On Windows, `render.py` looks
   for a GTK runtime via `WEASYPRINT_DLL_DIR` and falls back to Tesseract's bundled DLLs; without
   one the worker cannot start. Remote images are off unless requested and always go through the
   SSRF-safe fetcher.
-- **OCR language is an allowlist, never a raw form value.** `app/tasks/pdf/ocr_languages.py`
-  permits only `eng`, `hin`, `ben`, `eng+hin`, `eng+ben`. The task also checks the local
-  Tesseract packs and returns an actionable 400 before spawning `ocrmypdf`; the image installs
-  the Hindi/Bengali packs. Run ocrmypdf as `[sys.executable, "-m", "ocrmypdf"]` — the venv
-  console script is not on PATH when the service is started through `python -m`.
+- **OCR language is a closed registry, never a raw form value.** `app/tasks/pdf/ocr_languages.py`
+  validates ≤3 `+`-joined codes from its ISO registry (deduped) and gates on the locally
+  installed Tesseract packs, returning an actionable 400 before spawning `ocrmypdf`; the
+  image installs a curated bundle of `tessdata_fast` packs via `TESSERACT_LANGS` in
+  `web/Dockerfile` (build fails loudly if a package name is wrong). `GET /api/v1/ocr/languages`
+  reports what this server actually has. Run ocrmypdf as `[sys.executable, "-m", "ocrmypdf"]` —
+  the venv console script is not on PATH when the service is started through `python -m`.
 - **OCR scan cleanup is a checkbox-controlled layer (`preprocess=true`), not a separate tool.**
   It runs in `app.workers.pdf_enhance_scan_worker` (OpenCV/PyMuPDF), then ocrmypdf. Workflow OCR
   must keep `--skip-text` because cleanup preserves digital pages; preprocessing also needs the

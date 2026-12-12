@@ -28,13 +28,6 @@ MAX_REMOTE_ASSETS = 20
 MAX_REDIRECTS = 3
 TIMEOUT_SEC = 5.0
 
-ALLOWED_DATA_MIMES = (
-    "image/png",
-    "image/jpeg",
-    "image/webp",
-    "image/gif",
-    "image/svg+xml",
-)
 _DATA_URL_RE = re.compile(
     r"^data:(image/(?:png|jpeg|webp|gif|svg\+xml));base64,", re.IGNORECASE | re.DOTALL
 )

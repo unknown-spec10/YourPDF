@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 
+import time
+
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
@@ -9,6 +11,7 @@ from app.workers.runner import WorkerTimeout
 
 try:
     from app.tasks.pdf.web_to_pdf.render import (
+        _sanitize_fragment,
         render_html,
         render_markdown,
         render_to_pdf,
@@ -43,7 +46,6 @@ def test_html_sanitizer_strips_scripts_iframes_and_event_handlers():
         page_size="A4",
         orientation="portrait",
         margins="normal",
-        allow_remote_images=False,
     )
 
     lowered = html.lower()
@@ -65,7 +67,6 @@ def test_markdown_renders_gfm_and_tasklists():
         orientation="portrait",
         margins="normal",
         preset="github",
-        allow_remote_images=False,
     )
 
     assert "<h1>Heading</h1>" in html
@@ -81,7 +82,6 @@ def test_markdown_raw_html_is_sanitized():
         orientation="portrait",
         margins="normal",
         preset="github",
-        allow_remote_images=False,
     )
 
     assert "<script" not in html.lower()
@@ -94,7 +94,6 @@ def test_page_geometry_is_injected():
         page_size="Letter",
         orientation="landscape",
         margins="narrow",
-        allow_remote_images=False,
     )
 
     assert "@page { size: Letter landscape; margin: 10mm; }" in html
@@ -106,12 +105,91 @@ def test_user_page_rule_comes_after_the_default():
         page_size="A4",
         orientation="portrait",
         margins="normal",
-        allow_remote_images=False,
     )
 
     default = html.index("@page { size: A4 portrait; margin: 20mm; }")
     custom = html.index("@page { size: A5; margin: 5mm; }")
     assert default < custom
+
+
+def test_sanitize_fragment_handles_mixed_case_styles_attributes_and_lang():
+    raw = (
+        '<HTML data-lang="ignored" LANG = "fr-CA">'
+        '<HEAD><STYLE type="text/css">h1 { color: red; }</STYLE ></HEAD>'
+        "<BODY><p>İstanbul</p></BODY></HTML>"
+    )
+    body, css, lang = _sanitize_fragment(raw)
+
+    assert body == "<p>İstanbul</p>"
+    assert css == "h1 { color: red; }"
+    assert lang == "fr-CA"
+
+
+def test_sanitize_fragment_unclosed_style_does_not_swallow_script_or_css():
+    raw = '<p>before</p><style>unclosed <script>alert(1)</script><p>after</p>'
+    body, css, lang = _sanitize_fragment(raw)
+
+    assert css == ""
+    assert "<script" not in body.lower()
+    assert "alert" not in body.lower()
+    assert "<p>before</p>" in body
+    assert lang is None
+
+
+def test_sanitize_fragment_rejects_invalid_lang_and_escapes_style_close():
+    raw = '<html lang="bad value!"><style>a { content: "</style"; }</style><p>ok</p></html>'
+    body, css, lang = _sanitize_fragment(raw)
+
+    assert body == "<p>ok</p>"
+    assert "</style" not in css.lower()
+    assert r"<\/style" in css
+    assert lang is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "<style>" * 25_000 + "<p>ok</p>",
+        "<style " * 25_000 + "<p>ok</p>",
+        "<html " * 25_000 + "<p>ok</p>",
+        "<head>" * 25_000 + "<p>ok</p>",
+        "<body>" * 25_000 + "<p>ok</p>",
+    ],
+)
+def test_sanitize_fragment_unclosed_tags_run_in_linear_time(payload):
+    start = time.perf_counter()
+    body, css, lang = _sanitize_fragment(payload)
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 2.0, f"_sanitize_fragment took {elapsed:.2f}s (expected < 2.0s)"
+    assert css == ""
+    assert lang is None
+    assert "<script" not in body.lower()
+
+
+def test_html_to_pdf_endpoint_handles_many_unclosed_style_tags_in_linear_time(
+    client: TestClient,
+):
+    chunk = "<style>" * 1000
+    payload_15k = "\n".join([chunk] * 15 + ["<p>ok</p>"])
+
+    start = time.perf_counter()
+    response = _post(
+        client,
+        "/api/v1/html-to-pdf",
+        {
+            "content": payload_15k,
+            "page_size": "A4",
+            "orientation": "portrait",
+            "margins": "normal",
+            "allow_remote_images": "false",
+        },
+    )
+    elapsed = time.perf_counter() - start
+
+    assert response.status_code == 200, response.text
+    assert response.content.startswith(b"%PDF-")
+    assert elapsed < 5.0, f"POST /api/v1/html-to-pdf took {elapsed:.2f}s (expected < 5.0s)"
 
 
 # --- rendering ------------------------------------------------------------------------
@@ -308,8 +386,12 @@ def test_content_over_five_megabytes_is_413(client: TestClient):
         "/api/v1/markdown-to-pdf",
         {"content": "a" * (5 * 1024 * 1024 + 1)},
     )
-    assert response.status_code == 413
-    assert "5MB" in response.json()["detail"]
+    # The app answers 413; some multipart stacks on newer Starlette reject the
+    # oversized field with 400 before the handler runs. Either way the content
+    # must be refused, never rendered.
+    assert response.status_code in (400, 413)
+    if response.status_code == 413:
+        assert "5MB" in response.json()["detail"]
 
 
 @pytest.mark.parametrize(

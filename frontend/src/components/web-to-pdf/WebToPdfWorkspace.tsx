@@ -5,6 +5,7 @@ import DOMPurify from 'dompurify'
 import { FileCode2, Globe, UploadCloud, X } from 'lucide-react'
 import { marked } from 'marked'
 
+import ErrorBoundary from '@/components/ErrorBoundary'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -148,6 +149,34 @@ function pausedPreview(): string {
   return `<!doctype html><html><head>${PREVIEW_CSP}<style>${PREVIEW_CSS}</style></head><body><p style="color:#57606a">Preview paused for documents over 500 KB. Export still renders the full document.</p></body></html>`
 }
 
+function LiveHtmlPreview({
+  content,
+  contentBytes,
+  mode,
+}: {
+  content: string
+  contentBytes: number
+  mode: Mode
+}) {
+  const previewDoc = useMemo(
+    () =>
+      contentBytes > PREVIEW_MAX_BYTES
+        ? pausedPreview()
+        : buildPreview(content, mode),
+    [contentBytes, content, mode],
+  )
+
+  return (
+    <iframe
+      title="Live preview"
+      sandbox=""
+      data-scrollable-preview
+      srcDoc={previewDoc}
+      className="min-h-[420px] w-full flex-1 border-0 bg-white"
+    />
+  )
+}
+
 export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
   const isMarkdown = mode === 'markdown'
   const defaultFileName = isMarkdown ? 'document.md' : 'document.html'
@@ -172,7 +201,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
       if (mode === 'markdown') form.append('preset', args.preset)
       form.append('allow_remote_images', String(args.allow_remote_images))
       return submitJob(
-        mode === 'markdown' ? '/api/markdown-to-pdf' : '/api/html-to-pdf',
+        mode === 'markdown' ? '/api/v1/markdown-to-pdf' : '/api/v1/html-to-pdf',
         form,
       )
     },
@@ -181,22 +210,14 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
 
   const job = useFileJob<SubmitArgs>(submitter)
 
-  // Byte count, word count and the preview all follow the *deferred* value: computing them on
-  // the urgent render meant every keystroke allocated a Blob plus a File of the whole document
-  // (up to 5 MB each) on a page whose editor is the primary interaction.
+  // Byte count and the preview follow the *deferred* value: computing them on the urgent render
+  // would re-encode and re-sanitize the whole document (up to 5 MB) on every keystroke.
   const deferredContent = useDeferredValue(content)
   const contentBytes = useMemo(
     () => new TextEncoder().encode(deferredContent).length,
     [deferredContent],
   )
   const contentTooLarge = contentBytes > MAX_CONTENT_BYTES
-  const previewDoc = useMemo(
-    () =>
-      contentBytes > PREVIEW_MAX_BYTES
-        ? pausedPreview()
-        : buildPreview(deferredContent, mode),
-    [contentBytes, deferredContent, mode],
-  )
 
   const loadFile = useCallback(
     async (file: File) => {
@@ -267,7 +288,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         <select
           value={pageSize}
           onChange={(event) => setPageSize(event.target.value)}
-          className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+          className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
         >
           <option value="A4">A4</option>
           <option value="Letter">Letter</option>
@@ -279,7 +300,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         <select
           value={orientation}
           onChange={(event) => setOrientation(event.target.value)}
-          className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+          className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
         >
           <option value="portrait">Portrait</option>
           <option value="landscape">Landscape</option>
@@ -291,7 +312,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         <select
           value={margins}
           onChange={(event) => setMargins(event.target.value)}
-          className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+          className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
         >
           <option value="normal">Normal (20 mm)</option>
           <option value="narrow">Narrow (10 mm)</option>
@@ -305,7 +326,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
           <select
             value={preset}
             onChange={(event) => setPreset(event.target.value)}
-            className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+            className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
           >
             <option value="github">GitHub</option>
             <option value="minimal">Minimal</option>
@@ -318,7 +339,8 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         <span>
           Allow remote images
           <span className="mt-0.5 block font-normal text-muted">
-            Off blocks every HTTP(S) image fetch. On still blocks private and metadata hosts.
+            Keep this off to block external web images. Turning it on loads public web images
+            only and blocks private network addresses.
           </span>
         </span>
         <input
@@ -428,21 +450,27 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
             <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">
               Preview
             </span>
-            <span className="text-[10px] text-muted">sandboxed · scripts off</span>
+            <span className="text-[10px] text-muted">Safe preview · scripts off</span>
           </div>
-          <iframe
-            title="Live preview"
-            sandbox=""
-            data-scrollable-preview
-            srcDoc={previewDoc}
-            className="min-h-[420px] w-full flex-1 border-0 bg-white"
-          />
+          <ErrorBoundary
+            resetKeys={[deferredContent, mode]}
+            fallbackTitle="Preview could not render"
+            fallbackDescription="This document could not be previewed in your browser, but your editor content is still ready to export."
+            fallbackNote="Click Export PDF on the left to continue without preview."
+            fallbackClassName="min-h-[420px] flex-1"
+          >
+            <LiveHtmlPreview
+              content={deferredContent}
+              contentBytes={contentBytes}
+              mode={mode}
+            />
+          </ErrorBoundary>
         </div>
       </div>
 
       <p className="text-[10px] text-muted">
-        The preview runs in a sandboxed iframe with a no-script CSP. The downloaded PDF is
-        rendered server-side by WeasyPrint.
+        Live preview disables scripts for safety. The downloaded PDF is generated on the server
+        for accurate page layout.
       </p>
     </div>
   )
@@ -477,7 +505,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
           loadError ??
           (contentTooLarge ? `Content is over the ${MAX_CONTENT_MB} MB limit. Shorten it before exporting.` : null)
         }
-        busyMessage="Rendering the PDF with WeasyPrint..."
+        busyMessage="Creating your PDF..."
         doneTitle="PDF ready!"
         doneBody="Your document is ready. Download it and check the page breaks before sharing."
         downloadLabel="Download PDF"

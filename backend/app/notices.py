@@ -12,7 +12,6 @@ Before this, the same header was authored in a task, in the router and in a mapp
 
 from __future__ import annotations
 
-from app.errors import DomainError
 from app.limits import MAX_PII_MATCHES
 
 NOTICE_HEADER = "X-Job-Notice"
@@ -47,8 +46,8 @@ _MESSAGES: dict[str, str] = {
     TARGET_NOT_REACHED: "The target size could not be reached; the closest result is returned.",
     COMPARE_TIMED_OUT: "Comparison stopped early; showing partial results.",
     COMPARE_TRUNCATED: "Some change highlights were omitted because there were too many.",
-    PII_SCAN_TIMED_OUT: "PII scan stopped early; showing partial results.",
-    PII_TRUNCATED: f"Only the first {MAX_PII_MATCHES} PII matches are shown.",
+    PII_SCAN_TIMED_OUT: "Sensitive info scan stopped early; showing partial results.",
+    PII_TRUNCATED: f"Only the first {MAX_PII_MATCHES} sensitive info matches are shown.",
     REDACTION_SOME_MATCHES_SKIPPED: "Some matches were skipped because they fell outside the page.",
     OCR_APPLIED: "This PDF had no text layer, so it was OCR'd automatically.",
     SIGNATURES_INVALIDATED: "This PDF was digitally signed. Rewriting it invalidated the signature - keep the original if you need the signed version.",
@@ -70,7 +69,3 @@ def headers(code: str | None) -> dict[str, str]:
     if not code:
         return {}
     return {NOTICE_HEADER: message_for(code) or code, CODE_HEADER: code}
-
-
-class NoticeError(DomainError):
-    """A refusal that also carries a notice code, e.g. a truncated PII scan."""

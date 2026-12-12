@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { RotateCw, RotateCcw } from 'lucide-react'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
@@ -9,12 +9,12 @@ import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
-import { IMAGE_PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 type RotateImageArgs = { file: File; angle: number }
 
 const rotateImageSubmitter = ({ file, angle }: RotateImageArgs) =>
-  submitJob('/api/image/rotate', buildSingleFileFormData(file, { angle }))
+  submitJob('/api/v1/image/rotate', buildSingleFileFormData(file, { angle }))
 
 export default function RotateImagePage() {
   const [file, setFile] = useState<File | null>(null)
@@ -122,7 +122,11 @@ export default function RotateImagePage() {
         title: 'Live preview',
         aside: `${angle}°`,
         children: (
-          <div className={`${IMAGE_PREVIEW_PANE_CLASS} flex items-center justify-center bg-background rounded-lg border border-border p-4`}>
+          <ScrollableRegion
+            variant="image"
+            aria-label="Rotated image preview"
+            className="flex items-center justify-center bg-background rounded-lg border border-border p-4"
+          >
             {imgSrc ? (
               <img
                 src={imgSrc}
@@ -131,7 +135,7 @@ export default function RotateImagePage() {
                 className="max-h-[44vh] lg:max-h-[58vh] max-w-full object-contain transition-transform duration-300 ease-out select-none rounded-md shadow-sm"
               />
             ) : null}
-          </div>
+          </ScrollableRegion>
         ),
       }}
     />

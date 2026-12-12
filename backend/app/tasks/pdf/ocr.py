@@ -7,18 +7,17 @@ page count; the router names the download.
 
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import uuid
-from dataclasses import dataclass
-
 
 from app.errors import DomainError, InvalidRequest
 from app.tasks.common import (
+    FileArtifact,
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
     cleanup_paths,
-    read_bytes,
     resolve_path,
     run_tool,
     write_bytes,
@@ -28,8 +27,16 @@ from app.tasks.common import output_filename as output_name
 logger = logging.getLogger(__name__)
 
 from app.tasks.pdf.enhance_scan.spec import EnhanceOptions
-from app.tasks.pdf.ocr_languages import ensure_ocr_languages, validate_ocr_language
-
+from app.tasks.pdf.ocr_languages import (
+    DEFAULT_OCR_MODE,
+    DEFAULT_OCR_OUTPUT_FORMAT,
+    OCR_MODE_FLAGS,
+    OCR_OUTPUT_FORMATS,
+    ensure_ocr_languages,
+    validate_ocr_language,
+    validate_ocr_mode,
+    validate_ocr_output_format,
+)
 
 
 # ocrmypdf refuses some inputs for reasons the user can actually act on. Those deserve a 400
@@ -59,8 +66,7 @@ _OCR_USER_ERRORS: tuple[tuple[tuple[str, ...], str], ...] = (
             "failed to load language",
             "could not load any languages",
         ),
-        "The selected OCR language pack is not installed on this server. "
-        "Choose English, or use the server image that includes Hindi and Bengali packs.",
+        "The selected OCR language pack is not installed on this server.",
     ),
 )
 
@@ -106,15 +112,24 @@ def _ocr_command(
     language: str,
     *,
     lossless: bool = False,
+    ocr_mode: str = DEFAULT_OCR_MODE,
+    auto_rotate: bool = False,
+    sidecar_path: str | None = None,
 ) -> list[str]:
-    """Build the ocrmypdf argv from an already-validated language value.
+    """Build the ocrmypdf argv from already-validated parameters.
 
-    Workflow OCR runs after scan cleanup. ``--skip-text`` is mandatory there because the cleanup
-    intentionally preserves digital pages; without it ocrmypdf raises ``PriorOcrFoundError`` as
-    soon as it meets one. ``--output-type pdf --optimize 0`` prevents the enhanced scan images
-    from being recompressed before recognition.
+    ``ocr_mode`` maps to ``--skip-text`` (default), ``--force-ocr``, or ``--redo-ocr``.
+    ``auto_rotate`` adds ``--rotate-pages`` (using ``osd.traineddata``).
+    ``sidecar_path`` adds ``--sidecar <path>`` to emit UTF-8 plain text alongside the PDF.
+    ``--output-type pdf --optimize 0`` prevents enhanced scan images from being recompressed
+    before recognition.
     """
-    flags = ["--skip-text"]
+    mode = validate_ocr_mode(ocr_mode)
+    flags = [OCR_MODE_FLAGS[mode]]
+    if auto_rotate:
+        flags.append("--rotate-pages")
+    if sidecar_path:
+        flags.extend(["--sidecar", sidecar_path])
     if lossless:
         flags.extend(["--output-type", "pdf", "--optimize", "0"])
     return [
@@ -133,11 +148,23 @@ def _run_ocrmypdf(
     language: str = "eng",
     *,
     lossless: bool = False,
+    ocr_mode: str = DEFAULT_OCR_MODE,
+    auto_rotate: bool = False,
+    sidecar_path: str | None = None,
 ) -> None:
     """Run ocrmypdf on ``input_path`` into ``output_path`` and require the output file."""
     language = validate_ocr_language(language)
+    mode = validate_ocr_mode(ocr_mode)
     ensure_ocr_languages(language)
-    cmd = _ocr_command(input_path, output_path, language, lossless=lossless)
+    cmd = _ocr_command(
+        input_path,
+        output_path,
+        language,
+        lossless=lossless,
+        ocr_mode=mode,
+        auto_rotate=auto_rotate,
+        sidecar_path=sidecar_path,
+    )
     logger.info(f"Running OCR command: {' '.join(cmd)}")
     try:
         proc = run_tool(cmd, timeout=SUBPROCESS_TIMEOUT, check=False)
@@ -154,9 +181,15 @@ def _run_ocrmypdf(
         if reason:
             raise InvalidRequest(reason)
         raise Exception(_ocr_error_summary(tail))
-    if not os.path.exists(output_path):
+    expected_paths = (output_path, sidecar_path) if sidecar_path else (output_path,)
+    missing_paths = [path for path in expected_paths if not os.path.exists(path)]
+    if missing_paths:
         tail = (proc.stderr or proc.stdout or "").strip()
-        logger.error(f"OCR produced no output file. ocrmypdf said: {tail[-2000:]}")
+        logger.error(
+            "OCR produced no output file (missing: %s). ocrmypdf said: %s",
+            ", ".join(missing_paths),
+            tail[-2000:],
+        )
         reason = _ocr_user_message(tail)
         if reason:
             raise InvalidRequest(reason)
@@ -165,13 +198,25 @@ def _run_ocrmypdf(
 def ocr_pdf_task(
     file_path: str,
     language: str = "eng",
-    original_filename: str = None,
+    original_filename: str | None = None,
     *,
     lossless: bool = False,
-) -> tuple[bytes, str]:
-    """Run OCR via ocrmypdf and return the processed PDF bytes."""
+    ocr_mode: str = DEFAULT_OCR_MODE,
+    auto_rotate: bool = False,
+    output_format: str = DEFAULT_OCR_OUTPUT_FORMAT,
+) -> FileArtifact:
+    """Run OCR via ocrmypdf and return a file-backed PDF or UTF-8 plain text artifact."""
     language = validate_ocr_language(language)
-    logger.info(f"Starting OCR task for {file_path}. Language: {language}")
+    mode = validate_ocr_mode(ocr_mode)
+    fmt = validate_ocr_output_format(output_format)
+    logger.info(
+        "Starting OCR task for %s. Language: %s, mode: %s, auto_rotate: %s, format: %s",
+        file_path,
+        language,
+        mode,
+        auto_rotate,
+        fmt,
+    )
 
     file_path = resolve_path(file_path)
 
@@ -179,15 +224,29 @@ def ocr_pdf_task(
         raise FileNotFoundError(f"Input file not found: {file_path}")
 
     output_dir = os.path.dirname(file_path)
-    output_filename = f"ocr_{uuid.uuid4()}.pdf"
-    output_path = os.path.join(output_dir, output_filename)
+    run_id = uuid.uuid4()
+    output_path = os.path.join(output_dir, f"ocr_{run_id}.pdf")
+    sidecar_path = os.path.join(output_dir, f"ocr_{run_id}.txt") if fmt == "txt" else None
+    keep_artifact_path: str | None = None
 
     try:
-        _run_ocrmypdf(file_path, output_path, language, lossless=lossless)
+        _run_ocrmypdf(
+            file_path,
+            output_path,
+            language,
+            lossless=lossless,
+            ocr_mode=mode,
+            auto_rotate=auto_rotate,
+            sidecar_path=sidecar_path,
+        )
 
-        data = read_bytes(output_path)
+        if fmt == "txt" and sidecar_path is not None:
+            download_name = output_name("ocr", original_filename, extension=".txt")
+            keep_artifact_path = sidecar_path
+            return FileArtifact(path=sidecar_path, download_name=download_name)
         download_name = output_name("ocr", original_filename, extension=".pdf")
-        return data, download_name
+        keep_artifact_path = output_path
+        return FileArtifact(path=output_path, download_name=download_name)
     except FileNotFoundError as e:
         logger.error(f"OCR could not run: {e!r} (executable={sys.executable!r})")
         raise Exception(f"OCR tool could not be started on this machine: {e}")
@@ -201,28 +260,66 @@ def ocr_pdf_task(
         logger.error(f"OCR task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if keep_artifact_path != output_path:
+            cleanup_paths(output_path)
+        if sidecar_path and keep_artifact_path != sidecar_path:
+            cleanup_paths(sidecar_path)
 
 
-@dataclass(frozen=True)
 class PreprocessedOcrResult:
-    data: bytes
-    download_name: str
-    mode: str
-    pages_processed: int
-    pages_skipped_digital: int
-    max_deskew_deg: float
-    signatures_invalidated: bool
-    cleanup_applied: bool = True
-    cleanup_skipped: bool = False
+    def __init__(
+        self,
+        data: bytes | FileArtifact | None = None,
+        download_name: str = "",
+        mode: str = "ocr_clean",
+        pages_processed: int = 0,
+        pages_skipped_digital: int = 0,
+        max_deskew_deg: float = 0.0,
+        signatures_invalidated: bool = False,
+        cleanup_applied: bool = True,
+        cleanup_skipped: bool = False,
+        *,
+        artifact: FileArtifact | None = None,
+    ) -> None:
+        if isinstance(data, FileArtifact) and artifact is None:
+            artifact = data
+            data = None
+        self._data = data
+        self.artifact = artifact
+        self.download_name = download_name or (artifact.download_name if artifact else "")
+        self.mode = mode
+        self.pages_processed = pages_processed
+        self.pages_skipped_digital = pages_skipped_digital
+        self.max_deskew_deg = max_deskew_deg
+        self.signatures_invalidated = signatures_invalidated
+        self.cleanup_applied = cleanup_applied
+        self.cleanup_skipped = cleanup_skipped
+
+    @property
+    def output(self) -> FileArtifact | bytes:
+        if self.artifact is not None:
+            return self.artifact
+        return self._data if self._data is not None else b""
+
+    @property
+    def data(self) -> bytes:
+        if self._data is not None:
+            return self._data
+        if self.artifact is not None:
+            return self.artifact.read_bytes()
+        return b""
 
 
 def preprocess_ocr_task(
     file_path: str,
     language: str = "eng",
-    original_filename: str = None,
+    original_filename: str | None = None,
     *,
     options: EnhanceOptions | None = None,
+    ocr_mode: str = DEFAULT_OCR_MODE,
+    auto_rotate: bool = False,
+    output_format: str = DEFAULT_OCR_OUTPUT_FORMAT,
 ) -> PreprocessedOcrResult:
     """Clean scanned pages, then run OCR with lossless page embedding.
 
@@ -232,8 +329,14 @@ def preprocess_ocr_task(
     from app.tasks.pdf.enhance_scan.spec import default_ocr_options
     from app.tasks.pdf.enhance_scan.task import enhance_scan_task
 
+    language = validate_ocr_language(language)
+    mode = validate_ocr_mode(ocr_mode)
+    fmt = validate_ocr_output_format(output_format)
+    ensure_ocr_languages(language)
+
     resolved = resolve_path(file_path)
     enhanced_path = ""
+    enhanced_artifact = None
     cleanup_skipped = False
     ocr_source = resolved
     try:
@@ -250,21 +353,44 @@ def preprocess_ocr_task(
             logger.warning("Scan cleanup skipped for %s", resolved)
             cleanup_skipped = True
         else:
-            enhanced_path = os.path.join(
-                os.path.dirname(resolved), f"enhanced_{uuid.uuid4()}.pdf"
-            )
-            write_bytes(enhanced_path, enhanced.data)
-            ocr_source = enhanced_path
+            enhanced_artifact = getattr(enhanced, "artifact", None)
+            if enhanced_artifact is not None and os.path.exists(enhanced_artifact.path):
+                # Copy out of the worker's work dir before OCR: ocr_pdf_task writes
+                # its output beside its input, and the finally below deletes the
+                # enhanced artifact's work dir — which would take the OCR output
+                # with it before the router can stream it (empty 200 in smoke).
+                enhanced_path = os.path.join(
+                    os.path.dirname(resolved), f"enhanced_{uuid.uuid4()}.pdf"
+                )
+                shutil.copyfile(enhanced_artifact.path, enhanced_path)
+                ocr_source = enhanced_path
+            else:
+                enhanced_path = os.path.join(
+                    os.path.dirname(resolved), f"enhanced_{uuid.uuid4()}.pdf"
+                )
+                write_bytes(enhanced_path, enhanced.data)
+                ocr_source = enhanced_path
 
-        data, download_name = ocr_pdf_task(
+        ocr_out = ocr_pdf_task(
             ocr_source,
             language,
             original_filename=original_filename,
             lossless=True,
+            ocr_mode=mode,
+            auto_rotate=auto_rotate,
+            output_format=fmt,
         )
+        if isinstance(ocr_out, FileArtifact):
+            artifact = ocr_out
+            data = None
+            download_name = ocr_out.download_name
+        else:
+            data, download_name = ocr_out
+            artifact = None
         if cleanup_skipped:
             return PreprocessedOcrResult(
                 data=data,
+                artifact=artifact,
                 download_name=download_name,
                 mode="ocr_clean",
                 pages_processed=0,
@@ -276,6 +402,7 @@ def preprocess_ocr_task(
             )
         return PreprocessedOcrResult(
             data=data,
+            artifact=artifact,
             download_name=download_name,
             mode=enhanced.mode,
             pages_processed=enhanced.pages_processed,
@@ -284,4 +411,6 @@ def preprocess_ocr_task(
             signatures_invalidated=enhanced.signatures_invalidated,
         )
     finally:
+        if enhanced_artifact is not None:
+            enhanced_artifact.cleanup()
         cleanup_paths(enhanced_path, resolved)

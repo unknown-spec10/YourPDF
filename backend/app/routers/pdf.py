@@ -93,8 +93,17 @@ def redact_detect_pii(
     file: UploadFile = File(...),
     categories: str = Form("[]"),
     custom_terms: str = Form("[]"),
+    whole_word: bool = Form(False),
+    case_sensitive: bool = Form(False),
+    use_regex: bool = Form(False),
 ):
-    categories, custom_terms = parse_categories(categories, custom_terms)
+    categories, custom_terms = parse_categories(
+        categories,
+        custom_terms,
+        whole_word=whole_word,
+        case_sensitive=case_sensitive,
+        use_regex=use_regex,
+    )
     validate_pdf_upload(file)
 
     relative_path = save_upload_file(file, ".pdf")
@@ -102,6 +111,9 @@ def redact_detect_pii(
         relative_path,
         categories=categories,
         custom_terms=custom_terms,
+        whole_word=whole_word,
+        case_sensitive=case_sensitive,
+        use_regex=use_regex,
     )
     headers = {}
     if result.timed_out:

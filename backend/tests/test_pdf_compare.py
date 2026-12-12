@@ -15,6 +15,7 @@ from app.config import settings
 from app.errors import DomainError, InvalidRequest
 from app.tasks.pdf.compare import compare_text_task, compare_visual_task, engine, visual
 from app.tasks.pdf.compare.align import (
+    MAX_SNIPPET_CHARS,
     WordToken,
     align_pages,
     diff_words,
@@ -223,6 +224,57 @@ def test_word_diff_returns_normalized_boxes():
     )
 
     assert result["diffs_b"] == [[0.1, 0.125, 0.3, 0.15]]
+
+
+def test_word_diff_emits_changes_matching_rect_indices_and_normalized_text():
+    tokens_a = _words("pay within Net 30 days", line=0) + _words("ﬁle rate 1.5%", line=1)
+    tokens_b = _words("pay within Net 45 days", line=0) + _words("file rate 1.0%", line=1)
+
+    result = diff_words(
+        tokens_a,
+        tokens_b,
+        width_a=500,
+        height_a=800,
+        width_b=500,
+        height_b=800,
+        page_a=1,
+        page_b=2,
+    )
+
+    removed_changes = [c for c in result["changes"] if c["kind"] == "removed"]
+    added_changes = [c for c in result["changes"] if c["kind"] == "added"]
+
+    assert [c["rect_index"] for c in removed_changes] == list(range(len(result["diffs_a"])))
+    assert [c["rect_index"] for c in added_changes] == list(range(len(result["diffs_b"])))
+    assert all(c["page_a"] == 1 and c["page_b"] == 2 for c in result["changes"])
+    assert [c["text"] for c in removed_changes] == ["30", "1.5%"]
+    assert [c["text"] for c in added_changes] == ["45", "1.0%"]
+
+
+def test_word_diff_merges_adjacent_snippet_and_caps_at_160_chars():
+    long_phrase = " ".join(f"clause{i:02d}" for i in range(40))
+    tokens_a = _words("intro")
+    tokens_b = _words(f"intro {long_phrase}")
+
+    result = diff_words(
+        tokens_a,
+        tokens_b,
+        width_a=5000,
+        height_a=800,
+        width_b=5000,
+        height_b=800,
+        page_a=0,
+        page_b=0,
+    )
+
+    assert len(result["diffs_b"]) == 1
+    assert len(result["changes"]) == 1
+    change = result["changes"][0]
+    assert change["kind"] == "added"
+    assert change["rect_index"] == 0
+    assert len(change["text"]) <= MAX_SNIPPET_CHARS
+    assert change["text"].endswith("…")
+    assert change["text"].startswith("clause00 clause01")
 
 
 # --- engine ---------------------------------------------------------------------------
@@ -591,6 +643,87 @@ def test_compare_text_endpoint(client: TestClient, tmp_path):
     assert body["page_count_b"] == 2
     assert body["summary"]["added"] == 1
     assert body["pairs"][1]["status"] == "changed"
+    assert body["pairs"][0]["changes"] == []
+    assert body["pairs"][1]["changes"] == [
+        {
+            "kind": "added",
+            "text": "changed",
+            "page_a": 1,
+            "page_b": 1,
+            "rect_index": 0,
+        }
+    ]
+
+
+def test_compare_text_truncates_when_snippet_cap_exceeded(tmp_path, monkeypatch):
+    source_a = _pdf(tmp_path / "a.pdf", [["alpha", "beta", "gamma"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["one", "two", "three"]])
+    monkeypatch.setattr(engine, "MAX_DIFF_CHANGES", 2)
+
+    body = engine.compare_text(source_a, source_b)
+
+    assert body["truncated"] is True
+    assert len(body["pairs"][0]["changes"]) == 2
+
+
+def test_compare_text_endpoint_sets_truncated_notice_header(
+    client: TestClient, tmp_path, monkeypatch
+):
+    import app.routers.pdf as pdf_router
+    from app.tasks.pdf.compare.task import CompareTextResult
+
+    source_a = _pdf(tmp_path / "a.pdf", [["alpha"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["beta"]])
+
+    def truncated_result(*args, **kwargs):
+        return CompareTextResult(
+            body={
+                "recommended_mode": "text",
+                "page_count_a": 1,
+                "page_count_b": 1,
+                "total_pairs": 1,
+                "page_offset": 0,
+                "page_limit": 50,
+                "has_more": False,
+                "timed_out": False,
+                "truncated": True,
+                "summary": {"added": 1, "removed": 1, "inserted_pages": 0, "deleted_pages": 0},
+                "pairs": [
+                    {
+                        "page_a": 0,
+                        "page_b": 0,
+                        "status": "changed",
+                        "diffs_a": [[0.1, 0.1, 0.2, 0.2]],
+                        "diffs_b": [[0.1, 0.1, 0.2, 0.2]],
+                        "changes": [
+                            {
+                                "kind": "removed",
+                                "text": "alpha",
+                                "page_a": 0,
+                                "page_b": 0,
+                                "rect_index": 0,
+                            }
+                        ],
+                    }
+                ],
+            },
+            timed_out=False,
+        )
+
+    monkeypatch.setattr(pdf_router, "compare_text_task", truncated_result)
+
+    response = client.post(
+        "/api/v1/compare/text",
+        files={
+            "file_a": _upload(source_a, "a.pdf"),
+            "file_b": _upload(source_b, "b.pdf"),
+        },
+        data={"page_offset": "0", "page_limit": "50"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["truncated"] is True
+    assert response.headers["x-job-code"] == "COMPARE_TRUNCATED"
 
 
 def test_compare_visual_endpoint(client: TestClient, tmp_path):

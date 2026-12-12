@@ -10,11 +10,13 @@ import {
   Download,
   Eye,
   FileText,
+  Lock,
   Pencil,
   RefreshCw,
   Repeat,
   Share2,
   SlidersHorizontal,
+  Unlock,
   X,
 } from 'lucide-react'
 
@@ -33,6 +35,7 @@ import { formatBytes } from '@/lib/format'
 import { buildEditedFileName, outputFileName, splitFileName } from '@/lib/filenames'
 import { blobToFile, handoffResultFile } from '@/lib/chainHandoff'
 import { clearHandoff, stashFile, takeFile } from '@/lib/handoff'
+import { buildUnlockHandoffHref, normalizeToolRoute, resolveReturnTool } from '@/lib/tools'
 import {
   MAX_BATCH_FILES,
   MAX_FILE_SIZE_BYTES,
@@ -63,6 +66,8 @@ interface JobState {
   isDone: boolean
   isError: boolean
   submitError: string | null
+  /** Machine-readable error code from the server (e.g. `ENCRYPTED_PDF`), if any. */
+  errorCode?: string | null
   downloadUrl: string | null
   resultBlob?: Blob | null
   /** Reset only the job result, keeping the selected file and settings. */
@@ -255,6 +260,8 @@ export default function ToolShell({
   const { isSubmitting, isDone, isError, submitError, downloadUrl, fileName, resultBlob, notice } = job
   const [shareStatus, setShareStatus] = useState<string | null>(null)
   const [fileNotice, setFileNotice] = useState<string | null>(null)
+  const [unlockBusy, setUnlockBusy] = useState<string | null>(null)
+  const [unlockError, setUnlockError] = useState<string | null>(null)
   const [customStem, setCustomStem] = useState<{ key: string; value: string } | null>(null)
   const router = useRouter()
   const pathname = usePathname()
@@ -303,6 +310,17 @@ export default function ToolShell({
         : ''
     : ''
   const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
+  const normalizedRoute = normalizeToolRoute(route)
+  const isUnlockRoute = normalizedRoute === '/unlock'
+  const unlockCandidateFile = selected.length === 1 ? selected[0] : null
+  const canUnlockHandoff =
+    showError &&
+    job.errorCode === 'ENCRYPTED_PDF' &&
+    !isUnlockRoute &&
+    Boolean(unlockCandidateFile)
+  const unlockReturnTool = useMemo(() => resolveReturnTool(route), [route])
+  const busyUnlockItemId =
+    unlockBusy && unlockBusy.startsWith('batch:') ? unlockBusy.slice('batch:'.length) : null
   const fileKey = `${downloadUrl ?? ''}|${fileName ?? ''}`
   const { stem: defaultStem, extension } = useMemo(
     () =>
@@ -331,11 +349,16 @@ export default function ToolShell({
     batchJob.reset()
     setShareStatus(null)
     setFileNotice(null)
+    setUnlockError(null)
     setCustomStem(null)
     void clearHandoff(route)
     onReset()
   }, [batchJob, route, onReset])
-  const retry = onRetry ?? reset
+  const retry = useCallback(() => {
+    setUnlockError(null)
+    if (onRetry) onRetry()
+    else reset()
+  }, [onRetry, reset])
   // Adjust settings must keep file+settings: default to the job's own reset,
   // never onRetry (several pages wire onRetry to file-clearing resets).
   const handleAdjustSettings = onAdjustSettings ?? job.reset ?? onRetry
@@ -403,7 +426,7 @@ export default function ToolShell({
   )
 
   const batchZipName = outputFileName(
-    'batch',
+    batch?.operation ?? 'batch',
     batchJob.items[0]?.file.name ?? 'files',
     '.zip',
   )
@@ -495,6 +518,30 @@ export default function ToolShell({
       setChainBusy(null)
     }
   }
+
+  const handoffToUnlock = useCallback(
+    async (targetFile: File, busyKey = 'single') => {
+      if (targetFile.size > MAX_FILE_SIZE_BYTES) {
+        setUnlockError(
+          `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Unlock PDF and select it manually.`,
+        )
+        return
+      }
+      setUnlockBusy(busyKey)
+      setUnlockError(null)
+      try {
+        await stashFile('/unlock', targetFile)
+        router.push(buildUnlockHandoffHref(route))
+      } catch {
+        setUnlockError(
+          'Could not send this file to Unlock PDF — open Unlock PDF and upload it manually.',
+        )
+      } finally {
+        setUnlockBusy(null)
+      }
+    },
+    [route, router],
+  )
 
   const chainBatchItem = useCallback(
     async (item: BatchItem, target: string) => {
@@ -663,7 +710,14 @@ export default function ToolShell({
               zipName={batchZipName}
               route={route}
               busyChainKey={chainBusy}
+              busyUnlockItemId={busyUnlockItemId}
+              unlockError={unlockError}
               onChainItem={(item, href) => void chainBatchItem(item, href)}
+              onUnlockItem={
+                isUnlockRoute
+                  ? undefined
+                  : (item) => void handoffToUnlock(item.file, `batch:${item.id}`)
+              }
               onClear={reset}
             />
           </div>
@@ -1026,22 +1080,71 @@ export default function ToolShell({
               </>
             ) : null}
           </LiveStatusRegion>
+          {showError && canUnlockHandoff && unlockCandidateFile && (
+            <div className="w-full max-w-md mt-1 rounded-xl border border-card-border bg-surface px-4 py-3 flex items-center justify-between gap-3 text-left shadow-sm">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-2 text-muted">
+                  <FileText className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-foreground">
+                    {unlockCandidateFile.name}
+                  </p>
+                  <p className="mt-0.5 font-mono text-xs tabular-nums text-muted">
+                    {formatBytes(unlockCandidateFile.size)} · Password protected
+                  </p>
+                </div>
+              </div>
+              <Lock className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
+            </div>
+          )}
           {showError && (
-            <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 mt-2">
+            <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-center gap-2.5 sm:gap-3 mt-2">
+              {canUnlockHandoff && unlockCandidateFile && (
+                <button
+                  type="button"
+                  disabled={unlockBusy !== null}
+                  onClick={() => void handoffToUnlock(unlockCandidateFile, 'single')}
+                  className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent text-accent-foreground px-6 text-sm font-semibold hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <Unlock className="h-4 w-4" aria-hidden="true" />
+                  <span>{unlockBusy === 'single' ? 'Opening Unlock PDF...' : 'Unlock this PDF'}</span>
+                </button>
+              )}
               <button
+                type="button"
                 onClick={retry}
-                className="inline-flex h-11 items-center gap-2 rounded-xl bg-accent text-accent-foreground px-6 text-sm font-semibold hover:bg-accent-hover transition-colors cursor-pointer"
+                className={
+                  canUnlockHandoff
+                    ? 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-5 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer'
+                    : 'inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent text-accent-foreground px-6 text-sm font-semibold hover:bg-accent-hover transition-colors cursor-pointer'
+                }
               >
-                <RefreshCw className="h-4 w-4" />
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
                 <span>Try again</span>
               </button>
               <button
+                type="button"
                 onClick={reset}
-                className="inline-flex h-11 items-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
+                className={
+                  canUnlockHandoff
+                    ? 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border/70 px-5 text-sm font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors cursor-pointer'
+                    : 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer'
+                }
               >
                 <span>{editorMode ? 'Reset editor' : 'Choose another file'}</span>
               </button>
             </div>
+          )}
+          {showError && canUnlockHandoff && (
+            <p className="text-xs text-muted max-w-md">
+              {unlockReturnTool
+                ? `Your file opens in Unlock PDF and returns to ${unlockReturnTool.name} once unlocked.`
+                : 'Your file opens in Unlock PDF so you can remove the password.'}
+            </p>
+          )}
+          {showError && unlockError && (
+            <AlertBanner className="w-full max-w-md text-left">{unlockError}</AlertBanner>
           )}
         </div>
       </div>

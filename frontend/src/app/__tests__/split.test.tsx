@@ -60,7 +60,7 @@ describe('Split PDF workspace', () => {
     fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
   }
 
-  it('shows source thumbnails immediately after upload and caps at PREVIEW_TILE_LIMIT', async () => {
+  it('paginates 16-page previews across 12-tile windows and allows scissor splits past page 12', async () => {
     mocks.pdfPageCount.mockResolvedValue(16)
     render(<SplitPage />)
     upload()
@@ -68,7 +68,132 @@ describe('Split PDF workspace', () => {
     expect(await screen.findByTestId('pdf-page-1')).toBeInTheDocument()
     expect(screen.getByTestId('pdf-page-12')).toBeInTheDocument()
     expect(screen.queryByTestId('pdf-page-13')).not.toBeInTheDocument()
-    expect(screen.getByText('+4')).toBeInTheDocument()
+    expect(screen.queryByText('+4')).not.toBeInTheDocument()
+    expect(screen.getByText('Pages 1–12 of 16')).toBeInTheDocument()
+
+    const prevBtn = screen.getByRole('button', { name: 'Previous pages' })
+    const nextBtn = screen.getByRole('button', { name: 'Next pages' })
+    expect(prevBtn).toBeDisabled()
+    expect(nextBtn).not.toBeDisabled()
+
+    // Advance to window 2 (pages 13-16)
+    fireEvent.click(nextBtn)
+    expect(screen.getByText('Pages 13–16 of 16')).toBeInTheDocument()
+    expect(screen.queryByTestId('pdf-page-12')).not.toBeInTheDocument()
+    expect(screen.getByTestId('pdf-page-13')).toBeInTheDocument()
+    expect(screen.getByTestId('pdf-page-16')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Previous pages' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Next pages' })).toBeDisabled()
+
+    // Scissor split after page 14 in Custom ranges
+    fireEvent.click(
+      screen.getByRole('button', { name: /Split between page 14 and page 15/i }),
+    )
+    expect(screen.getByLabelText('To', { selector: '#range-1-to' })).toHaveValue(14)
+    expect(screen.getByLabelText('From', { selector: '#range-2-from' })).toHaveValue(15)
+    expect(
+      screen.getByRole('button', { name: /Remove split cut between page 14 and page 15/i }),
+    ).toBeInTheDocument()
+
+    // Deleting Range 2 reduces totalItems to 14 (still 2 windows); shrinking Range 1 to 1-10 clamps back to window 0
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Range 2' }))
+    fireEvent.change(screen.getByLabelText('To', { selector: '#range-1-to' }), {
+      target: { value: '10' },
+    })
+    expect(screen.getByTestId('pdf-page-1')).toBeInTheDocument()
+    expect(screen.getByTestId('pdf-page-10')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Next pages' })).not.toBeInTheDocument()
+  })
+
+  it('labels grouped windows by actual pages when the range does not start at page 1', async () => {
+    mocks.pdfPageCount.mockResolvedValue(40)
+    render(<SplitPage />)
+    upload()
+
+    await screen.findByTestId('pdf-page-1')
+    fireEvent.change(screen.getByLabelText('From', { selector: '#range-1-from' }), {
+      target: { value: '20' },
+    })
+    fireEvent.change(screen.getByLabelText('To', { selector: '#range-1-to' }), {
+      target: { value: '40' },
+    })
+
+    expect(await screen.findByText('Pages 20–31 of 21 selected')).toBeInTheDocument()
+    expect(screen.getByTestId('pdf-page-20')).toBeInTheDocument()
+    expect(screen.getByTestId('pdf-page-31')).toBeInTheDocument()
+    expect(screen.queryByTestId('pdf-page-19')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next pages' }))
+    expect(screen.getByText('Pages 32–40 of 21 selected')).toBeInTheDocument()
+    expect(screen.getByTestId('pdf-page-40')).toBeInTheDocument()
+  })
+
+  it('paginates Pages mode for clicking pages 13-16 and supports Odd, Even, and Invert quick select', async () => {
+    mocks.pdfPageCount.mockResolvedValue(16)
+    render(<SplitPage />)
+    upload()
+
+    await screen.findByTestId('pdf-page-1')
+    fireEvent.click(screen.getByRole('tab', { name: 'Pages' }))
+
+    expect(screen.getByText('Pages 1–12 of 16')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Next pages' }))
+    expect(screen.getByText('Pages 13–16 of 16')).toBeInTheDocument()
+
+    // Click pages 14 and 16 in window 2
+    fireEvent.click(screen.getByTestId('pdf-page-14'))
+    fireEvent.click(screen.getByTestId('pdf-page-16'))
+    const input = screen.getByLabelText(/Pages to extract/i)
+    expect(input).toHaveValue('14, 16')
+
+    // Returning to window 1 preserves selection
+    fireEvent.click(screen.getByRole('button', { name: 'Previous pages' }))
+    expect(screen.getByText('Pages 1–12 of 16')).toBeInTheDocument()
+    expect(input).toHaveValue('14, 16')
+
+    // Quick select: Odd, Even, Invert
+    fireEvent.click(screen.getByRole('button', { name: 'Odd' }))
+    expect(input).toHaveValue('1, 3, 5, 7, 9, 11, 13, 15')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Even' }))
+    expect(input).toHaveValue('2, 4, 6, 8, 10, 12, 14, 16')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Invert' }))
+    expect(input).toHaveValue('1, 3, 5, 7, 9, 11, 13, 15')
+  })
+
+  it('disables Even quick select on a 1-page PDF while keeping Odd and Invert enabled', async () => {
+    mocks.pdfPageCount.mockResolvedValue(1)
+    render(<SplitPage />)
+    upload()
+
+    await screen.findByTestId('pdf-page-1')
+    fireEvent.click(screen.getByRole('tab', { name: 'Pages' }))
+
+    expect(screen.getByRole('button', { name: 'Odd' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Even' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Invert' })).not.toBeDisabled()
+  })
+
+  it('paginates Fixed ranges and Size tabs and resets window index on mode switches', async () => {
+    mocks.pdfPageCount.mockResolvedValue(16)
+    render(<SplitPage />)
+    upload()
+
+    await screen.findByTestId('pdf-page-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Fixed ranges' }))
+    expect(screen.getByText('Pages 1–12 of 16')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next pages' }))
+    expect(screen.getByText('Pages 13–16 of 16')).toBeInTheDocument()
+    expect(screen.getByTestId('pdf-page-16')).toBeInTheDocument()
+
+    // Switching to Size tab resets window to page 1
+    fireEvent.click(screen.getByRole('tab', { name: 'Size' }))
+    expect(screen.getByText('Pages 1–12 of 16')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Next pages' }))
+    expect(screen.getByText('Pages 13–16 of 16')).toBeInTheDocument()
+    expect(screen.getByTestId('pdf-page-16')).toBeInTheDocument()
   })
 
   it('synchronizes scissor split and cut dividers with custom range cards and submits ranges', async () => {

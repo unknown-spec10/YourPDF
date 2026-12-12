@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  Unlock,
   X,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -22,7 +23,7 @@ import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import type { BatchItem, BatchItemStatus, BatchSummary } from '@/hooks/useBatchJob'
 import { formatBytes } from '@/lib/format'
 import { MAX_FILE_SIZE_BYTES } from '@/lib/limits'
-import { getChainableTools } from '@/lib/tools'
+import { getChainableTools, normalizeToolRoute } from '@/lib/tools'
 
 /**
  * Batch queue chrome — the status pill, one row, and the toolbar.
@@ -61,14 +62,21 @@ export function BatchItemRow({
   item,
   route = '',
   busyChainTarget = null,
+  isUnlocking = false,
+  unlockDisabled = false,
   onRemove,
   onChain,
+  onUnlock,
 }: {
   item: BatchItem
   route?: string
   busyChainTarget?: string | null
+  isUnlocking?: boolean
+  /** Unlocking navigates away and discards the queue; disabled while running or holding results. */
+  unlockDisabled?: boolean
   onRemove: (id: string) => void
   onChain?: (item: BatchItem, href: string) => void
+  onUnlock?: (item: BatchItem) => void
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -127,6 +135,11 @@ export function BatchItemRow({
   }, [menuOpen])
 
   const displayName = item.downloadName ?? item.file.name
+  const canUnlock =
+    item.status === 'error' &&
+    item.errorCode === 'ENCRYPTED_PDF' &&
+    normalizeToolRoute(route) !== '/unlock' &&
+    Boolean(onUnlock)
 
   return (
     <li
@@ -239,9 +252,25 @@ export function BatchItemRow({
       ) : null}
 
       {item.error ? (
-        <p className="mt-1.5 rounded-lg border border-danger/30 bg-danger-subtle px-2 py-1.5 text-[11px] leading-relaxed text-danger">
-          {item.error}
-        </p>
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-subtle px-2 py-1.5 text-[11px] leading-relaxed text-danger">
+          <p className="min-w-0 flex-1">{item.error}</p>
+          {canUnlock && onUnlock ? (
+            <button
+              type="button"
+              disabled={isUnlocking || unlockDisabled}
+              title={
+                unlockDisabled && !isUnlocking
+                  ? 'Unlocking leaves this batch queue — download completed files first'
+                  : undefined
+              }
+              onClick={() => onUnlock(item)}
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+            >
+              <Unlock className="h-3 w-3" aria-hidden="true" />
+              <span>{isUnlocking ? 'Opening...' : 'Unlock PDF'}</span>
+            </button>
+          ) : null}
+        </div>
       ) : item.notice ? (
         <p className="mt-1.5 rounded-lg border border-warning/30 bg-warning-subtle px-2 py-1.5 text-[11px] leading-relaxed text-warning">
           {item.notice}

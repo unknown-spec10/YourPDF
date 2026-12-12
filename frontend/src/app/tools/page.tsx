@@ -20,7 +20,7 @@ export default function ToolsPage() {
   const router = useRouter()
 
   const containerVariants = {
-    hidden: { opacity: 0 },
+    hidden: { opacity: 1 },
     show: {
       opacity: 1,
       transition: {
@@ -30,7 +30,7 @@ export default function ToolsPage() {
   }
 
   const itemVariants = {
-    hidden: { opacity: 0, y: 14 },
+    hidden: { opacity: 1, y: 0 },
     show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: 'easeOut' as const } },
   }
 
@@ -112,7 +112,7 @@ export default function ToolsPage() {
             {query.trim() ? ` matching “${query.trim()}”` : ''}
           </p>
 
-          <AnimatePresence mode="wait">
+          <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={activeCategory}
               initial={{ opacity: 0, y: 8 }}
@@ -137,7 +137,7 @@ export default function ToolsPage() {
           ) : (
             <motion.div
               variants={containerVariants}
-              initial="hidden"
+              initial={false}
               animate="show"
               className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
             >

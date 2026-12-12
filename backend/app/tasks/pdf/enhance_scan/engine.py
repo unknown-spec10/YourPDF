@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -348,7 +349,7 @@ def enhance_scan_path(
         # All-digital PDFs are returned byte-for-byte. This is the only path that can preserve
         # an existing signature and every outline/link exactly.
         if not candidates:
-            Path(output_path).write_bytes(Path(input_path).read_bytes())
+            shutil.copyfile(input_path, output_path)
             return {
                 "mode": options.mode,
                 "pages_processed": 0,
@@ -357,10 +358,9 @@ def enhance_scan_path(
                 "signatures_invalidated": False,
             }
 
-        # Imported lazily: pypdf is only needed on a path that actually rewrites the document.
-        from app.pdf_signatures import has_digital_signature
+        from app.pdf_signatures import has_digital_signature_pymupdf
 
-        signatures_invalidated = has_digital_signature(input_path)
+        signatures_invalidated = has_digital_signature_pymupdf(document, input_path)
 
         output = pymupdf.open()
         try:

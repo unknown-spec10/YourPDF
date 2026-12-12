@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { Maximize, Image as ImageIcon } from 'lucide-react'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
@@ -22,7 +22,7 @@ const resizeImageSubmitter = ({ file, mode, width, height, maintain_aspect, perc
     if (width) params.width = width
     if (height) params.height = height
   }
-  return submitJob('/api/image/resize', buildSingleFileFormData(file, params))
+  return submitJob('/api/v1/image/resize', buildSingleFileFormData(file, params))
 }
 
 export default function ResizeImagePage() {
@@ -145,7 +145,7 @@ export default function ResizeImagePage() {
                     placeholder="Auto"
                     value={width}
                     onChange={(e) => setWidth(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
+                    className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
                   />
                 </div>
                 <div className="flex flex-col gap-1.5 min-w-0">
@@ -158,7 +158,7 @@ export default function ResizeImagePage() {
                     placeholder="Auto"
                     value={height}
                     onChange={(e) => setHeight(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
+                    className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
                   />
                 </div>
               </div>
@@ -168,7 +168,7 @@ export default function ResizeImagePage() {
                   id="maintainAspect"
                   checked={maintainAspect}
                   onChange={(e) => setMaintainAspect(e.target.checked)}
-                  className="h-4 w-4 rounded border-border text-accent focus:ring-accent"
+                  className="h-4 w-4 rounded border-input-border text-accent focus:ring-accent"
                 />
                 <span>Lock aspect ratio</span>
               </label>

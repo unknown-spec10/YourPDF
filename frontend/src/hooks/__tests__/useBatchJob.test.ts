@@ -72,7 +72,7 @@ function formBuilder(file: File): FormData {
 
 function config(overrides: Partial<Parameters<typeof useBatchJob>[0]> = {}) {
   return {
-    endpoint: '/api/compress',
+    endpoint: '/api/v1/compress',
     buildFormData: formBuilder,
     concurrency: 2,
     operation: 'compressed',
@@ -331,7 +331,7 @@ describe('useBatchJob', () => {
     const { result } = renderHook(() =>
       useBatchJob(
         config({
-          endpoint: '/api/pdf-to-markdown',
+          endpoint: '/api/v1/pdf-to-markdown',
           operation: 'markdown',
           jsonName: (file) => `markdown_${file.name.replace(/\.pdf$/, '')}.md`,
         }),

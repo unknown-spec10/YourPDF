@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Union
 
 
 BBox = tuple[float, float, float, float]
@@ -51,7 +50,7 @@ class TableBlock:
     markdown: str | None = None
 
 
-Block = Union[TextBlock, TableBlock]
+Block = TextBlock | TableBlock
 
 
 @dataclass

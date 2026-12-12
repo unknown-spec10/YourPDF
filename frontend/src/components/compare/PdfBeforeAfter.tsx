@@ -19,6 +19,8 @@ export interface PdfBeforeAfterProps {
   afterBlob: Blob
   beforeLabel?: string
   afterLabel?: string
+  beforeDescription?: string
+  afterDescription?: string
   /**
    * Controlled 0-based page indices for aligned comparisons. Pass `null` on the side where the
    * page does not exist. When omitted, the slider owns page navigation.
@@ -65,6 +67,7 @@ interface PdfPageLayerProps {
   scale: number
   loading: boolean
   side: 'Before' | 'After'
+  description?: string
 }
 
 /**
@@ -75,7 +78,7 @@ interface PdfPageLayerProps {
  * Deliberately not `PdfPageCanvas`: that component owns a text layer, overlays and per-page
  * sizing, while a comparison needs two bare canvases at one shared scale and scroll origin.
  */
-function PdfPageLayer({ doc, pageIndex, scale, loading, side }: PdfPageLayerProps) {
+function PdfPageLayer({ doc, pageIndex, scale, loading, side, description }: PdfPageLayerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [failed, setFailed] = useState(false)
 
@@ -128,11 +131,15 @@ function PdfPageLayer({ doc, pageIndex, scale, loading, side }: PdfPageLayerProp
     )
   }
 
+  const canvasLabel = description
+    ? `${side} page ${pageIndex + 1}, ${description}`
+    : `${side} page ${pageIndex + 1}`
+
   return (
     <canvas
       ref={canvasRef}
       role="img"
-      aria-label={`${side} page ${pageIndex + 1}`}
+      aria-label={canvasLabel}
       className="block max-w-none bg-white"
     />
   )
@@ -150,6 +157,8 @@ export default function PdfBeforeAfter({
   afterBlob,
   beforeLabel,
   afterLabel,
+  beforeDescription,
+  afterDescription,
   pageA,
   pageB,
   initialPosition = 50,
@@ -330,6 +339,7 @@ export default function PdfBeforeAfter({
                 scale={scale}
                 loading={before.loading}
                 side="Before"
+                description={beforeDescription}
               />
             </div>
           </div>
@@ -353,6 +363,7 @@ export default function PdfBeforeAfter({
                 scale={scale}
                 loading={after.loading}
                 side="After"
+                description={afterDescription}
               />
             </div>
           </ScrollableRegion>

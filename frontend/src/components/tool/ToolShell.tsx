@@ -746,9 +746,9 @@ export default function ToolShell({
                 </div>
                 {doneMedia}
                 <div className="min-w-0">
-                  <h3 ref={doneHeadingRef} tabIndex={-1} className="text-2xl font-bold focus:outline-none">
+                  <h2 ref={doneHeadingRef} tabIndex={-1} className="text-2xl font-bold focus:outline-none">
                     {doneTitle}
-                  </h3>
+                  </h2>
                   <p className="text-sm text-muted mt-1">{doneBody}</p>
                   {notice && (
                     <AlertBanner tone="warning" className="mt-3">
@@ -827,13 +827,13 @@ export default function ToolShell({
           >
             {showError ? (
               <>
-                <h3
+                <h2
                   ref={errorHeadingRef}
                   tabIndex={-1}
                   className="text-2xl font-bold focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                 >
                   {errorTitle}
-                </h3>
+                </h2>
                 <p className="text-sm text-muted mt-1 max-w-md">
                   {errorDetail}
                 </p>

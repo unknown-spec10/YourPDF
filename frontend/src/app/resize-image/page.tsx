@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { Maximize, Image as ImageIcon } from 'lucide-react'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'

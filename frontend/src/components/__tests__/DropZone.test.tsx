@@ -92,7 +92,7 @@ describe('DropZone accessibility', () => {
       },
     })
 
-    const heading = screen.getByRole('heading', { level: 3 })
+    const heading = screen.getByRole('heading', { level: 2 })
     await waitFor(() => {
       expect(heading).toHaveTextContent('This file type is not supported')
     })

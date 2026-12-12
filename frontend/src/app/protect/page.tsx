@@ -1,11 +1,12 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Lock, Key, Eye, EyeOff } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import FormField from '@/components/tool/FormField'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
@@ -74,22 +75,27 @@ export default function ProtectPage() {
         settings={
           <>
             <span className="text-[13px] font-semibold">01 — Password</span>
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <label className="flex items-center gap-2 text-[13px] font-semibold">
-                <Key className="h-4 w-4 text-muted" />
-                <span>Choose open password</span>
-              </label>
-              <input
-                type={showPassword ? 'text' : 'password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter a secure password to encrypt this file"
-                className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
-              />
-              <p className="text-xs text-muted leading-relaxed">
-                AES-256 encryption. Viewers must enter this password to open the file.
-              </p>
-            </div>
+            <FormField
+              label={
+                <>
+                  <Key className="h-4 w-4 text-muted" aria-hidden="true" />
+                  <span>Choose open password</span>
+                </>
+              }
+              labelClassName="flex items-center gap-2 text-[13px] font-semibold"
+              hint="AES-256 encryption. Viewers must enter this password to open the file."
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter a secure password to encrypt this file"
+                  className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
+                />
+              )}
+            </FormField>
           </>
         }
         preview={{
@@ -140,9 +146,14 @@ export default function ProtectPage() {
                                 type="button"
                                 onClick={() => setShowPassword(!showPassword)}
                                 className="text-muted hover:text-foreground cursor-pointer transition-colors p-1"
+                                aria-label={showPassword ? 'Hide password' : 'Show password'}
                                 title={showPassword ? 'Hide password' : 'Show password'}
                               >
-                                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                                {showPassword ? (
+                                  <EyeOff className="h-4 w-4" aria-hidden="true" />
+                                ) : (
+                                  <Eye className="h-4 w-4" aria-hidden="true" />
+                                )}
                               </button>
                             </div>
                           </motion.div>

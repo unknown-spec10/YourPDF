@@ -75,7 +75,9 @@ describe('Standalone pages accessibility', () => {
     fireEvent.change(pagesInput, { target: { value: '99-100' } })
 
     expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
-    expect(pagesInput).toHaveAttribute('aria-describedby', 'watermark-pages-error')
+    expect(pagesInput.getAttribute('aria-describedby')?.split(' ')).toContain(
+      'watermark-pages-error',
+    )
 
     const status = document.getElementById('watermark-pages-error')
     expect(status).toHaveAttribute('role', 'status')

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import atexit
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
@@ -45,7 +45,18 @@ class WorkerTimeout(DomainError):
 @dataclass(frozen=True)
 class WorkerRun:
     payload: dict
-    files: dict[str, bytes]
+    file_paths: dict[str, Path] = field(default_factory=dict)
+    work_dir: Path | None = None
+
+    @property
+    def files(self) -> dict[str, bytes]:
+        """Lazy bytes view for callers/tests that expect in-memory artifact bytes."""
+        return {name: path.read_bytes() for name, path in self.file_paths.items()}
+
+    def cleanup(self) -> None:
+        """Remove the worker's temporary directory."""
+        if self.work_dir is not None:
+            shutil.rmtree(self.work_dir, ignore_errors=True)
 
 
 class _LoopUnsupportedError(Exception):
@@ -553,13 +564,18 @@ def _read_worker_result(
     if not data.get("ok"):
         _raise_worker_error(data, log_path)
 
-    files: dict[str, bytes] = {}
+    file_paths: dict[str, Path] = {}
     for name, value in (data.get("artifacts") or {}).items():
         if not value:
             continue
-        files[str(name)] = _artifact_path(root, str(value)).read_bytes()
+        artifact = _artifact_path(root, str(value))
+        if not artifact.is_file():
+            raise FileNotFoundError(artifact)
+        file_paths[str(name)] = artifact
 
-    return WorkerRun(payload=data, files=files), False
+    if file_paths:
+        return WorkerRun(payload=data, file_paths=file_paths, work_dir=root), False
+    return WorkerRun(payload=data, file_paths={}, work_dir=None), False
 
 
 class WorkerPool:
@@ -725,6 +741,7 @@ class WorkerPool:
         payload.setdefault("output_dir", str(root))
         request_path.write_text(json.dumps(payload), encoding="utf-8")
 
+        keep_root = False
         try:
             use_oneshot = self.max_procs <= 0
             if not use_oneshot:
@@ -735,6 +752,7 @@ class WorkerPool:
                 _run_oneshot_process(module, request_path, result_path, log_path, timeout)
                 result, _ = _read_worker_result(root, result_path, log_path)
                 assert result is not None
+                keep_root = result.work_dir is not None
                 return result
 
             try:
@@ -746,6 +764,7 @@ class WorkerPool:
                 _run_oneshot_process(module, request_path, result_path, log_path, remaining)
                 result, _ = _read_worker_result(root, result_path, log_path)
                 assert result is not None
+                keep_root = result.work_dir is not None
                 return result
 
             if worker is None:
@@ -757,6 +776,7 @@ class WorkerPool:
                 _run_oneshot_process(module, request_path, result_path, log_path, remaining)
                 result, _ = _read_worker_result(root, result_path, log_path)
                 assert result is not None
+                keep_root = result.work_dir is not None
                 return result
 
             retire = False
@@ -774,6 +794,7 @@ class WorkerPool:
                 try:
                     result, _ = _read_worker_result(root, result_path, log_path)
                     assert result is not None
+                    keep_root = result.work_dir is not None
                     return result
                 except InvalidRequest:
                     # Domain refusals (encrypted PDF, invalid input, limits) leave the worker healthy.
@@ -788,7 +809,8 @@ class WorkerPool:
             finally:
                 self._release(worker, generation, retire=retire)
         finally:
-            shutil.rmtree(root, ignore_errors=True)
+            if not keep_root:
+                shutil.rmtree(root, ignore_errors=True)
 
     def shutdown(self) -> None:
         """Terminate all pooled worker process groups cleanly."""

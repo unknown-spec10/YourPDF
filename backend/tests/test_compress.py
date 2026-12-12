@@ -41,11 +41,26 @@ def _pdf(text: str = "compress me") -> bytes:
     return buffer.getvalue()
 
 
+def _image_pdf() -> bytes:
+    """Small readable PDF containing one embedded JPEG image."""
+    from PIL import Image
+    from reportlab.lib.utils import ImageReader
+
+    buffer = io.BytesIO()
+    page = canvas.Canvas(buffer, pagesize=A4)
+    img_buf = io.BytesIO()
+    Image.new("RGB", (40, 40), color=(120, 180, 200)).save(img_buf, "JPEG", quality=90)
+    img_buf.seek(0)
+    page.drawImage(ImageReader(Image.open(img_buf)), 20, 20, width=100, height=100)
+    page.save()
+    return buffer.getvalue()
+
+
 def test_already_optimized_result_returns_the_original(tmp_path: Path, monkeypatch):
     import app.tasks.pdf.compress as compress
 
     source = tmp_path / "minimal.pdf"
-    original = _pdf()
+    original = _image_pdf()
     source.write_bytes(original)
     seen: dict[str, str] = {}
 
@@ -81,7 +96,7 @@ def test_compress_uses_requested_image_dpi(tmp_path: Path, monkeypatch, quality,
     import app.tasks.pdf.compress as compress
 
     source = tmp_path / f"{quality}.pdf"
-    original = _pdf()
+    original = _image_pdf()
     source.write_bytes(original)
     seen: list[str] = []
 
@@ -282,3 +297,269 @@ def test_target_size_endpoint_validates_and_sets_headers(client: TestClient, mon
     assert response.headers["x-target-reached"] == "true"
     assert response.headers["x-compressed-bytes"] == str(len(original) - 1)
     assert "dpi=110" in response.headers["x-compression-strategy"]
+
+
+def _uncompressed_text_pdf(lines: int = 250) -> bytes:
+    """Text-only PDF with an uncompressed content stream that pypdf lossless can shrink."""
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})}
+    )
+    body = "\n".join(
+        f"BT /F1 10 Tf 36 {760 - (i % 60) * 12} Td (Repeated invoice row {i:04d} "
+        f"for lossless stream compression verification) Tj ET"
+        for i in range(lines)
+    ).encode("ascii")
+    stream = DecodedStreamObject()
+    stream.set_data(body)
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def _nested_form_image_pdf() -> bytes:
+    """PDF whose only /Image XObject lives inside a nested /Form XObject."""
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        ArrayObject,
+        DecodedStreamObject,
+        DictionaryObject,
+        NameObject,
+        NumberObject,
+    )
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=200, height=200)
+
+    img = DecodedStreamObject()
+    img.update(
+        {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Image"),
+            NameObject("/Width"): NumberObject(2),
+            NameObject("/Height"): NumberObject(2),
+            NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
+            NameObject("/BitsPerComponent"): NumberObject(8),
+        }
+    )
+    img.set_data(b"\xff\x00\x00" * 4)
+    img_ref = writer._add_object(img)
+
+    form = DecodedStreamObject()
+    form.update(
+        {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+            NameObject("/BBox"): ArrayObject(
+                [NumberObject(0), NumberObject(0), NumberObject(100), NumberObject(100)]
+            ),
+            NameObject("/Resources"): DictionaryObject(
+                {NameObject("/XObject"): DictionaryObject({NameObject("/Im1"): img_ref})}
+            ),
+        }
+    )
+    form.set_data(b"q 100 0 0 100 0 0 cm /Im1 Do Q")
+    form_ref = writer._add_object(form)
+
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/XObject"): DictionaryObject({NameObject("/Fm1"): form_ref})}
+    )
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_zero_image_pdf_skips_ghostscript_in_preset_and_target_modes(tmp_path: Path, monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    gs_calls = 0
+
+    def fail_if_called(cmd, timeout):
+        nonlocal gs_calls
+        gs_calls += 1
+        raise AssertionError(f"Ghostscript should not be called for zero-image PDF: {cmd}")
+
+    monkeypatch.setattr(compress, "run_tool", fail_if_called)
+
+    # 1. Preset mode on an uncompressed text-only PDF shrinks losslessly without GS.
+    compressible = _uncompressed_text_pdf(250)
+    src1 = tmp_path / "compressible.pdf"
+    src1.write_bytes(compressible)
+    res1 = compress_pdf_task(str(src1), "medium", original_filename="report.pdf")
+    assert gs_calls == 0
+    assert res1.output_size < len(compressible)
+    assert res1.already_optimized is False
+    assert res1.returned_original is False
+    assert res1.notice_code is None
+    assert not src1.exists()
+
+    # 2. Preset mode when lossless cannot shrink further returns original + ALREADY_OPTIMIZED.
+    already_small = res1.data
+    src2 = tmp_path / "already_small.pdf"
+    src2.write_bytes(already_small)
+    res2 = compress_pdf_task(str(src2), "medium", original_filename="report.pdf")
+    assert gs_calls == 0
+    assert res2.data == already_small
+    assert res2.output_size == len(already_small)
+    assert res2.already_optimized is True
+    assert res2.returned_original is True
+    assert res2.notice_code == "ALREADY_OPTIMIZED"
+
+    # 3. Target-size mode on a >10 KB zero-image PDF skips the 5-rung GS ladder.
+    dense = _uncompressed_text_pdf(400)
+    assert len(dense) > 10 * 1024
+    src3 = tmp_path / "dense_target.pdf"
+    src3.write_bytes(dense)
+    res3 = compress_pdf_task(str(src3), "medium", original_filename="report.pdf", target_kb=10)
+    assert gs_calls == 0
+    assert res3.output_size <= len(dense)
+    assert res3.target_bytes == 10 * 1024
+    assert res3.target_reached is True or res3.notice_code == "TARGET_NOT_REACHED"
+
+    # 4. Target-size mode when lossless cannot beat original returns original + TARGET_NOT_REACHED.
+    monkeypatch.setattr(compress, "_compress_lossless_pypdf", lambda _in, _out: len(dense) + 50)
+    src4 = tmp_path / "dense_no_gain.pdf"
+    src4.write_bytes(dense)
+    res4 = compress_pdf_task(str(src4), "medium", original_filename="report.pdf", target_kb=10)
+    assert gs_calls == 0
+    assert res4.data == dense
+    assert res4.returned_original is True
+    assert res4.target_reached is False
+    assert res4.notice_code == "TARGET_NOT_REACHED"
+    assert res4.strategy == "no_improvement"
+
+
+def test_nested_form_xobject_image_routes_to_ghostscript(tmp_path: Path, monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    pdf_bytes = _nested_form_image_pdf()
+    source = tmp_path / "nested_form.pdf"
+    source.write_bytes(pdf_bytes)
+
+    profile = compress._require_readable_pdf(str(source))
+    assert profile.has_images is True
+    assert profile.total_image_bytes > 0
+
+    calls: list[list[str]] = []
+
+    def fake_run_tool(cmd, timeout):
+        calls.append(cmd)
+        output = next(part.split("=", 1)[1] for part in cmd if part.startswith("-sOutputFile="))
+        Path(output).write_bytes(pdf_bytes)
+        return None
+
+    monkeypatch.setattr(compress, "_resolve_ghostscript_binary", lambda: "gs")
+    monkeypatch.setattr(compress, "run_tool", fake_run_tool)
+
+    compress_pdf_task(str(source), "medium", original_filename="nested.pdf")
+    assert len(calls) == 1
+
+
+def test_preflight_handles_cyclic_form_xobject_and_depth_limit(monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    # Self-referential /Form XObject cycle terminates cleanly without images.
+    cyclic_form: dict[str, object] = {"/Subtype": "/Form"}
+    cyclic_form["/Resources"] = {"/XObject": {"/Self": cyclic_form}}
+    fake_reader_cycle = type(
+        "FakeReader",
+        (),
+        {"pages": [{"/Resources": {"/XObject": {"/F0": cyclic_form}}}]},
+    )()
+    has_images, total_bytes = compress._inspect_pdf_images(fake_reader_cycle)
+    assert has_images is False
+    assert total_bytes == 0
+
+    # Nesting deeper than _MAX_XOBJECT_DEPTH falls back safely to has_images=True.
+    monkeypatch.setattr(compress, "_MAX_XOBJECT_DEPTH", 3)
+    node: dict[str, object] = {"/Subtype": "/Form"}
+    for _ in range(5):
+        node = {"/Subtype": "/Form", "/Resources": {"/XObject": {"/Next": node}}}
+    fake_reader_deep = type(
+        "FakeReader",
+        (),
+        {"pages": [{"/Resources": {"/XObject": {"/Root": node}}}]},
+    )()
+    assert compress._inspect_pdf_images(fake_reader_deep) == (True, 0)
+
+    # Unexpected traversal error falls back safely to has_images=True.
+    class BrokenPage(dict):
+        def get(self, key, default=None):
+            raise RuntimeError("corrupt resource tree")
+
+    broken_reader = type("BrokenReader", (), {"pages": [BrokenPage()]})()
+    assert compress._inspect_pdf_images(broken_reader) == (True, 0)
+
+
+def test_target_ladder_exits_early_on_post_reencode_plateau(tmp_path: Path, monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    source = tmp_path / "plateau.pdf"
+    original = _big_pdf(100_000)
+    source.write_bytes(original)
+
+    # Rung 1 (150) & Rung 2 (110) identical -> enables force_reencode.
+    # Rung 3 (80, force_reencode=True) drops to 70_000.
+    # Rung 4 (60, force_reencode=True) stays at 70_000 -> plateau detected, Rung 5 (45) skipped.
+    sizes = {150: 90_000, 110: 90_000, 80: 70_000, 60: 70_000, 45: 70_000}
+    seen: list[tuple[int, bool]] = []
+
+    def fake_attempt(
+        file_path, output_dir, resolution, preset, timeout, outputs, force_reencode=False
+    ):
+        seen.append((resolution, force_reencode))
+        output = tmp_path / f"attempt-{resolution}.pdf"
+        size = sizes[resolution]
+        header = b"%PDF-1.4\n"
+        output.write_bytes(header + b"x" * (size - len(header)))
+        return str(output), size
+
+    monkeypatch.setattr(compress, "_target_attempt", fake_attempt)
+
+    result = compress_pdf_task(str(source), "medium", original_filename="report.pdf", target_kb=20)
+
+    assert seen == [(150, False), (110, False), (80, True), (60, True)]
+    assert result.target_reached is False
+    assert result.notice_code == "TARGET_NOT_REACHED"
+    assert result.output_size == 70_000
+
+
+def test_zero_image_signed_pdf_preserves_signature_notice_precedence(
+    client: TestClient, monkeypatch
+):
+    import app.tasks.pdf.compress as compress
+
+    uncompressed = _uncompressed_text_pdf(200)
+    monkeypatch.setattr(compress, "has_digital_signature_reader", lambda _r, _p=None: True)
+
+    # When lossless shrinks the signed PDF, returned_original=False -> SIGNATURES_INVALIDATED wins.
+    shrunk_resp = client.post(
+        "/api/v1/compress",
+        files={"file": ("signed.pdf", uncompressed, "application/pdf")},
+        data={"quality": "medium"},
+    )
+    assert shrunk_resp.status_code == 200
+    assert shrunk_resp.headers["x-job-code"] == "SIGNATURES_INVALIDATED"
+    assert len(shrunk_resp.content) < len(uncompressed)
+
+    # When lossless cannot shrink further, returned_original=True -> ALREADY_OPTIMIZED wins.
+    already_resp = client.post(
+        "/api/v1/compress",
+        files={"file": ("signed.pdf", shrunk_resp.content, "application/pdf")},
+        data={"quality": "medium"},
+    )
+    assert already_resp.status_code == 200
+    assert already_resp.headers["x-job-code"] == "ALREADY_OPTIMIZED"
+    assert already_resp.content == shrunk_resp.content

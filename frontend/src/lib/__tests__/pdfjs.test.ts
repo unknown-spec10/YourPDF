@@ -15,13 +15,13 @@ import {
   renderPdfPageToCanvas,
 } from '../pdfjs'
 
-function createPageAndCanvas(context: CanvasRenderingContext2D | null = {} as CanvasRenderingContext2D) {
+function createPageAndCanvas() {
   const renderTask = { promise: Promise.resolve(), cancel: vi.fn() } as unknown as RenderTask
   const render = vi.fn(() => renderTask)
   const page = { render } as unknown as PDFPageProxy
   const canvas = document.createElement('canvas')
-  vi.spyOn(canvas, 'getContext').mockReturnValue(context)
-  return { page, render, renderTask, canvas }
+  const getContext = vi.spyOn(canvas, 'getContext')
+  return { page, render, renderTask, canvas, getContext }
 }
 
 function makeViewport(width: number, height: number): PageViewport {
@@ -70,7 +70,6 @@ describe('renderPdfPageToCanvas', () => {
     expect(canvas.style.height).toBe('600px')
     expect(render).toHaveBeenCalledWith({
       canvas,
-      canvasContext: expect.anything(),
       viewport,
       transform: [3, 0, 0, 3, 0, 0],
     })
@@ -89,7 +88,6 @@ describe('renderPdfPageToCanvas', () => {
     expect(canvas.style.height).toBe('600px')
     expect(render).toHaveBeenCalledWith({
       canvas,
-      canvasContext: expect.anything(),
       viewport,
       transform: [2, 0, 0, 2, 0, 0],
     })
@@ -103,7 +101,6 @@ describe('renderPdfPageToCanvas', () => {
     expect(canvas.height).toBe(600)
     expect(render).toHaveBeenCalledWith({
       canvas,
-      canvasContext: expect.anything(),
       viewport,
       transform: undefined,
     })
@@ -127,7 +124,6 @@ describe('renderPdfPageToCanvas', () => {
     expect(canvas.style.height).toBe('1000px')
     expect(render).toHaveBeenCalledWith({
       canvas,
-      canvasContext: expect.anything(),
       viewport: wideViewport,
       transform: [1.5, 0, 0, 1.5, 0, 0],
     })
@@ -145,7 +141,6 @@ describe('renderPdfPageToCanvas', () => {
     expect(canvas.height).toBe(4000)
     expect(render).toHaveBeenCalledWith({
       canvas,
-      canvasContext: expect.anything(),
       viewport: tallViewport,
       transform: [2, 0, 0, 2, 0, 0],
     })
@@ -169,7 +164,6 @@ describe('renderPdfPageToCanvas', () => {
     expect(canvas.style.height).toBe('2000px')
     expect(render).toHaveBeenCalledWith({
       canvas,
-      canvasContext: expect.anything(),
       viewport: tallViewport,
       transform: [1.6, 0, 0, 1.6, 0, 0],
     })
@@ -187,20 +181,27 @@ describe('renderPdfPageToCanvas', () => {
     expect(canvas.height).toBe(1600)
     expect(render).toHaveBeenCalledWith({
       canvas,
-      canvasContext: expect.anything(),
       viewport: wideViewport,
       transform: [1.6, 0, 0, 1.6, 0, 0],
     })
   })
 
-  it('returns null without calling page.render when 2d context is unavailable', () => {
-    const { page, render, canvas } = createPageAndCanvas(null)
+  it('omits canvasContext and does not call canvas.getContext', () => {
+    const { page, render, renderTask, canvas, getContext } = createPageAndCanvas()
     const viewport = makeViewport(400, 600)
 
     const task = renderPdfPageToCanvas(page, canvas, viewport, { maxDpr: 2 })
 
-    expect(task).toBeNull()
-    expect(render).not.toHaveBeenCalled()
+    expect(task).toBe(renderTask)
+    expect(getContext).not.toHaveBeenCalled()
+    expect(render).toHaveBeenCalledTimes(1)
+    const renderParams = (render.mock.calls as unknown[][])[0][0] as Record<string, unknown>
+    expect(renderParams).toEqual({
+      canvas,
+      viewport,
+      transform: undefined,
+    })
+    expect('canvasContext' in renderParams).toBe(false)
   })
 })
 

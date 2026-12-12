@@ -836,12 +836,8 @@ export default function SignPage() {
       canvas.width = Math.max(1, Math.round(viewport.width * ratio))
       canvas.height = Math.max(1, Math.round(viewport.height * ratio))
 
-      const context = canvas.getContext('2d')
-      if (!context) return
-
       task = pdfPage.render({
         canvas,
-        canvasContext: context,
         viewport,
         transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
       })

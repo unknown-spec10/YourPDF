@@ -173,25 +173,51 @@ export default function CropImagePage() {
 
   // react-image-crop can report pixel units or drag beyond the image. Keep one '%' model and
   // constrain every selection to the image; the server now refuses out-of-bounds rectangles.
-  const normalizeCrop = (c: Crop): Crop => {
+  const normalizeCrop = (c: Crop, prevCrop: Crop): Crop => {
     let pct = c
-    if (c.unit === 'px' && naturalDimensions.width && naturalDimensions.height) {
+    if (c.unit === 'px') {
+      const img = imgRef.current
+      const rect = img?.getBoundingClientRect()
+      const renderedWidth = rect?.width || img?.width || img?.clientWidth || 0
+      const renderedHeight = rect?.height || img?.height || img?.clientHeight || 0
+      if (
+        !Number.isFinite(renderedWidth) ||
+        !Number.isFinite(renderedHeight) ||
+        renderedWidth <= 0 ||
+        renderedHeight <= 0
+      ) {
+        return prevCrop
+      }
       pct = {
         unit: '%',
-        x: ((c.x ?? 0) / naturalDimensions.width) * 100,
-        y: ((c.y ?? 0) / naturalDimensions.height) * 100,
-        width: ((c.width ?? 0) / naturalDimensions.width) * 100,
-        height: ((c.height ?? 0) / naturalDimensions.height) * 100,
+        x: ((c.x ?? 0) / renderedWidth) * 100,
+        y: ((c.y ?? 0) / renderedHeight) * 100,
+        width: ((c.width ?? 0) / renderedWidth) * 100,
+        height: ((c.height ?? 0) / renderedHeight) * 100,
       }
     } else if (c.unit !== '%') {
-      return crop
+      return prevCrop
     }
-    const width = Math.max(0, Math.min(100, pct.width ?? 0))
-    const height = Math.max(0, Math.min(100, pct.height ?? 0))
+
+    const rawWidth = pct.width ?? 0
+    const rawHeight = pct.height ?? 0
+    const rawX = pct.x ?? 0
+    const rawY = pct.y ?? 0
+    if (
+      !Number.isFinite(rawWidth) ||
+      !Number.isFinite(rawHeight) ||
+      !Number.isFinite(rawX) ||
+      !Number.isFinite(rawY)
+    ) {
+      return prevCrop
+    }
+
+    const width = Math.max(0, Math.min(100, rawWidth))
+    const height = Math.max(0, Math.min(100, rawHeight))
     return {
       unit: '%',
-      x: Math.max(0, Math.min(100 - width, pct.x ?? 0)),
-      y: Math.max(0, Math.min(100 - height, pct.y ?? 0)),
+      x: Math.max(0, Math.min(100 - width, rawX)),
+      y: Math.max(0, Math.min(100 - height, rawY)),
       width,
       height,
     }
@@ -199,7 +225,7 @@ export default function CropImagePage() {
 
   const applyPixelRect = (next: PixelRect, preset: PresetId | null = null) => {
     if (!hasDimensions) return
-    setCrop(normalizeCrop(pixelRectToPercentCrop(next, naturalDimensions)))
+    setCrop((prev) => normalizeCrop(pixelRectToPercentCrop(next, naturalDimensions), prev))
     setActivePreset(preset)
     setEmptyFields({})
   }
@@ -396,8 +422,8 @@ export default function CropImagePage() {
             {imgSrc ? (
               <ReactCrop
                 crop={crop}
-                onChange={(c) => {
-                  setCrop(normalizeCrop(c))
+                onChange={(pixelCrop, percentCrop) => {
+                  setCrop((prev) => normalizeCrop(percentCrop ?? pixelCrop, prev))
                   setActivePreset(null)
                   setEmptyFields({})
                 }}

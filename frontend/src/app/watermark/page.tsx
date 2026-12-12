@@ -121,7 +121,7 @@ function buildWatermarkFormData(file: File, args: Omit<WatermarkArgs, 'file'>): 
 }
 
 const watermarkSubmitter = ({ file, ...rest }: WatermarkArgs) =>
-  submitJob('/api/watermark', buildWatermarkFormData(file, rest))
+  submitJob('/api/v1/watermark', buildWatermarkFormData(file, rest))
 
 interface WatermarkOverlayProps {
   mode: WatermarkMode
@@ -405,7 +405,7 @@ export default function WatermarkPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/watermark',
+          endpoint: '/api/v1/watermark',
           buildFormData: (forFile) =>
             buildWatermarkFormData(forFile, {
               mode,

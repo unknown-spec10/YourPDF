@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { Image as ImageIcon } from 'lucide-react'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import { IMAGE_PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
@@ -14,7 +14,7 @@ import { IMAGE_ACCEPT } from '@/lib/uploads'
 type CompressImageArgs = { file: File; quality: number }
 
 const compressImageSubmitter = ({ file, quality }: CompressImageArgs) =>
-  submitJob('/api/image/compress', buildSingleFileFormData(file, { quality }))
+  submitJob('/api/v1/image/compress', buildSingleFileFormData(file, { quality }))
 
 export default function CompressImagePage() {
   const [file, setFile] = useState<File | null>(null)

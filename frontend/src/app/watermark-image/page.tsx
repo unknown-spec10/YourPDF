@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { Type, Image as ImageIcon } from 'lucide-react'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
@@ -14,7 +14,7 @@ import { IMAGE_PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 type WatermarkImageArgs = { file: File; text: string; color: string; opacity: number; position: WatermarkPosition }
 
 const watermarkImageSubmitter = ({ file, text, color, opacity, position }: WatermarkImageArgs) =>
-  submitJob('/api/image/watermark', buildSingleFileFormData(file, { text, color, opacity, position }))
+  submitJob('/api/v1/image/watermark', buildSingleFileFormData(file, { text, color, opacity, position }))
 
 type WatermarkPosition = 'center' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'tile'
 

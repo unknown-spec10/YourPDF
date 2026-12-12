@@ -99,7 +99,7 @@ describe('CropImagePage single-pointer controls', () => {
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/image/crop')
+    expect(endpoint).toBe('/api/v1/image/crop')
     expect(form.get('x')).toBe('120')
     expect(form.get('y')).toBe('90')
     expect(form.get('width')).toBe('400')
@@ -196,7 +196,7 @@ describe('CropImagePage single-pointer controls', () => {
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/image/crop')
+    expect(endpoint).toBe('/api/v1/image/crop')
     expect(form.get('x')).toBe('750')
     expect(form.get('y')).toBe('599')
     expect(form.get('width')).toBe('50')

@@ -104,7 +104,7 @@ export default function HowItWorksPage() {
           </div>
 
           <div className="rounded-2xl border border-border bg-surface p-6 shadow-sm">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-subtle text-accent">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-subtle text-accent-text">
               <Server className="h-5 w-5" strokeWidth={1.8} />
             </div>
             <div className="mt-4">

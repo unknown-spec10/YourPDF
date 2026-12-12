@@ -26,7 +26,7 @@ export interface SegmentedControlProps<T extends string> {
 
 const DEFAULT_OPTION_CLASS = (selected: boolean) =>
   `py-2 px-2 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer ${
-    selected ? 'bg-accent/10 border-accent text-accent' : 'border-border hover:border-accent/50'
+    selected ? 'bg-accent/10 border-accent text-accent-text' : 'border-border hover:border-accent/50'
   }`
 
 /**

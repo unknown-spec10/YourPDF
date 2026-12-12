@@ -30,7 +30,7 @@ export default function ToolHeader({ icon, title, subtitle, compact = false }: T
         >
           <ArrowLeft className="h-4 w-4" />
         </Link>
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent-text">
           {icon}
         </div>
         <h1 className="truncate text-lg font-bold tracking-tight">{title}</h1>
@@ -48,7 +48,7 @@ export default function ToolHeader({ icon, title, subtitle, compact = false }: T
         <span>Back to tools</span>
       </Link>
       <div className="flex items-center gap-3 min-w-0">
-        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent/10 text-accent">
+        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent/10 text-accent-text">
           {icon}
         </div>
         <div className="min-w-0">

@@ -75,7 +75,7 @@ export default function DocxToPdfPage() {
           children: file && (
             <>
               <div className="flex items-center gap-3 min-w-0 rounded-lg border border-border bg-background p-4">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent-text">
                   <FileText className="h-5 w-5" />
                 </div>
                 <div className="flex-1 min-w-0">

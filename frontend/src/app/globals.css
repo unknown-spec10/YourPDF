@@ -33,6 +33,7 @@
 
   --accent: #9f4520;
   --accent-hover: #8a3b1a;
+  --accent-text: #8a3b1a;
   --accent-foreground: #fff8f3;
   /* The exact brand hex, for borders, rings and tints only: 3.29:1 as a non-text signal,
      but only 3.67:1 against white text, so it is never a fill behind type. */
@@ -102,6 +103,7 @@
 
   --accent: #e07a4f;
   --accent-hover: #eb8960;
+  --accent-text: #f2a17b;
   --accent-foreground: #161614;
   --accent-signal: #e07a4f;
   --accent-subtle: color-mix(in srgb, var(--accent-signal) 12%, transparent);
@@ -153,6 +155,7 @@
   --color-card-border: var(--card-border);
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
+  --color-accent-text: var(--accent-text);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent-subtle: var(--accent-subtle);
   --color-muted: var(--muted);

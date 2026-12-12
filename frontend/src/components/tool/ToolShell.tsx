@@ -692,7 +692,7 @@ export default function ToolShell({
             {/* Selected file(s) */}
             {!editorMode && (
             <div className="flex items-center gap-3 min-w-0 rounded-xl border border-card-border bg-surface px-3 py-2.5 shadow-sm">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent-text">
                 <FileText className="h-4 w-4" />
               </div>
               <div className="flex-1 min-w-0">

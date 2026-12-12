@@ -686,7 +686,7 @@ export default function RedactPage() {
                   groupClassName="grid grid-cols-2 gap-1.5"
                   optionClassName={(selected) =>
                     `inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
-                      selected ? 'border-accent bg-accent/10 text-accent' : 'border-border'
+                      selected ? 'border-accent bg-accent/10 text-accent-text' : 'border-border'
                     }`
                   }
                 />
@@ -702,7 +702,7 @@ export default function RedactPage() {
                   <button
                     type="button"
                     onClick={handleCommitSelectedText}
-                    className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-accent bg-accent/10 px-3 text-xs font-semibold text-accent hover:bg-accent/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer transition-colors"
+                    className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-accent bg-accent/10 px-3 text-xs font-semibold text-accent-text hover:bg-accent/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer transition-colors"
                   >
                     <Check className="h-3.5 w-3.5" aria-hidden="true" /> Redact selected text
                   </button>

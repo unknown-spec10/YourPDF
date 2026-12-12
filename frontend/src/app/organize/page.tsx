@@ -540,7 +540,7 @@ export default function OrganizePage() {
             onClick={() => setShowRangeBar((open) => !open)}
             className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
               showRangeBar
-                ? 'border-accent bg-accent-subtle text-accent'
+                ? 'border-accent bg-accent-subtle text-accent-text'
                 : 'border-border bg-background/60 text-muted hover:text-foreground'
             }`}
           >

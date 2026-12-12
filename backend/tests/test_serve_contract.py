@@ -45,15 +45,21 @@ def drive(middleware, path, handler=None):
 
 def test_cache_middleware_3xx_and_upstream_policy():
     """3xx gets the path's policy; an upstream Cache-Control is replaced, not duplicated."""
+
     async def upstream(request):
         response = PlainTextResponse("ok", status_code=304)
         response.headers["Cache-Control"] = "public, max-age=999"
         return response
 
     async def upstream_error(request):
-        return PlainTextResponse("gone", status_code=404, headers={"Cache-Control": "public, max-age=999"})
+        return PlainTextResponse(
+            "gone", status_code=404, headers={"Cache-Control": "public, max-age=999"}
+        )
 
-    assert drive(StaticCacheHeadersMiddleware, "/tools/", upstream).headers["cache-control"] == "no-cache"
+    assert (
+        drive(StaticCacheHeadersMiddleware, "/tools/", upstream).headers["cache-control"]
+        == "no-cache"
+    )
     error = drive(StaticCacheHeadersMiddleware, "/missing", upstream_error)
     assert error.headers["cache-control"] == "no-store"
     assert len(error.headers.get_list("cache-control")) == 1
@@ -79,7 +85,10 @@ def test_rsc_prefetch_dot_form_hit_is_preserved(tmp_path):
 
     inner = Starlette(routes=[Route("/{rest:path}", echo)])
     echo_client = StarletteClient(RscPrefetchRewriteMiddleware(inner, out_dir=tmp_path))
-    assert echo_client.get("/tools/__next.tools.__PAGE__.txt").text == "/tools/__next.tools.__PAGE__.txt"
+    assert (
+        echo_client.get("/tools/__next.tools.__PAGE__.txt").text
+        == "/tools/__next.tools.__PAGE__.txt"
+    )
 
     # Verify end-to-end with StaticFiles + StaticCacheHeadersMiddleware.
     resp = _static_client(tmp_path).get("/tools/__next.tools.__PAGE__.txt")
@@ -104,7 +113,9 @@ def test_rsc_prefetch_nested_hit_is_rewritten(tmp_path):
 
 def test_rsc_prefetch_missing_txt_returns_lightweight_plain_text_404(tmp_path):
     """Missing __next.*.txt segments return a tiny text/plain 404 instead of 404.html."""
-    (tmp_path / "404.html").write_text("<!doctype html><html><body>" + ("x" * 2048) + "</body></html>", encoding="utf-8")
+    (tmp_path / "404.html").write_text(
+        "<!doctype html><html><body>" + ("x" * 2048) + "</body></html>", encoding="utf-8"
+    )
     tools_dir = tmp_path / "tools"
     tools_dir.mkdir(parents=True)
     (tools_dir / "__next._tree.txt").write_text("tree-payload", encoding="utf-8")
@@ -286,7 +297,9 @@ def test_prune_tmp_removes_orphaned_libreoffice_profiles(tmp_path, monkeypatch):
 
     profile_a = tmp_path / "lo-12345"
     (profile_a / "user" / "config").mkdir(parents=True)
-    (profile_a / "user" / "config" / "registrymodifications.xcu").write_text("<xml/>", encoding="utf-8")
+    (profile_a / "user" / "config" / "registrymodifications.xcu").write_text(
+        "<xml/>", encoding="utf-8"
+    )
 
     profile_b = tmp_path / "lo-abcdef"
     profile_b.mkdir()
@@ -313,7 +326,8 @@ def test_smoke_covers_every_registered_route():
     routes = {
         route.path.replace("/api/v1/", "/api/", 1)
         for route in app.routes
-        if getattr(route, "path", "").startswith("/api/") and "POST" in (getattr(route, "methods", None) or set())
+        if getattr(route, "path", "").startswith("/api/")
+        and "POST" in (getattr(route, "methods", None) or set())
     }
     # The protect/unlock pair is a dependent case outside the table but is still covered in
     # the smoke runner; the health endpoint is a GET and is in the table.
@@ -389,7 +403,9 @@ def test_accept_encoding_negotiation_quality_values():
 
 
 def test_precompressed_static_negotiation_etag_and_vary(tmp_path):
-    raw_js = ("export const pdfWorkerChunk = 'YourPDF static asset payload';\n" * 80).encode("utf-8")
+    raw_js = ("export const pdfWorkerChunk = 'YourPDF static asset payload';\n" * 80).encode(
+        "utf-8"
+    )
     gz_js = gzip.compress(raw_js, compresslevel=9)
     # Synthetic brotli payload strictly smaller than gzip for deterministic unit testing.
     br_js = b"\x1b" + b"synthetic-br-payload" * 4
@@ -571,7 +587,7 @@ def test_precompressed_static_with_rsc_rewrite_and_cache_middleware(tmp_path):
     """RscPrefetchRewriteMiddleware and StaticCacheHeadersMiddleware work with pre-compressed files."""
     rsc_dir = tmp_path / "tools" / "__next.tools"
     rsc_dir.mkdir(parents=True)
-    rsc_raw = ("0:[\"YourPDF RSC segment payload\"]\n" * 60).encode("utf-8")
+    rsc_raw = ('0:["YourPDF RSC segment payload"]\n' * 60).encode("utf-8")
     rsc_gz = gzip.compress(rsc_raw, compresslevel=9)
     (rsc_dir / "__PAGE__.txt").write_bytes(rsc_raw)
     (rsc_dir / "__PAGE__.txt.gz").write_bytes(rsc_gz)
@@ -581,7 +597,9 @@ def test_precompressed_static_with_rsc_rewrite_and_cache_middleware(tmp_path):
     (tmp_path / "tools" / "index.html").write_bytes(html_raw)
     (tmp_path / "tools" / "index.html.gz").write_bytes(html_gz)
 
-    inner = Starlette(routes=[Mount("/", app=PrecompressedStaticFiles(directory=str(tmp_path), html=True))])
+    inner = Starlette(
+        routes=[Mount("/", app=PrecompressedStaticFiles(directory=str(tmp_path), html=True))]
+    )
     wrapped = RscPrefetchRewriteMiddleware(
         StaticCacheHeadersMiddleware(SelectiveGzipMiddleware(inner)), out_dir=tmp_path
     )
@@ -700,7 +718,7 @@ def test_selective_gzip_dynamic_json_small_payload_and_head():
 )
 def test_selective_gzip_skips_binary_streams_without_content_length(filename):
     """Binary file_response streams keep chunked framing (no Content-Length) and no Content-Encoding."""
-    binary_payload = (b"%PDF-1.4 binary stream bytes " * 100)
+    binary_payload = b"%PDF-1.4 binary stream bytes " * 100
     assert len(binary_payload) > 500
 
     async def download(request):
@@ -766,7 +784,10 @@ def test_precompress_out_script_creates_smaller_sidecars_only(tmp_path):
 
     # Large compressible asset -> both .br and .gz created and >70% smaller.
     large_html = tmp_path / "index.html"
-    large_html.write_text("<html><body>" + ("<section>YourPDF tool card</section>" * 200) + "</body></html>", encoding="utf-8")
+    large_html.write_text(
+        "<html><body>" + ("<section>YourPDF tool card</section>" * 200) + "</body></html>",
+        encoding="utf-8",
+    )
 
     # Small file (<= 512 bytes) -> skipped.
     tiny_txt = tmp_path / "tiny.txt"
@@ -796,4 +817,3 @@ def test_precompress_out_script_creates_smaller_sidecars_only(tmp_path):
     assert not (tmp_path / "tiny.txt.gz").exists()
     assert not (tmp_path / "logo.png.br").exists()
     assert not (tmp_path / "logo.png.gz").exists()
-

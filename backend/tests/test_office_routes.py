@@ -38,11 +38,31 @@ def office_cases():
     pptx_good = ("ok.pptx", _pptx_bytes(), PPTX)
     return {
         "/api/v1/docx-to-pdf": ("file", [("bad.docx", b"plain text", DOCX)], "not a valid DOCX"),
-        "/api/v1/office/docx-to-images": ("file", [("bad.docx", b"plain text", DOCX)], "not a valid DOCX"),
-        "/api/v1/office/pptx-to-pdf": ("file", [("bad.pptx", b"plain text", PPTX)], "not a valid PPTX"),
-        "/api/v1/office/pptx-to-images": ("file", [("bad.pptx", b"plain text", PPTX)], "not a valid PPTX"),
-        "/api/v1/office/merge-docx": ("files", [docx_good, ("bad.docx", b"plain text", DOCX)], "not a valid DOCX"),
-        "/api/v1/office/merge-pptx": ("files", [pptx_good, ("bad.pptx", b"plain text", PPTX)], "not a valid PPTX"),
+        "/api/v1/office/docx-to-images": (
+            "file",
+            [("bad.docx", b"plain text", DOCX)],
+            "not a valid DOCX",
+        ),
+        "/api/v1/office/pptx-to-pdf": (
+            "file",
+            [("bad.pptx", b"plain text", PPTX)],
+            "not a valid PPTX",
+        ),
+        "/api/v1/office/pptx-to-images": (
+            "file",
+            [("bad.pptx", b"plain text", PPTX)],
+            "not a valid PPTX",
+        ),
+        "/api/v1/office/merge-docx": (
+            "files",
+            [docx_good, ("bad.docx", b"plain text", DOCX)],
+            "not a valid DOCX",
+        ),
+        "/api/v1/office/merge-pptx": (
+            "files",
+            [pptx_good, ("bad.pptx", b"plain text", PPTX)],
+            "not a valid PPTX",
+        ),
     }
 
 

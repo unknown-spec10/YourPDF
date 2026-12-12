@@ -8,12 +8,17 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from app.config import settings
-from app.tasks.common import FileArtifact, cleanup_paths, output_filename as output_name, resolve_path
-from app.workers.runner import run_json_worker
+from app.tasks.common import (
+    FileArtifact,
+    cleanup_paths,
+    output_filename as output_name,
+    resolve_path,
+)
 from app.tasks.pdf.redact.pii import MAX_PII_MATCHES
+from app.workers.runner import run_json_worker
 
 logger = logging.getLogger(__name__)
 
@@ -131,9 +136,7 @@ def apply_redaction_task(
             },
             timeout_sec=settings.heavy_task_timeout_sec,
         )
-        download_name = output_name(
-            "redacted", original_filename, extension=".pdf"
-        )
+        download_name = output_name("redacted", original_filename, extension=".pdf")
         warnings = list(run.payload.get("warnings") or [])
         signatures_invalidated = bool(run.payload.get("signatures_invalidated"))
 

@@ -9,9 +9,9 @@ import os
 import posixpath
 import re
 import struct
-from urllib.parse import urlsplit
 import zipfile
 import zlib
+from urllib.parse import urlsplit
 
 from fastapi import UploadFile
 from lxml import etree
@@ -549,9 +549,7 @@ def validate_office_content(file: UploadFile, kind: str) -> None:
                 # Normalize dotted/duplicate segments so spellings like
                 # "./word/header1.xml" or "word//header1.xml" cannot dodge the
                 # word//ppt/ prefix check after package readers resolve them.
-                norm_name = posixpath.normpath(
-                    info.filename.replace("\\", "/").lstrip("/").lower()
-                )
+                norm_name = posixpath.normpath(info.filename.replace("\\", "/").lstrip("/").lower())
                 while norm_name.startswith("../"):
                     norm_name = norm_name[3:]
                 is_rels = norm_name.endswith(".rels")
@@ -578,7 +576,9 @@ def validate_office_content(file: UploadFile, kind: str) -> None:
         file.file.seek(0)
 
 
-def validate_dimension(value: int | None, name: str, minimum: int = 1, maximum: int = MAX_IMAGE_DIMENSION) -> None:
+def validate_dimension(
+    value: int | None, name: str, minimum: int = 1, maximum: int = MAX_IMAGE_DIMENSION
+) -> None:
     if value is not None and not (minimum <= value <= maximum):
         raise InvalidRequest(f"{name} must be between {minimum} and {maximum}.")
 

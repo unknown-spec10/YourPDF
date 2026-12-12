@@ -156,7 +156,9 @@ def test_forwarded_for_falls_back_when_rightmost_entry_is_empty(monkeypatch):
         ("2001:db8::/32, 198.51.100.0/24", "192.0.2.1"),
     ],
 )
-def test_mixed_ip_family_trusted_proxies_never_match_or_raise(monkeypatch, trusted_proxies, peer_host):
+def test_mixed_ip_family_trusted_proxies_never_match_or_raise(
+    monkeypatch, trusted_proxies, peer_host
+):
     monkeypatch.setattr(rate_limit.settings, "trusted_proxies", trusted_proxies)
 
     class Request:
@@ -198,7 +200,9 @@ def test_client_key_handles_missing_client(monkeypatch):
 def test_direct_client_cannot_bypass_limit_with_spoofed_xff(client: TestClient, monkeypatch):
     monkeypatch.setattr(rate_limit.settings, "trusted_proxies", "")
     for i in range(rate_limit.MAX_FAILURES):
-        assert _attempt(client, headers={"X-Forwarded-For": f"203.0.113.{i + 1}"}).status_code == 400
+        assert (
+            _attempt(client, headers={"X-Forwarded-For": f"203.0.113.{i + 1}"}).status_code == 400
+        )
     assert _attempt(client, headers={"X-Forwarded-For": "203.0.113.99"}).status_code == 429
 
 
@@ -310,7 +314,9 @@ def test_workflow_unlock_legacy_mount_is_rate_limited(client: TestClient):
     steps = [{"tool": "unlock", "options": {"password": "wrong"}}]
 
     for _ in range(rate_limit.MAX_FAILURES):
-        assert _workflow_attempt(client, steps, pdf_bytes, path="/api/workflow/run").status_code == 400
+        assert (
+            _workflow_attempt(client, steps, pdf_bytes, path="/api/workflow/run").status_code == 400
+        )
 
     limited = _workflow_attempt(client, steps, pdf_bytes, path="/api/workflow/run")
     assert limited.status_code == 429
@@ -329,9 +335,7 @@ def test_workflow_unlock_success_clears_the_window(client: TestClient):
     assert _workflow_attempt(client, wrong_steps, pdf_bytes).status_code == 400
 
 
-def test_unlock_and_workflow_share_one_window_and_reject_before_io(
-    client: TestClient, monkeypatch
-):
+def test_unlock_and_workflow_share_one_window_and_reject_before_io(client: TestClient, monkeypatch):
     pdf_bytes = _protected_pdf()
     headers = {"X-Forwarded-For": "203.0.113.42"}
     wrong_steps = [{"tool": "unlock", "options": {"password": "wrong"}}]
@@ -387,9 +391,7 @@ def test_non_unlock_workflow_failures_do_not_consume_unlock_window(client: TestC
         {"tool": "watermark", "options": {"text": "DRAFT", "pages": "99"}},
     ]
     for _ in range(rate_limit.MAX_FAILURES + 2):
-        resp = _workflow_attempt(
-            client, unlock_then_bad_watermark, protected_pdf, headers=headers
-        )
+        resp = _workflow_attempt(client, unlock_then_bad_watermark, protected_pdf, headers=headers)
         assert resp.status_code == 400
         assert resp.json().get("code") is None
 
@@ -405,11 +407,13 @@ def test_non_unlock_workflows_remain_unthrottled_when_unlock_limited(client: Tes
     wrong_steps = [{"tool": "unlock", "options": {"password": "wrong"}}]
 
     for _ in range(rate_limit.MAX_FAILURES):
-        assert _workflow_attempt(client, wrong_steps, protected_pdf, headers=headers).status_code == 400
+        assert (
+            _workflow_attempt(client, wrong_steps, protected_pdf, headers=headers).status_code
+            == 400
+        )
     assert _workflow_attempt(client, wrong_steps, protected_pdf, headers=headers).status_code == 429
 
     # Workflows without an unlock step stay completely unthrottled.
     rotate_steps = [{"tool": "rotate", "options": {"angle": 90}}]
     resp = _workflow_attempt(client, rotate_steps, plain_pdf, headers=headers)
     assert resp.status_code == 200
-

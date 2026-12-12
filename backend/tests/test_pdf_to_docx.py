@@ -1,4 +1,5 @@
 """PDF-to-Word tests: digital PDFs, scans, existing OCR layers, mixed and unreadable scans."""
+
 import importlib.util
 import io
 import os
@@ -9,7 +10,9 @@ import pytest
 
 
 def _has_ocr_tools() -> bool:
-    return shutil.which("tesseract") is not None and importlib.util.find_spec("ocrmypdf") is not None
+    return (
+        shutil.which("tesseract") is not None and importlib.util.find_spec("ocrmypdf") is not None
+    )
 
 
 requires_ocr = pytest.mark.skipif(
@@ -49,7 +52,6 @@ def _make_blank_pdf() -> bytes:
 def _make_scan_pdf(text: str = "Scanned page hello world 2026") -> bytes:
     """Rasterize a text PDF into an image-only PDF (no text layer)."""
     import pymupdf
-
     from reportlab.pdfgen import canvas
 
     buf = io.BytesIO()
@@ -74,7 +76,6 @@ def _make_scan_pdf(text: str = "Scanned page hello world 2026") -> bytes:
 def _make_mixed_pdf(text: str = "Digital page text") -> bytes:
     """One page with a real text layer plus one image-only page (no OCR layer)."""
     import pymupdf
-
     from reportlab.pdfgen import canvas
 
     buf = io.BytesIO()
@@ -209,8 +210,7 @@ def test_preprocess_passes_lossless_flag_to_ocr(tmp_path, monkeypatch):
     from pathlib import Path
 
     import app.tasks.pdf.enhance_scan.task as enhance_task
-    from app.tasks.pdf import ocr as ocr_tasks
-    from app.tasks.pdf import text as text_tasks
+    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
     from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
 
     scan_path = tmp_path / "scan.pdf"
@@ -261,8 +261,7 @@ def test_cleanup_limit_falls_back_to_original(tmp_path, monkeypatch):
 
     import app.tasks.pdf.enhance_scan.task as enhance_task
     from app.errors import DomainError
-    from app.tasks.pdf import ocr as ocr_tasks
-    from app.tasks.pdf import text as text_tasks
+    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
 
     scan_path = tmp_path / "scan.pdf"
     scan_path.write_bytes(_make_scan_pdf())

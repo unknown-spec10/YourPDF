@@ -1,15 +1,15 @@
 """Office + generic conversion route handlers (synchronous)."""
 
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from app.http_io import file_response
 from app.limits import validate_total_size
 from app.tasks import (
-    merge_docx_task,
     docx_to_images_task,
-    pptx_to_pdf_task,
-    pptx_to_images_task,
+    merge_docx_task,
     merge_pptx_task,
+    pptx_to_images_task,
+    pptx_to_pdf_task,
 )
 from app.uploads import save_multi_upload, save_upload_file
 from app.validation import (
@@ -23,16 +23,16 @@ router = APIRouter()
 
 
 @router.post("/office/merge-docx")
-def merge_docx(
-    files: list[UploadFile] = File(...)
-):
+def merge_docx(files: list[UploadFile] = File(...)):
     if len(files) < 2:
         raise HTTPException(status_code=400, detail="At least 2 Word files are required to merge.")
     for file in files:
         validate_file_size(file)
     validate_total_size(files)
     for file in files:
-        validate_extension(file.filename, (".docx",), f"File {file.filename} is not a valid DOCX document.")
+        validate_extension(
+            file.filename, (".docx",), f"File {file.filename} is not a valid DOCX document."
+        )
     for file in files:
         validate_office_content(file, "docx")
 
@@ -46,26 +46,28 @@ def docx_to_images(
     file: UploadFile = File(...),
     format: str = Form("png"),
     dpi: int = Form(150),
-    pages: str = Form("all")
+    pages: str = Form("all"),
 ):
     validate_file_size(file)
     validate_extension(file.filename, (".docx",), "Only DOCX files are supported.")
     validate_office_content(file, "docx")
     if format.lower() not in ["png", "jpg", "jpeg"]:
-        raise HTTPException(status_code=400, detail="Invalid format preference. Choose PNG, JPG, or JPEG.")
+        raise HTTPException(
+            status_code=400, detail="Invalid format preference. Choose PNG, JPG, or JPEG."
+        )
 
     validate_dpi(dpi)
     relative_path = save_upload_file(file, ".docx")
 
     return file_response(
-        docx_to_images_task(relative_path, format, dpi, original_filename=file.filename, pages=pages)
+        docx_to_images_task(
+            relative_path, format, dpi, original_filename=file.filename, pages=pages
+        )
     )
 
 
 @router.post("/office/pptx-to-pdf")
-def pptx_to_pdf(
-    file: UploadFile = File(...)
-):
+def pptx_to_pdf(file: UploadFile = File(...)):
     validate_file_size(file)
     validate_extension(file.filename, (".pptx",), "Only PPTX files are supported.")
     validate_office_content(file, "pptx")
@@ -80,33 +82,39 @@ def pptx_to_images(
     file: UploadFile = File(...),
     format: str = Form("png"),
     dpi: int = Form(150),
-    pages: str = Form("all")
+    pages: str = Form("all"),
 ):
     validate_file_size(file)
     validate_extension(file.filename, (".pptx",), "Only PPTX files are supported.")
     validate_office_content(file, "pptx")
     if format.lower() not in ["png", "jpg", "jpeg"]:
-        raise HTTPException(status_code=400, detail="Invalid format preference. Choose PNG, JPG, or JPEG.")
+        raise HTTPException(
+            status_code=400, detail="Invalid format preference. Choose PNG, JPG, or JPEG."
+        )
 
     validate_dpi(dpi)
     relative_path = save_upload_file(file, ".pptx")
 
     return file_response(
-        pptx_to_images_task(relative_path, format, dpi, original_filename=file.filename, pages=pages)
+        pptx_to_images_task(
+            relative_path, format, dpi, original_filename=file.filename, pages=pages
+        )
     )
 
 
 @router.post("/office/merge-pptx")
-def merge_pptx(
-    files: list[UploadFile] = File(...)
-):
+def merge_pptx(files: list[UploadFile] = File(...)):
     if len(files) < 2:
-        raise HTTPException(status_code=400, detail="At least 2 PowerPoint files are required to merge.")
+        raise HTTPException(
+            status_code=400, detail="At least 2 PowerPoint files are required to merge."
+        )
     for file in files:
         validate_file_size(file)
     validate_total_size(files)
     for file in files:
-        validate_extension(file.filename, (".pptx",), f"File {file.filename} is not a valid PPTX document.")
+        validate_extension(
+            file.filename, (".pptx",), f"File {file.filename} is not a valid PPTX document."
+        )
     for file in files:
         validate_office_content(file, "pptx")
 

@@ -27,9 +27,7 @@ MAX_VISUAL_DIMENSION = 16_384
 
 def _render(page: pymupdf.Page) -> np.ndarray:
     pix = page.get_pixmap(dpi=DPI, alpha=False)
-    array = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
-        pix.height, pix.width, pix.n
-    )
+    array = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
     if array.shape[2] == 4:
         array = array[:, :, :3]
     return array.copy()
@@ -133,9 +131,7 @@ def visual_diff(
         image_a = _pad_to(image_a, height, width)
         image_b = _pad_to(image_b, height, width)
 
-        delta = np.abs(
-            image_a.astype(np.int16) - image_b.astype(np.int16)
-        ).max(axis=2)
+        delta = np.abs(image_a.astype(np.int16) - image_b.astype(np.int16)).max(axis=2)
         changed = delta > CHANGE_THRESHOLD
         changed_percent = round(float(changed.mean()) * 100.0, 2)
 

@@ -60,10 +60,7 @@ def _lines_join_without_space(previous: Line, current: Line) -> bool:
     prev_text = normalize_text(previous.text)
     curr_text = normalize_text(current.text)
     return bool(
-        prev_text
-        and curr_text
-        and prev_text[-1] in _TRAILING_HYPHENS
-        and curr_text[0].isalnum()
+        prev_text and curr_text and prev_text[-1] in _TRAILING_HYPHENS and curr_text[0].isalnum()
     )
 
 
@@ -219,7 +216,9 @@ def _bullet_only(line: Line) -> bool:
     return normalize_text(line.text) in _STANDALONE_BULLETS
 
 
-def _split_bullet_block(block: TextBlock) -> tuple[list[Line], list[tuple[Line, list[Line]]]] | None:
+def _split_bullet_block(
+    block: TextBlock,
+) -> tuple[list[Line], list[tuple[Line, list[Line]]]] | None:
     """Split a block containing standalone bullet-marker lines into list items."""
     prefix: list[Line] = []
     groups: list[list[Line]] = []
@@ -255,10 +254,7 @@ def _line_all_bold(line: Line) -> bool:
 def _looks_like_section_label(line: Line) -> bool:
     text = normalize_text(line.text)
     return (
-        bool(text)
-        and len(text) <= 60
-        and not re.search(r"[.!?,;:]", text)
-        and _line_all_bold(line)
+        bool(text) and len(text) <= 60 and not re.search(r"[.!?,;:]", text) and _line_all_bold(line)
     )
 
 
@@ -297,11 +293,7 @@ def split_style_segments(block: TextBlock) -> list[TextBlock]:
             current.append(line)
     groups.append(current)
 
-    return [
-        TextBlock(lines=group, bbox=group[0].bbox)
-        for group in groups
-        if group
-    ]
+    return [TextBlock(lines=group, bbox=group[0].bbox) for group in groups if group]
 
 
 def emit_bullet_block(block: TextBlock, median_size: float, base_x0: float) -> str | None:
@@ -321,9 +313,7 @@ def emit_bullet_block(block: TextBlock, median_size: float, base_x0: float) -> s
     for marker_line, content_lines in groups:
         if not content_lines:
             continue
-        segments = split_style_segments(
-            TextBlock(lines=content_lines, bbox=content_lines[0].bbox)
-        )
+        segments = split_style_segments(TextBlock(lines=content_lines, bbox=content_lines[0].bbox))
         if not segments:
             continue
         item = emit_inline(_line_runs(segments[0].lines))
@@ -333,7 +323,9 @@ def emit_bullet_block(block: TextBlock, median_size: float, base_x0: float) -> s
         tail_blocks.extend(segments[1:])
 
     tails = [emit_text_block(tail, median_size, base_x0) for tail in tail_blocks]
-    parts = [part for part in (prefix_text, "\n".join(items), "\n\n".join(t for t in tails if t)) if part]
+    parts = [
+        part for part in (prefix_text, "\n".join(items), "\n\n".join(t for t in tails if t)) if part
+    ]
     return "\n\n".join(parts) if parts else ""
 
 
@@ -352,10 +344,7 @@ def emit_text_block(block: TextBlock, median_size: float, base_x0: float) -> str
 
     segments = split_style_segments(block)
     if len(segments) > 1:
-        parts = [
-            emit_text_block(segment, median_size, base_x0)
-            for segment in segments
-        ]
+        parts = [emit_text_block(segment, median_size, base_x0) for segment in segments]
         return "\n\n".join(part for part in parts if part)
 
     level = heading_level(block, median_size)

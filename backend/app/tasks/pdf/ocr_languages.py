@@ -7,8 +7,8 @@ checked against ``installed_tesseract_languages()`` before running OCR.
 
 from __future__ import annotations
 
-from functools import lru_cache
 import subprocess
+from functools import lru_cache
 
 from app.errors import InvalidRequest
 from app.tasks.common import run_tool
@@ -48,6 +48,7 @@ def validate_ocr_output_format(value: str | None) -> str:
     if fmt not in OCR_OUTPUT_FORMATS:
         raise InvalidRequest("output_format must be pdf or txt.")
     return fmt
+
 
 # Non-document packs reported by `tesseract --list-langs` that should not be offered as
 # document OCR languages.
@@ -213,9 +214,7 @@ OCR_LANGUAGE_LABELS: dict[str, str] = {
     "yor": "Yoruba",
 }
 
-_MISSING_PACK_MESSAGE = (
-    "The selected OCR language pack is not installed on this server."
-)
+_MISSING_PACK_MESSAGE = "The selected OCR language pack is not installed on this server."
 
 
 def validate_ocr_language(value: str | None) -> str:
@@ -278,9 +277,7 @@ def ensure_ocr_languages(language: str) -> None:
         return
     missing = sorted(required_packs(language) - installed)
     if missing:
-        raise InvalidRequest(
-            f"{_MISSING_PACK_MESSAGE} Missing: {', '.join(missing)}."
-        )
+        raise InvalidRequest(f"{_MISSING_PACK_MESSAGE} Missing: {', '.join(missing)}.")
 
 
 def list_ocr_languages() -> list[dict[str, str]]:

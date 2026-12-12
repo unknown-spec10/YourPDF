@@ -1,18 +1,18 @@
 """Synchronous image processing functions (in-request, no queue)."""
 
-import io
 import base64
+import io
 import logging
 import os
 import sys
 import uuid
 from dataclasses import dataclass, field
 
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
 from app.errors import DomainError, InvalidRequest
 from app.limits import MAX_IMAGE_DIMENSION
 from app.notices import IMAGE_ALREADY_OPTIMIZED
-from PIL import Image, ImageDraw, ImageFont, ImageOps
-
 from app.tasks.common import (
     FileArtifact,
     cleanup_paths,
@@ -263,9 +263,7 @@ def resize_image_task(
             resized_img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
             resized_img.save(output_path, save_all=True if ext == ".gif" else False)
 
-        download_name = output_name(
-            "resized", original_filename, extension=ext
-        )
+        download_name = output_name("resized", original_filename, extension=ext)
         keep_output = True
         return FileArtifact(
             path=output_path,
@@ -315,9 +313,7 @@ def crop_image_task(
             cropped_img = img.crop(box)
             cropped_img.save(output_path)
 
-        download_name = output_name(
-            "cropped", original_filename, extension=ext
-        )
+        download_name = output_name("cropped", original_filename, extension=ext)
         keep_output = True
         return FileArtifact(
             path=output_path,
@@ -334,7 +330,10 @@ def crop_image_task(
 
 
 def convert_image_task(
-    file_path: str, target_format: str, original_filename: str | None = None, render_width: int | None = None
+    file_path: str,
+    target_format: str,
+    original_filename: str | None = None,
+    render_width: int | None = None,
 ) -> FileArtifact:
     """Convert an image to the target format and return a FileArtifact."""
     logger.info(f"Starting image conversion task for {file_path} to format {target_format}")
@@ -344,7 +343,15 @@ def convert_image_task(
         raise FileNotFoundError(f"Input file not found: {file_path}")
 
     target_format = target_format.lower()
-    valid_formats = {"jpg": "jpeg", "jpeg": "jpeg", "png": "png", "webp": "webp", "bmp": "bmp", "tiff": "tiff", "svg": "svg"}
+    valid_formats = {
+        "jpg": "jpeg",
+        "jpeg": "jpeg",
+        "png": "png",
+        "webp": "webp",
+        "bmp": "bmp",
+        "tiff": "tiff",
+        "svg": "svg",
+    }
 
     if target_format not in valid_formats:
         raise ValueError(f"Unsupported target format: {target_format}")
@@ -383,9 +390,7 @@ def convert_image_task(
                         f"</svg>"
                     )
                     write_text(output_path, svg_text)
-            download_name = output_name(
-                "converted", original_filename, extension=out_ext
-            )
+            download_name = output_name("converted", original_filename, extension=out_ext)
             keep_output = True
             return FileArtifact(
                 path=output_path,
@@ -445,7 +450,10 @@ def convert_image_task(
             except InvalidRequest:
                 raise
             except Exception:
-                raise InvalidRequest(status_code=400, detail="SVG could not be rendered. Check that the file is a valid SVG.")
+                raise InvalidRequest(
+                    status_code=400,
+                    detail="SVG could not be rendered. Check that the file is a valid SVG.",
+                )
             with Image.open(io.BytesIO(png_bytes)) as img:
                 if pillow_format == "jpeg" and img.mode in ("RGBA", "LA"):
                     img = img.convert("RGB")
@@ -463,9 +471,7 @@ def convert_image_task(
 
                 img.save(output_path, pillow_format.upper())
 
-        download_name = output_name(
-            "converted", original_filename, extension=out_ext
-        )
+        download_name = output_name("converted", original_filename, extension=out_ext)
         keep_output = True
         return FileArtifact(
             path=output_path,
@@ -481,7 +487,9 @@ def convert_image_task(
             cleanup_paths(output_path)
 
 
-def rotate_image_task(file_path: str, angle: int, original_filename: str | None = None) -> FileArtifact:
+def rotate_image_task(
+    file_path: str, angle: int, original_filename: str | None = None
+) -> FileArtifact:
     """Rotate an image by 90/180/270 degrees and return a FileArtifact."""
     logger.info(f"Starting image rotation task for {file_path} with angle={angle}")
 
@@ -509,9 +517,7 @@ def rotate_image_task(file_path: str, angle: int, original_filename: str | None 
 
             rotated_img.save(output_path)
 
-        download_name = output_name(
-            "rotated", original_filename, extension=ext
-        )
+        download_name = output_name("rotated", original_filename, extension=ext)
         keep_output = True
         return FileArtifact(
             path=output_path,
@@ -583,7 +589,11 @@ def watermark_image_task(
                 text_w = bbox[2] - bbox[0]
                 text_h = bbox[3] - bbox[1]
             else:
-                text_w, text_h = draw.textsize(text, font=font) if hasattr(draw, "textsize") else (font_size * len(text) * 0.6, font_size)
+                text_w, text_h = (
+                    draw.textsize(text, font=font)
+                    if hasattr(draw, "textsize")
+                    else (font_size * len(text) * 0.6, font_size)
+                )
 
             if position == "center":
                 draw.text(((w - text_w) / 2, (h - text_h) / 2), text, font=font, fill=rgba_color)
@@ -610,9 +620,7 @@ def watermark_image_task(
             else:
                 watermarked_img.save(output_path)
 
-        download_name = output_name(
-            "watermarked", original_filename, extension=ext
-        )
+        download_name = output_name("watermarked", original_filename, extension=ext)
         keep_output = True
         return FileArtifact(
             path=output_path,

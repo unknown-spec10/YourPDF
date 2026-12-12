@@ -91,7 +91,7 @@ def detect_pii(
                 max_matches=max_matches - len(matches),
             )
             for match in found:
-                value = flat.text[match.start:match.end]
+                value = flat.text[match.start : match.end]
                 rects, bbox = pii.rects_for_range(
                     flat, match.start, match.end, page.rect.width, page.rect.height
                 )
@@ -199,13 +199,9 @@ def apply_redactions(
                 rects.append(rect)
 
             smask_rects = _smask_image_rects(page)
-            smask = any(
-                rect.intersects(candidate) for rect in rects for candidate in smask_rects
-            )
+            smask = any(rect.intersects(candidate) for rect in rects for candidate in smask_rects)
             image_mode = (
-                pymupdf.PDF_REDACT_IMAGE_REMOVE
-                if smask
-                else pymupdf.PDF_REDACT_IMAGE_PIXELS
+                pymupdf.PDF_REDACT_IMAGE_REMOVE if smask else pymupdf.PDF_REDACT_IMAGE_PIXELS
             )
             if smask:
                 logger.warning(
@@ -223,9 +219,7 @@ def apply_redactions(
                     if any(annot.rect.intersects(rect) for rect in rects):
                         page.delete_annot(annot)
                 except Exception:
-                    logger.warning(
-                        "Could not delete an annotation on page %s", page_index + 1
-                    )
+                    logger.warning("Could not delete an annotation on page %s", page_index + 1)
 
             for link in list(page.get_links() or []):
                 try:
@@ -235,9 +229,7 @@ def apply_redactions(
                     ):
                         page.delete_link(link)
                 except Exception:
-                    logger.warning(
-                        "Could not delete a link on page %s", page_index + 1
-                    )
+                    logger.warning("Could not delete a link on page %s", page_index + 1)
 
             for widget in list(page.widgets()):
                 try:
@@ -246,9 +238,7 @@ def apply_redactions(
                     ):
                         page.delete_widget(widget)
                 except Exception:
-                    logger.warning(
-                        "Could not delete a form widget on page %s", page_index + 1
-                    )
+                    logger.warning("Could not delete a form widget on page %s", page_index + 1)
 
         if strip_metadata:
             doc.scrub(

@@ -112,9 +112,7 @@ def parse_dpi(value: object, default: int = DEFAULT_ENHANCE_DPI) -> int:
             f"dpi must be between {MIN_ENHANCE_DPI} and {MAX_ENHANCE_DPI}."
         ) from exc
     if not (MIN_ENHANCE_DPI <= dpi <= MAX_ENHANCE_DPI):
-        raise InvalidRequest(
-            f"dpi must be between {MIN_ENHANCE_DPI} and {MAX_ENHANCE_DPI}."
-        )
+        raise InvalidRequest(f"dpi must be between {MIN_ENHANCE_DPI} and {MAX_ENHANCE_DPI}.")
     return dpi
 
 
@@ -135,12 +133,8 @@ def parse_options(
     """
     return EnhanceOptions(
         mode=parse_mode(mode),
-        deskew=parse_bool(
-            deskew, "deskew", True, strict=strict_bools
-        ),
-        remove_shadows=parse_bool(
-            remove_shadows, "remove_shadows", True, strict=strict_bools
-        ),
+        deskew=parse_bool(deskew, "deskew", True, strict=strict_bools),
+        remove_shadows=parse_bool(remove_shadows, "remove_shadows", True, strict=strict_bools),
         only_scanned_pages=parse_bool(
             only_scanned_pages, "only_scanned_pages", True, strict=strict_bools
         ),

@@ -18,9 +18,9 @@ from app.limits import TARGET_KB_MAX, TARGET_KB_MIN, validate_source_pages
 from app.notices import ALREADY_OPTIMIZED, TARGET_ALREADY_MET, TARGET_NOT_REACHED
 from app.pdf_signatures import has_digital_signature_reader
 from app.tasks.common import (
-    FileArtifact,
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
+    FileArtifact,
     cleanup_paths,
     output_filename as output_name,
     resolve_path,

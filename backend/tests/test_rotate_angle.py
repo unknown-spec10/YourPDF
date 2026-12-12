@@ -4,6 +4,7 @@ Fast path (multiple of 90) keeps the /Rotate behavior; any other angle
 rotates content onto a resized page whose box follows the corner math.
 Endpoint validation (0 and >360 rejected) is covered via the test client.
 """
+
 import io
 import json
 import math

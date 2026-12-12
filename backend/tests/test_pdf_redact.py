@@ -6,26 +6,28 @@ import json
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image as PILImage
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
-from PIL import Image as PILImage
 
 from app.config import settings
 from app.errors import InvalidRequest
 from app.tasks.pdf.redact import apply_redaction_task, detect_pii_task
 from app.tasks.pdf.redact.pii import (
     FlatPage,
-    flatten_dict,
     find_matches,
+    flatten_dict,
     mask_preview,
     parse_hex_color,
     rects_for_range,
 )
 
 
-def _pdf(path, text: str = "Secret SECRET_TOKEN email john@example.com card 4111111111111111") -> str:
+def _pdf(
+    path, text: str = "Secret SECRET_TOKEN email john@example.com card 4111111111111111"
+) -> str:
     buffer = io.BytesIO()
     c = canvas.Canvas(buffer, pagesize=A4)
     c.setFont("Helvetica", 12)
@@ -121,8 +123,8 @@ def test_pii_categories_and_masking():
     assert not truncated
     assert {"email", "phone", "credit_card", "ssn", "aadhaar", "pan", "ip"} <= categories
     for match in matches:
-        preview = mask_preview(match.category, page.text[match.start:match.end])
-        assert page.text[match.start:match.end] not in preview
+        preview = mask_preview(match.category, page.text[match.start : match.end])
+        assert page.text[match.start : match.end] not in preview
 
 
 def test_credit_card_luhn_rejects_invalid_number():
@@ -136,7 +138,7 @@ def test_normalized_spacing_maps_back_to_original_offsets():
     matches, _ = find_matches(page, ["credit_card"], [])
     assert len(matches) == 1
     match = matches[0]
-    assert page.text[match.start:match.end] == "4111 1111 1111 1111"
+    assert page.text[match.start : match.end] == "4111 1111 1111 1111"
     rects, bbox = rects_for_range(page, match.start, match.end, 600, 800)
     assert len(rects) == 1
     assert bbox is not None
@@ -157,11 +159,9 @@ def test_numeric_match_stops_at_a_line_break():
     page = _flat("Contact +91 98300 45671\n1. Summary\nbody text")
     matches, _ = find_matches(page, ["phone"], [])
     assert len(matches) == 1
-    assert page.text[matches[0].start:matches[0].end] == "+91 98300 45671"
+    assert page.text[matches[0].start : matches[0].end] == "+91 98300 45671"
     rects, _ = rects_for_range(page, matches[0].start, matches[0].end, 600, 800)
     assert len(rects) == 1
-
-
 
 
 def test_match_cap_marks_truncated():
@@ -257,7 +257,9 @@ def test_redaction_on_rotated_and_cropped_pages(tmp_path, rotation):
     source = _rotated_pdf(tmp_path / f"rotated-{rotation}.pdf", rotation)
     raw = (tmp_path / f"rotated-{rotation}.pdf").read_bytes()
 
-    detection = detect_pii_task(source, categories=["custom"], custom_terms=["ROTATED_SECRET_TOKEN"])
+    detection = detect_pii_task(
+        source, categories=["custom"], custom_terms=["ROTATED_SECRET_TOKEN"]
+    )
     assert detection.matches
 
     (tmp_path / f"rotated-{rotation}.pdf").write_bytes(raw)
@@ -598,10 +600,7 @@ def test_redact_endpoints(client: TestClient, tmp_path):
     )
     assert response.status_code == 200, response.text
     assert response.headers["content-type"] == "application/pdf"
-    assert (
-        'filename="redacted_endpoint.pdf"'
-        in response.headers["content-disposition"]
-    )
+    assert 'filename="redacted_endpoint.pdf"' in response.headers["content-disposition"]
     doc = pymupdf.open(stream=response.content, filetype="pdf")
     assert "SECRET_TOKEN" not in doc[0].get_text()
     doc.close()

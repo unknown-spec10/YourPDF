@@ -9,11 +9,14 @@ and names the result.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
 
 from app.config import settings
-from app.tasks.common import FileArtifact, cleanup_paths, resolve_path
-from app.tasks.common import output_filename as output_name
+from app.tasks.common import (
+    FileArtifact,
+    cleanup_paths,
+    output_filename as output_name,
+    resolve_path,
+)
 from app.tasks.pdf.encrypted import EncryptedPdf
 from app.tasks.pdf.enhance_scan.spec import ENHANCE_OCR_WORKFLOW_TIMEOUT_SEC
 from app.workers.runner import run_json_worker
@@ -62,8 +65,7 @@ def workflow_task(
     # Scan cleanup plus OCR is two passes over the document. The default 60-second chain
     # deadline is too tight; Cloud Run's own request timeout is 900 seconds.
     if any(
-        step.get("tool") == "ocr"
-        and bool((step.get("options") or {}).get("preprocess"))
+        step.get("tool") == "ocr" and bool((step.get("options") or {}).get("preprocess"))
         for step in steps
         if isinstance(step, dict)
     ):

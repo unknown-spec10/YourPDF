@@ -10,9 +10,7 @@ NO_TEXT = "NO_TEXT"
 LEGACY_INDIC_FONT = "LEGACY_INDIC_FONT"
 
 _MESSAGES = {
-    SCANNED_PAGES: (
-        "Some pages have no text layer. Run OCR PDF first for those pages."
-    ),
+    SCANNED_PAGES: ("Some pages have no text layer. Run OCR PDF first for those pages."),
     IMAGE_LIMIT: "Only the first 200 images were included.",
     TABLE_PARSE_FAILED: "Some tables could not be read and were kept as text.",
     IMAGE_PARSE_FAILED: "Some images could not be extracted.",

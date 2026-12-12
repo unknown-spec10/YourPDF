@@ -15,11 +15,8 @@ corrupt control messages and internal errors keep traceback details.
 from __future__ import annotations
 
 import atexit
-from collections import OrderedDict
-from dataclasses import dataclass, field
 import json
 import os
-from pathlib import Path
 import secrets
 import select
 import shutil
@@ -29,6 +26,9 @@ import sys
 import tempfile
 import threading
 import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
 
 from app.config import settings
 from app.errors import DomainError, InvalidRequest
@@ -106,9 +106,7 @@ def _raise_worker_error(payload: dict, log_path: Path | None = None) -> None:
         # client, but an operator can see why the child failed.
         detail = _tail(log_path)
         if detail:
-            raise RuntimeError(
-                f"{message or 'The PDF processing worker failed.'}\n{detail}"
-            )
+            raise RuntimeError(f"{message or 'The PDF processing worker failed.'}\n{detail}")
     raise RuntimeError(message or "The PDF processing worker failed.")
 
 
@@ -330,11 +328,7 @@ def _looks_like_oneshot_cli(returncode: int | None, boot_log: str) -> bool:
     if returncode != 2:
         return False
     lower = boot_log.lower()
-    return (
-        "unrecognized arguments" in lower
-        or "--request" in lower
-        or "usage:" in lower
-    )
+    return "unrecognized arguments" in lower or "--request" in lower or "usage:" in lower
 
 
 def _create_control_channel() -> _PipeControlChannel | _SocketControlChannel:
@@ -651,7 +645,9 @@ class WorkerPool:
 
             if worker is None:
                 limit = max(0, self.max_procs)
-                while self._idle and (len(self._idle) + len(self._active) + self._starting) >= limit:
+                while (
+                    self._idle and (len(self._idle) + len(self._active) + self._starting) >= limit
+                ):
                     _, oldest = self._idle.popitem(last=False)
                     evicted.append(oldest)
                 if (len(self._idle) + len(self._active) + self._starting) >= limit:
@@ -714,7 +710,9 @@ class WorkerPool:
                 to_close.append(worker)
             else:
                 limit = max(0, self.max_procs)
-                while self._idle and (len(self._idle) + len(self._active) + self._starting) >= limit:
+                while (
+                    self._idle and (len(self._idle) + len(self._active) + self._starting) >= limit
+                ):
                     _, oldest = self._idle.popitem(last=False)
                     to_close.append(oldest)
                 if limit > 0:

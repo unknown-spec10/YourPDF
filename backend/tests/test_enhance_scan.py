@@ -12,6 +12,7 @@ import pytest
 from PIL import Image, ImageDraw, ImageFont
 
 from app.errors import InvalidRequest
+from app.tasks.pdf.encrypted import EncryptedPdf
 from app.tasks.pdf.enhance_scan import engine
 from app.tasks.pdf.enhance_scan.spec import (
     EnhanceOptions,
@@ -19,7 +20,6 @@ from app.tasks.pdf.enhance_scan.spec import (
     parse_dpi,
     parse_options,
 )
-from app.tasks.pdf.encrypted import EncryptedPdf
 
 
 def _clean_text_page(text: str = "The quick brown fox jumps over the lazy dog 0123456789"):
@@ -93,9 +93,7 @@ def test_deskew_detects_known_rotation(tmp_path):
     output = tmp_path / "enhanced.pdf"
     source.write_bytes(_scan_pdf(_raster_text(skew=4.5, shadow=True, speckles=True)))
 
-    metrics = engine.enhance_scan_path(
-        str(source), str(output), options=EnhanceOptions()
-    )
+    metrics = engine.enhance_scan_path(str(source), str(output), options=EnhanceOptions())
 
     assert metrics["pages_processed"] == 1
     assert abs(abs(metrics["max_deskew_deg"]) - 4.5) <= 0.6
@@ -108,9 +106,7 @@ def test_straight_page_uses_the_no_op_guard(tmp_path):
     output = tmp_path / "enhanced.pdf"
     source.write_bytes(_scan_pdf(_raster_text()))
 
-    metrics = engine.enhance_scan_path(
-        str(source), str(output), options=EnhanceOptions()
-    )
+    metrics = engine.enhance_scan_path(str(source), str(output), options=EnhanceOptions())
 
     assert metrics["max_deskew_deg"] == 0.0
 
@@ -204,9 +200,7 @@ def test_all_digital_pdf_returns_original_bytes(tmp_path):
     finally:
         doc.close()
 
-    metrics = engine.enhance_scan_path(
-        str(source), str(output), options=EnhanceOptions()
-    )
+    metrics = engine.enhance_scan_path(str(source), str(output), options=EnhanceOptions())
 
     assert metrics["pages_processed"] == 0
     assert metrics["pages_skipped_digital"] == 1
@@ -360,9 +354,7 @@ def test_cleanup_limit_falls_back_to_original_ocr(tmp_path, monkeypatch):
     monkeypatch.setattr(enhance_task, "enhance_scan_task", fake_enhance)
     monkeypatch.setattr(ocr_tasks, "ocr_pdf_task", fake_ocr)
 
-    result = ocr_tasks.preprocess_ocr_task(
-        str(scan_path), "eng", original_filename="scan.pdf"
-    )
+    result = ocr_tasks.preprocess_ocr_task(str(scan_path), "eng", original_filename="scan.pdf")
 
     assert result.cleanup_skipped is True
     assert result.cleanup_applied is False
@@ -411,9 +403,7 @@ def test_preprocess_ocr_output_survives_enhanced_artifact_cleanup(tmp_path, monk
     monkeypatch.setattr(enhance_task, "enhance_scan_task", fake_enhance)
     monkeypatch.setattr(ocr_tasks, "ocr_pdf_task", fake_ocr)
 
-    result = ocr_tasks.preprocess_ocr_task(
-        str(scan_path), "eng", original_filename="scan.pdf"
-    )
+    result = ocr_tasks.preprocess_ocr_task(str(scan_path), "eng", original_filename="scan.pdf")
 
     assert result.artifact is not None
     assert Path(result.artifact.path).read_bytes() == b"%PDF-1.4 ocr-output"

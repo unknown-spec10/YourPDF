@@ -1,53 +1,55 @@
 """PDF route handlers (synchronous in-request processing)."""
+
 import json
 import logging
 
-from fastapi import APIRouter, Request, UploadFile, File, Form
+from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse
 
-from app.http_io import file_response
-from app.errors import DomainError, InvalidRequest
 from app import notices, rate_limit
+from app.errors import DomainError, InvalidRequest
+from app.http_io import file_response
 from app.limits import (
     TARGET_KB_MAX,
     TARGET_KB_MIN,
-    UploadTooLarge,
-    validate_total_size,
     WEB_CONTENT_MAX_LINE_CHARS,
     WEB_CONTENT_MAX_MB,
+    UploadTooLarge,
+    validate_total_size,
 )
 from app.pdf_security import protect_pdf_bytes, unlock_pdf_bytes
-from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
+from app.pdf_signatures import signature_headers_bytes, signature_headers_for
 from app.tasks import (
-    compress_pdf_task,
-    merge_pdfs_task,
-    split_pdf_task,
-    pdf_to_images_task,
-    images_to_pdf_task,
-    extract_text_task,
-    pdf_to_docx_task,
-    docx_to_pdf_task,
-    rotate_pdf_task,
-    organize_pdf_task,
-    watermark_pdf_task,
+    MAX_SIGN_ASSETS,
     add_page_numbers_task,
     apply_redaction_task,
     compare_text_task,
     compare_visual_task,
+    compress_pdf_task,
     detect_pii_task,
+    docx_to_pdf_task,
+    extract_text_task,
     html_to_pdf_task,
+    images_to_pdf_task,
     markdown_to_pdf_task,
+    merge_pdfs_task,
     ocr_pdf_task,
-    preprocess_ocr_task,
+    organize_pdf_task,
+    pdf_to_docx_task,
+    pdf_to_images_task,
     pdf_to_markdown_task,
+    preprocess_ocr_task,
+    rotate_pdf_task,
     sign_pdf_task,
-    MAX_SIGN_ASSETS,
+    split_pdf_task,
     validate_page_number_options,
     validate_sign_placements,
+    watermark_pdf_task,
     workflow_task,
 )
-from app.tasks.pdf.markdown.warnings import notice_for
+from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
+from app.tasks.pdf.markdown.warnings import notice_for
 from app.tasks.pdf.ocr_languages import (
     list_ocr_languages_payload,
     validate_ocr_language,
@@ -73,7 +75,6 @@ from app.validation import (
     validate_pdf_pair,
     validate_pdf_upload,
 )
-from app.pdf_signatures import signature_headers_bytes, signature_headers_for
 
 logger = logging.getLogger(__name__)
 
@@ -234,9 +235,7 @@ def _web_content(content: str | None, file: UploadFile | None) -> tuple[str, str
     if not text.strip():
         raise InvalidRequest("Enter some content or upload a text file.")
     if len(text.encode("utf-8")) > WEB_CONTENT_MAX_MB * 1024 * 1024:
-        raise UploadTooLarge(
-            f"Content exceeds the maximum limit of {WEB_CONTENT_MAX_MB}MB."
-        )
+        raise UploadTooLarge(f"Content exceeds the maximum limit of {WEB_CONTENT_MAX_MB}MB.")
     if any(len(line) > WEB_CONTENT_MAX_LINE_CHARS for line in text.splitlines()):
         raise InvalidRequest(
             f"A single line is longer than {WEB_CONTENT_MAX_LINE_CHARS:,} characters. "
@@ -396,9 +395,7 @@ def merge_pdfs(
 
     saved_paths = save_multi_upload(files, ".pdf")
 
-    artifact = merge_pdfs_task(
-        saved_paths, original_filename=files[0].filename, plan=plan
-    )
+    artifact = merge_pdfs_task(saved_paths, original_filename=files[0].filename, plan=plan)
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
@@ -469,9 +466,7 @@ def pdf_to_images(
 
 
 @router.post("/images-to-pdf")
-def images_to_pdf(
-    files: list[UploadFile] = File(...)
-):
+def images_to_pdf(files: list[UploadFile] = File(...)):
     for file in files:
         validate_file_size(file)
 
@@ -479,24 +474,29 @@ def images_to_pdf(
 
     valid_exts = [".png", ".jpg", ".jpeg"]
     for file in files:
-        validate_extension(file.filename, valid_exts, f"File {file.filename} is not a supported image format (PNG/JPG).")
+        validate_extension(
+            file.filename,
+            valid_exts,
+            f"File {file.filename} is not a supported image format (PNG/JPG).",
+        )
     for file in files:
         validate_image_content(file)
 
-    saved_paths = save_multi_upload(files, preserve_extension=True, error_prefix="Failed to save image uploads")
+    saved_paths = save_multi_upload(
+        files, preserve_extension=True, error_prefix="Failed to save image uploads"
+    )
     artifact = images_to_pdf_task(saved_paths, original_filename=files[0].filename)
     return file_response(artifact)
 
 
 @router.post("/extract-text")
-def extract_text(
-    file: UploadFile = File(...),
-    export_txt: bool = Form(False)
-):
+def extract_text(file: UploadFile = File(...), export_txt: bool = Form(False)):
     validate_pdf_upload(file)
 
     relative_path = save_upload_file(file, ".pdf")
-    payload, download_name = extract_text_task(relative_path, export_txt, original_filename=file.filename)
+    payload, download_name = extract_text_task(
+        relative_path, export_txt, original_filename=file.filename
+    )
     if export_txt:
         assert isinstance(payload, bytes) and download_name is not None
         return file_response(payload, download_name)
@@ -583,9 +583,7 @@ def pdf_to_docx(
 
 
 @router.post("/docx-to-pdf")
-def docx_to_pdf(
-    file: UploadFile = File(...)
-):
+def docx_to_pdf(file: UploadFile = File(...)):
     validate_file_size(file)
     validate_extension(file.filename, (".docx",), "Only DOCX files are supported.")
     validate_office_content(file, "docx")
@@ -596,10 +594,7 @@ def docx_to_pdf(
 
 
 @router.post("/protect")
-def protect_pdf(
-    file: UploadFile = File(...),
-    password: str = Form(...)
-):
+def protect_pdf(file: UploadFile = File(...), password: str = Form(...)):
     validate_pdf_upload(file)
 
     if not password:
@@ -615,9 +610,7 @@ def protect_pdf(
         logger.exception("protect failed")
         raise InvalidRequest("Failed to protect PDF: the file could not be encrypted.")
 
-    download_name = output_filename(
-        "protected", file.filename, extension=".pdf"
-    )
+    download_name = output_filename("protected", file.filename, extension=".pdf")
     return file_response(result, download_name, headers=signature_headers_bytes(data))
 
 
@@ -628,7 +621,7 @@ def unlock_pdf(
     # Optional: restriction-only files (owner password, no open password) open with an
     # empty user password, and an empty form field is unrepresentable over multipart, so
     # omitting the password tries the empty one before refusing.
-    password: str | None = Form(None)
+    password: str | None = Form(None),
 ):
     validate_pdf_upload(file)
 
@@ -654,9 +647,7 @@ def unlock_pdf(
         raise InvalidRequest("Failed to unlock PDF: the file could not be decrypted.")
     rate_limit.record_success(key)
 
-    download_name = output_filename(
-        "unlocked", file.filename, extension=".pdf"
-    )
+    download_name = output_filename("unlocked", file.filename, extension=".pdf")
     return file_response(result, download_name)
 
 
@@ -678,7 +669,9 @@ def rotate_pdf(
         if rotation != rotation or rotation in (float("inf"), float("-inf")):
             raise InvalidRequest("Rotation angle must be a finite number.")
         if abs(rotation) > 360:
-            raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees, excluding 0.")
+            raise InvalidRequest(
+                "Invalid rotation angle. Must be between -360 and 360 degrees, excluding 0."
+            )
         if rotation == 0 or rotation % 360 == 0:
             raise InvalidRequest("Rotation angle must be non-zero (360° and -360° are no-ops).")
 
@@ -711,7 +704,9 @@ def organize_pdf(
     for upload in uploads:
         validate_pdf_upload(
             upload,
-            detail=f"File {upload.filename} is not a valid PDF document." if len(uploads) > 1 else None,
+            detail=f"File {upload.filename} is not a valid PDF document."
+            if len(uploads) > 1
+            else None,
         )
 
     has_plan = plan is not None and plan.strip() != ""
@@ -734,9 +729,7 @@ def organize_pdf(
         )
 
     relative_path = save_upload_file(uploads[0], ".pdf")
-    artifact = organize_pdf_task(
-        relative_path, page_order, original_filename=uploads[0].filename
-    )
+    artifact = organize_pdf_task(relative_path, page_order, original_filename=uploads[0].filename)
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
@@ -1089,6 +1082,7 @@ def get_pdf_info(file: UploadFile = File(...)):
     validate_pdf_upload(file)
     try:
         from pypdf import PdfReader
+
         reader = PdfReader(file.file)
         num_pages = len(reader.pages)
         return {"num_pages": num_pages}

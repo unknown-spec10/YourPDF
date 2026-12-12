@@ -89,10 +89,7 @@ def line_key(
 
 def _intersects(bbox: BBox, other: BBox) -> bool:
     return not (
-        bbox[2] <= other[0]
-        or bbox[0] >= other[2]
-        or bbox[3] <= other[1]
-        or bbox[1] >= other[3]
+        bbox[2] <= other[0] or bbox[0] >= other[2] or bbox[3] <= other[1] or bbox[1] >= other[3]
     )
 
 

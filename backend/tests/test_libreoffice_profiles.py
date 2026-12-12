@@ -14,8 +14,7 @@ from urllib.request import url2pathname
 import pytest
 
 from app.errors import DomainError, InvalidRequest
-from app.tasks import libreoffice as libreoffice_tasks
-from app.tasks import office_tasks
+from app.tasks import libreoffice as libreoffice_tasks, office_tasks
 from app.tasks.pdf import text as text_tasks
 
 REPO = Path(__file__).resolve().parents[2]
@@ -40,7 +39,11 @@ def _write_dummy_pdf(cmd: list[str]) -> None:
 
 def test_office_convert_passes_unique_profile_and_cleans_up_on_success(tmp_path, monkeypatch):
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
-    monkeypatch.setattr(office_tasks.shutil, "which", lambda name: "/usr/local/bin/soffice" if name == "soffice" else None)
+    monkeypatch.setattr(
+        office_tasks.shutil,
+        "which",
+        lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
+    )
 
     seen_profiles: list[Path] = []
 
@@ -85,7 +88,11 @@ def test_office_convert_cleanup_failure_does_not_mask_success(tmp_path, monkeypa
     and masks the result.
     """
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
-    monkeypatch.setattr(office_tasks.shutil, "which", lambda name: "/usr/local/bin/soffice" if name == "soffice" else None)
+    monkeypatch.setattr(
+        office_tasks.shutil,
+        "which",
+        lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
+    )
     monkeypatch.setattr(libreoffice_tasks.shutil, "rmtree", _failing_rmtree)
 
     seen_profiles: list[Path] = []
@@ -112,7 +119,11 @@ def test_office_convert_cleanup_failure_does_not_mask_success(tmp_path, monkeypa
 def test_docx_to_pdf_task_cleanup_failure_does_not_mask_result(tmp_path, monkeypatch):
     """A profile cleanup failure must not mask docx_to_pdf_task's conversion result."""
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
-    monkeypatch.setattr(text_tasks.shutil, "which", lambda name: "/usr/local/bin/soffice" if name == "soffice" else None)
+    monkeypatch.setattr(
+        text_tasks.shutil,
+        "which",
+        lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
+    )
     monkeypatch.setattr(libreoffice_tasks.shutil, "rmtree", _failing_rmtree)
 
     seen_profiles: list[Path] = []
@@ -146,7 +157,11 @@ def test_office_convert_cleans_profile_on_failure_or_timeout(
     tmp_path, monkeypatch, exc, expected_error, expected_status
 ):
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
-    monkeypatch.setattr(office_tasks.shutil, "which", lambda name: "/usr/local/bin/soffice" if name == "soffice" else None)
+    monkeypatch.setattr(
+        office_tasks.shutil,
+        "which",
+        lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
+    )
 
     seen_profiles: list[Path] = []
 
@@ -172,7 +187,11 @@ def test_office_convert_cleans_profile_on_failure_or_timeout(
 
 def test_docx_to_pdf_task_passes_unique_profile_and_cleans_up_on_success(tmp_path, monkeypatch):
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
-    monkeypatch.setattr(text_tasks.shutil, "which", lambda name: "/usr/local/bin/soffice" if name == "soffice" else None)
+    monkeypatch.setattr(
+        text_tasks.shutil,
+        "which",
+        lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
+    )
 
     seen_profiles: list[Path] = []
 
@@ -191,7 +210,9 @@ def test_docx_to_pdf_task_passes_unique_profile_and_cleans_up_on_success(tmp_pat
     for idx in range(2):
         src = tmp_path / f"doc_{idx}.docx"
         src.write_bytes(b"fake-docx")
-        pdf_bytes, filename = text_tasks.docx_to_pdf_task(str(src), original_filename=f"doc_{idx}.docx")
+        pdf_bytes, filename = text_tasks.docx_to_pdf_task(
+            str(src), original_filename=f"doc_{idx}.docx"
+        )
         assert pdf_bytes.startswith(b"%PDF-")
         assert filename == f"converted_doc_{idx}.pdf"
 
@@ -212,7 +233,11 @@ def test_docx_to_pdf_task_cleans_profile_on_failure_or_timeout(
     tmp_path, monkeypatch, exc, expected_error, expected_status
 ):
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
-    monkeypatch.setattr(text_tasks.shutil, "which", lambda name: "/usr/local/bin/soffice" if name == "soffice" else None)
+    monkeypatch.setattr(
+        text_tasks.shutil,
+        "which",
+        lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
+    )
 
     seen_profiles: list[Path] = []
 
@@ -257,14 +282,14 @@ def test_dockerfile_soffice_wrapper_cleans_up_and_respects_caller_profile(tmp_pa
         f'LOG="{log_file}"\n'
         'for a in "$@"; do\n'
         '  case "$a" in\n'
-        '    -env:UserInstallation=file://*)\n'
+        "    -env:UserInstallation=file://*)\n"
         '      p="${a#-env:UserInstallation=file://}"\n'
         '      mkdir -p "$p/user"\n'
         '      echo "data" > "$p/user/file.txt"\n'
         '      echo "$p" >> "$LOG"\n'
-        '      ;;\n'
-        '  esac\n'
-        'done\n'
+        "      ;;\n"
+        "  esac\n"
+        "done\n"
         'exit "${STUB_EXIT_CODE:-0}"\n',
         encoding="utf-8",
     )
@@ -282,10 +307,14 @@ def test_dockerfile_soffice_wrapper_cleans_up_and_respects_caller_profile(tmp_pa
     env = {**os.environ, "TMPDIR": str(wrapper_tmp)}
 
     # 1. Without caller-supplied UserInstallation: wrapper creates and deletes its own lo-* dir
-    res_ok = subprocess.run([str(wrapper_bin), "--headless"], env={**env, "STUB_EXIT_CODE": "0"}, check=False)
+    res_ok = subprocess.run(
+        [str(wrapper_bin), "--headless"], env={**env, "STUB_EXIT_CODE": "0"}, check=False
+    )
     assert res_ok.returncode == 0
 
-    res_fail = subprocess.run([str(wrapper_bin), "--headless"], env={**env, "STUB_EXIT_CODE": "7"}, check=False)
+    res_fail = subprocess.run(
+        [str(wrapper_bin), "--headless"], env={**env, "STUB_EXIT_CODE": "7"}, check=False
+    )
     assert res_fail.returncode == 7
 
     logged = [Path(line) for line in log_file.read_text(encoding="utf-8").splitlines() if line]

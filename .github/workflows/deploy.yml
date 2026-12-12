@@ -45,6 +45,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements-dev.txt
 
+      - name: Run Ruff lint check
+        run: ruff check backend web
+
+      - name: Run Ruff format check
+        run: ruff format --check backend web
+
       - name: Run backend tests
         run: |
           cd backend

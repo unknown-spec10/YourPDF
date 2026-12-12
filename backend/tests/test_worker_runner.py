@@ -6,8 +6,8 @@ import textwrap
 import time
 from pathlib import Path
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
 from app.errors import InvalidRequest
 from app.main import app as fastapi_app

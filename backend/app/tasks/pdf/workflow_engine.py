@@ -174,9 +174,7 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
                     # page, a slow cleanup or a crashed cleanup worker must still get OCR on
                     # the original, exactly as the standalone /ocr route does. Without this
                     # the whole workflow died on a 400/504 where /ocr succeeded.
-                    logger.warning(
-                        "Workflow scan cleanup skipped; OCR continues on the original"
-                    )
+                    logger.warning("Workflow scan cleanup skipped; OCR continues on the original")
                     return _unwrap_step_result(
                         ocr_pdf_task(
                             input_path,
@@ -248,7 +246,9 @@ def run_workflow(input_paths: list[str], steps: list[dict], output_dir: str) -> 
                     current_file = _materialize_step_output(result, step_out)
                     current_paths = []
                 elif tool == "unlock":
-                    source_path = current_file if current_file is not None else Path(current_paths[0])
+                    source_path = (
+                        current_file if current_file is not None else Path(current_paths[0])
+                    )
                     data = unlock_pdf_bytes(source_path.read_bytes(), options["password"])
                     if current_file is not None:
                         cleanup_paths(str(current_file))
@@ -256,7 +256,9 @@ def run_workflow(input_paths: list[str], steps: list[dict], output_dir: str) -> 
                     current_file = step_out
                     current_paths = []
                 elif tool == "protect":
-                    source_path = current_file if current_file is not None else Path(current_paths[0])
+                    source_path = (
+                        current_file if current_file is not None else Path(current_paths[0])
+                    )
                     data = protect_pdf_bytes(source_path.read_bytes(), options["password"])
                     if current_file is not None:
                         cleanup_paths(str(current_file))
@@ -272,7 +274,11 @@ def run_workflow(input_paths: list[str], steps: list[dict], output_dir: str) -> 
                         input_path = current_file
                     result = _run_path_step(tool, options, str(input_path))
                     current_file = _materialize_step_output(result, step_out)
-                if not current_file or not current_file.exists() or current_file.stat().st_size == 0:
+                if (
+                    not current_file
+                    or not current_file.exists()
+                    or current_file.stat().st_size == 0
+                ):
                     raise InvalidRequest("the step produced no PDF")
             except EncryptedPdf:
                 raise

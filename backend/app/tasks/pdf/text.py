@@ -13,29 +13,26 @@ import os
 import shutil
 import subprocess
 import uuid
-from typing import NamedTuple
 
-from app.errors import DomainError, InvalidRequest
-from app.limits import validate_source_pages
 from pdf2docx import Converter
 from pypdf import PdfReader
 
-from app.tasks.libreoffice import convert_office_to_pdf
-from app.tasks.pdf.encrypted import require_pypdf_unlocked
+from app.errors import DomainError, InvalidRequest
+from app.limits import validate_source_pages
 from app.tasks.common import (
-    FileArtifact,
     SUBPROCESS_TIMEOUT,
+    FileArtifact,
     cleanup_paths,
+    output_filename as output_name,
     resolve_path,
     write_bytes,
 )
-
+from app.tasks.libreoffice import convert_office_to_pdf
 from app.tasks.pdf import ocr as ocr_tasks
-from app.tasks.pdf.textlayer import page_is_scanned as _page_is_scanned
-from app.tasks.pdf.textlayer import page_text_flags
-from app.tasks.common import output_filename as output_name
-logger = logging.getLogger(__name__)
+from app.tasks.pdf.encrypted import require_pypdf_unlocked
+from app.tasks.pdf.textlayer import page_is_scanned as _page_is_scanned, page_text_flags
 
+logger = logging.getLogger(__name__)
 
 
 def extract_text_task(
@@ -66,10 +63,14 @@ def extract_text_task(
                 try:
                     text = page.extract_text(layout_mode=True)
                 except Exception:
-                    logger.warning(f"Layout extraction failed for page {i + 1}; falling back to plain mode.")
+                    logger.warning(
+                        f"Layout extraction failed for page {i + 1}; falling back to plain mode."
+                    )
                     text = page.extract_text()
             except Exception:
-                logger.warning(f"Layout extraction failed for page {i + 1}; falling back to plain mode.")
+                logger.warning(
+                    f"Layout extraction failed for page {i + 1}; falling back to plain mode."
+                )
                 text = page.extract_text()
             if text:
                 extracted_content += f"--- Page {i + 1} ---\n{text}\n\n"
@@ -80,9 +81,7 @@ def extract_text_task(
         # The bytes go straight back in the response; writing them to a temp file first was a
         # full-document write into the RAM-backed tmp dir that nothing ever read.
         download_name = (
-            output_name("extracted", original_filename, extension=".txt")
-            if export_txt
-            else None
+            output_name("extracted", original_filename, extension=".txt") if export_txt else None
         )
         if export_txt:
             return extracted_content.encode("utf-8"), download_name
@@ -102,6 +101,7 @@ def extract_text_task(
         ) from e
     finally:
         cleanup_paths(file_path)
+
 
 class PdfToDocxResult:
     def __init__(
@@ -150,6 +150,7 @@ class PdfToDocxResult:
             return self.artifact.read_bytes()
         return b""
 
+
 def _page_text_flags(page) -> tuple[bool, bool]:
     """Return ``(displayed, hidden)`` for one PyMuPDF page.
 
@@ -157,6 +158,7 @@ def _page_text_flags(page) -> tuple[bool, bool]:
     engine-side copy no longer imports this module.
     """
     return page_text_flags(page)
+
 
 def page_is_scanned(page) -> bool:
     """True when this page has neither displayed nor hidden text.
@@ -194,12 +196,14 @@ def _pdf_text_layout(file_path: str) -> str:
         return "ocr" if hidden else "scan"
     return "mixed"
 
+
 def _docx_has_text(file_path: str) -> bool:
     from docx import Document
     from docx.oxml.ns import qn
 
     body = Document(file_path).element.body
     return any(t.text.strip() for t in body.iter(qn("w:t")) if t.text)
+
 
 def pdf_to_docx_task(
     file_path: str,
@@ -277,9 +281,7 @@ def pdf_to_docx_task(
                     if enhanced_artifact is not None and os.path.exists(enhanced_artifact.path):
                         ocr_source = enhanced_artifact.path
                     else:
-                        enhanced_path = os.path.join(
-                            output_dir, f"enhanced_{uuid.uuid4()}.pdf"
-                        )
+                        enhanced_path = os.path.join(output_dir, f"enhanced_{uuid.uuid4()}.pdf")
                         write_bytes(enhanced_path, cleaned.data)
                         ocr_source = enhanced_path
                     cleanup_applied = True
@@ -321,8 +323,7 @@ def pdf_to_docx_task(
             )
         elif layout == "mixed":
             notice = (
-                "Some pages had no readable text, so they are kept as page images in the "
-                "Word file."
+                "Some pages had no readable text, so they are kept as page images in the Word file."
             )
 
         cv = Converter(source_path)
@@ -340,9 +341,7 @@ def pdf_to_docx_task(
                 ),
             )
 
-        download_name = output_name(
-            "converted", original_filename, extension=".docx"
-        )
+        download_name = output_name("converted", original_filename, extension=".docx")
         keep_output = True
         return PdfToDocxResult(
             artifact=FileArtifact(path=output_path, download_name=download_name),
@@ -368,6 +367,7 @@ def pdf_to_docx_task(
         cleanup_paths(file_path, ocr_path, enhanced_path)
         if not keep_output:
             cleanup_paths(output_path)
+
 
 def docx_to_pdf_task(file_path: str, original_filename: str | None = None) -> FileArtifact:
     """Convert a DOCX to PDF via LibreOffice and return a file-backed artifact.
@@ -401,9 +401,7 @@ def docx_to_pdf_task(file_path: str, original_filename: str | None = None) -> Fi
         if generated_pdf != output_path:
             shutil.move(generated_pdf, output_path)
 
-        download_name = output_name(
-            "converted", original_filename, extension=".pdf"
-        )
+        download_name = output_name("converted", original_filename, extension=".pdf")
         keep_output = True
         return FileArtifact(path=output_path, download_name=download_name)
     except Exception as e:

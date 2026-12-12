@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import io
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlparse
 from urllib.request import url2pathname
-import zipfile
 
-from fastapi import UploadFile
 import pytest
+from fastapi import UploadFile
 
 from app.errors import InvalidRequest
-from app.tasks import libreoffice as lo_helper
-from app.tasks import office_tasks
+from app.tasks import libreoffice as lo_helper, office_tasks
 from app.tasks.pdf import text as pdf_text
 from app.validation import validate_office_content
 
@@ -61,9 +60,10 @@ def _base_pptx_bytes() -> bytes:
 
 def _patch_zip(raw: bytes, replacements: dict[str, bytes]) -> bytes:
     out = io.BytesIO()
-    with zipfile.ZipFile(io.BytesIO(raw), "r") as zin, zipfile.ZipFile(
-        out, "w", compression=zipfile.ZIP_DEFLATED
-    ) as zout:
+    with (
+        zipfile.ZipFile(io.BytesIO(raw), "r") as zin,
+        zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zout,
+    ):
         written = set()
         for info in zin.infolist():
             if info.filename in replacements:
@@ -90,7 +90,9 @@ def _append_rel(raw_zip: bytes, rels_path: str, rel_xml: str) -> bytes:
     return _patch_zip(raw_zip, {rels_path: updated.encode("utf-8")})
 
 
-def _append_word_body(raw_zip: bytes, body_snippet: str, *, part: str = "word/document.xml") -> bytes:
+def _append_word_body(
+    raw_zip: bytes, body_snippet: str, *, part: str = "word/document.xml"
+) -> bytes:
     with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zin:
         if part in zin.namelist():
             existing = zin.read(part).decode("utf-8")
@@ -321,7 +323,7 @@ def test_docx_simple_field_external_instruction_rejected(instr):
 def test_docx_split_complex_field_instruction_rejected(parts):
     runs = "".join(f"<w:r><w:instrText>{p}</w:instrText></w:r>" for p in parts)
     snippet = (
-        '<w:p>'
+        "<w:p>"
         '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
         f"{runs}"
         '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
@@ -373,7 +375,9 @@ def test_xxe_doctype_in_ooxml_rejected():
         ("/api/v1/office/pptx-to-images", "pptx"),
     ],
 )
-def test_office_conversion_endpoints_reject_external_links_before_libreoffice(client, endpoint, kind):
+def test_office_conversion_endpoints_reject_external_links_before_libreoffice(
+    client, endpoint, kind
+):
     if kind == "docx":
         payload = _append_rel(
             _base_docx_bytes(),
@@ -446,7 +450,9 @@ def test_both_conversion_paths_delegate_to_shared_libreoffice_helper(tmp_path):
     generated = tmp_path / "doc.pdf"
     generated.write_bytes(b"%PDF-1.4\n%%EOF\n")
 
-    with patch.object(office_tasks, "convert_office_to_pdf", return_value=str(generated)) as mock_office:
+    with patch.object(
+        office_tasks, "convert_office_to_pdf", return_value=str(generated)
+    ) as mock_office:
         result = office_tasks._convert_docx_or_pptx_to_pdf(str(docx_file), str(tmp_path))
     assert result == str(generated)
     mock_office.assert_called_once_with(str(docx_file), str(tmp_path))

@@ -61,7 +61,10 @@ def test_roman_and_dash_page_footers_are_stripped():
 def test_header_jitter_within_a_bucket_is_still_one_header():
     """The same running head at y=12 and y=13 is one key: a bucket edge must not split it."""
     models = [
-        _model(index, [(f"Chapter One", 50, 12 + index % 2, 300, 22), (f"Body {index}", 50, 300, 500, 320)])
+        _model(
+            index,
+            [("Chapter One", 50, 12 + index % 2, 300, 22), (f"Body {index}", 50, 300, 500, 320)],
+        )
         for index in range(4)
     ]
 
@@ -72,10 +75,7 @@ def test_header_jitter_within_a_bucket_is_still_one_header():
 
 def test_two_odd_page_occurrences_are_suppressed():
     """min_coverage floors the odd/even threshold at 2: pin it so a 'fix' is deliberate."""
-    models = [
-        _model(index, [(f"Body {index}", 50, 300, 500, 320)])
-        for index in range(6)
-    ]
+    models = [_model(index, [(f"Body {index}", 50, 300, 500, 320)]) for index in range(6)]
     models[1] = _model(1, [("Odd Head", 50, 10, 300, 20), ("Body 1", 50, 300, 500, 320)])
     models[3] = _model(3, [("Odd Head", 50, 10, 300, 20), ("Body 3", 50, 300, 500, 320)])
 

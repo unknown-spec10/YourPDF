@@ -13,8 +13,7 @@ from reportlab.pdfgen import canvas
 
 from app.config import settings
 from app.errors import DomainError, InvalidRequest
-from app.tasks.pdf.compare import compare_text_task, compare_visual_task
-from app.tasks.pdf.compare import engine, visual
+from app.tasks.pdf.compare import compare_text_task, compare_visual_task, engine, visual
 from app.tasks.pdf.compare.align import (
     WordToken,
     align_pages,
@@ -442,7 +441,9 @@ def test_visual_diff_rejects_single_side_exceeding_dimension_cap(tmp_path, monke
     normal = _sized_pdf(tmp_path / "normal.pdf", width=100.0, height=100.0)
 
     def fail_if_rendered(_page):
-        raise AssertionError("_render should not be called when a side exceeds MAX_VISUAL_DIMENSION")
+        raise AssertionError(
+            "_render should not be called when a side exceeds MAX_VISUAL_DIMENSION"
+        )
 
     monkeypatch.setattr(visual, "_render", fail_if_rendered)
 
@@ -725,7 +726,9 @@ def test_compare_timeout_is_504(client: TestClient, tmp_path, monkeypatch):
     source_b = _pdf(tmp_path / "b.pdf", [["one"]])
 
     def timeout(*args, **kwargs):
-        raise WorkerTimeout("Processing timed out, the file may be too complex.", code="PROCESSING_TIMEOUT")
+        raise WorkerTimeout(
+            "Processing timed out, the file may be too complex.", code="PROCESSING_TIMEOUT"
+        )
 
     monkeypatch.setattr(pdf_router, "compare_text_task", timeout)
 

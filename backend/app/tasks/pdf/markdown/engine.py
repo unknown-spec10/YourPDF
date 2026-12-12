@@ -62,7 +62,9 @@ def _text_blocks(page: pymupdf.Page, drawings: list[dict]) -> list[TextBlock]:
             if spans:
                 lines.append(Line(spans=spans, bbox=_as_bbox(raw_line.get("bbox", (0, 0, 0, 0)))))
         if lines:
-            blocks.append(TextBlock(lines=lines, bbox=_as_bbox(raw_block.get("bbox", (0, 0, 0, 0)))))
+            blocks.append(
+                TextBlock(lines=lines, bbox=_as_bbox(raw_block.get("bbox", (0, 0, 0, 0))))
+            )
     _mark_vector_bullets(drawings, blocks)
     return blocks
 
@@ -97,18 +99,13 @@ def _mark_vector_bullets(drawings: list[dict], blocks: list[TextBlock]) -> None:
             rect = drawing["rect"]
             center_y = (rect.y0 + rect.y1) / 2.0
             gap = block.bbox[0] - rect.x1
-            if (
-                y0 - 3.0 <= center_y <= y1 + 3.0
-                and 0.0 <= gap <= 24.0
-            ):
+            if y0 - 3.0 <= center_y <= y1 + 3.0 and 0.0 <= gap <= 24.0:
                 block.vector_bullet = True
                 block.bullet_x0 = rect.x0
                 break
 
 
-def _tables(
-    page: pymupdf.Page, drawings: list[dict]
-) -> tuple[list[TableBlock], list[str]]:
+def _tables(page: pymupdf.Page, drawings: list[dict]) -> tuple[list[TableBlock], list[str]]:
     found: list[TableBlock] = []
     page_warnings: list[str] = []
     try:
@@ -123,9 +120,7 @@ def _tables(
             markdown = table_to_gfm(rows)
             if markdown is None:
                 continue
-            found.append(
-                TableBlock(rows=rows, bbox=_as_bbox(table.bbox), markdown=markdown)
-            )
+            found.append(TableBlock(rows=rows, bbox=_as_bbox(table.bbox), markdown=markdown))
     except Exception as exc:
         logger.warning("Table detection failed on page %s: %s", page.number + 1, exc)
         page_warnings.append(warnings.TABLE_PARSE_FAILED)
@@ -239,9 +234,7 @@ def _page_markdown(
         if link.bbox is None:
             trailing_images.append(link)
         else:
-            layout.append(
-                LayoutItem(id=f"i{index}", bbox=link.bbox, kind="image", payload=link)
-            )
+            layout.append(LayoutItem(id=f"i{index}", bbox=link.bbox, kind="image", payload=link))
 
     base_x0 = min((item.bbox[0] for item in layout), default=0.0)
     parts: list[str] = []
@@ -372,9 +365,7 @@ def convert(request: dict) -> Conversion:
                 for row in table.rows:
                     plain_parts.extend(cell or "" for cell in row)
 
-        markdown = emit.normalize_markdown(
-            emit.join_pages(page_texts, separators=page_separators)
-        )
+        markdown = emit.normalize_markdown(emit.join_pages(page_texts, separators=page_separators))
 
         if scanned_pages:
             warnings.add(emitted_warnings, warnings.SCANNED_PAGES)

@@ -82,4 +82,3 @@ export function renderPdfPageToCanvas(
 export function isRenderCancelledError(error: unknown): boolean {
   return (error as { name?: string } | null | undefined)?.name === 'RenderingCancelledException'
 }
-

@@ -1,4 +1,5 @@
 """Malformed page-range strings must be a 400, never an unhandled ValueError/500."""
+
 import io
 
 import pytest

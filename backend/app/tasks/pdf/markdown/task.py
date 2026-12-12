@@ -7,11 +7,15 @@ avoids double-parsing a 30 MB upload with pypdf first.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from typing import Literal
 
 from app.config import settings
-from app.tasks.common import FileArtifact, cleanup_paths, output_filename as output_name, resolve_path
+from app.tasks.common import (
+    FileArtifact,
+    cleanup_paths,
+    output_filename as output_name,
+    resolve_path,
+)
 from app.workers.runner import run_json_worker
 
 
@@ -89,9 +93,7 @@ def pdf_to_markdown_task(
         file_paths = getattr(run, "file_paths", None)
         zip_path = file_paths.get("zip") if file_paths else None
         if zip_path is not None:
-            download_name = output_name(
-                "markdown", original_filename, extension=".zip"
-            )
+            download_name = output_name("markdown", original_filename, extension=".zip")
             work_dir = getattr(run, "work_dir", None)
             cleanup = (str(work_dir),) if work_dir is not None else ()
             keep_run = True
@@ -116,9 +118,7 @@ def pdf_to_markdown_task(
             if zip_bytes:
                 return PdfToMarkdownResult(
                     data=zip_bytes,
-                    download_name=output_name(
-                        "markdown", original_filename, extension=".zip"
-                    ),
+                    download_name=output_name("markdown", original_filename, extension=".zip"),
                     content_type="application/zip",
                     markdown=None,
                     page_count=int(payload.get("page_count", 0)),
@@ -137,9 +137,7 @@ def pdf_to_markdown_task(
         markdown = markdown.replace("\r\n", "\n").replace("\r", "\n")
         return PdfToMarkdownResult(
             data=markdown,
-            download_name=output_name(
-                "markdown", original_filename, extension=".md"
-            ),
+            download_name=output_name("markdown", original_filename, extension=".md"),
             content_type="application/json",
             markdown=markdown,
             page_count=int(payload.get("page_count", 0)),

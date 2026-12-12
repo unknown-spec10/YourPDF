@@ -103,9 +103,7 @@ def test_installed_language_probe_parses_tesseract_output(monkeypatch):
 
 
 def test_missing_language_pack_is_actionable(monkeypatch):
-    monkeypatch.setattr(
-        ocr_languages, "installed_tesseract_languages", lambda: frozenset({"eng"})
-    )
+    monkeypatch.setattr(ocr_languages, "installed_tesseract_languages", lambda: frozenset({"eng"}))
 
     with pytest.raises(InvalidRequest) as excinfo:
         ocr._run_ocrmypdf("in.pdf", "out.pdf", "hin")
@@ -124,10 +122,10 @@ def test_ocr_command_uses_the_validated_language():
     assert command[-4:] == ["-l", "eng+hin", "in.pdf", "out.pdf"]
 
 
-def test_ocr_endpoint_does_not_need_a_console_script_on_path(client: TestClient, monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        ocr_languages, "installed_tesseract_languages", lambda: frozenset({"eng"})
-    )
+def test_ocr_endpoint_does_not_need_a_console_script_on_path(
+    client: TestClient, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(ocr_languages, "installed_tesseract_languages", lambda: frozenset({"eng"}))
     # Hide the venv Scripts/bin directory, which is where the standalone `ocrmypdf` entry point
     # lives on Windows. The module path must still work.
     monkeypatch.setenv("PATH", str(tmp_path))
@@ -166,9 +164,7 @@ def test_ocr_endpoint_rejects_invalid_language(client: TestClient):
 
 
 def test_ocr_endpoint_rejects_missing_pack_before_running_ocr(client: TestClient, monkeypatch):
-    monkeypatch.setattr(
-        ocr_languages, "installed_tesseract_languages", lambda: frozenset({"eng"})
-    )
+    monkeypatch.setattr(ocr_languages, "installed_tesseract_languages", lambda: frozenset({"eng"}))
     response = client.post(
         "/api/v1/ocr",
         files={"file": ("scan.pdf", _pdf(), "application/pdf")},
@@ -301,9 +297,7 @@ def test_ocr_endpoint_supports_force_auto_rotate_and_txt_output(client: TestClie
 
 
 def test_run_ocrmypdf_raises_when_sidecar_file_missing(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        ocr_languages, "installed_tesseract_languages", lambda: frozenset({"eng"})
-    )
+    monkeypatch.setattr(ocr_languages, "installed_tesseract_languages", lambda: frozenset({"eng"}))
 
     def fake_run_tool(cmd, *, timeout, check):
         # Writes the PDF output and exits 0, but omits the requested --sidecar file.

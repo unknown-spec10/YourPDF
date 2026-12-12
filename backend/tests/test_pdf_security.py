@@ -113,6 +113,7 @@ def test_protect_and_unlock_do_not_block_health_on_event_loop(monkeypatch, endpo
     async def _run() -> tuple[httpx.Response, httpx.Response, float, bool]:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+
             async def call_pdf() -> httpx.Response:
                 return await client.post(
                     endpoint,
@@ -144,4 +145,6 @@ def test_protect_and_unlock_do_not_block_health_on_event_loop(monkeypatch, endpo
     assert pdf_resp.content.startswith(b"%PDF")
     assert health_resp.status_code == 200
     assert still_in_flight, f"/health waited for {endpoint} instead of running concurrently"
-    assert health_elapsed < 0.5, f"/health took too long while {endpoint} ran: {health_elapsed:.3f}s"
+    assert health_elapsed < 0.5, (
+        f"/health took too long while {endpoint} ran: {health_elapsed:.3f}s"
+    )

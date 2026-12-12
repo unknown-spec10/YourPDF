@@ -71,8 +71,16 @@ def _docx() -> bytes:
 @pytest.mark.parametrize(
     ("endpoint", "files", "data"),
     [
-        ("/api/v1/extract-text", {"file": ("a.pdf", _pdf(), "application/pdf")}, {"export_txt": "true"}),
-        ("/api/v1/image/convert", {"file": ("a.png", _png(), "image/png")}, {"target_format": "webp"}),
+        (
+            "/api/v1/extract-text",
+            {"file": ("a.pdf", _pdf(), "application/pdf")},
+            {"export_txt": "true"},
+        ),
+        (
+            "/api/v1/image/convert",
+            {"file": ("a.png", _png(), "image/png")},
+            {"target_format": "webp"},
+        ),
     ],
 )
 def test_file_responses_are_streamed(client, endpoint, files, data):
@@ -113,8 +121,21 @@ def test_file_response_helper_streams():
 def test_media_types_cover_every_output_extension():
     """A missing entry silently becomes application/octet-stream on a real download."""
     expected = {
-        ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff",
-        ".gif", ".svg", ".txt", ".md", ".zip", ".docx", ".pptx",
+        ".pdf",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".bmp",
+        ".tif",
+        ".tiff",
+        ".gif",
+        ".svg",
+        ".txt",
+        ".md",
+        ".zip",
+        ".docx",
+        ".pptx",
     }
     assert expected <= set(MEDIA_TYPES)
 
@@ -184,9 +205,7 @@ def test_every_pdf_endpoint_uses_the_shared_upload_gate():
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             segment = ast.get_source_segment(source, node) or ""
-            saves_pdf = re.search(
-                r"save_(?:upload_file|multi_upload)\([^)]*\"\.pdf\"", segment
-            )
+            saves_pdf = re.search(r"save_(?:upload_file|multi_upload)\([^)]*\"\.pdf\"", segment)
             if not saves_pdf:
                 continue
             if "validate_pdf_upload(" not in segment and "validate_pdf_pair(" not in segment:
@@ -219,7 +238,6 @@ def test_every_pdf_endpoint_uses_the_shared_upload_gate():
         or re.search(r'validate_extension\(\s*[^,]+,\s*\("\.pdf",\)', source)
     ]
     assert not direct, f"routers calling the PDF primitives directly: {direct}"
-
 
 
 # --- tasks stay out of the HTTP layer --------------------------------------------------
@@ -343,7 +361,11 @@ def test_every_worker_engine_has_a_boundary_row():
     uncovered = [
         engine
         for engine in sorted(engines)
-        if not any(re.search(pattern, engine) for _, _, forbidden in WORKER_BOUNDARIES for pattern in forbidden)
+        if not any(
+            re.search(pattern, engine)
+            for _, _, forbidden in WORKER_BOUNDARIES
+            for pattern in forbidden
+        )
     ]
     assert not uncovered, f"worker engines with no boundary row: {uncovered}"
 
@@ -368,7 +390,6 @@ def test_textlayer_stays_a_leaf_module():
     source = (APP / "tasks" / "pdf" / "textlayer.py").read_text(encoding="utf-8")
     assert not re.search(r"^\s*(from|import)\s+app\.tasks", source, re.MULTILINE)
     assert not re.search(r"^\s*(from|import)\s+(pymupdf|fitz)\b", source, re.MULTILINE)
-
 
 
 def test_routers_do_not_return_exception_text_or_500s():
@@ -430,7 +451,7 @@ def test_media_types_match_the_extensions_tasks_can_emit():
         source = path.read_text(encoding="utf-8")
         for match in re.finditer(r'extension\s*=\s*[f]?["\']([.][a-z0-9]+)', source):
             emitted.add(match.group(1))
-        for match in re.finditer(r'valid_formats\s*=\s*\{([^}]*)\}', source):
+        for match in re.finditer(r"valid_formats\s*=\s*\{([^}]*)\}", source):
             for value in re.findall(r'["\']([a-z0-9]+)["\']\s*:', match.group(1)):
                 emitted.add("." + value)
 
@@ -486,7 +507,9 @@ def test_cloud_run_concurrency_is_guarded_by_api_concurrency_middleware():
     from app.middleware import ApiConcurrencyMiddleware
 
     repo_root = BACKEND.parent
-    deploy_yml = (repo_root / ".github" / "workflows" / "deploy-web.yml").read_text(encoding="utf-8")
+    deploy_yml = (repo_root / ".github" / "workflows" / "deploy-web.yml").read_text(
+        encoding="utf-8"
+    )
     concurrency_match = re.search(r"--concurrency\s+(\d+)", deploy_yml)
     timeout_match = re.search(r"--timeout\s+(\d+)", deploy_yml)
     assert concurrency_match, "deploy-web.yml missing --concurrency flag"
@@ -524,4 +547,3 @@ def test_cloud_run_concurrency_is_guarded_by_api_concurrency_middleware():
             "AGENTS.md contradicts deploy-web.yml --concurrency > 1"
         )
         assert "ApiConcurrencyMiddleware" in agents_md
-

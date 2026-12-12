@@ -134,6 +134,19 @@ Run the cheapest checks first, then broaden. A phase is not done because one tes
 
 ### Backend
 
+From the repo root (matches CI):
+
+```powershell
+.\myenv\Scripts\ruff.exe check backend web
+.\myenv\Scripts\ruff.exe format --check backend web
+.\myenv\Scripts\pre-commit.exe install              # opt-in local hooks (CI is the gate)
+.\myenv\Scripts\pre-commit.exe run --all-files
+```
+
+Pre-commit hooks are opt-in; if `npm` does not resolve in the hook environment (e.g. on Windows), set `SKIP=frontend-eslint` and rely on `npm run lint` / CI.
+
+Unit and contract tests:
+
 ```powershell
 cd backend
 ..\myenv\Scripts\python.exe -m pytest -q tests

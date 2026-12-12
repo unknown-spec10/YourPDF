@@ -16,17 +16,17 @@ for _name in (
 ):
     os.environ.setdefault(_name, "1")
 
-from pathlib import Path
+from pathlib import Path  # noqa: E402
 
-import cv2
+import cv2  # noqa: E402
 
-from app.tasks.pdf.enhance_scan.engine import enhance_scan_path
-from app.tasks.pdf.enhance_scan.spec import (
+from app.tasks.pdf.enhance_scan.engine import enhance_scan_path  # noqa: E402
+from app.tasks.pdf.enhance_scan.spec import (  # noqa: E402
     MAX_ENHANCE_PIXELS,
     MAX_SCANNED_PAGES,
     parse_options,
 )
-from app.workers.protocol import serve
+from app.workers.protocol import serve  # noqa: E402
 
 cv2.setNumThreads(1)
 

@@ -127,8 +127,7 @@ def test_compress_endpoint_sets_the_notice_header(client: TestClient, monkeypatc
     assert response.status_code == 200, response.text
     assert response.content == original
     assert (
-        response.headers["x-job-notice"]
-        == "This PDF is already optimized; original file returned."
+        response.headers["x-job-notice"] == "This PDF is already optimized; original file returned."
     )
     assert response.headers["x-job-code"] == "ALREADY_OPTIMIZED"
 
@@ -165,9 +164,7 @@ def test_target_ladder_returns_first_output_under_target(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(compress, "_target_attempt", fake_attempt)
 
-    result = compress_pdf_task(
-        str(source), "medium", original_filename="report.pdf", target_kb=30
-    )
+    result = compress_pdf_task(str(source), "medium", original_filename="report.pdf", target_kb=30)
 
     assert result.target_reached is True
     assert result.output_size <= 30 * 1024
@@ -193,9 +190,7 @@ def test_target_unreachable_returns_smallest_effort(tmp_path: Path, monkeypatch)
 
     monkeypatch.setattr(compress, "_target_attempt", fake_attempt)
 
-    result = compress_pdf_task(
-        str(source), "medium", original_filename="report.pdf", target_kb=10
-    )
+    result = compress_pdf_task(str(source), "medium", original_filename="report.pdf", target_kb=10)
 
     assert result.target_reached is False
     assert result.notice_code == "TARGET_NOT_REACHED"
@@ -217,9 +212,7 @@ def test_target_never_returns_a_larger_file(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(compress, "_target_attempt", fake_attempt)
 
-    result = compress_pdf_task(
-        str(source), "medium", original_filename="report.pdf", target_kb=10
-    )
+    result = compress_pdf_task(str(source), "medium", original_filename="report.pdf", target_kb=10)
 
     assert result.data == original
     assert result.output_size == len(original)
@@ -236,7 +229,9 @@ def test_identical_rungs_force_jpeg_reencode(tmp_path: Path, monkeypatch):
     sizes = {150: 90_000, 110: 90_000, 80: 50_000}
     flags: list[bool] = []
 
-    def fake_attempt(file_path, output_dir, resolution, preset, timeout, outputs, force_reencode=False):
+    def fake_attempt(
+        file_path, output_dir, resolution, preset, timeout, outputs, force_reencode=False
+    ):
         flags.append(force_reencode)
         output = tmp_path / f"attempt-{resolution}.pdf"
         size = sizes.get(resolution, 100_000)
@@ -245,9 +240,7 @@ def test_identical_rungs_force_jpeg_reencode(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(compress, "_target_attempt", fake_attempt)
 
-    result = compress_pdf_task(
-        str(source), "medium", original_filename="report.pdf", target_kb=60
-    )
+    result = compress_pdf_task(str(source), "medium", original_filename="report.pdf", target_kb=60)
 
     # First two rungs are identical, so every lower rung must force JPEG re-encoding.
     assert flags[:3] == [False, False, True]

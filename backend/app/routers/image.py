@@ -1,13 +1,14 @@
 """Image route handlers (synchronous in-request processing)."""
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from app.http_io import file_response
 from app.notices import headers as notice_headers
 from app.tasks import (
     compress_image_task,
-    resize_image_task,
-    crop_image_task,
     convert_image_task,
+    crop_image_task,
+    resize_image_task,
     rotate_image_task,
     watermark_image_task,
 )
@@ -28,10 +29,7 @@ router = APIRouter()
 
 
 @router.post("/image/compress")
-def compress_image(
-    file: UploadFile = File(...),
-    quality: int = Form(75)
-):
+def compress_image(file: UploadFile = File(...), quality: int = Form(75)):
     validate_image_file(file)
     # Compression accepts photos above the normal working size and downscales them; every
     # other tool needs the stricter gate because its output geometry follows the input.
@@ -57,12 +55,14 @@ def resize_image(
     width: int = Form(None),
     height: int = Form(None),
     percentage: int = Form(None),
-    maintain_aspect: bool = Form(True)
+    maintain_aspect: bool = Form(True),
 ):
     validate_image_file(file)
     validate_image_content(file)
     if percentage is None and width is None and height is None:
-        raise HTTPException(status_code=400, detail="Must specify either width, height, or percentage.")
+        raise HTTPException(
+            status_code=400, detail="Must specify either width, height, or percentage."
+        )
     validate_dimension(width, "Width")
     validate_dimension(height, "Height")
     # Percentage is bounded at the router; the resulting pixel dimensions are bounded in the
@@ -70,7 +70,14 @@ def resize_image(
     validate_dimension(percentage, "Percentage", maximum=1000)
     _, relative_path = save_uploaded_image(file, "resize")
     return file_response(
-        resize_image_task(relative_path, width, height, percentage, maintain_aspect, original_filename=file.filename)
+        resize_image_task(
+            relative_path,
+            width,
+            height,
+            percentage,
+            maintain_aspect,
+            original_filename=file.filename,
+        )
     )
 
 
@@ -80,7 +87,7 @@ def crop_image(
     x: int = Form(...),
     y: int = Form(...),
     width: int = Form(...),
-    height: int = Form(...)
+    height: int = Form(...),
 ):
     validate_image_file(file)
     validate_image_content(file)
@@ -108,29 +115,33 @@ def convert_image(
     )
     validate_image_content(file, allow_svg=True)
     if render_width is not None and not (64 <= render_width <= MAX_IMAGE_DIMENSION):
-        raise HTTPException(status_code=400, detail="Invalid render_width. Must be between 64 and 8000 pixels.")
+        raise HTTPException(
+            status_code=400, detail="Invalid render_width. Must be between 64 and 8000 pixels."
+        )
     target_format = target_format.lower()
     if target_format not in ["jpg", "jpeg", "png", "webp", "bmp", "tiff", "svg"]:
-        raise HTTPException(status_code=400, detail="Invalid target format. Supported: JPG, JPEG, PNG, WEBP, BMP, TIFF, SVG.")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid target format. Supported: JPG, JPEG, PNG, WEBP, BMP, TIFF, SVG.",
+        )
     _, relative_path = save_uploaded_image(file, "convert")
     return file_response(
-        convert_image_task(relative_path, target_format, original_filename=file.filename, render_width=render_width)
+        convert_image_task(
+            relative_path, target_format, original_filename=file.filename, render_width=render_width
+        )
     )
 
 
 @router.post("/image/rotate")
-def rotate_image(
-    file: UploadFile = File(...),
-    angle: int = Form(...)
-):
+def rotate_image(file: UploadFile = File(...), angle: int = Form(...)):
     validate_image_file(file)
     validate_image_content(file)
     if angle not in [90, 180, 270]:
-        raise HTTPException(status_code=400, detail="Invalid rotation angle. Must be 90, 180, or 270.")
+        raise HTTPException(
+            status_code=400, detail="Invalid rotation angle. Must be 90, 180, or 270."
+        )
     _, relative_path = save_uploaded_image(file, "rotate")
-    return file_response(
-        rotate_image_task(relative_path, angle, original_filename=file.filename)
-    )
+    return file_response(rotate_image_task(relative_path, angle, original_filename=file.filename))
 
 
 @router.post("/image/watermark")
@@ -139,7 +150,7 @@ def watermark_image(
     text: str = Form(...),
     color: str = Form("gray"),
     opacity: float = Form(0.3),
-    position: str = Form("center")
+    position: str = Form("center"),
 ):
     validate_image_file(file)
     validate_image_content(file)
@@ -158,5 +169,7 @@ def watermark_image(
     )
     _, relative_path = save_uploaded_image(file, "watermark")
     return file_response(
-        watermark_image_task(relative_path, text, color, opacity, position, original_filename=file.filename)
+        watermark_image_task(
+            relative_path, text, color, opacity, position, original_filename=file.filename
+        )
     )

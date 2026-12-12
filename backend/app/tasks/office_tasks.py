@@ -5,6 +5,7 @@ import os
 import shutil
 import uuid
 
+from app.errors import DomainError, InvalidRequest
 from app.tasks.common import (
     FileArtifact,
     cleanup_paths,
@@ -14,7 +15,6 @@ from app.tasks.common import (
     resolve_paths,
 )
 from app.tasks.libreoffice import convert_office_to_pdf
-from app.errors import DomainError, InvalidRequest
 from app.tasks.pdf.rasterise import rasterise_pdf_to_images
 
 logger = logging.getLogger(__name__)
@@ -82,7 +82,11 @@ def merge_docx_task(file_paths: list[str], original_filename: str | None = None)
 
 
 def docx_to_images_task(
-    file_path: str, img_format: str, dpi: int, original_filename: str | None = None, pages: str = "all"
+    file_path: str,
+    img_format: str,
+    dpi: int,
+    original_filename: str | None = None,
+    pages: str = "all",
 ) -> FileArtifact:
     """Convert DOCX to PDF first, rasterize pages, return single image or ZIP FileArtifact."""
     logger.info(f"Starting DOCX to image task. Format: {img_format}, DPI: {dpi}, Pages: {pages}")
@@ -153,7 +157,11 @@ def pptx_to_pdf_task(file_path: str, original_filename: str | None = None) -> Fi
 
 
 def pptx_to_images_task(
-    file_path: str, img_format: str, dpi: int, original_filename: str | None = None, pages: str = "all"
+    file_path: str,
+    img_format: str,
+    dpi: int,
+    original_filename: str | None = None,
+    pages: str = "all",
 ) -> FileArtifact:
     """Convert PPTX to PDF first, rasterize slides, return single image or ZIP FileArtifact."""
     logger.info(f"Starting PPTX to images task for {file_path}. Pages: {pages}")
@@ -191,9 +199,9 @@ def merge_pptx_task(file_paths: list[str], original_filename: str | None = None)
     """Combine PowerPoint files into one deck and return a FileArtifact."""
     logger.info(f"Starting PPTX merge task for files: {file_paths}")
 
-    from pptx import Presentation
-
     import copy
+
+    from pptx import Presentation
 
     resolved_paths = resolve_paths(file_paths)
 

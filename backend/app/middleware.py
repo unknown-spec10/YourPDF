@@ -11,11 +11,11 @@ line, which is the difference between "it failed" and a diagnosable report.
 from __future__ import annotations
 
 import asyncio
-from collections import deque
 import logging
 import time
 import uuid
 import zlib
+from collections import deque
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
 
@@ -42,9 +42,7 @@ def _header(scope: Scope, name: bytes) -> str | None:
 
 def _headers_joined(scope: Scope, name: bytes) -> str | None:
     values = [
-        value.decode("latin-1")
-        for key, value in scope.get("headers", [])
-        if key.lower() == name
+        value.decode("latin-1") for key, value in scope.get("headers", []) if key.lower() == name
     ]
     return ", ".join(values) if values else None
 
@@ -202,10 +200,7 @@ class RequestContextMiddleware:
         finally:
             # Control characters are stripped: a percent-encoded newline in the path would
             # otherwise forge extra lines in the access log.
-            path = "".join(
-                ch if " " <= ch <= "~" else "?"
-                for ch in scope.get("path", "?")
-            )[:512]
+            path = "".join(ch if " " <= ch <= "~" else "?" for ch in scope.get("path", "?"))[:512]
             # Static assets are not app requests, and one page load is dozens of them. Logging
             # each one twice (stdout + the rotating file) filled the 20 MB of retained log with
             # asset hits and rolled away the 500 tracebacks the file exists to keep.
@@ -219,6 +214,7 @@ class RequestContextMiddleware:
                     elapsed_ms,
                     request_id,
                 )
+
 
 class SecurityHeadersMiddleware:
     """Baseline response headers, so the sanitising layers are defence in depth.
@@ -387,7 +383,9 @@ class ApiConcurrencyMiddleware:
         self.app = app
         limit = settings.max_concurrent_api_jobs if max_concurrent is None else max_concurrent
         queued = settings.max_queued_api_jobs if max_queued is None else max_queued
-        timeout = settings.api_queue_timeout_sec if acquire_timeout_sec is None else acquire_timeout_sec
+        timeout = (
+            settings.api_queue_timeout_sec if acquire_timeout_sec is None else acquire_timeout_sec
+        )
         retry_after = settings.api_retry_after_sec if retry_after_sec is None else retry_after_sec
 
         self.max_concurrent = max(1, int(limit))
@@ -614,7 +612,9 @@ class SelectiveGzipMiddleware:
                 if len(buffer) <= self.minimum_size:
                     passthrough = True
                     await send(start_message)
-                    await send({"type": "http.response.body", "body": bytes(buffer), "more_body": False})
+                    await send(
+                        {"type": "http.response.body", "body": bytes(buffer), "more_body": False}
+                    )
                     buffer.clear()
                     return
 
@@ -632,7 +632,9 @@ class SelectiveGzipMiddleware:
 
             if len(buffer) > self.minimum_size:
                 assert start_message is not None
-                compressor = zlib.compressobj(self.compresslevel, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+                compressor = zlib.compressobj(
+                    self.compresslevel, zlib.DEFLATED, 16 + zlib.MAX_WBITS
+                )
                 out = compressor.compress(bytes(buffer))
                 buffer.clear()
                 compressing = True

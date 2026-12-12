@@ -8,8 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from PIL import Image
 from pdf2image.exceptions import PDFInfoNotInstalledError
+from PIL import Image
 from pypdf import PdfWriter
 
 from app.config import settings

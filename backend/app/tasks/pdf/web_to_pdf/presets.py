@@ -133,11 +133,7 @@ def preset(value: str) -> str:
 
 
 def page_rule(size: str, direction: str, margin_value: str) -> str:
-    return (
-        "@page { size: "
-        f"{size} {direction}; margin: {margin_value}; "
-        "}\n"
-    )
+    return f"@page {{ size: {size} {direction}; margin: {margin_value}; }}\n"
 
 
 def markdown_css(

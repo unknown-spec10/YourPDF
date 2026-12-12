@@ -10,6 +10,7 @@ with JSON.
 
 import json
 import logging
+import math
 import re
 
 from app.errors import InvalidRequest
@@ -17,6 +18,7 @@ from app.limits import (
     MAX_MERGE_PLAN_BLOCKS,
     MAX_MERGE_PLAN_PAGES,
     MAX_PAGES_SPEC_CHARS,
+    MAX_SPLIT_RANGES,
     source_page_cap,
 )
 
@@ -194,6 +196,114 @@ def parse_page_selection(pages: str, total_pages: int) -> list[int]:
     )
 
 
+def parse_split_ranges(ranges_json, total_pages: int) -> list[tuple[str, list[int]]]:
+    """Parse a JSON array of split ranges into ``[(label, [zero_based_indices]), ...]``.
+
+    Each element may be:
+    - a dict ``{"from": <1-based int>, "to": <1-based int | None>}`` (also accepts ``start``/``end``),
+      where an omitted or null ``to``/``end`` means ``total_pages``; or
+    - a page-selection string like ``"1-4"``, ``"5"``, or ``"3-"``.
+
+    Enforces ``MAX_SPLIT_RANGES`` on range count and ``source_page_cap()`` on total output pages.
+    """
+    if ranges_json is None:
+        raise InvalidRequest(
+            status_code=400,
+            detail="At least one page range is required.",
+        )
+    if isinstance(ranges_json, str):
+        if not ranges_json.strip():
+            raise InvalidRequest(
+                status_code=400,
+                detail="At least one page range is required.",
+            )
+        try:
+            parsed = json.loads(ranges_json)
+        except Exception:
+            raise InvalidRequest(
+                status_code=400,
+                detail="Invalid ranges_json: must be a JSON array of page ranges, "
+                'e.g. \'[{"from": 1, "to": 4}, {"from": 5, "to": 8}]\'.',
+            )
+    else:
+        parsed = ranges_json
+
+    if not isinstance(parsed, list) or len(parsed) == 0:
+        raise InvalidRequest(
+            status_code=400,
+            detail="Invalid ranges_json: must be a non-empty JSON array of page ranges.",
+        )
+
+    if len(parsed) > MAX_SPLIT_RANGES:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"A split request may contain at most {MAX_SPLIT_RANGES} ranges; "
+            f"this one has {len(parsed)}.",
+        )
+
+    ranges: list[tuple[str, list[int]]] = []
+    total_output_pages = 0
+    cap = source_page_cap()
+
+    for idx, item in enumerate(parsed):
+        if isinstance(item, str):
+            indices = parse_page_selection(item, total_pages)
+            first_page = indices[0] + 1
+            last_page = indices[-1] + 1
+            label = f"{first_page}" if len(indices) == 1 else f"{first_page}-{last_page}"
+        elif isinstance(item, dict):
+            raw_start = item.get("from", item.get("start"))
+            raw_end = item.get("to", item.get("end"))
+            if isinstance(raw_start, bool) or not isinstance(raw_start, int):
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid range at index {idx}: 'from' must be a positive integer.",
+                )
+            if raw_end is None or raw_end == "":
+                end = total_pages
+            elif isinstance(raw_end, bool) or not isinstance(raw_end, int):
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid range at index {idx}: 'to' must be a positive integer.",
+                )
+            else:
+                end = raw_end
+            start = raw_start
+            if start < 1 or end < 1:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid range at index {idx}: page numbers must be >= 1.",
+                )
+            if start > end:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid range at index {idx}: start page {start} exceeds end page {end}.",
+                )
+            if start > total_pages or end > total_pages:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Range {start}-{end} is out of range: file has {total_pages} pages.",
+                )
+            indices = list(range(start - 1, end))
+            label = f"{start}" if start == end else f"{start}-{end}"
+        else:
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid range at index {idx}: each entry must be a {{from, to}} object or range string.",
+            )
+
+        total_output_pages += len(indices)
+        if cap > 0 and total_output_pages > cap:
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"This split names {total_output_pages} pages in total; the limit is "
+                f"{cap} per request.",
+            )
+        ranges.append((label, indices))
+
+    return ranges
+
+
 def _parse_merge_plan(plan, num_files: int) -> list | None:
     """Parse the optional merge ``plan`` into a list of {file, pages} blocks.
 
@@ -324,3 +434,156 @@ def _parse_watermark_pages(pages: str, total_pages: int) -> list[int]:
             f"(the limit is {cap})."
         ),
     )
+
+
+_MAX_BLANK_DIMENSION_PT = 14_400.0  # PDF 1.7 max user space unit (200 inches)
+
+
+def _validate_blank_dimension(value, name: str, index: int) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"Invalid blank page {name} at plan index {index}: must be a positive number.",
+        )
+    dim = float(value)
+    if not math.isfinite(dim) or dim <= 0 or dim > _MAX_BLANK_DIMENSION_PT:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"Invalid blank page {name} at plan index {index}: "
+            f"must be between 1 and {int(_MAX_BLANK_DIMENSION_PT)} points.",
+        )
+    return dim
+
+
+def _validate_rotation(value, index: int) -> int:
+    if value is None:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"Invalid rotation at plan index {index}: must be a multiple of 90 degrees.",
+        )
+    if value % 90 != 0:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"Invalid rotation {value} at plan index {index}: must be a multiple of 90 degrees.",
+        )
+    return value % 360
+
+
+def parse_organize_plan(plan, num_files: int) -> list[dict]:
+    """Parse and validate a structured organize ``plan``.
+
+    Each item is either:
+    - a source page: ``{"file": <0-based int>, "page": <1-based int>, "rotation"?: <multiple of 90>}``
+      (optional ``"type": "page"``), or
+    - a blank page: ``{"type": "blank", "width"?: <pt>, "height"?: <pt>, "rotation"?: <multiple of 90>}``.
+
+    Raises ``InvalidRequest`` (400) on malformed JSON, invalid entries, or when the output
+    page count exceeds ``MAX_MERGE_PLAN_PAGES``.
+    """
+    if isinstance(plan, str):
+        if not plan.strip():
+            raise InvalidRequest(status_code=400, detail="Organize plan must not be empty.")
+        try:
+            parsed = json.loads(plan)
+        except Exception:
+            raise InvalidRequest(
+                status_code=400,
+                detail="Invalid organize plan: must be a JSON array of page entries.",
+            )
+    else:
+        parsed = plan
+
+    if not isinstance(parsed, list):
+        raise InvalidRequest(
+            status_code=400,
+            detail="Invalid organize plan: must be a JSON array of page entries.",
+        )
+    if len(parsed) == 0:
+        raise InvalidRequest(
+            status_code=400,
+            detail="Organize plan must contain at least one page.",
+        )
+    if len(parsed) > MAX_MERGE_PLAN_PAGES:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"This organize plan would produce {len(parsed)} pages, "
+            f"which exceeds the limit of {MAX_MERGE_PLAN_PAGES} pages.",
+        )
+
+    normalized: list[dict] = []
+    for i, item in enumerate(parsed):
+        if not isinstance(item, dict):
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid organize plan entry at index {i}: must be an object.",
+            )
+        item_type = item.get("type", "page")
+        if item_type == "blank":
+            width = (
+                _validate_blank_dimension(item["width"], "width", i)
+                if item.get("width") is not None
+                else None
+            )
+            height = (
+                _validate_blank_dimension(item["height"], "height", i)
+                if item.get("height") is not None
+                else None
+            )
+            rotation = _validate_rotation(item.get("rotation", 0), i)
+            normalized.append(
+                {
+                    "type": "blank",
+                    "width": width,
+                    "height": height,
+                    "rotation": rotation,
+                }
+            )
+            continue
+
+        if item_type != "page":
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid organize plan entry type '{item_type}' at index {i}: "
+                "expected 'page' or 'blank'.",
+            )
+
+        if "file" not in item or "page" not in item:
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid organize plan entry at index {i}: "
+                "source pages require 'file' and 'page'.",
+            )
+
+        file_idx = item["file"]
+        if isinstance(file_idx, bool) or not isinstance(file_idx, int):
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid file index at plan index {i}: 'file' must be a zero-based integer.",
+            )
+        if file_idx < 0 or file_idx >= num_files:
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid file index {file_idx} at plan index {i}: "
+                f"only {num_files} file(s) uploaded (valid range 0-{num_files - 1}).",
+            )
+
+        page_num = item["page"]
+        if isinstance(page_num, bool) or not isinstance(page_num, int) or page_num < 1:
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid page number at plan index {i}: 'page' must be a 1-based integer >= 1.",
+            )
+
+        rotation = _validate_rotation(item.get("rotation", 0), i)
+        normalized.append(
+            {
+                "type": "page",
+                "file": file_idx,
+                "page": page_num,
+                "rotation": rotation,
+            }
+        )
+
+    return normalized

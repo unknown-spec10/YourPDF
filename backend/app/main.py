@@ -1,4 +1,3 @@
-import hmac
 import logging
 from contextlib import asynccontextmanager
 
@@ -11,6 +10,7 @@ from app.errors import DomainError
 from app.logging_setup import configure_logging
 from app.middleware import (
     ApiConcurrencyMiddleware,
+    ApiKeyAuthMiddleware,
     RequestContextMiddleware,
     SecurityHeadersMiddleware,
     SelectiveGzipMiddleware,
@@ -42,8 +42,8 @@ app = FastAPI(
 
 # Serialize heavy /api/ jobs per container with a bounded, timed FIFO queue while letting
 # /health, OPTIONS, and static assets stream. Placed inside CORSMiddleware so 503 responses
-# still carry CORS headers in split-origin setups, while api_key_auth runs outside so 401s
-# never consume a concurrency slot.
+# still carry CORS headers in split-origin setups, while ApiKeyAuthMiddleware runs outside
+# so 401s never consume a concurrency slot.
 app.add_middleware(
     ApiConcurrencyMiddleware,
     max_concurrent=settings.max_concurrent_api_jobs,
@@ -91,6 +91,9 @@ app.add_middleware(SelectiveGzipMiddleware)
 app.add_middleware(RequestContextMiddleware)
 # Baseline hardening headers (CSP, nosniff, referrer policy, frame denial) on every response.
 app.add_middleware(SecurityHeadersMiddleware)
+# Optional shared API key auth for /api/* (outermost, above SecurityHeadersMiddleware and
+# ApiConcurrencyMiddleware so 401s never consume a concurrency slot).
+app.add_middleware(ApiKeyAuthMiddleware)
 
 app.include_router(health_router)
 # Legacy paths: /api/* (backward compatible).
@@ -138,25 +141,3 @@ async def unhandled_exception_handler(request, exc: Exception):
         },
         headers={"X-Request-ID": request_id},
     )
-
-
-# Optional shared API key auth. Rule: when API_KEY is set (non-empty), every
-# request whose path starts with /api/ must present it as X-API-Key. All other
-# paths (notably GET /health and /docs) stay open so load balancers
-# and the interactive docs keep working. The frontend holds the same key and
-# sends it on every API call, so no per-route exemption under /api/* is
-# needed. Wrong or missing key -> 401 with a generic message. The key value is
-# never logged.
-@app.middleware("http")
-async def api_key_auth(request, call_next):
-    configured = (settings.api_key or "").strip()
-    # CORS preflight requests never carry custom headers like X-API-Key,
-    # so let OPTIONS through; the real request is still checked below.
-    if configured and request.method != "OPTIONS" and request.url.path.startswith("/api/"):
-        provided = request.headers.get("x-api-key", "")
-        if not provided or not hmac.compare_digest(provided, configured):
-            return JSONResponse(
-                status_code=401,
-                content={"detail": "Invalid or missing API key."},
-            )
-    return await call_next(request)

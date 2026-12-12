@@ -268,22 +268,24 @@ def test_validate_render_page_pixels_non_finite_answers_400():
         validate_render_page_pixels(612, 792, "high")
 
 
-def test_office_render_output_empty_selection_answers_400(tmp_path, monkeypatch):
-    from app.tasks import office_tasks
+def test_rasterise_helper_empty_render_answers_400(tmp_path, monkeypatch):
+    # The shared helper replaced office_tasks' private render wrapper (#29): a
+    # Poppler result with no images for the selected page must answer 400, not
+    # leak into a read of an output path that was never written.
+    from app.tasks.pdf import rasterise as rasterise_mod
 
-    monkeypatch.setattr(office_tasks, "_render_selected_pages", lambda *a, **k: None)
+    monkeypatch.setattr(rasterise_mod, "convert_from_path", lambda *a, **k: [])
+    path = tmp_path / "converted.pdf"
+    path.write_bytes(_make_blank_pdf([(612, 792)]))
     with pytest.raises(InvalidRequest):
-        office_tasks._render_office_pdf_to_output(
-            str(tmp_path / "converted.pdf"),
+        rasterise_mod.rasterise_pdf_to_images(
+            str(path),
             "png",
             150,
-            "all",
-            unit="slide",
-            single_prefix="image",
-            multi_prefix="images",
-            entry_prefix="page",
             tmp_dir=str(tmp_path),
-            original_filename="deck.pptx",
+            pages="1",
+            original_filename="deck.pdf",
+            budget_unit="pages",
         )
 
 
@@ -380,10 +382,10 @@ def test_pdf_to_images_endpoint_maps_poppler_timeout_to_504(client, monkeypatch)
     assert response.json()["detail"] == SUBPROCESS_TIMEOUT_MESSAGE
 
 
-def test_office_render_selected_pages_rejects_oversized_mediabox_before_poppler(
-    tmp_path, monkeypatch
-):
-    from app.tasks import office_tasks
+def test_rasterise_helper_rejects_oversized_mediabox_before_poppler(tmp_path, monkeypatch):
+    # Office image tasks delegate to rasterise_pdf_to_images (#29), so the
+    # per-page pixel budget lives in the shared helper.
+    from app.tasks.pdf import rasterise as rasterise_mod
 
     called = False
 
@@ -392,22 +394,24 @@ def test_office_render_selected_pages_rejects_oversized_mediabox_before_poppler(
         called = True
         return []
 
-    monkeypatch.setattr(office_tasks, "convert_from_path", spy_convert)
+    monkeypatch.setattr(rasterise_mod, "convert_from_path", spy_convert)
 
     path = tmp_path / "oversized_office.pdf"
     path.write_bytes(_make_blank_pdf([(14400, 14400)]))
 
     with pytest.raises(RenderBudgetExceeded) as excinfo:
-        office_tasks._render_selected_pages(str(path), 300, "all", "pages")
+        rasterise_mod.rasterise_pdf_to_images(
+            str(path), "png", 300, tmp_dir=str(tmp_path), pages="all", budget_unit="pages"
+        )
 
     assert excinfo.value.http_status == 400
     assert not called
 
 
-def test_office_render_selected_pages_maps_poppler_timeout_to_504(tmp_path, monkeypatch):
+def test_rasterise_helper_maps_poppler_timeout_to_504(tmp_path, monkeypatch):
     from pdf2image.exceptions import PDFPopplerTimeoutError
 
-    from app.tasks import office_tasks
+    from app.tasks.pdf import rasterise as rasterise_mod
 
     seen_timeouts: list[int | None] = []
 
@@ -415,13 +419,15 @@ def test_office_render_selected_pages_maps_poppler_timeout_to_504(tmp_path, monk
         seen_timeouts.append(kwargs.get("timeout"))
         raise PDFPopplerTimeoutError("Run poppler timeout.")
 
-    monkeypatch.setattr(office_tasks, "convert_from_path", timeout_convert)
+    monkeypatch.setattr(rasterise_mod, "convert_from_path", timeout_convert)
 
     path = tmp_path / "slow_office.pdf"
     path.write_bytes(_make_blank_pdf([(612, 792)]))
 
     with pytest.raises(DomainError) as excinfo:
-        office_tasks._render_selected_pages(str(path), 150, "all", "slides")
+        rasterise_mod.rasterise_pdf_to_images(
+            str(path), "png", 150, tmp_dir=str(tmp_path), pages="all", budget_unit="slides"
+        )
 
     assert excinfo.value.http_status == 504
     assert excinfo.value.detail == SUBPROCESS_TIMEOUT_MESSAGE
@@ -434,6 +440,7 @@ def test_office_render_selected_pages_chunks_all_and_closes_images(tmp_path, mon
     from PIL import Image
 
     from app.tasks import office_tasks
+    from app.tasks.pdf import rasterise as rasterise_mod
 
     calls: list[tuple[int, int, int | None]] = []
     closed_flags: list[bool] = []
@@ -455,7 +462,7 @@ def test_office_render_selected_pages_chunks_all_and_closes_images(tmp_path, mon
         calls.append((first_page, last_page, timeout))
         return [TrackingImage() for _ in range(last_page - first_page + 1)]
 
-    monkeypatch.setattr(office_tasks, "convert_from_path", fake_convert)
+    monkeypatch.setattr(rasterise_mod, "convert_from_path", fake_convert)
 
     converted_pdf = tmp_path / "converted.pdf"
     converted_pdf.write_bytes(_make_blank_pdf([(612, 792)] * 25))

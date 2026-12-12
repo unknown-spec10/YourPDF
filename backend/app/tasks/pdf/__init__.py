@@ -63,6 +63,7 @@ _LAZY = {
     "rotate_pdf_task": "app.tasks.pdf.transform",
     "sign_pdf_task": "app.tasks.pdf.annotate",
     "split_pdf_task": "app.tasks.pdf.merge_split",
+    "validate_page_number_options": "app.tasks.pdf.annotate",
     "watermark_pdf_task": "app.tasks.pdf.annotate",
     "workflow_task": "app.tasks.pdf.workflow",
 }
@@ -107,6 +108,7 @@ __all__ = [
     "rotate_pdf_task",
     "sign_pdf_task",
     "split_pdf_task",
+    "validate_page_number_options",
     "watermark_pdf_task",
     "workflow_task",
 ]

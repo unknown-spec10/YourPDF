@@ -95,14 +95,20 @@ describe('tool catalog', () => {
       expect(dangling).toEqual([])
     }
 
-    // Respect MIME compatibility: WEBP is not offered to Images to PDF (PNG/JPEG only)
+    // Respect MIME compatibility: WEBP, BMP, TIFF, and GIF all chain into Images to PDF
     const webpTools = getChainableTools({ mimeType: 'image/webp', fileName: 'photo.webp' }).all
-    expect(webpTools.some((t) => t.href === '/images-to-pdf')).toBe(false)
+    expect(webpTools.some((t) => t.href === '/images-to-pdf')).toBe(true)
     expect(webpTools.some((t) => t.href === '/compress-image')).toBe(true)
 
-    // BMP is only offered to Convert Image
-    const bmpTools = getChainableTools({ mimeType: 'image/bmp', fileName: 'photo.bmp' }).all
-    expect(bmpTools.map((t) => t.href)).toEqual(['/convert-image'])
+    // BMP, TIFF, and GIF are offered to Images to PDF and Convert Image
+    for (const sample of [
+      { mimeType: 'image/bmp', fileName: 'photo.bmp' },
+      { mimeType: 'image/tiff', fileName: 'scan.tiff' },
+      { mimeType: 'image/gif', fileName: 'anim.gif' },
+    ]) {
+      const chained = getChainableTools(sample).all
+      expect(chained.map((t) => t.href)).toEqual(['/convert-image', '/images-to-pdf'])
+    }
   })
 
   it('chain targets cover all 18 PDF-accepting tools and exclude non-PDF inputs', () => {

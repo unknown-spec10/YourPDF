@@ -22,7 +22,10 @@ interface BatchWorkspaceProps {
   zipName: string
   route?: string
   busyChainKey?: string | null
+  busyUnlockItemId?: string | null
+  unlockError?: string | null
   onChainItem?: (item: BatchItem, href: string) => void
+  onUnlockItem?: (item: BatchItem) => void
   onClear: () => void
 }
 
@@ -42,7 +45,10 @@ export default function BatchWorkspace({
   zipName,
   route = '',
   busyChainKey = null,
+  busyUnlockItemId = null,
+  unlockError = null,
   onChainItem,
+  onUnlockItem,
   onClear,
 }: BatchWorkspaceProps) {
   const noticeCount = batchJob.items.filter((item) => Boolean(item.notice)).length
@@ -76,6 +82,7 @@ export default function BatchWorkspace({
       />
 
       {validationError ? <AlertBanner>{validationError}</AlertBanner> : null}
+      {unlockError ? <AlertBanner>{unlockError}</AlertBanner> : null}
 
       <LiveStatusRegion politeness="polite" visuallyHidden={!batchJob.addMessage}>
         {batchJob.addMessage ? (
@@ -128,8 +135,11 @@ export default function BatchWorkspace({
                   item={item}
                   route={route}
                   busyChainTarget={busyTarget}
+                  isUnlocking={busyUnlockItemId === item.id}
+                  unlockDisabled={batchJob.isRunning || batchJob.summary.done > 0}
                   onRemove={batchJob.removeFile}
                   onChain={onChainItem}
+                  onUnlock={onUnlockItem}
                 />
               )
             })}

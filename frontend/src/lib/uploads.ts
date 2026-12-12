@@ -25,10 +25,14 @@ export const CONVERT_IMAGE_ACCEPT: Accept = {
 
 /**
  * Images-to-PDF takes exactly what the backend's images-to-pdf route allows
- * (`routers/pdf.py`: .png/.jpg/.jpeg). Keep this in sync with that tuple: offering a format
- * the API rejects is a guaranteed 400 after the upload.
+ * (`routers/pdf.py`: .png/.jpg/.jpeg/.webp/.bmp/.tif/.tiff/.gif). Keep this in sync with that
+ * list: offering a format the API rejects is a guaranteed 400 after the upload.
  */
 export const IMAGES_TO_PDF_ACCEPT: Accept = {
   'image/png': ['.png'],
   'image/jpeg': ['.jpg', '.jpeg'],
+  'image/webp': ['.webp'],
+  'image/bmp': ['.bmp'],
+  'image/tiff': ['.tif', '.tiff'],
+  'image/gif': ['.gif'],
 }

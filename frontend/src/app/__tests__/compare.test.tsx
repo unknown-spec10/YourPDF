@@ -495,4 +495,172 @@ describe('Compare page', () => {
     const slider = await screen.findByTestId('pdf-slider')
     expect(slider.parentElement).toHaveClass('min-h-0', 'flex-1', 'overflow-y-auto')
   })
+
+  it('swaps Original and Modified files and preserves upload size validation', async () => {
+    render(<ComparePage />)
+
+    const swapButton = screen.getByRole('button', { name: 'Swap files' })
+    expect(swapButton).toBeDisabled()
+
+    const fileOne = new File(['%PDF-1.4'], 'v1.pdf', { type: 'application/pdf' })
+    Object.defineProperty(fileOne, 'size', { value: 1024 })
+    const fileTwo = new File(['%PDF-1.4'], 'v2.pdf', { type: 'application/pdf' })
+    Object.defineProperty(fileTwo, 'size', { value: 2048 })
+
+    selectFileAt(0, fileOne)
+    await waitFor(() => expect(swapButton).toBeEnabled())
+    selectFileAt(1, fileTwo)
+    await screen.findByText('v2.pdf')
+
+    fireEvent.click(swapButton)
+
+    // After swapping, submitting sends v2.pdf as file_a and v1.pdf as file_b.
+    fireEvent.click(screen.getByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+
+    const [, form] = mocks.submitJob.mock.calls[0]
+    expect(((form as FormData).get('file_a') as File).name).toBe('v2.pdf')
+    expect(((form as FormData).get('file_b') as File).name).toBe('v1.pdf')
+  })
+
+  it('filters searchable changes and jumps to the exact highlight box on click', async () => {
+    const richBody = {
+      ...textBody,
+      pairs: [
+        { page_a: 0, page_b: 0, status: 'same', diffs_a: [], diffs_b: [], changes: [] },
+        {
+          page_a: 1,
+          page_b: 1,
+          status: 'changed',
+          diffs_a: [[0.1, 0.1, 0.2, 0.2]],
+          diffs_b: [
+            [0.1, 0.1, 0.25, 0.2],
+            [0.1, 0.3, 0.3, 0.35],
+          ],
+          changes: [
+            { kind: 'removed', text: 'Net 30 days', page_a: 1, page_b: 1, rect_index: 0 },
+            { kind: 'added', text: 'Net 45 days payment term', page_a: 1, page_b: 1, rect_index: 0 },
+            { kind: 'added', text: 'five (5) years', page_a: 1, page_b: 1, rect_index: 1 },
+          ],
+        },
+        { page_a: null, page_b: 2, status: 'inserted', diffs_a: [], diffs_b: [], changes: [] },
+      ],
+    }
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint.includes('/compare/visual')) return Promise.resolve(imageResponse())
+      return Promise.resolve(jsonResponse(richBody))
+    })
+
+    const { container } = render(<ComparePage />)
+    selectFileAt(0, new File(['%PDF-1.4'], 'contract_v1.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'contract_v2.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    await screen.findByText('+2 added')
+    expect(screen.getByText('3 total')).toBeInTheDocument()
+    expect(screen.getByText('Net 30 days')).toBeInTheDocument()
+    expect(screen.getByText('Net 45 days payment term')).toBeInTheDocument()
+
+    // Filter by Deletions
+    fireEvent.click(screen.getByRole('button', { name: 'Deletions 1' }))
+    expect(screen.getByText('Net 30 days')).toBeInTheDocument()
+    expect(screen.queryByText('Net 45 days payment term')).not.toBeInTheDocument()
+
+    // Filter by Additions + search query
+    fireEvent.click(screen.getByRole('button', { name: 'Additions 2' }))
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search changes' }), {
+      target: { value: 'five' },
+    })
+    expect(screen.getByText('five (5) years')).toBeInTheDocument()
+    expect(screen.queryByText('Net 45 days payment term')).not.toBeInTheDocument()
+
+    // Switch to Slider, then click the change item to jump back to Text Diff & highlight exact rect
+    fireEvent.click(screen.getByRole('button', { name: /Slider/ }))
+    expect(screen.getByTestId('pdf-slider')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /five \(5\) years/ }))
+
+    expect(screen.getByRole('button', { name: /Text Diff/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('2 / 3')).toBeInTheDocument()
+
+    const activeDiff = container.querySelector('[data-active-diff="true"]')
+    expect(activeDiff).toBeTruthy()
+    expect(activeDiff).toHaveClass('diff-overlay-added', 'diff-overlay-active')
+
+    // Collapse and re-open panel
+    fireEvent.click(screen.getByRole('button', { name: 'Hide changes panel' }))
+    expect(screen.queryByRole('complementary', { name: 'Changes panel' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Changes \(3\)/ }))
+    expect(screen.getByRole('complementary', { name: 'Changes panel' })).toBeInTheDocument()
+  })
+
+  it('downloads Visual Diff PNG and exports Markdown and JSON summaries', async () => {
+    const richBody = {
+      ...textBody,
+      pairs: [
+        { page_a: 0, page_b: 0, status: 'same', diffs_a: [], diffs_b: [], changes: [] },
+        {
+          page_a: 1,
+          page_b: 1,
+          status: 'changed',
+          diffs_a: [[0.1, 0.1, 0.2, 0.2]],
+          diffs_b: [[0.1, 0.1, 0.25, 0.2]],
+          changes: [
+            { kind: 'removed', text: 'Net 30 days', page_a: 1, page_b: 1, rect_index: 0 },
+            { kind: 'added', text: 'Net 45 days', page_a: 1, page_b: 1, rect_index: 0 },
+          ],
+        },
+        { page_a: null, page_b: 2, status: 'inserted', diffs_a: [], diffs_b: [], changes: [] },
+      ],
+    }
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint.includes('/compare/visual')) return Promise.resolve(imageResponse())
+      return Promise.resolve(jsonResponse(richBody))
+    })
+
+    const downloads: { href: string; download: string }[] = []
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloads.push({ href: this.href, download: this.download })
+      })
+
+    const capturedBlobs: Blob[] = []
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      if (blob instanceof Blob) capturedBlobs.push(blob)
+      return `blob:mock-${capturedBlobs.length}`
+    })
+
+    try {
+      render(<ComparePage />)
+      selectFileAt(0, new File(['%PDF-1.4'], 'contract_v1.pdf', { type: 'application/pdf' }))
+      selectFileAt(1, new File(['%PDF-1.4'], 'contract_v2.pdf', { type: 'application/pdf' }))
+      fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+      await screen.findByText('+2 added')
+
+      // Export Markdown
+      fireEvent.click(screen.getByRole('button', { name: /Export summary/ }))
+      fireEvent.click(screen.getByRole('menuitem', { name: /Markdown/ }))
+      expect(downloads[0].download).toBe('compare_summary_contract_v1.md')
+      const mdText = await capturedBlobs[0].text()
+      expect(mdText).toContain('contract_v1.pdf')
+      expect(mdText).toContain('Net 45 days')
+
+      // Export JSON
+      fireEvent.click(screen.getByRole('button', { name: /Export summary/ }))
+      fireEvent.click(screen.getByRole('menuitem', { name: /JSON/ }))
+      expect(downloads[1].download).toBe('compare_summary_contract_v1.json')
+      const jsonParsed = JSON.parse(await capturedBlobs[1].text())
+      expect(jsonParsed.original_file).toBe('contract_v1.pdf')
+      expect(jsonParsed.pairs[1].changes).toHaveLength(2)
+
+      // Download PNG in Visual Diff
+      fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
+      const downloadPng = await screen.findByRole('button', { name: /Download PNG/ })
+      fireEvent.click(downloadPng)
+      expect(downloads[2].download).toBe('compared_p1p1_contract_v1.png')
+    } finally {
+      clickSpy.mockRestore()
+    }
+  })
 })

@@ -19,6 +19,7 @@ from app.tasks.pdf.textlayer import page_is_scanned
 # A page rewritten end to end is one rect per line. This cap keeps a pathological pair from
 # growing the JSON body past the host's response cap.
 MAX_DIFF_RECTS = 20_000
+MAX_DIFF_CHANGES = 5_000
 
 
 def _open_unlocked(path: str) -> pymupdf.Document:
@@ -150,6 +151,7 @@ def compare_text(
             "deleted_pages": 0,
         }
         rect_count = 0
+        change_count = 0
         truncated = False
         window_timed_out = False
 
@@ -167,6 +169,7 @@ def compare_text(
                         "status": align.STATUS_INSERTED,
                         "diffs_a": [],
                         "diffs_b": [],
+                        "changes": [],
                     }
                 )
                 continue
@@ -180,6 +183,7 @@ def compare_text(
                         "status": align.STATUS_DELETED,
                         "diffs_a": [],
                         "diffs_b": [],
+                        "changes": [],
                     }
                 )
                 continue
@@ -193,19 +197,41 @@ def compare_text(
                 height_a=height_a,
                 width_b=width_b,
                 height_b=height_b,
+                page_a=pair.page_a,
+                page_b=pair.page_b,
             )
 
             diffs_a = diff["diffs_a"]
             diffs_b = diff["diffs_b"]
+            changes = diff["changes"]
             available = MAX_DIFF_RECTS - rect_count
             if available <= 0:
-                truncated = True
+                if diffs_a or diffs_b:
+                    truncated = True
                 diffs_a, diffs_b = [], []
             elif len(diffs_a) + len(diffs_b) > available:
                 truncated = True
                 diffs_a = diffs_a[:available]
                 diffs_b = diffs_b[: max(0, available - len(diffs_a))]
             rect_count += len(diffs_a) + len(diffs_b)
+
+            # Drop any change entries whose highlight box was truncated by MAX_DIFF_RECTS.
+            changes = [
+                change
+                for change in changes
+                if (change["kind"] == "removed" and change["rect_index"] < len(diffs_a))
+                or (change["kind"] == "added" and change["rect_index"] < len(diffs_b))
+            ]
+
+            available_changes = MAX_DIFF_CHANGES - change_count
+            if available_changes <= 0:
+                if changes:
+                    truncated = True
+                changes = []
+            elif len(changes) > available_changes:
+                truncated = True
+                changes = changes[:available_changes]
+            change_count += len(changes)
 
             summary["added"] += diff["added"]
             summary["removed"] += diff["removed"]
@@ -217,6 +243,7 @@ def compare_text(
                     "status": align.STATUS_CHANGED if changed else align.STATUS_SAME,
                     "diffs_a": diffs_a,
                     "diffs_b": diffs_b,
+                    "changes": changes,
                 }
             )
 

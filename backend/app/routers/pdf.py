@@ -93,8 +93,17 @@ def redact_detect_pii(
     file: UploadFile = File(...),
     categories: str = Form("[]"),
     custom_terms: str = Form("[]"),
+    whole_word: bool = Form(False),
+    case_sensitive: bool = Form(False),
+    use_regex: bool = Form(False),
 ):
-    categories, custom_terms = parse_categories(categories, custom_terms)
+    categories, custom_terms = parse_categories(
+        categories,
+        custom_terms,
+        whole_word=whole_word,
+        case_sensitive=case_sensitive,
+        use_regex=use_regex,
+    )
     validate_pdf_upload(file)
 
     relative_path = save_upload_file(file, ".pdf")
@@ -102,6 +111,9 @@ def redact_detect_pii(
         relative_path,
         categories=categories,
         custom_terms=custom_terms,
+        whole_word=whole_word,
+        case_sensitive=case_sensitive,
+        use_regex=use_regex,
     )
     headers = {}
     if result.timed_out:
@@ -473,18 +485,42 @@ def pdf_to_images(
 
 
 @router.post("/images-to-pdf")
-def images_to_pdf(files: list[UploadFile] = File(...)):
+def images_to_pdf(
+    files: list[UploadFile] = File(...),
+    page_size: str = Form("fit"),
+    orientation: str = Form("auto"),
+    margin: str = Form("none"),
+):
+    page_size_norm = page_size.strip().lower()
+    validate_choice(
+        page_size_norm,
+        {"fit", "a4", "letter"},
+        "Invalid page size. Choose fit, a4, or letter.",
+    )
+    orientation_norm = orientation.strip().lower()
+    validate_choice(
+        orientation_norm,
+        {"auto", "portrait", "landscape"},
+        "Invalid orientation. Choose auto, portrait, or landscape.",
+    )
+    margin_norm = margin.strip().lower()
+    validate_choice(
+        margin_norm,
+        {"none", "small", "large"},
+        "Invalid margin. Choose none, small, or large.",
+    )
+
     for file in files:
         validate_file_size(file)
 
     validate_total_size(files)
 
-    valid_exts = [".png", ".jpg", ".jpeg"]
+    valid_exts = [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"]
     for file in files:
         validate_extension(
             file.filename,
             valid_exts,
-            f"File {file.filename} is not a supported image format (PNG/JPG).",
+            f"File {file.filename} is not a supported image format (PNG, JPG, WebP, BMP, TIFF, or GIF).",
         )
     for file in files:
         validate_image_content(file)
@@ -492,7 +528,13 @@ def images_to_pdf(files: list[UploadFile] = File(...)):
     saved_paths = save_multi_upload(
         files, preserve_extension=True, error_prefix="Failed to save image uploads"
     )
-    artifact = images_to_pdf_task(saved_paths, original_filename=files[0].filename)
+    artifact = images_to_pdf_task(
+        saved_paths,
+        original_filename=files[0].filename,
+        page_size=page_size_norm,
+        orientation=orientation_norm,
+        margin=margin_norm,
+    )
     return file_response(artifact)
 
 

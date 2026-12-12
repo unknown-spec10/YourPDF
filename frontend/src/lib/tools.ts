@@ -57,7 +57,7 @@ export interface Tool {
   accepts: readonly InputCategory[]
   /**
    * Optional MIME allowlist when a tool accepts only a subset of its category
-   * (e.g. Images to PDF accepts PNG/JPEG only; standard image tools accept JPG/PNG/WEBP).
+   * (e.g. Images to PDF accepts raster formats; standard image tools accept JPG/PNG/WEBP).
    */
   acceptedMimeTypes?: readonly string[]
   /** Lower number = higher priority in the quick-chain bar (1 = highest). */
@@ -76,7 +76,14 @@ const CONVERT_IMAGE_MIMES = [
   'image/gif',
   'image/svg+xml',
 ] as const
-const IMAGES_TO_PDF_MIMES = ['image/png', 'image/jpeg'] as const
+const IMAGES_TO_PDF_MIMES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/bmp',
+  'image/tiff',
+  'image/gif',
+] as const
 
 export interface HomepageSuite {
   id: ToolCategory
@@ -151,11 +158,11 @@ export const PDF_TOOLS: Tool[] = [
   },
   {
     name: 'Images to PDF',
-    description: 'Convert PNG, JPG or JPEG images into a single PDF document.',
+    description: 'Convert PNG, JPG, WebP, BMP, TIFF, and GIF images into a single PDF document.',
     href: '/images-to-pdf',
     suite: 'pdf',
     tone: 'convert',
-    keywords: ['png', 'jpg', 'jpeg', 'photo', 'picture', 'combine'],
+    keywords: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff', 'gif', 'photo', 'picture', 'combine'],
     icon: FileImage,
     accepts: ['image'],
     acceptedMimeTypes: IMAGES_TO_PDF_MIMES,
@@ -488,6 +495,40 @@ export const OFFICE_TOOLS: Tool[] = [
 
 /** Flat view over the three sections — the single list code should iterate. */
 export const TOOLS: Tool[] = [...PDF_TOOLS, ...IMAGE_TOOLS, ...OFFICE_TOOLS]
+
+/** Normalize an internal route by stripping trailing slashes (e.g. `/compress/` -> `/compress`). */
+export function normalizeToolRoute(route: string): string {
+  return route.trim().replace(/\/+$/, '') || '/'
+}
+
+/**
+ * Validate a `returnTo` route against the known internal tool catalog, excluding `/unlock`
+ * itself. Rejects external URLs, protocol-relative paths, query strings, hashes, and unknown
+ * routes to prevent open redirects.
+ */
+export function resolveReturnTool(returnTo: string | null | undefined): Tool | null {
+  if (!returnTo) return null
+  const trimmed = returnTo.trim()
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('?') ||
+    trimmed.includes('#') ||
+    trimmed.includes('\\')
+  ) {
+    return null
+  }
+  const normalized = normalizeToolRoute(trimmed)
+  if (normalized === '/unlock') return null
+  return TOOLS.find((tool) => tool.href === normalized) ?? null
+}
+
+/** Build the `/unlock` handoff URL, attaching `returnTo` only for valid internal tool routes. */
+export function buildUnlockHandoffHref(returnToRoute: string): string {
+  const tool = resolveReturnTool(returnToRoute)
+  if (!tool) return '/unlock'
+  return `/unlock?returnTo=${encodeURIComponent(tool.href)}`
+}
 
 export interface ToolSection {
   tone: ToolTone

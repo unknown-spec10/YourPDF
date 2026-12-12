@@ -24,12 +24,17 @@ from app.tasks.common import (
     FileArtifact,
     cleanup_paths,
     resolve_path,
+    resolve_paths,
 )
 
 from app.tasks.common import output_filename as output_name
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
-from app.tasks.pdf.pages_spec import parse_page_selection
+from app.tasks.pdf.pages_spec import parse_organize_plan, parse_page_selection
 logger = logging.getLogger(__name__)
+
+# Default A4 page size in PDF points (210mm x 297mm) when no adjacent page exists.
+_A4_WIDTH_PT = 595.276
+_A4_HEIGHT_PT = 841.89
 
 _ASCII_DIGITS_RE = re.compile(r"[0-9]+")
 
@@ -43,7 +48,6 @@ def _validate_scalar_rotation(rotation: float) -> float:
     if rot == 0 or rot % 360 == 0:
         raise InvalidRequest("Rotation angle must be non-zero (360° and -360° are no-ops).")
     return rot
-
 
 
 def _parse_page_rotations(
@@ -217,41 +221,122 @@ def rotate_pdf_task(
         if not keep_output:
             cleanup_paths(output_path)
 
-def organize_pdf_task(file_path: str, page_order: str, original_filename: str | None = None) -> FileArtifact:
-    """Reorder/delete PDF pages and return a FileArtifact."""
-    # The order spec is user content: log its shape, not its text (it can be megabytes long
+def _page_size_pt(page) -> tuple[float, float]:
+    box = page.mediabox
+    width = abs(float(box.width))
+    height = abs(float(box.height))
+    if width > 0 and height > 0:
+        return width, height
+    return _A4_WIDTH_PT, _A4_HEIGHT_PT
+
+
+def organize_pdf_task(
+    file_path: str | list[str],
+    page_order: str | None = None,
+    original_filename: str | None = None,
+    *,
+    plan: str | list[dict] | None = None,
+) -> FileArtifact:
+    """Reorder, rotate, duplicate, delete, insert blank pages, or combine PDF pages and return a FileArtifact."""
+    raw_paths = [file_path] if isinstance(file_path, str) else list(file_path)
+    resolved_paths = resolve_paths(raw_paths)
+
+    if not resolved_paths:
+        raise InvalidRequest("At least one PDF file is required.")
+
+    for fp in resolved_paths:
+        if not os.path.exists(fp):
+            raise FileNotFoundError(f"Input file not found: {fp}")
+
+    # The order/plan spec is user content: log its shape, not its text (it can be megabytes long
     # and would fill the rotating log the 500 tracebacks rely on).
-    logger.info(
-        "Starting PDF organization task for %s. Order: %d characters",
-        file_path,
-        len(page_order),
-    )
+    if plan is not None:
+        logger.info(
+            "Starting PDF organization task for %d file(s) with structured plan (%d chars/items)",
+            len(resolved_paths),
+            len(plan),
+        )
+    else:
+        logger.info(
+            "Starting PDF organization task for %s. Order: %d characters",
+            resolved_paths[0],
+            len(page_order or ""),
+        )
 
-    file_path = resolve_path(file_path)
-
-    if not os.path.exists(file_path):
-        raise FileNotFoundError(f"Input file not found: {file_path}")
-
-    output_dir = os.path.dirname(file_path)
+    output_dir = os.path.dirname(resolved_paths[0])
     output_filename = f"organized_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
     keep_output = False
 
     try:
-        reader = PdfReader(file_path)
-        signatures_invalidated = has_digital_signature_reader(reader, file_path)
+        for fp in resolved_paths:
+            require_pypdf_unlocked(fp, "Unlock this PDF before organizing its pages.")
+
         writer = PdfWriter()
+        signatures_invalidated = False
 
-        total_pages = len(reader.pages)
-        # Validate before opening any output; malformed tokens raise
-        # InvalidRequest (400), and duplicates / omissions are preserved.
-        indices = parse_page_selection(page_order, total_pages)
-        if not indices:
-            raise InvalidRequest("Page order specification is required.")
+        if plan is not None:
+            parsed_plan = parse_organize_plan(plan, len(resolved_paths))
+            readers = [PdfReader(fp) for fp in resolved_paths]
+            signatures_invalidated = any(
+                has_digital_signature_reader(reader, fp)
+                for reader, fp in zip(readers, resolved_paths)
+            )
 
-        for idx in indices:
-            if 0 <= idx < total_pages:
-                writer.add_page(reader.pages[idx])
+            # Validate all source page bounds up front before building the output.
+            for idx, item in enumerate(parsed_plan):
+                if item["type"] == "page":
+                    file_idx = item["file"]
+                    page_num = item["page"]
+                    total_pages = len(readers[file_idx].pages)
+                    if page_num > total_pages:
+                        raise InvalidRequest(
+                            status_code=400,
+                            detail=f"Page {page_num} out of range for file index {file_idx} "
+                            f"at plan index {idx}: file has {total_pages} pages.",
+                        )
+
+            # Fallback size for leading blank pages: first source page in the plan, else A4.
+            first_source_size = (_A4_WIDTH_PT, _A4_HEIGHT_PT)
+            for item in parsed_plan:
+                if item["type"] == "page":
+                    first_source_size = _page_size_pt(
+                        readers[item["file"]].pages[item["page"] - 1]
+                    )
+                    break
+
+            last_size = first_source_size
+            for item in parsed_plan:
+                if item["type"] == "blank":
+                    w = item["width"] if item["width"] is not None else last_size[0]
+                    h = item["height"] if item["height"] is not None else last_size[1]
+                    rot = item["rotation"]
+                    if rot in (90, 270):
+                        w, h = h, w
+                    writer.add_blank_page(width=w, height=h)
+                    last_size = (w, h)
+                else:
+                    src_page = readers[item["file"]].pages[item["page"] - 1]
+                    added = writer.add_page(src_page)
+                    rot = item["rotation"]
+                    if rot:
+                        added.rotate(rot)
+                    last_size = _page_size_pt(src_page)
+        else:
+            if not page_order:
+                raise InvalidRequest("Page order specification is required.")
+            reader = PdfReader(resolved_paths[0])
+            signatures_invalidated = has_digital_signature_reader(reader, resolved_paths[0])
+            total_pages = len(reader.pages)
+            # Validate before opening any output; malformed tokens raise
+            # InvalidRequest (400), and duplicates / omissions are preserved.
+            indices = parse_page_selection(page_order, total_pages)
+            if not indices:
+                raise InvalidRequest("Page order specification is required.")
+
+            for idx in indices:
+                if 0 <= idx < total_pages:
+                    writer.add_page(reader.pages[idx])
 
         with open(output_path, "wb") as f:
             writer.write(f)
@@ -270,6 +355,6 @@ def organize_pdf_task(file_path: str, page_order: str, original_filename: str | 
         logger.error(f"Organization task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path)
+        cleanup_paths(*resolved_paths)
         if not keep_output:
             cleanup_paths(output_path)

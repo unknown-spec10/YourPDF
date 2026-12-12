@@ -695,17 +695,48 @@ def rotate_pdf(
 
 @router.post("/organize")
 def organize_pdf(
-    file: UploadFile = File(...),
-    page_order: str = Form(...)
+    file: UploadFile | None = File(None),
+    files: list[UploadFile] | None = File(None),
+    page_order: str | None = Form(None),
+    plan: str | None = Form(None),
 ):
-    validate_pdf_upload(file)
+    if file is not None and files:
+        raise InvalidRequest("Provide either 'file' or 'files', not both.")
 
-    if not page_order:
-        raise InvalidRequest("Page order specification is required.")
+    uploads: list[UploadFile] = list(files) if files else ([file] if file is not None else [])
+    if not uploads:
+        raise InvalidRequest("At least one PDF file is required.", status_code=422)
 
-    relative_path = save_upload_file(file, ".pdf")
+    validate_total_size(uploads)
+    for upload in uploads:
+        validate_pdf_upload(
+            upload,
+            detail=f"File {upload.filename} is not a valid PDF document." if len(uploads) > 1 else None,
+        )
 
-    artifact = organize_pdf_task(relative_path, page_order, original_filename=file.filename)
+    has_plan = plan is not None and plan.strip() != ""
+    has_order = page_order is not None and page_order.strip() != ""
+    if not has_plan and not has_order:
+        raise InvalidRequest("Page order specification or plan is required.", status_code=422)
+
+    if has_plan:
+        saved_paths = save_multi_upload(uploads, ".pdf")
+        artifact = organize_pdf_task(
+            saved_paths,
+            original_filename=uploads[0].filename,
+            plan=plan,
+        )
+        return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+    if len(uploads) != 1:
+        raise InvalidRequest(
+            "Legacy page_order supports a single PDF file. Use 'plan' when organizing multiple files."
+        )
+
+    relative_path = save_upload_file(uploads[0], ".pdf")
+    artifact = organize_pdf_task(
+        relative_path, page_order, original_filename=uploads[0].filename
+    )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 

@@ -1,10 +1,20 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({
-  submitJob: vi.fn(),
-  pdfPageCount: vi.fn(),
-  usePdfDocument: vi.fn(),
+const mocks = vi.hoisted(() => {
+  const getDocument = vi.fn()
+  const submitJob = vi.fn()
+  return { getDocument, submitJob }
+})
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+  usePathname: () => '/organize',
+}))
+
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  getDocument: mocks.getDocument,
 }))
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -12,200 +22,177 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return {
     ...actual,
     submitJob: mocks.submitJob,
-    pdfPageCount: mocks.pdfPageCount,
   }
 })
 
-vi.mock('@/components/pdf/usePdfDocument', () => ({
-  usePdfDocument: mocks.usePdfDocument,
-}))
+import OrganizePage from '@/app/organize/page'
 
-vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn() }),
-  usePathname: () => '/organize',
-}))
+function makeFakePdfFile(name: string, numPages: number) {
+  const file = new File([`%PDF-1.4 ${name} ${numPages}`], name, { type: 'application/pdf' })
+  // jsdom File.arrayBuffer compatibility
+  if (typeof file.arrayBuffer !== 'function') {
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: async () => new TextEncoder().encode(`%PDF-1.4 ${name}`).buffer,
+    })
+  }
+  return file
+}
 
-vi.mock('@/components/PdfPreviewModal', () => ({ default: () => <div /> }))
+function mockPdfDoc(numPages: number) {
+  const destroy = vi.fn()
+  const doc = {
+    numPages,
+    getPage: vi.fn(async () => ({
+      rotate: 0,
+      getViewport: () => ({ width: 100, height: 140, scale: 1 }),
+      render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+    })),
+  }
+  return { promise: Promise.resolve(doc), destroy }
+}
 
-import OrganizePage from '../organize/page'
-
-describe('OrganizePage visual page board', () => {
+describe('OrganizePage visual organizer', () => {
   beforeEach(() => {
-    mocks.submitJob.mockReset()
-    mocks.pdfPageCount.mockReset()
-    mocks.usePdfDocument.mockReset()
-
-    mocks.pdfPageCount.mockResolvedValue(4)
-    mocks.usePdfDocument.mockReturnValue({
-      doc: null,
-      pageCount: 4,
-      error: null,
-      loading: false,
-    })
-
-    mocks.submitJob.mockResolvedValue({
-      ok: true,
-      status: 200,
-      headers: {
-        get: (name: string) =>
-          name.toLowerCase() === 'content-type'
-            ? 'application/pdf'
-            : name.toLowerCase() === 'content-disposition'
-              ? 'attachment; filename="organized_report.pdf"'
-              : null,
+    vi.clearAllMocks()
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
       },
-      blob: async () => new Blob(['%PDF'], { type: 'application/pdf' }),
-      json: async () => ({}),
-    })
+    )
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function showModal() {
+        this.setAttribute('open', '')
+      }
+    }
+    if (!HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = function close() {
+        this.removeAttribute('open')
+      }
+    }
   })
 
   afterEach(() => {
-    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
-  function uploadFile(name = 'report.pdf') {
-    const file = new File(['%PDF-1.4'], name, { type: 'application/pdf' })
-    const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
-    fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
-    return file
-  }
-
-  function tileOrder(): number[] {
-    return Array.from(document.querySelectorAll('[data-source-page]')).map((node) =>
-      Number(node.getAttribute('data-source-page')),
-    )
-  }
-
-  it('auto-seeds 1..N tiles immediately after upload without typing', async () => {
-    render(<OrganizePage />)
-    uploadFile()
-
-    expect(await screen.findByText('Pos 1 · Src 1')).toBeInTheDocument()
-    expect(screen.getByText('Pos 4 · Src 4')).toBeInTheDocument()
-    expect(tileOrder()).toEqual([1, 2, 3, 4])
-    expect(screen.getByText('4 pages in output')).toBeInTheDocument()
-    // Single shared usePdfDocument hook is called on OrganizePage (not per tile).
-    expect(mocks.usePdfDocument).toHaveBeenCalled()
-  })
-
-  it('supports drag-and-drop reordering and submits exact page_order', async () => {
-    render(<OrganizePage />)
-    uploadFile()
-
-    await screen.findByText('Pos 4 · Src 4')
-
-    const tile3 = screen.getByTestId('page-tile-3') // Src 4
-    const tile0 = screen.getByTestId('page-tile-0') // Src 1
-
-    const dataTransfer = {
-      effectAllowed: 'move',
-      dropEffect: 'move',
-      setData: vi.fn(),
-      getData: vi.fn().mockReturnValue('3'),
-    }
-
-    fireEvent.dragStart(tile3, { dataTransfer })
-    fireEvent.dragOver(tile0, { dataTransfer })
-    fireEvent.drop(tile0, { dataTransfer })
-    fireEvent.dragEnd(tile3)
-
-    expect(tileOrder()).toEqual([4, 1, 2, 3])
-    expect(screen.getByText('Pos 1 · Src 4')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Organize PDF' }))
-    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
-    const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/organize')
-    expect(form.get('page_order')).toBe('4, 1, 2, 3')
-  })
-
-  it('supports Move next, Move previous, Duplicate, Delete, Omitted restore, Reverse, Reset, and Undo', async () => {
-    render(<OrganizePage />)
-    uploadFile()
-
-    await screen.findByText('Pos 4 · Src 4')
-
-    // Move Pos 1 (page 1) next -> [2, 1, 3, 4]
-    fireEvent.click(screen.getByRole('button', { name: 'Move position 1 (page 1) next' }))
-    expect(tileOrder()).toEqual([2, 1, 3, 4])
-
-    // Duplicate Pos 1 (page 2) -> [2, 2, 1, 3, 4]
-    fireEvent.click(screen.getByRole('button', { name: 'Duplicate page 2 at position 1' }))
-    expect(tileOrder()).toEqual([2, 2, 1, 3, 4])
-    expect(screen.getByText('Copy')).toBeInTheDocument()
-
-    // Delete Pos 4 (page 3) -> [2, 2, 1, 4], Page 3 appears in Omitted pages tray
-    fireEvent.click(screen.getByRole('button', { name: 'Delete position 4 (page 3)' }))
-    expect(tileOrder()).toEqual([2, 2, 1, 4])
-    const restoreBtn = screen.getByRole('button', { name: '+ Restore Page 3' })
-    expect(restoreBtn).toBeInTheDocument()
-
-    // Click Restore chip -> appends Page 3 -> [2, 2, 1, 4, 3]
-    fireEvent.click(restoreBtn)
-    expect(tileOrder()).toEqual([2, 2, 1, 4, 3])
-    expect(screen.queryByTestId('omitted-pages-tray')).not.toBeInTheDocument()
-
-    // Undo restores state before clicking Restore -> [2, 2, 1, 4]
-    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
-    expect(tileOrder()).toEqual([2, 2, 1, 4])
-
-    // Reverse -> [4, 1, 2, 2]
-    fireEvent.click(screen.getByRole('button', { name: 'Reverse' }))
-    expect(tileOrder()).toEqual([4, 1, 2, 2])
-
-    // Reset -> [1, 2, 3, 4]
-    fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
-    expect(tileOrder()).toEqual([1, 2, 3, 4])
-  })
-
-  it('syncs collapsible Advanced page order input live and validates invalid/out-of-range tokens', async () => {
-    render(<OrganizePage />)
-    uploadFile()
-
-    await screen.findByText('Pos 4 · Src 4')
-
-    // Open collapsible Advanced page order
-    fireEvent.click(screen.getByRole('button', { name: /Advanced page order/i }))
-    const input = screen.getByRole('textbox', { name: /Page order/i }) as HTMLInputElement
-    expect(input.value).toBe('1, 2, 3, 4')
-
-    // Valid paste updates visual board live
-    fireEvent.change(input, { target: { value: '4, 2, 4' } })
-    expect(tileOrder()).toEqual([4, 2, 4])
-    expect(screen.getByRole('button', { name: '+ Restore Page 1' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '+ Restore Page 3' })).toBeInTheDocument()
-
-    // Invalid token blocks submit and displays error
-    fireEvent.change(input, { target: { value: '4, foo' } })
-    expect(screen.getByText(/Invalid page number "foo"/i)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Organize PDF' })).toBeDisabled()
-
-    // Out-of-range page blocks submit and displays error
-    fireEvent.change(input, { target: { value: '1, 9' } })
-    expect(screen.getByText(/Page 9 is outside the document \(1-4\)/i)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Organize PDF' })).toBeDisabled()
-
-    // Empty sequence blocks submit
-    fireEvent.change(input, { target: { value: '' } })
-    expect(screen.getByRole('button', { name: 'Organize PDF' })).toBeDisabled()
-  })
-
-  it('paginates large documents and loads more pages on demand', async () => {
-    mocks.pdfPageCount.mockResolvedValue(30)
-    mocks.usePdfDocument.mockReturnValue({
-      doc: null,
-      pageCount: 30,
-      error: null,
-      loading: false,
-    })
+  it('paginates tiles in batches of 24 with a load-more control', async () => {
+    mocks.getDocument.mockReturnValue(mockPdfDoc(30))
 
     render(<OrganizePage />)
-    uploadFile('large.pdf')
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('report.pdf', 30)] } })
 
-    await screen.findByText('Showing 24 of 30 pages')
-    expect(tileOrder().length).toBe(24)
+    // First batch only: 24 tiles mounted, remaining pages behind Load more.
+    expect(await screen.findByTestId('organizer-tile-23')).toBeInTheDocument()
+    expect(screen.getAllByTestId(/^organizer-tile-/)).toHaveLength(24)
+    expect(screen.queryByTestId('organizer-tile-29')).not.toBeInTheDocument()
+    expect(screen.getByText('Showing 24 of 30 pages')).toBeInTheDocument()
+    expect(screen.getByText('30 pages in output')).toBeInTheDocument()
+    // Parsed once for the entire 30-page PDF
+    expect(mocks.getDocument).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('button', { name: 'Load 6 more' }))
-    expect(tileOrder().length).toBe(30)
+    expect(await screen.findByTestId('organizer-tile-29')).toBeInTheDocument()
+    expect(screen.getAllByTestId(/^organizer-tile-/)).toHaveLength(30)
+  })
+
+  it('supports reorder, rotate, duplicate, blank page, delete, restore, undo, range spec, and submits structured plan', async () => {
+    mocks.getDocument.mockReturnValue(mockPdfDoc(4))
+    mocks.submitJob.mockResolvedValue(
+      new Response('%PDF-1.4 result', {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': 'attachment; filename="organized_report.pdf"',
+        },
+      }),
+    )
+
+    render(<OrganizePage />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('report.pdf', 4)] } })
+
+    await screen.findByTestId('organizer-tile-3')
+
+    // Rotate Pos 1 clockwise (+90°)
+    fireEvent.click(screen.getByLabelText('Rotate position 1 clockwise'))
+    expect(screen.getByText('90°')).toBeInTheDocument()
+
+    // Move Pos 1 later (swaps p.1 and p.2)
+    fireEvent.click(screen.getByLabelText('Move position 1 later'))
+
+    // Delete Pos 4 (p.4 -> moves to Omitted pages)
+    fireEvent.click(screen.getByLabelText('Delete position 4'))
+    expect(screen.getByText('Omitted pages (1)')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Restore p\.4/i })).toBeInTheDocument()
+
+    // Restore p.4 from Omitted pages
+    fireEvent.click(screen.getByRole('button', { name: /Restore p\.4/i }))
+    expect(screen.queryByText('Omitted pages (1)')).not.toBeInTheDocument()
+
+    // Duplicate Pos 1 (p.2)
+    fireEvent.click(screen.getByLabelText('Duplicate position 1'))
+    expect(screen.getByText('5 pages in output')).toBeInTheDocument()
+
+    // Insert blank page
+    fireEvent.click(screen.getByRole('button', { name: /\+ Blank page/i }))
+    expect(screen.getByText('6 pages in output')).toBeInTheDocument()
+
+    // Submit and verify structured plan payload
+    fireEvent.click(screen.getByRole('button', { name: /Organize PDF/i }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
+    expect(endpoint).toBe('/api/organize')
+    const submittedPlan = JSON.parse(String(formData.get('plan')))
+    expect(submittedPlan).toEqual([
+      { file: 0, page: 2, rotation: 0 },
+      { file: 0, page: 2, rotation: 0 },
+      { file: 0, page: 1, rotation: 90 },
+      { file: 0, page: 3, rotation: 0 },
+      { file: 0, page: 4, rotation: 0 },
+      { type: 'blank' },
+    ])
+  })
+
+  it('applies synced range spec and supports Undo', async () => {
+    mocks.getDocument.mockReturnValue(mockPdfDoc(6))
+
+    render(<OrganizePage />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('long.pdf', 6)] } })
+
+    await screen.findByTestId('organizer-tile-5')
+
+    fireEvent.click(screen.getByRole('button', { name: /Range spec/i }))
+    const rangeInput = screen.getByRole('textbox', { name: 'Page range specification' })
+    fireEvent.change(rangeInput, { target: { value: '1-2, 5-6' } })
+    fireEvent.click(screen.getByRole('button', { name: /Apply range/i }))
+
+    expect(screen.getAllByTestId(/^organizer-tile-/)).toHaveLength(4)
+    expect(screen.getByText('Omitted pages (2)')).toBeInTheDocument()
+
+    // Undo restores all 6 pages
+    fireEvent.click(screen.getByRole('button', { name: /^Undo$/i }))
+    expect(screen.getAllByTestId(/^organizer-tile-/)).toHaveLength(6)
+  })
+
+  it('shows an unlock prompt when a password-protected PDF is uploaded', async () => {
+    const err = new Error('Password required')
+    err.name = 'PasswordException'
+    mocks.getDocument.mockImplementation(() => ({
+      promise: Promise.reject(err),
+      destroy: vi.fn(),
+    }))
+
+    render(<OrganizePage />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('secret.pdf', 2)] } })
+
+    expect(await screen.findByText(/is password-protected/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Organize PDF/i })).toBeDisabled()
   })
 })

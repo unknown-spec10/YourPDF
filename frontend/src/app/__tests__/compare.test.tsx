@@ -399,4 +399,100 @@ describe('Compare page', () => {
     expect(secondRow).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByText('2 / 3')).toBeInTheDocument()
   })
+
+  it('uses ToolPageLayout with idle max-w-3xl and activates workspace when result loads', async () => {
+    const { container } = render(<ComparePage />)
+
+    expect(container.querySelector('[data-active-workspace="true"]')).toBeNull()
+    expect(container.firstElementChild).toHaveClass('max-w-3xl')
+
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    await screen.findByText('+2 added')
+    expect(container.querySelector('[data-active-workspace="true"]')).not.toBeNull()
+  })
+
+  it('renders over-budget, request error, scanned-PDF, and job notice banners with role="alert"', async () => {
+    render(<ComparePage />)
+
+    // 1. overBudget banner
+    const huge = new File(['x'], 'huge.pdf', { type: 'application/pdf' })
+    Object.defineProperty(huge, 'size', { value: 20 * 1024 * 1024 })
+    const huge2 = new File(['x'], 'huge2.pdf', { type: 'application/pdf' })
+    Object.defineProperty(huge2, 'size', { value: 20 * 1024 * 1024 })
+    selectFileAt(0, huge)
+    selectFileAt(1, huge2)
+
+    const budgetAlert = await screen.findByRole('alert')
+    expect(budgetAlert).toHaveTextContent(/over the \d+ MB limit/)
+    expect(budgetAlert.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+
+    // 2. request error banner
+    mocks.submitJob.mockRejectedValueOnce(new Error('network'))
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    const errorAlert = await screen.findByRole('alert')
+    expect(errorAlert).toHaveTextContent(/Could not reach the server/)
+    expect(errorAlert.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+
+    // 3 & 4. recommendedVisual + jobNotice banners
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint.includes('/compare/visual')) {
+        return Promise.resolve(imageResponse('5.00'))
+      }
+      return Promise.resolve(
+        jsonResponse({
+          ...textBody,
+          recommended_mode: 'visual',
+          truncated: true,
+          summary: { ...textBody.summary, inserted_pages: 0 },
+          pairs: [textBody.pairs[1]],
+        }),
+      )
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Compare PDFs/ }))
+
+    await waitFor(() => {
+      const alerts = screen.getAllByRole('alert')
+      expect(alerts).toHaveLength(2)
+      expect(alerts[0]).toHaveTextContent(/Scanned PDF detected — switched to Visual Diff/)
+      expect(alerts[1]).toHaveTextContent(/Some change highlights were omitted/)
+      for (const alert of alerts) {
+        expect(alert.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+      }
+    })
+  })
+
+  it('uses flex min-h-0 scrollports instead of fixed viewport max-h caps across modes', async () => {
+    const { container } = render(<ComparePage />)
+
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    await screen.findByText('+2 added')
+    await screen.findAllByTestId('page-0')
+
+    // Text Diff mode: scroller fills remaining flex height without fixed max-h-[68vh]
+    expect(container.querySelector('.max-h-\\[68vh\\]')).toBeNull()
+    const textScroller = container.querySelector('.min-h-0.flex-1.overflow-y-auto')
+    expect(textScroller).not.toBeNull()
+
+    // Visual Diff mode: image pane fills remaining flex height without fixed max-h-[66vh]
+    fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
+    await screen.findByText('4.12% changed')
+    expect(container.querySelector('.max-h-\\[66vh\\]')).toBeNull()
+    const visualScroller = container.querySelector('.min-h-0.flex-1.overflow-auto')
+    expect(visualScroller).not.toBeNull()
+
+    // Slider mode: wrapper owns min-h-0 flex-1 overflow-y-auto
+    fireEvent.click(screen.getByRole('button', { name: /Slider/ }))
+    const slider = await screen.findByTestId('pdf-slider')
+    expect(slider.parentElement).toHaveClass('min-h-0', 'flex-1', 'overflow-y-auto')
+  })
 })

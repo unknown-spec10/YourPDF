@@ -4,7 +4,6 @@ import { usePathname, useRouter } from 'next/navigation'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Accept } from 'react-dropzone'
-import { motion, AnimatePresence } from 'framer-motion'
 import {
   AlertTriangle,
   Check,
@@ -609,17 +608,13 @@ export default function ToolShell({
     <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={isActive}>
       <LiveStatusRegion politeness="polite" message={politeStatusMessage} />
       <div ref={shellRef} className="min-w-0">
-        <AnimatePresence mode="wait">
         {!isActive && !isDone && !isError && !isSubmitting && (
-          <motion.div
+          <div
             key="dropzone"
             ref={dropzoneRef}
             tabIndex={-1}
             role="region"
             aria-label={`${title} upload`}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
             className="flex flex-col gap-3 min-w-0 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
             <DropZone
@@ -650,16 +645,13 @@ export default function ToolShell({
             ) : (
               dropzoneHint && <p className="text-center text-xs text-muted">{dropzoneHint}</p>
             )}
-          </motion.div>
+          </div>
         )}
 
         {batchMode && (
-          <motion.div
+          <div
             key="batch-workspace"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            className="flex min-w-0 flex-col gap-4"
+            className="animate-panel-enter flex min-w-0 flex-col gap-4"
           >
             <BatchWorkspace
               batchJob={batchJob}
@@ -674,20 +666,17 @@ export default function ToolShell({
               onChainItem={(item, href) => void chainBatchItem(item, href)}
               onClear={reset}
             />
-          </motion.div>
+          </div>
         )}
 
         {isWorkspace && (
-          <motion.div
+          <div
             key="file-selected"
             ref={workspaceRef}
             tabIndex={-1}
             role="region"
             aria-label={`${title} workspace`}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            className="flex flex-col gap-4 sm:gap-5 min-w-0 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            className={`${editorMode ? '' : 'animate-panel-enter '}flex flex-col gap-4 sm:gap-5 min-w-0 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent`}
           >
             {/* Selected file(s) */}
             {!editorMode && (
@@ -831,15 +820,13 @@ export default function ToolShell({
               )}
             </div>
             )}
-          </motion.div>
+          </div>
         )}
 
         {!batchMode && (isSubmitting || (isDone && (doneContent || downloadUrl))) && (
-          <motion.div
+          <div
             key="processing-state"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="flex flex-col items-center py-6 text-center min-w-0"
+            className="animate-panel-enter flex flex-col items-center py-6 text-center min-w-0"
           >
             {isSubmitting && (
               <div className="w-full max-w-md min-w-0">
@@ -1002,9 +989,8 @@ export default function ToolShell({
               </div>
             )}
 
-          </motion.div>
+          </div>
         )}
-      </AnimatePresence>
 
         {/* Persistent assertive live region owns the error title + detail directly so the actual
             error is announced once without duplicating text in a hidden mirror region. */}

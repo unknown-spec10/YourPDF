@@ -5,7 +5,6 @@ import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { Sun, Moon, Menu, X, ShieldCheck, ArrowLeftRight, ChevronDown } from 'lucide-react'
-import { motion, AnimatePresence } from 'framer-motion'
 import { useAppStore } from '@/lib/store'
 import { IAP_ENABLED, buildSwitchAccountHref } from '@/lib/iap'
 import type { SuiteId } from './NavbarToolsMenu'
@@ -56,6 +55,7 @@ export default function Navbar() {
   const { theme, toggleTheme, setTheme } = useAppStore()
   const [mounted, setMounted] = useState(false)
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
+  const [hasOpenedMobileMenu, setHasOpenedMobileMenu] = useState(false)
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false)
   const [expandedMobileSuite, setExpandedMobileSuite] = useState<SuiteId | null>(null)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
@@ -206,30 +206,23 @@ export default function Navbar() {
               />
             </button>
             {isToolsActive && (
-              <motion.div
-                layoutId="navbarActiveIndicator"
-                className="pointer-events-none absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent"
-                transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent transition-opacity duration-150 motion-reduce:transition-none"
               />
             )}
 
-            <AnimatePresence>
-              {isToolsMenuOpen && (
-                <motion.div
-                  id="desktop-tools-menu"
-                  initial={{ opacity: 0, y: 6, x: '-50%' }}
-                  animate={{ opacity: 1, y: 0, x: '-50%' }}
-                  exit={{ opacity: 0, y: 6, x: '-50%' }}
-                  transition={{ duration: 0.15, ease: 'easeOut' }}
-                  className="absolute top-full left-1/2 mt-2.5 w-[min(46rem,calc(100vw-2.5rem))] rounded-2xl border border-border bg-surface p-4 shadow-lg"
-                >
-                  <DesktopToolsMenu
-                    normalizedPathname={normalizedPathname}
-                    onSelect={() => setIsToolsMenuOpen(false)}
-                  />
-                </motion.div>
-              )}
-            </AnimatePresence>
+            {isToolsMenuOpen && (
+              <div
+                id="desktop-tools-menu"
+                className="animate-panel-enter absolute top-full left-1/2 mt-2.5 w-[min(46rem,calc(100vw-2.5rem))] -translate-x-1/2 rounded-2xl border border-border bg-surface p-4 shadow-lg"
+              >
+                <DesktopToolsMenu
+                  normalizedPathname={normalizedPathname}
+                  onSelect={() => setIsToolsMenuOpen(false)}
+                />
+              </div>
+            )}
           </div>
 
           <Link
@@ -241,10 +234,9 @@ export default function Navbar() {
           >
             <span>Workflows</span>
             {isWorkflowsActive && (
-              <motion.div
-                layoutId="navbarActiveIndicator"
-                className="absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent"
-                transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent transition-opacity duration-150 motion-reduce:transition-none"
               />
             )}
           </Link>
@@ -258,10 +250,9 @@ export default function Navbar() {
           >
             <span>How It Works</span>
             {isHowItWorksActive && (
-              <motion.div
-                layoutId="navbarActiveIndicator"
-                className="absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent"
-                transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent transition-opacity duration-150 motion-reduce:transition-none"
               />
             )}
           </Link>
@@ -327,7 +318,12 @@ export default function Navbar() {
           <button
             ref={menuButtonRef}
             type="button"
-            onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+            onClick={() => {
+              setIsMobileMenuOpen((open) => {
+                if (!open) setHasOpenedMobileMenu(true)
+                return !open
+              })
+            }}
             className="flex h-9 w-9 items-center justify-center rounded-lg text-muted transition-colors duration-150 hover:bg-surface-2 hover:text-foreground cursor-pointer md:hidden"
             aria-label="Toggle mobile menu"
             aria-expanded={isMobileMenuOpen}
@@ -343,16 +339,18 @@ export default function Navbar() {
       </div>
 
       {/* Mobile Menu Dropdown */}
-      <AnimatePresence>
-        {isMobileMenuOpen && (
-          <motion.div
-            id="mobile-nav-panel"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.18, ease: 'easeInOut' }}
-            className="overflow-hidden border-t border-border/70 bg-background/95 backdrop-blur-xl md:hidden"
-          >
+      <div
+        id={isMobileMenuOpen ? 'mobile-nav-panel' : undefined}
+        aria-hidden={!isMobileMenuOpen}
+        inert={!isMobileMenuOpen ? true : undefined}
+        className={`grid overflow-hidden transition-[grid-template-rows,opacity,visibility] duration-200 ease-in-out motion-reduce:transition-none md:hidden ${
+          isMobileMenuOpen
+            ? 'visible grid-rows-[1fr] border-t border-border/70 bg-background/95 opacity-100 backdrop-blur-xl'
+            : 'pointer-events-none invisible grid-rows-[0fr] opacity-0'
+        }`}
+      >
+        <div className="min-h-0 overflow-hidden">
+          {hasOpenedMobileMenu && (
             <nav className="flex max-h-[calc(100dvh-4rem)] flex-col gap-1 overflow-y-auto px-5 py-4 text-[15px] font-medium" aria-label="Mobile">
               <Link
                 href="/tools"
@@ -420,9 +418,9 @@ export default function Navbar() {
                 </a>
               )}
             </nav>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          )}
+        </div>
+      </div>
     </header>
   )
 }

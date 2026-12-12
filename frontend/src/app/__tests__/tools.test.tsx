@@ -27,15 +27,6 @@ vi.mock('next/link', () => ({
   ),
 }))
 
-vi.mock('framer-motion', () => ({
-  AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  motion: {
-    div: ({ children, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-      <div {...props}>{children}</div>
-    ),
-  },
-}))
-
 describe('ToolsPage', () => {
   it('renders All ahead of PDF, Image, and Office tabs with PDF selected by default', () => {
     render(<ToolsPage />)

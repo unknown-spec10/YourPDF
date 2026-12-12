@@ -418,6 +418,74 @@ dialog.pdf-lightbox::backdrop {
   }
 }
 
+/* Lightweight panel and disclosure transitions. */
+@keyframes panel-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes panel-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes panel-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes disclosure-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-panel-enter {
+  animation: panel-enter 180ms ease-out both;
+}
+
+.animate-panel-fade {
+  animation: panel-fade 160ms ease-out both;
+}
+
+.animate-panel-scale-in {
+  animation: panel-scale-in 160ms ease-out both;
+}
+
+.animate-disclosure-enter {
+  animation: disclosure-enter 160ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-panel-enter,
+  .animate-panel-fade,
+  .animate-panel-scale-in,
+  .animate-disclosure-enter {
+    animation: none;
+  }
+}
+
 /* --- Indeterminate spinner on a native <progress> -------------------------------------
    A job is one synchronous POST with no progress channel, so it is always indeterminate: the
    element carries the semantics and the styles replace the UA bar with a ring. */

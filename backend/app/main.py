@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import hmac
 
-from app.routers import health_router, image_router, office_router, pdf_router, system_router
+from app.routers import health_router, image_router, office_router, pdf_router
 from app.config import settings
 from app.errors import DomainError
 from app.logging_setup import configure_logging
@@ -65,11 +65,9 @@ app.include_router(health_router)
 app.include_router(pdf_router, prefix="/api")
 app.include_router(image_router, prefix="/api")
 app.include_router(office_router, prefix="/api")
-app.include_router(system_router, prefix="/api")
 app.include_router(pdf_router, prefix="/api/v1")
 app.include_router(image_router, prefix="/api/v1")
 app.include_router(office_router, prefix="/api/v1")
-app.include_router(system_router, prefix="/api/v1")
 
 
 @app.exception_handler(DomainError)

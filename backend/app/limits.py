@@ -13,10 +13,11 @@ task still produces the right status code instead of a generic 500.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from app.config import settings
-from app.errors import DomainError
+from app.errors import DomainError, InvalidRequest
 
 # The editor-text cap for markdown-to-pdf / html-to-pdf. It is deliberately *fixed*, not a
 # setting: 5 MB of Markdown is already far past what the renderer accepts in reasonable time,
@@ -51,6 +52,12 @@ MAX_GATE_DECODE_PIXELS = MAX_IMAGE_DIMENSION * MAX_IMAGE_DIMENSION
 MAX_ENHANCE_PIXELS = 16_000_000
 MAX_SCANNED_PAGES = 40
 
+# Per-page rasterization pixel cap for pdf-to-images and office-to-images. Matches
+# MAX_VISUAL_PIXELS in visual diff: A4 (8.7 MP), Letter (8.4 MP), and Legal (10.7 MP) at
+# 300 DPI fit comfortably under 25 MP, while crafted huge MediaBox/CropBox pages are
+# rejected before Poppler allocates multi-GB buffers.
+MAX_RENDER_PAGE_PIXELS = 25_000_000
+
 
 def validate_enhance_pixels(
     width: int, height: int, *, max_pixels: int = MAX_ENHANCE_PIXELS
@@ -62,6 +69,74 @@ def validate_enhance_pixels(
             f"This page would render {pixels:,} pixels for scan cleanup, but the limit is "
             f"{max_pixels:,}. Reduce its size or use a lower DPI."
         )
+
+
+def validate_render_page_pixels(
+    width_pt: float,
+    height_pt: float,
+    dpi: int,
+    *,
+    page_number: int | None = None,
+    max_pixels: int = MAX_RENDER_PAGE_PIXELS,
+) -> None:
+    """Reject a page before rasterization when its rendered pixel count exceeds the budget."""
+    try:
+        dpi_int = max(0, int(dpi))
+        raw_width = float(width_pt)
+        raw_height = float(height_pt)
+    except (TypeError, ValueError) as exc:
+        raise InvalidRequest("This page has invalid dimensions and was refused.") from exc
+    # Check finiteness on the raw values: max(0.0, nan) would silently sanitize NaN to 0.
+    if not (math.isfinite(raw_width) and math.isfinite(raw_height)):
+        raise InvalidRequest("This page has invalid dimensions and was refused.")
+    width_px = max(0.0, raw_width) / 72.0 * dpi_int
+    height_px = max(0.0, raw_height) / 72.0 * dpi_int
+    rendered_pixels = width_px * height_px
+    if max_pixels > 0 and rendered_pixels > max_pixels:
+        pixels = int(round(rendered_pixels))
+        subject = f"Page {page_number}" if page_number is not None else "This page"
+        raise RenderBudgetExceeded(
+            f"{subject} would render {pixels:,} pixels at {dpi} DPI, but the limit is "
+            f"{max_pixels:,} pixels per page. Lower the DPI or reduce the page dimensions."
+        )
+
+
+def validate_pdf_page_pixels(
+    page: Any,
+    dpi: int,
+    *,
+    page_number: int | None = None,
+    max_pixels: int = MAX_RENDER_PAGE_PIXELS,
+) -> None:
+    """Validate a pypdf page using max(mediabox, cropbox) dimensions in points."""
+    widths: list[float] = []
+    heights: list[float] = []
+    try:
+        for box_attr in ("mediabox", "cropbox"):
+            box = getattr(page, box_attr, None)
+            if box is not None:
+                width = abs(float(box.width))
+                height = abs(float(box.height))
+                if not (math.isfinite(width) and math.isfinite(height)):
+                    raise ValueError("non-finite page box dimension")
+                widths.append(width)
+                heights.append(height)
+        user_unit = max(1.0, abs(float(getattr(page, "user_unit", 1.0) or 1.0)))
+        if not math.isfinite(user_unit):
+            raise ValueError("non-finite user_unit")
+    except (TypeError, ValueError, AttributeError) as exc:
+        # A crafted non-numeric/non-finite box or /UserUnit is bad input (400),
+        # not a server error: never let the conversion escape as a bare 500.
+        raise InvalidRequest("This PDF has invalid page dimensions and was refused.") from exc
+    width_pt = (max(widths) if widths else 0.0) * user_unit
+    height_pt = (max(heights) if heights else 0.0) * user_unit
+    validate_render_page_pixels(
+        width_pt,
+        height_pt,
+        dpi,
+        page_number=page_number,
+        max_pixels=max_pixels,
+    )
 
 # Target-size compression: the UI offers quick chips and a custom field; this is the accepted
 # range. Upper bound is below the 30 MB upload cap so the target is always meaningful.
@@ -80,9 +155,10 @@ MAX_OFFICE_ENTRIES = 4_096
 # ~200 KB form field could name 100,000 organize outputs (a 49 MB answer from a 2 KB PDF) or a
 # merge plan with unbounded blocks. Page selections are capped by the source-page limit (see
 # source_page_cap and parse_page_selection); a merge plan gets its own block and output-page
-# budgets.
+# budgets. Raw page-spec strings are also length-capped upfront before splitting.
 MAX_MERGE_PLAN_BLOCKS = 200
 MAX_MERGE_PLAN_PAGES = 3_000
+MAX_PAGES_SPEC_CHARS = 16_384
 
 
 def source_page_cap() -> int:

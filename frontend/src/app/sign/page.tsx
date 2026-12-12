@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { RenderTask } from 'pdfjs-dist'
-import { motion } from 'framer-motion'
 import {
   PenLine,
   AlertTriangle,
@@ -15,6 +14,8 @@ import {
   Upload,
   Check,
   CalendarDays,
+  Trash2,
+  X,
 } from 'lucide-react'
 import FilePickerButton from '@/components/FilePickerButton'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
@@ -26,8 +27,27 @@ import { pdfPageCount, submitJob, API_URL, resolveApiPath, apiKeyHeaders } from 
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import {
+  AssetKind,
+  DEFAULT_INK_COLOR,
+  FieldType,
+  INK_COLORS,
+  InkColorHex,
+  MAX_PLACEMENTS,
+  MAX_SAVED_ASSETS,
+  MAX_TEXT_LENGTH,
+  SavedAsset,
+  SignField,
+  buildSignFormData,
+  clearLegacySignature,
+  createId,
+  loadSavedLibrary,
+  readLegacySignature,
+  repeatFieldOnPages,
+  saveSavedLibrary,
+  tintImageDataUrl,
+} from '@/lib/sign'
 
-const STORAGE_KEY = 'yourpdf.signature'
 const SCALE = 3 // studio canvases render at 3x CSS resolution
 const TRIM_PAD = 8 * SCALE // 8 CSS px of breathing room around trimmed ink
 const DRAW_W = 480
@@ -47,16 +67,15 @@ const TYPE_FONTS = [
 
 const TYPE_SIZES = [44, 60, 80] // CSS px at 1x, 3 steps
 
-const DATE_SIZE_MAP = { S: 9, M: 12, L: 16 } as const
-type DateSize = keyof typeof DATE_SIZE_MAP
-type DatePosition = 'below' | 'above'
+const FIELD_LABELS: Record<FieldType, string> = {
+  signature: 'Signature',
+  initials: 'Initials',
+  date: 'Date',
+  text: 'Text',
+  checkmark: 'Checkmark',
+}
 
 type StudioTab = 'draw' | 'type' | 'upload'
-
-interface PlacedSignature {
-  dataUrl: string
-  aspect: number // width / height
-}
 
 /* ---------------------------------- utils --------------------------------- */
 
@@ -104,15 +123,6 @@ function trimmedDataURL(src: HTMLCanvasElement, pad = TRIM_PAD): string | null {
   return out.toDataURL('image/png')
 }
 
-function dataURLToBlob(dataUrl: string): Blob {
-  const [head, b64] = dataUrl.split(',')
-  const mime = /data:(.*?);/.exec(head)?.[1] ?? 'image/png'
-  const bin = atob(b64)
-  const bytes = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-  return new Blob([bytes], { type: mime })
-}
-
 function decodeImageSize(dataUrl: string): Promise<{ w: number; h: number }> {
   return new Promise((resolve, reject) => {
     const img = new Image()
@@ -122,6 +132,44 @@ function decodeImageSize(dataUrl: string): Promise<{ w: number; h: number }> {
   })
 }
 
+/* ----------------------------- Ink Swatches ------------------------------- */
+
+function InkSwatches({
+  value,
+  onChange,
+  size = 'md',
+}: {
+  value: InkColorHex
+  onChange: (hex: InkColorHex) => void
+  size?: 'sm' | 'md'
+}) {
+  const dim = size === 'sm' ? 'h-5 w-5' : 'h-6 w-6'
+  return (
+    <div className="flex items-center gap-2.5" role="radiogroup" aria-label="Ink color">
+      {INK_COLORS.map((swatch) => {
+        const selected = value === swatch.hex
+        return (
+          <button
+            key={swatch.id}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            aria-label={swatch.label}
+            title={swatch.label}
+            onClick={() => onChange(swatch.hex)}
+            className={`${dim} rounded-full transition-transform hover:scale-105 cursor-pointer ${
+              selected
+                ? 'ring-2 ring-accent ring-offset-2 ring-offset-surface'
+                : 'border border-foreground/20'
+            }`}
+            style={{ backgroundColor: swatch.hex }}
+          />
+        )
+      })}
+    </div>
+  )
+}
+
 /* ------------------------------- Draw studio ------------------------------ */
 
 interface Stroke {
@@ -129,13 +177,18 @@ interface Stroke {
   w: number // internal px
 }
 
-function paintStrokes(canvas: HTMLCanvasElement, strokes: Stroke[], active: Stroke | null) {
+function paintStrokes(
+  canvas: HTMLCanvasElement,
+  strokes: Stroke[],
+  active: Stroke | null,
+  inkColor: InkColorHex,
+) {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   ctx.clearRect(0, 0, canvas.width, canvas.height)
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
-  ctx.strokeStyle = '#000000'
+  ctx.strokeStyle = inkColor
   const all = active ? [...strokes, active] : strokes
   for (const s of all) {
     const p = s.pts
@@ -144,7 +197,7 @@ function paintStrokes(canvas: HTMLCanvasElement, strokes: Stroke[], active: Stro
     ctx.beginPath()
     if (p.length === 1) {
       ctx.arc(p[0].x, p[0].y, s.w / 2, 0, Math.PI * 2)
-      ctx.fillStyle = '#000000'
+      ctx.fillStyle = inkColor
       ctx.fill()
       continue
     }
@@ -160,13 +213,29 @@ function paintStrokes(canvas: HTMLCanvasElement, strokes: Stroke[], active: Stro
   }
 }
 
-function DrawStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
+function DrawStudio({
+  kind,
+  color,
+  onColorChange,
+  onUse,
+}: {
+  kind: AssetKind
+  color: InkColorHex
+  onColorChange: (hex: InkColorHex) => void
+  onUse: (dataUrl: string, label: string, color: InkColorHex) => void
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const strokesRef = useRef<Stroke[]>([])
   const activeRef = useRef<Stroke | null>(null)
   const drawingRef = useRef(false)
   const [brush, setBrush] = useState(3.5)
   const [strokeCount, setStrokeCount] = useState(0)
+  const [label, setLabel] = useState('')
+
+  useEffect(() => {
+    const c = canvasRef.current
+    if (c) paintStrokes(c, strokesRef.current, activeRef.current, color)
+  }, [color])
 
   const pos = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const c = canvasRef.current
@@ -178,9 +247,9 @@ function DrawStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
     }
   }
 
-  const redraw = () => {
+  const redraw = (ink: InkColorHex = color) => {
     const c = canvasRef.current
-    if (c) paintStrokes(c, strokesRef.current, activeRef.current)
+    if (c) paintStrokes(c, strokesRef.current, activeRef.current, ink)
   }
 
   const handleDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -226,11 +295,11 @@ function DrawStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
     const c = canvasRef.current
     if (!c) return
     const url = trimmedDataURL(c)
-    if (url) onUse(url)
+    if (url) onUse(url, label.trim() || (kind === 'initials' ? 'Initials' : 'Signature'), color)
   }
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-2.5">
       <div className="rounded-xl border border-border overflow-hidden" style={CHECKERBOARD}>
         <canvas
           ref={canvasRef}
@@ -242,54 +311,64 @@ function DrawStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
           onPointerCancel={endStroke}
           className="block h-auto w-full cursor-crosshair touch-none select-none"
           style={{ aspectRatio: `${DRAW_W} / ${DRAW_H}` }}
-          aria-label="Draw your signature"
+          aria-label={kind === 'initials' ? 'Draw your initials' : 'Draw your signature'}
         />
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[11px] font-bold uppercase tracking-wide text-muted">Pen</span>
-        {[2, 3.5, 5].map((w) => (
-          <button
-            key={w}
-            type="button"
-            onClick={() => setBrush(w)}
-            aria-pressed={brush === w}
-            className={`flex h-8 w-8 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
-              brush === w ? 'border-accent bg-accent-subtle' : 'border-border bg-surface hover:bg-surface-2'
-            }`}
-            title={`${w} px pen`}
-          >
-            <span className="rounded-full bg-foreground" style={{ width: w * 2, height: w * 2 }} />
-          </button>
-        ))}
-        <div className="ml-auto flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={handleUndo}
-            disabled={strokeCount === 0}
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-2 disabled:opacity-40 cursor-pointer transition-colors"
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-            <span>Undo</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleClear}
-            disabled={strokeCount === 0}
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-2 disabled:opacity-40 cursor-pointer transition-colors"
-          >
-            <Eraser className="h-3.5 w-3.5" />
-            <span>Clear</span>
-          </button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <InkSwatches value={color} onChange={onColorChange} size="sm" />
+        <div className="flex items-center gap-1">
+          {[2, 3.5, 5].map((w) => (
+            <button
+              key={w}
+              type="button"
+              onClick={() => setBrush(w)}
+              aria-pressed={brush === w}
+              className={`flex h-7 w-7 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                brush === w ? 'border-accent bg-accent-subtle' : 'border-border bg-surface hover:bg-surface-2'
+              }`}
+              title={`${w} px pen`}
+            >
+              <span className="rounded-full bg-foreground" style={{ width: w * 1.8, height: w * 1.8 }} />
+            </button>
+          ))}
         </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <input
+          type="text"
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          placeholder={kind === 'initials' ? 'Label (e.g. AM)' : 'Label (e.g. Alex Morgan)'}
+          maxLength={40}
+          className="h-9 flex-1 min-w-0 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground placeholder:text-muted/70 focus:border-accent focus:outline-none"
+        />
+        <button
+          type="button"
+          onClick={handleUndo}
+          disabled={strokeCount === 0}
+          aria-label="Undo stroke"
+          className="inline-flex h-9 items-center gap-1 rounded-lg border border-border px-2 text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-2 disabled:opacity-40 cursor-pointer transition-colors"
+        >
+          <Undo2 className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={handleClear}
+          disabled={strokeCount === 0}
+          aria-label="Clear canvas"
+          className="inline-flex h-9 items-center gap-1 rounded-lg border border-border px-2 text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-2 disabled:opacity-40 cursor-pointer transition-colors"
+        >
+          <Eraser className="h-3.5 w-3.5" />
+        </button>
       </div>
       <button
         type="button"
         onClick={handleUse}
         disabled={strokeCount === 0}
-        className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-accent text-sm font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+        className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-accent text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
       >
-        <Check className="h-4 w-4" />
-        <span>Use signature</span>
+        <Check className="h-3.5 w-3.5" />
+        <span>Save {kind === 'initials' ? 'initials' : 'signature'}</span>
       </button>
     </div>
   )
@@ -297,7 +376,17 @@ function DrawStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
 
 /* ------------------------------- Type studio ------------------------------ */
 
-function TypeStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
+function TypeStudio({
+  kind,
+  color,
+  onColorChange,
+  onUse,
+}: {
+  kind: AssetKind
+  color: InkColorHex
+  onColorChange: (hex: InkColorHex) => void
+  onUse: (dataUrl: string, label: string, color: InkColorHex) => void
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [name, setName] = useState('')
   const [fontId, setFontId] = useState<string>(TYPE_FONTS[0].id)
@@ -316,74 +405,75 @@ function TypeStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
         await document.fonts.load(`${TYPE_SIZES[sizeIdx] * SCALE}px ${font.family}`)
         await document.fonts.ready
       } catch {
-        // fall back to the CSS cursive stack on failure
+        // fall back to CSS cursive stack
       }
       if (cancelled) return
       ctx.clearRect(0, 0, c.width, c.height)
-      ctx.fillStyle = '#000000'
+      ctx.fillStyle = color
       ctx.font = `${TYPE_SIZES[sizeIdx] * SCALE}px ${font.family}`
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
-      const label = name.trim() || 'Your Name'
+      const label = name.trim() || (kind === 'initials' ? 'AM' : 'Your Name')
       ctx.fillText(label, c.width / 2, c.height / 2 + 4 * SCALE, c.width - 32 * SCALE)
     }
-    render()
+    void render()
     return () => {
       cancelled = true
     }
-  }, [name, font, sizeIdx])
+  }, [name, font, sizeIdx, color, kind])
 
   const handleUse = () => {
-    if (!name.trim()) return
+    const trimmed = name.trim()
+    if (!trimmed) return
     const c = canvasRef.current
     if (!c) return
     const url = trimmedDataURL(c)
-    if (url) onUse(url)
+    if (url) onUse(url, trimmed, color)
   }
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-2.5">
       <input
         type="text"
         value={name}
         onChange={(e) => setName(e.target.value)}
-        placeholder="Type your full name"
-        maxLength={60}
-        className="h-11 w-full rounded-lg border border-border bg-surface px-3.5 text-sm text-foreground placeholder:text-muted/70 focus:border-accent focus:outline-none transition-colors"
+        placeholder={kind === 'initials' ? 'Type your initials (e.g. AM)' : 'Type your full name'}
+        maxLength={kind === 'initials' ? 12 : 60}
+        className="h-9 w-full rounded-lg border border-border bg-surface px-3 text-xs text-foreground placeholder:text-muted/70 focus:border-accent focus:outline-none transition-colors"
       />
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-3 gap-1.5">
         {TYPE_FONTS.map((f) => (
           <button
             key={f.id}
             type="button"
             onClick={() => setFontId(f.id)}
             aria-pressed={fontId === f.id}
-            className={`flex flex-col items-center gap-0.5 rounded-xl border px-2 py-2 transition-colors cursor-pointer ${
+            className={`flex flex-col items-center gap-0.5 rounded-lg border px-1.5 py-1.5 transition-colors cursor-pointer ${
               fontId === f.id ? 'border-accent bg-accent-subtle' : 'border-border bg-surface hover:bg-surface-2'
             }`}
           >
-            <span className="text-xl leading-tight text-foreground" style={{ fontFamily: f.family }}>
+            <span className="text-base leading-tight text-foreground" style={{ fontFamily: f.family }}>
               {f.sample}
             </span>
-            <span className="text-[11px] font-semibold text-muted">{f.label}</span>
+            <span className="text-[10px] font-semibold text-muted">{f.label}</span>
           </button>
         ))}
       </div>
-      <div className="flex items-center gap-3">
-        <span className="shrink-0 text-[11px] font-bold uppercase tracking-wide text-muted">Size</span>
-        <input
-          type="range"
-          min={0}
-          max={2}
-          step={1}
-          value={sizeIdx}
-          onChange={(e) => setSizeIdx(Number(e.target.value))}
-          aria-label="Signature text size"
-          className="w-full min-w-0 accent-[var(--accent)] cursor-pointer"
-        />
-        <span className="shrink-0 font-mono text-xs tabular-nums text-muted">
-          {sizeIdx === 0 ? 'Small' : sizeIdx === 1 ? 'Medium' : 'Large'}
-        </span>
+      <div className="flex items-center justify-between gap-2">
+        <InkSwatches value={color} onChange={onColorChange} size="sm" />
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] font-bold uppercase tracking-wide text-muted">Size</span>
+          <input
+            type="range"
+            min={0}
+            max={2}
+            step={1}
+            value={sizeIdx}
+            onChange={(e) => setSizeIdx(Number(e.target.value))}
+            aria-label="Signature text size"
+            className="w-16 accent-[var(--accent)] cursor-pointer"
+          />
+        </div>
       </div>
       <div className="rounded-xl border border-border overflow-hidden" style={CHECKERBOARD}>
         <canvas
@@ -399,10 +489,10 @@ function TypeStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
         type="button"
         onClick={handleUse}
         disabled={!name.trim()}
-        className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-accent text-sm font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+        className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-accent text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
       >
-        <Check className="h-4 w-4" />
-        <span>Use signature</span>
+        <Check className="h-3.5 w-3.5" />
+        <span>Save {kind === 'initials' ? 'initials' : 'signature'}</span>
       </button>
     </div>
   )
@@ -410,9 +500,18 @@ function TypeStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
 
 /* ------------------------------ Upload studio ----------------------------- */
 
-function UploadStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
+function UploadStudio({
+  kind,
+  color,
+  onUse,
+}: {
+  kind: AssetKind
+  color: InkColorHex
+  onUse: (dataUrl: string, label: string, color: InkColorHex) => void
+}) {
   const [preview, setPreview] = useState<string | null>(null)
   const [removeWhite, setRemoveWhite] = useState(true)
+  const [label, setLabel] = useState('')
   const [error, setError] = useState<string | null>(null)
   const sourceRef = useRef<HTMLImageElement | null>(null)
 
@@ -450,8 +549,9 @@ function UploadStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
       setError('Signature image must be 5 MB or smaller.')
       return
     }
-    // Deliberately not useObjectUrl: this URL exists only until the image loads and is
-    // revoked in both onload and onerror below - it is not a mounted preview.
+    if (!label) {
+      setLabel(f.name.replace(/\.[^.]+$/, '').slice(0, 40))
+    }
     const url = URL.createObjectURL(f)
     const img = new Image()
     img.onload = () => {
@@ -472,48 +572,48 @@ function UploadStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
   }
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-2.5">
       <FilePickerButton
         accept="image/png,image/jpeg,.png,.jpg,.jpeg"
-        className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-surface text-sm font-semibold text-muted hover:text-foreground hover:border-accent/60 transition-colors"
+        className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-surface text-xs font-semibold text-muted hover:text-foreground hover:border-accent/60 transition-colors"
         onFilesSelected={(next) => handleFile(next[0])}
       >
-        <Upload className="h-4 w-4" aria-hidden="true" />
+        <Upload className="h-3.5 w-3.5" aria-hidden="true" />
         <span>{preview ? 'Choose a different image' : 'Choose PNG or JPG (max 5 MB)'}</span>
       </FilePickerButton>
       {error && <p className="text-xs text-danger leading-relaxed">{error}</p>}
       {preview && (
-        <div className="rounded-xl border border-border p-4 overflow-hidden" style={CHECKERBOARD}>
+        <div className="rounded-xl border border-border p-3 overflow-hidden" style={CHECKERBOARD}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={preview} alt="Signature preview" className="mx-auto block max-h-40 w-auto" />
+          <img src={preview} alt="Signature preview" className="mx-auto block max-h-28 w-auto" />
         </div>
       )}
-      <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-background px-3 py-2.5">
-        <span className="text-[13px] font-medium">Remove white background</span>
+      <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border bg-background px-2.5 py-2">
+        <span className="text-xs font-medium">Remove white background</span>
         <button
           type="button"
           role="switch"
           aria-checked={removeWhite}
           onClick={() => toggleWhite(!removeWhite)}
-          className={`relative h-6 w-11 shrink-0 rounded-full transition-colors cursor-pointer ${
+          className={`relative h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
             removeWhite ? 'bg-accent' : 'bg-surface-2 ring-1 ring-border'
           }`}
         >
           <span
-            className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${
-              removeWhite ? 'left-[22px]' : 'left-0.5'
+            className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${
+              removeWhite ? 'left-[18px]' : 'left-0.5'
             }`}
           />
         </button>
       </label>
       <button
         type="button"
-        onClick={() => preview && onUse(preview)}
+        onClick={() => preview && onUse(preview, label.trim() || (kind === 'initials' ? 'Initials' : 'Signature'), color)}
         disabled={!preview}
-        className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-accent text-sm font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+        className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-accent text-xs font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
       >
-        <Check className="h-4 w-4" />
-        <span>Use signature</span>
+        <Check className="h-3.5 w-3.5" />
+        <span>Save {kind === 'initials' ? 'initials' : 'signature'}</span>
       </button>
     </div>
   )
@@ -523,31 +623,11 @@ function UploadStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
 
 type SignArgs = {
   file: File
-  signature: Blob
-  pages: string
-  cx: number
-  cy: number
-  width: number
-  rotation: number
-  add_date: boolean
-  date_text: string
-  date_size: number
-  date_position: DatePosition
+  fields: SignField[]
 }
 
-const signSubmitter = ({ file, signature, pages, cx, cy, width, rotation, add_date, date_text, date_size, date_position }: SignArgs) => {
-  const formData = new FormData()
-  formData.append('file', file)
-  formData.append('signature', signature, 'signature.png')
-  formData.append('pages', pages)
-  formData.append('cx', String(cx))
-  formData.append('cy', String(cy))
-  formData.append('width', String(width))
-  formData.append('rotation', String(rotation))
-  formData.append('add_date', String(add_date))
-  formData.append('date_text', date_text)
-  formData.append('date_size', String(date_size))
-  formData.append('date_position', date_position)
+const signSubmitter = ({ file, fields }: SignArgs) => {
+  const formData = buildSignFormData(file, fields)
   return submitJob('/api/sign', formData)
 }
 
@@ -555,7 +635,6 @@ const signSubmitter = ({ file, signature, pages, cx, cy, width, rotation, add_da
 
 export default function SignPage() {
   const [file, setFile] = useState<File | null>(null)
-  const [pages, setPages] = useState('all')
   const [fallbackNumPages, setFallbackNumPages] = useState<number | null>(null)
   const [previewPage, setPreviewPage] = useState(1)
   const [pageAspect, setPageAspect] = useState<number | null>(null)
@@ -567,51 +646,79 @@ export default function SignPage() {
   // that Poppler handles, and placement must not be blocked for them.
   const [serverPageUrl, setServerPageUrl] = useState<string | null>(null)
 
-  const [signature, setSignature] = useState<PlacedSignature | null>(null)
-  const [studioOpen, setStudioOpen] = useState(true)
+  const [savedLibrary, setSavedLibrary] = useState<SavedAsset[]>([])
+  const [studioOpen, setStudioOpen] = useState(false)
+  const [studioKind, setStudioKind] = useState<AssetKind>('signature')
   const [studioTab, setStudioTab] = useState<StudioTab>('draw')
+  const [activeColor, setActiveColor] = useState<InkColorHex>(DEFAULT_INK_COLOR)
 
-  const [cx, setCx] = useState(70)
-  const [cy, setCy] = useState(80)
-  const [sigWidth, setSigWidth] = useState(25)
-  const [rotation, setRotation] = useState<number | ''>(0)
-  const [addDate, setAddDate] = useState(false)
-  const [dateText, setDateText] = useState('')
-  const [dateSize, setDateSize] = useState<DateSize>('M')
-  const [datePosition, setDatePosition] = useState<DatePosition>('below')
+  const [armedTool, setArmedTool] = useState<FieldType | null>('signature')
+  const [armedAssetId, setArmedAssetId] = useState<string | null>(null)
+  const [fields, setFields] = useState<SignField[]>([])
+  const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null)
+
+  const [repeatSpec, setRepeatSpec] = useState('')
+  const [repeatError, setRepeatError] = useState<string | null>(null)
+  const [repeatNotice, setRepeatNotice] = useState<string | null>(null)
+  const [formError, setFormError] = useState<string | null>(null)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
+
+  const [todayStr] = useState(() =>
+    new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+  )
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const placeRef = useRef<HTMLDivElement>(null)
-  const dragRef = useRef<{ mode: 'move' | 'resize'; startX: number; startY: number; cx: number; cy: number; width: number } | null>(null)
+  const dragRef = useRef<{
+    fieldId: string
+    mode: 'move' | 'resize'
+    startX: number
+    startY: number
+    cx: number
+    cy: number
+    width: number
+    fontSize: number
+    fieldType: FieldType
+    moved: boolean
+  } | null>(null)
 
   const { doc, pageCount: docPageCount, error: docError } = usePdfDocument(file)
   const numPages = docPageCount > 0 ? docPageCount : fallbackNumPages
   const pageError = docError || renderError
 
-  // Restore the saved signature (image data only; nothing leaves the browser).
+  // Load saved library from localStorage and automatically migrate legacy yourpdf.signature.
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY)
-      if (stored && stored.startsWith('data:image/')) {
-        decodeImageSize(stored)
-          .then(({ w, h }) => {
-            if (h > 0) {
-              setSignature({ dataUrl: stored, aspect: w / h })
-              setStudioOpen(false)
-            }
-          })
-          .catch(() => {
-            try {
-              localStorage.removeItem(STORAGE_KEY)
-            } catch {
-              // ignore
-            }
-          })
-      }
-    } catch {
-      // private mode etc: studio simply starts empty
+    const existing = loadSavedLibrary()
+    if (existing.length > 0) {
+      setSavedLibrary(existing)
+      setArmedAssetId(existing[0].id)
+      setArmedTool(existing[0].kind)
+      setStudioOpen(false)
+      return
     }
+    const legacy = readLegacySignature()
+    if (!legacy) return
+    decodeImageSize(legacy)
+      .then(({ w, h }) => {
+        if (h <= 0) return
+        const migrated: SavedAsset = {
+          id: createId('asset'),
+          kind: 'signature',
+          label: 'Saved signature',
+          dataUrl: legacy,
+          aspect: w / h,
+          color: '#111827',
+        }
+        saveSavedLibrary([migrated])
+        clearLegacySignature()
+        setSavedLibrary([migrated])
+        setArmedAssetId(migrated.id)
+        setArmedTool('signature')
+        setStudioOpen(false)
+      })
+      .catch(() => {
+        clearLegacySignature()
+      })
   }, [])
 
   // Reset preview state when the file changes.
@@ -755,163 +862,326 @@ export default function SignPage() {
     }
   }, [needsServerFallback, file, previewPage])
 
-  // Pages-spec parsing, same rules as the watermark page.
-  const getSelectedPages = (): Set<number> => {
-    const selected = new Set<number>()
-    if (!numPages) return selected
-    const trimmedAll = pages.trim()
-    if (!trimmedAll) return selected
-    if (trimmedAll.toLowerCase() === 'all') {
-      for (let i = 1; i <= numPages; i++) selected.add(i)
-      return selected
-    }
-    const parts = trimmedAll.split(',')
-    for (const part of parts) {
-      const trimmed = part.trim()
-      if (!trimmed) continue
-      if (trimmed.includes('-')) {
-        const dashIdx = trimmed.indexOf('-')
-        const startRaw = trimmed.slice(0, dashIdx).trim()
-        const endRaw = trimmed.slice(dashIdx + 1).trim()
-        const start = startRaw === '' ? 1 : parseInt(startRaw, 10)
-        const end = endRaw === '' ? numPages : parseInt(endRaw, 10)
-        if (isNaN(start) || isNaN(end)) continue
-        for (let i = Math.min(start, end); i <= Math.max(start, end); i++) {
-          if (i >= 1 && i <= numPages) selected.add(i)
-        }
-      } else {
-        const page = parseInt(trimmed, 10)
-        if (!isNaN(page) && page >= 1 && page <= numPages) selected.add(page)
-      }
-    }
-    return selected
-  }
-
-  const selectedPages = getSelectedPages()
-  const pagesTrimmed = pages.trim()
-  const isPagesAll = pagesTrimmed.toLowerCase() === 'all'
-  const pagesValid = isPagesAll || (pagesTrimmed !== '' && selectedPages.size > 0)
-
   const job = useFileJob<SignArgs>(signSubmitter)
   const { isDone, submit, reset, downloadUrl } = job
 
-  const handleUseSignature = async (dataUrl: string) => {
+  const selectedField = fields.find((f) => f.id === selectedFieldId) ?? null
+  const pageFields = fields.filter((f) => f.page === previewPage)
+
+  const handleSaveAsset = async (dataUrl: string, label: string, color: InkColorHex) => {
     try {
       const { w, h } = await decodeImageSize(dataUrl)
       if (h <= 0) return
-      setSignature({ dataUrl, aspect: w / h })
-      setStudioOpen(false)
-      try {
-        localStorage.setItem(STORAGE_KEY, dataUrl)
-      } catch {
-        // quota / private mode: signature still works for this session
+      const asset: SavedAsset = {
+        id: createId('asset'),
+        kind: studioKind,
+        label,
+        dataUrl,
+        aspect: w / h,
+        color,
       }
+      const next = [asset, ...savedLibrary].slice(0, MAX_SAVED_ASSETS)
+      setSavedLibrary(next)
+      saveSavedLibrary(next)
+      setArmedTool(studioKind)
+      setArmedAssetId(asset.id)
+      setActiveColor(color)
+      setStudioOpen(false)
     } catch {
-      // undecodable image: stay in the studio
+      // undecodable image: stay in studio
     }
   }
 
-  const [formError, setFormError] = useState<string | null>(null)
+  const handleDeleteSavedAsset = (id: string) => {
+    const next = savedLibrary.filter((a) => a.id !== id)
+    setSavedLibrary(next)
+    saveSavedLibrary(next)
+    if (armedAssetId === id) {
+      setArmedAssetId(next[0]?.id ?? null)
+    }
+  }
 
-
-  const handleSubmit = async () => {
+  const handleSelectTool = (tool: FieldType) => {
     setFormError(null)
-    if (!file || !signature) return
-    if (!pages.trim()) {
-      setFormError('Please enter pages to sign (e.g. all or 1-3, 5).')
+    if (tool === 'signature' || tool === 'initials') {
+      const matching = savedLibrary.find((a) => a.kind === tool)
+      if (matching) {
+        setArmedTool(tool)
+        setArmedAssetId(matching.id)
+        setStudioOpen(false)
+      } else {
+        setArmedTool(tool)
+        setStudioKind(tool)
+        setStudioOpen(true)
+      }
       return
     }
-    if (numPages !== null && !pagesValid) {
-      setFormError('Pages range is invalid or out of range for this file.')
+    setArmedTool(tool)
+    setStudioOpen(false)
+  }
+
+  const handleSelectSavedAsset = (asset: SavedAsset) => {
+    setArmedTool(asset.kind)
+    setArmedAssetId(asset.id)
+    setActiveColor(asset.color)
+    setStudioOpen(false)
+  }
+
+  const updateField = (id: string, patch: Partial<SignField>) => {
+    setFields((prev) => prev.map((f) => (f.id === id ? { ...f, ...patch } : f)))
+  }
+
+  const handleFieldColorChange = async (field: SignField, hex: InkColorHex) => {
+    setActiveColor(hex)
+    if ((field.type === 'signature' || field.type === 'initials') && field.dataUrl) {
+      const tinted = await tintImageDataUrl(field.dataUrl, hex)
+      updateField(field.id, { color: hex, dataUrl: tinted })
       return
     }
-    await submit({
-      file,
-      signature: dataURLToBlob(signature.dataUrl),
-      pages: pages.trim() || 'all',
+    updateField(field.id, { color: hex })
+  }
+
+  const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!placeRef.current) return
+    if (!armedTool) {
+      setSelectedFieldId(null)
+      return
+    }
+    if (fields.length >= MAX_PLACEMENTS) {
+      setFormError(`Maximum ${MAX_PLACEMENTS} fields per PDF.`)
+      return
+    }
+
+    const r = placeRef.current.getBoundingClientRect()
+    if (r.width <= 0 || r.height <= 0) return
+    const cx = clamp(((e.clientX - r.left) / r.width) * 100, 2, 98)
+    const cy = clamp(((e.clientY - r.top) / r.height) * 100, 2, 98)
+
+    if (armedTool === 'signature' || armedTool === 'initials') {
+      const asset =
+        savedLibrary.find((a) => a.id === armedAssetId && a.kind === armedTool) ??
+        savedLibrary.find((a) => a.kind === armedTool)
+      if (!asset) {
+        setStudioKind(armedTool)
+        setStudioOpen(true)
+        return
+      }
+      const newField: SignField = {
+        id: createId(armedTool),
+        type: armedTool,
+        page: previewPage,
+        cx,
+        cy,
+        width: armedTool === 'signature' ? 24 : 12,
+        fontSize: 12,
+        rotation: 0,
+        color: asset.color,
+        dataUrl: asset.dataUrl,
+        aspect: asset.aspect,
+        assetId: asset.id,
+      }
+      setFields((prev) => [...prev, newField])
+      setSelectedFieldId(newField.id)
+      setRepeatSpec('')
+      setRepeatError(null)
+      setRepeatNotice(null)
+      setFormError(null)
+      return
+    }
+
+    const newField: SignField = {
+      id: createId(armedTool),
+      type: armedTool,
+      page: previewPage,
       cx,
       cy,
-      width: sigWidth,
-      rotation: rotation === '' ? 0 : rotation,
-      add_date: addDate,
-      date_text: dateText,
-      date_size: DATE_SIZE_MAP[dateSize],
-      date_position: datePosition,
-    })
+      width: armedTool === 'checkmark' ? 3.5 : 20,
+      fontSize: 12,
+      rotation: 0,
+      color: activeColor,
+      text: armedTool === 'date' ? todayStr : armedTool === 'text' ? 'Printed Name' : undefined,
+    }
+    setFields((prev) => [...prev, newField])
+    setSelectedFieldId(newField.id)
+    setRepeatSpec('')
+    setRepeatError(null)
+    setRepeatNotice(null)
+    setFormError(null)
   }
 
-  const resetPlacement = () => {
-    setPages('all')
-    setPreviewPage(1)
-    setCx(70)
-    setCy(80)
-    setSigWidth(25)
-    setRotation(0)
-    setAddDate(false)
-    setDateText('')
-    setDateSize('M')
-    setDatePosition('below')
-    setIsPreviewOpen(false)
-  }
-
-  const handleRemoveFile = () => {
-    setFile(null)
-    setFallbackNumPages(null)
-    setPageAspect(null)
-    setRenderError(null)
-    resetPlacement()
-  }
-
-  const handleReset = () => {
-    handleRemoveFile()
-    reset()
-  }
-
-  // Signature box dragging (move) — percentages map 1:1 to backend cx/cy.
-  const handleBoxDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!placeRef.current) return
+  const handleFieldPointerDown = (e: React.PointerEvent<HTMLDivElement>, field: SignField) => {
+    e.stopPropagation()
     e.preventDefault()
+    setSelectedFieldId(field.id)
+    setRepeatError(null)
+    setRepeatNotice(null)
     e.currentTarget.setPointerCapture(e.pointerId)
-    dragRef.current = { mode: 'move', startX: e.clientX, startY: e.clientY, cx, cy, width: sigWidth }
+    dragRef.current = {
+      fieldId: field.id,
+      mode: 'move',
+      startX: e.clientX,
+      startY: e.clientY,
+      cx: field.cx,
+      cy: field.cy,
+      width: field.width,
+      fontSize: field.fontSize,
+      fieldType: field.type,
+      moved: false,
+    }
   }
 
-  const handleBoxMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleFieldPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const d = dragRef.current
     const box = placeRef.current
     if (!d || d.mode !== 'move' || !box) return
     const r = box.getBoundingClientRect()
     if (r.width <= 0 || r.height <= 0) return
-    setCx(clamp(d.cx + ((e.clientX - d.startX) / r.width) * 100, 0, 100))
-    setCy(clamp(d.cy + ((e.clientY - d.startY) / r.height) * 100, 0, 100))
+    const dx = e.clientX - d.startX
+    const dy = e.clientY - d.startY
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) d.moved = true
+    updateField(d.fieldId, {
+      cx: clamp(d.cx + (dx / r.width) * 100, 0, 100),
+      cy: clamp(d.cy + (dy / r.height) * 100, 0, 100),
+    })
   }
 
-  const handleBoxUp = () => {
-    dragRef.current = null
-  }
-
-  // Bottom-right resize handle — width% of the page, height follows aspect.
-  const handleResizeDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!placeRef.current) return
-    e.preventDefault()
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLButtonElement>, field: SignField) => {
     e.stopPropagation()
+    e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
-    dragRef.current = { mode: 'resize', startX: e.clientX, startY: e.clientY, cx, cy, width: sigWidth }
+    dragRef.current = {
+      fieldId: field.id,
+      mode: 'resize',
+      startX: e.clientX,
+      startY: e.clientY,
+      cx: field.cx,
+      cy: field.cy,
+      width: field.width,
+      fontSize: field.fontSize,
+      fieldType: field.type,
+      moved: false,
+    }
   }
 
-  const handleResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleResizePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     const d = dragRef.current
     const box = placeRef.current
     if (!d || d.mode !== 'resize' || !box) return
     const r = box.getBoundingClientRect()
     if (r.width <= 0) return
-    setSigWidth(clamp(d.width + ((e.clientX - d.startX) / r.width) * 100, 5, 90))
+    const deltaPct = ((e.clientX - d.startX) / r.width) * 100
+    if (d.fieldType === 'date' || d.fieldType === 'text') {
+      updateField(d.fieldId, { fontSize: clamp(Math.round(d.fontSize + deltaPct * 0.5), 8, 36) })
+    } else if (d.fieldType === 'checkmark') {
+      updateField(d.fieldId, { width: clamp(Number((d.width + deltaPct).toFixed(1)), 2, 15) })
+    } else {
+      updateField(d.fieldId, { width: clamp(Number((d.width + deltaPct).toFixed(1)), 6, 60) })
+    }
   }
 
-  const rotValue = rotation === '' ? 0 : rotation
-  const [previewDate] = useState(() =>
-    new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-  )
-  const todayStr = previewDate
+  const handlePointerUp = () => {
+    dragRef.current = null
+  }
+
+  // Slider keyboard pattern for the resize handle (mirrors #17): arrows step
+  // (Shift = larger), Home/End jump to min/max, PageUp/PageDown step by 10% of
+  // range. Ranges match the pointer-drag clamps per field type.
+  const handleResizeKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, field: SignField) => {
+    const isFont = field.type === 'date' || field.type === 'text'
+    const min = isFont ? 8 : field.type === 'checkmark' ? 2 : 6
+    const max = isFont ? 36 : field.type === 'checkmark' ? 15 : 60
+    const current = isFont ? field.fontSize : field.width
+    const step = e.shiftKey ? (isFont ? 2 : 5) : 1
+    let next: number | null = null
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = current + step
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = current - step
+    else if (e.key === 'PageUp') next = current + (isFont ? 4 : 10)
+    else if (e.key === 'PageDown') next = current - (isFont ? 4 : 10)
+    else if (e.key === 'Home') next = min
+    else if (e.key === 'End') next = max
+    if (next === null) return
+    e.preventDefault()
+    e.stopPropagation()
+    const clamped = clamp(next, min, max)
+    updateField(
+      field.id,
+      isFont
+        ? { fontSize: Math.round(clamped) }
+        : { width: Number(clamped.toFixed(1)) },
+    )
+  }
+
+  const handleApplyRepeat = () => {
+    if (!selectedField) return
+    setRepeatError(null)
+    setRepeatNotice(null)
+    const res = repeatFieldOnPages(fields, selectedField, repeatSpec, numPages)
+    if (res.error) {
+      setRepeatError(res.error)
+      return
+    }
+    setFields(res.fields)
+    setRepeatSpec('')
+    setRepeatNotice(`Copied to ${pluralize(res.added, 'more page')}.`)
+  }
+
+  const handleDeleteField = (id: string) => {
+    setFields((prev) => prev.filter((f) => f.id !== id))
+    if (selectedFieldId === id) {
+      setSelectedFieldId(null)
+      setRepeatSpec('')
+      setRepeatError(null)
+      setRepeatNotice(null)
+    }
+  }
+
+  const handleSubmit = async () => {
+    setFormError(null)
+    if (!file) return
+    if (fields.length === 0) {
+      setFormError('Place at least one field on the PDF before signing.')
+      return
+    }
+    const emptyText = fields.find((f) => f.type === 'text' && !(f.text ?? '').trim())
+    if (emptyText) {
+      setFormError(`Text field on page ${emptyText.page} cannot be empty.`)
+      return
+    }
+    try {
+      await submit({ file, fields })
+    } catch (e) {
+      setFormError(e instanceof Error ? e.message : 'Could not prepare signing request.')
+    }
+  }
+
+  const resetWorkspace = () => {
+    setPreviewPage(1)
+    setFields([])
+    setSelectedFieldId(null)
+    setRepeatSpec('')
+    setRepeatError(null)
+    setRepeatNotice(null)
+    setFormError(null)
+    setIsPreviewOpen(false)
+  }
+
+  const handleReset = () => {
+    setFile(null)
+    setFallbackNumPages(null)
+    setPageAspect(null)
+    setRenderError(null)
+    setServerPageUrl(null)
+    resetWorkspace()
+    reset()
+  }
+
+  const fieldTools: { id: FieldType; label: string; icon: React.ReactNode }[] = [
+    { id: 'signature', label: 'Signature', icon: <PenLine className="h-4 w-4" /> },
+    { id: 'initials', label: 'Initials', icon: <span className="text-xs font-bold leading-4 tracking-tight">AB</span> },
+    { id: 'date', label: 'Date', icon: <CalendarDays className="h-4 w-4" /> },
+    { id: 'text', label: 'Text', icon: <Type className="h-4 w-4" /> },
+    { id: 'checkmark', label: 'Checkmark', icon: <Check className="h-4 w-4" /> },
+  ]
 
   return (
     <>
@@ -922,24 +1192,26 @@ export default function SignPage() {
         file={file}
         onFileAccepted={(next) => {
           setFile(next)
-          setStudioOpen(true)
+          resetWorkspace()
+          // Keep studio closed when a saved library already exists so returning users can place in one click.
+          if (savedLibrary.length > 0) {
+            setStudioOpen(false)
+          }
         }}
         onReset={handleReset}
         onRetry={reset}
-        fileMeta={`${numPages !== null ? formatPages(numPages) : 'reading…'} · ${isPagesAll ? 'signing all' : `${selectedPages.size} selected`}`}
+        fileMeta={`${numPages !== null ? formatPages(numPages) : 'reading…'} · ${pluralize(fields.length, 'field')} placed`}
         job={job}
         validationError={formError}
         onSubmit={handleSubmit}
         submitLabel="Sign PDF"
-        submitDisabled={!file || !signature || !pagesValid}
+        submitDisabled={!file || fields.length === 0}
         submitHint={
-          !signature
-            ? 'Create a signature and click on the page to place it.'
-            : !pagesValid
-              ? 'Choose valid pages to sign.'
-              : undefined
+          fields.length === 0
+            ? 'Select a field tool and click on the page to place it.'
+            : undefined
         }
-        dropzoneHint="Your signature stays in this browser — nothing is uploaded until you sign."
+        dropzoneHint="Your saved signatures and initials stay in this browser — nothing is uploaded until you sign."
         busyMessage="Signing PDF..."
         doneTitle="PDF Signed!"
         doneBody="Your signed PDF is ready. Preview it to verify placement, then download."
@@ -958,24 +1230,75 @@ export default function SignPage() {
         errorTitle="Signing Failed"
         settings={
           <>
-            {/* 01 — Signature */}
-            <div className="flex flex-col gap-2.5 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 shadow-sm">
+            {/* 01 — Add fields */}
+            <div className="flex flex-col gap-3 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 shadow-sm">
+              <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                01 — Add fields
+              </h2>
+              <div className="grid grid-cols-3 gap-2" role="group" aria-label="Field tools">
+                {fieldTools.map((tool) => {
+                  const active = armedTool === tool.id
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => handleSelectTool(tool.id)}
+                      className={`flex flex-col items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'border-accent bg-accent/15 text-accent'
+                          : 'border-border bg-surface-2/60 text-muted hover:bg-surface-2 hover:text-foreground'
+                      }`}
+                    >
+                      {tool.icon}
+                      <span>{tool.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            {/* 02 — Saved library */}
+            <div className="flex flex-col gap-3 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 shadow-sm">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[13px] font-semibold">01 — Signature</span>
-                {signature && !studioOpen && (
-                  <button
-                    type="button"
-                    onClick={() => setStudioOpen(true)}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-2 cursor-pointer transition-colors"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    <span>Edit</span>
-                  </button>
-                )}
+                <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                  02 — Saved library
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (studioOpen) {
+                      setStudioOpen(false)
+                    } else {
+                      setStudioKind(armedTool === 'initials' ? 'initials' : 'signature')
+                      setStudioOpen(true)
+                    }
+                  }}
+                  className="text-xs font-semibold text-accent hover:text-accent-hover transition-colors cursor-pointer"
+                >
+                  {studioOpen ? 'Cancel' : '+ New'}
+                </button>
               </div>
 
-              {(!signature || studioOpen) ? (
-                <>
+              {studioOpen ? (
+                <div className="flex flex-col gap-2.5">
+                  <div className="grid grid-cols-2 gap-1 rounded-lg bg-surface-2 p-1" role="group" aria-label="Asset type">
+                    {(['signature', 'initials'] as const).map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        aria-pressed={studioKind === k}
+                        onClick={() => setStudioKind(k)}
+                        className={`h-8 rounded-md text-xs font-semibold capitalize transition-colors cursor-pointer ${
+                          studioKind === k
+                            ? 'bg-surface text-foreground shadow-sm ring-1 ring-border'
+                            : 'text-muted hover:text-foreground'
+                        }`}
+                      >
+                        {k}
+                      </button>
+                    ))}
+                  </div>
                   <div className="grid grid-cols-3 gap-1 rounded-lg bg-surface-2 p-1" role="tablist" aria-label="Signature input methods">
                     {(
                       [
@@ -993,7 +1316,7 @@ export default function SignPage() {
                           role="tab"
                           aria-selected={active}
                           onClick={() => setStudioTab(t.id)}
-                          className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-md text-[13px] font-semibold transition-colors cursor-pointer ${
+                          className={`inline-flex h-8 items-center justify-center gap-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                             active ? 'bg-surface text-foreground shadow-sm ring-1 ring-border' : 'text-muted hover:text-foreground'
                           }`}
                         >
@@ -1003,215 +1326,290 @@ export default function SignPage() {
                       )
                     })}
                   </div>
-                  {studioTab === 'draw' && <DrawStudio onUse={handleUseSignature} />}
-                  {studioTab === 'type' && <TypeStudio onUse={handleUseSignature} />}
-                  {studioTab === 'upload' && <UploadStudio onUse={handleUseSignature} />}
-                </>
-              ) : (
-                signature && (
-                  <div className="flex items-center gap-3 rounded-xl border border-border p-3 overflow-hidden" style={CHECKERBOARD}>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={signature.dataUrl} alt="Your signature" className="max-h-16 w-auto max-w-[70%]" />
-                    <span className="ml-auto shrink-0 rounded-full bg-success-subtle px-2.5 py-1 text-[11px] font-semibold text-success">
-                      Saved
-                    </span>
-                  </div>
-                )
-              )}
-            </div>
-
-            {/* 02 — Pages */}
-            <div className="flex flex-col gap-1.5 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 shadow-sm">
-              <label htmlFor="sign-pages" className="flex items-baseline justify-between gap-2 text-[13px] font-semibold">
-                <span>02 — Pages to sign</span>
-                <span className="text-xs text-muted font-normal">
-                  {numPages !== null
-                    ? isPagesAll
-                      ? formatPages(numPages)
-                      : `${selectedPages.size} of ${numPages}`
-                    : 'e.g. all or 1-3, 5'}
-                </span>
-              </label>
-              <input
-                id="sign-pages"
-                type="text"
-                value={pages}
-                onChange={(e) => setPages(e.target.value)}
-                placeholder="e.g. all or 1-3, 5"
-                className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm font-mono"
-              />
-              <p className="text-xs text-muted leading-relaxed">
-                <span className="font-mono text-accent">all</span> signs every page. Use <span className="font-mono text-accent">1-3, 5</span> or open-ended <span className="font-mono text-accent">3-</span> for specific pages.
-              </p>
-              {numPages !== null && pagesTrimmed !== '' && !pagesValid && (
-                <p className="text-xs text-danger leading-relaxed">
-                  No valid pages selected. Check the range against this file&apos;s {numPages} pages.
-                </p>
-              )}
-            </div>
-
-            {/* 03 — Placement */}
-            <div className="flex flex-col gap-3 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 shadow-sm">
-              <div className="flex items-center justify-between gap-2 min-w-0">
-                <span className="text-[13px] font-semibold">03 — Size & rotation</span>
-                <span className="shrink-0 font-mono text-xs tabular-nums text-muted">
-                  {sigWidth.toFixed(1)}% · {rotValue}°
-                </span>
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor="sign-width" className="text-[11px] font-bold text-muted uppercase tracking-wide">
-                  Width ({sigWidth.toFixed(1)}% of page)
-                </label>
-                <input
-                  id="sign-width"
-                  type="range"
-                  min={5}
-                  max={90}
-                  step={0.5}
-                  value={sigWidth}
-                  onChange={(e) => setSigWidth(Number(e.target.value))}
-                  aria-label="Signature width as percent of page width"
-                  className="w-full min-w-0 accent-[var(--accent)] cursor-pointer"
-                />
-                <p className="text-[11px] leading-snug text-muted">
-                  Drag the box to move it, or pull its corner handle to resize. Position {cx.toFixed(1)}% / {cy.toFixed(1)}% from top-left.
-                </p>
-              </div>
-              <div className="flex flex-col gap-1.5 rounded-xl border border-border bg-background px-3 py-3">
-                <label htmlFor="sign-rotation-slider" className="text-[11px] font-bold text-muted uppercase tracking-wide">
-                  Rotation ({rotValue}° clockwise)
-                </label>
-                <input
-                  id="sign-rotation-slider"
-                  type="range"
-                  min={-180}
-                  max={180}
-                  step={1}
-                  value={rotValue}
-                  onChange={(e) => setRotation(Number(e.target.value))}
-                  aria-label="Signature rotation slider (clockwise degrees)"
-                  className="w-full min-w-0 accent-[var(--accent)] cursor-pointer"
-                />
-                <div className="flex items-center gap-2 min-w-0">
-                  <input
-                    type="number"
-                    min={-180}
-                    max={180}
-                    step={0.5}
-                    value={rotation}
-                    placeholder="0"
-                    onChange={(e) => {
-                      const v = e.target.value
-                      if (v === '') {
-                        setRotation('')
-                        return
-                      }
-                      const n = parseFloat(v)
-                      if (Number.isNaN(n)) {
-                        setRotation('')
-                        return
-                      }
-                      setRotation(clamp(n, -180, 180))
-                    }}
-                    aria-label="Signature rotation in degrees (clockwise)"
-                    className="h-10 w-full min-w-0 rounded-lg border border-border bg-surface px-3 text-sm font-mono tabular-nums text-foreground focus:outline-none focus:border-accent"
-                  />
-                  <span className="shrink-0 text-sm text-muted">° clockwise</span>
+                  {studioTab === 'draw' && (
+                    <DrawStudio
+                      kind={studioKind}
+                      color={activeColor}
+                      onColorChange={setActiveColor}
+                      onUse={handleSaveAsset}
+                    />
+                  )}
+                  {studioTab === 'type' && (
+                    <TypeStudio
+                      kind={studioKind}
+                      color={activeColor}
+                      onColorChange={setActiveColor}
+                      onUse={handleSaveAsset}
+                    />
+                  )}
+                  {studioTab === 'upload' && (
+                    <UploadStudio
+                      kind={studioKind}
+                      color={activeColor}
+                      onUse={handleSaveAsset}
+                    />
+                  )}
                 </div>
-              </div>
+              ) : savedLibrary.length > 0 ? (
+                <div className="grid grid-cols-2 gap-2">
+                  {savedLibrary.map((asset) => {
+                    const isArmed = armedTool === asset.kind && armedAssetId === asset.id
+                    return (
+                      <div key={asset.id} className="group relative">
+                        <button
+                          type="button"
+                          onClick={() => handleSelectSavedAsset(asset)}
+                          aria-pressed={isArmed}
+                          title={`Click to arm ${asset.label} (${asset.kind})`}
+                          className={`w-full rounded-lg border bg-[#F7F6F2] p-2 text-left transition-colors cursor-pointer ${
+                            isArmed
+                              ? 'border-accent ring-1 ring-accent'
+                              : 'border-border hover:border-accent/60'
+                          }`}
+                        >
+                          <div className="flex h-10 items-center justify-center overflow-hidden">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={asset.dataUrl}
+                              alt={asset.label}
+                              className="max-h-9 max-w-full object-contain"
+                            />
+                          </div>
+                          <span className="mt-1 block truncate text-center text-[10px] font-medium text-neutral-600">
+                            {asset.label}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleDeleteSavedAsset(asset.id)
+                          }}
+                          aria-label={`Remove saved ${asset.label}`}
+                          className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-neutral-900/75 text-white opacity-0 transition-opacity hover:bg-neutral-900 group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-lg border border-dashed border-border bg-background px-3 py-4 text-center">
+                  <p className="text-xs text-muted">No saved signatures or initials yet.</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStudioKind('signature')
+                      setStudioOpen(true)
+                    }}
+                    className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-accent hover:text-accent-hover cursor-pointer"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>Create signature or initials</span>
+                  </button>
+                </div>
+              )}
             </div>
 
-            {/* 04 — Date */}
-            <div className="flex flex-col gap-3 min-w-0 rounded-xl border border-card-border bg-surface px-3.5 py-3 shadow-sm">
-              <div className="flex cursor-pointer items-center justify-between gap-3">
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <CalendarDays className="h-4 w-4 shrink-0 text-muted" />
-                  <span className="text-[13px] font-semibold">Add date under signature</span>
-                </span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={addDate}
-                  aria-label="Add date under signature"
-                  onClick={() => setAddDate(!addDate)}
-                  className={`relative h-6 w-11 shrink-0 rounded-full transition-colors cursor-pointer ${
-                    addDate ? 'bg-accent' : 'bg-surface-2 ring-1 ring-border'
-                  }`}
-                >
-                  <span
-                    className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${
-                      addDate ? 'left-[22px]' : 'left-0.5'
-                    }`}
-                  />
-                </button>
+            {/* 03 — Selected field */}
+            <div className="flex flex-col gap-3.5 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                  03 — Selected field
+                </h2>
+                {selectedField && (
+                  <span className="rounded border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-foreground">
+                    {FIELD_LABELS[selectedField.type]}
+                  </span>
+                )}
               </div>
-              {addDate && (
-                <motion.div
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="flex flex-col gap-3"
-                >
+
+              {selectedField ? (
+                <>
+                  {(selectedField.type === 'text' || selectedField.type === 'date') && (
+                    <div className="flex flex-col gap-1.5">
+                      <label htmlFor="field-text-input" className="text-xs text-muted">
+                        {selectedField.type === 'date' ? 'Date text' : 'Text'}
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          id="field-text-input"
+                          type="text"
+                          value={selectedField.text ?? ''}
+                          onChange={(e) => updateField(selectedField.id, { text: e.target.value })}
+                          placeholder={selectedField.type === 'date' ? todayStr : 'Enter text'}
+                          maxLength={MAX_TEXT_LENGTH}
+                          className="h-9 flex-1 min-w-0 rounded-lg border border-border bg-surface-2 px-2.5 text-xs text-foreground placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                        />
+                        {selectedField.type === 'date' && (
+                          <button
+                            type="button"
+                            onClick={() => updateField(selectedField.id, { text: todayStr })}
+                            className="h-9 shrink-0 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-medium text-foreground hover:bg-border/50 cursor-pointer"
+                          >
+                            Today
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Ink color */}
+                  <div className="flex flex-col gap-2">
+                    <span className="text-xs text-muted">Ink color</span>
+                    <InkSwatches
+                      value={selectedField.color}
+                      onChange={(hex) => void handleFieldColorChange(selectedField, hex)}
+                    />
+                  </div>
+
+                  {/* Width or Font size */}
+                  {selectedField.type === 'date' || selectedField.type === 'text' ? (
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <label htmlFor="field-fontsize-slider" className="text-muted">Font size</label>
+                        <span className="font-mono font-medium tabular-nums text-foreground">
+                          {selectedField.fontSize} pt
+                        </span>
+                      </div>
+                      <input
+                        id="field-fontsize-slider"
+                        type="range"
+                        min={8}
+                        max={36}
+                        step={1}
+                        value={selectedField.fontSize}
+                        onChange={(e) => updateField(selectedField.id, { fontSize: Number(e.target.value) })}
+                        className="w-full accent-[var(--accent)] cursor-pointer"
+                      />
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <label htmlFor="field-width-slider" className="text-muted">
+                          {selectedField.type === 'checkmark' ? 'Size' : 'Width'}
+                        </label>
+                        <span className="font-mono font-medium tabular-nums text-foreground">
+                          {selectedField.width.toFixed(selectedField.type === 'checkmark' ? 1 : 0)}%
+                        </span>
+                      </div>
+                      <input
+                        id="field-width-slider"
+                        type="range"
+                        min={selectedField.type === 'checkmark' ? 2 : 6}
+                        max={selectedField.type === 'checkmark' ? 15 : 60}
+                        step={selectedField.type === 'checkmark' ? 0.5 : 1}
+                        value={selectedField.width}
+                        onChange={(e) => updateField(selectedField.id, { width: Number(e.target.value) })}
+                        className="w-full accent-[var(--accent)] cursor-pointer"
+                      />
+                    </div>
+                  )}
+
+                  {/* Rotation & Page assignment */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="flex flex-col gap-1">
+                      <label htmlFor="field-rotation-input" className="text-xs text-muted">
+                        Rotation (°)
+                      </label>
+                      <input
+                        id="field-rotation-input"
+                        type="number"
+                        min={-180}
+                        max={180}
+                        step={1}
+                        value={selectedField.rotation}
+                        onChange={(e) => {
+                          const n = parseFloat(e.target.value)
+                          updateField(selectedField.id, {
+                            rotation: Number.isNaN(n) ? 0 : clamp(n, -180, 180),
+                          })
+                        }}
+                        className="h-9 w-full rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-mono tabular-nums text-foreground focus:border-accent focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label htmlFor="field-page-input" className="text-xs text-muted">
+                        Page
+                      </label>
+                      <input
+                        id="field-page-input"
+                        type="number"
+                        min={1}
+                        max={numPages ?? 1}
+                        value={selectedField.page}
+                        onChange={(e) => {
+                          const n = parseInt(e.target.value, 10)
+                          if (Number.isNaN(n)) return
+                          const nextPage = numPages ? clamp(n, 1, numPages) : Math.max(1, n)
+                          updateField(selectedField.id, { page: nextPage })
+                          setPreviewPage(nextPage)
+                        }}
+                        className="h-9 w-full rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-mono tabular-nums text-foreground focus:border-accent focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Repeat on pages */}
                   <div className="flex flex-col gap-1.5">
-                    <label htmlFor="sign-date-text" className="text-[11px] font-bold text-muted uppercase tracking-wide">
-                      Date text
+                    <label htmlFor="repeat-pages-input" className="text-xs text-muted">
+                      Repeat on pages
                     </label>
                     <div className="flex items-center gap-2">
                       <input
-                        id="sign-date-text"
+                        id="repeat-pages-input"
                         type="text"
-                        value={dateText}
-                        onChange={(e) => setDateText(e.target.value)}
-                        placeholder={todayStr}
-                        maxLength={100}
-                        className="h-10 w-full min-w-0 rounded-lg border border-border bg-surface px-3 text-sm text-foreground placeholder:text-muted/70 focus:border-accent focus:outline-none transition-colors"
+                        value={repeatSpec}
+                        onChange={(e) => {
+                          setRepeatSpec(e.target.value)
+                          setRepeatError(null)
+                          setRepeatNotice(null)
+                        }}
+                        placeholder="e.g. 1-3"
+                        className="h-9 flex-1 min-w-0 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-mono text-foreground placeholder:text-muted/60 focus:border-accent focus:outline-none"
                       />
                       <button
                         type="button"
-                        onClick={() => setDateText('')}
-                        className="inline-flex h-10 shrink-0 items-center rounded-lg border border-border px-2.5 text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-2 cursor-pointer transition-colors"
+                        onClick={handleApplyRepeat}
+                        disabled={!repeatSpec.trim()}
+                        className="h-9 shrink-0 rounded-lg border border-border bg-surface-2 px-3 text-xs font-medium text-foreground hover:bg-border/50 disabled:opacity-40 cursor-pointer transition-colors"
                       >
-                        Today
+                        Apply
                       </button>
                     </div>
-                    <p className="text-[11px] leading-snug text-muted">Empty = today ({todayStr}).</p>
+                    {repeatError && (
+                      <p role="alert" className="text-xs text-danger leading-snug">
+                        {repeatError}
+                      </p>
+                    )}
+                    {repeatNotice && (
+                      <p className="text-xs text-success leading-snug">{repeatNotice}</p>
+                    )}
                   </div>
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-[11px] font-bold text-muted uppercase tracking-wide">Size</span>
-                    <div className="grid grid-cols-3 gap-1 rounded-lg bg-surface-2 p-1" role="group" aria-label="Date size">
-                      {(Object.keys(DATE_SIZE_MAP) as DateSize[]).map((s) => (
-                        <button
-                          key={s}
-                          type="button"
-                          aria-pressed={dateSize === s}
-                          onClick={() => setDateSize(s)}
-                          className={`inline-flex h-9 items-center justify-center rounded-md text-[13px] font-semibold transition-colors cursor-pointer ${
-                            dateSize === s ? 'bg-surface text-foreground shadow-sm ring-1 ring-border' : 'text-muted hover:text-foreground'
-                          }`}
-                        >
-                          {s}
-                        </button>
-                      ))}
-                    </div>
+
+                  {/* Delete field */}
+                  <div className="border-t border-border pt-2">
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteField(selectedField.id)}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium text-danger hover:bg-danger-subtle transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Delete field</span>
+                    </button>
                   </div>
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-[11px] font-bold text-muted uppercase tracking-wide">Position</span>
-                    <div className="grid grid-cols-2 gap-1 rounded-lg bg-surface-2 p-1" role="group" aria-label="Date position">
-                      {(['below', 'above'] as const).map((p) => (
-                        <button
-                          key={p}
-                          type="button"
-                          aria-pressed={datePosition === p}
-                          onClick={() => setDatePosition(p)}
-                          className={`inline-flex h-9 items-center justify-center rounded-md text-[13px] font-semibold capitalize transition-colors cursor-pointer ${
-                            datePosition === p ? 'bg-surface text-foreground shadow-sm ring-1 ring-border' : 'text-muted hover:text-foreground'
-                          }`}
-                        >
-                          {p}
-                        </button>
-                      ))}
-                    </div>
+                </>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-col gap-2">
+                    <span className="text-xs text-muted">Default ink color</span>
+                    <InkSwatches value={activeColor} onChange={setActiveColor} />
                   </div>
-                </motion.div>
+                  <p className="text-xs text-muted leading-relaxed">
+                    Click anywhere on the page to place a field, or select an existing field to edit its properties.
+                  </p>
+                </div>
               )}
             </div>
           </>
@@ -1225,9 +1623,10 @@ export default function SignPage() {
                 onClick={() => setPreviewPage((p) => Math.max(1, p - 1))}
                 disabled={numPages === null || previewPage <= 1}
                 aria-label="Previous page"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-border text-muted hover:text-foreground hover:bg-surface-2 disabled:opacity-40 cursor-pointer transition-colors"
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface-2 px-2 text-xs font-medium text-muted hover:text-foreground disabled:opacity-40 cursor-pointer transition-colors"
               >
-                <ChevronLeft className="h-4 w-4" />
+                <ChevronLeft className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Previous</span>
               </button>
               <input
                 type="number"
@@ -1236,124 +1635,189 @@ export default function SignPage() {
                 value={previewPage}
                 onChange={(e) => {
                   const n = parseInt(e.target.value, 10)
-                  if (isNaN(n)) return
+                  if (Number.isNaN(n)) return
                   setPreviewPage(numPages ? clamp(n, 1, numPages) : Math.max(1, n))
                 }}
                 aria-label="Preview page number"
-                className="h-8 w-14 rounded-lg border border-border bg-surface px-1 text-center text-sm font-mono tabular-nums text-foreground focus:outline-none focus:border-accent"
+                className="h-7 w-12 rounded-md border border-border bg-surface px-1 text-center text-xs font-mono font-semibold tabular-nums text-foreground focus:outline-none focus:border-accent"
               />
               <button
                 type="button"
                 onClick={() => setPreviewPage((p) => (numPages ? Math.min(numPages, p + 1) : p + 1))}
                 disabled={numPages === null || (numPages !== null && previewPage >= numPages)}
                 aria-label="Next page"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-border text-muted hover:text-foreground hover:bg-surface-2 disabled:opacity-40 cursor-pointer transition-colors"
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface-2 px-2 text-xs font-medium text-muted hover:text-foreground disabled:opacity-40 cursor-pointer transition-colors"
               >
-                <ChevronRight className="h-4 w-4" />
+                <span className="hidden sm:inline">Next</span>
+                <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </span>
           ),
           children: (
-            <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
-              {pageError && !serverPageUrl ? (
-                <div className="flex min-h-[280px] flex-col items-center justify-center gap-2 text-center">
-                  <AlertTriangle className="h-6 w-6 text-danger" />
-                  <p className="text-sm text-muted max-w-[36ch]">{pageError}</p>
-                </div>
-              ) : doc || serverPageUrl ? (
-                <div
-                  ref={placeRef}
-                  className="relative w-full max-w-[560px] select-none"
-                  style={pageAspect ? { aspectRatio: `${pageAspect}` } : undefined}
-                >
-                  {serverPageUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={serverPageUrl}
-                      alt={`PDF page ${previewPage} preview`}
-                      onLoad={(e) => {
-                        const img = e.currentTarget
-                        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                          setPageAspect(img.naturalWidth / img.naturalHeight)
-                        }
-                      }}
-                      className="block h-full w-full rounded-lg border border-card-border bg-background"
-                    />
-                  ) : (
-                    <canvas
-                      ref={canvasRef}
-                      role="img"
-                      aria-label={`PDF page ${previewPage} preview`}
-                      className="block h-full w-full rounded-lg border border-card-border bg-background"
-                    />
-                  )}
-                  {pageLoading && (
-                    <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-overlay">
-                      <span className="animate-pulse-soft text-sm font-medium text-white">Loading page…</span>
-                    </div>
-                  )}
-                  {signature ? (
-                    <div
-                      onPointerDown={handleBoxDown}
-                      onPointerMove={handleBoxMove}
-                      onPointerUp={handleBoxUp}
-                      onPointerCancel={handleBoxUp}
-                      role="application"
-                      aria-label={`Signature box at ${cx.toFixed(0)} percent across, ${cy.toFixed(0)} percent down, rotated ${rotValue} degrees`}
-                      className="absolute cursor-move touch-none rounded-[2px] ring-2 ring-accent/80"
-                      style={{
-                        left: `${cx}%`,
-                        top: `${cy}%`,
-                        width: `${sigWidth}%`,
-                        aspectRatio: `${signature.aspect}`,
-                        transform: `translate(-50%, -50%) rotate(${rotValue}deg)`,
-                        containerType: 'inline-size',
-                      }}
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
+            <div className="flex flex-col items-center">
+              <div className={`${PREVIEW_PANE_CLASS} flex w-full flex-col items-center`}>
+                {pageError && !serverPageUrl ? (
+                  <div className="flex min-h-[280px] flex-col items-center justify-center gap-2 text-center">
+                    <AlertTriangle className="h-6 w-6 text-danger" />
+                    <p className="text-sm text-muted max-w-[36ch]">{pageError}</p>
+                  </div>
+                ) : doc || serverPageUrl ? (
+                  <div
+                    ref={placeRef}
+                    data-testid="sign-preview-stage"
+                    onClick={handleStageClick}
+                    className={`relative w-full max-w-[540px] select-none ${
+                      armedTool ? 'cursor-crosshair' : 'cursor-default'
+                    }`}
+                    style={{
+                      containerType: 'inline-size',
+                      ...(pageAspect ? { aspectRatio: `${pageAspect}` } : {}),
+                    }}
+                  >
+                    {serverPageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
                       <img
-                        src={signature.dataUrl}
-                        alt=""
-                        className="pointer-events-none block h-full w-full"
+                        src={serverPageUrl}
+                        alt={`PDF page ${previewPage} preview`}
+                        onLoad={(e) => {
+                          const img = e.currentTarget
+                          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                            setPageAspect(img.naturalWidth / img.naturalHeight)
+                          }
+                        }}
+                        className="block h-full w-full rounded-lg border border-card-border bg-background"
                         draggable={false}
                       />
-                      {addDate && (
-                        <div
-                          className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap text-center leading-none text-muted ${
-                            datePosition === 'above' ? 'bottom-full mb-1' : 'top-full mt-1'
-                          }`}
-                          style={{ fontSize: `${DATE_SIZE_MAP[dateSize]}cqw` }}
-                        >
-                          {dateText || todayStr}
-                        </div>
-                      )}
-                      <div
-                        onPointerDown={handleResizeDown}
-                        onPointerMove={handleResizeMove}
-                        onPointerUp={handleBoxUp}
-                        onPointerCancel={handleBoxUp}
-                        aria-label="Resize signature"
-                        className="absolute -bottom-2 -right-2 h-5 w-5 cursor-nwse-resize touch-none rounded-full border-2 border-accent bg-surface shadow"
+                    ) : (
+                      <canvas
+                        ref={canvasRef}
+                        role="img"
+                        aria-label={`PDF page ${previewPage} preview`}
+                        className="block h-full w-full rounded-lg border border-card-border bg-background"
                       />
-                    </div>
-                  ) : (
-                    <div className="pointer-events-none absolute inset-x-0 top-4 flex justify-center px-4">
-                      <span className="rounded-full bg-overlay px-3.5 py-1.5 text-xs font-semibold text-white backdrop-blur-sm">
-                        Create your signature on the left to place it here
-                      </span>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="flex min-h-[280px] items-center justify-center">
-                  <span className="animate-pulse-soft text-sm text-muted">Rendering page…</span>
-                </div>
-              )}
-              <p className="mt-2.5 text-center text-xs text-muted max-w-[52ch]">
-                {isPagesAll
-                  ? `The signature will be stamped on all ${numPages !== null ? pluralize(numPages, 'page') : '…'} at this exact position.`
-                  : `The signature will be stamped on ${selectedPages.size} page${selectedPages.size === 1 ? '' : 's'} at this exact position.`}{' '}
-                Drag the box to move it.
+                    )}
+                    {pageLoading && (
+                      <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-overlay">
+                        <span className="animate-pulse-soft text-sm font-medium text-white">Loading page…</span>
+                      </div>
+                    )}
+
+                    {pageFields.map((field) => {
+                      const isSelected = field.id === selectedFieldId
+                      const isImageField = field.type === 'signature' || field.type === 'initials'
+                      const isCheckmark = field.type === 'checkmark'
+
+                      return (
+                        <div
+                          key={field.id}
+                          data-testid={`placed-field-${field.type}`}
+                          onClick={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => handleFieldPointerDown(e, field)}
+                          onPointerMove={handleFieldPointerMove}
+                          onPointerUp={handlePointerUp}
+                          onPointerCancel={handlePointerUp}
+                          role="application"
+                          aria-label={`${FIELD_LABELS[field.type]} field at ${field.cx.toFixed(0)} percent across, ${field.cy.toFixed(0)} percent down`}
+                          className={`absolute cursor-move touch-none rounded-[2px] ${
+                            isSelected
+                              ? 'ring-2 ring-accent bg-accent/5 z-20'
+                              : 'ring-1 ring-transparent hover:ring-accent/60 z-10'
+                          }`}
+                          style={{
+                            left: `${field.cx}%`,
+                            top: `${field.cy}%`,
+                            width: isImageField || isCheckmark ? `${field.width}%` : undefined,
+                            aspectRatio: isImageField
+                              ? `${field.aspect ?? 2.5}`
+                              : isCheckmark
+                                ? '1 / 1'
+                                : undefined,
+                            transform: `translate(-50%, -50%) rotate(${field.rotation}deg)`,
+                          }}
+                        >
+                          {isImageField && field.dataUrl && (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img
+                              src={field.dataUrl}
+                              alt=""
+                              className="pointer-events-none block h-full w-full"
+                              draggable={false}
+                            />
+                          )}
+                          {(field.type === 'date' || field.type === 'text') && (
+                            <span
+                              className="pointer-events-none block whitespace-nowrap px-1 py-0.5 font-sans font-medium leading-none"
+                              style={{
+                                color: field.color,
+                                fontSize: `${(field.fontSize / 612) * 100}cqw`,
+                              }}
+                            >
+                              {field.text || (field.type === 'date' ? todayStr : 'Text')}
+                            </span>
+                          )}
+                          {isCheckmark && (
+                            <svg
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke={field.color}
+                              strokeWidth="3"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              className="pointer-events-none block h-full w-full"
+                            >
+                              <polyline points="20 6 9 17 4 12" />
+                            </svg>
+                          )}
+                          {isSelected && (
+                            <button
+                              type="button"
+                              role="slider"
+                              aria-valuemin={
+                                field.type === 'date' || field.type === 'text'
+                                  ? 8
+                                  : field.type === 'checkmark'
+                                    ? 2
+                                    : 6
+                              }
+                              aria-valuemax={
+                                field.type === 'date' || field.type === 'text'
+                                  ? 36
+                                  : field.type === 'checkmark'
+                                    ? 15
+                                    : 60
+                              }
+                              aria-valuenow={
+                                field.type === 'date' || field.type === 'text'
+                                  ? field.fontSize
+                                  : field.width
+                              }
+                              aria-valuetext={
+                                field.type === 'date' || field.type === 'text'
+                                  ? `${field.fontSize}pt`
+                                  : `${field.width}% of page width`
+                              }
+                              onClick={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => handleResizePointerDown(e, field)}
+                              onPointerMove={handleResizePointerMove}
+                              onPointerUp={handlePointerUp}
+                              onPointerCancel={handlePointerUp}
+                              onKeyDown={(e) => handleResizeKeyDown(e, field)}
+                              aria-label={`Resize ${FIELD_LABELS[field.type].toLowerCase()}`}
+                              className="absolute -bottom-3 -right-3 h-6 w-6 min-h-6 min-w-6 cursor-nwse-resize touch-none rounded-full border-2 border-white bg-accent shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1"
+                            />
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <div className="flex min-h-[280px] items-center justify-center">
+                    <span className="animate-pulse-soft text-sm text-muted">Rendering page…</span>
+                  </div>
+                )}
+              </div>
+              <p className="mt-3 text-center text-xs text-muted">
+                Click anywhere on the page to place the selected field. Drag any field to move it.
               </p>
             </div>
           ),

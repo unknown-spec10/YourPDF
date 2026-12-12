@@ -288,14 +288,6 @@ p {
   animation: float-orb-2 32s infinite alternate ease-in-out;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .animate-orb-1,
-  .animate-orb-2,
-  .animate-sweep {
-    animation: none;
-  }
-}
-
 /* Uploader dashed pulse */
 @keyframes marching-ants {
   to {
@@ -347,7 +339,16 @@ p {
 }
 
 .animate-float-soft {
-  animation: float-soft 3.2s ease-in-out infinite;
+  animation: float-soft 3.2s ease-in-out 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-orb-1,
+  .animate-orb-2,
+  .animate-sweep,
+  .animate-float-soft {
+    animation: none;
+  }
 }
 
 /* Thin refined scrollbar */

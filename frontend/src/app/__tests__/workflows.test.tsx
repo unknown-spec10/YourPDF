@@ -43,7 +43,7 @@ function dropPdfs(count = 1) {
     { length: count },
     (_, index) => new File(['%PDF-1.4'], `doc-${index + 1}.pdf`, { type: 'application/pdf' }),
   )
-  const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
+  const dropzone = screen.getByRole('button', { name: /drop/i })
   fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
   return files
 }

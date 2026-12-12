@@ -39,6 +39,10 @@ reportlab>=4.2.0
 # Word & PowerPoint utilities
 python-docx>=1.1.2
 python-pptx>=0.6.23
+# Direct use by the Office upload gate's OOXML XML parsing. Currently a transitive
+# dependency of ocrmypdf, but validation imports it itself, so keep the pin explicit
+# (same reasoning as pymupdf/numpy/opencv above); the lock pins the exact version.
+lxml>=5.0,<7
 resvg-py>=0.5.0
 
 # Test-only dependencies live in `requirements-dev.txt` so they stay out of the image.

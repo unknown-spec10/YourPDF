@@ -1,8 +1,6 @@
 """System routes: health check only (no queue, no downloads)."""
 from fastapi import APIRouter
 
-router = APIRouter()
-
 health_router = APIRouter()
 
 

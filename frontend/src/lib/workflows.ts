@@ -9,6 +9,8 @@ import { TARGET_KB_MAX, TARGET_KB_MIN } from '@/lib/limits'
 
 export type WorkflowTool =
   | 'merge'
+  | 'split_range'
+  | 'organize'
   | 'compress'
   | 'rotate'
   | 'watermark'
@@ -35,6 +37,8 @@ export const WORKFLOW_STORAGE_KEY = 'yourpdf.workflows.v1'
 
 export const TOOL_LABELS: Record<WorkflowTool, string> = {
   merge: 'Merge',
+  split_range: 'Extract Pages',
+  organize: 'Organize Pages',
   compress: 'Compress',
   rotate: 'Rotate',
   watermark: 'Watermark',
@@ -57,6 +61,10 @@ export function defaultOptions(tool: WorkflowTool): WorkflowStep['options'] {
   switch (tool) {
     case 'merge':
       return {}
+    case 'split_range':
+      return { pages: '1' }
+    case 'organize':
+      return { page_order: 'all' }
     case 'compress':
       return { level: 'medium' }
     case 'rotate':
@@ -90,6 +98,12 @@ export function validateSteps(steps: WorkflowStep[]): string | null {
   }
   for (const step of steps) {
     if (!TOOLS.has(step.tool)) return 'A workflow contains an unknown step.'
+    if (step.tool === 'split_range' && !String(step.options.pages ?? '').trim()) {
+      return 'Extract Pages needs a page range (e.g. 1-3, 5).'
+    }
+    if (step.tool === 'organize' && !String(step.options.page_order ?? '').trim()) {
+      return 'Organize Pages needs a page order (e.g. 2, 1, 3-).'
+    }
     if (step.tool === 'watermark' && !String(step.options.text ?? '').trim()) {
       return 'Watermark needs some text.'
     }

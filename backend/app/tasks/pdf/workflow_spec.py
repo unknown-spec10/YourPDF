@@ -13,13 +13,19 @@ from typing import Any
 from app.errors import InvalidRequest
 from app.limits import TARGET_KB_MAX, TARGET_KB_MIN
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
-from app.tasks.pdf.ocr_languages import validate_ocr_language
+from app.tasks.pdf.ocr_languages import (
+    validate_ocr_language,
+    validate_ocr_mode,
+    validate_ocr_output_format,
+)
 
 MAX_STEPS = 5
 MAX_STEPS_JSON = 20_000
 
 TOOLS = {
     "merge",
+    "split_range",
+    "organize",
     "compress",
     "rotate",
     "watermark",
@@ -99,6 +105,18 @@ def _normalize_step(step: Any, index: int) -> dict:
     if tool == "merge":
         _reject_unknown(options, set(), tool)
         return {"tool": tool, "options": {}}
+
+    if tool == "split_range":
+        _reject_unknown(options, {"pages"}, tool)
+        pages = _string(options.get("pages"), "split_range.pages", maximum=200)
+        return {"tool": tool, "options": {"pages": pages}}
+
+    if tool == "organize":
+        _reject_unknown(options, {"page_order"}, tool)
+        page_order = _string(
+            options.get("page_order"), "organize.page_order", maximum=500
+        )
+        return {"tool": tool, "options": {"page_order": page_order}}
 
     if tool == "compress":
         _reject_unknown(options, {"level", "target_kb"}, tool)
@@ -196,6 +214,9 @@ def _normalize_step(step: Any, index: int) -> dict:
                 "remove_shadows",
                 "only_scanned_pages",
                 "dpi",
+                "ocr_mode",
+                "auto_rotate",
+                "output_format",
             },
             tool,
         )
@@ -206,6 +227,20 @@ def _normalize_step(step: Any, index: int) -> dict:
         preprocess = parse_bool(
             options.get("preprocess"), "ocr.preprocess", False, strict=True
         )
+        ocr_mode = validate_ocr_mode(options.get("ocr_mode"))
+        if preprocess and ocr_mode != "skip":
+            # Cleanup preserves digital pages untouched, so ocrmypdf must keep
+            # --skip-text after it (AGENTS.md trap): redo/force would destroy the
+            # preserved text layer's advantage and re-OCR digital pages.
+            _fail(
+                "ocr.ocr_mode must be 'skip' when ocr.preprocess is enabled in a workflow."
+            )
+        auto_rotate = parse_bool(
+            options.get("auto_rotate"), "ocr.auto_rotate", False, strict=True
+        )
+        output_format = validate_ocr_output_format(options.get("output_format"))
+        if output_format != "pdf":
+            _fail("ocr.output_format must be pdf in a workflow.")
         cleanup = parse_options(
             mode=options.get("mode"),
             deskew=options.get("deskew"),
@@ -219,6 +254,9 @@ def _normalize_step(step: Any, index: int) -> dict:
             "options": {
                 "language": language,
                 "preprocess": preprocess,
+                "ocr_mode": ocr_mode,
+                "auto_rotate": auto_rotate,
+                "output_format": output_format,
                 "mode": cleanup.mode,
                 "deskew": cleanup.deskew,
                 "remove_shadows": cleanup.remove_shadows,

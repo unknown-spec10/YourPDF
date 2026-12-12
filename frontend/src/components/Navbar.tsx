@@ -337,10 +337,8 @@ export default function Navbar() {
             ref={menuButtonRef}
             type="button"
             onClick={() => {
-              setIsMobileMenuOpen((open) => {
-                if (!open) setHasOpenedMobileMenu(true)
-                return !open
-              })
+              if (!isMobileMenuOpen) setHasOpenedMobileMenu(true)
+              setIsMobileMenuOpen((open) => !open)
             }}
             className="flex h-9 w-9 items-center justify-center rounded-lg text-muted transition-colors duration-150 hover:bg-surface-2 hover:text-foreground cursor-pointer md:hidden"
             aria-label="Toggle mobile menu"

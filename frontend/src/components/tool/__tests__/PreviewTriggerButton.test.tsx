@@ -28,7 +28,7 @@ describe('PreviewTriggerButton', () => {
     expect(onClick).toHaveBeenCalledTimes(1)
   })
 
-  it('supports layout animation mode with motion.button and disabled state', () => {
+  it('accepts the legacy layout prop as a no-op and honours disabled state', () => {
     const onClick = vi.fn()
 
     render(

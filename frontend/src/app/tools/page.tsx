@@ -226,7 +226,7 @@ export default function ToolsPage() {
                 : `${displayedTools.length} ${CATEGORY_LABEL[activeCategory]} ${displayedTools.length === 1 ? 'tool' : 'tools'}`}
           </p>
 
-          <div key={isSearching ? 'search' : activeCategory}>
+          <div key={isSearching ? 'search' : activeCategory} className="animate-panel-fade">
               {displayedTools.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-border bg-surface px-6 py-16 text-center">
                   <p className="text-[15px] font-semibold text-foreground">No tools found</p>

@@ -115,7 +115,7 @@ export default function DropZone({
           react-dropzone's getInputProps defaults. */}
       <input {...getInputProps({ 'aria-label': placeholderText, tabIndex: -1 })} />
       <div
-        className={`flex flex-col items-center justify-center rounded-xl border border-dashed p-6 text-center transition-all duration-200 ease-out motion-reduce:transform-none motion-reduce:transition-none sm:p-10 ${
+        className={`flex flex-col items-center justify-center rounded-xl border border-dashed p-6 text-center transition-all duration-200 ease-out motion-reduce:transform-none motion-reduce:scale-100 motion-reduce:translate-y-0 motion-reduce:transition-none sm:p-10 ${
           disabled
             ? 'cursor-not-allowed opacity-50'
             : 'hover:scale-[1.005] hover:-translate-y-px active:scale-[0.998]'
@@ -141,7 +141,7 @@ export default function DropZone({
             <AlertCircle className="h-6 w-6" />
           ) : (
             <UploadCloud
-              className={`h-6 w-6 transition-transform duration-300 motion-reduce:transform-none motion-reduce:transition-none ${
+              className={`h-6 w-6 transition-transform duration-300 motion-reduce:transform-none motion-reduce:scale-100 motion-reduce:translate-y-0 motion-reduce:transition-none ${
                 isDragActive ? '-translate-y-0.5 scale-110' : 'animate-float-soft'
               }`}
             />

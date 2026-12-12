@@ -33,8 +33,8 @@ export interface UseJobFocusOptions {
 }
 
 /**
- * Maximum animation frames to wait for an entering element to mount when wrapped in an exit-first
- * transition such as Framer Motion's `<AnimatePresence mode="wait">`.
+ * Maximum animation frames to wait for an entering element to mount when the previous
+ * state unmounts first (conditional mount sequencing in ToolShell).
  */
 const MAX_FOCUS_ATTEMPTS = 40
 

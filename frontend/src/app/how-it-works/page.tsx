@@ -171,7 +171,7 @@ export default function HowItWorksPage() {
         <section className="pt-6 text-center">
           <Link
             href="/tools"
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-foreground px-6 text-sm font-semibold text-background shadow-md transition-all duration-150 hover:opacity-90 active:scale-[0.98] motion-reduce:transform-none motion-reduce:transition-none"
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-foreground px-6 text-sm font-semibold text-background shadow-md transition-all duration-150 hover:opacity-90 active:scale-[0.98] motion-reduce:transform-none motion-reduce:scale-100 motion-reduce:transition-none"
           >
             Browse tools
             <ArrowUpRight className="h-4 w-4" />

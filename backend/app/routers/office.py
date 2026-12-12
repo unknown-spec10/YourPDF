@@ -38,8 +38,7 @@ def merge_docx(
 
     saved_paths = save_multi_upload(files, ".docx")
 
-    data, download_name = merge_docx_task(saved_paths, original_filename=files[0].filename)
-    return file_response(data, download_name)
+    return file_response(merge_docx_task(saved_paths, original_filename=files[0].filename))
 
 
 @router.post("/office/docx-to-images")
@@ -58,8 +57,9 @@ def docx_to_images(
     validate_dpi(dpi)
     relative_path = save_upload_file(file, ".docx")
 
-    data, download_name = docx_to_images_task(relative_path, format, dpi, original_filename=file.filename, pages=pages)
-    return file_response(data, download_name)
+    return file_response(
+        docx_to_images_task(relative_path, format, dpi, original_filename=file.filename, pages=pages)
+    )
 
 
 @router.post("/office/pptx-to-pdf")
@@ -72,8 +72,7 @@ def pptx_to_pdf(
 
     relative_path = save_upload_file(file, ".pptx")
 
-    data, download_name = pptx_to_pdf_task(relative_path, original_filename=file.filename)
-    return file_response(data, download_name)
+    return file_response(pptx_to_pdf_task(relative_path, original_filename=file.filename))
 
 
 @router.post("/office/pptx-to-images")
@@ -92,8 +91,9 @@ def pptx_to_images(
     validate_dpi(dpi)
     relative_path = save_upload_file(file, ".pptx")
 
-    data, download_name = pptx_to_images_task(relative_path, format, dpi, original_filename=file.filename, pages=pages)
-    return file_response(data, download_name)
+    return file_response(
+        pptx_to_images_task(relative_path, format, dpi, original_filename=file.filename, pages=pages)
+    )
 
 
 @router.post("/office/merge-pptx")
@@ -112,5 +112,4 @@ def merge_pptx(
 
     saved_paths = save_multi_upload(files, ".pptx")
 
-    data, download_name = merge_pptx_task(saved_paths, original_filename=files[0].filename)
-    return file_response(data, download_name)
+    return file_response(merge_pptx_task(saved_paths, original_filename=files[0].filename))

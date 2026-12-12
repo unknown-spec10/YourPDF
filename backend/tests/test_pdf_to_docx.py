@@ -48,7 +48,7 @@ def _make_blank_pdf() -> bytes:
 
 def _make_scan_pdf(text: str = "Scanned page hello world 2026") -> bytes:
     """Rasterize a text PDF into an image-only PDF (no text layer)."""
-    import fitz
+    import pymupdf
 
     from reportlab.pdfgen import canvas
 
@@ -59,11 +59,11 @@ def _make_scan_pdf(text: str = "Scanned page hello world 2026") -> bytes:
     c.showPage()
     c.save()
 
-    source = fitz.open(stream=buf.getvalue(), filetype="pdf")
+    source = pymupdf.open(stream=buf.getvalue(), filetype="pdf")
     pixmap = source[0].get_pixmap(dpi=200)
     source.close()
 
-    scan = fitz.open()
+    scan = pymupdf.open()
     page = scan.new_page(width=612, height=792)
     page.insert_image(page.rect, stream=pixmap.tobytes("png"))
     data = scan.tobytes()
@@ -73,7 +73,7 @@ def _make_scan_pdf(text: str = "Scanned page hello world 2026") -> bytes:
 
 def _make_mixed_pdf(text: str = "Digital page text") -> bytes:
     """One page with a real text layer plus one image-only page (no OCR layer)."""
-    import fitz
+    import pymupdf
 
     from reportlab.pdfgen import canvas
 
@@ -84,11 +84,11 @@ def _make_mixed_pdf(text: str = "Digital page text") -> bytes:
     c.showPage()
     c.save()
 
-    source = fitz.open(stream=buf.getvalue(), filetype="pdf")
+    source = pymupdf.open(stream=buf.getvalue(), filetype="pdf")
     pixmap = source[0].get_pixmap(dpi=150)
     source.close()
 
-    mixed = fitz.open()
+    mixed = pymupdf.open()
     digital = mixed.new_page(width=612, height=792)
     digital.insert_text((72, 700), text, fontsize=24)
     scanned = mixed.new_page(width=612, height=792)

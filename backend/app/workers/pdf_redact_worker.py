@@ -23,15 +23,23 @@ def _handler(request: dict, output_dir: Path) -> dict:
         )
 
     if mode == "apply":
-        pdf = apply_redactions(
+        out_path = output_dir / "redacted.pdf"
+        meta = apply_redactions(
             str(request["input_path"]),
             redactions=list(request.get("redactions") or []),
             strip_metadata=bool(request.get("strip_metadata", True)),
             fill_color=str(request.get("fill_color") or "#000000"),
             max_pages=int(request.get("max_pages", 300) or 0),
+            output_path=str(out_path),
         )
-        (output_dir / "redacted.pdf").write_bytes(pdf)
-        return {"artifacts": {"pdf": "redacted.pdf"}, "warnings": []}
+        signatures_invalidated = (
+            bool(meta.get("signatures_invalidated")) if isinstance(meta, dict) else False
+        )
+        return {
+            "artifacts": {"pdf": "redacted.pdf"},
+            "warnings": [],
+            "signatures_invalidated": signatures_invalidated,
+        }
 
     raise DomainError("Unknown redaction worker mode.")
 

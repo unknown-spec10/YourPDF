@@ -11,6 +11,7 @@ line, which is the difference between "it failed" and a diagnosable report.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import time
 import uuid
@@ -275,6 +276,60 @@ class SecurityHeadersMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+_UNAUTHORIZED_BODY = b'{"detail":"Invalid or missing API key."}'
+
+
+async def _send_unauthorized_response(send: Send) -> None:
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 401,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(_UNAUTHORIZED_BODY)).encode("ascii")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": _UNAUTHORIZED_BODY, "more_body": False})
+
+
+class ApiKeyAuthMiddleware:
+    """Optional shared API key auth for ``/api/`` routes, implemented as pure ASGI.
+
+    When ``API_KEY`` is set (non-empty), every non-``OPTIONS`` HTTP request whose path starts
+    with ``/api/`` must present it in ``X-API-Key``. Non-HTTP scopes, ``OPTIONS`` preflight
+    requests, non-``/api/`` paths (``/health``, ``/docs``, static assets), and all requests
+    when ``API_KEY`` is unset pass straight through without wrapping ``receive`` or ``send``.
+    The configured and provided key values are never logged.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        configured = (settings.api_key or "").strip()
+        if (
+            not configured
+            or (scope.get("method") or "").upper() == "OPTIONS"
+            or not scope.get("path", "").startswith("/api/")
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        provided = _header(scope, b"x-api-key")
+        if not provided or not hmac.compare_digest(
+            provided.encode("utf-8"), configured.encode("utf-8")
+        ):
+            await _send_unauthorized_response(send)
+            return
+
+        await self.app(scope, receive, send)
 
 
 _BUSY_BODY = b'{"detail":"Server is busy processing another document. Please retry shortly."}'

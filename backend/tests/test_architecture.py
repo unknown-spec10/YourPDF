@@ -584,3 +584,16 @@ def test_all_post_api_routes_are_explicitly_classified_into_concurrency_lanes():
         assert classify_api_lane(f"/api/v1{suffix}") == expected_lane
     assert classify_api_lane("/api/v1/unclassified-new-route") == LANE_HEAVY
     assert classify_api_lane("/api/unclassified-new-route") == LANE_HEAVY
+
+
+def test_no_base_http_middleware_is_registered():
+    """All custom middlewares must be pure ASGI to avoid BaseHTTPMiddleware overhead."""
+    from starlette.middleware.base import BaseHTTPMiddleware
+
+    offenders = [
+        m.cls.__name__
+        for m in client_app.user_middleware
+        if m.cls is BaseHTTPMiddleware
+        or (isinstance(m.cls, type) and issubclass(m.cls, BaseHTTPMiddleware))
+    ]
+    assert not offenders, f"BaseHTTPMiddleware registered on app: {offenders}"

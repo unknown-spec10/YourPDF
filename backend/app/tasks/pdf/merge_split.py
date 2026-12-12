@@ -31,6 +31,7 @@ from app.limits import (
     TARGET_KB_MAX,
     TARGET_KB_MIN,
     source_page_cap,
+    validate_source_pages,
 )
 from app.pdf_signatures import has_digital_signature_reader
 
@@ -68,31 +69,59 @@ def merge_pdfs_task(
     keep_output = False
     signatures_invalidated = False
     try:
-        if parsed_plan is None:
-            for fp in resolved_paths:
-                if os.path.exists(fp):
-                    reader = PdfReader(fp)
-                    if not signatures_invalidated:
-                        signatures_invalidated = has_digital_signature_reader(reader, fp)
-                    merger.append(reader)
-                else:
-                    logger.error(f"Merge file not found: {fp}")
-                    raise FileNotFoundError(f"File to merge not found: {fp}")
-        else:
-            readers: list[PdfReader] = []
-            planned_pages = 0
-            for fp in resolved_paths:
-                if not os.path.exists(fp):
-                    logger.error(f"Merge file not found: {fp}")
-                    raise FileNotFoundError(f"File to merge not found: {fp}")
+        # Both no-plan and with-plan merges share one coherent policy: every input must be
+        # readable and unlocked, and total output pages are capped at MAX_MERGE_PLAN_PAGES.
+        readers: list[PdfReader] = []
+        page_counts: list[int] = []
+        for fp in resolved_paths:
+            if not os.path.exists(fp):
+                logger.error(f"Merge file not found: {fp}")
+                raise FileNotFoundError(f"File to merge not found: {fp}")
+            try:
                 reader = PdfReader(fp)
-                if not signatures_invalidated:
-                    signatures_invalidated = has_digital_signature_reader(reader, fp)
-                readers.append(reader)
+            except Exception:
+                raise InvalidRequest(
+                    "This file could not be read as a PDF. It may be corrupt or truncated."
+                )
+            if reader.is_encrypted:
+                raise InvalidRequest(
+                    "Unlock this PDF before merging it.",
+                    status_code=422,
+                    code="ENCRYPTED_PDF",
+                )
+            try:
+                # len(pages) resolves lazily in pypdf; counting here (after the
+                # encryption check, which must come first) keeps a corrupt trailer
+                # a 400 instead of a 500 from the totals loop below.
+                page_count = len(reader.pages)
+            except Exception:
+                raise InvalidRequest(
+                    "This file could not be read as a PDF. It may be corrupt or truncated."
+                )
+            if not signatures_invalidated:
+                signatures_invalidated = has_digital_signature_reader(reader, fp)
+            readers.append(reader)
+            page_counts.append(page_count)
+
+        if parsed_plan is None:
+            total_pages = 0
+            for page_count in page_counts:
+                total_pages += page_count
+                if total_pages > MAX_MERGE_PLAN_PAGES:
+                    raise InvalidRequest(
+                        status_code=400,
+                        detail=f"This merge would produce more than "
+                        f"{MAX_MERGE_PLAN_PAGES} pages and was refused. Merge fewer files or "
+                        "use a narrower page range.",
+                    )
+            for reader in readers:
+                merger.append(reader)
+        else:
+            planned_pages = 0
             for block in parsed_plan:
                 file_index = block["file"]
                 pages_spec = block["pages"]
-                total_pages = len(readers[file_index].pages)
+                total_pages = page_counts[file_index]
                 remaining = MAX_MERGE_PLAN_PAGES - planned_pages
                 block_pages = _parse_merge_pages_spec(
                     pages_spec, total_pages, file_index, max_pages=remaining
@@ -291,6 +320,8 @@ def split_pdf_task(
         total_pages = len(reader.pages)
 
         if mode_norm == "all":
+            # Splitting every page into a ZIP does work proportional to the whole document.
+            validate_source_pages(total_pages)
             if total_pages > 1:
                 output_path, download_name = _package_split_outputs(
                     (

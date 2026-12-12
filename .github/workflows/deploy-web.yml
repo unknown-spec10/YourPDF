@@ -1,6 +1,6 @@
 name: Deploy Web
 
-# Builds the container, proves it works *inside* the image, then deploys to Cloud Run.
+# Runs CI verification, builds the container, proves it works *inside* the image, then deploys to Cloud Run.
 #
 # Registry is Docker Hub (deepdocker2023/yourpdf-web), NOT Artifact Registry: that is what
 # the live service was deployed from, and Cloud Run pulls it via its mirror.gcr.io mirror.
@@ -51,70 +51,54 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    name: Verify
+    uses: ./.github/workflows/deploy.yml
+
   build-and-push:
-    name: Build, push, smoke
+    name: Build, smoke, push
+    needs: verify
     runs-on: ubuntu-latest
     env:
       IMAGE_REPO: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/yourpdf-web
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          # Same major as web/Dockerfile (node:24-bookworm-slim) so a test pass means what the
-          # image build will do, not what a different Node resolves.
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Frontend unit tests
-        # The "switch account" logic (query preservation, de-dup, hidden when IAP is off) is
-        # pure frontend code that the container smoke suite never exercises. Without this step
-        # the vitest suite only ever runs on the author's laptop.
-        run: |
-          cd frontend
-          # Must match web/Dockerfile: npm 10 resolves the optional platform deps in the
-          # lockfile differently and `npm ci` dies with "Missing: @emnapi/runtime".
-          npm i -g npm@11.6.1
-          npm ci --no-audit --no-fund
-          npm test
-
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build and push
+      - name: Build image
         id: build
         # NEXT_PUBLIC_IAP_ENABLED is "0" because IAP is off on the service (public, no Google
         # sign-in). With it on "1", the header renders a "Switch account" link next to a hero
         # that promises "No account". Set it back to "1" only when IAP is re-enabled.
-        # --provenance=false --sbom=false are load-bearing: a default buildx push produces
+        # provenance: false and sbom: false are load-bearing: a default buildx push produces
         # an OCI index with an attestation entry, and Cloud Run's mirror.gcr.io rejects that
         # layout with a misleading "Image '...' not found". These flags force a plain Docker
-        # v2 manifest. --platform linux/amd64 because Cloud Run does not run arm64.
-        run: |
-          docker buildx build \
-            --platform linux/amd64 \
-            --provenance=false \
-            --sbom=false \
-            --build-arg NEXT_PUBLIC_SITE_URL="${{ vars.PUBLIC_SITE_URL }}" \
-            --build-arg NEXT_PUBLIC_IAP_ENABLED="0" \
-            -f web/Dockerfile \
-            -t "$IMAGE_REPO:latest" \
-            --push .
+        # v2 manifest. platforms: linux/amd64 because Cloud Run does not run arm64.
+        # load: true exports into the local Docker daemon so the smoke gate runs before
+        # anything is pushed; the Push verified image step publishes :latest afterwards.
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: web/Dockerfile
+          platforms: linux/amd64
+          load: true
+          provenance: false
+          sbom: false
+          tags: ${{ env.IMAGE_REPO }}:latest
+          build-args: |
+            NEXT_PUBLIC_SITE_URL=${{ vars.PUBLIC_SITE_URL }}
+            NEXT_PUBLIC_IAP_ENABLED=0
+          cache-from: type=gha,scope=deploy-web
+          cache-to: type=gha,mode=max,scope=deploy-web
 
-      - name: Smoke the image before it can reach users
-        # This is the real deploy gate: run the suite against the pushed image itself and
+      - name: Smoke the image before pushing
+        # This is the real publish gate: run the suite against the locally loaded image and
         # fail on a SKIP — a missing native tool (LibreOffice, tessdata, ocrmypdf) must fail
-        # here, not on the first user's pptx. Pulling the tag also proves the push landed.
+        # here before Docker Hub's :latest tag is touched.
         run: |
-          docker pull "$IMAGE_REPO:latest"
           docker run -d --name smoke -p 8080:8080 "$IMAGE_REPO:latest"
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then break; fi
@@ -128,6 +112,17 @@ jobs:
       - name: Remove smoke container
         if: always()
         run: docker rm -f smoke || true
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Push verified image
+        run: |
+          docker push "$IMAGE_REPO:latest"
+          docker buildx imagetools inspect "$IMAGE_REPO:latest" --format '{{.Manifest.Digest}}'
 
   deploy:
     name: Deploy to Cloud Run

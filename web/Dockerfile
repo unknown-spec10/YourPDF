@@ -141,7 +141,7 @@ done
 profile=$(mktemp -d "${TMPDIR:-/tmp}/lo-XXXXXX") || exit 1
 trap 'rm -rf "$profile"' EXIT INT TERM
 mkdir -p "$profile/user"
-cp /etc/libreoffice/hardened-registrymodifications.xcu "$profile/user/registrymodifications.xcu"
+cp /etc/libreoffice/hardened-registrymodifications.xcu "$profile/user/registrymodifications.xcu" 2>/dev/null || true
 /usr/lib/libreoffice/program/soffice "-env:UserInstallation=file://$profile" "$@"
 status=$?
 exit "$status"

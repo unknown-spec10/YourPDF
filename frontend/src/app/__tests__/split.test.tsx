@@ -56,7 +56,7 @@ describe('Split PDF workspace', () => {
 
   function upload(name = 'report.pdf') {
     const file = new File(['%PDF-1.4'], name, { type: 'application/pdf' })
-    const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
+    const dropzone = screen.getByRole('button', { name: /drop/i })
     fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
   }
 
@@ -91,7 +91,7 @@ describe('Split PDF workspace', () => {
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/split')
+    expect(endpoint).toBe('/api/v1/split')
     expect(form.get('mode')).toBe('ranges')
     expect(form.get('merge_ranges')).toBe('false')
     expect(JSON.parse(String(form.get('ranges_json')))).toEqual([

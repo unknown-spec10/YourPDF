@@ -5,6 +5,9 @@ import { Type, ZoomIn, ImagePlus, Upload } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ResultCompare from '@/components/compare/ResultCompare'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
+import FormField from '@/components/tool/FormField'
+import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { formatBytes, formatPages, pluralize } from '@/lib/format'
@@ -14,7 +17,8 @@ import { parsePageSpec } from '@/lib/pageRanges'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
+import { PREVIEW_ZOOM_OVERLAY_CLASS } from '@/components/tool/PreviewTriggerButton'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 type WatermarkMode = 'text' | 'image'
@@ -119,7 +123,7 @@ function buildWatermarkFormData(file: File, args: Omit<WatermarkArgs, 'file'>): 
 }
 
 const watermarkSubmitter = ({ file, ...rest }: WatermarkArgs) =>
-  submitJob('/api/watermark', buildWatermarkFormData(file, rest))
+  submitJob('/api/v1/watermark', buildWatermarkFormData(file, rest))
 
 interface WatermarkOverlayProps {
   mode: WatermarkMode
@@ -279,12 +283,12 @@ export default function WatermarkPage() {
       setNumPages(null)
       return
     }
-    let alive = true
-    void pdfPageCount(file).then((count) => {
-      if (alive && count !== null) setNumPages(count)
+    const controller = new AbortController()
+    void pdfPageCount(file, controller.signal).then((count) => {
+      if (!controller.signal.aborted && count !== null) setNumPages(count)
     })
     return () => {
-      alive = false
+      controller.abort()
     }
   }, [file])
 
@@ -295,6 +299,11 @@ export default function WatermarkPage() {
   const parsedPages = parsePageSpec(pagesTrimmed, numPages ?? undefined)
   const selectedPages = new Set(parsedPages.pages)
   const pagesValid = numPages === null ? true : parsedPages.valid
+  const pagesInvalid = numPages !== null && pagesTrimmed !== '' && !pagesValid
+  const pagesErrorMessage = pagesInvalid
+    ? (parsedPages.error ??
+        `No valid pages selected. Check the range against this file's ${pluralize(numPages, 'page')}.`)
+    : ''
 
   const hasWatermarkContent = mode === 'image' ? Boolean(imageFile) : Boolean(text.trim())
 
@@ -403,7 +412,7 @@ export default function WatermarkPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/watermark',
+          endpoint: '/api/v1/watermark',
           buildFormData: (forFile) =>
             buildWatermarkFormData(forFile, {
               mode,
@@ -456,52 +465,43 @@ export default function WatermarkPage() {
               <span className="text-xs font-semibold uppercase tracking-wider text-muted">
                 01 — Watermark
               </span>
-              <div
-                role="group"
-                aria-label="Watermark type"
-                className="inline-flex p-0.5 rounded-lg bg-background border border-border"
-              >
-                <button
-                  type="button"
-                  onClick={() => setMode('text')}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                    mode === 'text'
+              <SegmentedControl<WatermarkMode>
+                ariaLabel="Watermark type"
+                value={mode}
+                onChange={setMode}
+                options={[
+                  { value: 'text', label: 'Text' },
+                  { value: 'image', label: 'Image' },
+                ]}
+                groupClassName="inline-flex p-0.5 rounded-lg bg-background border border-border"
+                optionClassName={(selected) =>
+                  `px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    selected
                       ? 'bg-accent text-accent-foreground shadow-sm'
                       : 'text-muted hover:text-foreground'
-                  }`}
-                >
-                  Text
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMode('image')}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                    mode === 'image'
-                      ? 'bg-accent text-accent-foreground shadow-sm'
-                      : 'text-muted hover:text-foreground'
-                  }`}
-                >
-                  Image
-                </button>
-              </div>
+                  }`
+                }
+              />
             </div>
 
             {/* Text or Image Input */}
             {mode === 'text' ? (
               <div className="flex flex-col gap-3 min-w-0">
-                <div className="flex flex-col gap-1.5 min-w-0">
-                  <label htmlFor="watermark-text" className="text-xs font-medium text-foreground">
-                    Watermark text
-                  </label>
-                  <input
-                    id="watermark-text"
-                    type="text"
-                    value={text}
-                    onChange={(e) => setText(e.target.value)}
-                    placeholder="e.g. CONFIDENTIAL / DO NOT COPY"
-                    className="w-full h-10 px-3 rounded-lg border border-border bg-background text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
-                  />
-                </div>
+                <FormField
+                  label="Watermark text"
+                  labelClassName="text-xs font-medium text-foreground"
+                >
+                  {(fieldProps) => (
+                    <input
+                      {...fieldProps}
+                      type="text"
+                      value={text}
+                      onChange={(e) => setText(e.target.value)}
+                      placeholder="e.g. CONFIDENTIAL / DO NOT COPY"
+                      className="w-full h-10 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
+                    />
+                  )}
+                </FormField>
 
                 <div className="flex flex-col gap-1.5 min-w-0">
                   <div className="flex items-center justify-between text-xs">
@@ -581,7 +581,7 @@ export default function WatermarkPage() {
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="w-10 h-10 rounded-md bg-surface-2 border border-border flex items-center justify-center shrink-0 text-muted">
-                        <ImagePlus className="h-4 w-4" />
+                        <ImagePlus className="h-4 w-4" aria-hidden="true" />
                       </div>
                       <div className="min-w-0">
                         <p className="text-xs font-medium text-foreground">
@@ -590,7 +590,7 @@ export default function WatermarkPage() {
                         <p className="text-[11px] text-muted">PNG, JPG, or WEBP · max 5 MB</p>
                       </div>
                     </div>
-                    <Upload className="h-4 w-4 text-muted shrink-0" />
+                    <Upload className="h-4 w-4 text-muted shrink-0" aria-hidden="true" />
                   </button>
                 )}
                 {imageError && <p className="text-xs text-danger">{imageError}</p>}
@@ -657,150 +657,168 @@ export default function WatermarkPage() {
             </div>
 
             {/* Layer Segmented Control */}
-            <div className="flex flex-col gap-2 min-w-0">
-              <span className="text-xs font-medium text-foreground">Layer</span>
-              <div
-                role="group"
-                aria-label="Watermark layer"
-                className="grid grid-cols-2 p-0.5 rounded-lg bg-background border border-border"
-              >
-                <button
-                  type="button"
-                  aria-pressed={layer === 'over'}
-                  onClick={() => setLayer('over')}
-                  className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                    layer === 'over'
-                      ? 'bg-surface-2 text-foreground border border-border shadow-sm'
-                      : 'text-muted hover:text-foreground border border-transparent'
-                  }`}
-                >
-                  Over content
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={layer === 'below'}
-                  onClick={() => setLayer('below')}
-                  className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                    layer === 'below'
-                      ? 'bg-surface-2 text-foreground border border-border shadow-sm'
-                      : 'text-muted hover:text-foreground border border-transparent'
-                  }`}
-                >
-                  Below content
-                </button>
-              </div>
-            </div>
+            <SegmentedControl<WatermarkLayer>
+              label="Layer"
+              labelClassName="text-xs font-medium text-foreground"
+              className="flex flex-col gap-2 min-w-0"
+              value={layer}
+              onChange={setLayer}
+              options={[
+                { value: 'over', label: 'Over content' },
+                { value: 'below', label: 'Below content' },
+              ]}
+              groupClassName="grid grid-cols-2 p-0.5 rounded-lg bg-background border border-border"
+              optionClassName={(selected) =>
+                `py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                  selected
+                    ? 'bg-surface-2 text-foreground border border-border shadow-sm'
+                    : 'text-muted hover:text-foreground border border-transparent'
+                }`
+              }
+            />
 
             {/* Pages to Stamp */}
             <div className="flex flex-col gap-1.5 min-w-0">
-              <label
-                htmlFor="watermark-pages"
-                className="flex items-baseline justify-between gap-2 text-xs font-medium text-foreground"
-              >
-                <span>Pages to stamp</span>
-                <span className="text-[11px] text-muted font-normal">
-                  {numPages !== null ? formatPages(numPages) : 'e.g. all, 1-3, 1,4'}
-                </span>
-              </label>
-              <input
+              <FormField
                 id="watermark-pages"
-                type="text"
-                value={pages}
-                onChange={(e) => setPages(e.target.value)}
-                placeholder="e.g. all or 1-3, 5"
-                className="w-full h-9 px-3 rounded-lg border border-border bg-background text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-xs font-mono"
+                label={
+                  <>
+                    <span>Pages to stamp</span>
+                    <span className="text-[11px] text-muted font-normal">
+                      {numPages !== null ? formatPages(numPages) : 'e.g. all, 1-3, 1,4'}
+                    </span>
+                  </>
+                }
+                labelClassName="flex items-baseline justify-between gap-2 text-xs font-medium text-foreground"
+                hint={
+                  <>
+                    e.g., <span className="font-mono text-accent">all</span>,{' '}
+                    <span className="font-mono text-accent">1-3</span>,{' '}
+                    <span className="font-mono text-accent">1,4</span>
+                  </>
+                }
+                hintClassName="text-[11px] text-muted leading-relaxed"
+                invalid={pagesInvalid}
+                describedBy={pagesInvalid ? 'watermark-pages-error' : undefined}
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="text"
+                    value={pages}
+                    onChange={(e) => setPages(e.target.value)}
+                    placeholder="e.g. all or 1-3, 5"
+                    className="w-full h-9 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-xs font-mono"
+                  />
+                )}
+              </FormField>
+              <LiveStatusRegion
+                id="watermark-pages-error"
+                politeness="polite"
+                visuallyHidden={!pagesInvalid}
+                className={pagesInvalid ? 'text-xs text-danger leading-relaxed' : ''}
+                message={pagesErrorMessage}
               />
-              <p className="text-[11px] text-muted leading-relaxed">
-                e.g., <span className="font-mono text-accent">all</span>,{' '}
-                <span className="font-mono text-accent">1-3</span>,{' '}
-                <span className="font-mono text-accent">1,4</span>
-              </p>
-              {numPages !== null && pagesTrimmed !== '' && !pagesValid && (
-                <p className="text-xs text-danger leading-relaxed">
-                  {parsedPages.error ??
-                    `No valid pages selected. Check the range against this file's ${pluralize(numPages, 'page')}.`}
-                </p>
-              )}
             </div>
 
             {/* Sliders: Opacity, Rotation, Font Size / Image Size */}
             <div className="flex flex-col gap-3.5 pt-1">
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center justify-between text-xs">
-                  <label htmlFor="watermark-opacity" className="font-medium text-foreground">
-                    Opacity
-                  </label>
-                  <span className="font-mono text-muted">{Math.round(opacity * 100)}%</span>
-                </div>
-                <input
-                  id="watermark-opacity"
-                  type="range"
-                  min="0.05"
-                  max="1"
-                  step="0.05"
-                  value={opacity}
-                  onChange={(e) => setOpacity(parseFloat(e.target.value))}
-                  className="w-full cursor-pointer accent-accent"
-                />
-              </div>
-
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center justify-between text-xs">
-                  <label htmlFor="watermark-rotation" className="font-medium text-foreground">
-                    Rotation
-                  </label>
-                  <span className="font-mono text-muted">{rotation}°</span>
-                </div>
-                <input
-                  id="watermark-rotation"
-                  type="range"
-                  min="-180"
-                  max="180"
-                  step="1"
-                  value={rotation}
-                  onChange={(e) => setRotation(parseInt(e.target.value, 10))}
-                  className="w-full cursor-pointer accent-accent"
-                />
-              </div>
-
-              {mode === 'image' ? (
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <label htmlFor="watermark-image-scale" className="font-medium text-foreground">
-                      Image Size
-                    </label>
-                    <span className="font-mono text-muted">{Math.round(imageScale * 100)}%</span>
-                  </div>
+              <FormField
+                label={
+                  <>
+                    <span className="font-medium text-foreground">Opacity</span>
+                    <span className="font-mono text-muted">{Math.round(opacity * 100)}%</span>
+                  </>
+                }
+                className="flex flex-col gap-1"
+                labelClassName="flex items-center justify-between text-xs"
+              >
+                {(fieldProps) => (
                   <input
-                    id="watermark-image-scale"
+                    {...fieldProps}
                     type="range"
                     min="0.05"
                     max="1"
                     step="0.05"
-                    value={imageScale}
-                    onChange={(e) => setImageScale(parseFloat(e.target.value))}
+                    value={opacity}
+                    onChange={(e) => setOpacity(parseFloat(e.target.value))}
                     className="w-full cursor-pointer accent-accent"
                   />
-                </div>
-              ) : (
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <label htmlFor="watermark-font-size" className="font-medium text-foreground">
-                      Font Size
-                    </label>
-                    <span className="font-mono text-muted">{fontSize}pt</span>
-                  </div>
+                )}
+              </FormField>
+
+              <FormField
+                label={
+                  <>
+                    <span className="font-medium text-foreground">Rotation</span>
+                    <span className="font-mono text-muted">{rotation}°</span>
+                  </>
+                }
+                className="flex flex-col gap-1"
+                labelClassName="flex items-center justify-between text-xs"
+              >
+                {(fieldProps) => (
                   <input
-                    id="watermark-font-size"
+                    {...fieldProps}
                     type="range"
-                    min="12"
-                    max="200"
+                    min="-180"
+                    max="180"
                     step="1"
-                    value={fontSize}
-                    onChange={(e) => setFontSize(parseInt(e.target.value, 10))}
+                    value={rotation}
+                    onChange={(e) => setRotation(parseInt(e.target.value, 10))}
                     className="w-full cursor-pointer accent-accent"
                   />
-                </div>
+                )}
+              </FormField>
+
+              {mode === 'image' ? (
+                <FormField
+                  label={
+                    <>
+                      <span className="font-medium text-foreground">Image Size</span>
+                      <span className="font-mono text-muted">{Math.round(imageScale * 100)}%</span>
+                    </>
+                  }
+                  className="flex flex-col gap-1"
+                  labelClassName="flex items-center justify-between text-xs"
+                >
+                  {(fieldProps) => (
+                    <input
+                      {...fieldProps}
+                      type="range"
+                      min="0.05"
+                      max="1"
+                      step="0.05"
+                      value={imageScale}
+                      onChange={(e) => setImageScale(parseFloat(e.target.value))}
+                      className="w-full cursor-pointer accent-accent"
+                    />
+                  )}
+                </FormField>
+              ) : (
+                <FormField
+                  label={
+                    <>
+                      <span className="font-medium text-foreground">Font Size</span>
+                      <span className="font-mono text-muted">{fontSize}pt</span>
+                    </>
+                  }
+                  className="flex flex-col gap-1"
+                  labelClassName="flex items-center justify-between text-xs"
+                >
+                  {(fieldProps) => (
+                    <input
+                      {...fieldProps}
+                      type="range"
+                      min="12"
+                      max="200"
+                      step="1"
+                      value={fontSize}
+                      onChange={(e) => setFontSize(parseInt(e.target.value, 10))}
+                      className="w-full cursor-pointer accent-accent"
+                    />
+                  )}
+                </FormField>
               )}
             </div>
           </>
@@ -815,13 +833,18 @@ export default function WatermarkPage() {
           }`,
           aside: previewAside,
           children: (
-            <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
+            <ScrollableRegion
+              variant="pdf"
+              aria-label="Watermark preview"
+              className="flex flex-col items-center"
+            >
               <PdfFirstPage
                 url={fileUrl}
                 title="Watermark Preview Viewport"
-                onClick={() => fileUrl && setIsZoomOpen(true)}
+                buttonAriaLabel="Zoom watermark preview"
+                onClick={fileUrl ? () => setIsZoomOpen(true) : undefined}
                 style={{ containerType: 'inline-size' }}
-                className={`group transition-colors ${fileUrl ? 'cursor-pointer hover:border-accent' : ''}`}
+                className={`transition-colors ${fileUrl ? 'hover:border-accent' : ''}`}
               >
                 {fileUrl && (
                   <>
@@ -839,7 +862,7 @@ export default function WatermarkPage() {
                       layer={layer}
                       paddingClass="p-5"
                     />
-                    <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
+                    <div className={PREVIEW_ZOOM_OVERLAY_CLASS}>
                       <div className="p-2 rounded-full bg-accent text-accent-foreground">
                         <ZoomIn className="h-4 w-4" />
                       </div>
@@ -859,7 +882,7 @@ export default function WatermarkPage() {
                     ? 'Upload a PNG, JPG, or WEBP image to preview the watermark here.'
                     : 'Type watermark text to preview the overlay here.'}
               </p>
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

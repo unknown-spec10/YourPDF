@@ -19,6 +19,7 @@ from pypdf import PdfReader, PdfWriter, Transformation
 from pypdf.generic import RectangleObject
 
 from app.errors import InvalidRequest
+from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_reader
 from app.tasks.common import (
     FileArtifact,
@@ -159,6 +160,7 @@ def rotate_pdf_task(
             "This PDF is password-protected. Unlock it first before rotating.",
         )
         total_pages = len(reader.pages)
+        validate_source_pages(total_pages)
         page_map = _parse_page_rotations(page_rotations, total_pages)
         if rotation is None and page_map is None:
             raise InvalidRequest("Provide a rotation angle or per-page rotations.")

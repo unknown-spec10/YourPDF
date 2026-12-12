@@ -12,7 +12,8 @@ import {
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
-import { PREVIEW_PANE_CLASS, PREVIEW_TILE_LIMIT } from '@/components/tool/PreviewPane'
+import { PREVIEW_TILE_LIMIT, ScrollableRegion } from '@/components/tool/PreviewPane'
+import { PreviewTriggerButton } from '@/components/tool/PreviewTriggerButton'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -32,7 +33,7 @@ type RotateArgs = {
 
 const rotateSubmitter = ({ file, pageRotations }: RotateArgs) =>
   submitJob(
-    '/api/rotate',
+    '/api/v1/rotate',
     buildSingleFileFormData(file, { page_rotations: JSON.stringify(pageRotations) }),
   )
 
@@ -322,7 +323,7 @@ export default function RotatePage() {
         onFileAccepted={handleFileAccepted}
         supportsBatch
         batch={{
-          endpoint: '/api/rotate',
+          endpoint: '/api/v1/rotate',
           buildFormData: (forFile) =>
             buildSingleFileFormData(forFile, { rotation: effectiveBatchRotation }),
           concurrency: LIGHT_BATCH_CONCURRENCY,
@@ -473,7 +474,7 @@ export default function RotatePage() {
                         applyCustomAngleValue(Math.max(-45, Math.min(45, parsed)))
                       }}
                       aria-label="Custom rotation angle in degrees (clockwise)"
-                      className="w-16 px-2 py-1 text-right text-xs font-mono tabular-nums rounded-md border border-border bg-background text-foreground focus:outline-none focus:border-accent"
+                      className="w-16 px-2 py-1 text-right text-xs font-mono tabular-nums rounded-md border border-input-border bg-background text-foreground focus:outline-none focus:border-accent"
                     />
                     <span className="text-xs text-muted shrink-0">° clockwise</span>
                   </div>
@@ -501,7 +502,7 @@ export default function RotatePage() {
           title: '02 — Page preview',
           aside: pageCount > 0 ? formatPages(pageCount) : docLoading ? 'Loading…' : undefined,
           children: (
-            <div className={PREVIEW_PANE_CLASS}>
+            <ScrollableRegion variant="pdf" aria-label="Rotation preview">
               {fileUrl && visiblePages.length > 0 ? (
                 <div className="flex flex-col gap-4">
                   {totalWindows > 1 && (
@@ -543,9 +544,10 @@ export default function RotatePage() {
                       const scale = tileRotationScale(pageAngle)
                       return (
                         <div key={pageNum} className="flex flex-col min-w-0">
-                          <div
+                          <PreviewTriggerButton
                             onClick={() => setZoomPage(pageNum)}
-                            className={`relative aspect-[3/4] rounded-lg border bg-background p-2.5 flex items-center justify-center overflow-hidden cursor-pointer transition-colors ${
+                            aria-label={`Zoom Page ${pageNum} preview (${pageAngle}°)`}
+                            className={`relative aspect-[3/4] w-full rounded-lg border bg-background p-2.5 flex items-center justify-center overflow-hidden transition-colors ${
                               isRotated
                                 ? 'border-[var(--accent-border)]'
                                 : 'border-card-border hover:border-border'
@@ -566,7 +568,7 @@ export default function RotatePage() {
                                 title={`Page ${pageNum}`}
                               />
                             </div>
-                          </div>
+                          </PreviewTriggerButton>
 
                           <div className="flex items-center justify-between gap-1 mt-2 px-0.5">
                             <span className="text-xs font-medium text-foreground truncate">
@@ -612,7 +614,7 @@ export default function RotatePage() {
                   {docLoading ? 'Loading page thumbnails…' : 'No document loaded'}
                 </div>
               )}
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

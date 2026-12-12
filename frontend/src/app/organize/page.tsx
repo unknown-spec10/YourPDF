@@ -19,6 +19,7 @@ import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfThumbnailCanvas from '@/components/pdf/PdfThumbnailCanvas'
 import { usePdfDocumentCache } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import OrganizerTile from '@/components/organize/OrganizerTile'
@@ -55,7 +56,7 @@ type OrganizePlanEntry =
 type OrganizeArgs = { files: File[]; plan: string }
 
 const organizeSubmitter = ({ files, plan }: OrganizeArgs) =>
-  submitJob('/api/organize', buildMultiFileFormData(files, { plan }))
+  submitJob('/api/v1/organize', buildMultiFileFormData(files, { plan }))
 
 interface ZoomTarget {
   fileId: string
@@ -572,7 +573,7 @@ export default function OrganizePage() {
               <select
                 value={targetFileId}
                 onChange={(e) => setRangeTargetFileId(e.target.value)}
-                className="h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground focus:border-accent focus:outline-none"
+                className="h-9 rounded-lg border border-input-border bg-background px-2.5 text-xs font-medium text-foreground focus:border-accent focus:outline-none"
               >
                 {sources.map((source) => (
                   <option key={source.id} value={source.id}>
@@ -598,7 +599,7 @@ export default function OrganizePage() {
                 }
               }}
               placeholder="Enter page range (e.g. 1-10, 15-20 or all)"
-              className="h-9 flex-1 rounded-lg border border-border bg-background px-3 text-xs text-foreground placeholder-muted focus:border-accent focus:outline-none"
+              className="h-9 flex-1 rounded-lg border border-input-border bg-background px-3 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
             />
             <button
               type="button"
@@ -651,7 +652,11 @@ export default function OrganizePage() {
         aria-label="Page organizer workspace"
         className="overflow-hidden rounded-2xl border border-card-border bg-surface shadow-sm"
       >
-        <div className="max-h-[62vh] overflow-y-auto p-4 sm:p-5">
+        <ScrollableRegion
+          variant="custom"
+          aria-label="Reorganized page preview"
+          className="max-h-[62vh] overflow-y-auto p-4 sm:p-5"
+        >
           {items.length > 0 ? (
             <>
               <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
@@ -734,7 +739,7 @@ export default function OrganizePage() {
               </div>
             </div>
           )}
-        </div>
+        </ScrollableRegion>
 
         {/* Collapsible Omitted Pages Strip */}
         {(omittedPages.length > 0 || items.length > 10) && (

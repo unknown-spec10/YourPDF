@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from app.errors import DomainError, InvalidRequest
-from app.limits import TARGET_KB_MAX, TARGET_KB_MIN
+from app.limits import TARGET_KB_MAX, TARGET_KB_MIN, validate_source_pages
 from app.notices import ALREADY_OPTIMIZED, TARGET_ALREADY_MET, TARGET_NOT_REACHED
 from app.pdf_signatures import has_digital_signature_reader
 from app.tasks.common import (
@@ -354,8 +354,9 @@ def _require_readable_pdf(file_path: str) -> bool:
 
     A corrupt file used to flow straight into the "already optimized / already below target"
     short-circuits and come back as a 200 carrying the broken bytes; an encrypted one made
-    Ghostscript fail late. One cheap read here makes both a 4xx before any subprocess runs
-    and fuses digital signature detection into the same ``PdfReader`` open.
+    Ghostscript fail late. One cheap read here makes both a 4xx before any subprocess runs,
+    enforces MAX_SOURCE_PAGES (Ghostscript processes every page), and fuses digital signature
+    detection into the same ``PdfReader`` open.
     """
     try:
         from pypdf import PdfReader
@@ -365,8 +366,9 @@ def _require_readable_pdf(file_path: str) -> bool:
             require_pypdf_unlocked(file_path, "Unlock this PDF before compressing it.")
         elif len(reader.pages) == 0:
             raise InvalidRequest("This PDF has no pages to compress.")
+        validate_source_pages(len(reader.pages))
         return has_digital_signature_reader(reader, file_path)
-    except InvalidRequest:
+    except DomainError:
         raise
     except Exception:
         raise InvalidRequest(
@@ -399,8 +401,12 @@ def compress_pdf_task(
 
     # Compress answers with the upload's own bytes when nothing beats them, so an unreadable
     # input used to come back as a 200 with an "already optimized" notice. Refuse it here:
-    # encrypted through the shared seam, corrupt/truncated as a plain 400.
-    signatures_invalidated = _require_readable_pdf(file_path)
+    # encrypted through the shared seam, corrupt/truncated or oversized as a plain 400.
+    try:
+        signatures_invalidated = _require_readable_pdf(file_path)
+    except Exception:
+        cleanup_paths(file_path)
+        raise
 
     original_size = os.path.getsize(file_path)
     download_name = output_name("compressed", original_filename, extension=".pdf")

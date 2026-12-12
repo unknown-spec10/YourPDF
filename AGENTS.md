@@ -46,13 +46,19 @@ restarts on `.py` edits.
 `requirements-dev.txt` adds pytest and is what CI and your venv use. Do not put a test-only
 package in `requirements.txt` — it ships in the image.
 
-**Frontend** (from `frontend/`):
+**Frontend** (from `frontend/`, Node 24 + `npm@11.6.1` with `npm ci`):
 ```powershell
+npm i -g npm@11.6.1
+npm ci --no-audit --no-fund
 npm run dev -- --webpack --port 3000 --hostname 127.0.0.1
 npx tsc --noEmit ; npm run lint ; npm test
+$env:NEXT_PUBLIC_API_URL='' ; npm run build
 ```
 `--webpack` is required: Turbopack dev 404s every sub-route. Open `http://localhost:3000`
 (the CORS allow-list only contains `localhost:3000`), not `127.0.0.1:3000`.
+Pin `npm@11.6.1` before `npm ci` so local installs match CI and `web/Dockerfile` (npm 10
+fails `npm ci` with `Missing: @emnapi/runtime`). Leave `NEXT_PUBLIC_API_URL` empty for
+same-origin static builds served by `web.serve`.
 
 **Whole app, one origin** (from the repo root):
 ```powershell

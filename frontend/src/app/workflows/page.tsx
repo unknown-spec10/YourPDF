@@ -1,6 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDown,
@@ -21,9 +22,14 @@ import {
 import DropZone from '@/components/DropZone'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
+import ChainBar from '@/components/tool/ChainBar'
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
+import FormField from '@/components/tool/FormField'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useJobFocus } from '@/hooks/useJobFocus'
 import { submitJob } from '@/lib/api'
+import { handoffResultFile } from '@/lib/chainHandoff'
 import { takeFile } from '@/lib/handoff'
 import {
   MAX_TOTAL_UPLOAD_BYTES,
@@ -72,6 +78,8 @@ import {
 
 const ADD_ORDER: WorkflowTool[] = [
   'merge',
+  'split_range',
+  'organize',
   'compress',
   'rotate',
   'watermark',
@@ -111,7 +119,7 @@ const submitter = ({ files, steps }: RunArgs) => {
       }),
     ),
   )
-  return submitJob('/api/workflow/run', form)
+  return submitJob('/api/v1/workflow/run', form)
 }
 
 function StepOptions({
@@ -125,11 +133,43 @@ function StepOptions({
   ocrLanguages: readonly OcrLanguageOption[]
   maxOcrLanguages: number
 }) {
+  const preprocessId = useId()
+
   if (step.tool === 'merge') {
     return (
       <p className="text-[11px] text-muted">
         Combines every uploaded PDF in the order you list them.
       </p>
+    )
+  }
+
+  if (step.tool === 'split_range') {
+    return (
+      <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
+        <span>Pages</span>
+        <input
+          aria-label="Extract pages range"
+          value={String(step.options.pages ?? '')}
+          onChange={(event) => onChange('pages', event.target.value)}
+          placeholder="e.g. 1-3, 5"
+          className="h-8 w-28 rounded-md border border-input-border bg-background px-2 font-mono text-xs text-foreground"
+        />
+      </label>
+    )
+  }
+
+  if (step.tool === 'organize') {
+    return (
+      <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
+        <span>Page order</span>
+        <input
+          aria-label="Organize page order"
+          value={String(step.options.page_order ?? '')}
+          onChange={(event) => onChange('page_order', event.target.value)}
+          placeholder="e.g. 2, 1, 3-"
+          className="h-8 w-28 rounded-md border border-input-border bg-background px-2 font-mono text-xs text-foreground"
+        />
+      </label>
     )
   }
 
@@ -143,7 +183,7 @@ function StepOptions({
             aria-label="Step compression mode"
             value={isTarget ? 'target' : 'level'}
             onChange={(event) => onChange('__compress_mode', event.target.value)}
-            className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
           >
             <option value="level">Quality preset</option>
             <option value="target">Target size</option>
@@ -154,12 +194,11 @@ function StepOptions({
             <span>Target (KB)</span>
             <input
               type="number"
-              aria-label="Step target size (KB)"
               min={TARGET_KB_MIN}
               max={TARGET_KB_MAX}
               value={step.options.target_kb === undefined ? '' : String(step.options.target_kb)}
               onChange={(event) => onChange('target_kb', event.target.value)}
-              className="h-8 w-24 rounded-md border border-border bg-background px-2 text-xs text-foreground tabular-nums"
+              className="h-8 w-24 rounded-md border border-input-border bg-background px-2 text-xs text-foreground tabular-nums"
             />
           </label>
         ) : (
@@ -169,7 +208,7 @@ function StepOptions({
               aria-label="Step compression level"
               value={String(step.options.level ?? 'medium')}
               onChange={(event) => onChange('level', event.target.value)}
-              className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+              className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
             >
               <option value="low">Low</option>
               <option value="medium">Medium</option>
@@ -183,52 +222,80 @@ function StepOptions({
 
   if (step.tool === 'rotate') {
     return (
-      <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
-        <span>Angle (all pages)</span>
-        <select
-          aria-label="Step rotation angle"
-          value={String(step.options.angle ?? 90)}
-          onChange={(event) => onChange('angle', Number(event.target.value))}
-          className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
-        >
-          <option value="90">90°</option>
-          <option value="180">180°</option>
-          <option value="270">270°</option>
-        </select>
-      </div>
+      <FormField
+        label="Angle (all pages)"
+        layout="inline"
+        className="flex items-center justify-between gap-2 text-[11px] text-muted"
+        labelClassName="text-[11px] text-muted"
+      >
+        {(fieldProps) => (
+          <select
+            {...fieldProps}
+            value={String(step.options.angle ?? 90)}
+            onChange={(event) => onChange('angle', Number(event.target.value))}
+            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
+          >
+            <option value="90">90°</option>
+            <option value="180">180°</option>
+            <option value="270">270°</option>
+          </select>
+        )}
+      </FormField>
     )
   }
 
   if (step.tool === 'watermark') {
     return (
       <div className="flex flex-col gap-1.5">
-        <input
-          aria-label="Watermark text"
-          value={String(step.options.text ?? '')}
-          onChange={(event) => onChange('text', event.target.value)}
-          placeholder="Watermark text"
-          className="h-8 rounded-md border border-border bg-background px-2 text-xs"
-        />
-        <div className="grid grid-cols-2 gap-1.5">
-          <label className="flex items-center gap-1.5 text-[10px] text-muted">
-            <span>Opacity</span>
+        <FormField
+          label="Watermark text"
+          className="flex flex-col gap-1 min-w-0"
+          labelClassName="text-[10px] text-muted"
+        >
+          {(fieldProps) => (
             <input
-              type="number"
-              min={0.05}
-              max={1}
-              step={0.05}
-              value={Number(step.options.opacity ?? 0.3)}
-              onChange={(event) => onChange('opacity', Number(event.target.value))}
-              className="h-7 w-full rounded-md border border-border bg-background px-1.5 text-xs"
+              {...fieldProps}
+              value={String(step.options.text ?? '')}
+              onChange={(event) => onChange('text', event.target.value)}
+              placeholder="Watermark text"
+              className="h-8 rounded-md border border-input-border bg-background px-2 text-xs"
             />
-          </label>
-          <input
-            aria-label="Watermark pages"
-            value={String(step.options.pages ?? 'all')}
-            onChange={(event) => onChange('pages', event.target.value)}
-            placeholder="pages: all"
-            className="h-7 rounded-md border border-border bg-background px-1.5 text-[10px]"
-          />
+          )}
+        </FormField>
+        <div className="grid grid-cols-2 gap-1.5">
+          <FormField
+            label="Opacity"
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+          >
+            {(fieldProps) => (
+              <input
+                {...fieldProps}
+                type="number"
+                min={0.05}
+                max={1}
+                step={0.05}
+                value={Number(step.options.opacity ?? 0.3)}
+                onChange={(event) => onChange('opacity', Number(event.target.value))}
+                className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs"
+              />
+            )}
+          </FormField>
+          <FormField
+            label="Pages"
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+          >
+            {(fieldProps) => (
+              <input
+                {...fieldProps}
+                value={String(step.options.pages ?? 'all')}
+                onChange={(event) => onChange('pages', event.target.value)}
+                placeholder="pages: all"
+                className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-[10px]"
+              />
+            )}
+          </FormField>
         </div>
       </div>
     )
@@ -242,7 +309,7 @@ function StepOptions({
           aria-label="Page number position"
           value={String(step.options.position ?? 'bottom-center')}
           onChange={(event) => onChange('position', event.target.value)}
-          className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+          className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
         >
           {PAGE_NUMBER_POSITIONS.map(([value, label]) => (
             <option key={value} value={value}>
@@ -276,7 +343,7 @@ function StepOptions({
             aria-label="Workflow OCR mode"
             value={String(step.options.ocr_mode ?? 'skip')}
             onChange={(event) => onChange('ocr_mode', event.target.value)}
-            className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
           >
             {OCR_MODE_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
@@ -295,10 +362,10 @@ function StepOptions({
           />
           <span>Auto-rotate pages</span>
         </label>
-        <label className="flex items-center gap-2 text-[11px] text-muted">
+        <label htmlFor={preprocessId} className="flex items-center gap-2 text-[11px] text-muted">
           <input
+            id={preprocessId}
             type="checkbox"
-            aria-label="Clean scans before workflow OCR"
             checked={step.options.preprocess !== false}
             onChange={(event) => onChange('preprocess', event.target.checked)}
             className="h-3.5 w-3.5 accent-accent"
@@ -318,7 +385,7 @@ function StepOptions({
         value={String(step.options.password ?? '')}
         onChange={(event) => onChange('password', event.target.value)}
         placeholder="Enter when running"
-        className="h-8 rounded-md border border-border bg-background px-2 text-xs"
+        className="h-8 rounded-md border border-input-border bg-background px-2 text-xs"
       />
     </label>
   )
@@ -343,6 +410,7 @@ function Pipeline({ steps }: { steps: WorkflowStep[] }) {
 }
 
 export default function WorkflowsPage() {
+  const router = useRouter()
   const { languages: ocrLanguages, maxLanguages: maxOcrLanguages } = useOcrLanguages()
   const [steps, setSteps] = useState<WorkflowStep[]>([])
   const [name, setName] = useState('')
@@ -354,10 +422,30 @@ export default function WorkflowsPage() {
   const [message, setMessage] = useState<string | null>(null)
   const [shareMessage, setShareMessage] = useState<string | null>(null)
   const [previewOpen, setPreviewOpen] = useState(false)
+  const [chainBusy, setChainBusy] = useState<string | null>(null)
 
   const job = useFileJob<RunArgs>(submitter)
+  const sectionRef = useRef<HTMLElement>(null)
+  const doneHeadingRef = useRef<HTMLHeadingElement>(null)
+  const errorRef = useRef<HTMLParagraphElement>(null)
+  const workspaceRef = useRef<HTMLDivElement>(null)
+
+  useJobFocus({
+    isSubmitting: job.isSubmitting,
+    isDone: job.isDone && Boolean(job.downloadUrl),
+    isError: job.isError,
+    containerRef: sectionRef,
+    targets: {
+      done: doneHeadingRef,
+      error: errorRef,
+      idle: workspaceRef,
+    },
+  })
+
   const mergeFirst = steps[0]?.tool === 'merge'
-  const totalSize = totalBytes(files)
+  const activeFiles = useMemo(() => (mergeFirst ? files : files.slice(0, 1)), [mergeFirst, files])
+  const pausedFiles = useMemo(() => (mergeFirst ? [] : files.slice(1)), [mergeFirst, files])
+  const totalSize = totalBytes(activeFiles)
   const overBudget = totalSize > MAX_TOTAL_UPLOAD_BYTES
 
   const structuralError = validateSteps(steps)
@@ -368,10 +456,10 @@ export default function WorkflowsPage() {
   )
   const fileError = steps.length
     ? mergeFirst
-      ? files.length < 2
+      ? activeFiles.length < 2
         ? 'Merge needs at least 2 PDFs.'
         : null
-      : files.length !== 1
+      : activeFiles.length !== 1
         ? 'This workflow starts with a single-PDF step, so upload exactly one PDF.'
         : null
     : null
@@ -411,17 +499,11 @@ export default function WorkflowsPage() {
     }
   }, [])
 
-  useEffect(() => {
-    if (!mergeFirst) {
-      setFiles((current) => (current.length > 1 ? current.slice(0, 1) : current))
-    }
-  }, [mergeFirst])
-
   const addFiles = useCallback(
     (incoming: File[]) => {
       if (!incoming.length) return
       if (!mergeFirst) {
-        setFiles(incoming.slice(0, 1))
+        setFiles((current) => [incoming[0], ...current.slice(1)])
         setMessage(null)
         return
       }
@@ -436,6 +518,20 @@ export default function WorkflowsPage() {
     [files, mergeFirst],
   )
 
+  const moveFile = (index: number, direction: -1 | 1) => {
+    const target = index + direction
+    if (target < 0 || target >= files.length) return
+    setFiles((current) => {
+      const next = [...current]
+      ;[next[index], next[target]] = [next[target], next[index]]
+      return next
+    })
+  }
+
+  const removeExtraFiles = () => {
+    setFiles((current) => current.slice(0, 1))
+  }
+
   const selectRecipe = (recipe: WorkflowRecipe) => {
     const clone = cloneRecipe(recipe)
     setSteps(clone.steps)
@@ -446,9 +542,6 @@ export default function WorkflowsPage() {
     setMessage(null)
     setShareMessage(null)
     job.reset()
-    if (recipe.steps[0]?.tool !== 'merge') {
-      setFiles((current) => current.slice(0, 1))
-    }
     if (window.location.hash) {
       window.history.replaceState(null, '', window.location.pathname)
     }
@@ -621,7 +714,33 @@ export default function WorkflowsPage() {
       return
     }
     setMessage(null)
-    void job.submit({ files, steps })
+    void job.submit({ files: activeFiles, steps })
+  }
+
+  const chainTo = async (target: string) => {
+    setChainBusy(target)
+    setMessage(null)
+    try {
+      const handed = await handoffResultFile(
+        target,
+        job.resultBlob,
+        job.fileName,
+        (href) => router.push(href),
+        'workflow.pdf',
+      )
+      if (!handed) {
+        setMessage(
+          'This result is too large for another tool (30 MB limit). Download it and open it there manually.',
+        )
+      }
+    } catch {
+      // IndexedDB quota/unavailable: surface instead of failing silently.
+      setMessage(
+        'Could not prepare this result for the next tool. Download it and open it there manually.',
+      )
+    } finally {
+      setChainBusy(null)
+    }
   }
 
   const startOver = () => {
@@ -754,7 +873,7 @@ export default function WorkflowsPage() {
           if (event.target.value) addStep(event.target.value as WorkflowTool)
           event.target.value = ''
         }}
-        className="mt-2 h-9 w-full rounded-lg border border-border bg-background px-2 text-xs disabled:opacity-50"
+        className="mt-2 h-9 w-full rounded-lg border border-input-border bg-background px-2 text-xs disabled:opacity-50"
       >
         <option value="">Add a step…</option>
         {ADD_ORDER.map((tool) => (
@@ -772,13 +891,21 @@ export default function WorkflowsPage() {
       </select>
 
       <div className="mt-3 flex flex-col gap-2 border-t border-border pt-3">
-        <input
-          aria-label="Workflow name"
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          placeholder="Name this workflow"
-          className="h-9 rounded-lg border border-border bg-background px-2.5 text-xs"
-        />
+        <FormField
+          label="Workflow name"
+          className="flex flex-col gap-1 min-w-0"
+          labelClassName="text-[11px] font-medium text-muted"
+        >
+          {(fieldProps) => (
+            <input
+              {...fieldProps}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="Name this workflow"
+              className="h-9 rounded-lg border border-input-border bg-background px-2.5 text-xs"
+            />
+          )}
+        </FormField>
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
@@ -798,8 +925,18 @@ export default function WorkflowsPage() {
             Copy Share Link
           </button>
         </div>
-        {message && <p className="text-[10px] leading-relaxed text-warning">{message}</p>}
-        {shareMessage && <p className="text-[10px] leading-relaxed text-success">{shareMessage}</p>}
+        <LiveStatusRegion
+          politeness="polite"
+          visuallyHidden={!message}
+          className={message ? 'text-[10px] leading-relaxed text-warning' : ''}
+          message={message}
+        />
+        <LiveStatusRegion
+          politeness="polite"
+          visuallyHidden={!shareMessage}
+          className={shareMessage ? 'text-[10px] leading-relaxed text-success' : ''}
+          message={shareMessage}
+        />
       </div>
     </div>
   )
@@ -809,7 +946,9 @@ export default function WorkflowsPage() {
       <div className="flex h-14 w-14 items-center justify-center rounded-full bg-success-subtle text-success">
         <Download className="h-7 w-7" />
       </div>
-      <h3 className="mt-4 text-xl font-bold">Workflow complete</h3>
+      <h2 ref={doneHeadingRef} tabIndex={-1} className="mt-4 text-xl font-bold focus:outline-none">
+        Workflow complete
+      </h2>
       <p className="mt-1 max-w-md text-xs text-muted">
         The final PDF is ready. Download it and check the result before sharing.
       </p>
@@ -846,13 +985,26 @@ export default function WorkflowsPage() {
           New workflow
         </button>
       </div>
+      {job.resultBlob && (
+        <ChainBar
+          route="/workflows"
+          busyTarget={chainBusy}
+          onChain={(href) => void chainTo(href)}
+        />
+      )}
     </div>
   ) : job.isSubmitting ? (
     <div className="rounded-xl border border-card-border bg-surface px-4 py-4 shadow-sm">
       <ProgressBar message="Running the workflow..." />
     </div>
   ) : (
-    <div className="flex flex-col gap-3">
+    <div
+      ref={workspaceRef}
+      tabIndex={-1}
+      role="region"
+      aria-label="Workflow workspace"
+      className="flex flex-col gap-3 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+    >
       <div className="rounded-xl border border-card-border bg-surface p-3 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-[13px] font-semibold">
@@ -875,34 +1027,94 @@ export default function WorkflowsPage() {
         </div>
         <p className="mt-2 text-[11px] text-muted">
           {mergeFirst
-            ? 'Merge is the first step, so this workflow accepts 2 or more PDFs.'
+            ? 'Merge is the first step, so this workflow accepts 2 or more PDFs. Switching to a single-PDF preset pauses extra files instead of deleting them.'
             : 'This workflow starts with a single-PDF step, so it accepts exactly one PDF.'}{' '}
           {MAX_TOTAL_UPLOAD_MB} MB combined limit.
         </p>
+        {!mergeFirst && pausedFiles.length > 0 && (
+          <div
+            role="status"
+            className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-2.5 py-2 text-[11px] text-warning"
+          >
+            <span>
+              {pausedFiles.length} extra file{pausedFiles.length === 1 ? '' : 's'} paused for
+              this single-PDF workflow. Only <strong>{activeFiles[0]?.name}</strong> will run;
+              switch back to Merge to re-enable all {files.length} files.
+            </span>
+            <button
+              type="button"
+              onClick={removeExtraFiles}
+              className="inline-flex h-7 shrink-0 items-center rounded-md border border-warning/40 bg-background px-2.5 text-[11px] font-semibold text-foreground transition-colors hover:bg-surface-2 cursor-pointer"
+            >
+              Remove extra files
+            </button>
+          </div>
+        )}
         {files.length > 0 && (
           <ul className="mt-2 flex flex-col gap-1">
-            {files.map((file, index) => (
-              <li
-                key={`${file.name}-${file.size}-${file.lastModified}`}
-                className="flex items-center gap-2 rounded-lg border border-border bg-background px-2 py-1.5 text-[11px]"
-              >
-                <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
-                <span className="min-w-0 flex-1 truncate">{file.name}</span>
-                <span className="shrink-0 font-mono text-[10px] text-muted">
-                  {formatBytes(file.size)}
-                </span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${file.name}`}
-                  onClick={() =>
-                    setFiles((current) => current.filter((_, item) => item !== index))
-                  }
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted hover:text-danger"
+            {files.map((file, index) => {
+              const isPaused = !mergeFirst && index > 0
+              return (
+                <li
+                  key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
+                  data-paused={isPaused ? 'true' : undefined}
+                  className={`flex items-center gap-2 rounded-lg border border-border bg-background px-2 py-1.5 text-[11px] ${
+                    isPaused ? 'opacity-60' : ''
+                  }`}
                 >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </li>
-            ))}
+                  {mergeFirst ? (
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-surface-2 font-mono text-[10px] font-semibold text-muted">
+                      {index + 1}
+                    </span>
+                  ) : (
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                  {isPaused && (
+                    <span className="shrink-0 rounded-full border border-warning/40 bg-warning-subtle px-2 py-0.5 text-[10px] font-semibold text-warning">
+                      Paused
+                    </span>
+                  )}
+                  <span className="shrink-0 font-mono text-[10px] text-muted">
+                    {formatBytes(file.size)}
+                  </span>
+                  {mergeFirst && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label={`Move ${file.name} up`}
+                        title="Move up"
+                        disabled={index === 0}
+                        onClick={() => moveFile(index, -1)}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Move ${file.name} down`}
+                        title="Move down"
+                        disabled={index === files.length - 1}
+                        onClick={() => moveFile(index, 1)}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`Remove ${file.name}`}
+                    onClick={() =>
+                      setFiles((current) => current.filter((_, item) => item !== index))
+                    }
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted hover:text-danger cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </li>
+              )
+            })}
           </ul>
         )}
       </div>
@@ -918,12 +1130,14 @@ export default function WorkflowsPage() {
           <Pipeline steps={steps} />
         </div>
         <div className="mt-3 flex flex-col gap-2">
-          {runError && (
-            <p className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-[11px] text-warning">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{runError}</span>
-            </p>
-          )}
+          <LiveStatusRegion politeness="polite" visuallyHidden={!runError}>
+            {runError && (
+              <p className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-[11px] text-warning">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{runError}</span>
+              </p>
+            )}
+          </LiveStatusRegion>
           <button
             type="button"
             onClick={handleRun}
@@ -944,8 +1158,12 @@ export default function WorkflowsPage() {
       </div>
 
       {job.isError && (
-        <p className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <p
+          ref={errorRef}
+          tabIndex={-1}
+          className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger focus:outline-none"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{job.submitError || 'The workflow could not be completed.'}</span>
         </p>
       )}
@@ -960,6 +1178,24 @@ export default function WorkflowsPage() {
         subtitle="Chain PDF tools once, then upload a file and get the final PDF back."
         active
       >
+        <LiveStatusRegion
+          politeness="polite"
+          message={
+            job.isSubmitting
+              ? 'Running the workflow...'
+              : job.isDone && job.downloadUrl
+                ? 'Workflow complete. Your PDF is ready to download.'
+                : ''
+          }
+        />
+        <LiveStatusRegion
+          politeness="assertive"
+          message={
+            job.isError
+              ? `Workflow failed. ${job.submitError || 'The workflow could not be completed.'}`
+              : ''
+          }
+        />
         {shared && (
           <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-accent/40 bg-accent-subtle px-3 py-2.5 text-xs">
             <span className="min-w-0 flex-1">
@@ -999,7 +1235,9 @@ export default function WorkflowsPage() {
             </p>
           </aside>
 
-          <section className="min-w-0">{inputPanel}</section>
+          <section ref={sectionRef} className="min-w-0">
+            {inputPanel}
+          </section>
         </div>
       </ToolPageLayout>
 

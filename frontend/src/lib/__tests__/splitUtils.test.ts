@@ -87,6 +87,8 @@ describe('splitUtils', () => {
     expect(first.safeWindow).toBe(0)
     expect(first.windowStart).toBe(1)
     expect(first.windowEnd).toBe(12)
+    expect(first.firstVisiblePage).toBe(1)
+    expect(first.lastVisiblePage).toBe(12)
     expect(first.groups).toHaveLength(2)
     expect(first.groups[0]).toMatchObject({
       groupIndex: 0,
@@ -107,6 +109,8 @@ describe('splitUtils', () => {
     expect(second.safeWindow).toBe(1)
     expect(second.windowStart).toBe(13)
     expect(second.windowEnd).toBe(16)
+    expect(second.firstVisiblePage).toBe(13)
+    expect(second.lastVisiblePage).toBe(16)
     expect(second.groups).toHaveLength(2)
     expect(second.groups[0]).toMatchObject({
       groupIndex: 1,
@@ -135,6 +139,29 @@ describe('splitUtils', () => {
       safeWindow: 0,
       windowStart: 0,
       windowEnd: 0,
+      firstVisiblePage: 0,
+      lastVisiblePage: 0,
     })
+  })
+
+  it('reports actual page numbers for windows over non-1-based ranges', () => {
+    const groups = [
+      {
+        id: 'r1',
+        from: 20,
+        to: 40,
+        pages: Array.from({ length: 21 }, (_, i) => 20 + i),
+      },
+    ]
+
+    const first = sliceGroupedPagesWindow(groups, 0, 12)
+    expect(first.windowStart).toBe(1)
+    expect(first.windowEnd).toBe(12)
+    expect(first.firstVisiblePage).toBe(20)
+    expect(first.lastVisiblePage).toBe(31)
+
+    const second = sliceGroupedPagesWindow(groups, 1, 12)
+    expect(second.firstVisiblePage).toBe(32)
+    expect(second.lastVisiblePage).toBe(40)
   })
 })

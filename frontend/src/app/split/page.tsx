@@ -699,13 +699,20 @@ export default function SplitPage() {
     totalItems: number,
     safeWindow: number,
     totalWindows: number,
+    firstVisiblePage?: number,
+    lastVisiblePage?: number,
   ) => {
     if (totalWindows <= 1) return null
+    // Grouped windows can start past page 1 (e.g. a single 20–40 range): ordinal
+    // offsets would mislabel tiles, so show actual page numbers there.
+    const grouped = firstVisiblePage !== undefined && lastVisiblePage !== undefined
+    const label =
+      grouped && (firstVisiblePage !== windowStart || lastVisiblePage !== windowEnd)
+        ? `Pages ${firstVisiblePage}–${lastVisiblePage} of ${totalItems} selected`
+        : `Pages ${windowStart}–${windowEnd} of ${totalItems}`
     return (
       <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs">
-        <span className="font-mono tabular-nums text-muted">
-          Pages {windowStart}–{windowEnd} of {totalItems}
-        </span>
+        <span className="font-mono tabular-nums text-muted">{label}</span>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -763,6 +770,8 @@ export default function SplitPage() {
             customWindow.totalItems,
             customWindow.safeWindow,
             customWindow.totalWindows,
+            customWindow.firstVisiblePage,
+            customWindow.lastVisiblePage,
           )}
           {customWindow.groups.map((slice) => {
             const { group, groupIndex, visiblePages, showsGroupEnd } = slice
@@ -839,6 +848,8 @@ export default function SplitPage() {
             fixedWindow.totalItems,
             fixedWindow.safeWindow,
             fixedWindow.totalWindows,
+            fixedWindow.firstVisiblePage,
+            fixedWindow.lastVisiblePage,
           )}
           {fixedWindow.groups.map((slice) => {
             const { group: chunk, groupIndex, visiblePages, hasNextVisibleAdjacent } = slice

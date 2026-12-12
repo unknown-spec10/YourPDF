@@ -37,8 +37,12 @@ export interface GroupedWindowResult<T extends { pages: number[] }> {
   totalItems: number
   totalWindows: number
   safeWindow: number
+  /** 1-based ordinal offsets into the flattened group list (not document page numbers). */
   windowStart: number
   windowEnd: number
+  /** Actual document page numbers at the edges of this window (0 when empty). */
+  firstVisiblePage: number
+  lastVisiblePage: number
 }
 
 export type SizeUnit = 'KB' | 'MB'
@@ -346,6 +350,8 @@ export function sliceGroupedPagesWindow<T extends { pages: number[] }>(
       safeWindow: 0,
       windowStart: 0,
       windowEnd: 0,
+      firstVisiblePage: 0,
+      lastVisiblePage: 0,
     }
   }
 
@@ -381,6 +387,8 @@ export function sliceGroupedPagesWindow<T extends { pages: number[] }>(
     }
   })
 
+  const firstSlice = slices[0]
+  const lastSlice = slices[slices.length - 1]
   return {
     groups: slices,
     totalItems,
@@ -388,5 +396,7 @@ export function sliceGroupedPagesWindow<T extends { pages: number[] }>(
     safeWindow,
     windowStart: startOffset + 1,
     windowEnd: endOffset,
+    firstVisiblePage: firstSlice?.visiblePages[0] ?? 0,
+    lastVisiblePage: lastSlice?.visiblePages[lastSlice.visiblePages.length - 1] ?? 0,
   }
 }

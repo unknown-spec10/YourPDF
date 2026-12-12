@@ -105,6 +105,29 @@ describe('Split PDF workspace', () => {
     expect(screen.queryByRole('button', { name: 'Next pages' })).not.toBeInTheDocument()
   })
 
+  it('labels grouped windows by actual pages when the range does not start at page 1', async () => {
+    mocks.pdfPageCount.mockResolvedValue(40)
+    render(<SplitPage />)
+    upload()
+
+    await screen.findByTestId('pdf-page-1')
+    fireEvent.change(screen.getByLabelText('From', { selector: '#range-1-from' }), {
+      target: { value: '20' },
+    })
+    fireEvent.change(screen.getByLabelText('To', { selector: '#range-1-to' }), {
+      target: { value: '40' },
+    })
+
+    expect(await screen.findByText('Pages 20–31 of 21 selected')).toBeInTheDocument()
+    expect(screen.getByTestId('pdf-page-20')).toBeInTheDocument()
+    expect(screen.getByTestId('pdf-page-31')).toBeInTheDocument()
+    expect(screen.queryByTestId('pdf-page-19')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next pages' }))
+    expect(screen.getByText('Pages 32–40 of 21 selected')).toBeInTheDocument()
+    expect(screen.getByTestId('pdf-page-40')).toBeInTheDocument()
+  })
+
   it('paginates Pages mode for clicking pages 13-16 and supports Odd, Even, and Invert quick select', async () => {
     mocks.pdfPageCount.mockResolvedValue(16)
     render(<SplitPage />)

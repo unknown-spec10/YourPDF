@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
-import { swapAt, useOrderedList } from '../useOrderedList'
+import { moveAt, swapAt, useOrderedList } from '../useOrderedList'
 
 describe('swapAt', () => {
   it('swaps two valid indices without mutating the input array', () => {
@@ -20,6 +20,25 @@ describe('swapAt', () => {
     expect(swapAt(input, -1, 0)).toBe(input)
     expect(swapAt(input, 0, 2)).toBe(input)
     expect(swapAt(input, 2, 1)).toBe(input)
+  })
+})
+
+describe('moveAt', () => {
+  it('moves an item via splice without mutating the input array', () => {
+    const input = ['a', 'b', 'c', 'd']
+
+    expect(moveAt(input, 3, 1)).toEqual(['a', 'd', 'b', 'c'])
+    expect(moveAt(input, 0, 2)).toEqual(['b', 'c', 'a', 'd'])
+    expect(input).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  it('returns the same reference for identical or out-of-bounds indices', () => {
+    const input = ['a', 'b', 'c']
+
+    expect(moveAt(input, 1, 1)).toBe(input)
+    expect(moveAt(input, -1, 0)).toBe(input)
+    expect(moveAt(input, 0, 3)).toBe(input)
+    expect(moveAt(input, 3, 0)).toBe(input)
   })
 })
 
@@ -111,5 +130,58 @@ describe('useOrderedList', () => {
     })
     expect(replacedKeys).not.toContain(postResetKey)
     expect(postResetKey).not.toBe(firstKey)
+  })
+
+  it('supports move and stable sortBy while preserving entry keys', () => {
+    const { result } = renderHook(() =>
+      useOrderedList([
+        { name: 'charlie', group: 1 },
+        { name: 'alpha', group: 2 },
+        { name: 'bravo', group: 1 },
+        { name: 'delta', group: 2 },
+      ]),
+    )
+    const initialKeys = result.current.entries.map((entry) => entry.key)
+
+    // move last item (delta) to index 1
+    act(() => {
+      result.current.move(3, 1)
+    })
+    expect(result.current.items.map((item) => item.name)).toEqual([
+      'charlie',
+      'delta',
+      'alpha',
+      'bravo',
+    ])
+    expect(result.current.entries.map((entry) => entry.key)).toEqual([
+      initialKeys[0],
+      initialKeys[3],
+      initialKeys[1],
+      initialKeys[2],
+    ])
+
+    // stable sortBy group preserves relative order within equal groups (charlie before bravo, delta before alpha)
+    act(() => {
+      result.current.sortBy((a, b) => a.group - b.group)
+    })
+    expect(result.current.items.map((item) => item.name)).toEqual([
+      'charlie',
+      'bravo',
+      'delta',
+      'alpha',
+    ])
+    expect(result.current.entries.map((entry) => entry.key)).toEqual([
+      initialKeys[0],
+      initialKeys[2],
+      initialKeys[3],
+      initialKeys[1],
+    ])
+
+    // sorting an already-sorted list keeps the same entries reference
+    const sortedEntries = result.current.entries
+    act(() => {
+      result.current.sortBy((a, b) => a.group - b.group)
+    })
+    expect(result.current.entries).toBe(sortedEntries)
   })
 })

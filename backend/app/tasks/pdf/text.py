@@ -219,7 +219,7 @@ def pdf_to_docx_task(
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"Input file not found: {file_path}")
 
-    require_pypdf_unlocked(file_path, "Unlock this PDF before converting it to Word.")
+    reader = require_pypdf_unlocked(file_path, "Unlock this PDF before converting it to Word.")
 
     output_dir = os.path.dirname(file_path)
     output_filename = f"converted_{uuid.uuid4()}.docx"
@@ -237,7 +237,13 @@ def pdf_to_docx_task(
     cleanup_skipped = False
 
     try:
-        validate_source_pages(len(PdfReader(file_path).pages))
+        try:
+            page_count = len(reader.pages)
+        except Exception:
+            raise InvalidRequest(
+                "This file could not be read as a PDF. It may be corrupt or truncated."
+            )
+        validate_source_pages(page_count)
         layout = _pdf_text_layout(file_path)
         ocr_applied = False
         notice = None

@@ -72,6 +72,7 @@ def merge_pdfs_task(
         # Both no-plan and with-plan merges share one coherent policy: every input must be
         # readable and unlocked, and total output pages are capped at MAX_MERGE_PLAN_PAGES.
         readers: list[PdfReader] = []
+        page_counts: list[int] = []
         for fp in resolved_paths:
             if not os.path.exists(fp):
                 logger.error(f"Merge file not found: {fp}")
@@ -88,14 +89,24 @@ def merge_pdfs_task(
                     status_code=422,
                     code="ENCRYPTED_PDF",
                 )
+            try:
+                # len(pages) resolves lazily in pypdf; counting here (after the
+                # encryption check, which must come first) keeps a corrupt trailer
+                # a 400 instead of a 500 from the totals loop below.
+                page_count = len(reader.pages)
+            except Exception:
+                raise InvalidRequest(
+                    "This file could not be read as a PDF. It may be corrupt or truncated."
+                )
             if not signatures_invalidated:
                 signatures_invalidated = has_digital_signature_reader(reader, fp)
             readers.append(reader)
+            page_counts.append(page_count)
 
         if parsed_plan is None:
             total_pages = 0
-            for reader in readers:
-                total_pages += len(reader.pages)
+            for page_count in page_counts:
+                total_pages += page_count
                 if total_pages > MAX_MERGE_PLAN_PAGES:
                     raise InvalidRequest(
                         status_code=400,
@@ -110,7 +121,7 @@ def merge_pdfs_task(
             for block in parsed_plan:
                 file_index = block["file"]
                 pages_spec = block["pages"]
-                total_pages = len(readers[file_index].pages)
+                total_pages = page_counts[file_index]
                 remaining = MAX_MERGE_PLAN_PAGES - planned_pages
                 block_pages = _parse_merge_pages_spec(
                     pages_spec, total_pages, file_index, max_pages=remaining

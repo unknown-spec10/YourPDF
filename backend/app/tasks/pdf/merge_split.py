@@ -84,7 +84,10 @@ def merge_pdfs_task(
                 file_index = block["file"]
                 pages_spec = block["pages"]
                 total_pages = len(readers[file_index].pages)
-                block_pages = _parse_merge_pages_spec(pages_spec, total_pages, file_index)
+                remaining = MAX_MERGE_PLAN_PAGES - planned_pages
+                block_pages = _parse_merge_pages_spec(
+                    pages_spec, total_pages, file_index, max_pages=remaining
+                )
                 # Budget the whole plan before cloning: blocks x 'all' on large files is the
                 # one merge shape whose cost is chosen by the request, not the upload.
                 if planned_pages + len(block_pages) > MAX_MERGE_PLAN_PAGES:

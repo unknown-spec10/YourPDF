@@ -91,6 +91,29 @@ def test_prune_tmp_removes_only_upload_and_output_debris(tmp_path, monkeypatch):
     assert not (tmp_path / "output_b.zip").exists()
 
 
+def test_prune_tmp_removes_orphaned_libreoffice_profiles(tmp_path, monkeypatch):
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+
+    profile_a = tmp_path / "lo-12345"
+    (profile_a / "user" / "config").mkdir(parents=True)
+    (profile_a / "user" / "config" / "registrymodifications.xcu").write_text("<xml/>", encoding="utf-8")
+
+    profile_b = tmp_path / "lo-abcdef"
+    profile_b.mkdir()
+
+    keep_dir = tmp_path / "other_dir"
+    keep_dir.mkdir()
+    keep_file = tmp_path / "lo-not-a-dir.txt"
+    keep_file.write_text("keep", encoding="utf-8")
+
+    prune_tmp()
+
+    assert not profile_a.exists()
+    assert not profile_b.exists()
+    assert keep_dir.exists()
+    assert keep_file.exists()
+
+
 def test_smoke_covers_every_registered_route():
     """`covered_paths()` existed but nothing called it: a new endpoint could ship unsmoked."""
     from app.main import app

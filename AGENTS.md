@@ -83,9 +83,8 @@ docker run -d --name yourpdf -p 8090:8080 yourpdf-web:local
 docker exec yourpdf python -m web.tests.smoke_endpoints --base http://127.0.0.1:8080 --fail-on-skip
 ```
 `--fail-on-skip` is the deploy gate: a missing native tool must fail the build, not quietly
-reduce coverage. `backend/requirements-image.lock` is the Linux-resolved set (the Windows
-`requirements.lock` pins `pikepdf 10.7.3`, which `ocrmypdf` 17 refuses); regenerate it on the
-same base image if a dependency changes.
+reduce coverage. `backend/requirements-image.lock` is the Linux-resolved set; regenerate it on
+the same base image if a dependency changes.
 
 ## Limits (do not regress these)
 
@@ -137,8 +136,11 @@ same base image if a dependency changes.
 - **`/tmp` is in-memory on Cloud Run and counts against the memory limit.** Uploads, outputs and
   the streamed body all live in RAM, so memory sizing is not just about LibreOffice.
 - **Cloud Run runs ingress concurrency 32 only because `ApiConcurrencyMiddleware` gates `/api/` to 1 active job.** Static assets, Next.js RSC payloads, and `/health` stream concurrently on the asyncio event loop, while `/api/` routes are serialized per container (`MAX_CONCURRENT_API_JOBS=1`) behind a bounded FIFO queue (`MAX_QUEUED_API_JOBS=2`) with a 15 s acquire timeout (`API_QUEUE_TIMEOUT_SEC=15` → `503` + `Retry-After: 5`) and shielded worker-slot release so client disconnects cannot admit a second concurrent `soffice`/`ocrmypdf` subprocess. Never raise `--concurrency` without keeping `ApiConcurrencyMiddleware` active — `tests/test_architecture.py` enforces this coupling.
-- **`pypdf` is pinned `<7`**: 7 removed `PageObject.replace_contents()`, which sign, watermark
-  and add-page-numbers still use.
+- **Overlay merges must target writer-attached pages.** pypdf 7 removed
+  `PageObject.replace_contents()`, which `merge_page` on an unattached reader page used
+  internally; `annotate.py` attaches via `writer.add_page(page)` first and merges onto that
+  page. Don't reintroduce `merge_page` on reader pages. pypdf is capped `<8` for the same
+  reason majors are audited deliberately (see `backend/requirements.txt`).
 - **WeasyPrint needs a native Pango/Cairo stack, not just the Python wheel.** The image installs
   `libpango*`, `libgdk-pixbuf`, `shared-mime-info` and Noto fonts. On Windows, `render.py` looks
   for a GTK runtime via `WEASYPRINT_DLL_DIR` and falls back to Tesseract's bundled DLLs; without

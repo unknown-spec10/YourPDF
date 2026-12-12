@@ -20,7 +20,10 @@ const DesktopToolsMenu = dynamic(
 
 const MobileToolSuites = dynamic(
   () => import('./NavbarToolsMenu').then((mod) => mod.MobileToolSuites),
-  { ssr: false },
+  {
+    ssr: false,
+    loading: () => <div className="py-3 text-center text-xs text-muted">Loading tools…</div>,
+  },
 )
 
 function normalizePath(path: string | null): string {
@@ -214,11 +217,11 @@ export default function Navbar() {
               {isToolsMenuOpen && (
                 <motion.div
                   id="desktop-tools-menu"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 6 }}
+                  initial={{ opacity: 0, y: 6, x: '-50%' }}
+                  animate={{ opacity: 1, y: 0, x: '-50%' }}
+                  exit={{ opacity: 0, y: 6, x: '-50%' }}
                   transition={{ duration: 0.15, ease: 'easeOut' }}
-                  className="absolute top-full left-1/2 mt-2.5 w-[min(46rem,calc(100vw-2.5rem))] -translate-x-1/2 rounded-2xl border border-border bg-surface p-4 shadow-lg"
+                  className="absolute top-full left-1/2 mt-2.5 w-[min(46rem,calc(100vw-2.5rem))] rounded-2xl border border-border bg-surface p-4 shadow-lg"
                 >
                   <DesktopToolsMenu
                     normalizedPathname={normalizedPathname}

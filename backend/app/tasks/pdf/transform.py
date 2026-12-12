@@ -19,9 +19,10 @@ from pypdf import PdfReader, PdfWriter, Transformation
 from pypdf.generic import RectangleObject
 
 from app.errors import InvalidRequest
+from app.pdf_signatures import has_digital_signature_reader
 from app.tasks.common import (
+    FileArtifact,
     cleanup_paths,
-    read_bytes,
     resolve_path,
 )
 
@@ -42,6 +43,7 @@ def _validate_scalar_rotation(rotation: float) -> float:
     if rot == 0 or rot % 360 == 0:
         raise InvalidRequest("Rotation angle must be non-zero (360° and -360° are no-ops).")
     return rot
+
 
 
 def _parse_page_rotations(
@@ -120,8 +122,8 @@ def rotate_pdf_task(
     rotation: float | None = None,
     original_filename: str | None = None,
     page_rotations: str | dict | None = None,
-) -> tuple[bytes, str]:
-    """Rotate PDF pages and return the bytes.
+) -> FileArtifact:
+    """Rotate PDF pages and return a FileArtifact.
 
     Supports either a scalar ``rotation`` applied to every page, a ``page_rotations`` JSON
     object mapping 1-based page numbers to angles, or both (where ``page_rotations`` overrides
@@ -144,20 +146,19 @@ def rotate_pdf_task(
     output_dir = os.path.dirname(file_path)
     output_filename = f"rotated_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
 
     try:
         default_rot = _validate_scalar_rotation(rotation) if rotation is not None else 0.0
-        require_pypdf_unlocked(
+        reader = require_pypdf_unlocked(
             file_path,
             "This PDF is password-protected. Unlock it first before rotating.",
         )
-
-        reader = PdfReader(file_path)
         total_pages = len(reader.pages)
         page_map = _parse_page_rotations(page_rotations, total_pages)
         if rotation is None and page_map is None:
             raise InvalidRequest("Provide a rotation angle or per-page rotations.")
-
+        signatures_invalidated = has_digital_signature_reader(reader, file_path)
         writer = PdfWriter()
 
         for page_index, page in enumerate(reader.pages, start=1):
@@ -198,19 +199,26 @@ def rotate_pdf_task(
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "rotated", original_filename, extension=".pdf"
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
     except Exception as e:
         logger.error(f"Rotation task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
-def organize_pdf_task(file_path: str, page_order: str, original_filename: str | None = None) -> tuple[bytes, str]:
-    """Reorder/delete PDF pages and return the bytes."""
+def organize_pdf_task(file_path: str, page_order: str, original_filename: str | None = None) -> FileArtifact:
+    """Reorder/delete PDF pages and return a FileArtifact."""
     # The order spec is user content: log its shape, not its text (it can be megabytes long
     # and would fill the rotating log the 500 tracebacks rely on).
     logger.info(
@@ -227,9 +235,11 @@ def organize_pdf_task(file_path: str, page_order: str, original_filename: str | 
     output_dir = os.path.dirname(file_path)
     output_filename = f"organized_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
 
     try:
         reader = PdfReader(file_path)
+        signatures_invalidated = has_digital_signature_reader(reader, file_path)
         writer = PdfWriter()
 
         total_pages = len(reader.pages)
@@ -246,13 +256,20 @@ def organize_pdf_task(file_path: str, page_order: str, original_filename: str | 
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "organized", original_filename, extension=".pdf"
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
     except Exception as e:
         logger.error(f"Organization task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)

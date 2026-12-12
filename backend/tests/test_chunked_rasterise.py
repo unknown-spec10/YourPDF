@@ -91,9 +91,8 @@ def test_office_range_1_to_25_uses_three_chunks_and_closes_every_image(
         patch.object(office_tasks, "_convert_docx_or_pptx_to_pdf", return_value=str(converted_pdf)),
         patch.object(rasterise, "convert_from_path", side_effect=fake_convert),
     ):
-        data, download_name = task_fn(
-            str(src), "png", 150, original_filename=orig_name, pages="1-25"
-        )
+        artifact = task_fn(str(src), "png", 150, original_filename=orig_name, pages="1-25")
+        data, download_name = artifact
 
     assert calls == [(1, 10), (11, 20), (21, 25)]
     assert len(tracker["created"]) == 25
@@ -105,6 +104,7 @@ def test_office_range_1_to_25_uses_three_chunks_and_closes_every_image(
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         assert zf.namelist() == [f"{entry_prefix}_{i}.png" for i in range(1, 26)]
 
+    artifact.cleanup()
     assert not src.exists()
     assert not converted_pdf.exists()
     assert list(tmp_path.iterdir()) == []
@@ -119,9 +119,10 @@ def test_pages_all_on_25_page_pdf_uses_three_chunked_calls(tmp_path: Path, monke
     if kind == "pdf":
         src = _write_blank_pdf(tmp_path / "doc.pdf", 25)
         with patch.object(rasterise, "convert_from_path", side_effect=fake_convert):
-            data, download_name = rasterise.pdf_to_images_task(
+            artifact = rasterise.pdf_to_images_task(
                 str(src), "png", 150, original_filename="doc.pdf", pages="all"
             )
+            data, download_name = artifact
         expected_prefix = "page"
         assert download_name == "images_doc.zip"
     elif kind == "docx":
@@ -132,9 +133,10 @@ def test_pages_all_on_25_page_pdf_uses_three_chunked_calls(tmp_path: Path, monke
             ),
             patch.object(rasterise, "convert_from_path", side_effect=fake_convert),
         ):
-            data, download_name = office_tasks.docx_to_images_task(
+            artifact = office_tasks.docx_to_images_task(
                 str(src), "png", 150, original_filename="doc.docx", pages="all"
             )
+            data, download_name = artifact
         expected_prefix = "page"
         assert download_name == "images_doc.zip"
     else:
@@ -145,9 +147,10 @@ def test_pages_all_on_25_page_pdf_uses_three_chunked_calls(tmp_path: Path, monke
             ),
             patch.object(rasterise, "convert_from_path", side_effect=fake_convert),
         ):
-            data, download_name = office_tasks.pptx_to_images_task(
+            artifact = office_tasks.pptx_to_images_task(
                 str(src), "png", 150, original_filename="deck.pptx", pages="all"
             )
+            data, download_name = artifact
         expected_prefix = "slide"
         assert download_name == "slides_deck.zip"
 
@@ -159,6 +162,7 @@ def test_pages_all_on_25_page_pdf_uses_three_chunked_calls(tmp_path: Path, monke
 
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         assert zf.namelist() == [f"{expected_prefix}_{i}.png" for i in range(1, 26)]
+    artifact.cleanup()
     assert list(tmp_path.iterdir()) == []
 
 
@@ -180,9 +184,10 @@ def test_sparse_selection_renders_only_selected_pages_with_exact_names(
     if kind == "pdf":
         src = _write_blank_pdf(tmp_path / "sparse.pdf", 25)
         with patch.object(rasterise, "convert_from_path", side_effect=fake_convert):
-            data, _ = rasterise.pdf_to_images_task(
+            artifact = rasterise.pdf_to_images_task(
                 str(src), "png", 150, original_filename="sparse.pdf", pages="1, 15, 20-21"
             )
+            data, _ = artifact
     elif kind == "docx":
         src, converted_pdf = _prepare_office_inputs(tmp_path, "docx", 25)
         with (
@@ -191,9 +196,10 @@ def test_sparse_selection_renders_only_selected_pages_with_exact_names(
             ),
             patch.object(rasterise, "convert_from_path", side_effect=fake_convert),
         ):
-            data, _ = office_tasks.docx_to_images_task(
+            artifact = office_tasks.docx_to_images_task(
                 str(src), "png", 150, original_filename="sparse.docx", pages="1, 15, 20-21"
             )
+            data, _ = artifact
     else:
         src, converted_pdf = _prepare_office_inputs(tmp_path, "pptx", 25)
         with (
@@ -202,9 +208,10 @@ def test_sparse_selection_renders_only_selected_pages_with_exact_names(
             ),
             patch.object(rasterise, "convert_from_path", side_effect=fake_convert),
         ):
-            data, _ = office_tasks.pptx_to_images_task(
+            artifact = office_tasks.pptx_to_images_task(
                 str(src), "png", 150, original_filename="sparse.pptx", pages="1, 15, 20-21"
             )
+            data, _ = artifact
 
     assert calls == [(1, 1), (15, 15), (20, 21)]
     assert len(tracker["created"]) == 4
@@ -218,6 +225,7 @@ def test_sparse_selection_renders_only_selected_pages_with_exact_names(
             f"{entry_prefix}_20.png",
             f"{entry_prefix}_21.png",
         ]
+    artifact.cleanup()
     assert list(tmp_path.iterdir()) == []
 
 
@@ -239,9 +247,8 @@ def test_single_page_selection_returns_image_and_cleans_temp_files(
         patch.object(office_tasks, "_convert_docx_or_pptx_to_pdf", return_value=str(converted_pdf)),
         patch.object(rasterise, "convert_from_path", side_effect=fake_convert),
     ):
-        data, download_name = task_fn(
-            str(src), "png", 150, original_filename=orig_name, pages="3"
-        )
+        artifact = task_fn(str(src), "png", 150, original_filename=orig_name, pages="3")
+        data, download_name = artifact
 
     assert calls == [(3, 3)]
     assert download_name == expected_download
@@ -250,6 +257,7 @@ def test_single_page_selection_returns_image_and_cleans_temp_files(
         assert rendered.format == "PNG"
     assert len(tracker["created"]) == 1
     assert tracker["created"][0].close_calls == 1
+    artifact.cleanup()
     assert not src.exists()
     assert not converted_pdf.exists()
     assert list(tmp_path.iterdir()) == []

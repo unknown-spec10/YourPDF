@@ -6,14 +6,20 @@ import logging
 import os
 import sys
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.errors import DomainError, InvalidRequest
 from app.limits import MAX_IMAGE_DIMENSION
 from app.notices import IMAGE_ALREADY_OPTIMIZED
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from app.tasks.common import cleanup_paths, output_filename as output_name, read_bytes, resolve_path
+from app.tasks.common import (
+    FileArtifact,
+    cleanup_paths,
+    output_filename as output_name,
+    resolve_path,
+    write_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -41,14 +47,48 @@ def _apply_exif_orientation(img: Image.Image) -> Image.Image:
 
 @dataclass(frozen=True)
 class ImageCompressResult:
-    """Compressed bytes plus the size facts the router reports back."""
+    """Compressed file artifact plus the size facts the router reports back."""
 
-    data: bytes
     download_name: str
     original_size: int
     output_size: int
     notice_code: str | None = None
     already_optimized: bool = False
+    artifact: FileArtifact | None = None
+    _data: bytes | None = field(default=None, repr=False)
+
+    def __init__(
+        self,
+        *,
+        download_name: str,
+        original_size: int,
+        output_size: int,
+        notice_code: str | None = None,
+        already_optimized: bool = False,
+        artifact: FileArtifact | None = None,
+        data: bytes | None = None,
+    ) -> None:
+        object.__setattr__(self, "download_name", download_name)
+        object.__setattr__(self, "original_size", original_size)
+        object.__setattr__(self, "output_size", output_size)
+        object.__setattr__(self, "notice_code", notice_code)
+        object.__setattr__(self, "already_optimized", already_optimized)
+        object.__setattr__(self, "artifact", artifact)
+        object.__setattr__(self, "_data", data)
+
+    @property
+    def output(self) -> FileArtifact | bytes:
+        if self.artifact is not None:
+            return self.artifact
+        assert self._data is not None
+        return self._data
+
+    @property
+    def data(self) -> bytes:
+        if self._data is not None:
+            return self._data
+        assert self.artifact is not None
+        return self.artifact.read_bytes()
 
 
 def compress_image_task(
@@ -77,6 +117,7 @@ def compress_image_task(
     output_dir = os.path.dirname(file_path)
     output_path = os.path.join(output_dir, output_filename)
 
+    keep_output = False
     try:
         with Image.open(file_path) as img:
             if ext in [".jpg", ".jpeg"] and img.mode == "RGB":
@@ -117,14 +158,21 @@ def compress_image_task(
                         logger.warning("PNG palette reduction skipped for mode %s", img.mode)
                 img.save(output_path, "PNG", optimize=True)
 
-        if os.path.getsize(output_path) >= original_size:
+        compressed_size = os.path.getsize(output_path)
+        if compressed_size >= original_size:
             logger.info(
                 "Image compression made no size improvement (%s -> %s bytes); returning original.",
                 original_size,
-                os.path.getsize(output_path),
+                compressed_size,
             )
+            os.replace(file_path, output_path)
+            keep_output = True
             return ImageCompressResult(
-                data=read_bytes(file_path),
+                artifact=FileArtifact(
+                    path=output_path,
+                    download_name=download_name,
+                    cleanup_paths=(output_path,),
+                ),
                 download_name=download_name,
                 original_size=original_size,
                 output_size=original_size,
@@ -132,12 +180,16 @@ def compress_image_task(
                 already_optimized=True,
             )
 
-        data = read_bytes(output_path)
+        keep_output = True
         return ImageCompressResult(
-            data=data,
+            artifact=FileArtifact(
+                path=output_path,
+                download_name=download_name,
+                cleanup_paths=(output_path,),
+            ),
             download_name=download_name,
             original_size=original_size,
-            output_size=len(data),
+            output_size=compressed_size,
         )
     except Exception as e:
         logger.error(f"Image compression failed: {e}")
@@ -151,7 +203,9 @@ def compress_image_task(
             ) from e
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 
 def resize_image_task(
@@ -161,8 +215,8 @@ def resize_image_task(
     percentage: int | None = None,
     maintain_aspect: bool = True,
     original_filename: str | None = None,
-) -> tuple[bytes, str]:
-    """Resize an image by width/height pixels or percentage; return the bytes."""
+) -> FileArtifact:
+    """Resize an image by width/height pixels or percentage; return a FileArtifact."""
     logger.info(f"Starting image resize task for {file_path}")
 
     file_path = resolve_path(file_path)
@@ -174,6 +228,7 @@ def resize_image_task(
     output_dir = os.path.dirname(file_path)
     output_path = os.path.join(output_dir, output_filename)
 
+    keep_output = False
     try:
         with Image.open(file_path) as img:
             img = _apply_exif_orientation(img)
@@ -208,22 +263,28 @@ def resize_image_task(
             resized_img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
             resized_img.save(output_path, save_all=True if ext == ".gif" else False)
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "resized", original_filename, extension=ext
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+        )
     except Exception as e:
         logger.error(f"Image resize failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 
 def crop_image_task(
     file_path: str, x: int, y: int, width: int, height: int, original_filename: str | None = None
-) -> tuple[bytes, str]:
-    """Crop an image to a bounding box and return the bytes."""
+) -> FileArtifact:
+    """Crop an image to a bounding box and return a FileArtifact."""
     logger.info(f"Starting image crop task for {file_path} at x={x}, y={y}, w={width}, h={height}")
 
     file_path = resolve_path(file_path)
@@ -235,6 +296,7 @@ def crop_image_task(
     output_dir = os.path.dirname(file_path)
     output_path = os.path.join(output_dir, output_filename)
 
+    keep_output = False
     try:
         with Image.open(file_path) as img:
             # Transpose first: the crop rectangle arrives orientation-relative. Since
@@ -253,22 +315,28 @@ def crop_image_task(
             cropped_img = img.crop(box)
             cropped_img.save(output_path)
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "cropped", original_filename, extension=ext
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+        )
     except Exception as e:
         logger.error(f"Image crop failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 
 def convert_image_task(
     file_path: str, target_format: str, original_filename: str | None = None, render_width: int | None = None
-) -> tuple[bytes, str]:
-    """Convert an image to the target format and return the bytes."""
+) -> FileArtifact:
+    """Convert an image to the target format and return a FileArtifact."""
     logger.info(f"Starting image conversion task for {file_path} to format {target_format}")
 
     file_path = resolve_path(file_path)
@@ -286,12 +354,15 @@ def convert_image_task(
         out_ext = ".jpg"
 
     input_ext = os.path.splitext(file_path)[1].lower()
+    output_dir = os.path.dirname(file_path)
 
     # SVG target: pass-through for SVG inputs, PNG-in-SVG wrapper otherwise.
     if target_format == "svg":
+        output_path = os.path.join(output_dir, f"converted_{uuid.uuid4()}{out_ext}")
+        keep_output = False
         try:
             if input_ext == ".svg":
-                data = read_bytes(file_path)
+                os.replace(file_path, output_path)
             else:
                 with Image.open(file_path) as img:
                     img = _apply_exif_orientation(img)
@@ -311,23 +382,30 @@ def convert_image_task(
                         f'<image width="{w}" height="{h}" href="data:image/png;base64,{b64}"/>'
                         f"</svg>"
                     )
-                    data = svg_text.encode("utf-8")
+                    write_text(output_path, svg_text)
             download_name = output_name(
                 "converted", original_filename, extension=out_ext
             )
-            return data, download_name
+            keep_output = True
+            return FileArtifact(
+                path=output_path,
+                download_name=download_name,
+                cleanup_paths=(output_path,),
+            )
         except Exception as e:
             logger.error(f"Image conversion failed: {e}")
             raise e
         finally:
             cleanup_paths(file_path)
+            if not keep_output:
+                cleanup_paths(output_path)
 
     pillow_format = valid_formats[target_format]
 
     output_filename = f"converted_{uuid.uuid4()}{out_ext}"
-    output_dir = os.path.dirname(file_path)
     output_path = os.path.join(output_dir, output_filename)
 
+    keep_output = False
     try:
         if input_ext == ".svg":
             with open(file_path, encoding="utf-8", errors="ignore") as f:
@@ -385,20 +463,26 @@ def convert_image_task(
 
                 img.save(output_path, pillow_format.upper())
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "converted", original_filename, extension=out_ext
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+        )
     except Exception as e:
         logger.error(f"Image conversion failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 
-def rotate_image_task(file_path: str, angle: int, original_filename: str | None = None) -> tuple[bytes, str]:
-    """Rotate an image by 90/180/270 degrees and return the bytes."""
+def rotate_image_task(file_path: str, angle: int, original_filename: str | None = None) -> FileArtifact:
+    """Rotate an image by 90/180/270 degrees and return a FileArtifact."""
     logger.info(f"Starting image rotation task for {file_path} with angle={angle}")
 
     file_path = resolve_path(file_path)
@@ -410,6 +494,7 @@ def rotate_image_task(file_path: str, angle: int, original_filename: str | None 
     output_dir = os.path.dirname(file_path)
     output_path = os.path.join(output_dir, output_filename)
 
+    keep_output = False
     try:
         with Image.open(file_path) as img:
             img = _apply_exif_orientation(img)
@@ -424,16 +509,22 @@ def rotate_image_task(file_path: str, angle: int, original_filename: str | None 
 
             rotated_img.save(output_path)
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "rotated", original_filename, extension=ext
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+        )
     except Exception as e:
         logger.error(f"Image rotation failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 
 def watermark_image_task(
@@ -443,8 +534,8 @@ def watermark_image_task(
     opacity: float = 0.3,
     position: str = "center",
     original_filename: str | None = None,
-) -> tuple[bytes, str]:
-    """Overlay a text watermark on an image and return the bytes."""
+) -> FileArtifact:
+    """Overlay a text watermark on an image and return a FileArtifact."""
     logger.info("Starting image watermark task for %s with %d-character text", file_path, len(text))
 
     file_path = resolve_path(file_path)
@@ -456,6 +547,7 @@ def watermark_image_task(
     output_dir = os.path.dirname(file_path)
     output_path = os.path.join(output_dir, output_filename)
 
+    keep_output = False
     try:
         with Image.open(file_path) as img:
             img = _apply_exif_orientation(img)
@@ -518,13 +610,19 @@ def watermark_image_task(
             else:
                 watermarked_img.save(output_path)
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "watermarked", original_filename, extension=ext
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+        )
     except Exception as e:
         logger.error(f"Image watermark failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)

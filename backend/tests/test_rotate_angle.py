@@ -71,12 +71,16 @@ def _run_task(
     path = os.path.join(tmp_dir, f"test_rotate_{uuid.uuid4()}.pdf")
     with open(path, "wb") as f:
         f.write(pdf_bytes)
-    return rotate_pdf_task(
+    artifact = rotate_pdf_task(
         path,
         rotation,
         original_filename="doc.pdf",
         page_rotations=page_rotations,
     )
+    try:
+        return artifact.read_bytes(), artifact.download_name
+    finally:
+        artifact.cleanup()
 
 
 def _page_dims(page) -> tuple[float, float]:

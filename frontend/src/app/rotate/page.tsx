@@ -33,7 +33,7 @@ type RotateArgs = {
 
 const rotateSubmitter = ({ file, pageRotations }: RotateArgs) =>
   submitJob(
-    '/api/rotate',
+    '/api/v1/rotate',
     buildSingleFileFormData(file, { page_rotations: JSON.stringify(pageRotations) }),
   )
 
@@ -323,7 +323,7 @@ export default function RotatePage() {
         onFileAccepted={handleFileAccepted}
         supportsBatch
         batch={{
-          endpoint: '/api/rotate',
+          endpoint: '/api/v1/rotate',
           buildFormData: (forFile) =>
             buildSingleFileFormData(forFile, { rotation: effectiveBatchRotation }),
           concurrency: LIGHT_BATCH_CONCURRENCY,

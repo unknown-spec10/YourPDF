@@ -132,7 +132,7 @@ describe('Compare page', () => {
     expect(screen.getByText(/1 inserted page/)).toBeInTheDocument()
 
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/compare/text')
+    expect(endpoint).toBe('/api/v1/compare/text')
     expect((form as FormData).get('file_a')).toBeInstanceOf(File)
     expect((form as FormData).get('file_b')).toBeInstanceOf(File)
     expect((form as FormData).get('page_offset')).toBe('0')

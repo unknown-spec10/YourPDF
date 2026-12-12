@@ -14,7 +14,7 @@ import { ScrollableRegion } from '@/components/tool/PreviewPane'
 type WatermarkImageArgs = { file: File; text: string; color: string; opacity: number; position: WatermarkPosition }
 
 const watermarkImageSubmitter = ({ file, text, color, opacity, position }: WatermarkImageArgs) =>
-  submitJob('/api/image/watermark', buildSingleFileFormData(file, { text, color, opacity, position }))
+  submitJob('/api/v1/image/watermark', buildSingleFileFormData(file, { text, color, opacity, position }))
 
 type WatermarkPosition = 'center' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'tile'
 

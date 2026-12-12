@@ -12,7 +12,7 @@ import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 const pdfToDocxSubmitter = (file: File) =>
-  submitJob('/api/pdf-to-docx', buildSingleFileFormData(file, { preprocess: true }))
+  submitJob('/api/v1/pdf-to-docx', buildSingleFileFormData(file, { preprocess: true }))
 
 export default function PdfToDocxPage() {
   const [file, setFile] = useState<File | null>(null)
@@ -41,7 +41,7 @@ export default function PdfToDocxPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/pdf-to-docx',
+          endpoint: '/api/v1/pdf-to-docx',
           buildFormData: (forFile) =>
             buildSingleFileFormData(forFile, { preprocess: true }),
           concurrency: BATCH_CONCURRENCY,

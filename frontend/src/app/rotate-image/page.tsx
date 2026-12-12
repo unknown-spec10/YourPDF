@@ -14,7 +14,7 @@ import { ScrollableRegion } from '@/components/tool/PreviewPane'
 type RotateImageArgs = { file: File; angle: number }
 
 const rotateImageSubmitter = ({ file, angle }: RotateImageArgs) =>
-  submitJob('/api/image/rotate', buildSingleFileFormData(file, { angle }))
+  submitJob('/api/v1/image/rotate', buildSingleFileFormData(file, { angle }))
 
 export default function RotateImagePage() {
   const [file, setFile] = useState<File | null>(null)

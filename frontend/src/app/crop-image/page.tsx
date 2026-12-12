@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useRef } from 'react'
 import { Crop as CropIcon } from 'lucide-react'
 import ReactCrop, { type Crop } from 'react-image-crop'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
@@ -13,11 +13,123 @@ import { IMAGE_ACCEPT } from '@/lib/uploads'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 import 'react-image-crop/dist/ReactCrop.css'
+import './crop-image.css'
 
 type CropImageArgs = { file: File; x: number; y: number; width: number; height: number }
+type PixelRect = { x: number; y: number; width: number; height: number }
+type Dimensions = { width: number; height: number }
+type CropField = keyof PixelRect
+type PresetId = 'full' | 'center80' | '1:1' | '16:9' | '4:3'
+
+const STEP_PX = 10
+
+const CROP_PRESETS: ReadonlyArray<{ id: PresetId; label: string }> = [
+  { id: 'full', label: 'Full' },
+  { id: 'center80', label: 'Center 80%' },
+  { id: '1:1', label: '1:1' },
+  { id: '16:9', label: '16:9' },
+  { id: '4:3', label: '4:3' },
+]
+
+const FIELD_CONFIG: ReadonlyArray<{
+  key: CropField
+  id: string
+  label: string
+  name: string
+}> = [
+  { key: 'x', id: 'crop-x', label: 'X (px)', name: 'X' },
+  { key: 'y', id: 'crop-y', label: 'Y (px)', name: 'Y' },
+  { key: 'width', id: 'crop-width', label: 'Width (px)', name: 'Width' },
+  { key: 'height', id: 'crop-height', label: 'Height (px)', name: 'Height' },
+]
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
+
+function clampPixelRect(rect: PixelRect, dims: Dimensions): PixelRect {
+  const maxW = Math.max(1, dims.width)
+  const maxH = Math.max(1, dims.height)
+  const x = clamp(Math.round(rect.x), 0, maxW - 1)
+  const y = clamp(Math.round(rect.y), 0, maxH - 1)
+  const width = clamp(Math.round(rect.width), 1, maxW - x)
+  const height = clamp(Math.round(rect.height), 1, maxH - y)
+  return { x, y, width, height }
+}
+
+function cropToPixelRect(crop: Crop, dims: Dimensions): PixelRect {
+  if (!dims.width || !dims.height) {
+    return { x: 0, y: 0, width: 0, height: 0 }
+  }
+  return clampPixelRect(
+    {
+      x: ((crop.x ?? 0) / 100) * dims.width,
+      y: ((crop.y ?? 0) / 100) * dims.height,
+      width: ((crop.width ?? 0) / 100) * dims.width,
+      height: ((crop.height ?? 0) / 100) * dims.height,
+    },
+    dims,
+  )
+}
+
+function pixelRectToPercentCrop(rect: PixelRect, dims: Dimensions): Crop {
+  const clamped = clampPixelRect(rect, dims)
+  return {
+    unit: '%',
+    x: (clamped.x / dims.width) * 100,
+    y: (clamped.y / dims.height) * 100,
+    width: (clamped.width / dims.width) * 100,
+    height: (clamped.height / dims.height) * 100,
+  }
+}
+
+function getPresetPixelRect(preset: PresetId, dims: Dimensions): PixelRect {
+  const { width: w, height: h } = dims
+  if (preset === 'full') {
+    return clampPixelRect({ x: 0, y: 0, width: w, height: h }, dims)
+  }
+  if (preset === 'center80') {
+    const width = Math.max(1, Math.round(w * 0.8))
+    const height = Math.max(1, Math.round(h * 0.8))
+    return clampPixelRect(
+      {
+        x: Math.floor((w - width) / 2),
+        y: Math.floor((h - height) / 2),
+        width,
+        height,
+      },
+      dims,
+    )
+  }
+
+  const ratios: Record<'1:1' | '16:9' | '4:3', number> = {
+    '1:1': 1,
+    '16:9': 16 / 9,
+    '4:3': 4 / 3,
+  }
+  const targetRatio = ratios[preset]
+  let width: number
+  let height: number
+  if (w / h > targetRatio) {
+    height = h
+    width = Math.max(1, Math.min(w, Math.round(h * targetRatio)))
+  } else {
+    width = w
+    height = Math.max(1, Math.min(h, Math.round(w / targetRatio)))
+  }
+  return clampPixelRect(
+    {
+      x: Math.floor((w - width) / 2),
+      y: Math.floor((h - height) / 2),
+      width,
+      height,
+    },
+    dims,
+  )
+}
 
 const cropImageSubmitter = ({ file, x, y, width, height }: CropImageArgs) =>
-  submitJob('/api/image/crop', buildSingleFileFormData(file, { x, y, width, height }))
+  submitJob('/api/v1/image/crop', buildSingleFileFormData(file, { x, y, width, height }))
 
 export default function CropImagePage() {
   const [file, setFile] = useState<File | null>(null)
@@ -31,62 +143,123 @@ export default function CropImagePage() {
   })
 
   const imgRef = useRef<HTMLImageElement | null>(null)
-  const [naturalDimensions, setNaturalDimensions] = useState({ width: 0, height: 0 })
+  const [naturalDimensions, setNaturalDimensions] = useState<Dimensions>({ width: 0, height: 0 })
+  const [activePreset, setActivePreset] = useState<PresetId | null>('center80')
+  const [emptyFields, setEmptyFields] = useState<Partial<Record<CropField, boolean>>>({})
 
   const job = useFileJob<CropImageArgs>(cropImageSubmitter)
+  const hasDimensions = naturalDimensions.width > 0 && naturalDimensions.height > 0
+  const hasEmptyField = Object.values(emptyFields).some(Boolean)
+  const pixelRect = cropToPixelRect(crop, naturalDimensions)
 
-  // Create local Object URL when file is selected
+  const handleFileAccepted = (nextFile: File) => {
+    setFile(nextFile)
+    setNaturalDimensions({ width: 0, height: 0 })
+    setActivePreset('center80')
+    setEmptyFields({})
+  }
 
   const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
     const { naturalWidth, naturalHeight } = e.currentTarget
-    setNaturalDimensions({ width: naturalWidth, height: naturalHeight })
+    const dims = { width: naturalWidth, height: naturalHeight }
+    setNaturalDimensions(dims)
     imgRef.current = e.currentTarget
+    setActivePreset('center80')
+    setEmptyFields({})
 
     // Reset initial crop
-    setCrop({
-      unit: '%',
-      x: 10,
-      y: 10,
-      width: 80,
-      height: 80
-    })
+    setCrop(pixelRectToPercentCrop(getPresetPixelRect('center80', dims), dims))
   }
 
   // react-image-crop can report pixel units or drag beyond the image. Keep one '%' model and
   // constrain every selection to the image; the server now refuses out-of-bounds rectangles.
-  const normalizeCrop = (c: Crop): Crop => {
+  const normalizeCrop = (c: Crop, prevCrop: Crop): Crop => {
     let pct = c
-    if (c.unit === 'px' && naturalDimensions.width && naturalDimensions.height) {
+    if (c.unit === 'px') {
+      const img = imgRef.current
+      const rect = img?.getBoundingClientRect()
+      const renderedWidth = rect?.width || img?.width || img?.clientWidth || 0
+      const renderedHeight = rect?.height || img?.height || img?.clientHeight || 0
+      if (
+        !Number.isFinite(renderedWidth) ||
+        !Number.isFinite(renderedHeight) ||
+        renderedWidth <= 0 ||
+        renderedHeight <= 0
+      ) {
+        return prevCrop
+      }
       pct = {
         unit: '%',
-        x: ((c.x ?? 0) / naturalDimensions.width) * 100,
-        y: ((c.y ?? 0) / naturalDimensions.height) * 100,
-        width: ((c.width ?? 0) / naturalDimensions.width) * 100,
-        height: ((c.height ?? 0) / naturalDimensions.height) * 100,
+        x: ((c.x ?? 0) / renderedWidth) * 100,
+        y: ((c.y ?? 0) / renderedHeight) * 100,
+        width: ((c.width ?? 0) / renderedWidth) * 100,
+        height: ((c.height ?? 0) / renderedHeight) * 100,
       }
     } else if (c.unit !== '%') {
-      return crop
+      return prevCrop
     }
-    const width = Math.max(0, Math.min(100, pct.width ?? 0))
-    const height = Math.max(0, Math.min(100, pct.height ?? 0))
+
+    const rawWidth = pct.width ?? 0
+    const rawHeight = pct.height ?? 0
+    const rawX = pct.x ?? 0
+    const rawY = pct.y ?? 0
+    if (
+      !Number.isFinite(rawWidth) ||
+      !Number.isFinite(rawHeight) ||
+      !Number.isFinite(rawX) ||
+      !Number.isFinite(rawY)
+    ) {
+      return prevCrop
+    }
+
+    const width = Math.max(0, Math.min(100, rawWidth))
+    const height = Math.max(0, Math.min(100, rawHeight))
     return {
       unit: '%',
-      x: Math.max(0, Math.min(100 - width, pct.x ?? 0)),
-      y: Math.max(0, Math.min(100 - height, pct.y ?? 0)),
+      x: Math.max(0, Math.min(100 - width, rawX)),
+      y: Math.max(0, Math.min(100 - height, rawY)),
       width,
       height,
     }
   }
 
+  const applyPixelRect = (next: PixelRect, preset: PresetId | null = null) => {
+    if (!hasDimensions) return
+    setCrop((prev) => normalizeCrop(pixelRectToPercentCrop(next, naturalDimensions), prev))
+    setActivePreset(preset)
+    setEmptyFields({})
+  }
+
+  const handleFieldChange = (field: CropField, rawValue: string) => {
+    if (!hasDimensions) return
+    if (rawValue === '') {
+      setEmptyFields((prev) => ({ ...prev, [field]: true }))
+      return
+    }
+    const parsed = Number(rawValue)
+    if (!Number.isFinite(parsed)) return
+    applyPixelRect({ ...pixelRect, [field]: parsed })
+  }
+
+  const handleFieldStep = (field: CropField, delta: number) => {
+    if (!hasDimensions) return
+    applyPixelRect({ ...pixelRect, [field]: pixelRect[field] + delta })
+  }
+
+  const handlePresetClick = (preset: PresetId) => {
+    if (!hasDimensions) return
+    applyPixelRect(getPresetPixelRect(preset, naturalDimensions), preset)
+  }
+
   const handleSubmit = async () => {
     if (!file || !imgRef.current || !crop.width || !crop.height) return
-    if (!naturalDimensions.width || !naturalDimensions.height) return
+    if (!naturalDimensions.width || !naturalDimensions.height || hasEmptyField) return
 
     // Crop state uses '%' units, so convert percentages to natural pixels
-    const scaledX = Math.round((crop.x / 100) * naturalDimensions.width)
-    const scaledY = Math.round((crop.y / 100) * naturalDimensions.height)
-    const scaledW = Math.round((crop.width / 100) * naturalDimensions.width)
-    const scaledH = Math.round((crop.height / 100) * naturalDimensions.height)
+    const { x: scaledX, y: scaledY, width: scaledW, height: scaledH } = cropToPixelRect(
+      crop,
+      naturalDimensions,
+    )
 
     if (scaledX < 0 || scaledY < 0 || scaledW < 1 || scaledH < 1 ||
         scaledX + scaledW > naturalDimensions.width || scaledY + scaledH > naturalDimensions.height) {
@@ -100,30 +273,33 @@ export default function CropImagePage() {
     setFile(null)
     job.reset()
     imgRef.current = null
+    setNaturalDimensions({ width: 0, height: 0 })
+    setActivePreset('center80')
+    setEmptyFields({})
   }
 
   return (
     <ToolShell
       icon={<CropIcon className="h-5 w-5" />}
       title="Crop Image"
-      subtitle="Drag on the image to select the area to keep."
+      subtitle="Drag the preview handles or use the pixel fields and presets to select the area to keep."
       accept={IMAGE_ACCEPT}
       dropzoneText="Drop your image here to crop"
-      dropzoneHint="Drag a box on the full-size preview. The crop is applied at original resolution."
+      dropzoneHint="Adjust the crop area with the preview handles, pixel fields, or presets. The crop is applied at original resolution."
       replaceAccept=".jpg,.jpeg,.png,.webp"
       file={file}
-      onFileAccepted={setFile}
+      onFileAccepted={handleFileAccepted}
       onReset={handleReset}
       onRetry={job.reset}
       fileMeta={
-        naturalDimensions.width
+        hasDimensions
           ? `${naturalDimensions.width} × ${naturalDimensions.height} px`
           : 'reading…'
       }
       job={job}
       onSubmit={handleSubmit}
       submitLabel="Crop and save image"
-      submitDisabled={!crop.width || !crop.height}
+      submitDisabled={!hasDimensions || !crop.width || !crop.height || hasEmptyField}
       busyMessage="Cropping image on server..."
       doneTitle="Cropping complete"
       doneBody="Your cropped image is ready. Preview it below, then download."
@@ -141,34 +317,122 @@ export default function CropImagePage() {
       }
       errorTitle="Processing failed"
       settings={
-        <div className="flex flex-col gap-1.5">
-          <span className="text-[13px] font-semibold">Selection</span>
-          <p className="font-mono text-xs tabular-nums text-muted">
-            {naturalDimensions.width
-              ? `${naturalDimensions.width} × ${naturalDimensions.height} px source`
-              : 'Reading dimensions…'}
-          </p>
+        <div className="flex flex-col gap-3.5 min-w-0">
+          <div className="flex flex-col gap-1">
+            <span className="text-[13px] font-semibold">Selection</span>
+            <p className="font-mono text-xs tabular-nums text-muted">
+              {hasDimensions
+                ? `${naturalDimensions.width} × ${naturalDimensions.height} px source`
+                : 'Reading dimensions…'}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 min-w-0">
+            {FIELD_CONFIG.map(({ key, id, label, name }) => {
+              const isOrigin = key === 'x' || key === 'y'
+              const maxVal =
+                key === 'x'
+                  ? Math.max(0, naturalDimensions.width - 1)
+                  : key === 'y'
+                    ? Math.max(0, naturalDimensions.height - 1)
+                    : key === 'width'
+                      ? Math.max(1, naturalDimensions.width - pixelRect.x)
+                      : Math.max(1, naturalDimensions.height - pixelRect.y)
+
+              return (
+                <div key={key} className="flex flex-col gap-1.5 min-w-0">
+                  <label htmlFor={id} className="text-xs font-medium text-muted">
+                    {label}
+                  </label>
+                  <div className="flex items-stretch h-9 rounded-lg overflow-hidden border border-border bg-surface focus-within:border-accent transition-colors">
+                    <button
+                      type="button"
+                      disabled={!hasDimensions}
+                      onClick={() => handleFieldStep(key, -STEP_PX)}
+                      aria-label={`Decrease ${name} by ${STEP_PX} pixels`}
+                      className="w-8 min-w-7 h-full shrink-0 flex items-center justify-center text-sm font-medium bg-surface-2 text-foreground hover:bg-border/60 border-r border-border disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                    >
+                      −
+                    </button>
+                    <input
+                      id={id}
+                      type="number"
+                      inputMode="numeric"
+                      min={isOrigin ? 0 : 1}
+                      max={hasDimensions ? maxVal : undefined}
+                      disabled={!hasDimensions}
+                      value={!hasDimensions || emptyFields[key] ? '' : pixelRect[key]}
+                      onChange={(e) => handleFieldChange(key, e.target.value)}
+                      onBlur={() => setEmptyFields((prev) => ({ ...prev, [key]: false }))}
+                      className="crop-pixel-input w-full min-w-0 bg-background text-center font-mono text-xs tabular-nums text-foreground px-1 focus:outline-none disabled:opacity-50"
+                    />
+                    <button
+                      type="button"
+                      disabled={!hasDimensions}
+                      onClick={() => handleFieldStep(key, STEP_PX)}
+                      aria-label={`Increase ${name} by ${STEP_PX} pixels`}
+                      className="w-8 min-w-7 h-full shrink-0 flex items-center justify-center text-sm font-medium bg-surface-2 text-foreground hover:bg-border/60 border-l border-border disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          <div className="flex flex-col gap-2 min-w-0">
+            <span className="text-xs font-medium text-muted">Presets</span>
+            <div className="flex flex-wrap gap-1.5">
+              {CROP_PRESETS.map(({ id, label }) => {
+                const isActive = hasDimensions && activePreset === id
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    disabled={!hasDimensions}
+                    onClick={() => handlePresetClick(id)}
+                    aria-pressed={isActive}
+                    className={`min-h-9 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
+                      isActive
+                        ? 'border-accent bg-accent/10 text-foreground'
+                        : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
           <p className="text-xs text-muted leading-relaxed">
-            Drag the corners to resize. The output keeps full-resolution detail.
+            Adjust with the fields, buttons, or preview handles. The output keeps full-resolution detail.
           </p>
         </div>
       }
       preview={{
         title: 'Crop preview',
         aside:
-          naturalDimensions.width && crop.width && crop.height
-            ? `${Math.round((crop.width / 100) * naturalDimensions.width)} × ${Math.round(
-                (crop.height / 100) * naturalDimensions.height,
-              )} px`
+          hasDimensions && pixelRect.width && pixelRect.height
+            ? `${pixelRect.width} × ${pixelRect.height} px`
             : '—',
         children: (
           <ScrollableRegion
             variant="image"
             aria-label="Image crop preview"
-            className="flex justify-center items-start bg-background rounded-lg border border-border p-3"
+            className="flex justify-center items-start bg-background rounded-lg border border-border p-4"
           >
             {imgSrc ? (
-              <ReactCrop crop={crop} onChange={(c) => setCrop(normalizeCrop(c))} className="max-w-full">
+              <ReactCrop
+                crop={crop}
+                onChange={(pixelCrop, percentCrop) => {
+                  setCrop((prev) => normalizeCrop(percentCrop ?? pixelCrop, prev))
+                  setActivePreset(null)
+                  setEmptyFields({})
+                }}
+                className="crop-image-surface max-w-full"
+              >
                 <img
                   src={imgSrc}
                   onLoad={handleImageLoad}

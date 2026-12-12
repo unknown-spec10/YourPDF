@@ -44,14 +44,14 @@ const splitSubmitter = (args: SplitArgs) => {
   switch (args.mode) {
     case 'custom':
       return submitJob(
-        '/api/split',
+        '/api/v1/split',
         buildSingleFileFormData(args.file, { mode: 'custom', pages_spec: args.pages_spec }),
       )
     case 'all':
-      return submitJob('/api/split', buildSingleFileFormData(args.file, { mode: 'all' }))
+      return submitJob('/api/v1/split', buildSingleFileFormData(args.file, { mode: 'all' }))
     case 'ranges':
       return submitJob(
-        '/api/split',
+        '/api/v1/split',
         buildSingleFileFormData(args.file, {
           mode: 'ranges',
           ranges_json: args.ranges_json,
@@ -60,7 +60,7 @@ const splitSubmitter = (args: SplitArgs) => {
       )
     case 'fixed':
       return submitJob(
-        '/api/split',
+        '/api/v1/split',
         buildSingleFileFormData(args.file, {
           mode: 'fixed',
           fixed_interval: args.fixed_interval,
@@ -68,7 +68,7 @@ const splitSubmitter = (args: SplitArgs) => {
       )
     case 'size':
       return submitJob(
-        '/api/split',
+        '/api/v1/split',
         buildSingleFileFormData(args.file, {
           mode: 'size',
           max_size_kb: args.max_size_kb,
@@ -134,11 +134,11 @@ export default function SplitPage() {
       setPageCountLoading(false)
       return
     }
-    let alive = true
+    const controller = new AbortController()
     setPageCountLoading(true)
     setNumPages(null)
-    void pdfPageCount(file).then((count) => {
-      if (!alive) return
+    void pdfPageCount(file, controller.signal).then((count) => {
+      if (controller.signal.aborted) return
       setPageCountLoading(false)
       if (count !== null) {
         setNumPages(count)
@@ -146,7 +146,7 @@ export default function SplitPage() {
       }
     })
     return () => {
-      alive = false
+      controller.abort()
     }
   }, [file])
 

@@ -22,7 +22,7 @@ import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { stashFile } from '@/lib/handoff'
 import { BATCH_CONCURRENCY, MAX_SOURCE_PAGES } from '@/lib/limits'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 
 type PdfToMarkdownArgs = {
@@ -34,7 +34,7 @@ type PdfToMarkdownArgs = {
 
 const submitter = ({ file, pages, include_images, page_separators }: PdfToMarkdownArgs) =>
   submitJob(
-    '/api/pdf-to-markdown',
+    '/api/v1/pdf-to-markdown',
     buildSingleFileFormData(file, { pages, include_images, page_separators }),
   )
 
@@ -240,7 +240,7 @@ export default function PdfToMarkdownPage() {
       onFileAccepted={setFile}
       supportsBatch
       batch={{
-        endpoint: '/api/pdf-to-markdown',
+        endpoint: '/api/v1/pdf-to-markdown',
         buildFormData: (forFile) =>
           buildSingleFileFormData(forFile, {
             pages: pages.trim() || 'all',
@@ -316,15 +316,14 @@ export default function PdfToMarkdownPage() {
         title: '02 - Source preview',
         aside: 'page 1',
         children: (
-          <div className={PREVIEW_PANE_CLASS}>
-
+          <ScrollableRegion variant="pdf" aria-label="Source document preview">
               <PdfFirstPage url={fileUrl} />
             <p className="mt-2.5 text-center text-xs text-muted">
               {includeImages
                 ? 'Images are extracted into the downloaded ZIP; preview is text-only.'
                 : 'Markdown is previewed after conversion.'}
             </p>
-          </div>
+          </ScrollableRegion>
         ),
       }}
     />

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { RenderTask } from 'pdfjs-dist'
+import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
 import { usePdfDocument, type PdfSource } from './usePdfDocument'
 
 interface PdfPagePreviewProps {
@@ -106,25 +107,13 @@ export default function PdfPagePreview({
       const canvas = canvasRef.current
       if (!canvas) return
 
-      const ratio = Math.min(window.devicePixelRatio || 1, 2)
-      canvas.width = Math.max(1, Math.floor(viewport.width * ratio))
-      canvas.height = Math.max(1, Math.floor(viewport.height * ratio))
-      canvas.style.width = `${viewport.width}px`
-      canvas.style.height = `${viewport.height}px`
-
-      const context = canvas.getContext('2d')
-      if (!context) return
-      task = pdfPage.render({
-        canvas,
-        canvasContext: context,
-        viewport,
-        transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
-      })
+      task = renderPdfPageToCanvas(pdfPage, canvas, viewport, { maxDpr: 2 })
+      if (!task) return
       await task.promise
     }
 
     render().catch((reason: unknown) => {
-      if ((reason as { name?: string })?.name === 'RenderingCancelledException') return
+      if (isRenderCancelledError(reason)) return
       if (!cancelled) setRenderError(true)
     })
 

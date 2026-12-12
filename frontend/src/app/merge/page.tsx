@@ -16,11 +16,15 @@ import { formatBytes, formatPages } from '@/lib/format'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { PREVIEW_TILE_LIMIT, PreviewOverflowTile } from '@/components/tool/PreviewPane'
+import {
+  PREVIEW_ZOOM_OVERLAY_CLASS,
+  PreviewTriggerButton,
+} from '@/components/tool/PreviewTriggerButton'
 
 type MergeArgs = { files: File[]; plan?: string }
 
 const mergeSubmitter = ({ files, plan }: MergeArgs) =>
-  submitJob('/api/merge', buildMultiFileFormData(files, plan ? { plan } : undefined))
+  submitJob('/api/v1/merge', buildMultiFileFormData(files, plan ? { plan } : undefined))
 
 type MergeMode = 'simple' | 'custom'
 
@@ -55,6 +59,24 @@ export default function MergePage() {
   const [zoom, setZoom] = useState<ZoomTarget | null>(null)
   const keyCounter = useRef(0)
   const blockCounter = useRef(0)
+  const countControllersRef = useRef<Map<string, AbortController>>(new Map())
+
+  const abortPageCount = (key: string) => {
+    const controller = countControllersRef.current.get(key)
+    if (controller) {
+      controller.abort()
+      countControllersRef.current.delete(key)
+    }
+  }
+
+  const abortAllPageCounts = () => {
+    for (const controller of countControllersRef.current.values()) {
+      controller.abort()
+    }
+    countControllersRef.current.clear()
+  }
+
+  useEffect(() => () => abortAllPageCounts(), [])
 
   const {
     isSubmitting,
@@ -68,8 +90,14 @@ export default function MergePage() {
   } = useFileJob<MergeArgs>(mergeSubmitter)
 
   const fetchPageCount = (file: File, key: string) => {
-    void pdfPageCount(file).then((count) => {
-      if (count !== null) {
+    abortPageCount(key)
+    const controller = new AbortController()
+    countControllersRef.current.set(key, controller)
+    void pdfPageCount(file, controller.signal).then((count) => {
+      if (countControllersRef.current.get(key) === controller) {
+        countControllersRef.current.delete(key)
+      }
+      if (!controller.signal.aborted && count !== null) {
         setPageCounts((prev) => (prev[key] !== undefined ? prev : { ...prev, [key]: count }))
       }
     })
@@ -97,6 +125,7 @@ export default function MergePage() {
     setFiles((prev) => prev.filter((_, i) => i !== index))
     setFileKeys((prev) => prev.filter((_, i) => i !== index))
     if (key !== undefined) {
+      abortPageCount(key)
       setBlocks((prev) => prev.filter((b) => b.fileKey !== key))
       setPageCounts((prev) => {
         if (!(key in prev)) return prev
@@ -193,6 +222,7 @@ export default function MergePage() {
         setFiles((prev) => prev.filter((_, i) => i !== fileIndex))
         setFileKeys((prev) => prev.filter((_, i) => i !== fileIndex))
         if (key !== undefined) {
+          abortPageCount(key)
           setPageCounts((prev) => {
             if (!(key in prev)) return prev
             const copy = { ...prev }
@@ -301,6 +331,7 @@ export default function MergePage() {
   }
 
   const handleReset = () => {
+    abortAllPageCounts()
     // Clearing the file list is enough: the URL map follows it and revokes the rest.
     setFiles([])
     setFileKeys([])
@@ -720,11 +751,12 @@ export default function MergePage() {
                           const url = fileUrls[tile.fileKey]
                           const color = fileColor(tile.fileIndex)
                           return (
-                            <motion.div
+                            <PreviewTriggerButton
                               key={tile.key}
                               layout
                               onClick={() => openTileZoom(tile)}
-                              className="relative aspect-[3/4] w-24 sm:w-auto shrink-0 p-2 rounded-lg border border-border bg-background hover:border-accent hover:shadow-md flex flex-col justify-between items-center transition-all group cursor-pointer"
+                              aria-label={`Zoom output page ${tile.resultIndex}, file ${(tile.fileIndex ?? 0) + 1} page ${tile.page}`}
+                              className="relative aspect-[3/4] w-24 sm:w-auto shrink-0 p-2 rounded-lg border border-border bg-background hover:border-accent hover:shadow-md flex flex-col justify-between items-center transition-all"
                             >
                               <div className="text-[9px] font-bold text-muted uppercase tracking-wider mb-1">
                                 Output {tile.resultIndex}
@@ -737,7 +769,7 @@ export default function MergePage() {
                                       page={tile.page}
                                       title={`Output page ${tile.resultIndex}`}
                                     />
-                                    <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
+                                    <div className={PREVIEW_ZOOM_OVERLAY_CLASS}>
                                       <div className="p-2 rounded-full bg-accent/90 text-accent-foreground shadow-lg">
                                         <ZoomIn className="h-4 w-4" />
                                       </div>
@@ -754,7 +786,7 @@ export default function MergePage() {
                                 </span>
                                 <span className="shrink-0">Zoom</span>
                               </div>
-                            </motion.div>
+                            </PreviewTriggerButton>
                           )
                         })}
                         {hiddenCount > 0 && (

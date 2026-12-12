@@ -11,6 +11,7 @@ import {
   Highlighter,
   Loader2,
   MousePointer2,
+  Plus,
   Redo2,
   ScanSearch,
   Undo2,
@@ -19,6 +20,17 @@ import {
 
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ResultCompare from '@/components/compare/ResultCompare'
+import {
+  CanvasPositionControls,
+  MIN_RECT_SIZE,
+  clampNormalizedRect,
+  createCenteredNormalizedRect,
+  isEditableElement,
+  moveNormalizedRect,
+  resizeNormalizedRect,
+  useCanvasKeyboardMovement,
+  useCanvasLiveAnnouncement,
+} from '@/components/pdf/CanvasPositionControls'
 import type { NormalizedRect, PdfViewerMode } from '@/components/pdf/PdfCanvasViewer'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
@@ -62,10 +74,16 @@ type BoxState = {
   present: RedactionBox[]
   past: RedactionBox[][]
   future: RedactionBox[][]
+  /** Gesture key of the last update (e.g. `move:<id>`); consecutive updates with
+   * the same key coalesce into one undo step instead of flooding history. */
+  coalesceKey: string | null
 }
+
+type BoxUpdatePatch = Partial<Pick<RedactionBox, 'page' | 'x0' | 'y0' | 'x1' | 'y1'>>
 
 type BoxAction =
   | { type: 'add'; boxes: RedactionBox[] }
+  | { type: 'update'; id: string; patch: BoxUpdatePatch; coalesceKey?: string }
   | { type: 'remove'; id: string }
   | { type: 'remove-match'; matchId: string }
   | { type: 'replace-pii'; boxes: RedactionBox[] }
@@ -74,14 +92,51 @@ type BoxAction =
   | { type: 'redo' }
 
 function reducer(state: BoxState, action: BoxAction): BoxState {
-  const commit = (present: RedactionBox[]): BoxState => ({
+  const commit = (present: RedactionBox[], coalesceKey: string | null = null): BoxState => ({
     present,
     past: [...state.past, state.present],
     future: [],
+    coalesceKey,
   })
   switch (action.type) {
     case 'add':
       return action.boxes.length ? commit([...state.present, ...action.boxes]) : state
+    case 'update': {
+      let changed = false
+      const next = state.present.map((box) => {
+        if (box.id !== action.id) return box
+        const clamped = clampNormalizedRect({
+          x0: action.patch.x0 ?? box.x0,
+          y0: action.patch.y0 ?? box.y0,
+          x1: action.patch.x1 ?? box.x1,
+          y1: action.patch.y1 ?? box.y1,
+        })
+        const nextPage =
+          typeof action.patch.page === 'number'
+            ? Math.max(0, Math.floor(action.patch.page))
+            : box.page
+        if (
+          nextPage === box.page &&
+          clamped.x0 === box.x0 &&
+          clamped.y0 === box.y0 &&
+          clamped.x1 === box.x1 &&
+          clamped.y1 === box.y1
+        ) {
+          return box
+        }
+        changed = true
+        return { ...box, ...clamped, page: nextPage }
+      })
+      if (!changed) return state
+      const coalesceKey = action.coalesceKey ?? null
+      if (coalesceKey !== null && coalesceKey === state.coalesceKey) {
+        // Same gesture (key-repeat arrows, typing in a numeric field, repeated
+        // nudges): fold into the previous history entry instead of pushing a
+        // new past snapshot per keystroke.
+        return { present: next, past: state.past, future: [], coalesceKey }
+      }
+      return commit(next, coalesceKey)
+    }
     case 'remove':
       return commit(state.present.filter((box) => box.id !== action.id))
     case 'remove-match':
@@ -100,6 +155,7 @@ function reducer(state: BoxState, action: BoxAction): BoxState {
         present: previous,
         past: state.past.slice(0, -1),
         future: [state.present, ...state.future],
+        coalesceKey: null,
       }
     }
     case 'redo': {
@@ -109,13 +165,14 @@ function reducer(state: BoxState, action: BoxAction): BoxState {
         present: next,
         past: [...state.past, state.present],
         future: state.future.slice(1),
+        coalesceKey: null,
       }
     }
   }
 }
 
 const EMPTY_BOXES: RedactionBox[] = []
-const INITIAL: BoxState = { present: EMPTY_BOXES, past: [], future: [] }
+const INITIAL: BoxState = { present: EMPTY_BOXES, past: [], future: [], coalesceKey: null }
 
 const PII_CATEGORIES = [
   ['email', 'Email'],
@@ -136,7 +193,7 @@ type ApplyArgs = {
 
 const applySubmitter = ({ file, redactions, strip_metadata, fill_color }: ApplyArgs) =>
   submitJob(
-    '/api/redact/apply',
+    '/api/v1/redact/apply',
     buildSingleFileFormData(file, {
       redactions: JSON.stringify(
         redactions.map(({ page, x0, y0, x1, y1 }) => ({ page, x0, y0, x1, y1 })),
@@ -160,12 +217,95 @@ function matchBoxes(match: PiiMatch, prefix: string): RedactionBox[] {
   }))
 }
 
+interface RedactionBoxOverlayItemProps {
+  box: RedactionBox
+  selected: boolean
+  /** Roving tabIndex: only the selected box (or the first when none is selected) is a tab stop. */
+  tabbable: boolean
+  registerRef: (id: string, node: HTMLDivElement | null) => void
+  onSelect: (id: string) => void
+  onMove: (box: RedactionBox, dx: number, dy: number) => void
+  onResize: (box: RedactionBox, dw: number, dh: number) => void
+  onRemove: (id: string) => void
+}
+
+function RedactionBoxOverlayItem({
+  box,
+  selected,
+  tabbable,
+  registerRef,
+  onSelect,
+  onMove,
+  onResize,
+  onRemove,
+}: RedactionBoxOverlayItemProps) {
+  const handleKeyDown = useCanvasKeyboardMovement({
+    step: 0.01,
+    shiftStep: 0.05,
+    resizeStep: 0.01,
+    resizeShiftStep: 0.05,
+    onMove: useCallback((dx: number, dy: number) => onMove(box, dx, dy), [box, onMove]),
+    onResize: useCallback((dw: number, dh: number) => onResize(box, dw, dh), [box, onResize]),
+    onDelete: useCallback(() => onRemove(box.id), [box.id, onRemove]),
+  })
+
+  const xPct = Math.round(box.x0 * 100)
+  const yPct = Math.round(box.y0 * 100)
+  const widthPct = Math.round((box.x1 - box.x0) * 100)
+  const heightPct = Math.round((box.y1 - box.y0) * 100)
+
+  return (
+    <div
+      ref={(node) => registerRef(box.id, node)}
+      tabIndex={tabbable ? 0 : -1}
+      role="group"
+      aria-roledescription="redaction box"
+      aria-label={`Redaction box on page ${box.page + 1}, X ${xPct} percent, Y ${yPct} percent, width ${widthPct} percent, height ${heightPct} percent`}
+      onFocus={() => onSelect(box.id)}
+      onClick={(event) => {
+        event.stopPropagation()
+        onSelect(box.id)
+      }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onKeyDown={handleKeyDown}
+      className={`pointer-events-auto absolute border-[1.5px] bg-[rgba(212,101,55,0.25)] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 ${
+        selected
+          ? 'border-accent ring-2 ring-accent/70'
+          : 'border-[var(--accent-signal)]'
+      }`}
+      style={{
+        left: `${box.x0 * 100}%`,
+        top: `${box.y0 * 100}%`,
+        width: `${(box.x1 - box.x0) * 100}%`,
+        height: `${(box.y1 - box.y0) * 100}%`,
+      }}
+    >
+      <button
+        type="button"
+        tabIndex={selected ? 0 : -1}
+        aria-label="Remove redaction box"
+        onClick={(event) => {
+          event.stopPropagation()
+          onRemove(box.id)
+        }}
+        onKeyDown={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
+        className="pointer-events-auto absolute -right-3 -top-3 flex h-6 w-6 min-h-6 min-w-6 items-center justify-center rounded-full border border-white bg-danger text-white shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1"
+      >
+        <X className="h-3 w-3" aria-hidden="true" />
+      </button>
+    </div>
+  )
+}
+
 export default function RedactPage() {
   const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
   const [mode, setMode] = useState<PdfViewerMode>('draw')
   const [zoom, setZoom] = useState(1)
   const [boxes, dispatch] = useReducer(reducer, INITIAL)
+  const [selectedBoxId, setSelectedBoxId] = useState<string | null>(null)
+  const [pageCount, setPageCount] = useState(1)
   const [matches, setMatches] = useState<PiiMatch[]>([])
   const [scannedPages, setScannedPages] = useState<number[]>([])
   const [truncated, setTruncated] = useState(false)
@@ -179,30 +319,155 @@ export default function RedactPage() {
   const [fillColor, setFillColor] = useState('#000000')
   const [previewOpen, setPreviewOpen] = useState(false)
   const boxCounter = useRef(0)
+  const boxElementRefs = useRef(new Map<string, HTMLDivElement>())
+  const pendingFocusBoxIdRef = useRef<string | null>(null)
+  const commitTextSelectionRef = useRef<(() => boolean) | null>(null)
+  const { announcement: liveStatus, announce } = useCanvasLiveAnnouncement(250)
 
   const job = useFileJob<ApplyArgs>(applySubmitter)
   const hasDetectCriteria = categories.length > 0 || customTerms.trim().length > 0
 
   const matchIds = new Set(boxes.present.map((box) => box.matchId).filter(Boolean))
+  const selectedBox = boxes.present.find((box) => box.id === selectedBoxId) ?? null
 
-  const addBoxes = useCallback((incoming: NormalizedRect[], page: number, source: RedactionBox['source']) => {
-    if (!incoming.length) return
+  const registerBoxRef = useCallback((id: string, node: HTMLDivElement | null) => {
+    if (node) {
+      boxElementRefs.current.set(id, node)
+    } else {
+      boxElementRefs.current.delete(id)
+    }
+  }, [])
+
+  useEffect(() => {
+    const pendingId = pendingFocusBoxIdRef.current
+    if (!pendingId) return
+    const node = boxElementRefs.current.get(pendingId)
+    if (node) {
+      node.focus()
+      pendingFocusBoxIdRef.current = null
+    }
+  }, [boxes.present, selectedBoxId])
+
+  const announceBox = useCallback(
+    (prefix: string, box: Pick<RedactionBox, 'page' | 'x0' | 'y0' | 'x1' | 'y1'>) => {
+      const x = Math.round(box.x0 * 100)
+      const y = Math.round(box.y0 * 100)
+      const w = Math.round((box.x1 - box.x0) * 100)
+      const h = Math.round((box.y1 - box.y0) * 100)
+      announce(`${prefix} on page ${box.page + 1}: X ${x}%, Y ${y}%, width ${w}%, height ${h}%`)
+    },
+    [announce],
+  )
+
+  const addBoxes = useCallback(
+    (incoming: NormalizedRect[], page: number, source: RedactionBox['source']) => {
+      if (!incoming.length) return
+      const available = Math.max(0, 500 - boxes.present.length)
+      if (!available) {
+        setDetectError('You can add at most 500 redaction boxes per job.')
+        return
+      }
+      const created = incoming.slice(0, available).map((rect) => {
+        boxCounter.current += 1
+        return {
+          ...clampNormalizedRect(rect),
+          id: `b_${boxCounter.current}`,
+          page,
+          source,
+        }
+      })
+      dispatch({ type: 'add', boxes: created })
+      const last = created[created.length - 1]
+      if (last) {
+        setSelectedBoxId(last.id)
+        announceBox('Added redaction box', last)
+      }
+    },
+    [announceBox, boxes.present.length],
+  )
+
+  const handleAddManualBox = useCallback(() => {
     const available = Math.max(0, 500 - boxes.present.length)
     if (!available) {
       setDetectError('You can add at most 500 redaction boxes per job.')
       return
     }
-    const created = incoming.slice(0, available).map((rect) => {
-      boxCounter.current += 1
-      return {
-        ...rect,
-        id: `b_${boxCounter.current}`,
-        page,
-        source,
-      }
-    })
-    dispatch({ type: 'add', boxes: created })
-  }, [boxes.present.length])
+    const targetPage = selectedBox ? selectedBox.page : 0
+    boxCounter.current += 1
+    const created: RedactionBox = {
+      ...createCenteredNormalizedRect(0.5, 0.5, 0.25, 0.1),
+      id: `b_${boxCounter.current}`,
+      page: targetPage,
+      source: 'manual',
+    }
+    dispatch({ type: 'add', boxes: [created] })
+    setSelectedBoxId(created.id)
+    pendingFocusBoxIdRef.current = created.id
+    announceBox('Added redaction box', created)
+  }, [announceBox, boxes.present.length, selectedBox])
+
+  const updateBox = useCallback(
+    (
+      box: RedactionBox,
+      patch: BoxUpdatePatch,
+      verb = 'Updated redaction box',
+      coalesceKey?: string,
+    ) => {
+      const clamped = clampNormalizedRect({
+        x0: patch.x0 ?? box.x0,
+        y0: patch.y0 ?? box.y0,
+        x1: patch.x1 ?? box.x1,
+        y1: patch.y1 ?? box.y1,
+      })
+      const nextPage =
+        typeof patch.page === 'number' ? Math.max(0, Math.floor(patch.page)) : box.page
+      dispatch({
+        type: 'update',
+        id: box.id,
+        patch: { ...clamped, page: nextPage },
+        coalesceKey,
+      })
+      announceBox(verb, { ...clamped, page: nextPage })
+    },
+    [announceBox],
+  )
+
+  const handleMoveBox = useCallback(
+    (box: RedactionBox, dx: number, dy: number) => {
+      const next = moveNormalizedRect(box, dx, dy)
+      // Keyboard repeats, nudges, and numeric typing for one box are one gesture.
+      updateBox(box, next, 'Moved redaction box', `move:${box.id}`)
+    },
+    [updateBox],
+  )
+
+  const handleResizeBox = useCallback(
+    (box: RedactionBox, dw: number, dh: number) => {
+      const next = resizeNormalizedRect(box, dw, dh, MIN_RECT_SIZE)
+      updateBox(box, next, 'Resized redaction box', `resize:${box.id}`)
+    },
+    [updateBox],
+  )
+
+  const handleRemoveBox = useCallback(
+    (id: string) => {
+      dispatch({ type: 'remove', id })
+      setSelectedBoxId((current) => (current === id ? null : current))
+      announce('Removed redaction box')
+    },
+    [announce],
+  )
+
+  const handleRegisterCommitTextSelection = useCallback((commit: (() => boolean) | null) => {
+    commitTextSelectionRef.current = commit
+  }, [])
+
+  const handleCommitSelectedText = useCallback(() => {
+    const committed = commitTextSelectionRef.current?.() ?? false
+    if (!committed) {
+      announce('No text selected. Highlight text on a page first.')
+    }
+  }, [announce])
 
   const toggleMatch = (match: PiiMatch) => {
     if (matchIds.has(match.id)) {
@@ -233,7 +498,7 @@ export default function RedactPage() {
     setTimedOut(false)
     try {
       const response = await submitJob(
-        '/api/redact/detect-pii',
+        '/api/v1/redact/detect-pii',
         buildSingleFileFormData(file, {
           categories: JSON.stringify(categories),
           custom_terms: JSON.stringify(terms),
@@ -278,6 +543,8 @@ export default function RedactPage() {
 
   const handleReset = () => {
     setFile(null)
+    setSelectedBoxId(null)
+    setPageCount(1)
     setMatches([])
     setScannedPages([])
     setTruncated(false)
@@ -307,12 +574,7 @@ export default function RedactPage() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null
-      const typing =
-        target?.tagName === 'INPUT' ||
-        target?.tagName === 'TEXTAREA' ||
-        Boolean(target?.isContentEditable)
-      if (typing) return
+      if (isEditableElement(event.target)) return
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
         event.preventDefault()
         dispatch({ type: event.shiftKey ? 'redo' : 'undo' })
@@ -331,30 +593,24 @@ export default function RedactPage() {
         {boxes.present
           .filter((box) => box.page === pageIndex)
           .map((box) => (
-            <div
+            <RedactionBoxOverlayItem
               key={box.id}
-              className="absolute border-[1.5px] border-[var(--accent-signal)] bg-[rgba(212,101,55,0.25)]"
-              style={{
-                left: `${box.x0 * 100}%`,
-                top: `${box.y0 * 100}%`,
-                width: `${(box.x1 - box.x0) * 100}%`,
-                height: `${(box.y1 - box.y0) * 100}%`,
-              }}
-            >
-              <button
-                type="button"
-                aria-label="Remove redaction box"
-                onClick={() => dispatch({ type: 'remove', id: box.id })}
-                onPointerDown={(event) => event.stopPropagation()}
-                className="pointer-events-auto absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full border border-white bg-danger text-white shadow-sm"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
+              box={box}
+              selected={box.id === selectedBoxId}
+              tabbable={
+                box.id === selectedBoxId ||
+                (selectedBoxId === null && boxes.present[0]?.id === box.id)
+              }
+              registerRef={registerBoxRef}
+              onSelect={setSelectedBoxId}
+              onMove={handleMoveBox}
+              onResize={handleResizeBox}
+              onRemove={handleRemoveBox}
+            />
           ))}
       </>
     ),
-    [boxes.present],
+    [boxes.present, handleMoveBox, handleRemoveBox, handleResizeBox, registerBoxRef, selectedBoxId],
   )
 
   return (
@@ -362,11 +618,13 @@ export default function RedactPage() {
       <ToolShell
         icon={<Highlighter className="h-5 w-5" />}
         title="True Redact"
-        subtitle="Permanently remove text, images, links, widgets, and hidden metadata."
+        subtitle="Permanently remove text, images, links, form fields, and hidden metadata."
         accept={{ 'application/pdf': ['.pdf'] }}
         file={file}
         onFileAccepted={(next) => {
           setFile(next)
+          setSelectedBoxId(null)
+          setPageCount(1)
           setMatches([])
           setScannedPages([])
           setTruncated(false)
@@ -402,7 +660,7 @@ export default function RedactPage() {
           ) : null
         }
         errorTitle="Redaction failed"
-        dropzoneHint="Up to 300 pages. Detected PII is review-only until you apply the redactions."
+        dropzoneHint="Up to 300 pages. Detected sensitive information is review-only until you apply the redactions."
         workspace={
           <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
             <aside className="flex min-w-0 flex-col gap-3">
@@ -432,18 +690,97 @@ export default function RedactPage() {
                     }`
                   }
                 />
+                <button
+                  type="button"
+                  onClick={handleAddManualBox}
+                  disabled={boxes.present.length >= 500}
+                  className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 cursor-pointer transition-colors"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add redaction box
+                </button>
+                {mode === 'select-text' && (
+                  <button
+                    type="button"
+                    onClick={handleCommitSelectedText}
+                    className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-accent bg-accent/10 px-3 text-xs font-semibold text-accent hover:bg-accent/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer transition-colors"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" /> Redact selected text
+                  </button>
+                )}
                 <p className="mt-2 text-[11px] leading-relaxed text-muted">
                   {mode === 'draw'
-                    ? 'Drag over the page to mark an area.'
-                    : 'Highlight text to snap tight boxes to the words.'}
+                    ? 'Drag or tap a page to place a box, or add one below and adjust with arrow keys.'
+                    : 'Highlight text and press Enter or click Redact selected text to snap tight boxes.'}
                 </p>
               </div>
 
+              {selectedBox && (
+                <div className="rounded-xl border border-border bg-surface p-3">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <p className="text-[13px] font-semibold">Selected box</p>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveBox(selectedBox.id)}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[11px] font-semibold text-danger hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" /> Remove
+                    </button>
+                  </div>
+                  <CanvasPositionControls
+                    idPrefix="redact-box"
+                    targetLabel="redaction box"
+                    page={selectedBox.page + 1}
+                    pageCount={Math.max(pageCount, selectedBox.page + 1)}
+                    onChangePage={(nextPage) =>
+                      updateBox(selectedBox, { page: nextPage - 1 }, 'Moved redaction box')
+                    }
+                    x={selectedBox.x0 * 100}
+                    y={selectedBox.y0 * 100}
+                    width={(selectedBox.x1 - selectedBox.x0) * 100}
+                    height={(selectedBox.y1 - selectedBox.y0) * 100}
+                    onChangeX={(pct) => {
+                      const next = moveNormalizedRect(
+                        selectedBox,
+                        pct / 100 - selectedBox.x0,
+                        0,
+                      )
+                      updateBox(selectedBox, next, 'Moved redaction box', `move:${selectedBox.id}`)
+                    }}
+                    onChangeY={(pct) => {
+                      const next = moveNormalizedRect(
+                        selectedBox,
+                        0,
+                        pct / 100 - selectedBox.y0,
+                      )
+                      updateBox(selectedBox, next, 'Moved redaction box', `move:${selectedBox.id}`)
+                    }}
+                    onChangeWidth={(pct) => {
+                      const next = clampNormalizedRect(
+                        { ...selectedBox, x1: selectedBox.x0 + pct / 100 },
+                        MIN_RECT_SIZE,
+                      )
+                      updateBox(selectedBox, next, 'Resized redaction box', `resize:${selectedBox.id}`)
+                    }}
+                    onChangeHeight={(pct) => {
+                      const next = clampNormalizedRect(
+                        { ...selectedBox, y1: selectedBox.y0 + pct / 100 },
+                        MIN_RECT_SIZE,
+                      )
+                      updateBox(selectedBox, next, 'Resized redaction box', `resize:${selectedBox.id}`)
+                    }}
+                    onNudge={(dx, dy) => handleMoveBox(selectedBox, dx / 100, dy / 100)}
+                  />
+                  <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                    Focus a box to move with Arrow keys (Shift for 5%), resize with Alt+Arrows, or remove with Delete.
+                  </p>
+                </div>
+              )}
+
               <div className="rounded-xl border border-border bg-surface p-3">
-                <p className="mb-2 text-[13px] font-semibold">Auto-detect PII</p>
-                <div className="grid grid-cols-2 gap-1.5">
+                <p className="mb-2 text-[13px] font-semibold">Auto-detect sensitive info</p>
+                <div className="grid grid-cols-2 gap-2">
                   {PII_CATEGORIES.map(([id, label]) => (
-                    <label key={id} className="flex items-center gap-2 text-xs text-muted">
+                    <label key={id} className="flex min-h-6 cursor-pointer items-center gap-2 text-xs text-muted">
                       <input
                         type="checkbox"
                         checked={categories.includes(id)}
@@ -455,7 +792,7 @@ export default function RedactPage() {
                               : current.filter((item) => item !== id),
                           )
                         }}
-                        className="h-3.5 w-3.5 accent-[var(--accent-signal)]"
+                        className="h-4 w-4 accent-[var(--accent-signal)]"
                       />
                       {label}
                     </label>
@@ -487,7 +824,7 @@ export default function RedactPage() {
                   className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground disabled:opacity-50"
                 >
                   {detecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanSearch className="h-3.5 w-3.5" />}
-                  {detecting ? 'Scanning…' : 'Detect PII'}
+                  {detecting ? 'Scanning…' : 'Scan for sensitive info'}
                 </button>
                 {detectError && <p className="mt-2 text-[11px] text-danger">{detectError}</p>}
                 {hasDetected && !detecting && matches.length === 0 && !timedOut && (
@@ -495,8 +832,8 @@ export default function RedactPage() {
                     role="status"
                     className="mt-2 rounded-lg border border-border bg-background px-2.5 py-2 text-[11px] leading-relaxed text-muted"
                   >
-                    No PII matches found for the selected categories. Draw boxes manually or
-                    enable more categories.
+                    No sensitive information found for the selected categories. Draw boxes
+                    manually or enable more categories.
                   </p>
                 )}
                 {timedOut && (
@@ -587,13 +924,13 @@ export default function RedactPage() {
                     </button>
                   </div>
                 </div>
-                <label className="mt-2 flex items-center justify-between gap-2 text-xs text-muted">
+                <label className="mt-2 flex min-h-6 cursor-pointer items-center justify-between gap-2 text-xs text-muted">
                   <span>Strip metadata &amp; thumbnails</span>
                   <input
                     type="checkbox"
                     checked={stripMetadata}
                     onChange={(event) => setStripMetadata(event.target.checked)}
-                    className="h-3.5 w-3.5 accent-[var(--accent-signal)]"
+                    className="h-4 w-4 accent-[var(--accent-signal)]"
                   />
                 </label>
                 <label className="mt-2 flex items-center justify-between gap-2 text-xs text-muted">
@@ -629,7 +966,12 @@ export default function RedactPage() {
                 renderOverlay={renderOverlay}
                 onDrawBox={(page, rect) => addBoxes([rect], page, 'manual')}
                 onTextSelection={(page, rects) => addBoxes(rects, page, 'text')}
+                onDocumentLoaded={(count) => setPageCount(Math.max(1, count))}
+                registerCommitTextSelection={handleRegisterCommitTextSelection}
               />
+              <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+                {liveStatus}
+              </div>
             </section>
           </div>
         }

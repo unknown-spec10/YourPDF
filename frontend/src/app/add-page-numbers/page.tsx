@@ -18,7 +18,8 @@ import { formatBytes, formatPages, pluralize } from '@/lib/format'
 import { buildSingleFileFormData, pdfPageCount, submitJob } from '@/lib/api'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { parsePageSpec } from '@/lib/pageRanges'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
+import { PREVIEW_ZOOM_OVERLAY_CLASS } from '@/components/tool/PreviewTriggerButton'
 
 type AddPageNumbersArgs = {
   file: File
@@ -46,7 +47,7 @@ const addPageNumbersSubmitter = ({
   margin,
 }: AddPageNumbersArgs) =>
   submitJob(
-    '/api/add-page-numbers',
+    '/api/v1/add-page-numbers',
     buildSingleFileFormData(file, {
       position,
       pages,
@@ -333,7 +334,7 @@ export default function AddPageNumbersPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/add-page-numbers',
+          endpoint: '/api/v1/add-page-numbers',
           buildFormData: (forFile) =>
             buildSingleFileFormData(forFile, {
               position,
@@ -671,14 +672,19 @@ export default function AddPageNumbersPage() {
           title: '02 — Placement preview',
           aside: `${POSITION_LABELS[position] ?? position} · ${fontSize}pt ${selectedColor.label}`,
           children: (
-            <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
+            <ScrollableRegion
+              variant="pdf"
+              aria-label="Page number placement preview"
+              className="flex flex-col items-center"
+            >
               <PdfFirstPage
                 url={fileUrl}
                 page={previewPageNumber}
                 title="Page Numbering Preview Viewport"
-                onClick={() => fileUrl && setIsZoomOpen(true)}
+                buttonAriaLabel="Zoom page number placement preview"
+                onClick={fileUrl ? () => setIsZoomOpen(true) : undefined}
                 style={{ containerType: 'inline-size' }}
-                className={`group transition-colors ${fileUrl ? 'cursor-pointer hover:border-accent' : ''}`}
+                className={`transition-colors ${fileUrl ? 'hover:border-accent' : ''}`}
               >
                 {fileUrl && (
                   <>
@@ -692,7 +698,7 @@ export default function AddPageNumbersPage() {
                         </span>
                       </div>
                     )}
-                    <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
+                    <div className={PREVIEW_ZOOM_OVERLAY_CLASS}>
                       <div className="p-2 rounded-full bg-accent text-accent-foreground">
                         <ZoomIn className="h-4 w-4" />
                       </div>
@@ -707,7 +713,7 @@ export default function AddPageNumbersPage() {
               >
                 {previewCaption}
               </p>
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

@@ -155,7 +155,7 @@ describe('Compare page', () => {
     expect(screen.getByText(/1 inserted page/)).toBeInTheDocument()
 
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/compare/text')
+    expect(endpoint).toBe('/api/v1/compare/text')
     expect((form as FormData).get('file_a')).toBeInstanceOf(File)
     expect((form as FormData).get('file_b')).toBeInstanceOf(File)
     expect((form as FormData).get('page_offset')).toBe('0')
@@ -268,11 +268,11 @@ describe('Compare page', () => {
     expect(removedSummary.querySelector('.diff-overlay-removed[aria-hidden="true"]')).toBeTruthy()
 
     // Per-pair status headers expose status, page labels, and diff counts as
-    // readable text. Pair rows are plain divs (no per-pair landmark): a named
-    // <section> per pair would flood landmark navigation on long documents.
+    // readable text. Pair rows are native toggle buttons (no per-pair <section>
+    // landmark that would flood landmark navigation on long documents).
     const changedPair = container.querySelector('[data-pair-index="1"]')
     expect(changedPair).toBeTruthy()
-    expect(changedPair!.tagName).toBe('DIV')
+    expect(changedPair!.tagName).toBe('BUTTON')
     expect(changedPair).toHaveTextContent('Changed')
     expect(changedPair).toHaveTextContent('Page 2 vs Page 2')
     expect(changedPair).toHaveTextContent('1 removed')
@@ -367,5 +367,36 @@ describe('Compare page', () => {
     const slider = screen.getByTestId('pdf-slider')
     expect(slider).toHaveAttribute('data-before-description', 'Changed, 1 removed')
     expect(slider).toHaveAttribute('data-after-description', 'Changed, 1 added')
+  })
+
+  it('renders text diff rows as accessible toggle buttons inside a focusable scroll region', async () => {
+    render(<ComparePage />)
+
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+
+    const scroller = screen.getByRole('region', { name: 'Side-by-side text diff pages' })
+    expect(scroller).toHaveAttribute('tabindex', '0')
+
+    const firstRow = screen.getByRole('button', {
+      name: 'Page pair 1: Original page 1 and Modified page 1',
+    })
+    const secondRow = screen.getByRole('button', {
+      name: 'Page pair 2: Original page 2 and Modified page 2',
+    })
+    const thirdRow = screen.getByRole('button', {
+      name: 'Page pair 3: Modified page 3 only',
+    })
+
+    expect(firstRow).toHaveAttribute('aria-pressed', 'true')
+    expect(secondRow).toHaveAttribute('aria-pressed', 'false')
+    expect(thirdRow).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(secondRow)
+    expect(firstRow).toHaveAttribute('aria-pressed', 'false')
+    expect(secondRow).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('2 / 3')).toBeInTheDocument()
   })
 })

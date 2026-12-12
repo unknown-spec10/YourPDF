@@ -80,7 +80,7 @@ function renderShell(overrides: Partial<Parameters<typeof ToolShell>[0]> = {}) {
       errorTitle="Failed"
       supportsBatch
       batch={{
-        endpoint: '/api/compress',
+        endpoint: '/api/v1/compress',
         buildFormData: (file) => {
           const form = new FormData()
           form.append('file', file)
@@ -170,6 +170,44 @@ describe('ToolShell batch mode', () => {
 
     resolveFirst(pdfResponse())
     await waitFor(() => expect(addMoreBtn).not.toBeDisabled())
+  })
+
+  it('enables Resume after cancelling a batch and completes the queue', async () => {
+    let cancelFirstRun = true
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        if (cancelFirstRun) {
+          return new Promise((_resolve, reject) => {
+            const signal = init?.signal as AbortSignal
+            signal.addEventListener('abort', () => {
+              reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+            })
+          })
+        }
+        return Promise.resolve(pdfResponse())
+      }),
+    )
+    renderShell()
+
+    dropFiles(makeFiles(2))
+    expect(await screen.findByText('doc-1.pdf')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' })
+    fireEvent.click(cancelBtn)
+
+    expect(await screen.findByText('2 cancelled')).toBeTruthy()
+    expect(screen.getByRole('status')).toHaveTextContent('0 of 2 files complete, 2 cancelled.')
+    const resumeBtn = screen.getByRole('button', { name: 'Resume 2 files' })
+    expect(resumeBtn).not.toBeDisabled()
+
+    cancelFirstRun = false
+    fireEvent.click(resumeBtn)
+
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+    expect(screen.getByRole('button', { name: 'Download All (.zip)' })).toBeTruthy()
   })
 })
 

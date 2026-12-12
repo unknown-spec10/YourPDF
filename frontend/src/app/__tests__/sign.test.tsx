@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LIBRARY_STORAGE_KEY } from '@/lib/sign'
 
 const mocks = vi.hoisted(() => ({
@@ -60,6 +60,22 @@ function dropPdf() {
   return file
 }
 
+function seedSavedSignature() {
+  localStorage.setItem(
+    LIBRARY_STORAGE_KEY,
+    JSON.stringify([
+      {
+        id: 'saved_1',
+        kind: 'signature',
+        label: 'Alex Morgan',
+        dataUrl: SAMPLE_PNG,
+        aspect: 3,
+        color: '#1E3A8A',
+      },
+    ]),
+  )
+}
+
 describe('Sign PDF multi-field workspace', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -76,20 +92,12 @@ describe('Sign PDF multi-field workspace', () => {
     }) as unknown as typeof fetch
   })
 
+  afterEach(() => {
+    localStorage.clear()
+  })
+
   it('keeps saved library ready without opening the studio on PDF upload', async () => {
-    localStorage.setItem(
-      LIBRARY_STORAGE_KEY,
-      JSON.stringify([
-        {
-          id: 'saved_1',
-          kind: 'signature',
-          label: 'Alex Morgan',
-          dataUrl: SAMPLE_PNG,
-          aspect: 3,
-          color: '#1E3A8A',
-        },
-      ]),
-    )
+    seedSavedSignature()
 
     render(<SignPage />)
     dropPdf()
@@ -99,19 +107,7 @@ describe('Sign PDF multi-field workspace', () => {
   })
 
   it('supports click-to-place, rejects reversed repeat range 5-2, and submits placements', async () => {
-    localStorage.setItem(
-      LIBRARY_STORAGE_KEY,
-      JSON.stringify([
-        {
-          id: 'saved_1',
-          kind: 'signature',
-          label: 'Alex Morgan',
-          dataUrl: SAMPLE_PNG,
-          aspect: 3,
-          color: '#1E3A8A',
-        },
-      ]),
-    )
+    seedSavedSignature()
 
     render(<SignPage />)
     dropPdf()
@@ -159,6 +155,91 @@ describe('Sign PDF multi-field workspace', () => {
     expect(placements[0].cy).toBeCloseTo(50, 0)
     expect(placements[1].type).toBe('date')
     expect(placements[1].color).toBe('#B91C1C')
+  })
+
+  it('supports keyboard movement, Shift steps, Home/End, +/- resize, numeric controls, and submits updated coordinates', async () => {
+    seedSavedSignature()
+
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 700,
+      right: 500,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    // Place a signature at (50%, 50%) with default width 24%
+    fireEvent.click(stage, { clientX: 250, clientY: 350 })
+
+    const sigBox = screen.getByTestId('placed-field-signature')
+    expect(sigBox).toHaveAttribute('role', 'group')
+    expect(sigBox).toHaveAttribute('tabindex', '0')
+    expect(sigBox).toHaveAttribute('aria-roledescription', 'movable signature')
+    expect(document.querySelector('[role="application"]')).toBeNull()
+
+    fireEvent.focus(sigBox)
+
+    // Arrow keys nudge by 1%
+    fireEvent.keyDown(sigBox, { key: 'ArrowRight' })
+    fireEvent.keyDown(sigBox, { key: 'ArrowUp' })
+    expect(screen.getByLabelText('X (%)')).toHaveValue(51)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(49)
+
+    // Shift+Arrow nudges by 5%
+    fireEvent.keyDown(sigBox, { key: 'ArrowLeft', shiftKey: true })
+    fireEvent.keyDown(sigBox, { key: 'ArrowDown', shiftKey: true })
+    expect(screen.getByLabelText('X (%)')).toHaveValue(46)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(54)
+
+    // Home/End jump to horizontal edges
+    fireEvent.keyDown(sigBox, { key: 'Home' })
+    expect(screen.getByLabelText('X (%)')).toHaveValue(0)
+    fireEvent.keyDown(sigBox, { key: 'End' })
+    expect(screen.getByLabelText('X (%)')).toHaveValue(100)
+
+    // +/- adjust width by 1% (24 + 1 + 1 - 1 = 25)
+    fireEvent.keyDown(sigBox, { key: '+' })
+    fireEvent.keyDown(sigBox, { key: '+' })
+    fireEvent.keyDown(sigBox, { key: '-' })
+    expect(screen.getByLabelText('Width')).toHaveValue('25')
+
+    // Single-pointer numeric inputs and nudge buttons
+    fireEvent.change(screen.getByLabelText('X (%)'), { target: { value: '42' } })
+    fireEvent.change(screen.getByLabelText('Y (%)'), { target: { value: '55' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Move signature left' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Move signature up' }))
+    expect(screen.getByLabelText('X (%)')).toHaveValue(41)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(54)
+
+    // Live region announces updated coordinates after debounce
+    await waitFor(
+      () => {
+        expect(screen.getByRole('status')).toHaveTextContent(
+          /Signature at X 41%, Y 54%, width 25%/,
+        )
+      },
+      { timeout: 1000 },
+    )
+
+    // Submit form data contains updated cx, cy, width in placements JSON
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+
+    const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
+    expect(endpoint).toBe('/api/v1/sign')
+    const placements = JSON.parse(String(formData.get('placements')))
+    expect(placements).toHaveLength(1)
+    expect(placements[0].cx).toBe(41)
+    expect(placements[0].cy).toBe(54)
+    expect(placements[0].width).toBe(25)
   })
 
   it('renders the signature resize handle as a focusable 24px slider and resizes with keyboard keys clamped to 6-60%', async () => {

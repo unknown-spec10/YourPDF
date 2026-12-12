@@ -174,6 +174,8 @@ function reducer(state: BoxState, action: BoxAction): BoxState {
 const EMPTY_BOXES: RedactionBox[] = []
 const INITIAL: BoxState = { present: EMPTY_BOXES, past: [], future: [], coalesceKey: null }
 
+const MAX_CUSTOM_TERMS = 20
+
 const PII_CATEGORIES = [
   ['email', 'Email'],
   ['phone', 'Phone'],
@@ -314,7 +316,11 @@ export default function RedactPage() {
   const [detectError, setDetectError] = useState<string | null>(null)
   const [hasDetected, setHasDetected] = useState(false)
   const [categories, setCategories] = useState<string[]>(PII_CATEGORIES.map(([id]) => id))
-  const [customTerms, setCustomTerms] = useState('')
+  const [customTerms, setCustomTerms] = useState<string[]>([])
+  const [customTermInput, setCustomTermInput] = useState('')
+  const [wholeWord, setWholeWord] = useState(false)
+  const [caseSensitive, setCaseSensitive] = useState(false)
+  const [useRegex, setUseRegex] = useState(false)
   const [stripMetadata, setStripMetadata] = useState(true)
   const [fillColor, setFillColor] = useState('#000000')
   const [previewOpen, setPreviewOpen] = useState(false)
@@ -325,7 +331,8 @@ export default function RedactPage() {
   const { announcement: liveStatus, announce } = useCanvasLiveAnnouncement(250)
 
   const job = useFileJob<ApplyArgs>(applySubmitter)
-  const hasDetectCriteria = categories.length > 0 || customTerms.trim().length > 0
+  const hasDetectCriteria =
+    categories.length > 0 || customTerms.length > 0 || customTermInput.trim().length > 0
 
   const matchIds = new Set(boxes.present.map((box) => box.matchId).filter(Boolean))
   const selectedBox = boxes.present.find((box) => box.id === selectedBoxId) ?? null
@@ -482,12 +489,45 @@ export default function RedactPage() {
     }
   }
 
+  const commitCustomTerms = (incoming: string[]) => {
+    const cleaned = incoming.map((item) => item.trim()).filter(Boolean)
+    if (!cleaned.length) return
+    const next = [...customTerms]
+    let overflow = false
+    for (const term of cleaned) {
+      if (next.includes(term)) continue
+      if (next.length >= MAX_CUSTOM_TERMS) {
+        overflow = true
+        break
+      }
+      next.push(term)
+    }
+    setHasDetected(false)
+    setCustomTerms(next)
+    setDetectError(overflow ? `You can add at most ${MAX_CUSTOM_TERMS} custom terms.` : null)
+  }
+
+  const removeCustomTerm = (term: string) => {
+    setHasDetected(false)
+    setDetectError(null)
+    setCustomTerms((current) => current.filter((item) => item !== term))
+  }
+
   const detect = async () => {
     if (!file || detecting) return
-    const terms = customTerms
-      .split(',')
-      .map((term) => term.trim())
-      .filter(Boolean)
+    const pendingTerm = customTermInput.trim()
+    let terms = customTerms
+    if (pendingTerm) {
+      if (!customTerms.includes(pendingTerm)) {
+        if (customTerms.length >= MAX_CUSTOM_TERMS) {
+          setDetectError(`You can add at most ${MAX_CUSTOM_TERMS} custom terms.`)
+          return
+        }
+        terms = [...customTerms, pendingTerm]
+        setCustomTerms(terms)
+      }
+      setCustomTermInput('')
+    }
     if (!categories.length && !terms.length) {
       setDetectError('Choose at least one category or enter a custom term.')
       return
@@ -502,6 +542,9 @@ export default function RedactPage() {
         buildSingleFileFormData(file, {
           categories: JSON.stringify(categories),
           custom_terms: JSON.stringify(terms),
+          whole_word: wholeWord,
+          case_sensitive: caseSensitive,
+          use_regex: useRegex,
         }),
       )
       if (!response.ok) {
@@ -800,23 +843,108 @@ export default function RedactPage() {
                 </div>
                 <FormField
                   label="Custom terms"
-                  className="mt-2 flex flex-col gap-1 min-w-0"
+                  className="mt-2.5 flex min-w-0 flex-col gap-1 border-t border-border pt-2.5"
                   labelClassName="text-[11px] font-semibold text-muted"
                 >
                   {(fieldProps) => (
-                    <input
-                      {...fieldProps}
-                      type="text"
-                      value={customTerms}
-                      onChange={(event) => {
-                        setHasDetected(false)
-                        setCustomTerms(event.target.value)
-                      }}
-                      placeholder="Custom terms, comma separated"
-                      className="h-9 w-full rounded-lg border border-input-border bg-background px-2.5 text-xs"
-                    />
+                    <div className="flex min-h-9 flex-wrap items-center gap-1 rounded-lg border border-input-border bg-background p-1.5 focus-within:border-accent">
+                      {customTerms.map((term) => (
+                        <span
+                          key={term}
+                          className={`inline-flex max-w-full items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-foreground ${
+                            useRegex ? 'font-mono' : ''
+                          }`}
+                        >
+                          <span className="break-all">{term}</span>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${term}`}
+                            onClick={() => removeCustomTerm(term)}
+                            className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded text-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                          >
+                            <X className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        </span>
+                      ))}
+                      <input
+                        {...fieldProps}
+                        type="text"
+                        value={customTermInput}
+                        onChange={(event) => {
+                          setHasDetected(false)
+                          setCustomTermInput(event.target.value)
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault()
+                            if (customTermInput.trim()) {
+                              commitCustomTerms([customTermInput])
+                              setCustomTermInput('')
+                            }
+                          } else if (
+                            event.key === 'Backspace' &&
+                            !customTermInput &&
+                            customTerms.length > 0
+                          ) {
+                            setHasDetected(false)
+                            setDetectError(null)
+                            setCustomTerms((current) => current.slice(0, -1))
+                          }
+                        }}
+                        onPaste={(event) => {
+                          const pasted = event.clipboardData.getData('text')
+                          if (/[\r\n]/.test(pasted)) {
+                            event.preventDefault()
+                            commitCustomTerms(pasted.split(/\r?\n/))
+                          }
+                        }}
+                        placeholder="Type a term and press Enter"
+                        className="min-w-[140px] flex-1 bg-transparent px-1 py-0.5 text-xs text-foreground placeholder:text-muted focus:outline-none"
+                      />
+                    </div>
                   )}
                 </FormField>
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                  <label className="flex min-h-6 cursor-pointer items-center gap-1.5 text-xs text-muted">
+                    <input
+                      type="checkbox"
+                      checked={wholeWord}
+                      onChange={(event) => {
+                        setHasDetected(false)
+                        setDetectError(null)
+                        setWholeWord(event.target.checked)
+                      }}
+                      className="h-4 w-4 accent-[var(--accent-signal)]"
+                    />
+                    Whole word
+                  </label>
+                  <label className="flex min-h-6 cursor-pointer items-center gap-1.5 text-xs text-muted">
+                    <input
+                      type="checkbox"
+                      checked={caseSensitive}
+                      onChange={(event) => {
+                        setHasDetected(false)
+                        setDetectError(null)
+                        setCaseSensitive(event.target.checked)
+                      }}
+                      className="h-4 w-4 accent-[var(--accent-signal)]"
+                    />
+                    Case sensitive
+                  </label>
+                  <label className="flex min-h-6 cursor-pointer items-center gap-1.5 text-xs text-muted">
+                    <input
+                      type="checkbox"
+                      checked={useRegex}
+                      onChange={(event) => {
+                        setHasDetected(false)
+                        setDetectError(null)
+                        setUseRegex(event.target.checked)
+                      }}
+                      className="h-4 w-4 accent-[var(--accent-signal)]"
+                    />
+                    Use regex
+                  </label>
+                </div>
                 <button
                   type="button"
                   onClick={() => void detect()}

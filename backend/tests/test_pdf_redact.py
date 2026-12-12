@@ -17,12 +17,14 @@ from app.errors import InvalidRequest
 from app.tasks.pdf.redact import apply_redaction_task, detect_pii_task
 from app.tasks.pdf.redact.pii import (
     FlatPage,
+    compile_custom_pattern,
     find_matches,
     flatten_dict,
     mask_preview,
     parse_hex_color,
     rects_for_range,
 )
+from app.tasks.pdf.redact.spec import parse_categories
 
 
 def _pdf(
@@ -628,3 +630,137 @@ def test_bad_magic_is_400(client: TestClient):
     )
     assert response.status_code == 400
     assert "valid PDF" in response.json()["detail"]
+
+
+def test_compile_custom_pattern_and_match_modes():
+    # Default: case-insensitive literal substring (backward-compatible)
+    page = _flat("Client designates John, john, and Sarah Johnson.")
+    default_matches, _ = find_matches(page, [], ["John"])
+    assert [page.text[m.start : m.end] for m in default_matches] == ["John", "john", "John"]
+
+    # Whole word: isolates standalone 'John' / 'john' from 'Johnson'
+    whole_matches, _ = find_matches(page, [], ["John"], whole_word=True)
+    assert [page.text[m.start : m.end] for m in whole_matches] == ["John", "john"]
+
+    # Case sensitive + whole word: matches only exact 'John'
+    exact_matches, _ = find_matches(page, [], ["John"], whole_word=True, case_sensitive=True)
+    assert [page.text[m.start : m.end] for m in exact_matches] == ["John"]
+
+    # Case sensitive substring: matches 'John' in both 'John' and 'Johnson', skips 'john'
+    case_matches, _ = find_matches(page, [], ["John"], case_sensitive=True)
+    assert [page.text[m.start : m.end] for m in case_matches] == ["John", "John"]
+
+    # Literal mode escapes regex metacharacters
+    literal_pattern = compile_custom_pattern(r"a+b(1)", use_regex=False)
+    assert literal_pattern.search("prefix a+b(1) suffix")
+    assert not literal_pattern.search("aaab1")
+
+
+def test_regex_match_mode_with_comma_quantifiers_and_zero_length_safety():
+    page = _flat("IBAN: DE89 370400440532013000 and ID: ACCT-12345")
+    matches, _ = find_matches(
+        page,
+        [],
+        [r"DE\d{2}\s?\d{4,18}", r"ACCT-\d{3,6}"],
+        whole_word=True,
+        use_regex=True,
+    )
+    assert [page.text[m.start : m.end] for m in matches] == [
+        "DE89 370400440532013000",
+        "ACCT-12345",
+    ]
+
+    # Zero-length regex matches (e.g. lookahead/empty alternation) are safely skipped
+    zero_matches, _ = find_matches(page, [], [r"(?=IBAN)", r""], use_regex=True)
+    assert zero_matches == []
+
+
+def test_parse_categories_validates_regex_when_enabled():
+    # Invalid regex is allowed as a literal when use_regex=False
+    cats, terms = parse_categories("[]", json.dumps(["[unclosed"]), use_regex=False)
+    assert cats == []
+    assert terms == ["[unclosed"]
+
+    # Invalid regex raises InvalidRequest (HTTP 400) when use_regex=True
+    with pytest.raises(InvalidRequest) as excinfo:
+        parse_categories("[]", json.dumps(["[unclosed"]), use_regex=True)
+    assert excinfo.value.http_status == 400
+    assert "Invalid regular expression" in str(excinfo.value)
+
+    # Valid regex with comma quantifier passes
+    _, regex_terms = parse_categories(
+        "[]",
+        json.dumps([r"DE\d{2}\s?\d{4,18}"]),
+        whole_word=True,
+        use_regex=True,
+    )
+    assert regex_terms == [r"DE\d{2}\s?\d{4,18}"]
+
+
+def test_detect_pii_endpoint_match_modes_and_invalid_regex_400(client: TestClient, tmp_path):
+    source = _pdf(
+        tmp_path / "modes.pdf",
+        text="John meets john and Sarah Johnson. IBAN DE89 370400440532013000.",
+    )
+    pdf_bytes = open(source, "rb").read()
+
+    # Invalid regex returns 400 even before touching the PDF
+    bad_response = client.post(
+        "/api/v1/redact/detect-pii",
+        files={"file": ("modes.pdf", b"not-even-a-pdf", "application/pdf")},
+        data={
+            "categories": "[]",
+            "custom_terms": json.dumps(["[unclosed"]),
+            "use_regex": "true",
+        },
+    )
+    assert bad_response.status_code == 400
+    assert "Invalid regular expression" in bad_response.json()["detail"]
+
+    # Default flags (omitted) remain case-insensitive substring -> 3 matches for 'John'
+    default_resp = client.post(
+        "/api/v1/redact/detect-pii",
+        files={"file": ("modes.pdf", pdf_bytes, "application/pdf")},
+        data={"categories": "[]", "custom_terms": json.dumps(["John"])},
+    )
+    assert default_resp.status_code == 200, default_resp.text
+    assert len(default_resp.json()["matches"]) == 3
+
+    # Whole word + case sensitive + regex -> 1 match for 'John' and 1 for IBAN
+    strict_resp = client.post(
+        "/api/v1/redact/detect-pii",
+        files={"file": ("modes.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "categories": "[]",
+            "custom_terms": json.dumps(["John", r"DE\d{2}\s?\d{4,18}"]),
+            "whole_word": "true",
+            "case_sensitive": "true",
+            "use_regex": "true",
+        },
+    )
+    assert strict_resp.status_code == 200, strict_resp.text
+    matches = strict_resp.json()["matches"]
+    assert len(matches) == 2
+    assert all(m["category"] == "custom" for m in matches)
+
+
+def test_time_budget_stops_between_custom_patterns(tmp_path, monkeypatch):
+    import app.tasks.pdf.redact.engine as engine
+
+    source = _pdf(tmp_path / "multi-pattern.pdf", text="ALPHA_TOKEN BETA_TOKEN GAMMA_TOKEN")
+    calls = {"n": 0}
+
+    def fake_monotonic() -> float:
+        calls["n"] += 1
+        # Stay within budget for start + page entry + first custom pattern, then expire.
+        return 0.0 if calls["n"] <= 4 else 10.0
+
+    monkeypatch.setattr(engine.time, "monotonic", fake_monotonic)
+    result = engine.detect_pii(
+        source,
+        categories=[],
+        custom_terms=["ALPHA_TOKEN", "BETA_TOKEN", "GAMMA_TOKEN"],
+        time_budget_sec=1.0,
+    )
+    assert result["timed_out"] is True
+    assert result["truncated"] is True

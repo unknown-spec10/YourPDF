@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.limits import MAX_PII_MATCHES
@@ -205,11 +206,31 @@ def _take(iterable, limit: int) -> list:
     return result
 
 
+def compile_custom_pattern(
+    term: str,
+    *,
+    whole_word: bool = False,
+    case_sensitive: bool = False,
+    use_regex: bool = False,
+) -> re.Pattern[str]:
+    """Compile a custom search term into a regex with optional match-mode flags."""
+    body = term if use_regex else re.escape(term)
+    if whole_word:
+        body = rf"(?<!\w)(?:{body})(?!\w)"
+    flags = 0 if case_sensitive else re.IGNORECASE
+    return re.compile(body, flags)
+
+
 def find_matches(
     page: FlatPage,
     categories: tuple[str, ...] | list[str],
     custom_terms: list[str],
     *,
+    whole_word: bool = False,
+    case_sensitive: bool = False,
+    use_regex: bool = False,
+    compiled_custom_patterns: list[re.Pattern[str]] | None = None,
+    should_stop: Callable[[], bool] | None = None,
     max_matches: int = MAX_PII_MATCHES,
     max_candidates: int = 2000,
 ) -> tuple[list[RawMatch], bool]:
@@ -220,18 +241,39 @@ def find_matches(
     matches: list[RawMatch] = []
     truncated = False
     candidate_cap = max_candidates if max_candidates > 0 else 0
+    custom_patterns = (
+        compiled_custom_patterns
+        if compiled_custom_patterns is not None
+        else [
+            compile_custom_pattern(
+                term,
+                whole_word=whole_word,
+                case_sensitive=case_sensitive,
+                use_regex=use_regex,
+            )
+            for term in custom_terms
+            if term
+        ]
+    )
 
     for category in SEARCH_ORDER:
+        if should_stop is not None and should_stop():
+            truncated = True
+            break
         if category == "custom":
             candidates: list[tuple[int, int]] = []
-            for term in custom_terms:
-                if not term:
-                    continue
-                pattern = re.compile(re.escape(term), re.IGNORECASE)
+            stopped_early = False
+            for pattern in custom_patterns:
+                if should_stop is not None and should_stop():
+                    stopped_early = True
+                    truncated = True
+                    break
                 candidates.extend(
                     (match.start(), match.end())
                     for match in _take(pattern.finditer(page.text), candidate_cap)
                 )
+            if stopped_early and not candidates:
+                break
         elif category not in requested:
             continue
         elif category == "email":

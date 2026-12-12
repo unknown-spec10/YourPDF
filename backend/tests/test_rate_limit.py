@@ -1,9 +1,12 @@
 """The unlock oracle limiter: failures only, per client, expiring."""
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app import rate_limit
+from app.routers import pdf as pdf_router
 
 
 @pytest.fixture(autouse=True)
@@ -205,3 +208,155 @@ def test_keys_are_independent(client: TestClient, monkeypatch):
         _attempt(client, headers={"X-Forwarded-For": "203.0.113.9"})
     assert _attempt(client, headers={"X-Forwarded-For": "203.0.113.9"}).status_code == 429
     assert _attempt(client, headers={"X-Forwarded-For": "198.51.100.7"}).status_code == 400
+
+
+def _plain_pdf() -> bytes:
+    import io
+
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def _workflow_attempt(
+    client: TestClient,
+    steps: list[dict],
+    pdf_bytes: bytes | None = None,
+    *,
+    path: str = "/api/v1/workflow/run",
+    headers: dict[str, str] | None = None,
+):
+    return client.post(
+        path,
+        files=[("files", ("protected.pdf", pdf_bytes or _protected_pdf(), "application/pdf"))],
+        data={"steps": json.dumps(steps)},
+        headers=headers or {},
+    )
+
+
+def test_workflow_unlock_failed_attempts_are_limited(client: TestClient):
+    pdf_bytes = _protected_pdf()
+    steps = [{"tool": "unlock", "options": {"password": "wrong"}}]
+
+    for attempt in range(1, rate_limit.MAX_FAILURES + 6):
+        resp = _workflow_attempt(client, steps, pdf_bytes)
+        if attempt <= rate_limit.MAX_FAILURES:
+            assert resp.status_code == 400, f"attempt {attempt}: {resp.text}"
+            assert resp.json().get("code") == "UNLOCK_FAILED"
+        else:
+            assert resp.status_code == 429, f"attempt {attempt}: {resp.text}"
+            assert "Wait a minute" in resp.json()["detail"]
+
+
+def test_workflow_unlock_legacy_mount_is_rate_limited(client: TestClient):
+    pdf_bytes = _protected_pdf()
+    steps = [{"tool": "unlock", "options": {"password": "wrong"}}]
+
+    for _ in range(rate_limit.MAX_FAILURES):
+        assert _workflow_attempt(client, steps, pdf_bytes, path="/api/workflow/run").status_code == 400
+
+    limited = _workflow_attempt(client, steps, pdf_bytes, path="/api/workflow/run")
+    assert limited.status_code == 429
+    assert "Wait a minute" in limited.json()["detail"]
+
+
+def test_workflow_unlock_success_clears_the_window(client: TestClient):
+    pdf_bytes = _protected_pdf()
+    wrong_steps = [{"tool": "unlock", "options": {"password": "wrong"}}]
+    right_steps = [{"tool": "unlock", "options": {"password": "right-password"}}]
+
+    for _ in range(rate_limit.MAX_FAILURES - 1):
+        assert _workflow_attempt(client, wrong_steps, pdf_bytes).status_code == 400
+
+    assert _workflow_attempt(client, right_steps, pdf_bytes).status_code == 200
+    assert _workflow_attempt(client, wrong_steps, pdf_bytes).status_code == 400
+
+
+def test_unlock_and_workflow_share_one_window_and_reject_before_io(
+    client: TestClient, monkeypatch
+):
+    pdf_bytes = _protected_pdf()
+    headers = {"X-Forwarded-For": "203.0.113.42"}
+    wrong_steps = [{"tool": "unlock", "options": {"password": "wrong"}}]
+
+    half = rate_limit.MAX_FAILURES // 2
+    for _ in range(half):
+        resp = client.post(
+            "/api/v1/unlock",
+            files={"file": ("protected.pdf", pdf_bytes, "application/pdf")},
+            data={"password": "wrong"},
+            headers=headers,
+        )
+        assert resp.status_code == 400
+
+    for _ in range(rate_limit.MAX_FAILURES - half):
+        assert _workflow_attempt(client, wrong_steps, pdf_bytes, headers=headers).status_code == 400
+
+    # Once limited, /api/v1/workflow/run must reject before saving uploads or spawning the worker.
+    def _fail_if_called(*args, **kwargs):
+        raise AssertionError("rate-limited request must not save uploads or spawn worker")
+
+    monkeypatch.setattr(pdf_router, "save_multi_upload", _fail_if_called)
+    monkeypatch.setattr(pdf_router, "workflow_task", _fail_if_called)
+
+    limited_workflow = _workflow_attempt(client, wrong_steps, pdf_bytes, headers=headers)
+    assert limited_workflow.status_code == 429
+    assert "Wait a minute" in limited_workflow.json()["detail"]
+
+    limited_unlock = client.post(
+        "/api/v1/unlock",
+        files={"file": ("protected.pdf", pdf_bytes, "application/pdf")},
+        data={"password": "wrong"},
+        headers=headers,
+    )
+    assert limited_unlock.status_code == 429
+
+
+def test_non_unlock_workflow_failures_do_not_consume_unlock_window(client: TestClient):
+    plain_pdf = _plain_pdf()
+    protected_pdf = _protected_pdf()
+    headers = {"X-Forwarded-For": "198.51.100.21"}
+
+    # Non-unlock workflow failing on a bad page range must not consume the unlock window.
+    bad_watermark = [{"tool": "watermark", "options": {"text": "DRAFT", "pages": "99"}}]
+    for _ in range(rate_limit.MAX_FAILURES + 2):
+        resp = _workflow_attempt(client, bad_watermark, plain_pdf, headers=headers)
+        assert resp.status_code == 400
+        assert resp.json().get("code") is None
+
+    # A workflow that unlocks in step 1 and fails in step 2 must not increment unlock failures.
+    unlock_then_bad_watermark = [
+        {"tool": "unlock", "options": {"password": "right-password"}},
+        {"tool": "watermark", "options": {"text": "DRAFT", "pages": "99"}},
+    ]
+    for _ in range(rate_limit.MAX_FAILURES + 2):
+        resp = _workflow_attempt(
+            client, unlock_then_bad_watermark, protected_pdf, headers=headers
+        )
+        assert resp.status_code == 400
+        assert resp.json().get("code") is None
+
+    # The unlock window is still untouched: a wrong-password unlock gets 400, not 429.
+    wrong_steps = [{"tool": "unlock", "options": {"password": "wrong"}}]
+    assert _workflow_attempt(client, wrong_steps, protected_pdf, headers=headers).status_code == 400
+
+
+def test_non_unlock_workflows_remain_unthrottled_when_unlock_limited(client: TestClient):
+    protected_pdf = _protected_pdf()
+    plain_pdf = _plain_pdf()
+    headers = {"X-Forwarded-For": "198.51.100.99"}
+    wrong_steps = [{"tool": "unlock", "options": {"password": "wrong"}}]
+
+    for _ in range(rate_limit.MAX_FAILURES):
+        assert _workflow_attempt(client, wrong_steps, protected_pdf, headers=headers).status_code == 400
+    assert _workflow_attempt(client, wrong_steps, protected_pdf, headers=headers).status_code == 429
+
+    # Workflows without an unlock step stay completely unthrottled.
+    rotate_steps = [{"tool": "rotate", "options": {"angle": 90}}]
+    resp = _workflow_attempt(client, rotate_steps, plain_pdf, headers=headers)
+    assert resp.status_code == 200
+

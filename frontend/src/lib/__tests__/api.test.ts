@@ -11,21 +11,11 @@ vi.mock('pdfjs-dist', () => ({
 }))
 
 import {
-  API_PREFIX,
   cancelActiveJob,
   parseFilenameFromDisposition,
   pdfPageCount,
-  resolveApiPath,
   submitJob,
 } from '@/lib/api'
-
-describe('resolveApiPath', () => {
-  it('rewrites the legacy prefix, leaves the canonical one and relative paths alone', () => {
-    expect(resolveApiPath('/api/merge')).toBe(`${API_PREFIX}/merge`)
-    expect(resolveApiPath(`${API_PREFIX}/merge`)).toBe(`${API_PREFIX}/merge`)
-    expect(resolveApiPath('/relative')).toBe('/relative')
-  })
-})
 
 describe('pdfPageCount', () => {
   beforeEach(() => {
@@ -135,7 +125,7 @@ describe('pdfPageCount', () => {
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    const activeJob = submitJob('/api/compress', new FormData())
+    const activeJob = submitJob('/api/v1/compress', new FormData())
     const count = await pdfPageCount(new Blob(['encrypted-or-corrupt']))
 
     expect(count).toBe(7)
@@ -191,7 +181,7 @@ describe('submitJob', () => {
       }),
     )
     const controller = new AbortController()
-    const pending = submitJob('/api/compress', new FormData(), controller.signal)
+    const pending = submitJob('/api/v1/compress', new FormData(), controller.signal)
     controller.abort()
     expect(seen?.aborted).toBe(true)
     await pending.catch(() => {})

@@ -15,7 +15,7 @@ import { formatPages } from '@/lib/format'
 type PdfToImagesArgs = { file: File; format: string; dpi: number; pages: string }
 
 const pdfToImagesSubmitter = ({ file, format, dpi, pages }: PdfToImagesArgs) =>
-  submitJob('/api/pdf-to-images', buildSingleFileFormData(file, { format, dpi, pages }))
+  submitJob('/api/v1/pdf-to-images', buildSingleFileFormData(file, { format, dpi, pages }))
 
 export default function PdfToImagesPage() {
   const [file, setFile] = useState<File | null>(null)

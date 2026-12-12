@@ -13,7 +13,7 @@ import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 type UnlockArgs = { file: File; password: string }
 
 const unlockSubmitter = ({ file, password }: UnlockArgs) =>
-  submitJob('/api/unlock', buildSingleFileFormData(file, { password }))
+  submitJob('/api/v1/unlock', buildSingleFileFormData(file, { password }))
 
 export default function UnlockPage() {
   const [file, setFile] = useState<File | null>(null)
@@ -50,7 +50,7 @@ export default function UnlockPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/unlock',
+          endpoint: '/api/v1/unlock',
           buildFormData: (forFile) => buildSingleFileFormData(forFile, { password }),
           concurrency: LIGHT_BATCH_CONCURRENCY,
           operation: 'unlocked',

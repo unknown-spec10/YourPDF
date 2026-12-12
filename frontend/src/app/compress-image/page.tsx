@@ -1,9 +1,9 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { Image as ImageIcon } from 'lucide-react'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
-import { IMAGE_PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
@@ -14,7 +14,7 @@ import { IMAGE_ACCEPT } from '@/lib/uploads'
 type CompressImageArgs = { file: File; quality: number }
 
 const compressImageSubmitter = ({ file, quality }: CompressImageArgs) =>
-  submitJob('/api/image/compress', buildSingleFileFormData(file, { quality }))
+  submitJob('/api/v1/image/compress', buildSingleFileFormData(file, { quality }))
 
 export default function CompressImagePage() {
   const [file, setFile] = useState<File | null>(null)
@@ -118,7 +118,11 @@ export default function CompressImagePage() {
         title: 'Source preview',
         aside: file ? `${formatBytes(file.size)}` : undefined,
         children: (
-          <div className={`${IMAGE_PREVIEW_PANE_CLASS} flex items-center justify-center bg-background rounded-lg border border-border`}>
+          <ScrollableRegion
+            variant="image"
+            aria-label="Source image preview"
+            className="flex items-center justify-center bg-background rounded-lg border border-border"
+          >
             {imgSrc ? (
               <img
                 src={imgSrc}
@@ -131,7 +135,7 @@ export default function CompressImagePage() {
                 <span>Loading preview…</span>
               </div>
             )}
-          </div>
+          </ScrollableRegion>
         ),
       }}
     />

@@ -17,8 +17,11 @@ because it is application behaviour, not deployment plumbing.
 
 from __future__ import annotations
 
+import mimetypes
 import os
 import re
+import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -31,11 +34,15 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from fastapi import FastAPI, Request  # noqa: E402
-from fastapi.responses import JSONResponse  # noqa: E402
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
+from starlette.datastructures import Headers  # noqa: E402
+from starlette.responses import PlainTextResponse  # noqa: E402
+from starlette.staticfiles import NotModifiedResponse  # noqa: E402
 
 from app.config import settings  # noqa: E402
 from app.main import app  # noqa: E402
+from app.middleware import negotiate_encoding, tag_etag  # noqa: E402
 
 OUT_DIR = Path(os.environ.get("YOURPDF_OUT") or (REPO / "frontend" / "out"))
 SERVE_STATIC = os.environ.get("YOURPDF_SERVE_STATIC", "1") != "0"
@@ -92,30 +99,63 @@ class StaticCacheHeadersMiddleware:
 
 
 class RscPrefetchRewriteMiddleware:
-    """Next.js 16 writes the RSC segment payload nested (``/x/__next.x/__PAGE__.txt``) but the
-    client requests the dot form (``/x/__next.x.__PAGE__.txt``); rewrite so prefetch hits a
-    real file instead of a 404.
+    """Disk-aware RSC prefetch handler for Next.js static exports.
+
+    Next.js 16 may write the RSC segment payload nested (``/x/__next.x/__PAGE__.txt``) or
+    in dot form (``/x/__next.x.__PAGE__.txt``), or omit a segment altogether. Check ``out_dir``
+    on disk before rewriting: keep exact dot-form hits, rewrite to the nested layout only when
+    that file exists, and return a lightweight plain-text 404 for missing ``__next.*.txt``
+    segments instead of letting StaticFiles serve the full ``404.html`` document.
     """
 
-    _pattern = re.compile(r"^(?P<base>.*/__next\.[^/]+)\.__PAGE__\.txt$")
+    _rsc_pattern = re.compile(r"^.*/__next\.[^/]+(?:/__PAGE__)?\.txt$")
+    _page_dot_pattern = re.compile(r"^(?P<base>.*/__next\.[^/]+)\.__PAGE__\.txt$")
 
-    def __init__(self, app) -> None:
+    def __init__(self, app, out_dir: Path | None = None) -> None:
         self.app = app
+        self.out_dir = Path(out_dir) if out_dir is not None else OUT_DIR
+
+    def _exists_in_out_dir(self, url_path: str) -> bool:
+        if "\x00" in url_path or "\\" in url_path:
+            return False
+        if ".." in url_path.split("/"):
+            return False
+        rel = url_path.lstrip("/")
+        if not rel:
+            return False
+        try:
+            root = self.out_dir.resolve()
+            candidate = (root / rel).resolve()
+            return candidate.is_relative_to(root) and candidate.is_file()
+        except (OSError, ValueError):
+            return False
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
+        if scope["type"] == "http" and scope.get("method", "GET") in ("GET", "HEAD"):
             path = scope.get("path", "")
-            match = self._pattern.match(path)
-            if match:
-                path = f"{match.group('base')}/__PAGE__.txt"
-                scope = dict(scope)
-                scope["path"] = path
-                scope["raw_path"] = path.encode("utf-8")
+            if path != "/health" and not path.startswith("/api") and self._rsc_pattern.match(path):
+                if self._exists_in_out_dir(path):
+                    return await self.app(scope, receive, send)
+                match = self._page_dot_pattern.match(path)
+                if match:
+                    nested_path = f"{match.group('base')}/__PAGE__.txt"
+                    if self._exists_in_out_dir(nested_path):
+                        scope = dict(scope)
+                        scope["path"] = nested_path
+                        scope["raw_path"] = nested_path.encode("utf-8")
+                        return await self.app(scope, receive, send)
+                response = PlainTextResponse(
+                    "Not Found",
+                    status_code=404,
+                    headers={"Cache-Control": "no-store"},
+                )
+                await response(scope, receive, send)
+                return
         return await self.app(scope, receive, send)
 
 
 def prune_tmp() -> None:
-    """Remove upload/output debris left by an instance that was killed mid-request."""
+    """Remove upload/output debris and orphaned LibreOffice profiles left by a killed instance."""
     from app.storage import tmp_root
 
     tmp = Path(tmp_root())
@@ -128,6 +168,14 @@ def prune_tmp() -> None:
                     path.unlink()
                 except OSError:
                     pass
+    # Per-invocation LibreOffice profiles are direct children of the tmp root
+    # (both the Python tasks' TemporaryDirectory(prefix="lo-") and the Docker
+    # soffice wrapper's mktemp -d). The wrapper trap cannot run under the
+    # SIGKILL used by subprocess timeouts, so killed-instance leftovers are
+    # reaped here at startup; top-level-only is therefore correct.
+    for path in tmp.glob("lo-*"):
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def _api_fallback(request: Request) -> JSONResponse:
@@ -157,10 +205,89 @@ def _api_fallback(request: Request) -> JSONResponse:
     return JSONResponse({"detail": "No such API endpoint."}, status_code=404)
 
 
+class PrecompressedStaticFiles(StaticFiles):
+    """StaticFiles subclass that serves build-time .br / .gz sidecars with zero runtime CPU.
+
+    Negotiates Accept-Encoding quality values (preferring br > gzip > identity), preserves the
+    original asset's Content-Type, emits encoding-specific ETags before 304 revalidation, and
+    always appends Vary: Accept-Encoding.
+    """
+
+    def file_response(
+        self,
+        full_path: str | os.PathLike[str],
+        stat_result: os.stat_result,
+        scope,
+        status_code: int = 200,
+    ):
+        raw_path = os.fspath(full_path)
+        chosen: str | None = None
+        selected_path = raw_path
+        selected_stat = stat_result
+
+        if raw_path.endswith((".br", ".gz")):
+            # A direct request for a build-time sidecar must never return encoded
+            # bytes under the asset's content type with no Content-Encoding.
+            return PlainTextResponse("Not Found", status_code=404)
+
+        has_range = any(k.lower() == b"range" for k, _v in scope.get("headers", []))
+        if not has_range:
+            accept_encoding_values = [
+                value.decode("latin-1")
+                for key, value in scope.get("headers", [])
+                if key.lower() == b"accept-encoding"
+            ]
+            accept_encoding = ", ".join(accept_encoding_values) if accept_encoding_values else None
+
+            sidecars: dict[str, tuple[str, os.stat_result]] = {}
+            for coding, ext in (("br", ".br"), ("gzip", ".gz")):
+                candidate = f"{raw_path}{ext}"
+                try:
+                    candidate_stat = os.stat(candidate)
+                except OSError:
+                    continue
+                if stat.S_ISREG(candidate_stat.st_mode):
+                    sidecars[coding] = (candidate, candidate_stat)
+
+            available = tuple(c for c in ("br", "gzip") if c in sidecars)
+            chosen = negotiate_encoding(accept_encoding, available)
+            if chosen is not None:
+                selected_path, selected_stat = sidecars[chosen]
+
+        original_media_type = mimetypes.guess_type(raw_path)[0] or "text/plain"
+        response = FileResponse(
+            selected_path,
+            status_code=status_code,
+            stat_result=selected_stat,
+            media_type=original_media_type,
+        )
+
+        if chosen is not None:
+            response.headers["content-encoding"] = chosen
+            if "etag" in response.headers:
+                response.headers["etag"] = tag_etag(response.headers["etag"], chosen)
+
+        existing_vary = response.headers.get("vary")
+        if existing_vary:
+            tokens = [t.strip() for t in existing_vary.split(",") if t.strip()]
+            if "accept-encoding" not in {t.lower() for t in tokens} and "*" not in tokens:
+                tokens.append("Accept-Encoding")
+            response.headers["vary"] = ", ".join(tokens)
+        else:
+            response.headers["vary"] = "Accept-Encoding"
+
+        request_headers = Headers(scope=scope)
+        if self.is_not_modified(response.headers, request_headers):
+            return NotModifiedResponse(response.headers)
+        return response
+
+
 def build_app() -> FastAPI:
     """Add the static export to the app and return it."""
+    # Register RscPrefetchRewriteMiddleware before StaticCacheHeadersMiddleware so
+    # StaticCacheHeadersMiddleware wraps it and governs Cache-Control on both hits and 404s.
+    app.add_middleware(RscPrefetchRewriteMiddleware, out_dir=OUT_DIR)
     app.add_middleware(StaticCacheHeadersMiddleware)
-    app.add_middleware(RscPrefetchRewriteMiddleware)
 
     app.api_route(
         "/api/{rest:path}",
@@ -172,7 +299,7 @@ def build_app() -> FastAPI:
         if OUT_DIR.is_dir():
             # Mounted last: the API routes are already registered, so they win. A missing
             # export is a warning, not a crash, so an API-only container still boots.
-            app.mount("/", StaticFiles(directory=str(OUT_DIR), html=True), name="web-static")
+            app.mount("/", PrecompressedStaticFiles(directory=str(OUT_DIR), html=True), name="web-static")
         else:
             print(f"WEB_WARN missing frontend export at {OUT_DIR}; serving API only", flush=True)
 
@@ -213,7 +340,16 @@ def main() -> None:
     )
     # access_log=False: RequestContextMiddleware logs every request with its id and duration,
     # so uvicorn's own line would just duplicate it without the id.
-    uvicorn.run(app, host=host, port=port, log_level=os.environ.get("WEB_LOG_LEVEL", "info").lower(), access_log=False)
+    # proxy_headers=False: uvicorn trusts X-Forwarded-For from 127.0.0.1 by default and
+    # rewrites request.client.host before the app runs, which would bypass TRUSTED_PROXIES.
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        log_level=os.environ.get("WEB_LOG_LEVEL", "info").lower(),
+        access_log=False,
+        proxy_headers=False,
+    )
 
 
 if __name__ == "__main__":

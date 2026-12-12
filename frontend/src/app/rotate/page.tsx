@@ -1,40 +1,71 @@
 'use client'
 
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
-import { RotateCw, ZoomIn } from 'lucide-react'
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import {
+  ChevronLeft,
+  ChevronRight,
+  RefreshCw,
+  RotateCcw,
+  RotateCw,
+  ZoomIn,
+} from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
+import { usePdfDocument } from '@/components/pdf/usePdfDocument'
+import { PREVIEW_TILE_LIMIT, ScrollableRegion } from '@/components/tool/PreviewPane'
+import { PreviewTriggerButton } from '@/components/tool/PreviewTriggerButton'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
+import { formatPages } from '@/lib/format'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 
-type RotateArgs = { file: File; rotation: number }
+type ApplyTarget = 'all' | 'portrait' | 'landscape'
+type PageOrientation = 'portrait' | 'landscape'
 
-const rotateSubmitter = ({ file, rotation }: RotateArgs) =>
-  submitJob('/api/rotate', buildSingleFileFormData(file, { rotation }))
+type RotateArgs = {
+  file: File
+  pageRotations: Record<string, number>
+}
+
+const rotateSubmitter = ({ file, pageRotations }: RotateArgs) =>
+  submitJob(
+    '/api/v1/rotate',
+    buildSingleFileFormData(file, { page_rotations: JSON.stringify(pageRotations) }),
+  )
 
 type RotationFit = { sideways: boolean; scale: number }
 
+function normalizeAngle(raw: number): number {
+  const rounded = Math.round(raw * 100) / 100
+  const mod = rounded % 360
+  if (Math.abs(mod) < 1e-9) return 0
+  const quarterTurns = mod / 90
+  if (Math.abs(quarterTurns - Math.round(quarterTurns)) < 1e-9) {
+    return ((Math.round(quarterTurns) * 90) % 360 + 360) % 360
+  }
+  return mod
+}
+
 /**
- * How to draw a 3:4 page rotated by `angle` inside the preview frame.
- *
- * The frame is 3:4 for a normal page and switches to 4:3 at 90°/270° — exactly the shape of
- * the page once turned. The page keeps one 3:4 layout box; `scale` is the uniform shrink that
- * makes its rotated axis-aligned bounding box fit the frame in both axes. At a quarter turn
- * that scale is exactly the 3:4 → 4:3 transposition, so the rotated page fills the frame; at
- * every other angle `w|cos| + h|sin|` by `w|sin| + h|cos|` is larger than the frame and the
- * scale keeps the whole page visible.
- *
- * Lengths are in units of the frame width (frame = 1 x 4/3, or 1 x 3/4 when sideways), so the
- * maths needs no DOM measurement and cannot disagree with the CSS layout. Keeping the page box
- * constant also keeps the CSS transform transition continuous when the frame flips at 90°/270°.
+ * Scale factor to keep a 3:4 page inside a fixed 3:4 grid tile at any angle without clipping.
  */
-function rotationFit(angle: number): RotationFit {
+function tileRotationScale(angle: number): number {
+  const radians = (angle * Math.PI) / 180
+  const cos = Math.abs(Math.cos(radians))
+  const sin = Math.abs(Math.sin(radians))
+  const boundsWidth = cos + (4 / 3) * sin
+  const boundsHeight = sin + (4 / 3) * cos
+  return Math.min(1, 1 / boundsWidth, (4 / 3) / boundsHeight)
+}
+
+/**
+ * Fit math for the ZoomDialog stage, which swaps between 3:4 and 4:3 on exact quarter turns.
+ */
+function zoomRotationFit(angle: number): RotationFit {
   const normalized = ((angle % 360) + 360) % 360
   const quarterTurns = normalized / 90
   const exactQuarterTurn = Math.abs(quarterTurns - Math.round(quarterTurns)) < 1e-9
@@ -45,11 +76,8 @@ function rotationFit(angle: number): RotationFit {
   const sin = Math.abs(Math.sin(radians))
 
   const frameHeight = sideways ? 3 / 4 : 4 / 3
-  const pageWidth = 1
-  const pageHeight = 4 / 3
-
-  const boundsWidth = pageWidth * cos + pageHeight * sin
-  const boundsHeight = pageWidth * sin + pageHeight * cos
+  const boundsWidth = cos + (4 / 3) * sin
+  const boundsHeight = sin + (4 / 3) * cos
 
   return {
     sideways,
@@ -57,44 +85,36 @@ function rotationFit(angle: number): RotationFit {
   }
 }
 
-/**
- * A preview frame holding one rotated page. The frame owns the aspect-ratio swap; the page is
- * centred by the flex wrapper and scaled with the rotation so its rotated bounding box always
- * stays inside the frame.
- */
-function RotatedStage({
+function RotatedZoomStage({
   fileUrl,
+  page,
   angle,
   fit,
-  frameClassName = '',
   frameStyle,
   previewTitle,
-  onClick,
   children,
 }: {
   fileUrl: string
+  page: number
   angle: number
   fit: RotationFit
-  frameClassName?: string
   frameStyle?: CSSProperties
   previewTitle: string
-  onClick?: () => void
   children?: ReactNode
 }) {
   return (
     <div
-      onClick={onClick}
       className={`relative overflow-hidden rounded-lg border border-card-border bg-background ${
         fit.sideways ? 'aspect-[4/3]' : 'aspect-[3/4]'
-      } ${frameClassName}`}
+      }`}
       style={frameStyle}
     >
       <div className="absolute inset-0 flex items-center justify-center">
         <div
-          className="relative aspect-[3/4] w-full transition-transform duration-500 ease-out"
+          className="relative aspect-[3/4] w-full transition-transform duration-300 ease-out"
           style={{ transform: `scale(${fit.scale}) rotate(${angle}deg)` }}
         >
-          <PdfPagePreview source={fileUrl} title={previewTitle} />
+          <PdfPagePreview source={fileUrl} page={page} title={previewTitle} />
         </div>
       </div>
       {children}
@@ -104,55 +124,226 @@ function RotatedStage({
 
 export default function RotatePage() {
   const [file, setFile] = useState<File | null>(null)
-  const [rotation, setRotation] = useState<number | ''>(90)
+  const [applyTarget, setApplyTarget] = useState<ApplyTarget>('all')
+  const [pageBaseRotations, setPageBaseRotations] = useState<Record<number, number>>({})
+  const [pageCustomRotations, setPageCustomRotations] = useState<Record<number, number>>({})
+  const [customAngle, setCustomAngle] = useState<number | ''>(0)
+  const [batchRotation, setBatchRotation] = useState<number>(90)
+  const [batchCustomAngle, setBatchCustomAngle] = useState<number>(0)
+  const [orientations, setOrientations] = useState<Record<number, PageOrientation>>({})
+  const [windowIndex, setWindowIndex] = useState(0)
+  const [zoomPage, setZoomPage] = useState<number | null>(null)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
+
   const fileUrl = useObjectUrl(file)
-  const [isZoomOpen, setIsZoomOpen] = useState(false)
-
-  // Local object URL for the live preview; revoked when the file changes or the page unmounts.
-
+  const { doc, pageCount, loading: docLoading } = usePdfDocument(fileUrl)
   const job = useFileJob<RotateArgs>(rotateSubmitter)
-  const angle = rotation === '' ? 0 : rotation
-  const fit = rotationFit(angle)
-  const invalidAngle = rotation === '' || rotation === 0
+
+  // Inspect page viewports once the PDF loads so Portrait/Landscape filters work accurately.
+  useEffect(() => {
+    if (!doc || pageCount <= 0) {
+      setOrientations({})
+      return
+    }
+    let cancelled = false
+    const inspect = async () => {
+      const detected: Record<number, PageOrientation> = {}
+      for (let p = 1; p <= pageCount; p++) {
+        const pdfPage = await doc.getPage(p)
+        if (cancelled) return
+        const viewport = pdfPage.getViewport({ scale: 1 })
+        detected[p] = viewport.width > viewport.height ? 'landscape' : 'portrait'
+      }
+      if (!cancelled) {
+        setOrientations(detected)
+      }
+    }
+    void inspect().catch(() => {
+      if (!cancelled) setOrientations({})
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [doc, pageCount])
+
+  const effectiveAngleFor = (pageNum: number): number =>
+    normalizeAngle((pageBaseRotations[pageNum] ?? 0) + (pageCustomRotations[pageNum] ?? 0))
+
+  const targetPages = useMemo(() => {
+    if (pageCount <= 0) return []
+    const pages: number[] = []
+    for (let p = 1; p <= pageCount; p++) {
+      if (applyTarget === 'all') {
+        pages.push(p)
+      } else {
+        const orientation = orientations[p] ?? 'portrait'
+        if (orientation === applyTarget) pages.push(p)
+      }
+    }
+    return pages
+  }, [pageCount, applyTarget, orientations])
+
+  const nonZeroPageRotations = useMemo(() => {
+    const map: Record<string, number> = {}
+    for (let p = 1; p <= pageCount; p++) {
+      const angle = normalizeAngle(
+        (pageBaseRotations[p] ?? 0) + (pageCustomRotations[p] ?? 0),
+      )
+      if (angle !== 0) {
+        map[String(p)] = angle
+      }
+    }
+    return map
+  }, [pageCount, pageBaseRotations, pageCustomRotations])
+
+  const rotatedCount = Object.keys(nonZeroPageRotations).length
+  const isSingleFile = Boolean(file)
+  // Batch mode mirrors single-file: presets add to a base angle, the custom
+  // slider is a fine-tune offset on top. Effective 0/360 is a no-op submission.
+  const effectiveBatchRotation = normalizeAngle(batchRotation + batchCustomAngle)
+  const invalidBatchRotation = effectiveBatchRotation === 0
+  const submitDisabled = isSingleFile ? rotatedCount === 0 : invalidBatchRotation
+  const canReset = isSingleFile
+    ? rotatedCount > 0 || customAngle !== 0
+    : effectiveBatchRotation !== 90 || batchCustomAngle !== 0
+
+  const totalWindows = Math.max(1, Math.ceil(pageCount / PREVIEW_TILE_LIMIT))
+  const safeWindow = Math.min(windowIndex, totalWindows - 1)
+  const windowStart = pageCount > 0 ? safeWindow * PREVIEW_TILE_LIMIT + 1 : 0
+  const windowEnd = pageCount > 0 ? Math.min(pageCount, windowStart + PREVIEW_TILE_LIMIT - 1) : 0
+  const visiblePages = useMemo(() => {
+    if (pageCount <= 0) return []
+    return Array.from(
+      { length: windowEnd - windowStart + 1 },
+      (_, idx) => windowStart + idx,
+    )
+  }, [pageCount, windowStart, windowEnd])
+
+  const rotateSinglePage = (pageNum: number, delta: number) => {
+    setPageBaseRotations((prev) => ({
+      ...prev,
+      [pageNum]: normalizeAngle((prev[pageNum] ?? 0) + delta),
+    }))
+  }
+
+  const applyPreset = (delta: number) => {
+    if (!isSingleFile) {
+      setBatchRotation((prev) => normalizeAngle(prev + delta))
+      return
+    }
+    if (targetPages.length === 0) return
+    setPageBaseRotations((prev) => {
+      const next = { ...prev }
+      for (const p of targetPages) {
+        next[p] = normalizeAngle((next[p] ?? 0) + delta)
+      }
+      return next
+    })
+  }
+
+  const applyCustomAngleValue = (nextValue: number | '') => {
+    setCustomAngle(nextValue)
+    const numeric = nextValue === '' ? 0 : nextValue
+    if (!isSingleFile) {
+      setBatchCustomAngle(numeric)
+      return
+    }
+    if (targetPages.length === 0) return
+    setPageCustomRotations((prev) => {
+      const next = { ...prev }
+      for (const p of targetPages) {
+        next[p] = numeric
+      }
+      return next
+    })
+  }
+
+  const handleResetRotations = () => {
+    setPageBaseRotations({})
+    setPageCustomRotations({})
+    setCustomAngle(0)
+    if (!isSingleFile) {
+      // Restore the valid default (90°) — resetting to 0 would strand batch
+      // submission in the invalid no-op state.
+      setBatchRotation(90)
+      setBatchCustomAngle(0)
+    }
+  }
+
+  const handleFileAccepted = (nextFile: File) => {
+    setFile(nextFile)
+    setApplyTarget('all')
+    setPageBaseRotations({})
+    setPageCustomRotations({})
+    setCustomAngle(0)
+    setOrientations({})
+    setWindowIndex(0)
+    setZoomPage(null)
+    setIsPreviewOpen(false)
+    job.reset()
+  }
 
   const handleSubmit = async () => {
-    if (!file || invalidAngle) return
-    await job.submit({ file, rotation })
+    if (!file || rotatedCount === 0) return
+    await job.submit({ file, pageRotations: nonZeroPageRotations })
   }
 
   const handleReset = () => {
     setFile(null)
-    setRotation(90)
-    setIsZoomOpen(false)
+    setApplyTarget('all')
+    setPageBaseRotations({})
+    setPageCustomRotations({})
+    setCustomAngle(0)
+    setBatchRotation(90)
+    setBatchCustomAngle(0)
+    setOrientations({})
+    setWindowIndex(0)
+    setZoomPage(null)
     setIsPreviewOpen(false)
     job.reset()
   }
+
+  const fileMeta =
+    pageCount > 0
+      ? `${formatPages(pageCount)} · ${formatPages(rotatedCount)} rotated`
+      : docLoading
+        ? 'reading…'
+        : undefined
+
+  const zoomAngle = zoomPage !== null ? effectiveAngleFor(zoomPage) : 0
+  const zoomFit = zoomRotationFit(zoomAngle)
 
   return (
     <>
       <ToolShell
         icon={<RotateCw className="h-5 w-5" />}
         title="Rotate PDF"
-        subtitle="Rotate every page to fix orientation."
+        subtitle="Rotate all pages or individual pages to fix orientation."
         file={file}
-        onFileAccepted={setFile}
+        onFileAccepted={handleFileAccepted}
         supportsBatch
         batch={{
-          endpoint: '/api/rotate',
-          buildFormData: (forFile) => buildSingleFileFormData(forFile, { rotation }),
+          endpoint: '/api/v1/rotate',
+          buildFormData: (forFile) =>
+            buildSingleFileFormData(forFile, { rotation: effectiveBatchRotation }),
           concurrency: LIGHT_BATCH_CONCURRENCY,
           operation: 'rotated',
         }}
         onReset={handleReset}
         onRetry={job.reset}
-        fileMeta={`${angle}° rotation`}
+        fileMeta={fileMeta}
         job={job}
         onSubmit={handleSubmit}
         submitLabel="Rotate PDF"
-        submitDisabled={invalidAngle}
-        submitHint={invalidAngle ? 'Enter a non-zero angle to enable rotation.' : undefined}
-        dropzoneHint="Rotation applies to every page. Preview updates live before you submit."
+        submitDisabled={submitDisabled}
+        submitHint={
+          submitDisabled
+            ? isSingleFile
+              ? 'Rotate at least one page to enable submission.'
+              : 'Choose a non-zero rotation angle (0° and 360° are no-ops).'
+            : undefined
+        }
+        dropzoneHint="Rotate individual pages or filtered groups with quick 90° presets. Live thumbnails update before you submit."
         busyMessage="Rotating PDF pages..."
         doneTitle="PDF Rotated!"
         doneBody="Your pages have been rotated. Click below to download."
@@ -160,86 +351,270 @@ export default function RotatePage() {
         doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
         errorTitle="Rotation Failed"
         settings={
-          <div className="flex flex-col gap-2 min-w-0">
+          <div className="flex flex-col gap-2.5 min-w-0">
             <div className="flex items-center justify-between gap-2 min-w-0">
-              <span className="text-[13px] font-semibold">01 — Rotation Angle</span>
-              <span className="shrink-0 font-mono text-xs tabular-nums text-muted">
-                {rotation === '' ? '—' : `${rotation}°`}
+              <span className="font-mono text-xs uppercase tracking-wider text-muted">
+                01 — Rotation controls
               </span>
+              <button
+                type="button"
+                onClick={handleResetRotations}
+                disabled={!canReset}
+                className="shrink-0 text-xs font-medium text-muted hover:text-accent disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+              >
+                Reset all
+              </button>
             </div>
-            <div className="flex flex-col gap-3 min-w-0 rounded-xl border border-border bg-background px-3 py-3">
-              <input
-                type="range"
-                min={0}
-                max={360}
-                step={1}
-                value={angle}
-                onChange={(event) => setRotation(Number(event.target.value))}
-                aria-label="Rotation angle slider (clockwise degrees)"
-                className="w-full min-w-0 accent-[var(--accent)] cursor-pointer"
-              />
-              <div className="flex items-center gap-2 min-w-0">
-                <input
-                  type="number"
-                  min={0}
-                  max={360}
-                  step={0.5}
-                  value={rotation}
-                  placeholder="90"
-                  onChange={(event) => {
-                    const value = event.target.value
-                    if (value === '') {
-                      setRotation('')
-                      return
-                    }
-                    const parsed = parseFloat(value)
-                    if (Number.isNaN(parsed)) {
-                      setRotation('')
-                      return
-                    }
-                    setRotation(Math.min(360, Math.max(0, parsed)))
-                  }}
-                  aria-label="Rotation angle in degrees (clockwise)"
-                  className="h-10 w-full min-w-0 rounded-lg border border-border bg-surface px-3 text-sm font-mono tabular-nums text-foreground focus:outline-none focus:border-accent"
-                />
-                <span className="shrink-0 text-sm text-muted">° clockwise</span>
+
+            <div className="flex flex-col gap-4 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 sm:p-4">
+              {isSingleFile ? (
+                <div>
+                  <span className="block text-xs font-medium text-foreground mb-2">Apply to</span>
+                  <div
+                    role="group"
+                    aria-label="Apply rotation to"
+                    className="grid grid-cols-3 gap-1 p-1 rounded-lg border border-border bg-background"
+                  >
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'portrait', label: 'Portrait' },
+                        { id: 'landscape', label: 'Landscape' },
+                      ] as const
+                    ).map((option) => {
+                      const active = applyTarget === option.id
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setApplyTarget(option.id)}
+                          className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-surface-2 text-foreground shadow-sm'
+                              : 'text-muted hover:text-foreground'
+                          }`}
+                        >
+                          {option.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-foreground">Batch rotation</span>
+                  <span className="font-mono tabular-nums text-muted">{effectiveBatchRotation}°</span>
+                </div>
+              )}
+
+              <div>
+                <span className="block text-xs font-medium text-foreground mb-2">
+                  Quick presets
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    disabled={isSingleFile && pageCount === 0}
+                    onClick={() => applyPreset(-90)}
+                    className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-lg border border-border bg-background hover:bg-surface-2 text-xs font-medium text-foreground disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                  >
+                    <RotateCcw className="h-4 w-4 text-muted" aria-hidden="true" />
+                    <span>Rotate Left</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSingleFile && pageCount === 0}
+                    onClick={() => applyPreset(90)}
+                    className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-lg border border-border bg-background hover:bg-surface-2 text-xs font-medium text-foreground disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                  >
+                    <RotateCw className="h-4 w-4 text-muted" aria-hidden="true" />
+                    <span>Rotate Right</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSingleFile && pageCount === 0}
+                    onClick={() => applyPreset(180)}
+                    className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-lg border border-border bg-background hover:bg-surface-2 text-xs font-medium text-foreground disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                  >
+                    <RefreshCw className="h-4 w-4 text-muted" aria-hidden="true" />
+                    <span>180°</span>
+                  </button>
+                </div>
               </div>
-              <p className="text-[11px] leading-snug text-muted">
-                Any angle 0–360°. Positive values rotate clockwise. Use decimals (e.g. 37.5°) to
-                straighten scans.
-              </p>
+
+              <div className="pt-3 border-t border-border">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <label
+                    htmlFor="custom-angle-input"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Custom angle
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      id="custom-angle-input"
+                      type="number"
+                      min={-45}
+                      max={45}
+                      step={0.5}
+                      value={customAngle}
+                      disabled={isSingleFile && pageCount === 0}
+                      onChange={(event) => {
+                        const raw = event.target.value
+                        if (raw === '') {
+                          applyCustomAngleValue('')
+                          return
+                        }
+                        const parsed = parseFloat(raw)
+                        if (Number.isNaN(parsed)) {
+                          applyCustomAngleValue('')
+                          return
+                        }
+                        applyCustomAngleValue(Math.max(-45, Math.min(45, parsed)))
+                      }}
+                      aria-label="Custom rotation angle in degrees (clockwise)"
+                      className="w-16 px-2 py-1 text-right text-xs font-mono tabular-nums rounded-md border border-input-border bg-background text-foreground focus:outline-none focus:border-accent"
+                    />
+                    <span className="text-xs text-muted shrink-0">° clockwise</span>
+                  </div>
+                </div>
+                <input
+                  id="custom-angle-slider"
+                  type="range"
+                  min={-45}
+                  max={45}
+                  step={0.5}
+                  value={customAngle === '' ? 0 : customAngle}
+                  disabled={isSingleFile && pageCount === 0}
+                  onChange={(event) => applyCustomAngleValue(Number(event.target.value))}
+                  aria-label="Custom rotation angle slider"
+                  className="w-full min-w-0 accent-[var(--accent)] cursor-pointer"
+                />
+                <p className="text-[11px] leading-relaxed text-muted mt-2">
+                  Fine-tune angle (-45° to 45°) to straighten crooked scans.
+                </p>
+              </div>
             </div>
           </div>
         }
         preview={{
-          title: '02 — Rotation preview',
-          aside: `${angle}°`,
+          title: '02 — Page preview',
+          aside: pageCount > 0 ? formatPages(pageCount) : docLoading ? 'Loading…' : undefined,
           children: (
-            <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
-              {fileUrl ? (
-                <RotatedStage
-                  fileUrl={fileUrl}
-                  angle={angle}
-                  fit={fit}
-                  frameClassName="group w-full max-w-[560px] cursor-pointer transition-colors hover:border-accent"
-                  previewTitle="Rotate Preview Viewport"
-                  onClick={() => setIsZoomOpen(true)}
-                >
-                  <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
-                    <div className="p-2 rounded-full bg-accent text-accent-foreground">
-                      <ZoomIn className="h-4 w-4" />
+            <ScrollableRegion variant="pdf" aria-label="Rotation preview">
+              {fileUrl && visiblePages.length > 0 ? (
+                <div className="flex flex-col gap-4">
+                  {totalWindows > 1 && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs">
+                      <span className="font-mono tabular-nums text-muted">
+                        Pages {windowStart}–{windowEnd} of {pageCount}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setWindowIndex((w) => Math.max(0, w - 1))}
+                          disabled={safeWindow === 0}
+                          aria-label="Previous pages"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border bg-surface text-foreground hover:bg-surface-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                        >
+                          <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Prev</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWindowIndex((w) => Math.min(totalWindows - 1, w + 1))
+                          }
+                          disabled={safeWindow >= totalWindows - 1}
+                          aria-label="Next pages"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border bg-surface text-foreground hover:bg-surface-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                        >
+                          <span>Next</span>
+                          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+                    {visiblePages.map((pageNum) => {
+                      const pageAngle = effectiveAngleFor(pageNum)
+                      const isRotated = pageAngle !== 0
+                      const scale = tileRotationScale(pageAngle)
+                      return (
+                        <div key={pageNum} className="flex flex-col min-w-0">
+                          <PreviewTriggerButton
+                            onClick={() => setZoomPage(pageNum)}
+                            aria-label={`Zoom Page ${pageNum} preview (${pageAngle}°)`}
+                            className={`relative aspect-[3/4] w-full rounded-lg border bg-background p-2.5 flex items-center justify-center overflow-hidden transition-colors ${
+                              isRotated
+                                ? 'border-[var(--accent-border)]'
+                                : 'border-card-border hover:border-border'
+                            }`}
+                          >
+                            {isRotated && (
+                              <span className="absolute top-2 right-2 z-10 px-1.5 py-0.5 rounded bg-accent text-[10px] font-mono font-semibold tabular-nums text-accent-foreground">
+                                {pageAngle}°
+                              </span>
+                            )}
+                            <div
+                              className="relative aspect-[3/4] w-full transition-transform duration-200 ease-out"
+                              style={{ transform: `scale(${scale}) rotate(${pageAngle}deg)` }}
+                            >
+                              <PdfPagePreview
+                                source={fileUrl}
+                                page={pageNum}
+                                title={`Page ${pageNum}`}
+                              />
+                            </div>
+                          </PreviewTriggerButton>
+
+                          <div className="flex items-center justify-between gap-1 mt-2 px-0.5">
+                            <span className="text-xs font-medium text-foreground truncate">
+                              Page {pageNum}
+                            </span>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => rotateSinglePage(pageNum, -90)}
+                                aria-label={`Rotate Page ${pageNum} Left`}
+                                title="Rotate Left"
+                                className="p-1 text-muted hover:text-foreground hover:bg-surface-2 rounded transition-colors cursor-pointer"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => rotateSinglePage(pageNum, 90)}
+                                aria-label={`Rotate Page ${pageNum} Right`}
+                                title="Rotate Right"
+                                className="p-1 text-muted hover:text-foreground hover:bg-surface-2 rounded transition-colors cursor-pointer"
+                              >
+                                <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setZoomPage(pageNum)}
+                                aria-label={`Zoom Page ${pageNum}`}
+                                title="Zoom"
+                                className="p-1 text-muted hover:text-foreground hover:bg-surface-2 rounded transition-colors cursor-pointer"
+                              >
+                                <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    })}
                   </div>
-                </RotatedStage>
+                </div>
               ) : (
-                <div className="flex aspect-[3/4] w-full max-w-[560px] items-center justify-center rounded-lg border border-card-border bg-background text-xs text-muted">
-                  No document loaded
+                <div className="flex aspect-[3/4] w-full max-w-[320px] mx-auto items-center justify-center rounded-lg border border-card-border bg-background text-xs text-muted">
+                  {docLoading ? 'Loading page thumbnails…' : 'No document loaded'}
                 </div>
               )}
-              <p className="mt-2.5 text-center text-xs text-muted max-w-[40ch]">
-                Showing visual layout preview. Output PDF pages will be permanently rotated.
-              </p>
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />
@@ -254,23 +629,28 @@ export default function RotatePage() {
       )}
 
       <ZoomDialog
-        open={isZoomOpen && Boolean(fileUrl)}
-        onClose={() => setIsZoomOpen(false)}
-        title="Rotation Live Zoom"
-        subtitle="Inspect page layout and rotated reading orientation."
+        open={zoomPage !== null && Boolean(fileUrl)}
+        onClose={() => setZoomPage(null)}
+        title={zoomPage !== null ? `Page ${zoomPage} preview` : 'Rotation Live Zoom'}
+        subtitle={
+          zoomPage !== null
+            ? `Inspect layout and rotated reading orientation (${zoomAngle}°).`
+            : 'Inspect page layout and rotated reading orientation.'
+        }
       >
-        {fileUrl && (
+        {fileUrl && zoomPage !== null && (
           <div className="flex h-full w-full items-center justify-center [container-type:size]">
-            <RotatedStage
+            <RotatedZoomStage
               fileUrl={fileUrl}
-              angle={angle}
-              fit={fit}
+              page={zoomPage}
+              angle={zoomAngle}
+              fit={zoomFit}
               frameStyle={
-                fit.sideways
+                zoomFit.sideways
                   ? { width: 'min(100cqw, 133.333cqh)', height: 'min(75cqw, 100cqh)' }
                   : { width: 'min(100cqw, 75cqh)', height: 'min(133.333cqw, 100cqh)' }
               }
-              previewTitle="Rotate Zoom Preview Frame"
+              previewTitle={`Page ${zoomPage} Zoom Preview`}
             />
           </div>
         )}

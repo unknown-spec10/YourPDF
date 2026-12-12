@@ -15,15 +15,15 @@ from pypdf import PdfReader
 
 from app.errors import DomainError, InvalidRequest
 from app.pdf_security import protect_pdf_bytes, unlock_pdf_bytes
-from app.tasks.common import cleanup_paths
+from app.tasks.common import FileArtifact, cleanup_paths
 from app.tasks.pdf.annotate import add_page_numbers_task, watermark_pdf_task
 from app.tasks.pdf.compress import compress_pdf_task
 from app.tasks.pdf.encrypted import EncryptedPdf
 from app.tasks.pdf.enhance_scan.engine import enhance_scan_path
 from app.tasks.pdf.enhance_scan.spec import EnhanceOptions
-from app.tasks.pdf.merge_split import merge_pdfs_task
+from app.tasks.pdf.merge_split import merge_pdfs_task, split_pdf_task
 from app.tasks.pdf.ocr import ocr_pdf_task
-from app.tasks.pdf.transform import rotate_pdf_task
+from app.tasks.pdf.transform import organize_pdf_task, rotate_pdf_task
 from app.tasks.pdf.workflow_spec import validate_files_for_steps, validate_steps
 
 logger = logging.getLogger(__name__)
@@ -56,6 +56,7 @@ def _refuse_encrypted_inputs(input_paths: list[str], first_tool: str) -> None:
 
 def _step_failure(index: int, tool: str, exc: Exception) -> InvalidRequest:
     status = 400
+    code: str | None = None
     if isinstance(exc, DomainError):
         detail = exc.detail or str(exc)
         # A timeout is a 504 on the direct routes; the chain must not relabel it 400.
@@ -63,47 +64,94 @@ def _step_failure(index: int, tool: str, exc: Exception) -> InvalidRequest:
     elif isinstance(exc, ValueError):
         # pdf_security uses ValueError with user-facing copy for wrong/empty passwords.
         detail = str(exc)
+        if tool == "unlock":
+            code = "UNLOCK_FAILED"
     else:
         logger.exception("Workflow step %s (%s) failed", index + 1, tool)
         detail = "The document may be unsupported or the tool may be unavailable."
-    return InvalidRequest(f"Step {index + 1} ({tool}) failed: {detail}", status_code=status)
+    return InvalidRequest(
+        f"Step {index + 1} ({tool}) failed: {detail}",
+        status_code=status,
+        code=code,
+    )
 
 
-def _run_path_step(tool: str, options: dict, input_path: str) -> bytes:
+def _materialize_step_output(result: FileArtifact | bytes | tuple, dest: Path) -> Path:
+    if isinstance(result, FileArtifact):
+        try:
+            shutil.move(result.path, str(dest))
+        finally:
+            result.cleanup()
+        return dest
+    if isinstance(result, tuple):
+        data = result[0]
+        if isinstance(data, FileArtifact):
+            return _materialize_step_output(data, dest)
+        dest.write_bytes(data)
+        return dest
+    dest.write_bytes(result)
+    return dest
+
+
+def _unwrap_step_result(result: FileArtifact | bytes | tuple) -> FileArtifact | bytes:
+    if isinstance(result, tuple):
+        return result[0]
+    return result
+
+
+def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | bytes:
+    if tool == "split_range":
+        return _unwrap_step_result(
+            split_pdf_task(
+                input_path,
+                mode="custom",
+                pages_spec=options["pages"],
+                original_filename=None,
+            )
+        )
+    if tool == "organize":
+        return _unwrap_step_result(
+            organize_pdf_task(
+                input_path,
+                page_order=options["page_order"],
+                original_filename=None,
+            )
+        )
     if tool == "compress":
-        return compress_pdf_task(
+        res = compress_pdf_task(
             input_path,
             options.get("level", "medium"),
             original_filename=None,
             target_kb=options.get("target_kb"),
-        ).data
+        )
+        return res.output
     if tool == "rotate":
-        data, _ = rotate_pdf_task(
-            input_path, float(options["angle"]), original_filename=None
+        return _unwrap_step_result(
+            rotate_pdf_task(input_path, float(options["angle"]), original_filename=None)
         )
-        return data
     if tool == "watermark":
-        data, _ = watermark_pdf_task(
-            input_path,
-            text=options["text"],
-            color=options["color"],
-            opacity=options["opacity"],
-            rotation=options["rotation"],
-            font_size=options["font_size"],
-            pages=options["pages"],
-            original_filename=None,
+        return _unwrap_step_result(
+            watermark_pdf_task(
+                input_path,
+                text=options["text"],
+                color=options["color"],
+                opacity=options["opacity"],
+                rotation=options["rotation"],
+                font_size=options["font_size"],
+                pages=options["pages"],
+                original_filename=None,
+            )
         )
-        return data
     if tool == "page_numbers":
-        data, _ = add_page_numbers_task(
-            input_path, options["position"], original_filename=None
+        return _unwrap_step_result(
+            add_page_numbers_task(input_path, options["position"], original_filename=None)
         )
-        return data
     if tool == "ocr":
         # The workflow worker is already a child process, so run the enhancement engine
-        # directly instead of spawning a second worker. `--skip-text` keeps preserved digital
-        # pages from tripping ocrmypdf, and the lossless output flags preserve the cleaned
-        # raster before recognition.
+        # directly instead of spawning a second worker. Lossless output flags preserve the
+        # cleaned raster before recognition.
+        ocr_mode = str(options.get("ocr_mode", "skip"))
+        auto_rotate = bool(options.get("auto_rotate", False))
         if options.get("preprocess"):
             source = Path(input_path)
             enhanced_path = source.with_name(f"{source.stem}_enhanced.pdf")
@@ -129,29 +177,38 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> bytes:
                     logger.warning(
                         "Workflow scan cleanup skipped; OCR continues on the original"
                     )
-                    data, _ = ocr_pdf_task(
-                        input_path,
+                    return _unwrap_step_result(
+                        ocr_pdf_task(
+                            input_path,
+                            language=options["language"],
+                            original_filename=None,
+                            lossless=True,
+                            ocr_mode=ocr_mode,
+                            auto_rotate=auto_rotate,
+                        )
+                    )
+                return _unwrap_step_result(
+                    ocr_pdf_task(
+                        str(enhanced_path),
                         language=options["language"],
                         original_filename=None,
                         lossless=True,
+                        ocr_mode=ocr_mode,
+                        auto_rotate=auto_rotate,
                     )
-                    return data
-                data, _ = ocr_pdf_task(
-                    str(enhanced_path),
-                    language=options["language"],
-                    original_filename=None,
-                    lossless=True,
                 )
-                return data
             finally:
                 cleanup_paths(str(enhanced_path))
-        data, _ = ocr_pdf_task(
-            input_path,
-            language=options["language"],
-            original_filename=None,
-            lossless=True,
+        return _unwrap_step_result(
+            ocr_pdf_task(
+                input_path,
+                language=options["language"],
+                original_filename=None,
+                lossless=True,
+                ocr_mode=ocr_mode,
+                auto_rotate=auto_rotate,
+            )
         )
-        return data
     # Unreachable: `validate_steps` rejects an unknown tool before this runs.
     raise InvalidRequest(f"Unsupported workflow step '{tool}'.")
 
@@ -171,55 +228,61 @@ def run_workflow(input_paths: list[str], steps: list[dict], output_dir: str) -> 
     work_dir = output_root / "workflow"
     work_dir.mkdir(parents=True, exist_ok=True)
     current_paths = [str(Path(path)) for path in input_paths]
-    current_bytes: bytes | None = None
+    current_file: Path | None = None
 
     try:
         for index, step in enumerate(normalized):
             tool = step["tool"]
             options = step["options"]
+            step_out = work_dir / f"step_{index + 1}_output.pdf"
             try:
                 if tool == "merge":
                     # Merge is allowed only at index 0 by the validator.
-                    data, _ = merge_pdfs_task(current_paths, original_filename=None)
+                    # Copy inputs so the parent retains cleanup ownership if merge fails.
+                    staged = []
+                    for i, src in enumerate(current_paths):
+                        dst = work_dir / f"step_{index + 1}_merge_{i}.pdf"
+                        shutil.copyfile(src, dst)
+                        staged.append(str(dst))
+                    result = merge_pdfs_task(staged, original_filename=None)
+                    current_file = _materialize_step_output(result, step_out)
                     current_paths = []
                 elif tool == "unlock":
-                    source = (
-                        current_bytes
-                        if current_bytes is not None
-                        else Path(current_paths[0]).read_bytes()
-                    )
-                    data = unlock_pdf_bytes(source, options["password"])
+                    source_path = current_file if current_file is not None else Path(current_paths[0])
+                    data = unlock_pdf_bytes(source_path.read_bytes(), options["password"])
+                    if current_file is not None:
+                        cleanup_paths(str(current_file))
+                    step_out.write_bytes(data)
+                    current_file = step_out
                     current_paths = []
                 elif tool == "protect":
-                    source = (
-                        current_bytes
-                        if current_bytes is not None
-                        else Path(current_paths[0]).read_bytes()
-                    )
-                    data = protect_pdf_bytes(source, options["password"])
+                    source_path = current_file if current_file is not None else Path(current_paths[0])
+                    data = protect_pdf_bytes(source_path.read_bytes(), options["password"])
+                    if current_file is not None:
+                        cleanup_paths(str(current_file))
+                    step_out.write_bytes(data)
+                    current_file = step_out
                     current_paths = []
                 else:
-                    if current_bytes is None:
-                        source = Path(current_paths[0]).read_bytes()
+                    if current_file is None:
+                        input_path = work_dir / f"step_{index + 1}_input.pdf"
+                        shutil.copyfile(current_paths[0], input_path)
                         current_paths = []
                     else:
-                        source = current_bytes
-                    input_path = work_dir / f"step_{index + 1}_input.pdf"
-                    input_path.write_bytes(source)
-                    data = _run_path_step(tool, options, str(input_path))
-                if not data:
+                        input_path = current_file
+                    result = _run_path_step(tool, options, str(input_path))
+                    current_file = _materialize_step_output(result, step_out)
+                if not current_file or not current_file.exists() or current_file.stat().st_size == 0:
                     raise InvalidRequest("the step produced no PDF")
             except EncryptedPdf:
                 raise
             except Exception as exc:
                 raise _step_failure(index, tool, exc) from exc
 
-            current_bytes = data
-
-        if not current_bytes:
+        if not current_file or not current_file.exists() or current_file.stat().st_size == 0:
             raise InvalidRequest("The workflow produced no PDF.")
 
-        (output_root / "result.pdf").write_bytes(current_bytes)
+        shutil.move(str(current_file), str(output_root / "result.pdf"))
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 

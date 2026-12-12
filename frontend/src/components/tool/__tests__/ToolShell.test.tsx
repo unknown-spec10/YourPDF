@@ -21,6 +21,14 @@ vi.mock('@/lib/handoff', () => ({
 
 import ToolShell from '../ToolShell'
 
+// Shared defaults for describes that don't set their own: takeFile must
+// resolve (mount effect chains .then on it) and stash/clear must not throw.
+beforeEach(() => {
+  mocks.takeFile.mockResolvedValue(null)
+  mocks.stashFile.mockResolvedValue(undefined)
+  mocks.clearHandoff.mockResolvedValue(undefined)
+})
+
 function pdfResponse(name = 'compressed_doc.pdf') {
   return {
     ok: true,
@@ -50,7 +58,7 @@ const baseJob = {
 }
 
 function dropFiles(files: File[]) {
-  const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
+  const dropzone = screen.getByRole('button', { name: /drop/i })
   fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
 }
 
@@ -80,7 +88,7 @@ function renderShell(overrides: Partial<Parameters<typeof ToolShell>[0]> = {}) {
       errorTitle="Failed"
       supportsBatch
       batch={{
-        endpoint: '/api/compress',
+        endpoint: '/api/v1/compress',
         buildFormData: (file) => {
           const form = new FormData()
           form.append('file', file)
@@ -171,9 +179,53 @@ describe('ToolShell batch mode', () => {
     resolveFirst(pdfResponse())
     await waitFor(() => expect(addMoreBtn).not.toBeDisabled())
   })
+
+  it('enables Resume after cancelling a batch and completes the queue', async () => {
+    let cancelFirstRun = true
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        if (cancelFirstRun) {
+          return new Promise((_resolve, reject) => {
+            const signal = init?.signal as AbortSignal
+            signal.addEventListener('abort', () => {
+              reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+            })
+          })
+        }
+        return Promise.resolve(pdfResponse())
+      }),
+    )
+    renderShell()
+
+    dropFiles(makeFiles(2))
+    expect(await screen.findByText('doc-1.pdf')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' })
+    fireEvent.click(cancelBtn)
+
+    expect(await screen.findByText('2 cancelled')).toBeTruthy()
+    expect(screen.getByRole('status')).toHaveTextContent('0 of 2 files complete, 2 cancelled.')
+    const resumeBtn = screen.getByRole('button', { name: 'Resume 2 files' })
+    expect(resumeBtn).not.toBeDisabled()
+
+    cancelFirstRun = false
+    fireEvent.click(resumeBtn)
+
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+    expect(screen.getByRole('button', { name: 'Download All (.zip)' })).toBeTruthy()
+  })
 })
 
 describe('ToolShell result screen', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.stashFile.mockResolvedValue(undefined)
+  })
+
   it('renders the optional before/after panel above the actions', () => {
     renderShell({
       file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
@@ -188,6 +240,214 @@ describe('ToolShell result screen', () => {
 
     expect(screen.getByTestId('compare-panel')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Download PDF/ })).toBeInTheDocument()
+  })
+
+  it('renders Adjust settings when onRetry is provided and invokes it without resetting', () => {
+    const onRetry = vi.fn()
+    const onReset = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onRetry,
+      onReset,
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:result',
+        fileName: 'compressed_doc.pdf',
+        resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      },
+    })
+
+    const adjustBtn = screen.getByRole('button', { name: 'Adjust settings' })
+    fireEvent.click(adjustBtn)
+
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expect(onReset).not.toHaveBeenCalled()
+  })
+
+  it('edits and sanitizes output filename for Download, Ctrl+S, and ChainBar handoff', async () => {
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const createdLinks: HTMLAnchorElement[] = []
+    const origCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string, options?: ElementCreationOptions) => {
+      const el = origCreateElement(tagName, options)
+      if (tagName.toLowerCase() === 'a') createdLinks.push(el as HTMLAnchorElement)
+      return el
+    })
+
+    renderShell({
+      file: new File(['%PDF-1.4'], 'draft.pdf', { type: 'application/pdf' }),
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:result',
+        fileName: 'compressed_draft.pdf',
+        resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      },
+    })
+
+    const input = screen.getByRole('textbox', { name: 'Output filename' }) as HTMLInputElement
+    expect(input.value).toBe('compressed_draft')
+    expect(screen.getByText('.pdf')).toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: '...q4/board\\deck-final' } })
+
+    const downloadLink = screen.getByRole('link', { name: /Download PDF/ })
+    expect(downloadLink).toHaveAttribute('download', 'q4_board_deck-final.pdf')
+
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true })
+    expect(clickSpy).toHaveBeenCalled()
+    expect(createdLinks.at(-1)?.download).toBe('q4_board_deck-final.pdf')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign' }))
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledTimes(1))
+    const [targetRoute, stashedFile] = mocks.stashFile.mock.calls[0] as [string, File]
+    expect(targetRoute).toBe('/sign')
+    expect(stashedFile.name).toBe('q4_board_deck-final.pdf')
+    expect(mocks.push).toHaveBeenCalledWith('/sign')
+
+    vi.restoreAllMocks()
+  })
+
+  it('shows catalog-wide PDF tools in More tools with search and category groups, excluding current route', () => {
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:result',
+        fileName: 'compressed_doc.pdf',
+        resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      },
+    })
+
+    // Recommended quick-chain buttons (Compress excluded as current route):
+    // Redact, Protect, Page Numbers, Sign — Watermark is in More tools now.
+    // (Keeper #59 ChainBar shows the short labels, not full tool names.)
+    expect(screen.getByRole('button', { name: 'Sign' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Protect' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Redact' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Page Numbers' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Watermark PDF' })).toBeNull()
+
+    // Open More tools popover
+    fireEvent.click(screen.getByRole('button', { name: /More tools/ }))
+    expect(screen.getByText('Organize')).toBeInTheDocument()
+    expect(screen.getByText('Convert')).toBeInTheDocument()
+    expect(screen.getByText('Security')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Split PDF' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Organize PDF' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rotate PDF' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'OCR PDF' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'PDF to Word' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'PDF to Images' })).toBeInTheDocument()
+    // Active route /compress is excluded
+    expect(screen.queryByRole('button', { name: 'Compress PDF' })).toBeNull()
+
+    // Search filters tools
+    const searchInput = screen.getByRole('searchbox', { name: 'Search PDF tools' })
+    fireEvent.change(searchInput, { target: { value: 'OCR' } })
+    expect(screen.getByRole('button', { name: 'OCR PDF' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Split PDF' })).toBeNull()
+  })
+
+  it('shows compatible image tools and Images to PDF for PNG results and chains the image', async () => {
+    renderShell({
+      file: new File(['png-bytes'], 'photo.png', { type: 'image/png' }),
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:img-result',
+        fileName: 'compressed_photo.png',
+        resultBlob: new Blob(['png-bytes'], { type: 'image/png' }),
+      },
+    })
+
+    expect(screen.getByText('.png')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Resize Image' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Images to PDF' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Images to PDF' }))
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledTimes(1))
+    const [targetRoute, stashedFile] = mocks.stashFile.mock.calls[0] as [string, File]
+    expect(targetRoute).toBe('/images-to-pdf')
+    expect(stashedFile.name).toBe('compressed_photo.png')
+    expect(stashedFile.type).toBe('image/png')
+  })
+
+  it('does not trigger Escape-to-clear when typing in filename input or More tools search', () => {
+    const onReset = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onReset,
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:result',
+        fileName: 'compressed_doc.pdf',
+        resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      },
+    })
+
+    const filenameInput = screen.getByRole('textbox', { name: 'Output filename' })
+    fireEvent.keyDown(filenameInput, { key: 'Escape' })
+    expect(onReset).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: /More tools/ }))
+    const searchInput = screen.getByRole('searchbox', { name: 'Search PDF tools' })
+    fireEvent.keyDown(searchInput, { key: 'Escape' })
+    expect(onReset).not.toHaveBeenCalled()
+    expect(screen.queryByRole('searchbox', { name: 'Search PDF tools' })).toBeNull()
+  })
+})
+
+describe('ToolShell batch post-run actions', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.stashFile.mockResolvedValue(undefined)
+    URL.createObjectURL = vi.fn(() => 'blob:batch-result')
+    URL.revokeObjectURL = vi.fn()
+  })
+
+  it('supports editing ZIP filename, Re-run all, and per-row Continue chaining', async () => {
+    const fetchMock = vi.fn(async () => pdfResponse('compressed_doc.pdf'))
+    vi.stubGlobal('fetch', fetchMock)
+    const createdLinks: HTMLAnchorElement[] = []
+    const origCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string, options?: ElementCreationOptions) => {
+      const el = origCreateElement(tagName, options)
+      if (tagName.toLowerCase() === 'a') createdLinks.push(el as HTMLAnchorElement)
+      return el
+    })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    renderShell()
+    dropFiles(makeFiles(2))
+    expect(await screen.findByText('doc-1.pdf')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+
+    // Edit ZIP filename and download
+    const zipInput = screen.getByRole('textbox', { name: 'ZIP filename' })
+    fireEvent.change(zipInput, { target: { value: 'q4-bundle' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Download All (.zip)' }))
+    await waitFor(() => expect(createdLinks.some((a) => a.download === 'q4-bundle.zip')).toBe(true))
+
+    // Per-row Continue menu -> Protect PDF
+    const continueButtons = screen.getAllByRole('button', { name: /Continue .* with another tool/ })
+    fireEvent.click(continueButtons[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Protect PDF' }))
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledTimes(1))
+    expect(mocks.stashFile.mock.calls[0][0]).toBe('/protect')
+    expect(mocks.push).toHaveBeenCalledWith('/protect')
+
+    // Re-run all
+    fireEvent.click(screen.getByRole('button', { name: 'Re-run all' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
+
+    vi.restoreAllMocks()
   })
 })
 
@@ -265,4 +525,239 @@ describe('ToolShell keyboard shortcuts', () => {
 
     expect(onReset).toHaveBeenCalledTimes(1)
   })
+
+  it('does not intercept Enter on links', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+    })
+
+    const backLink = screen.getByRole('link', { name: 'Back to tools' })
+    const allowed = fireEvent.keyDown(backLink, { key: 'Enter' })
+
+    expect(allowed).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does not intercept Enter on nested icons inside links', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+    })
+
+    const backLink = screen.getByRole('link', { name: 'Back to tools' })
+    const icon = backLink.querySelector('svg')
+    expect(icon).not.toBeNull()
+
+    const allowed = fireEvent.keyDown(icon!, { key: 'Enter' })
+
+    expect(allowed).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does not intercept Enter on ARIA role="button" controls', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      settings: (
+        <div role="button" tabIndex={0}>
+          <span>Custom action</span>
+        </div>
+      ),
+    })
+
+    const roleButton = screen.getByRole('button', { name: 'Custom action' })
+    expect(fireEvent.keyDown(roleButton, { key: 'Enter' })).toBe(true)
+    expect(fireEvent.keyDown(screen.getByText('Custom action'), { key: 'Enter' })).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does not intercept Enter on ARIA slider, spinbutton, or combobox widgets', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      settings: (
+        <div>
+          <div role="slider" aria-label="Comparison position" aria-valuenow={50} tabIndex={0} />
+          <div role="spinbutton" aria-label="Page number" aria-valuenow={1} tabIndex={0} />
+          <div role="combobox" aria-label="Preset" aria-expanded={false} tabIndex={0} />
+        </div>
+      ),
+    })
+
+    expect(fireEvent.keyDown(screen.getByRole('slider', { name: 'Comparison position' }), { key: 'Enter' })).toBe(true)
+    expect(fireEvent.keyDown(screen.getByRole('spinbutton', { name: 'Page number' }), { key: 'Enter' })).toBe(true)
+    expect(fireEvent.keyDown(screen.getByRole('combobox', { name: 'Preset' }), { key: 'Enter' })).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does not submit on modified or composing Enter', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      settings: <div data-testid="workspace-region" tabIndex={0}>Settings</div>,
+    })
+
+    const region = screen.getByTestId('workspace-region')
+    fireEvent.keyDown(region, { key: 'Enter', ctrlKey: true })
+    fireEvent.keyDown(region, { key: 'Enter', metaKey: true })
+    fireEvent.keyDown(region, { key: 'Enter', altKey: true })
+    fireEvent.keyDown(region, { key: 'Enter', shiftKey: true })
+    fireEvent.keyDown(region, { key: 'Enter', isComposing: true })
+
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('still submits on Enter when focus is on non-interactive workspace content', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      settings: <div data-testid="workspace-region" tabIndex={0}>Settings</div>,
+    })
+
+    const region = screen.getByTestId('workspace-region')
+    const allowed = fireEvent.keyDown(region, { key: 'Enter' })
+
+    expect(allowed).toBe(false)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
 })
+
+describe('ToolShell preview error boundaries', () => {
+  it('isolates a preview crash while keeping settings and submit controls functional, and resets on Retry preview', () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const onSubmit = vi.fn()
+    let shouldCrash = true
+
+    function CrashingPreview() {
+      if (shouldCrash) {
+        throw new Error('pdfjs-dist malformed xref crash')
+      }
+      return <div data-testid="recovered-pdf-canvas">Page 1 rendered</div>
+    }
+
+    try {
+      renderShell({
+        file: new File(['%PDF-1.4'], 'broken.pdf', { type: 'application/pdf' }),
+        onSubmit,
+        settings: <div data-testid="compression-settings">Compression settings</div>,
+        preview: {
+          title: '02 — First page preview',
+          aside: 'Page 1',
+          children: <CrashingPreview />,
+        },
+      })
+
+      expect(screen.getByText('broken.pdf')).toBeInTheDocument()
+      expect(screen.getByTestId('compression-settings')).toBeInTheDocument()
+
+      const alert = screen.getByRole('alert')
+      expect(alert).toBeInTheDocument()
+      expect(screen.getByText('Preview could not render')).toBeInTheDocument()
+      expect(screen.getByText(/Click Compress PDF on the left to continue without preview/i)).toBeInTheDocument()
+      expect(alert).not.toHaveTextContent('malformed xref')
+
+      const submitBtn = screen.getByRole('button', { name: 'Compress PDF' })
+      expect(submitBtn).toBeEnabled()
+      fireEvent.click(submitBtn)
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+
+      shouldCrash = false
+      fireEvent.click(screen.getByRole('button', { name: /retry preview/i }))
+      expect(screen.getByTestId('recovered-pdf-canvas')).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).toBeNull()
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
+  })
+
+  it('automatically resets the preview boundary when the selected file is replaced', () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    function PreviewByName({ name }: { name: string }) {
+      if (name === 'malformed.pdf') {
+        throw new Error('broken stream')
+      }
+      return <div data-testid="healthy-pdf-preview">Preview for {name}</div>
+    }
+
+    const firstFile = new File(['%PDF-1.4'], 'malformed.pdf', { type: 'application/pdf' })
+    const secondFile = new File(['%PDF-1.4'], 'valid.pdf', { type: 'application/pdf' })
+
+    try {
+      const { rerender } = renderShell({
+        file: firstFile,
+        preview: {
+          title: '02 — First page preview',
+          children: <PreviewByName name={firstFile.name} />,
+        },
+      })
+
+      expect(screen.getByText('Preview could not render')).toBeInTheDocument()
+
+      rerender(
+        <ToolShell
+          icon={<span />}
+          title="Compress PDF"
+          subtitle="Reduce size"
+          file={secondFile}
+          onFileAccepted={vi.fn()}
+          onReset={vi.fn()}
+          job={baseJob}
+          onSubmit={vi.fn()}
+          submitLabel="Compress PDF"
+          busyMessage="Compressing..."
+          doneTitle="Done"
+          doneBody="Ready"
+          downloadLabel="Download PDF"
+          errorTitle="Failed"
+          preview={{
+            title: '02 — First page preview',
+            children: <PreviewByName name={secondFile.name} />,
+          }}
+        />,
+      )
+
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByTestId('healthy-pdf-preview')).toHaveTextContent('Preview for valid.pdf')
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
+  })
+
+  it('isolates doneCompare crashes without losing the Download PDF action', () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    function CrashingCompare(): never {
+      throw new Error('comparison canvas boom')
+    }
+
+    try {
+      renderShell({
+        file: new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' }),
+        job: {
+          ...baseJob,
+          isDone: true,
+          downloadUrl: 'blob:compressed-report',
+          fileName: 'compressed_report.pdf',
+          resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+        },
+        doneCompare: <CrashingCompare />,
+      })
+
+      expect(screen.getByText('Comparison preview could not render')).toBeInTheDocument()
+      const downloadLink = screen.getByRole('link', { name: /download pdf/i })
+      expect(downloadLink).toHaveAttribute('href', 'blob:compressed-report')
+      expect(screen.getByRole('button', { name: /start over/i })).toBeInTheDocument()
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
+  })
+})
+

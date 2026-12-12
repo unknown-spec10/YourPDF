@@ -7,12 +7,12 @@ import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { BATCH_CONCURRENCY } from '@/lib/limits'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 const pdfToDocxSubmitter = (file: File) =>
-  submitJob('/api/pdf-to-docx', buildSingleFileFormData(file, { preprocess: true }))
+  submitJob('/api/v1/pdf-to-docx', buildSingleFileFormData(file, { preprocess: true }))
 
 export default function PdfToDocxPage() {
   const [file, setFile] = useState<File | null>(null)
@@ -41,7 +41,7 @@ export default function PdfToDocxPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/pdf-to-docx',
+          endpoint: '/api/v1/pdf-to-docx',
           buildFormData: (forFile) =>
             buildSingleFileFormData(forFile, { preprocess: true }),
           concurrency: BATCH_CONCURRENCY,
@@ -85,13 +85,12 @@ export default function PdfToDocxPage() {
           title: '02 — Source preview',
           aside: 'page 1 → .docx',
           children: (
-            <div className={PREVIEW_PANE_CLASS}>
-
+            <ScrollableRegion variant="pdf" aria-label="Source document preview">
               <PdfFirstPage url={fileUrl} />
               <p className="mt-2.5 text-center text-xs text-muted">
                 Result is a Word file — download only, no in-browser preview.
               </p>
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

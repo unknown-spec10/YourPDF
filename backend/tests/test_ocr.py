@@ -36,9 +36,14 @@ def _pdf() -> bytes:
         ("eng", "eng"),
         ("hin", "hin"),
         ("ben", "ben"),
+        ("ara", "ara"),
+        ("deu", "deu"),
+        ("eng+deu", "eng+deu"),
         ("eng+hin", "eng+hin"),
         ("eng+ben", "eng+ben"),
+        ("eng+hin+ben", "eng+hin+ben"),
         (" ENG+HIN ", "eng+hin"),
+        ("eng+deu+eng", "eng+deu"),
     ],
 )
 def test_valid_ocr_languages(value, expected):
@@ -52,7 +57,10 @@ def test_valid_ocr_languages(value, expected):
         "xyz",
         "eng; rm -rf /",
         "eng+xyz",
-        "eng+hin+ben",
+        "eng+deu+fra+spa",
+        "eng+",
+        "+eng",
+        "osd",
         "eng --version",
         "en",
     ],
@@ -64,8 +72,12 @@ def test_invalid_ocr_languages_are_rejected(value):
     assert "Unsupported OCR language" in excinfo.value.detail
 
 
-def test_ui_labels_cover_the_allowlist():
-    assert set(OCR_LANGUAGE_LABELS) == {"eng", "hin", "ben", "eng+hin", "eng+ben"}
+def test_ui_labels_cover_the_bundled_languages():
+    assert len(ocr_languages.DEFAULT_BUNDLED_LANGUAGES) >= 25
+    assert set(ocr_languages.DEFAULT_BUNDLED_LANGUAGES) <= set(OCR_LANGUAGE_LABELS)
+    assert {"eng", "deu", "fra", "ara", "rus", "jpn", "chi_sim", "hin", "ben"} <= set(
+        ocr_languages.DEFAULT_BUNDLED_LANGUAGES
+    )
 
 
 # --- local pack checks ----------------------------------------------------------------
@@ -187,3 +199,180 @@ def test_ocr_endpoint_passes_the_validated_language(client: TestClient, monkeypa
     assert response.status_code == 200, response.text
     assert response.headers["content-type"] == "application/pdf"
     assert seen["language"] == "eng+ben"
+
+
+def test_get_ocr_languages_returns_installed_packs_excluding_osd(client: TestClient, monkeypatch):
+    monkeypatch.setattr(
+        ocr_languages,
+        "installed_tesseract_languages",
+        lambda: frozenset({"deu", "eng", "ara", "osd", "equ"}),
+    )
+
+    legacy = client.get("/api/ocr/languages")
+    versioned = client.get("/api/v1/ocr/languages")
+
+    assert legacy.status_code == 200
+    assert versioned.status_code == 200
+    assert legacy.json() == versioned.json()
+    payload = versioned.json()
+    assert payload["max_languages"] == 3
+    assert payload["languages"] == [
+        {"code": "eng", "label": "English"},
+        {"code": "ara", "label": "Arabic"},
+        {"code": "deu", "label": "German"},
+    ]
+
+
+def test_get_ocr_languages_falls_back_when_tesseract_unavailable(client: TestClient, monkeypatch):
+    monkeypatch.setattr(ocr_languages, "installed_tesseract_languages", lambda: None)
+
+    response = client.get("/api/v1/ocr/languages")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["max_languages"] == 3
+    codes = [item["code"] for item in payload["languages"]]
+    assert codes[0] == "eng"
+    assert len(codes) >= 25
+    assert {"eng", "deu", "ara", "jpn", "hin"} <= set(codes)
+
+
+@pytest.mark.parametrize(
+    ("ocr_mode", "expected_flag"),
+    [
+        ("skip", "--skip-text"),
+        ("force", "--force-ocr"),
+        ("redo", "--redo-ocr"),
+    ],
+)
+def test_ocr_command_maps_ocr_mode_and_options(ocr_mode, expected_flag):
+    cmd = ocr._ocr_command(
+        "in.pdf",
+        "out.pdf",
+        "eng+deu",
+        ocr_mode=ocr_mode,
+        auto_rotate=True,
+        sidecar_path="out.txt",
+        lossless=True,
+    )
+    assert expected_flag in cmd
+    assert "--rotate-pages" in cmd
+    sidecar_index = cmd.index("--sidecar")
+    assert cmd[sidecar_index + 1] == "out.txt"
+    assert "--output-type" in cmd
+    assert cmd[-4:] == ["-l", "eng+deu", "in.pdf", "out.pdf"]
+
+
+def test_ocr_endpoint_supports_force_auto_rotate_and_txt_output(client: TestClient, monkeypatch):
+    monkeypatch.setattr(
+        ocr_languages, "installed_tesseract_languages", lambda: frozenset({"eng", "deu"})
+    )
+
+    seen: dict[str, list[str]] = {}
+
+    def fake_run_tool(cmd, *, timeout, check):
+        seen["cmd"] = cmd
+        sidecar_idx = cmd.index("--sidecar")
+        # write_bytes, not write_text: text mode translates \n to \r\n on Windows.
+        Path(cmd[sidecar_idx + 1]).write_bytes(b"Dienstleistungsvertrag\n")
+        Path(cmd[-1]).write_bytes(_pdf())
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(ocr, "run_tool", fake_run_tool)
+
+    response = client.post(
+        "/api/v1/ocr",
+        files={"file": ("contract.pdf", _pdf(), "application/pdf")},
+        data={
+            "language": "eng+deu",
+            "ocr_mode": "force",
+            "auto_rotate": "true",
+            "output_format": "txt",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/plain")
+    assert 'filename="ocr_contract.txt"' in response.headers["content-disposition"]
+    assert response.text == "Dienstleistungsvertrag\n"
+    assert "--force-ocr" in seen["cmd"]
+    assert "--rotate-pages" in seen["cmd"]
+    assert "--sidecar" in seen["cmd"]
+
+
+def test_run_ocrmypdf_raises_when_sidecar_file_missing(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        ocr_languages, "installed_tesseract_languages", lambda: frozenset({"eng"})
+    )
+
+    def fake_run_tool(cmd, *, timeout, check):
+        # Writes the PDF output and exits 0, but omits the requested --sidecar file.
+        Path(cmd[-1]).write_bytes(_pdf())
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="[ERROR] sidecar failed")
+
+    monkeypatch.setattr(ocr, "run_tool", fake_run_tool)
+
+    src = tmp_path / "scan.pdf"
+    src.write_bytes(_pdf())
+
+    with pytest.raises(Exception, match="sidecar failed"):
+        ocr.ocr_pdf_task(str(src), "eng", original_filename="scan.pdf", output_format="txt")
+
+
+@pytest.mark.parametrize(
+    ("extra_data", "expected_snippet"),
+    [
+        ({"ocr_mode": "turbo"}, "ocr_mode"),
+        ({"output_format": "docx"}, "output_format"),
+        ({"auto_rotate": "maybe"}, "auto_rotate"),
+    ],
+)
+def test_ocr_endpoint_rejects_invalid_options(client: TestClient, extra_data, expected_snippet):
+    response = client.post(
+        "/api/v1/ocr",
+        files={"file": ("scan.pdf", _pdf(), "application/pdf")},
+        data={"language": "eng", **extra_data},
+    )
+    assert response.status_code == 400
+    assert expected_snippet in response.json()["detail"]
+
+
+def test_workflow_ocr_spec_accepts_multilang_mode_and_auto_rotate():
+    from app.tasks.pdf.workflow_spec import validate_steps
+
+    normalized = validate_steps(
+        [
+            {
+                "tool": "ocr",
+                "options": {
+                    "language": "eng+deu",
+                    "preprocess": True,
+                    "ocr_mode": "skip",
+                    "auto_rotate": True,
+                },
+            }
+        ]
+    )
+    opts = normalized[0]["options"]
+    assert opts["language"] == "eng+deu"
+    assert opts["ocr_mode"] == "skip"
+    assert opts["auto_rotate"] is True
+    assert opts["output_format"] == "pdf"
+
+
+@pytest.mark.parametrize("mode", ["force", "redo"])
+def test_workflow_ocr_spec_rejects_non_skip_mode_with_preprocess(mode):
+    # Cleanup preserves digital pages, so workflow OCR must keep --skip-text
+    # after preprocessing (AGENTS.md trap); redo/force would re-OCR them.
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.workflow_spec import validate_steps
+
+    with pytest.raises(InvalidRequest, match="must be 'skip'"):
+        validate_steps(
+            [
+                {
+                    "tool": "ocr",
+                    "options": {"language": "eng", "preprocess": True, "ocr_mode": mode},
+                }
+            ]
+        )

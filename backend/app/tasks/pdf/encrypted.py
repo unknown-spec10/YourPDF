@@ -33,7 +33,7 @@ def open_unlocked(path_or_bytes):
     return doc
 
 
-def require_pypdf_unlocked(file_path: str, message: str) -> None:
+def require_pypdf_unlocked(file_path: str, message: str):
     """Parent-side counterpart of ``open_unlocked`` for pypdf-based tools.
 
     These tools run in request threads, not workers, so they cannot rely on the worker envelope
@@ -41,6 +41,8 @@ def require_pypdf_unlocked(file_path: str, message: str) -> None:
     path, before any native converter sees a locked document. Unreadable bytes are refused here
     too: this is the first pypdf touch in most tools, and a bare ``PdfStreamError`` from it used
     to surface as a 500.
+
+    Returns the already-opened ``PdfReader`` so callers can reuse it without a second parse.
     """
     from pypdf import PdfReader
 
@@ -52,3 +54,4 @@ def require_pypdf_unlocked(file_path: str, message: str) -> None:
         )
     if reader.is_encrypted:
         raise InvalidRequest(message, status_code=422, code="ENCRYPTED_PDF")
+    return reader

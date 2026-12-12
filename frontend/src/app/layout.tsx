@@ -28,6 +28,7 @@ const geistMono = localFont({
   display: "swap",
   variable: "--font-geist-mono",
   adjustFontFallback: false,
+  preload: false,
 });
 
 export const metadata: Metadata = {
@@ -40,7 +41,7 @@ export const metadata: Metadata = {
   applicationName: "YourPDF",
   // The light lockup on brand cream doubles as the social card.
   icons: {
-    icon: [{ url: "/brand/yourpdf-icon-light.png", type: "image/png", sizes: "512x512" }],
+    icon: [{ url: "/brand/yourpdf-favicon-dark.png", type: "image/png", sizes: "64x64" }],
     apple: [{ url: "/brand/yourpdf-icon-180.png", sizes: "180x180" }],
   },
   openGraph: {
@@ -105,6 +106,15 @@ export default function RootLayout({
             <div className="absolute right-[-8%] bottom-[-15%] h-[46rem] w-[46rem] rounded-full bg-accent/[0.05] blur-[150px] animate-orb-2" />
           </div>
           <Navbar />
+          {/* Swap the SSR'd (dark) lockup to the saved light asset before first paint;
+              the store also initializes from localStorage so hydration agrees. */}
+          <script
+            dangerouslySetInnerHTML={{
+              __html:
+                "try{var t=localStorage.getItem('yourpdf-theme');var img=document.getElementById('theme-lockup');" +
+                "if(img&&t==='light')img.src='/brand/yourpdf-lockup-light.png'}catch(e){}",
+            }}
+          />
           <main id="main-content" tabIndex={-1} className="flex-1 flex flex-col w-full relative z-10 focus:outline-none">
             {children}
           </main>

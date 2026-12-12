@@ -549,13 +549,14 @@ def test_target_mode_timeout_is_504(tmp_path, monkeypatch):
 
     from app.errors import DomainError
     from app.tasks.pdf import compress as compress_mod
+    from tests.test_compress import _big_pdf
 
     def fake_attempt(file_path, output_dir, resolution, preset, timeout, outputs, **kwargs):
         raise subprocess.TimeoutExpired("gs", timeout)
 
     monkeypatch.setattr(compress_mod, "_target_attempt", fake_attempt)
     source = tmp_path / "in.pdf"
-    content = _pdf_bytes(200)
+    content = _big_pdf(20_000)
     assert len(content) > 10 * 1024
     source.write_bytes(content)
     with pytest.raises(DomainError) as caught:

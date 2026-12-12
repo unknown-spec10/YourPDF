@@ -194,18 +194,22 @@ opt in, because their existing multi-file/editor semantics are the point of thos
 | State | Stateless per request; any instance can serve any request; no affinity needed |
 | Cleanup | `cleanup_paths()` in a `finally` block; the entrypoint also prunes `upload_*`/`output_*` debris at startup |
 | Logs | stdout plus a 5 MiB rotating file (`LOG_FILE`, default `<tmp>/yourpdf.log`); a 500's `X-Request-ID` maps to a persisted traceback |
-| Unlock limiter | `/unlock` decrypts with a user password, so it is also a cracking oracle: 20 **failed** attempts per 60 s per client (`rate_limit.py`), keyed on the rightmost `X-Forwarded-For` entry (the leftmost are spoofable). A success clears the window. In-process, so each Cloud Run instance has its own window |
+| Unlock limiter | `/unlock` (and unlock workflow steps) decrypts with a user password, so it is also a cracking oracle: 20 **failed** attempts per 60 s per client (`rate_limit.py`), keyed on the rightmost `X-Forwarded-For` entry (the leftmost are spoofable). Failed attempts remain in the 60 s sliding window until they expire naturally so a decoy unlock cannot reset the counter. In-process, so each Cloud Run instance has its own window |
 | Headers | Every response carries CSP (`frame-ancestors 'none'`, `object-src 'none'`, `connect-src 'self' blob:` - PDF.js fetches its blob URL), `X-Content-Type-Options: nosniff`, a referrer policy and `X-Frame-Options: DENY`. `'unsafe-inline'` for script/style is known debt (the static export boots from inline scripts) |
 
 ## 7. Concurrency and sizing
 
-The heavy document work is CPU-bound and shells out to single-threaded tools, so Cloud Run runs
-with **ingress concurrency 8** (letting static assets, Next.js RSC payloads, and `/health` stream
-concurrently on the asyncio event loop) paired with `ApiConcurrencyMiddleware` gating `/api/` to
-**1 active job** per container with a bounded FIFO queue (2 queued, 60 s acquire timeout → `503` +
-`Retry-After: 5`) and shielded worker-slot release on disconnect — no CPU thrashing, no `soffice`
-OOM. `tmp/` is an in-memory filesystem there and counts against the memory limit, so the upload,
-the output and the streamed body are all RAM. Sizing table and cost sketch: `docs/web-cloud-run.md` §4.
+The heavy document work is CPU- and memory-bound and shells out to single-threaded tools, so Cloud
+Run runs with **ingress concurrency 8** (letting static assets, Next.js RSC payloads, and `/health`
+stream concurrently on the asyncio event loop) paired with `ApiConcurrencyMiddleware` splitting
+`POST /api/*` routes across two bounded FIFO lanes: **heavy** (1 active, 2 queued, 60 s timeout)
+for subprocess/worker jobs and any unclassified path, and **light** (2 active, 4 queued, 60 s
+timeout) for low-memory in-process PDF/image routes — each failing fast with `503` +
+`Retry-After: 5` on overflow or timeout. Slots release at `http.response.start` so slow downloads
+do not hold compute capacity, while pre-header work stays shielded so disconnects cannot overlap
+two `soffice`/`ocrmypdf` subprocesses. `tmp/` is an in-memory filesystem there and counts against
+the memory limit, so the upload, the output and the streamed body are all RAM. Sizing table and
+cost sketch: `docs/web-cloud-run.md` §4.
 
 ## 8. Layout
 

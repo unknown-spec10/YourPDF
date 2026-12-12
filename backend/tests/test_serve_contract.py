@@ -527,6 +527,41 @@ def test_precompressed_static_direct_sidecar_request_is_404(tmp_path):
     assert status == 404
 
 
+def test_precompressed_static_woff2_mime_and_no_runtime_gzip(tmp_path):
+    """WOFF2 fonts serve as raw font/woff2 without runtime gzip; unknown extensions stay binary."""
+    raw_woff2 = b"wOF2" + (b"\x00\x01\x02\x03\x04\x05\x06\x07" * 200)
+    assert len(raw_woff2) > 500
+    (tmp_path / "inter.woff2").write_bytes(raw_woff2)
+
+    raw_unknown = b"\x89BIN" + (b"already-compressed-or-binary-bytes" * 40)
+    assert len(raw_unknown) > 500
+    (tmp_path / "blob.unknownbin").write_bytes(raw_unknown)
+
+    static_app = SelectiveGzipMiddleware(
+        PrecompressedStaticFiles(directory=str(tmp_path), html=True)
+    )
+
+    status, headers, body = _asgi_request(
+        static_app,
+        "/inter.woff2",
+        headers=[(b"accept-encoding", b"br, gzip")],
+    )
+    assert status == 200
+    assert headers["content-type"] == "font/woff2"
+    assert "content-encoding" not in headers
+    assert body == raw_woff2
+
+    status_bin, headers_bin, body_bin = _asgi_request(
+        static_app,
+        "/blob.unknownbin",
+        headers=[(b"accept-encoding", b"br, gzip")],
+    )
+    assert status_bin == 200
+    assert headers_bin["content-type"] == "application/octet-stream"
+    assert "content-encoding" not in headers_bin
+    assert body_bin == raw_unknown
+
+
 def test_selective_gzip_range_request_passes_through():
     async def handler(request):
         return PlainTextResponse("x" * 2000)

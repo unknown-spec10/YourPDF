@@ -1,15 +1,14 @@
 'use client'
 
 import { useState } from 'react'
-import { RefreshCw, Image as ImageIcon } from 'lucide-react'
-import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
+import { RefreshCw } from 'lucide-react'
+import ImageResultCompare from '@/components/compare/ImageResultCompare'
+import ImageSourcePreview from '@/components/tool/ImageSourcePreview'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { CONVERT_IMAGE_ACCEPT } from '@/lib/uploads'
-import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 type ConvertImageArgs = { file: File; target_format: ImageFormat; render_width?: string }
 
@@ -28,7 +27,6 @@ export default function ConvertImagePage() {
   const [file, setFile] = useState<File | null>(null)
   const [targetFormat, setTargetFormat] = useState<ImageFormat>('png')
   const [renderWidth, setRenderWidth] = useState<string>('')
-  const imgSrc = useObjectUrl(file)
 
   const job = useFileJob<ConvertImageArgs>(convertImageSubmitter)
 
@@ -90,15 +88,12 @@ export default function ConvertImagePage() {
       }
       downloadLabel="Download image"
       doneCompare={
-        file && job.resultBlob && targetFormat !== 'tiff' ? (
-          <ImageBeforeAfter
-            beforeFile={file}
-            afterBlob={job.resultBlob}
-            beforeLabel={`Before • ${formatBytes(file.size)}`}
-            afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
-            alt={`${targetFormat.toUpperCase()} conversion`}
-          />
-        ) : null
+        <ImageResultCompare
+          beforeFile={file}
+          afterBlob={job.resultBlob}
+          disabled={targetFormat === 'tiff'}
+          alt={`${targetFormat.toUpperCase()} conversion`}
+        />
       }
       errorTitle="Conversion failed"
       settings={
@@ -154,26 +149,7 @@ export default function ConvertImagePage() {
       preview={{
         title: 'Source preview',
         aside: `to ${targetFormat.toUpperCase()}`,
-        children: (
-          <ScrollableRegion
-            variant="image"
-            aria-label="Source image preview"
-            className="flex items-center justify-center bg-background rounded-lg border border-border"
-          >
-            {imgSrc ? (
-              <img
-                src={imgSrc}
-                alt="Source image preview"
-                className="max-h-[50vh] lg:max-h-[66vh] w-auto max-w-full object-contain select-none"
-              />
-            ) : (
-              <div className="flex flex-col items-center text-xs text-muted p-6">
-                <ImageIcon className="h-7 w-7 text-muted/40 mb-2" />
-                <span>Loading preview…</span>
-              </div>
-            )}
-          </ScrollableRegion>
-        ),
+        children: <ImageSourcePreview file={file} />,
       }}
     />
   )

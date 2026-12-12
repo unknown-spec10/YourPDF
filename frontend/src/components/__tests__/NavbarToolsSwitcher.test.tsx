@@ -101,4 +101,16 @@ describe('Navbar tool switcher', () => {
     expect(imageSuiteToggle).toHaveAttribute('aria-controls', 'mobile-suite-image')
     expect(screen.getByRole('link', { name: 'Crop Image' })).toHaveAttribute('href', '/crop-image')
   })
+
+  it('keeps the Workflows top-level link reachable and marks it active on /workflows', () => {
+    pathnameState.current = '/workflows'
+    render(<Navbar />)
+
+    const workflowsLink = screen.getByRole('link', { name: /^Workflows$/i })
+    expect(workflowsLink).toHaveAttribute('href', '/workflows')
+    expect(workflowsLink).toHaveAttribute('aria-current', 'page')
+
+    const toolsLink = screen.getByRole('link', { name: /^Tools$/i })
+    expect(toolsLink).not.toHaveAttribute('aria-current')
+  })
 })

@@ -40,6 +40,7 @@ function GithubIcon({ className }: { className?: string }) {
       strokeLinecap="round"
       strokeLinejoin="round"
       className={className}
+      aria-hidden="true"
     >
       <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22" />
     </svg>
@@ -136,8 +137,10 @@ export default function Navbar() {
     setExpandedMobileSuite(null)
   }, [pathname])
 
-  const isToolsActive = normalizedPathname !== '/' && normalizedPathname !== '/how-it-works'
+  const isWorkflowsActive = normalizedPathname === '/workflows'
   const isHowItWorksActive = normalizedPathname === '/how-it-works'
+  const isToolsActive =
+    normalizedPathname !== '/' && !isWorkflowsActive && !isHowItWorksActive
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-border/70 bg-background/80 backdrop-blur-xl">
@@ -227,6 +230,23 @@ export default function Navbar() {
           </div>
 
           <Link
+            href="/workflows"
+            aria-current={isWorkflowsActive ? 'page' : undefined}
+            className={`relative rounded-md px-3 py-2 transition-colors duration-150 ${
+              isWorkflowsActive ? 'text-foreground' : 'text-muted hover:text-foreground'
+            }`}
+          >
+            <span>Workflows</span>
+            {isWorkflowsActive && (
+              <motion.div
+                layoutId="navbarActiveIndicator"
+                className="absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent"
+                transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+              />
+            )}
+          </Link>
+
+          <Link
             href="/how-it-works"
             aria-current={isHowItWorksActive ? 'page' : undefined}
             className={`relative rounded-md px-3 py-2 transition-colors duration-150 ${
@@ -281,29 +301,39 @@ export default function Navbar() {
 
           {/* Theme Toggle */}
           <button
+            type="button"
             onClick={toggleTheme}
             className="flex h-9 w-9 items-center justify-center rounded-lg text-muted transition-colors duration-150 hover:bg-surface-2 hover:text-foreground cursor-pointer"
-            aria-label="Toggle theme"
+            aria-label={
+              mounted
+                ? theme === 'dark'
+                  ? 'Dark theme on. Switch to light theme'
+                  : 'Light theme on. Switch to dark theme'
+                : 'Toggle theme'
+            }
+            aria-pressed={mounted ? theme === 'dark' : undefined}
           >
             {mounted && theme === 'dark' ? (
-              <Sun className="h-[18px] w-[18px]" />
+              <Sun className="h-[18px] w-[18px]" aria-hidden="true" />
             ) : (
-              <Moon className="h-[18px] w-[18px]" />
+              <Moon className="h-[18px] w-[18px]" aria-hidden="true" />
             )}
           </button>
 
           {/* Mobile Menu Toggle */}
           <button
             ref={menuButtonRef}
+            type="button"
             onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
             className="flex h-9 w-9 items-center justify-center rounded-lg text-muted transition-colors duration-150 hover:bg-surface-2 hover:text-foreground cursor-pointer md:hidden"
             aria-label="Toggle mobile menu"
             aria-expanded={isMobileMenuOpen}
+            aria-controls={isMobileMenuOpen ? 'mobile-nav-panel' : undefined}
           >
             {isMobileMenuOpen ? (
-              <X className="h-5 w-5" />
+              <X className="h-5 w-5" aria-hidden="true" />
             ) : (
-              <Menu className="h-5 w-5" />
+              <Menu className="h-5 w-5" aria-hidden="true" />
             )}
           </button>
         </div>
@@ -313,6 +343,7 @@ export default function Navbar() {
       <AnimatePresence>
         {isMobileMenuOpen && (
           <motion.div
+            id="mobile-nav-panel"
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: 'auto' }}
             exit={{ opacity: 0, height: 0 }}
@@ -341,6 +372,19 @@ export default function Navbar() {
                 }
                 onSelect={() => setIsMobileMenuOpen(false)}
               />
+
+              <Link
+                href="/workflows"
+                onClick={() => setIsMobileMenuOpen(false)}
+                aria-current={isWorkflowsActive ? 'page' : undefined}
+                className={`rounded-lg px-3 py-2.5 transition-colors duration-150 ${
+                  isWorkflowsActive
+                    ? 'bg-surface-2 text-foreground'
+                    : 'text-muted hover:bg-surface-2 hover:text-foreground'
+                }`}
+              >
+                Workflows
+              </Link>
 
               <Link
                 href="/how-it-works"

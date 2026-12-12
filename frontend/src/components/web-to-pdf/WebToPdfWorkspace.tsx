@@ -171,7 +171,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
       if (mode === 'markdown') form.append('preset', args.preset)
       form.append('allow_remote_images', String(args.allow_remote_images))
       return submitJob(
-        mode === 'markdown' ? '/api/markdown-to-pdf' : '/api/html-to-pdf',
+        mode === 'markdown' ? '/api/v1/markdown-to-pdf' : '/api/v1/html-to-pdf',
         form,
       )
     },
@@ -281,7 +281,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         <select
           value={pageSize}
           onChange={(event) => setPageSize(event.target.value)}
-          className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+          className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
         >
           <option value="A4">A4</option>
           <option value="Letter">Letter</option>
@@ -293,7 +293,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         <select
           value={orientation}
           onChange={(event) => setOrientation(event.target.value)}
-          className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+          className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
         >
           <option value="portrait">Portrait</option>
           <option value="landscape">Landscape</option>
@@ -305,7 +305,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         <select
           value={margins}
           onChange={(event) => setMargins(event.target.value)}
-          className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+          className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
         >
           <option value="normal">Normal (20 mm)</option>
           <option value="narrow">Narrow (10 mm)</option>
@@ -319,7 +319,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
           <select
             value={preset}
             onChange={(event) => setPreset(event.target.value)}
-            className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+            className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
           >
             <option value="github">GitHub</option>
             <option value="minimal">Minimal</option>

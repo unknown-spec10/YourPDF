@@ -1,12 +1,200 @@
-/** OCR language options shared by the OCR page and workflow builder. */
-export const OCR_LANGUAGE_OPTIONS = [
-  ['eng', 'English'],
-  ['eng+hin', 'English + Hindi'],
-  ['eng+ben', 'English + Bengali'],
-  ['hin', 'Hindi'],
-  ['ben', 'Bengali'],
+import { useEffect, useState } from 'react'
+
+import { API_URL, apiKeyHeaders, resolveApiPath } from '@/lib/api'
+
+export interface OcrLanguageOption {
+  code: string
+  label: string
+}
+
+export type OcrMode = 'skip' | 'force' | 'redo'
+export type OcrOutputFormat = 'pdf' | 'txt'
+export type EnhanceCleanupMode = 'ocr_clean' | 'bw_print' | 'color_clean'
+export type EnhanceDpi = 150 | 200 | 300
+
+export const MAX_OCR_LANGUAGES = 3
+
+/** Curated 28-language fallback matching `web/Dockerfile`'s `TESSERACT_LANGS` bundle. */
+export const DEFAULT_OCR_LANGUAGES: readonly OcrLanguageOption[] = [
+  { code: 'eng', label: 'English' },
+  { code: 'ara', label: 'Arabic' },
+  { code: 'ben', label: 'Bengali' },
+  { code: 'chi_sim', label: 'Chinese (Simplified)' },
+  { code: 'chi_tra', label: 'Chinese (Traditional)' },
+  { code: 'ces', label: 'Czech' },
+  { code: 'nld', label: 'Dutch' },
+  { code: 'fra', label: 'French' },
+  { code: 'deu', label: 'German' },
+  { code: 'guj', label: 'Gujarati' },
+  { code: 'heb', label: 'Hebrew' },
+  { code: 'hin', label: 'Hindi' },
+  { code: 'ind', label: 'Indonesian' },
+  { code: 'ita', label: 'Italian' },
+  { code: 'jpn', label: 'Japanese' },
+  { code: 'kor', label: 'Korean' },
+  { code: 'mar', label: 'Marathi' },
+  { code: 'fas', label: 'Persian' },
+  { code: 'pol', label: 'Polish' },
+  { code: 'por', label: 'Portuguese' },
+  { code: 'rus', label: 'Russian' },
+  { code: 'spa', label: 'Spanish' },
+  { code: 'tam', label: 'Tamil' },
+  { code: 'tel', label: 'Telugu' },
+  { code: 'tha', label: 'Thai' },
+  { code: 'tur', label: 'Turkish' },
+  { code: 'ukr', label: 'Ukrainian' },
+  { code: 'vie', label: 'Vietnamese' },
 ] as const
 
-export const OCR_LANGUAGE_LABELS: Record<string, string> = Object.fromEntries(
-  OCR_LANGUAGE_OPTIONS,
+/** Legacy tuple format kept for compatibility with callers expecting [code, label]. */
+export const OCR_LANGUAGE_OPTIONS = DEFAULT_OCR_LANGUAGES.map(
+  ({ code, label }) => [code, label] as const,
 )
+
+export const OCR_LANGUAGE_LABELS: Record<string, string> = Object.fromEntries(
+  DEFAULT_OCR_LANGUAGES.map(({ code, label }) => [code, label]),
+)
+
+export const OCR_MODE_OPTIONS: ReadonlyArray<{ value: OcrMode; label: string }> = [
+  { value: 'skip', label: 'Skip text' },
+  { value: 'force', label: 'Force OCR' },
+  { value: 'redo', label: 'Redo OCR' },
+]
+
+export const OCR_OUTPUT_FORMAT_OPTIONS: ReadonlyArray<{
+  value: OcrOutputFormat
+  label: string
+}> = [
+  { value: 'pdf', label: 'Searchable PDF' },
+  { value: 'txt', label: 'Plain text (.txt)' },
+]
+
+export const CLEANUP_MODE_OPTIONS: ReadonlyArray<{
+  value: EnhanceCleanupMode
+  label: string
+}> = [
+  { value: 'ocr_clean', label: 'Clean Grayscale' },
+  { value: 'bw_print', label: 'Black & White' },
+  { value: 'color_clean', label: 'Color Clean' },
+]
+
+export const ENHANCE_DPI_OPTIONS: readonly EnhanceDpi[] = [150, 200, 300]
+
+export function parseLanguageCodes(value: string): string[] {
+  const seen = new Set<string>()
+  const codes: string[] = []
+  for (const part of value.split('+')) {
+    const code = part.trim().toLowerCase()
+    if (code && !seen.has(code)) {
+      seen.add(code)
+      codes.push(code)
+    }
+  }
+  return codes.slice(0, MAX_OCR_LANGUAGES)
+}
+
+export function formatLanguageCodes(codes: readonly string[]): string {
+  return codes.join('+')
+}
+
+export function formatLanguageLabels(
+  codes: readonly string[],
+  languages: readonly OcrLanguageOption[] = DEFAULT_OCR_LANGUAGES,
+  separator = ' + ',
+): string {
+  const byCode = new Map(languages.map((item) => [item.code, item.label]))
+  return codes
+    .map((code) => byCode.get(code) ?? OCR_LANGUAGE_LABELS[code] ?? code)
+    .join(separator)
+}
+
+export interface OcrLanguagesPayload {
+  languages: OcrLanguageOption[]
+  maxLanguages: number
+  loadedFromServer: boolean
+}
+
+/** Fetch installed OCR languages from the server, falling back to the curated static list. */
+export async function fetchOcrLanguages(
+  signal?: AbortSignal,
+): Promise<OcrLanguagesPayload> {
+  try {
+    const response = await fetch(`${API_URL}${resolveApiPath('/api/ocr/languages')}`, {
+      method: 'GET',
+      headers: apiKeyHeaders(),
+      signal,
+    })
+    if (!response.ok) {
+      return {
+        languages: [...DEFAULT_OCR_LANGUAGES],
+        maxLanguages: MAX_OCR_LANGUAGES,
+        loadedFromServer: false,
+      }
+    }
+    const payload = (await response.json()) as {
+      languages?: unknown
+      max_languages?: unknown
+    }
+    if (!Array.isArray(payload?.languages) || payload.languages.length === 0) {
+      return {
+        languages: [...DEFAULT_OCR_LANGUAGES],
+        maxLanguages: MAX_OCR_LANGUAGES,
+        loadedFromServer: false,
+      }
+    }
+    const parsed: OcrLanguageOption[] = []
+    for (const item of payload.languages) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        typeof (item as { code?: unknown }).code === 'string' &&
+        typeof (item as { label?: unknown }).label === 'string'
+      ) {
+        parsed.push({
+          code: (item as { code: string }).code,
+          label: (item as { label: string }).label,
+        })
+      }
+    }
+    if (parsed.length === 0) {
+      return {
+        languages: [...DEFAULT_OCR_LANGUAGES],
+        maxLanguages: MAX_OCR_LANGUAGES,
+        loadedFromServer: false,
+      }
+    }
+    const maxLanguages =
+      typeof payload.max_languages === 'number' && payload.max_languages > 0
+        ? payload.max_languages
+        : MAX_OCR_LANGUAGES
+    return { languages: parsed, maxLanguages, loadedFromServer: true }
+  } catch {
+    return {
+      languages: [...DEFAULT_OCR_LANGUAGES],
+      maxLanguages: MAX_OCR_LANGUAGES,
+      loadedFromServer: false,
+    }
+  }
+}
+
+export function useOcrLanguages(): OcrLanguagesPayload {
+  const [state, setState] = useState<OcrLanguagesPayload>({
+    languages: [...DEFAULT_OCR_LANGUAGES],
+    maxLanguages: MAX_OCR_LANGUAGES,
+    loadedFromServer: false,
+  })
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    void fetchOcrLanguages(controller.signal).then((result) => {
+      if (active) setState(result)
+    })
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [])
+
+  return state
+}

@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 
 from app.config import settings
+from app.tasks.artifacts import ArtifactResultBase, run_worker_session
 from app.tasks.common import (
     FileArtifact,
     cleanup_paths,
@@ -32,7 +33,7 @@ class PiiDetectionResult:
     timed_out: bool = False
 
 
-class RedactionResult:
+class RedactionResult(ArtifactResultBase):
     def __init__(
         self,
         data: bytes | FileArtifact | None = None,
@@ -42,28 +43,9 @@ class RedactionResult:
         *,
         artifact: FileArtifact | None = None,
     ) -> None:
-        if isinstance(data, FileArtifact) and artifact is None:
-            artifact = data
-            data = None
-        self._data = data
-        self.artifact = artifact
-        self.download_name = download_name or (artifact.download_name if artifact else "")
+        super().__init__(data=data, download_name=download_name, artifact=artifact)
         self.warnings = list(warnings) if warnings is not None else []
         self.signatures_invalidated = signatures_invalidated
-
-    @property
-    def output(self) -> FileArtifact | bytes:
-        if self.artifact is not None:
-            return self.artifact
-        return self._data if self._data is not None else b""
-
-    @property
-    def data(self) -> bytes:
-        if self._data is not None:
-            return self._data
-        if self.artifact is not None:
-            return self.artifact.read_bytes()
-        return b""
 
 
 def detect_pii_task(
@@ -75,7 +57,7 @@ def detect_pii_task(
     resolved = resolve_path(file_path)
     started = time.monotonic()
     try:
-        run = run_json_worker(
+        with run_worker_session(
             "app.workers.pdf_redact_worker",
             {
                 "version": 1,
@@ -89,24 +71,25 @@ def detect_pii_task(
                 "time_budget_sec": max(5, settings.heavy_task_timeout_sec - 5),
             },
             timeout_sec=settings.heavy_task_timeout_sec,
-        )
-        payload = run.payload
-        result = PiiDetectionResult(
-            page_count=int(payload.get("page_count", 0)),
-            scanned_pages=list(payload.get("scanned_pages") or []),
-            matches=list(payload.get("matches") or []),
-            truncated=bool(payload.get("truncated")),
-            timed_out=bool(payload.get("timed_out")),
-        )
-        logger.info(
-            "PII detect task: pages=%s matches=%s elapsed_ms=%s timed_out=%s truncated=%s",
-            result.page_count,
-            len(result.matches),
-            int((time.monotonic() - started) * 1000),
-            result.timed_out,
-            result.truncated,
-        )
-        return result
+            worker=run_json_worker,
+        ) as session:
+            payload = session.payload
+            result = PiiDetectionResult(
+                page_count=int(payload.get("page_count", 0)),
+                scanned_pages=list(payload.get("scanned_pages") or []),
+                matches=list(payload.get("matches") or []),
+                truncated=bool(payload.get("truncated")),
+                timed_out=bool(payload.get("timed_out")),
+            )
+            logger.info(
+                "PII detect task: pages=%s matches=%s elapsed_ms=%s timed_out=%s truncated=%s",
+                result.page_count,
+                len(result.matches),
+                int((time.monotonic() - started) * 1000),
+                result.timed_out,
+                result.truncated,
+            )
+            return result
     finally:
         cleanup_paths(resolved)
 
@@ -120,10 +103,8 @@ def apply_redaction_task(
     original_filename: str | None = None,
 ) -> RedactionResult:
     resolved = resolve_path(file_path)
-    run = None
-    keep_run = False
     try:
-        run = run_json_worker(
+        with run_worker_session(
             "app.workers.pdf_redact_worker",
             {
                 "version": 1,
@@ -135,38 +116,21 @@ def apply_redaction_task(
                 "max_pages": settings.max_source_pages,
             },
             timeout_sec=settings.heavy_task_timeout_sec,
-        )
-        download_name = output_name("redacted", original_filename, extension=".pdf")
-        warnings = list(run.payload.get("warnings") or [])
-        signatures_invalidated = bool(run.payload.get("signatures_invalidated"))
-
-        file_paths = getattr(run, "file_paths", None)
-        pdf_path = file_paths.get("pdf") if file_paths else None
-        if pdf_path is not None:
-            work_dir = getattr(run, "work_dir", None)
-            cleanup = (str(work_dir),) if work_dir is not None else ()
-            keep_run = True
+            worker=run_json_worker,
+        ) as session:
+            download_name = output_name("redacted", original_filename, extension=".pdf")
+            warnings = list(session.payload.get("warnings") or [])
+            signatures_invalidated = bool(session.payload.get("signatures_invalidated"))
+            output = session.take_artifact(
+                "pdf",
+                download_name=download_name,
+                missing_error="The redaction worker returned no PDF.",
+            )
             return RedactionResult(
-                artifact=FileArtifact(
-                    path=str(pdf_path),
-                    download_name=download_name,
-                    cleanup_paths=cleanup,
-                ),
+                output,
                 download_name=download_name,
                 warnings=warnings,
                 signatures_invalidated=signatures_invalidated,
             )
-
-        pdf = run.files.get("pdf")
-        if not pdf:
-            raise RuntimeError("The redaction worker returned no PDF.")
-        return RedactionResult(
-            data=pdf,
-            download_name=download_name,
-            warnings=warnings,
-            signatures_invalidated=signatures_invalidated,
-        )
     finally:
         cleanup_paths(resolved)
-        if run is not None and not keep_run and hasattr(run, "cleanup"):
-            run.cleanup()

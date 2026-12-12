@@ -1,8 +1,8 @@
 # Cloud Run design rationale
 
 > **What this is.** The reasoning behind the service's shape: why the envelope is 30 MB, why
-> responses are streamed, why ingress concurrency is 8 with an in-process API semaphore of 1,
-> and what was rejected. The *how to deploy* is
+> responses are streamed, why ingress concurrency is 8 with two-lane in-process API admission
+> gates (1 heavy / 2 light), and what was rejected. The *how to deploy* is
 > `docs/deploy.md`; the module map is `docs/architecture.md`. The original planning document
 > (verdict, collision list, change plan, alternatives) is in git history before this rewrite —
 > keep this file to the decisions that still govern the code.
@@ -81,7 +81,7 @@ The limits themselves and their enforcement points are in
 | Knob | Value | Why |
 |---|---|---|
 | CPU / memory | 2 vCPU / 4 GiB | `soffice`, `ocrmypdf` and PyMuPDF workers are memory-hungry |
-| Concurrency | 8 (ingress) / 1 active + 2 queued (`/api/`) | Cloud Run ingress concurrency lets static assets, RSC payloads, and `/health` stream concurrently on the asyncio event loop; `ApiConcurrencyMiddleware` (`MAX_CONCURRENT_API_JOBS=1`, `MAX_QUEUED_API_JOBS=2`, `API_QUEUE_TIMEOUT_SEC=60`) serializes heavy `/api/` routes per container in strict FIFO order without reading multipart bodies until admitted. Ingress is 8, not 32: Cloud Run autoscales on ingress utilization, so a high cap would pin every job to one instance and defeat scale-out, while 8 already covers a browser's ~6 parallel connections to one origin. Excess or timed-out requests fail fast with `503` + `Retry-After: 5` (well below the 900 s Cloud Run timeout) so a long OCR/`soffice` job cannot head-of-line-block a container's ingress slots. Admitted jobs run in a shielded task so an ASGI disconnect/cancellation does not release the slot until the sync threadpool worker and its subprocess exit, and the gate initializes lazily per event loop (no import-time loop binding). |
+| Concurrency | 8 (ingress) / heavy: 1 active + 2 queued; light: 2 active + 4 queued (`/api/`) | Cloud Run ingress concurrency lets static assets, RSC payloads, and `/health` stream concurrently on the asyncio event loop; `ApiConcurrencyMiddleware` splits `POST /api/*` routes via an explicit registry (`API_ROUTE_LANES`) into a **heavy** lane (`MAX_CONCURRENT_HEAVY_JOBS=1`, `MAX_QUEUED_HEAVY_JOBS=2`, `API_QUEUE_TIMEOUT_SEC=60`) that serializes subprocess/worker jobs (`soffice`, `ocrmypdf`, Ghostscript, WeasyPrint, and any unclassified path by default) and a **light** lane (`MAX_CONCURRENT_LIGHT_JOBS=2`, `MAX_QUEUED_LIGHT_JOBS=4`, `API_LIGHT_QUEUE_TIMEOUT_SEC=15`) that uses both vCPUs for low-memory in-process PDF/image routes without reading multipart bodies until admitted. Each request releases its lane slot once `http.response.start` is observed so slow client downloads do not hold compute capacity while `_GuaranteedBackgroundStreamingResponse` still cleans up `/tmp` artifacts after streaming ends. Ingress is 8, not 32: Cloud Run autoscales on ingress utilization, so a high cap would pin every job to one instance and defeat scale-out, while 8 already covers a browser's ~6 parallel connections to one origin and caps concurrent in-memory `/tmp` artifacts. Excess or timed-out requests fail fast per lane with `503` + `Retry-After: 5` (well below the 900 s Cloud Run timeout). Before `http.response.start`, admitted jobs run in a shielded task so an ASGI disconnect/cancellation does not release the slot until the sync threadpool worker and its subprocess exit, and the gates initialize lazily per event loop (no import-time loop binding). |
 | Timeout | 900 s | Must exceed `SUBPROCESS_TIMEOUT` (600 s); the worker-backed tools have their own 60 s budget |
 | min-instances | 0 | Accepted trade: 5–10 s cold start versus an always-on bill |
 | max-instances | 2 | Caps both spend and abuse |

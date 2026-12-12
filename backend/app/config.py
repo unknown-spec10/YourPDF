@@ -1,4 +1,4 @@
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,12 +21,27 @@ class Settings(BaseSettings):
     # Custom workflows chain several tasks; the worker runner kills the whole chain at this
     # deadline and answers 504. 0 falls back to HEAVY_TASK_TIMEOUT_SEC.
     workflow_timeout_sec: int = Field(60, validation_alias="WORKFLOW_TIMEOUT_SEC")
-    # In-process cap on concurrent /api/ requests per container. Cloud Run ingress concurrency
-    # is raised so static assets and /health stream in parallel while heavy document jobs stay
-    # serialized inside the process with a bounded, timed FIFO queue (503 + Retry-After).
-    max_concurrent_api_jobs: int = Field(1, ge=1, validation_alias="MAX_CONCURRENT_API_JOBS")
-    max_queued_api_jobs: int = Field(2, ge=0, validation_alias="MAX_QUEUED_API_JOBS")
+    # In-process two-lane concurrency caps on /api/ requests per container. Cloud Run ingress
+    # concurrency is raised to 8 so static assets and /health stream in parallel while heavy
+    # subprocess/worker jobs stay serialized at 1 active job and lightweight in-process routes
+    # utilize both vCPUs (2 active jobs), each behind its own bounded, timed FIFO queue
+    # (503 + Retry-After).
+    max_concurrent_heavy_jobs: int = Field(
+        1,
+        ge=1,
+        validation_alias=AliasChoices("MAX_CONCURRENT_HEAVY_JOBS", "MAX_CONCURRENT_API_JOBS"),
+    )
+    max_queued_heavy_jobs: int = Field(
+        2,
+        ge=0,
+        validation_alias=AliasChoices("MAX_QUEUED_HEAVY_JOBS", "MAX_QUEUED_API_JOBS"),
+    )
     api_queue_timeout_sec: float = Field(60.0, gt=0, validation_alias="API_QUEUE_TIMEOUT_SEC")
+    max_concurrent_light_jobs: int = Field(2, ge=1, validation_alias="MAX_CONCURRENT_LIGHT_JOBS")
+    max_queued_light_jobs: int = Field(4, ge=0, validation_alias="MAX_QUEUED_LIGHT_JOBS")
+    api_light_queue_timeout_sec: float = Field(
+        15.0, gt=0, validation_alias="API_LIGHT_QUEUE_TIMEOUT_SEC"
+    )
     api_retry_after_sec: int = Field(5, ge=1, validation_alias="API_RETRY_AFTER_SEC")
     # Bounded LRU pool of warm per-module Python workers. Keeps heavy native stacks
     # (PyMuPDF, WeasyPrint, OpenCV, NumPy) warm across requests without leaking them into
@@ -42,6 +57,14 @@ class Settings(BaseSettings):
     # comma-separated list of IP addresses, CIDR ranges, or "*" (for managed platforms like
     # Cloud Run where every request arrives through the platform load balancer).
     trusted_proxies: str = Field("", validation_alias="TRUSTED_PROXIES")
+
+    @property
+    def max_concurrent_api_jobs(self) -> int:
+        return self.max_concurrent_heavy_jobs
+
+    @property
+    def max_queued_api_jobs(self) -> int:
+        return self.max_queued_heavy_jobs
 
     @property
     def cors_origins_list(self) -> list[str]:

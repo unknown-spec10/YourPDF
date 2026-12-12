@@ -662,7 +662,523 @@ def test_middleware_reusable_across_multiple_event_loops():
 def test_fastapi_app_registers_api_concurrency_middleware():
     assert settings.max_concurrent_api_jobs == 1
     assert settings.max_queued_api_jobs == 2
+    assert settings.max_concurrent_heavy_jobs == 1
+    assert settings.max_queued_heavy_jobs == 2
     assert settings.api_queue_timeout_sec == 60.0
+    assert settings.max_concurrent_light_jobs == 2
+    assert settings.max_queued_light_jobs == 4
+    assert settings.api_light_queue_timeout_sec == 15.0
     assert settings.api_retry_after_sec == 5
     middleware_classes = [m.cls for m in fastapi_app.user_middleware]
     assert ApiConcurrencyMiddleware in middleware_classes
+
+
+def test_route_classification_supports_legacy_and_v1_prefixes_and_fails_safe_heavy():
+    from app.middleware import LANE_HEAVY, LANE_LIGHT, classify_api_lane
+
+    assert classify_api_lane("/api/v1/ocr") == LANE_HEAVY
+    assert classify_api_lane("/api/ocr") == LANE_HEAVY
+    assert classify_api_lane("/api/v1/compress/") == LANE_HEAVY
+    assert classify_api_lane("/api/v1/office/docx-to-images") == LANE_HEAVY
+    assert classify_api_lane("/api/office/merge-pptx") == LANE_HEAVY
+    assert classify_api_lane("/api/v1/compare/visual") == LANE_HEAVY
+    assert classify_api_lane("/api/v1/redact/apply") == LANE_HEAVY
+    assert classify_api_lane("/api/v1/workflow/run") == LANE_HEAVY
+
+    assert classify_api_lane("/api/v1/pdf-info") == LANE_LIGHT
+    assert classify_api_lane("/api/pdf-info") == LANE_LIGHT
+    assert classify_api_lane("/api/v1/rotate/") == LANE_LIGHT
+    assert classify_api_lane("/api/v1/protect") == LANE_LIGHT
+    assert classify_api_lane("/api/v1/image/compress") == LANE_LIGHT
+    assert classify_api_lane("/api/image/watermark") == LANE_LIGHT
+
+    # Unclassified POST /api/* routes must default to heavy so new endpoints fail safe on memory.
+    assert classify_api_lane("/api/v1/unknown-new-endpoint") == LANE_HEAVY
+    assert classify_api_lane("/api/unknown-new-endpoint") == LANE_HEAVY
+
+
+def test_light_requests_do_not_block_behind_running_heavy_ocr_job():
+    """Concurrent /api/v1/pdf-info and /api/v1/protect run immediately while /api/v1/ocr is active."""
+
+    async def scenario() -> None:
+        ocr_entered = asyncio.Event()
+        release_ocr = asyncio.Event()
+
+        async def ocr(request):
+            ocr_entered.set()
+            await release_ocr.wait()
+            return PlainTextResponse("ocr-done")
+
+        async def pdf_info(request):
+            return PlainTextResponse("info-ok")
+
+        async def protect(request):
+            return PlainTextResponse("protect-ok")
+
+        inner = Starlette(
+            routes=[
+                Route("/api/v1/ocr", ocr, methods=["POST"]),
+                Route("/api/v1/pdf-info", pdf_info, methods=["POST"]),
+                Route("/api/v1/protect", protect, methods=["POST"]),
+            ]
+        )
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=2,
+            max_concurrent_light=2,
+            max_queued_light=4,
+        )
+
+        transport = httpx.ASGITransport(app=wrapped)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            ocr_task = asyncio.create_task(client.post("/api/v1/ocr"))
+            await asyncio.wait_for(ocr_entered.wait(), timeout=2.0)
+
+            info_resp, protect_resp = await asyncio.wait_for(
+                asyncio.gather(
+                    client.post("/api/v1/pdf-info"),
+                    client.post("/api/v1/protect"),
+                ),
+                timeout=1.0,
+            )
+            assert info_resp.status_code == 200
+            assert info_resp.text == "info-ok"
+            assert protect_resp.status_code == 200
+            assert protect_resp.text == "protect-ok"
+            assert not ocr_task.done()
+
+            release_ocr.set()
+            ocr_resp = await asyncio.wait_for(ocr_task, timeout=2.0)
+            assert ocr_resp.status_code == 200
+            assert ocr_resp.text == "ocr-done"
+
+    asyncio.run(scenario())
+
+
+def test_four_request_light_batch_all_succeed_with_peak_concurrency_two():
+    """3 /api/v1/rotate requests plus 1 /api/v1/pdf-info all return 200 with peak active == 2."""
+
+    async def scenario() -> None:
+        active = 0
+        peak_active = 0
+        both_running = asyncio.Event()
+
+        async def light_work(request):
+            nonlocal active, peak_active
+            active += 1
+            peak_active = max(peak_active, active)
+            if active >= 2:
+                both_running.set()
+            try:
+                await asyncio.sleep(0.06)
+                return PlainTextResponse(request.url.path)
+            finally:
+                active -= 1
+
+        inner = Starlette(
+            routes=[
+                Route("/api/v1/rotate", light_work, methods=["POST"]),
+                Route("/api/v1/pdf-info", light_work, methods=["POST"]),
+            ]
+        )
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=2,
+            max_concurrent_light=2,
+            max_queued_light=4,
+            light_acquire_timeout_sec=5.0,
+        )
+
+        transport = httpx.ASGITransport(app=wrapped)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            responses = await asyncio.wait_for(
+                asyncio.gather(
+                    client.post("/api/v1/rotate"),
+                    client.post("/api/v1/rotate"),
+                    client.post("/api/v1/rotate"),
+                    client.post("/api/v1/pdf-info"),
+                ),
+                timeout=3.0,
+            )
+            assert [r.status_code for r in responses] == [200, 200, 200, 200]
+            assert both_running.is_set()
+            assert peak_active == 2
+
+    asyncio.run(scenario())
+
+
+def test_heavy_routes_remain_serialized_at_max_active_one():
+    """2 concurrent /api/v1/ocr or /api/v1/office/docx-to-images requests execute with max_active == 1."""
+
+    async def scenario(path: str) -> None:
+        first_entered = asyncio.Event()
+        active = 0
+        max_active = 0
+
+        async def heavy(request):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            first_entered.set()
+            try:
+                await asyncio.sleep(0.08)
+                return PlainTextResponse("heavy-ok")
+            finally:
+                active -= 1
+
+        inner = Starlette(routes=[Route(path, heavy, methods=["POST"])])
+        wrapped = ApiConcurrencyMiddleware(inner)
+
+        transport = httpx.ASGITransport(app=wrapped)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            req1 = asyncio.create_task(client.post(path))
+            await asyncio.wait_for(first_entered.wait(), timeout=2.0)
+            req2 = asyncio.create_task(client.post(path))
+            r1, r2 = await asyncio.wait_for(asyncio.gather(req1, req2), timeout=3.0)
+
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+        assert max_active == 1
+
+    asyncio.run(scenario("/api/v1/ocr"))
+    asyncio.run(scenario("/api/v1/office/docx-to-images"))
+
+
+def test_slot_releases_at_http_response_start_before_download_streaming_finishes():
+    """A slow /api/v1/compress download releases its heavy slot as soon as response headers start."""
+
+    async def scenario() -> None:
+        stream_started = asyncio.Event()
+        finish_stream = asyncio.Event()
+        second_heavy_started = asyncio.Event()
+
+        async def slow_chunks():
+            yield b"chunk-1-"
+            stream_started.set()
+            await finish_stream.wait()
+            yield b"chunk-2"
+
+        async def compress(request):
+            if request.query_params.get("slow") == "1":
+                return StreamingResponse(slow_chunks(), media_type="application/pdf")
+            second_heavy_started.set()
+            return PlainTextResponse("second-heavy-ok")
+
+        async def pdf_info(request):
+            return PlainTextResponse("info-ok")
+
+        inner = Starlette(
+            routes=[
+                Route("/api/v1/compress", compress, methods=["POST"]),
+                Route("/api/v1/pdf-info", pdf_info, methods=["POST"]),
+            ]
+        )
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=0,
+            max_concurrent_light=2,
+            max_queued_light=4,
+        )
+
+        # Drive the slow streaming request via raw ASGI so we control when streaming finishes.
+        slow_chunks_received: list[bytes] = []
+        slow_headers: dict[bytes, bytes] = {}
+        slow_status: int | None = None
+
+        async def run_slow_compress() -> None:
+            async def receive():
+                await asyncio.sleep(10)
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                nonlocal slow_status
+                if message["type"] == "http.response.start":
+                    slow_status = int(message["status"])
+                    for k, v in message.get("headers") or []:
+                        slow_headers[k.lower()] = v
+                elif message["type"] == "http.response.body":
+                    if message.get("body"):
+                        slow_chunks_received.append(message["body"])
+
+            scope = _http_scope("/api/v1/compress", "POST")
+            scope["query_string"] = b"slow=1"
+            await wrapped(scope, receive, send)
+
+        slow_task = asyncio.create_task(run_slow_compress())
+        await asyncio.wait_for(stream_started.wait(), timeout=2.0)
+
+        # While slow_compress is STILL streaming its body (finish_stream not set), both a second
+        # heavy /api/v1/compress (with max_queued_heavy=0!) and /api/v1/pdf-info must succeed
+        # immediately without blocking or returning 503.
+        transport = httpx.ASGITransport(app=wrapped)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            r_heavy2, r_info = await asyncio.wait_for(
+                asyncio.gather(
+                    client.post("/api/v1/compress"),
+                    client.post("/api/v1/pdf-info"),
+                ),
+                timeout=1.0,
+            )
+            assert r_heavy2.status_code == 200
+            assert r_heavy2.text == "second-heavy-ok"
+            assert second_heavy_started.is_set()
+            assert r_info.status_code == 200
+            assert r_info.text == "info-ok"
+            assert not slow_task.done()
+
+        finish_stream.set()
+        await asyncio.wait_for(slow_task, timeout=2.0)
+        assert slow_status == 200
+        assert b"content-length" not in slow_headers
+        assert b"".join(slow_chunks_received) == b"chunk-1-chunk-2"
+        assert wrapped._heavy_gate is not None
+        assert wrapped._heavy_gate.active == 0
+
+    asyncio.run(scenario())
+
+
+def test_per_lane_503_rejections_log_lane_name(caplog):
+    """Per-lane queue_full and queue_timeout rejections return 503 + Retry-After and log lane."""
+    import logging
+
+    async def scenario() -> None:
+        light_entered = asyncio.Event()
+        release_light = asyncio.Event()
+
+        async def slow_light(request):
+            light_entered.set()
+            await release_light.wait()
+            return PlainTextResponse("ok")
+
+        inner = Starlette(routes=[Route("/api/v1/rotate", slow_light, methods=["POST"])])
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_light=1,
+            max_queued_light=1,
+            light_acquire_timeout_sec=0.1,
+            retry_after_sec=5,
+        )
+
+        transport = httpx.ASGITransport(app=wrapped)
+        with caplog.at_level(logging.WARNING, logger="yourpdf.concurrency"):
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                t1 = asyncio.create_task(client.post("/api/v1/rotate"))
+                await asyncio.wait_for(light_entered.wait(), timeout=2.0)
+
+                # t2 occupies the single light queue slot and will time out after 0.1s.
+                t2 = asyncio.create_task(client.post("/api/v1/rotate"))
+                await asyncio.sleep(0.02)
+
+                # t3 hits queue_full immediately on the light lane.
+                r3 = await asyncio.wait_for(client.post("/api/v1/rotate"), timeout=1.0)
+                assert r3.status_code == 503
+                assert r3.headers["retry-after"] == "5"
+
+                # t2 hits queue_timeout on the light lane.
+                r2 = await asyncio.wait_for(t2, timeout=1.0)
+                assert r2.status_code == 503
+                assert r2.headers["retry-after"] == "5"
+
+                release_light.set()
+                r1 = await asyncio.wait_for(t1, timeout=2.0)
+                assert r1.status_code == 200
+
+        messages = [rec.getMessage() for rec in caplog.records]
+        assert any("lane=light" in m and "reason=queue_full" in m for m in messages)
+        assert any("lane=light" in m and "reason=queue_timeout" in m for m in messages)
+
+    asyncio.run(scenario())
+
+
+def test_disconnect_during_streaming_response_does_not_leak_slots_or_tmp_files(tmp_path):
+    """Cancelling during StreamingResponse cleans up /tmp files and leaves lane slot count at 0."""
+    from app.http_io import file_response
+    from app.tasks.common import FileArtifact
+
+    async def scenario() -> None:
+        artifact_file = tmp_path / "stream_disconnect.pdf"
+        artifact_file.write_bytes(b"%PDF-1.4\n" + b"x" * (256 * 1024))
+        first_chunk_sent = asyncio.Event()
+        allow_next_chunk = asyncio.Event()
+
+        async def stream_file(request):
+            artifact = FileArtifact(
+                path=str(artifact_file),
+                download_name="compressed_doc.pdf",
+                cleanup_paths=(str(artifact_file),),
+            )
+            return file_response(artifact)
+
+        inner = Starlette(routes=[Route("/api/v1/compress", stream_file, methods=["POST"])])
+        wrapped = ApiConcurrencyMiddleware(inner, max_concurrent_heavy=1, max_queued_heavy=0)
+
+        async def invoke_and_stall():
+            async def receive():
+                await asyncio.sleep(10)
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                if message["type"] == "http.response.body" and message.get("body"):
+                    first_chunk_sent.set()
+                    await allow_next_chunk.wait()
+
+            await wrapped(_http_scope("/api/v1/compress", "POST"), receive, send)
+
+        req_task = asyncio.create_task(invoke_and_stall())
+        await asyncio.wait_for(first_chunk_sent.wait(), timeout=2.0)
+
+        # Slot is already released at http.response.start, while the temp file is still being read.
+        assert wrapped._heavy_gate is not None
+        assert wrapped._heavy_gate.active == 0
+        assert artifact_file.exists()
+
+        # Simulate client disconnect mid-stream.
+        req_task.cancel()
+        try:
+            await req_task
+        except asyncio.CancelledError:
+            pass
+
+        # Allow inner task cancellation + background cleanup to settle.
+        for _ in range(50):
+            if not artifact_file.exists() and not wrapped._heavy_gate.background_tasks:
+                break
+            await asyncio.sleep(0.01)
+
+        assert not artifact_file.exists(), "Temp file leaked after streaming disconnect"
+        assert wrapped._heavy_gate.active == 0
+        assert not wrapped._heavy_gate.background_tasks
+
+    asyncio.run(scenario())
+
+
+def test_concurrent_heavy_light_and_streaming_downloads_stay_within_memory_budget(tmp_path):
+    """1 heavy job + 2 light jobs + 2 active streaming downloads stay well below 3.2 GiB with zero temp leaks."""
+    import resource
+
+    from app.http_io import file_response
+    from app.tasks.common import FileArtifact
+
+    async def scenario() -> None:
+        stream1_started = asyncio.Event()
+        stream2_started = asyncio.Event()
+        release_streams = asyncio.Event()
+        heavy_entered = asyncio.Event()
+        release_heavy = asyncio.Event()
+        light_active = 0
+        peak_light = 0
+
+        stream_files = []
+        for idx in range(2):
+            p = tmp_path / f"stream_{idx}.pdf"
+            p.write_bytes(b"%PDF-1.4\n" + b"A" * (512 * 1024))
+            stream_files.append(p)
+
+        async def compress(request):
+            mode = request.query_params.get("mode", "heavy")
+            if mode.startswith("stream"):
+                idx = int(mode[-1])
+                p = stream_files[idx]
+                return file_response(
+                    FileArtifact(
+                        path=str(p),
+                        download_name=f"compressed_{idx}.pdf",
+                        cleanup_paths=(str(p),),
+                    )
+                )
+            heavy_entered.set()
+            await release_heavy.wait()
+            return PlainTextResponse("heavy-done")
+
+        async def light(request):
+            nonlocal light_active, peak_light
+            light_active += 1
+            peak_light = max(peak_light, light_active)
+            try:
+                await asyncio.sleep(0.05)
+                return PlainTextResponse("light-done")
+            finally:
+                light_active -= 1
+
+        inner = Starlette(
+            routes=[
+                Route("/api/v1/compress", compress, methods=["POST"]),
+                Route("/api/v1/rotate", light, methods=["POST"]),
+                Route("/api/v1/pdf-info", light, methods=["POST"]),
+            ]
+        )
+        wrapped = ApiConcurrencyMiddleware(inner)
+
+        async def drive_stream(idx: int, started_ev: asyncio.Event) -> int:
+            total_bytes = 0
+
+            async def receive():
+                await asyncio.sleep(10)
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                nonlocal total_bytes
+                if message["type"] == "http.response.body":
+                    chunk = message.get("body") or b""
+                    if chunk and not started_ev.is_set():
+                        started_ev.set()
+                        await release_streams.wait()
+                    total_bytes += len(chunk)
+
+            scope = _http_scope("/api/v1/compress", "POST")
+            scope["query_string"] = f"mode=stream{idx}".encode("ascii")
+            await wrapped(scope, receive, send)
+            return total_bytes
+
+        # Start 2 streaming downloads first; each releases its heavy slot at http.response.start.
+        s1 = asyncio.create_task(drive_stream(0, stream1_started))
+        await asyncio.wait_for(stream1_started.wait(), timeout=2.0)
+        s2 = asyncio.create_task(drive_stream(1, stream2_started))
+        await asyncio.wait_for(stream2_started.wait(), timeout=2.0)
+
+        transport = httpx.ASGITransport(app=wrapped)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            # Start 1 active heavy job while both downloads are still streaming.
+            heavy_task = asyncio.create_task(client.post("/api/v1/compress"))
+            await asyncio.wait_for(heavy_entered.wait(), timeout=2.0)
+
+            # Run 2 concurrent light jobs alongside the heavy job and 2 active downloads.
+            l1, l2 = await asyncio.wait_for(
+                asyncio.gather(
+                    client.post("/api/v1/rotate"),
+                    client.post("/api/v1/pdf-info"),
+                ),
+                timeout=2.0,
+            )
+            assert l1.status_code == 200
+            assert l2.status_code == 200
+            assert peak_light == 2
+
+            # Measure peak RSS + /tmp artifact bytes while all 5 are active.
+            rss_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            tmp_bytes = sum(f.stat().st_size for f in tmp_path.rglob("*") if f.is_file())
+            total_bytes = rss_kb * 1024 + tmp_bytes
+            assert total_bytes < int(3.2 * 1024 * 1024 * 1024), (
+                f"Peak RSS + tmp ({total_bytes} B) exceeded 3.2 GiB budget"
+            )
+
+            release_heavy.set()
+            release_streams.set()
+            heavy_resp = await asyncio.wait_for(heavy_task, timeout=2.0)
+            b1, b2 = await asyncio.wait_for(asyncio.gather(s1, s2), timeout=2.0)
+            assert heavy_resp.status_code == 200
+            assert b1 > 512 * 1024
+            assert b2 > 512 * 1024
+
+        # Zero leaked temp files and zero leaked slots.
+        remaining = list(tmp_path.rglob("*"))
+        assert remaining == [], f"Leaked temp files: {remaining}"
+        assert wrapped._heavy_gate is not None and wrapped._heavy_gate.active == 0
+        assert wrapped._light_gate is not None and wrapped._light_gate.active == 0
+
+    asyncio.run(scenario())

@@ -4,8 +4,6 @@ import { describe, expect, it, vi } from 'vitest'
 import ToolsPage from '@/app/tools/page'
 import { PDF_TOOLS, TOOL_COUNT } from '@/lib/tools'
 
-const linkPrefetchByHref = new Map<string, boolean | undefined>()
-
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() }),
 }))
@@ -20,14 +18,12 @@ vi.mock('next/link', () => ({
     href: string
     prefetch?: boolean
     children: React.ReactNode
-  } & React.AnchorHTMLAttributes<HTMLAnchorElement>) => {
-    linkPrefetchByHref.set(href, prefetch)
-    return (
-      <a href={href} data-prefetch={String(prefetch)} {...rest}>
-        {children}
-      </a>
-    )
-  },
+    [key: string]: unknown
+  }) => (
+    <a href={href} data-prefetch={String(prefetch)} {...rest}>
+      {children}
+    </a>
+  ),
 }))
 
 vi.mock('framer-motion', () => ({
@@ -70,13 +66,13 @@ describe('ToolsPage', () => {
     expect(within(securitySection).getAllByRole('link')).toHaveLength(securityCount)
   })
 
-  it('preserves the route prefetch cap so /compare is not prefetched on initial render', () => {
-    linkPrefetchByHref.clear()
+  it('disables eager prefetching on all tool card links', () => {
     render(<ToolsPage />)
-
-    const prefetched = Array.from(linkPrefetchByHref.entries()).filter(([, val]) => val === true)
-    expect(prefetched).toHaveLength(8)
-    expect(linkPrefetchByHref.get('/compare')).toBe(false)
+    const links = screen.getAllByRole('link')
+    expect(links.length).toBeGreaterThan(8)
+    for (const link of links) {
+      expect(link).toHaveAttribute('data-prefetch', 'false')
+    }
   })
 
   it('displays all 33 tools grouped by task section with suite badges when All tab is selected', () => {

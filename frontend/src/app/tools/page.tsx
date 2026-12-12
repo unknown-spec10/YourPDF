@@ -17,6 +17,7 @@ import {
   type Tool,
   type ToolSuite,
 } from '@/lib/tools'
+import { Tab, TabList, TabPanel, Tabs } from '@/components/ui/Tabs'
 import { ArrowRight, File, Image as ImageIcon, Presentation, Search, X } from 'lucide-react'
 
 type Category = 'all' | ToolSuite
@@ -82,27 +83,21 @@ export default function ToolsPage() {
     [isSearching, displayedTools],
   )
 
-  const sectionOffsets = useMemo(() => {
-    const offsets: number[] = []
-    let count = 0
-    for (const section of groupedSections) {
-      offsets.push(count)
-      count += section.tools.length
-    }
-    return offsets
-  }, [groupedSections])
+  const handleCategoryChange = (next: Category) => {
+    setActiveCategory(next)
+    if (query) setQuery('')
+  }
 
-  const renderToolCard = (tool: Tool, cardIndex: number) => {
+  const renderToolCard = (tool: Tool) => {
     const Icon = tool.icon
+    const CardHeading = isSearching ? 'h2' : 'h3'
     return (
       <motion.div key={tool.href} variants={ITEM_VARIANTS}>
         <Link
           href={tool.href}
-          // Prefetching every route chunk on viewport entry pulled megabytes of JS before a click.
-          // Cap to the first 8 cards; the rest load on click. /compare lives in the Security
-          // section (well past index 8), so this also keeps the pdf.js chunk off this page.
-          // prefetch={false} skips hover prefetching too.
-          prefetch={cardIndex < 8}
+          // Disable eager route prefetching on viewport entry so opening /tools/
+          // does not fire concurrent background requests; routes load on click.
+          prefetch={false}
           // Drop a file straight on the card: it is stashed in IndexedDB and picked up
           // by the destination page, so the user skips the empty upload state.
           onDragOver={(event) => {
@@ -129,14 +124,14 @@ export default function ToolsPage() {
               taller, which pushed the fourth row below the fold at 1440x900. */}
           <div className="flex items-center gap-2.5">
             <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150 tone-${tool.tone}`}>
-              <Icon className="h-[18px] w-[18px]" />
+              <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
             </div>
-            <h3 className="flex min-w-0 flex-1 items-center gap-1.5 text-[14px] font-semibold tracking-tight text-foreground">
+            <CardHeading className="flex min-w-0 flex-1 items-center gap-1.5 text-[14px] font-semibold tracking-tight text-foreground">
               <span className="truncate">{tool.name}</span>
               {!showSuiteBadge && (
-                <ArrowRight className="card-arrow h-3.5 w-3.5 shrink-0 -translate-x-1 text-accent opacity-0 transition-all duration-200 group-hover:translate-x-0 group-hover:opacity-100 motion-reduce:transition-none" />
+                <ArrowRight className="card-arrow h-3.5 w-3.5 shrink-0 -translate-x-1 text-accent opacity-0 transition-all duration-200 group-hover:translate-x-0 group-hover:opacity-100 motion-reduce:transition-none" aria-hidden="true" />
               )}
-            </h3>
+            </CardHeading>
             {showSuiteBadge && (
               <span className="shrink-0 rounded-full border border-border bg-surface-2 px-1.5 py-0.5 text-[10.5px] font-medium text-muted">
                 {SUITE_LABELS[tool.suite]}
@@ -158,138 +153,133 @@ export default function ToolsPage() {
       <h1 className="sr-only">Tools</h1>
 
       {/* Filters, left-aligned: tabs + search share one row from md up */}
-      <div className="mb-7 flex flex-col gap-3 md:flex-row md:items-center">
-        <div
-          className="flex gap-1 rounded-full border border-border bg-surface p-1 sm:w-fit"
-          role="tablist"
-          aria-label="Tool categories"
-        >
-          {CATEGORIES.map((cat) => {
-            const Icon = cat.icon
-            const isActive = activeCategory === cat.id
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => {
-                  setActiveCategory(cat.id)
-                  if (query) setQuery('')
-                }}
-                className={`relative flex flex-1 items-center justify-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer sm:flex-none ${
-                  isActive ? 'text-foreground' : 'text-muted hover:text-foreground'
-                }`}
-              >
-                {isActive && (
-                  <motion.div
-                    layoutId="activeCategoryPill"
-                    className="absolute inset-0 rounded-full bg-surface-2 ring-1 ring-border"
-                    transition={{ type: 'spring', stiffness: 400, damping: 34 }}
-                  />
-                )}
-                <span className="relative flex items-center gap-1.5">
-                  {Icon && <Icon className="h-3.5 w-3.5" />}
-                  {cat.label}
-                </span>
-              </button>
-            )
-          })}
-        </div>
+      <Tabs value={activeCategory} onValueChange={handleCategoryChange}>
+        <div className="mb-7 flex flex-col gap-3 md:flex-row md:items-center">
+          <TabList
+            className="flex gap-1 rounded-full border border-border bg-surface p-1 sm:w-fit"
+            aria-label="Tool categories"
+          >
+            {CATEGORIES.map((cat) => {
+              const Icon = cat.icon
+              const isActive = activeCategory === cat.id
+              return (
+                <Tab
+                  key={cat.id}
+                  value={cat.id}
+                  className={`relative flex flex-1 items-center justify-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer sm:flex-none ${
+                    isActive ? 'text-foreground' : 'text-muted hover:text-foreground'
+                  }`}
+                >
+                  {isActive && (
+                    <motion.div
+                      layoutId="activeCategoryPill"
+                      className="absolute inset-0 rounded-full bg-surface-2 ring-1 ring-border"
+                      transition={{ type: 'spring', stiffness: 400, damping: 34 }}
+                    />
+                  )}
+                  <span className="relative flex items-center gap-1.5">
+                    {Icon && <Icon className="h-3.5 w-3.5" aria-hidden="true" />}
+                    {cat.label}
+                  </span>
+                </Tab>
+              )
+            })}
+          </TabList>
 
-        <div className="relative w-full md:w-72 lg:w-80">
-          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-muted" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={`Search all ${TOOL_COUNT} tools...`}
-            aria-label="Search tools"
-            className="h-10 w-full rounded-full border border-border bg-surface pr-9 pl-10 text-[13px] text-foreground placeholder:text-muted/70 focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none focus-visible:outline-none [&::-webkit-search-cancel-button]:appearance-none"
-          />
-          {query.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              aria-label="Clear search"
-              className="absolute top-1/2 right-2.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Live count announcement for screen readers. */}
-      <p className="sr-only" role="status" aria-live="polite">
-        {isSearching
-          ? `${displayedTools.length} ${displayedTools.length === 1 ? 'tool' : 'tools'} matching “${trimmedQuery}” across all suites`
-          : activeCategory === 'all'
-            ? `${displayedTools.length} tools across all suites`
-            : `${displayedTools.length} ${CATEGORY_LABEL[activeCategory]} ${displayedTools.length === 1 ? 'tool' : 'tools'}`}
-      </p>
-
-      {/* Catalog Grid or Grouped Task Sections */}
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={isSearching ? 'search' : activeCategory}
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -8 }}
-          transition={{ duration: 0.2, ease: 'easeInOut' }}
-        >
-          {displayedTools.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-border bg-surface px-6 py-16 text-center">
-              <p className="text-[15px] font-semibold text-foreground">No tools found</p>
-              <p className="mx-auto mt-1 max-w-sm text-sm text-muted">
-                No tools match “{trimmedQuery}”. Try a different keyword or clear search to browse suites.
-              </p>
+          <div className="relative w-full md:w-72 lg:w-80">
+            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-muted" aria-hidden="true" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={`Search all ${TOOL_COUNT} tools...`}
+              aria-label="Search tools"
+              className="h-10 w-full rounded-full border border-input-border bg-surface pr-9 pl-10 text-[13px] text-foreground placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none focus-visible:outline-none [&::-webkit-search-cancel-button]:appearance-none"
+            />
+            {query.length > 0 && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
-                className="mt-5 inline-flex h-10 items-center rounded-lg border border-border bg-background px-4 text-sm font-semibold text-foreground transition-colors hover:bg-surface-2 cursor-pointer"
+                aria-label="Clear search"
+                className="absolute top-1/2 right-2.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
               >
-                Clear search
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
-            </div>
-          ) : isSearching ? (
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {displayedTools.map((tool, index) => renderToolCard(tool, index))}
-            </div>
-          ) : (
-            <div className="space-y-7">
-              {groupedSections.map((section, sectionIdx) => (
-                <section
-                  key={section.tone}
-                  aria-labelledby={`tools-section-${section.tone}`}
-                >
-                  <div className="mb-3 flex items-baseline gap-2">
-                    <h2
-                      id={`tools-section-${section.tone}`}
-                      className="text-[14px] font-semibold tracking-tight text-foreground"
-                    >
-                      {section.label}
-                    </h2>
-                    <span className="text-[12px] font-medium text-muted">
-                      {section.tools.length}
-                    </span>
-                  </div>
-                  <motion.div
-                    variants={CONTAINER_VARIANTS}
-                    initial="hidden"
-                    animate="show"
-                    className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+            )}
+          </div>
+        </div>
+
+        {/* Catalog Grid or Grouped Task Sections */}
+        <TabPanel value={activeCategory} className="focus:outline-none">
+          {/* Live count announcement for screen readers. */}
+          <p className="sr-only" role="status" aria-live="polite">
+            {isSearching
+              ? `${displayedTools.length} ${displayedTools.length === 1 ? 'tool' : 'tools'} matching “${trimmedQuery}” across all suites`
+              : activeCategory === 'all'
+                ? `${displayedTools.length} tools across all suites`
+                : `${displayedTools.length} ${CATEGORY_LABEL[activeCategory]} ${displayedTools.length === 1 ? 'tool' : 'tools'}`}
+          </p>
+
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={isSearching ? 'search' : activeCategory}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2, ease: 'easeInOut' }}
+            >
+              {displayedTools.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-border bg-surface px-6 py-16 text-center">
+                  <p className="text-[15px] font-semibold text-foreground">No tools found</p>
+                  <p className="mx-auto mt-1 max-w-sm text-sm text-muted">
+                    No tools match “{trimmedQuery}”. Try a different keyword or clear search to browse suites.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    className="mt-5 inline-flex h-10 items-center rounded-lg border border-border bg-background px-4 text-sm font-semibold text-foreground transition-colors hover:bg-surface-2 cursor-pointer"
                   >
-                    {section.tools.map((tool, itemIdx) =>
-                      renderToolCard(tool, sectionOffsets[sectionIdx] + itemIdx),
-                    )}
-                  </motion.div>
-                </section>
-              ))}
-            </div>
-          )}
-        </motion.div>
-      </AnimatePresence>
+                    Clear search
+                  </button>
+                </div>
+              ) : isSearching ? (
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {displayedTools.map((tool) => renderToolCard(tool))}
+                </div>
+              ) : (
+                <div className="space-y-7">
+                  {groupedSections.map((section) => (
+                    <section
+                      key={section.tone}
+                      aria-labelledby={`tools-section-${section.tone}`}
+                    >
+                      <div className="mb-3 flex items-baseline gap-2">
+                        <h2
+                          id={`tools-section-${section.tone}`}
+                          className="text-[14px] font-semibold tracking-tight text-foreground"
+                        >
+                          {section.label}
+                        </h2>
+                        <span className="text-[12px] font-medium text-muted">
+                          {section.tools.length}
+                        </span>
+                      </div>
+                      <motion.div
+                        variants={CONTAINER_VARIANTS}
+                        initial="hidden"
+                        animate="show"
+                        className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+                      >
+                        {section.tools.map((tool) => renderToolCard(tool))}
+                      </motion.div>
+                    </section>
+                  ))}
+                </div>
+              )}
+            </motion.div>
+          </AnimatePresence>
+        </TabPanel>
+      </Tabs>
     </div>
   )
 }

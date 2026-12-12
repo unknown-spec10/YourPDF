@@ -82,16 +82,41 @@ def test_other_endpoints_do_not_consume_the_unlock_window(client: TestClient):
 def test_expired_windows_are_dropped_above_the_cap(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(rate_limit.time, "monotonic", lambda: now[0])
-    for index in range(1025):
+    for index in range(rate_limit.MAX_KEYS):
         rate_limit.record_failure(f"client-{index}")
-    assert len(rate_limit._failures) > 1024
+    assert len(rate_limit._failures) == rate_limit.MAX_KEYS
     now[0] += rate_limit.WINDOW_SECONDS + 1
     rate_limit.record_failure("fresh")
-    assert len(rate_limit._failures) <= 1024
+    assert list(rate_limit._failures.keys()) == ["fresh"]
 
 
-def test_forwarded_for_uses_the_rightmost_entry():
-    """The leftmost X-Forwarded-For entries are client-supplied and must not pick the key."""
+def test_active_keys_are_bounded_by_max_keys(monkeypatch):
+    """Non-expired keys within the window must still obey MAX_KEYS via oldest-key eviction."""
+    now = [1000.0]
+    monkeypatch.setattr(rate_limit.time, "monotonic", lambda: now[0])
+    for index in range(rate_limit.MAX_KEYS + 50):
+        rate_limit.record_failure(f"client-{index}")
+        assert len(rate_limit._failures) <= rate_limit.MAX_KEYS
+    assert len(rate_limit._failures) == rate_limit.MAX_KEYS
+    assert "client-0" not in rate_limit._failures
+    assert "client-49" not in rate_limit._failures
+    assert f"client-{rate_limit.MAX_KEYS + 49}" in rate_limit._failures
+
+
+def test_forwarded_for_is_ignored_by_default(monkeypatch):
+    """Without TRUSTED_PROXIES, X-Forwarded-For is ignored and the direct peer IP is used."""
+    monkeypatch.setattr(rate_limit.settings, "trusted_proxies", "")
+
+    class Request:
+        headers = {"x-forwarded-for": "6.6.6.6, 203.0.113.9"}
+        client = type("Client", (), {"host": "10.0.0.1"})()
+
+    assert rate_limit.client_key(Request()) == "10.0.0.1"
+
+
+def test_forwarded_for_uses_the_rightmost_entry(monkeypatch):
+    """When the peer is a trusted proxy, the rightmost X-Forwarded-For entry is used."""
+    monkeypatch.setattr(rate_limit.settings, "trusted_proxies", "10.0.0.0/8")
 
     class Request:
         headers = {"x-forwarded-for": "6.6.6.6, 203.0.113.9"}
@@ -100,7 +125,85 @@ def test_forwarded_for_uses_the_rightmost_entry():
     assert rate_limit.client_key(Request()) == "203.0.113.9"
 
 
-def test_keys_are_independent(client: TestClient):
+def test_forwarded_for_ignores_untrusted_peer_even_when_proxies_configured(monkeypatch):
+    monkeypatch.setattr(rate_limit.settings, "trusted_proxies", "10.0.0.0/8, invalid-cidr")
+
+    class Request:
+        headers = {"x-forwarded-for": "203.0.113.9"}
+        client = type("Client", (), {"host": "198.51.100.4"})()
+
+    assert rate_limit.client_key(Request()) == "198.51.100.4"
+
+
+def test_forwarded_for_falls_back_when_rightmost_entry_is_empty(monkeypatch):
+    monkeypatch.setattr(rate_limit.settings, "trusted_proxies", "*")
+
+    class Request:
+        headers = {"x-forwarded-for": "203.0.113.9,   "}
+        client = type("Client", (), {"host": "10.0.0.1"})()
+
+    assert rate_limit.client_key(Request()) == "10.0.0.1"
+
+
+@pytest.mark.parametrize(
+    ("trusted_proxies", "peer_host"),
+    [
+        # IPv4 peer against an IPv6-only trust list must simply not match (and never raise).
+        ("2001:db8::/32", "192.0.2.1"),
+        # IPv6 peer against an IPv4-only trust list.
+        ("192.0.2.0/24", "2001:db8::1"),
+        # Mixed list where only the same-family entry could match, and it doesn't.
+        ("2001:db8::/32, 198.51.100.0/24", "192.0.2.1"),
+    ],
+)
+def test_mixed_ip_family_trusted_proxies_never_match_or_raise(monkeypatch, trusted_proxies, peer_host):
+    monkeypatch.setattr(rate_limit.settings, "trusted_proxies", trusted_proxies)
+
+    class Request:
+        headers = {"x-forwarded-for": "203.0.113.9"}
+        client = type("Client", (), {"host": peer_host})()
+
+    assert rate_limit.client_key(Request()) == peer_host
+
+
+def test_concurrent_record_failure_is_thread_safe(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(rate_limit.time, "monotonic", lambda: 1000.0)
+
+    def hammer():
+        for _ in range(100):
+            rate_limit.record_failure("shared-key")
+
+    threads = [threading.Thread(target=hammer) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(rate_limit._failures["shared-key"]) == 800
+    assert rate_limit.is_limited("shared-key") is True
+
+
+def test_client_key_handles_missing_client(monkeypatch):
+    monkeypatch.setattr(rate_limit.settings, "trusted_proxies", "")
+
+    class Request:
+        headers = {"x-forwarded-for": "203.0.113.9"}
+        client = None
+
+    assert rate_limit.client_key(Request()) == "unknown"
+
+
+def test_direct_client_cannot_bypass_limit_with_spoofed_xff(client: TestClient, monkeypatch):
+    monkeypatch.setattr(rate_limit.settings, "trusted_proxies", "")
+    for i in range(rate_limit.MAX_FAILURES):
+        assert _attempt(client, headers={"X-Forwarded-For": f"203.0.113.{i + 1}"}).status_code == 400
+    assert _attempt(client, headers={"X-Forwarded-For": "203.0.113.99"}).status_code == 429
+
+
+def test_keys_are_independent(client: TestClient, monkeypatch):
+    monkeypatch.setattr(rate_limit.settings, "trusted_proxies", "*")
     for _ in range(rate_limit.MAX_FAILURES):
         _attempt(client, headers={"X-Forwarded-For": "203.0.113.9"})
     assert _attempt(client, headers={"X-Forwarded-For": "203.0.113.9"}).status_code == 429

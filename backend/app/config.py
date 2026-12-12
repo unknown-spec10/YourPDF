@@ -23,6 +23,11 @@ class Settings(BaseSettings):
     # Persistent rotating log. Empty means <tmp>/yourpdf.log; the stream handler always stays
     # on so Cloud Run still collects stdout.
     log_file: str = Field("", validation_alias="LOG_FILE")
+    # Reverse proxies trusted to append X-Forwarded-For (used by the /unlock rate limiter).
+    # Empty disables X-Forwarded-For trust so direct clients cannot spoof it. Accepts a
+    # comma-separated list of IP addresses, CIDR ranges, or "*" (for managed platforms like
+    # Cloud Run where every request arrives through the platform load balancer).
+    trusted_proxies: str = Field("", validation_alias="TRUSTED_PROXIES")
 
     @property
     def cors_origins_list(self) -> list[str]:

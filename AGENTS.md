@@ -57,7 +57,7 @@ npx tsc --noEmit ; npm run lint ; npm test
 **Whole app, one origin** (from the repo root):
 ```powershell
 # dev: same app as production, reloads on backend/ and web/ .py edits
-.\myenv\Scripts\python.exe -m uvicorn web.serve:build_app --factory --host 0.0.0.0 --port 8080 --reload --reload-dir backend --reload-dir web
+.\myenv\Scripts\python.exe -m uvicorn web.serve:build_app --factory --no-proxy-headers --host 0.0.0.0 --port 8080 --reload --reload-dir backend --reload-dir web
 
 # closest to production: one entrypoint, no reloader
 .\myenv\Scripts\python.exe -m web.serve          # http://127.0.0.1:8080

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import { API_URL, apiKeyHeaders, resolveApiPath } from '@/lib/api'
+import { API_URL, apiKeyHeaders } from '@/lib/api'
 
 export interface OcrLanguageOption {
   code: string
@@ -119,7 +119,7 @@ export async function fetchOcrLanguages(
   signal?: AbortSignal,
 ): Promise<OcrLanguagesPayload> {
   try {
-    const response = await fetch(`${API_URL}${resolveApiPath('/api/ocr/languages')}`, {
+    const response = await fetch(`${API_URL}/api/v1/ocr/languages`, {
       method: 'GET',
       headers: apiKeyHeaders(),
       signal,

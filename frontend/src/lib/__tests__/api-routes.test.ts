@@ -8,8 +8,8 @@ import { describe, expect, it } from 'vitest'
  *
  * The pages and the routers are two hand-maintained lists of the same thing; a renamed route
  * is otherwise a 404 only the page that calls it would notice (and several pages have no
- * test). The frontend uses the legacy `/api/*` spelling and `resolveApiPath` maps it onto the
- * canonical `/api/v1/*` prefix, so both are normalised before comparing.
+ * test). Frontend production code must call the canonical `/api/v1/*` paths directly; any
+ * unversioned `/api/*` literal fails the suite immediately.
  */
 const SRC = resolve(process.cwd(), 'src')
 const BACKEND = resolve(process.cwd(), '..', 'backend', 'app')
@@ -43,23 +43,37 @@ function usedEndpoints(): Map<string, string> {
   const used = new Map<string, string>()
   for (const path of walk(SRC)) {
     const source = withoutComments(readFileSync(path, 'utf8'))
-    for (const match of source.matchAll(/['`](\/api\/(?:v1\/)?[a-z0-9][a-z0-9/-]*)['`]/g)) {
-      const raw = match[1]
-      const normalized = raw.startsWith('/api/v1/') ? raw : `/api/v1${raw.slice(4)}`
-      used.set(normalized, `${path}: ${raw}`)
+    for (const match of source.matchAll(/['"`}](\/api\/v1\/[a-z0-9][a-z0-9/-]*)['"`]/g)) {
+      const endpoint = match[1]
+      used.set(endpoint, `${path}: ${endpoint}`)
     }
   }
   return used
 }
 
+function legacyEndpoints(): string[] {
+  const legacy: string[] = []
+  for (const path of walk(SRC)) {
+    const source = withoutComments(readFileSync(path, 'utf8'))
+    for (const match of source.matchAll(/['"`}](\/api\/(?!v1\/)[a-z0-9][a-z0-9/-]*)['"`]/g)) {
+      legacy.push(`${path}: ${match[1]}`)
+    }
+  }
+  return legacy
+}
+
 describe('frontend endpoints exist on the backend', () => {
-  it('every /api literal resolves to a registered route', () => {
+  it('every /api/v1 literal resolves to a registered route', () => {
     const routes = backendRoutes()
     const missing = [...usedEndpoints()]
       .filter(([endpoint]) => !routes.has(endpoint))
       .map(([endpoint, where]) => `${endpoint} (${where})`)
 
     expect(missing).toEqual([])
+  })
+
+  it('no production file uses an unversioned /api/* literal', () => {
+    expect(legacyEndpoints()).toEqual([])
   })
 
   it('discovers a meaningful number of endpoints', () => {

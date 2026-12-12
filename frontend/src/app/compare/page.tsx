@@ -21,6 +21,8 @@ import DropZone from '@/components/DropZone'
 import FilePickerButton from '@/components/FilePickerButton'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import ToolHeader from '@/components/tool/ToolHeader'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
+import { PreviewTriggerButton } from '@/components/tool/PreviewTriggerButton'
 import { errorMessageFor } from '@/lib/job-errors'
 import { submitJob } from '@/lib/api'
 import { clearHandoff, takeFile } from '@/lib/handoff'
@@ -704,17 +706,31 @@ export default function ComparePage() {
                 <span className="truncate text-muted">Original · {fileA?.name}</span>
                 <span className="truncate text-muted">Modified · {fileB?.name}</span>
               </div>
-              <div
+              <ScrollableRegion
                 ref={scrollerRef}
+                variant="custom"
+                aria-label="Side-by-side text diff pages"
                 className="max-h-[68vh] overflow-x-hidden overflow-y-auto rounded-xl border border-card-border bg-surface-2/40 p-2"
               >
                 <div className="flex flex-col gap-2">
-                  {pairs.map((pair, index) => (
-                    <div
+                  {pairs.map((pair, index) => {
+                    const pairLabel =
+                      pair.page_a != null && pair.page_b != null
+                        ? `Page pair ${index + 1}: Original page ${pair.page_a + 1} and Modified page ${pair.page_b + 1}`
+                        : pair.page_a != null
+                          ? `Page pair ${index + 1}: Original page ${pair.page_a + 1} only`
+                          : pair.page_b != null
+                            ? `Page pair ${index + 1}: Modified page ${pair.page_b + 1} only`
+                            : `Page pair ${index + 1}`
+
+                    return (
+                    <PreviewTriggerButton
                       key={`${index}-${pair.page_a}-${pair.page_b}`}
                       data-pair-index={index}
+                      aria-label={pairLabel}
+                      aria-pressed={index === activePair}
                       onClick={() => setActivePair(index)}
-                      className={`grid grid-cols-2 gap-2 rounded-lg p-1 transition-shadow ${
+                      className={`grid w-full grid-cols-2 gap-2 rounded-lg p-1 transition-shadow ${
                         index === activePair ? 'ring-2 ring-ring' : ''
                       }`}
                     >
@@ -760,10 +776,11 @@ export default function ComparePage() {
                           </div>
                         )}
                       </div>
-                    </div>
-                  ))}
+                    </PreviewTriggerButton>
+                    )
+                  })}
                 </div>
-              </div>
+              </ScrollableRegion>
               {documentA.error && (
                 <p className="mt-2 text-xs text-danger">Original PDF: {documentA.error}</p>
               )}
@@ -808,14 +825,18 @@ export default function ComparePage() {
                       {visual.percent.toFixed(2)}% changed
                     </span>
                   </div>
-                  <div className="max-h-[66vh] overflow-auto rounded-lg border border-border bg-white">
+                  <ScrollableRegion
+                    variant="custom"
+                    aria-label={`Visual diff of page ${active.page_a + 1} and page ${active.page_b + 1}`}
+                    className="max-h-[66vh] overflow-auto rounded-lg border border-border bg-white"
+                  >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={visual.url}
                       alt={`Visual diff of page ${active.page_a + 1} and page ${active.page_b + 1}`}
                       className="mx-auto block max-w-full"
                     />
-                  </div>
+                  </ScrollableRegion>
                 </div>
               ) : null}
             </div>

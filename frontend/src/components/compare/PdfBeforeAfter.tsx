@@ -7,6 +7,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react'
 
 import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import BeforeAfterSlider from './BeforeAfterSlider'
 
 const DEFAULT_PAGE_WIDTH = 612
@@ -334,8 +335,10 @@ export default function PdfBeforeAfter({
           </div>
         }
         after={
-          <div
+          <ScrollableRegion
             ref={scrollRef}
+            variant="custom"
+            aria-label={ariaLabel ? `${ariaLabel} scrollable viewport` : 'Comparison scrollable viewport'}
             className="w-full overflow-auto"
             style={{ height: `${viewportHeight}px` }}
             onScroll={onScroll}
@@ -352,7 +355,7 @@ export default function PdfBeforeAfter({
                 side="After"
               />
             </div>
-          </div>
+          </ScrollableRegion>
         }
       />
       {loading && (

@@ -7,7 +7,7 @@ import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { BATCH_CONCURRENCY } from '@/lib/limits'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
@@ -85,13 +85,12 @@ export default function PdfToDocxPage() {
           title: '02 — Source preview',
           aside: 'page 1 → .docx',
           children: (
-            <div className={PREVIEW_PANE_CLASS}>
-
+            <ScrollableRegion variant="pdf" aria-label="Source document preview">
               <PdfFirstPage url={fileUrl} />
               <p className="mt-2.5 text-center text-xs text-muted">
                 Result is a Word file — download only, no in-browser preview.
               </p>
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

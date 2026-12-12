@@ -210,6 +210,30 @@ def test_keys_are_independent(client: TestClient, monkeypatch):
     assert _attempt(client, headers={"X-Forwarded-For": "198.51.100.7"}).status_code == 400
 
 
+def test_concurrent_access_is_thread_safe():
+    """Concurrent worker-threadpool /unlock calls must not race on `_failures`."""
+    import threading
+
+    errors: list[BaseException] = []
+
+    def worker(worker_id: int) -> None:
+        try:
+            for i in range(300):
+                key = f"client-{worker_id}-{i}"
+                rate_limit.record_failure(key)
+                rate_limit.is_limited(key)
+                if i % 5 == 0:
+                    rate_limit.record_success(key)
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(idx,)) for idx in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, f"concurrent rate_limit errors: {errors}"
 def _plain_pdf() -> bytes:
     import io
 

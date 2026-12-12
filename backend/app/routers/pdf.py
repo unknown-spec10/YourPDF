@@ -567,7 +567,7 @@ def docx_to_pdf(
 
 
 @router.post("/protect")
-async def protect_pdf(
+def protect_pdf(
     file: UploadFile = File(...),
     password: str = Form(...)
 ):
@@ -576,7 +576,7 @@ async def protect_pdf(
     if not password:
         raise InvalidRequest("Password is required.")
 
-    data = await file.read()
+    data = file.file.read()
 
     try:
         result = protect_pdf_bytes(data, password)
@@ -593,7 +593,7 @@ async def protect_pdf(
 
 
 @router.post("/unlock")
-async def unlock_pdf(
+def unlock_pdf(
     request: Request,
     file: UploadFile = File(...),
     # Optional: restriction-only files (owner password, no open password) open with an
@@ -612,7 +612,7 @@ async def unlock_pdf(
             status_code=429,
         )
 
-    data = await file.read()
+    data = file.file.read()
 
     try:
         result = unlock_pdf_bytes(data, password)

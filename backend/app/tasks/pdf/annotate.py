@@ -427,7 +427,7 @@ def watermark_pdf_task(
                     src_w, src_h = im.size
                     if src_w <= 0 or src_h <= 0:
                         raise ValueError("empty image")
-                    im.thumbnail((2000, 2000), PILImage.LANCZOS)
+                    im.thumbnail((2000, 2000), PILImage.Resampling.LANCZOS)
                     oriented = PILImageOps.exif_transpose(im)
                     try:
                         rgba = oriented.convert("RGBA")

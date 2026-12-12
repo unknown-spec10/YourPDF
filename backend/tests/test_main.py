@@ -1137,6 +1137,26 @@ def test_watermark_image_roundtrip(client):
     Image.open(io.BytesIO(response.content)).verify()
 
 
+def test_watermark_image_tile_position(client):
+    src_buf = io.BytesIO()
+    Image.new("RGB", (320, 240), (255, 255, 255)).save(src_buf, format="PNG")
+    response = client.post(
+        "/api/image/watermark",
+        files={"file": ("canvas.png", src_buf.getvalue(), "image/png")},
+        data={"text": "DRAFT", "color": "black", "opacity": "0.8", "position": "tile"},
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    with Image.open(io.BytesIO(response.content)) as out_img:
+        assert out_img.size == (320, 240)
+        rgb = out_img.convert("RGB")
+        # Tile placement starts at (0, 0) and steps across x and y, so both
+        # the top-left and lower-right halves should contain non-white watermark pixels.
+        pure_white = ((255, 255), (255, 255), (255, 255))
+        assert rgb.crop((0, 0, 160, 120)).getextrema() != pure_white
+        assert rgb.crop((160, 120, 320, 240)).getextrema() != pure_white
+
+
 def test_watermark_image_empty_text(client):
     # Empty required Form fields are rejected by the framework with 422
     # (unchanged pre-existing behavior).

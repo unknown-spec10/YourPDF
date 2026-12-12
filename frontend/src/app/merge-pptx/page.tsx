@@ -11,7 +11,7 @@ import { MAX_TOTAL_UPLOAD_MB } from '@/lib/limits'
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 
 const mergePptxSubmitter = (files: File[]) =>
-  submitJob('/api/office/merge-pptx', buildMultiFileFormData(files))
+  submitJob('/api/v1/office/merge-pptx', buildMultiFileFormData(files))
 
 export default function MergePptxPage() {
   const [files, setFiles] = useState<File[]>([])

@@ -159,6 +159,54 @@ def test_watermark_and_numbers_reach_the_final_pdf(client: TestClient):
     assert "Page 1 of 1" in text
 
 
+def test_split_range_and_organize_steps_execute_end_to_end(client: TestClient):
+    response = _post(
+        client,
+        _steps(
+            {"tool": "merge", "options": {}},
+            {"tool": "split_range", "options": {"pages": "2-4"}},
+            {"tool": "organize", "options": {"page_order": "3, 1"}},
+        ),
+        _two(_pdf("alpha", pages=2), _pdf("beta", pages=3)),
+    )
+
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 2
+    # Merged pages: 1=alpha 1, 2=alpha 2, 3=beta 1, 4=beta 2, 5=beta 3
+    # split_range 2-4 -> [alpha 2, beta 1, beta 2]
+    # organize 3, 1 -> [beta 2, alpha 2]
+    assert "beta 2" in reader.pages[0].extract_text()
+    assert "alpha 2" in reader.pages[1].extract_text()
+
+
+def test_split_range_out_of_range_returns_400(client: TestClient):
+    response = _post(
+        client,
+        _steps({"tool": "split_range", "options": {"pages": "1-5"}}),
+        _one(_pdf("short", pages=2)),
+    )
+
+    assert response.status_code == 400
+    assert "split_range" in response.json()["detail"]
+
+
+def test_organize_validation_rejects_missing_or_unknown_options(client: TestClient):
+    missing = _post(
+        client,
+        _steps({"tool": "organize", "options": {}}),
+        _one(),
+    )
+    assert missing.status_code == 400
+
+    unknown = _post(
+        client,
+        _steps({"tool": "split_range", "options": {"pages": "1", "mode": "all"}}),
+        _one(),
+    )
+    assert unknown.status_code == 400
+
+
 # --- validation ------------------------------------------------------------------------
 
 
@@ -183,6 +231,10 @@ def test_watermark_and_numbers_reach_the_final_pdf(client: TestClient):
         _steps({"tool": "watermark", "options": {}}),
         _steps({"tool": "ocr", "options": {"language": "xyz"}}),
         _steps({"tool": "ocr", "options": {"language": 123}}),
+        _steps({"tool": "ocr", "options": {"language": "eng+deu+fra+spa"}}),
+        _steps({"tool": "ocr", "options": {"ocr_mode": "invalid"}}),
+        _steps({"tool": "ocr", "options": {"auto_rotate": "true"}}),
+        _steps({"tool": "ocr", "options": {"output_format": "txt"}}),
         _steps({"tool": "compress", "options": {"level": "ultra"}}),
         _steps({"tool": "compress", "options": {"quality": "medium"}}),
     ],

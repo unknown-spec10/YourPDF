@@ -21,7 +21,12 @@ from app.tasks.pdf.compare.align import (
     diff_words,
     normalize_page_text,
 )
-from app.tasks.pdf.compare.visual import visual_diff
+from app.tasks.pdf.compare.visual import (
+    CHANGE_COLOR,
+    CONTOUR_COLOR,
+    _compose,
+    visual_diff,
+)
 from app.workers.runner import WorkerTimeout
 
 PDF = "application/pdf"
@@ -379,6 +384,37 @@ def test_visual_diff_page_out_of_range(tmp_path):
 
     with pytest.raises(InvalidRequest):
         compare_visual_task(source_a, source_b, page_a=5, page_b=0)
+
+
+def test_visual_compose_draws_dark_contour_around_changed_pixels():
+    white = np.full((9, 9, 3), 255, dtype=np.uint8)
+    changed = np.zeros((9, 9), dtype=bool)
+    changed[3:6, 3:6] = True
+
+    composite = _compose(white, white, changed)
+
+    # Interior changed pixels stay terracotta.
+    assert np.all(composite[3:6, 3:6] == CHANGE_COLOR)
+    # 4-connected 1px border around the changed block is painted dark charcoal.
+    assert tuple(composite[2, 4]) == CONTOUR_COLOR
+    assert tuple(composite[6, 4]) == CONTOUR_COLOR
+    assert tuple(composite[4, 2]) == CONTOUR_COLOR
+    assert tuple(composite[4, 6]) == CONTOUR_COLOR
+    # Distant background pixels remain dimmed grayscale, not contour or terracotta.
+    assert tuple(composite[0, 0]) != CONTOUR_COLOR
+    assert tuple(composite[0, 0]) != CHANGE_COLOR
+    assert composite[0, 0, 0] == composite[0, 0, 1] == composite[0, 0, 2]
+
+
+def test_visual_compose_skips_contour_when_mask_is_empty():
+    white = np.full((6, 6, 3), 255, dtype=np.uint8)
+    changed = np.zeros((6, 6), dtype=bool)
+
+    composite = _compose(white, white, changed)
+
+    assert not np.any(np.all(composite == CHANGE_COLOR, axis=2))
+    assert not np.any(np.all(composite == CONTOUR_COLOR, axis=2))
+    assert np.all(composite[:, :, 0] == composite[:, :, 1])
 
 
 def test_visual_diff_rejects_oversized_combined_canvas_before_render(tmp_path, monkeypatch):

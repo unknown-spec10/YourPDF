@@ -4,7 +4,14 @@ on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
   workflow_call:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -61,8 +68,9 @@ jobs:
       - name: Install dependencies
         run: |
           cd frontend
-          # Must match web/Dockerfile: npm 10 resolves the optional platform deps in the
-          # lockfile differently and `npm ci` dies with "Missing: @emnapi/runtime".
+          # Must match web/Dockerfile and deploy-web.yml: npm 10 resolves the optional
+          # platform deps in the lockfile differently and `npm ci` fails with
+          # "Missing: @emnapi/runtime".
           npm i -g npm@11.6.1
           npm ci --no-audit --no-fund
 
@@ -80,3 +88,10 @@ jobs:
         run: |
           cd frontend
           npm run test
+
+      - name: Build static export
+        env:
+          NEXT_PUBLIC_API_URL: ""
+        run: |
+          cd frontend
+          npm run build && test -f out/index.html && test -d out/_next

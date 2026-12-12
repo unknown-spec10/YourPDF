@@ -13,7 +13,7 @@ const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.
 type PptxToImagesArgs = { file: File; format: string; dpi: number; pages: string }
 
 const pptxToImagesSubmitter = ({ file, format, dpi, pages }: PptxToImagesArgs) =>
-  submitJob('/api/office/pptx-to-images', buildSingleFileFormData(file, { format, dpi, pages }))
+  submitJob('/api/v1/office/pptx-to-images', buildSingleFileFormData(file, { format, dpi, pages }))
 
 export default function PptxToImagesPage() {
   const [file, setFile] = useState<File | null>(null)
@@ -110,7 +110,7 @@ export default function PptxToImagesPage() {
                   onChange={(event) => setPages(event.target.value)}
                   placeholder="all"
                   aria-label="Pages to render"
-                  className="h-10 w-full rounded-lg border border-border bg-surface px-3 font-mono text-[13px] outline-none transition-colors focus:border-accent"
+                  className="h-10 w-full rounded-lg border border-input-border bg-surface px-3 font-mono text-[13px] outline-none transition-colors focus:border-accent"
                 />
                 <p className="text-xs text-muted leading-relaxed">
                   <code>all</code>, or a range like <code>1-3, 5</code>. Renders up to{' '}

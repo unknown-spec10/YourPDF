@@ -138,7 +138,7 @@ export default function PdfToImagesPage() {
                   onFocus={() => void loadPageCount()}
                   placeholder="all"
                   aria-label="Pages to render"
-                  className="h-10 w-full rounded-lg border border-border bg-transparent px-3 font-mono text-[13px] outline-none transition-colors focus:border-accent"
+                  className="h-10 w-full rounded-lg border border-input-border bg-transparent px-3 font-mono text-[13px] outline-none transition-colors focus:border-accent"
                 />
                 <span className="text-xs text-muted leading-relaxed">
                   <code>all</code>, or a range like <code>1-3, 5</code>. Renders up to{' '}

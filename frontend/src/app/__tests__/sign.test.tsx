@@ -55,7 +55,7 @@ function pdfResponse() {
 
 function dropPdf() {
   const file = new File(['%PDF-1.4'], 'contract.pdf', { type: 'application/pdf' })
-  const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
+  const dropzone = screen.getByRole('button', { name: /drop/i })
   fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
   return file
 }

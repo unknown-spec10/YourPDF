@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import FilePickerButton from '@/components/FilePickerButton'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import FormField from '@/components/tool/FormField'
 import ResultCompare from '@/components/compare/ResultCompare'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
@@ -30,6 +31,7 @@ import {
   useCanvasLiveAnnouncement,
 } from '@/components/pdf/CanvasPositionControls'
 import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { Tab, TabList, TabPanel, Tabs } from '@/components/ui/Tabs'
 import {
   AssetKind,
   DEFAULT_INK_COLOR,
@@ -343,7 +345,7 @@ function DrawStudio({
           onChange={(e) => setLabel(e.target.value)}
           placeholder={kind === 'initials' ? 'Label (e.g. AM)' : 'Label (e.g. Alex Morgan)'}
           maxLength={40}
-          className="h-9 flex-1 min-w-0 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground placeholder:text-muted/70 focus:border-accent focus:outline-none"
+          className="h-9 flex-1 min-w-0 rounded-lg border border-input-border bg-surface px-2.5 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
         />
         <button
           type="button"
@@ -436,14 +438,22 @@ function TypeStudio({
 
   return (
     <div className="flex flex-col gap-2.5">
-      <input
-        type="text"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        placeholder={kind === 'initials' ? 'Type your initials (e.g. AM)' : 'Type your full name'}
-        maxLength={kind === 'initials' ? 12 : 60}
-        className="h-9 w-full rounded-lg border border-border bg-surface px-3 text-xs text-foreground placeholder:text-muted/70 focus:border-accent focus:outline-none transition-colors"
-      />
+      <FormField
+        label={kind === 'initials' ? 'Initials' : 'Full name'}
+        labelClassName="text-[11px] font-bold uppercase tracking-wide text-muted"
+      >
+        {(fieldProps) => (
+          <input
+            {...fieldProps}
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={kind === 'initials' ? 'Type your initials (e.g. AM)' : 'Type your full name'}
+            maxLength={kind === 'initials' ? 12 : 60}
+            className="h-9 w-full rounded-lg border border-input-border bg-surface px-3 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none transition-colors"
+          />
+        )}
+      </FormField>
       <div className="grid grid-cols-3 gap-1.5">
         {TYPE_FONTS.map((f) => (
           <button
@@ -1343,56 +1353,55 @@ export default function SignPage() {
                       </button>
                     ))}
                   </div>
-                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-surface-2 p-1" role="tablist" aria-label="Signature input methods">
-                    {(
-                      [
-                        { id: 'draw', label: 'Draw', icon: Pencil },
-                        { id: 'type', label: 'Type', icon: Type },
-                        { id: 'upload', label: 'Upload', icon: Upload },
-                      ] as const
-                    ).map((t) => {
-                      const Icon = t.icon
-                      const active = studioTab === t.id
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          onClick={() => setStudioTab(t.id)}
-                          className={`inline-flex h-8 items-center justify-center gap-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                            active ? 'bg-surface text-foreground shadow-sm ring-1 ring-border' : 'text-muted hover:text-foreground'
-                          }`}
-                        >
-                          <Icon className="h-3.5 w-3.5" />
-                          <span>{t.label}</span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                  {studioTab === 'draw' && (
-                    <DrawStudio
-                      kind={studioKind}
-                      color={activeColor}
-                      onColorChange={setActiveColor}
-                      onUse={handleSaveAsset}
-                    />
-                  )}
-                  {studioTab === 'type' && (
-                    <TypeStudio
-                      kind={studioKind}
-                      color={activeColor}
-                      onColorChange={setActiveColor}
-                      onUse={handleSaveAsset}
-                    />
-                  )}
-                  {studioTab === 'upload' && (
-                    <UploadStudio
-                      kind={studioKind}
-                      color={activeColor}
-                      onUse={handleSaveAsset}
-                    />
-                  )}
+                  <Tabs value={studioTab} onValueChange={setStudioTab}>
+                    <TabList className="grid grid-cols-3 gap-1 rounded-lg bg-surface-2 p-1" aria-label="Signature input methods">
+                      {(
+                        [
+                          { id: 'draw', label: 'Draw', icon: Pencil },
+                          { id: 'type', label: 'Type', icon: Type },
+                          { id: 'upload', label: 'Upload', icon: Upload },
+                        ] as const
+                      ).map((t) => {
+                        const Icon = t.icon
+                        const active = studioTab === t.id
+                        return (
+                          <Tab
+                            key={t.id}
+                            value={t.id}
+                            className={`inline-flex h-8 items-center justify-center gap-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                              active ? 'bg-surface text-foreground shadow-sm ring-1 ring-border' : 'text-muted hover:text-foreground'
+                            }`}
+                          >
+                            <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{t.label}</span>
+                          </Tab>
+                        )
+                      })}
+                    </TabList>
+                    <TabPanel value="draw" className="focus:outline-none">
+                      <DrawStudio
+                        kind={studioKind}
+                        color={activeColor}
+                        onColorChange={setActiveColor}
+                        onUse={handleSaveAsset}
+                      />
+                    </TabPanel>
+                    <TabPanel value="type" className="focus:outline-none">
+                      <TypeStudio
+                        kind={studioKind}
+                        color={activeColor}
+                        onColorChange={setActiveColor}
+                        onUse={handleSaveAsset}
+                      />
+                    </TabPanel>
+                    <TabPanel value="upload" className="focus:outline-none">
+                      <UploadStudio
+                        kind={studioKind}
+                        color={activeColor}
+                        onUse={handleSaveAsset}
+                      />
+                    </TabPanel>
+                  </Tabs>
                 </div>
               ) : savedLibrary.length > 0 ? (
                 <div className="grid grid-cols-2 gap-2">
@@ -1484,7 +1493,7 @@ export default function SignPage() {
                           onChange={(e) => updateField(selectedField.id, { text: e.target.value })}
                           placeholder={selectedField.type === 'date' ? todayStr : 'Enter text'}
                           maxLength={MAX_TEXT_LENGTH}
-                          className="h-9 flex-1 min-w-0 rounded-lg border border-border bg-surface-2 px-2.5 text-xs text-foreground placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                          className="h-9 flex-1 min-w-0 rounded-lg border border-input-border bg-surface-2 px-2.5 text-xs text-foreground placeholder:text-muted/60 focus:border-accent focus:outline-none"
                         />
                         {selectedField.type === 'date' && (
                           <button
@@ -1581,7 +1590,7 @@ export default function SignPage() {
                             rotation: Number.isNaN(n) ? 0 : clamp(n, -180, 180),
                           })
                         }}
-                        className="h-9 w-full rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-mono tabular-nums text-foreground focus:border-accent focus:outline-none"
+                        className="h-9 w-full rounded-lg border border-input-border bg-surface-2 px-2.5 text-xs font-mono tabular-nums text-foreground focus:border-accent focus:outline-none"
                       />
                     </div>
                     <div className="flex flex-col gap-1">
@@ -1601,7 +1610,7 @@ export default function SignPage() {
                           updateField(selectedField.id, { page: nextPage })
                           setPreviewPage(nextPage)
                         }}
-                        className="h-9 w-full rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-mono tabular-nums text-foreground focus:border-accent focus:outline-none"
+                        className="h-9 w-full rounded-lg border border-input-border bg-surface-2 px-2.5 text-xs font-mono tabular-nums text-foreground focus:border-accent focus:outline-none"
                       />
                     </div>
                   </div>
@@ -1622,7 +1631,7 @@ export default function SignPage() {
                           setRepeatNotice(null)
                         }}
                         placeholder="e.g. 1-3"
-                        className="h-9 flex-1 min-w-0 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-mono text-foreground placeholder:text-muted/60 focus:border-accent focus:outline-none"
+                        className="h-9 flex-1 min-w-0 rounded-lg border border-input-border bg-surface-2 px-2.5 text-xs font-mono text-foreground placeholder:text-muted/60 focus:border-accent focus:outline-none"
                       />
                       <button
                         type="button"
@@ -1694,7 +1703,7 @@ export default function SignPage() {
                   setPreviewPage(numPages ? clamp(n, 1, numPages) : Math.max(1, n))
                 }}
                 aria-label="Preview page number"
-                className="h-7 w-12 rounded-md border border-border bg-surface px-1 text-center text-xs font-mono font-semibold tabular-nums text-foreground focus:outline-none focus:border-accent"
+                className="h-7 w-12 rounded-md border border-input-border bg-surface px-1 text-center text-xs font-mono font-semibold tabular-nums text-foreground focus:outline-none focus:border-accent"
               />
               <button
                 type="button"

@@ -207,7 +207,10 @@ describe('ToolShell batch mode', () => {
     fireEvent.click(cancelBtn)
 
     expect(await screen.findByText('2 cancelled')).toBeTruthy()
-    expect(screen.getByRole('status')).toHaveTextContent('0 of 2 files complete, 2 cancelled.')
+    const matchingStatus = screen
+      .getAllByRole('status')
+      .filter((el) => el.textContent?.includes('0 of 2 files complete, 2 cancelled.'))
+    expect(matchingStatus).toHaveLength(1)
     const resumeBtn = screen.getByRole('button', { name: 'Resume 2 files' })
     expect(resumeBtn).not.toBeDisabled()
 
@@ -718,9 +721,9 @@ describe('ToolShell preview error boundaries', () => {
       expect(screen.getByText('broken.pdf')).toBeInTheDocument()
       expect(screen.getByTestId('compression-settings')).toBeInTheDocument()
 
-      const alert = screen.getByRole('alert')
+      const previewErrorHeading = screen.getByText('Preview could not render')
+      const alert = previewErrorHeading.closest('[role="alert"]')
       expect(alert).toBeInTheDocument()
-      expect(screen.getByText('Preview could not render')).toBeInTheDocument()
       expect(screen.getByText(/Click Compress PDF on the left to continue without preview/i)).toBeInTheDocument()
       expect(alert).not.toHaveTextContent('malformed xref')
 
@@ -732,7 +735,7 @@ describe('ToolShell preview error boundaries', () => {
       shouldCrash = false
       fireEvent.click(screen.getByRole('button', { name: /retry preview/i }))
       expect(screen.getByTestId('recovered-pdf-canvas')).toBeInTheDocument()
-      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.queryByText('Preview could not render')).toBeNull()
     } finally {
       consoleErrorSpy.mockRestore()
     }
@@ -785,7 +788,7 @@ describe('ToolShell preview error boundaries', () => {
         />,
       )
 
-      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.queryByText('Preview could not render')).toBeNull()
       expect(screen.getByTestId('healthy-pdf-preview')).toHaveTextContent('Preview for valid.pdf')
     } finally {
       consoleErrorSpy.mockRestore()

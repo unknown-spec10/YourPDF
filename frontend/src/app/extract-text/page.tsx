@@ -4,6 +4,7 @@ import { useDeferredValue, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { FileText, Settings, RefreshCw, Copy, Check, Search } from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import FormField from '@/components/tool/FormField'
 import DisclosureSection from '@/components/tool/DisclosureSection'
 import SegmentedControl from '@/components/tool/SegmentedControl'
@@ -231,6 +232,7 @@ export default function ExtractTextPage() {
 
   return (
     <>
+      <LiveStatusRegion politeness="polite" message={copied ? 'Text copied to clipboard' : ''} />
       <ToolShell
         icon={<FileText className="h-5 w-5" />}
         title="Extract Text"

@@ -47,7 +47,11 @@ export default function ProgressBar({ progress, message }: ProgressBarProps) {
         <progress className="spinner shrink-0" aria-label={message} />
       )}
 
-      <span className="min-w-0 flex-1 text-[13px] font-medium text-muted">{message}</span>
+      {/* Live announcements are owned by the parent's persistent LiveStatusRegion so busy
+          messages are never announced twice when ProgressBar mounts. */}
+      <span className="min-w-0 flex-1 text-[13px] font-medium text-muted">
+        {message}
+      </span>
 
       {!determinate && elapsed >= 5 && (
         // aria-hidden: a per-second counter inside a live region would chatter.

@@ -5,6 +5,7 @@ import { Type, ZoomIn, ImagePlus, Upload } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ResultCompare from '@/components/compare/ResultCompare'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import FormField from '@/components/tool/FormField'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -298,6 +299,11 @@ export default function WatermarkPage() {
   const parsedPages = parsePageSpec(pagesTrimmed, numPages ?? undefined)
   const selectedPages = new Set(parsedPages.pages)
   const pagesValid = numPages === null ? true : parsedPages.valid
+  const pagesInvalid = numPages !== null && pagesTrimmed !== '' && !pagesValid
+  const pagesErrorMessage = pagesInvalid
+    ? (parsedPages.error ??
+        `No valid pages selected. Check the range against this file's ${pluralize(numPages, 'page')}.`)
+    : ''
 
   const hasWatermarkContent = mode === 'image' ? Boolean(imageFile) : Boolean(text.trim())
 
@@ -672,42 +678,48 @@ export default function WatermarkPage() {
             />
 
             {/* Pages to Stamp */}
-            <FormField
-              label={
-                <>
-                  <span>Pages to stamp</span>
-                  <span className="text-[11px] text-muted font-normal">
-                    {numPages !== null ? formatPages(numPages) : 'e.g. all, 1-3, 1,4'}
-                  </span>
-                </>
-              }
-              labelClassName="flex items-baseline justify-between gap-2 text-xs font-medium text-foreground"
-              hint={
-                <>
-                  e.g., <span className="font-mono text-accent">all</span>,{' '}
-                  <span className="font-mono text-accent">1-3</span>,{' '}
-                  <span className="font-mono text-accent">1,4</span>
-                </>
-              }
-              hintClassName="text-[11px] text-muted leading-relaxed"
-              error={
-                numPages !== null && pagesTrimmed !== '' && !pagesValid
-                  ? (parsedPages.error ??
-                    `No valid pages selected. Check the range against this file's ${pluralize(numPages, 'page')}.`)
-                  : undefined
-              }
-            >
-              {(fieldProps) => (
-                <input
-                  {...fieldProps}
-                  type="text"
-                  value={pages}
-                  onChange={(e) => setPages(e.target.value)}
-                  placeholder="e.g. all or 1-3, 5"
-                  className="w-full h-9 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-xs font-mono"
-                />
-              )}
-            </FormField>
+            <div className="flex flex-col gap-1.5 min-w-0">
+              <FormField
+                id="watermark-pages"
+                label={
+                  <>
+                    <span>Pages to stamp</span>
+                    <span className="text-[11px] text-muted font-normal">
+                      {numPages !== null ? formatPages(numPages) : 'e.g. all, 1-3, 1,4'}
+                    </span>
+                  </>
+                }
+                labelClassName="flex items-baseline justify-between gap-2 text-xs font-medium text-foreground"
+                hint={
+                  <>
+                    e.g., <span className="font-mono text-accent">all</span>,{' '}
+                    <span className="font-mono text-accent">1-3</span>,{' '}
+                    <span className="font-mono text-accent">1,4</span>
+                  </>
+                }
+                hintClassName="text-[11px] text-muted leading-relaxed"
+                invalid={pagesInvalid}
+                describedBy={pagesInvalid ? 'watermark-pages-error' : undefined}
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="text"
+                    value={pages}
+                    onChange={(e) => setPages(e.target.value)}
+                    placeholder="e.g. all or 1-3, 5"
+                    className="w-full h-9 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-xs font-mono"
+                  />
+                )}
+              </FormField>
+              <LiveStatusRegion
+                id="watermark-pages-error"
+                politeness="polite"
+                visuallyHidden={!pagesInvalid}
+                className={pagesInvalid ? 'text-xs text-danger leading-relaxed' : ''}
+                message={pagesErrorMessage}
+              />
+            </div>
 
             {/* Sliders: Opacity, Rotation, Font Size / Image Size */}
             <div className="flex flex-col gap-3.5 pt-1">

@@ -133,7 +133,8 @@ describe('Sign PDF multi-field workspace', () => {
     const repeatInput = screen.getByLabelText('Repeat on pages')
     fireEvent.change(repeatInput, { target: { value: '5-2' } })
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/start page exceeds end page/i)
+    const repeatError = await screen.findByText(/start page exceeds end page/i)
+    expect(repeatError).toHaveAttribute('role', 'alert')
 
     // Place a Date field with crimson ink
     fireEvent.click(screen.getByRole('button', { name: 'Date' }))
@@ -222,9 +223,10 @@ describe('Sign PDF multi-field workspace', () => {
     // Live region announces updated coordinates after debounce
     await waitFor(
       () => {
-        expect(screen.getByRole('status')).toHaveTextContent(
-          /Signature at X 41%, Y 54%, width 25%/,
-        )
+        const matchingStatus = screen
+          .getAllByRole('status')
+          .filter((el) => /Signature at X 41%, Y 54%, width 25%/.test(el.textContent ?? ''))
+        expect(matchingStatus).toHaveLength(1)
       },
       { timeout: 1000 },
     )

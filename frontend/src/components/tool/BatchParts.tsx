@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import type { BatchItem, BatchItemStatus, BatchSummary } from '@/hooks/useBatchJob'
 import { formatBytes } from '@/lib/format'
 import { MAX_FILE_SIZE_BYTES } from '@/lib/limits'
@@ -252,6 +253,7 @@ export function BatchItemRow({
 
 export function BatchToolbar({
   summary,
+  noticeCount = 0,
   isRunning,
   isZipping = false,
   canStart,
@@ -266,6 +268,7 @@ export function BatchToolbar({
   onClear,
 }: {
   summary: BatchSummary
+  noticeCount?: number
   isRunning: boolean
   isZipping?: boolean
   canStart: boolean
@@ -281,6 +284,11 @@ export function BatchToolbar({
 }) {
   const completed = summary.done + summary.failed
   const remaining = summary.total - completed
+  const summaryAnnouncement = `${summary.done} of ${summary.total} files complete${
+    summary.failed ? `, ${summary.failed} failed` : ''
+  }${summary.cancelled ? `, ${summary.cancelled} cancelled` : ''}${
+    noticeCount ? `, ${noticeCount} with notices` : ''
+  }.`
   const hasRerunnable = summary.total > summary.queued + summary.processing
   const runnable = summary.queued + summary.cancelled
   const statusLabel =
@@ -312,11 +320,7 @@ export function BatchToolbar({
             aria-label="Batch progress"
             className="mt-1.5 h-1.5 w-full accent-[var(--accent)]"
           />
-          <p className="sr-only" role="status" aria-live="polite">
-            {summary.done} of {summary.total} files complete
-            {summary.failed ? `, ${summary.failed} failed` : ''}
-            {summary.cancelled ? `, ${summary.cancelled} cancelled` : ''}.
-          </p>
+          <LiveStatusRegion politeness="polite" message={summaryAnnouncement} />
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">

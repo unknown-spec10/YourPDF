@@ -26,8 +26,10 @@ import ProgressBar from '@/components/ProgressBar'
 import AlertBanner from '@/components/tool/AlertBanner'
 import BatchWorkspace from '@/components/tool/BatchWorkspace'
 import ChainBar from '@/components/tool/ChainBar'
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
+import { useJobFocus } from '@/hooks/useJobFocus'
 import { formatBytes } from '@/lib/format'
 import { buildEditedFileName, outputFileName, splitFileName } from '@/lib/filenames'
 import { blobToFile, handoffResultFile } from '@/lib/chainHandoff'
@@ -272,6 +274,35 @@ export default function ToolShell({
   const isActive = editorMode || hasFiles
   const overBudget = exceedsUploadBudget(selected)
   const isWorkspace = isActive && !batchMode && !isDone && !isError && !isSubmitting
+  const hasDoneView = isDone && Boolean(doneContent || downloadUrl)
+  const shellRef = useRef<HTMLDivElement>(null)
+  const dropzoneRef = useRef<HTMLDivElement>(null)
+  const workspaceRef = useRef<HTMLDivElement>(null)
+  const doneContentRef = useRef<HTMLDivElement>(null)
+  const doneHeadingRef = useRef<HTMLHeadingElement>(null)
+  const errorHeadingRef = useRef<HTMLHeadingElement>(null)
+
+  useJobFocus({
+    isSubmitting: !batchMode && isSubmitting,
+    isDone: !batchMode && hasDoneView,
+    isError: !batchMode && isError,
+    containerRef: shellRef,
+    targets: {
+      done: [doneHeadingRef, doneContentRef],
+      error: errorHeadingRef,
+      idle: isActive ? [workspaceRef, dropzoneRef] : [dropzoneRef, workspaceRef],
+    },
+  })
+
+  const errorDetail = submitError || 'An unexpected error occurred during processing.'
+  const showError = !batchMode && isError
+  const politeStatusMessage = !batchMode
+    ? isSubmitting
+      ? busyMessage
+      : hasDoneView
+        ? `${title}: ${doneTitle}`
+        : ''
+    : ''
   const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
   const fileKey = `${downloadUrl ?? ''}|${fileName ?? ''}`
   const { stem: defaultStem, extension } = useMemo(
@@ -576,14 +607,20 @@ export default function ToolShell({
 
   return (
     <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={isActive}>
-      <AnimatePresence mode="wait">
+      <LiveStatusRegion politeness="polite" message={politeStatusMessage} />
+      <div ref={shellRef} className="min-w-0">
+        <AnimatePresence mode="wait">
         {!isActive && !isDone && !isError && !isSubmitting && (
           <motion.div
             key="dropzone"
+            ref={dropzoneRef}
+            tabIndex={-1}
+            role="region"
+            aria-label={`${title} upload`}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            className="flex flex-col gap-3 min-w-0"
+            className="flex flex-col gap-3 min-w-0 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
             <DropZone
               onFileAccepted={
@@ -643,10 +680,14 @@ export default function ToolShell({
         {isWorkspace && (
           <motion.div
             key="file-selected"
+            ref={workspaceRef}
+            tabIndex={-1}
+            role="region"
+            aria-label={`${title} workspace`}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            className="flex flex-col gap-4 sm:gap-5 min-w-0"
+            className="flex flex-col gap-4 sm:gap-5 min-w-0 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
             {/* Selected file(s) */}
             {!editorMode && (
@@ -793,7 +834,7 @@ export default function ToolShell({
           </motion.div>
         )}
 
-        {!batchMode && (isSubmitting || isError || (isDone && (doneContent || downloadUrl))) && (
+        {!batchMode && (isSubmitting || (isDone && (doneContent || downloadUrl))) && (
           <motion.div
             key="processing-state"
             initial={{ opacity: 0, y: 10 }}
@@ -806,7 +847,17 @@ export default function ToolShell({
               </div>
             )}
 
-            {isDone && doneContent && <div className="min-w-0 w-full">{doneContent}</div>}
+            {isDone && doneContent && (
+              <div
+                ref={doneContentRef}
+                tabIndex={-1}
+                role="region"
+                aria-label={`${title}: ${doneTitle}`}
+                className="min-w-0 w-full focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                {doneContent}
+              </div>
+            )}
 
             {/* Custom result panels replace the card above, so the server advisory has to be
                 rendered here too or it silently disappears for those tools. */}
@@ -845,7 +896,9 @@ export default function ToolShell({
                   </ErrorBoundary>
                 )}
                 <div className="min-w-0">
-                  <h2 className="text-2xl font-bold">{doneTitle}</h2>
+                  <h2 ref={doneHeadingRef} tabIndex={-1} className="text-2xl font-bold focus:outline-none">
+                    {doneTitle}
+                  </h2>
                   <p className="text-sm text-muted mt-1">{doneBody}</p>
                   {notice && (
                     <AlertBanner tone="warning" className="mt-3">
@@ -949,37 +1002,63 @@ export default function ToolShell({
               </div>
             )}
 
-            {isError && (
-              <div className="flex flex-col items-center gap-4 min-w-0">
-                <div className="flex h-14 w-14 items-center justify-center rounded-full bg-danger-subtle text-danger mb-1">
-                  <AlertTriangle className="h-7 w-7" />
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-2xl font-bold">{errorTitle}</h2>
-                  <p className="text-sm text-muted mt-1 max-w-md">
-                    {submitError || 'An unexpected error occurred during processing.'}
-                  </p>
-                </div>
-                <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 mt-2">
-                  <button
-                    onClick={retry}
-                    className="inline-flex h-11 items-center gap-2 rounded-xl bg-accent text-accent-foreground px-6 text-sm font-semibold hover:bg-accent-hover transition-colors cursor-pointer"
-                  >
-                    <RefreshCw className="h-4 w-4" />
-                    <span>Try again</span>
-                  </button>
-                  <button
-                    onClick={reset}
-                    className="inline-flex h-11 items-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
-                  >
-                    <span>{editorMode ? 'Reset editor' : 'Choose another file'}</span>
-                  </button>
-                </div>
-              </div>
-            )}
           </motion.div>
         )}
       </AnimatePresence>
+
+        {/* Persistent assertive live region owns the error title + detail directly so the actual
+            error is announced once without duplicating text in a hidden mirror region. */}
+        <div
+          className={
+            showError
+              ? 'flex flex-col items-center gap-4 py-6 text-center min-w-0'
+              : undefined
+          }
+        >
+          {showError && (
+            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-danger-subtle text-danger mb-1">
+              <AlertTriangle className="h-7 w-7" />
+            </div>
+          )}
+          <LiveStatusRegion
+            politeness="assertive"
+            visuallyHidden={!showError}
+            className={showError ? 'min-w-0' : undefined}
+          >
+            {showError ? (
+              <>
+                <h2
+                  ref={errorHeadingRef}
+                  tabIndex={-1}
+                  className="text-2xl font-bold focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                >
+                  {errorTitle}
+                </h2>
+                <p className="text-sm text-muted mt-1 max-w-md">
+                  {errorDetail}
+                </p>
+              </>
+            ) : null}
+          </LiveStatusRegion>
+          {showError && (
+            <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 mt-2">
+              <button
+                onClick={retry}
+                className="inline-flex h-11 items-center gap-2 rounded-xl bg-accent text-accent-foreground px-6 text-sm font-semibold hover:bg-accent-hover transition-colors cursor-pointer"
+              >
+                <RefreshCw className="h-4 w-4" />
+                <span>Try again</span>
+              </button>
+              <button
+                onClick={reset}
+                className="inline-flex h-11 items-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
+              >
+                <span>{editorMode ? 'Reset editor' : 'Choose another file'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
     </ToolPageLayout>
   )
 }

@@ -46,7 +46,7 @@ const addPageNumbersSubmitter = ({
   margin,
 }: AddPageNumbersArgs) =>
   submitJob(
-    '/api/add-page-numbers',
+    '/api/v1/add-page-numbers',
     buildSingleFileFormData(file, {
       position,
       pages,
@@ -333,7 +333,7 @@ export default function AddPageNumbersPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/add-page-numbers',
+          endpoint: '/api/v1/add-page-numbers',
           buildFormData: (forFile) =>
             buildSingleFileFormData(forFile, {
               position,

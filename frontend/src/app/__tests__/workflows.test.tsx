@@ -90,7 +90,7 @@ describe('Custom Workflows page', () => {
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
     const [url, form] = mocks.submitJob.mock.calls[0]
-    expect(url).toBe('/api/workflow/run')
+    expect(url).toBe('/api/v1/workflow/run')
     expect(JSON.parse((form as FormData).get('steps') as string)).toEqual([
       { tool: 'ocr', options: { language: 'eng', preprocess: true } },
       { tool: 'compress', options: { level: 'medium' } },

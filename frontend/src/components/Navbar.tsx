@@ -90,6 +90,7 @@ export default function Navbar() {
 
   const navLinks = [
     { name: 'Tools', href: '/tools' },
+    { name: 'Workflows', href: '/workflows' },
     { name: 'How It Works', href: '/how-it-works' },
   ]
 

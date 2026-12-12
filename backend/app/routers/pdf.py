@@ -639,22 +639,33 @@ def unlock_pdf(
 @router.post("/rotate")
 def rotate_pdf(
     file: UploadFile = File(...),
-    rotation: float = Form(...)
+    rotation: float | None = Form(None),
+    page_rotations: str | None = Form(None),
 ):
     validate_pdf_upload(file)
 
-    # FastAPI's float parser accepts 'nan'/'inf', and `abs(nan) > 360` is False, so NaN
-    # used to reach pypdf and surface as a 500 ("cannot convert float NaN to integer").
-    if rotation != rotation or rotation in (float("inf"), float("-inf")):
-        raise InvalidRequest("Rotation angle must be a finite number.")
-    if rotation == 0:
-        raise InvalidRequest("Rotation angle must be non-zero.")
-    if abs(rotation) > 360:
-        raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees, excluding 0.")
+    has_page_rotations = bool(page_rotations and page_rotations.strip())
+    if rotation is None and not has_page_rotations:
+        raise InvalidRequest("Provide a rotation angle or per-page rotations.")
+
+    if rotation is not None:
+        # FastAPI's float parser accepts 'nan'/'inf', and `abs(nan) > 360` is False, so NaN
+        # used to reach pypdf and surface as a 500 ("cannot convert float NaN to integer").
+        if rotation != rotation or rotation in (float("inf"), float("-inf")):
+            raise InvalidRequest("Rotation angle must be a finite number.")
+        if abs(rotation) > 360:
+            raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees, excluding 0.")
+        if rotation == 0 or rotation % 360 == 0:
+            raise InvalidRequest("Rotation angle must be non-zero (360° and -360° are no-ops).")
 
     relative_path = save_upload_file(file, ".pdf")
 
-    artifact = rotate_pdf_task(relative_path, rotation, original_filename=file.filename)
+    artifact = rotate_pdf_task(
+        relative_path,
+        rotation,
+        original_filename=file.filename,
+        page_rotations=page_rotations,
+    )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 

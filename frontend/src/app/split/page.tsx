@@ -1012,7 +1012,7 @@ export default function SplitPage() {
                                   onChange={(e) =>
                                     handleRangeFieldChange(range.id, 'from', e.target.value)
                                   }
-                                  className="w-full h-9 rounded-md bg-surface border border-border text-xs font-mono tabular-nums text-foreground px-2.5 focus:outline-none focus:border-accent transition-colors"
+                                  className="w-full h-9 rounded-md bg-surface border border-input-border text-xs font-mono tabular-nums text-foreground px-2.5 focus:outline-none focus:border-accent transition-colors"
                                 />
                               </div>
                               <div>
@@ -1031,7 +1031,7 @@ export default function SplitPage() {
                                   onChange={(e) =>
                                     handleRangeFieldChange(range.id, 'to', e.target.value)
                                   }
-                                  className="w-full h-9 rounded-md bg-surface border border-border text-xs font-mono tabular-nums text-foreground px-2.5 focus:outline-none focus:border-accent transition-colors"
+                                  className="w-full h-9 rounded-md bg-surface border border-input-border text-xs font-mono tabular-nums text-foreground px-2.5 focus:outline-none focus:border-accent transition-colors"
                                 />
                               </div>
                             </div>
@@ -1086,7 +1086,7 @@ export default function SplitPage() {
                         max={numPages ?? undefined}
                         value={fixedInterval}
                         onChange={(e) => setFixedInterval(e.target.value)}
-                        className="w-full h-10 px-3 rounded-lg border border-border bg-surface text-foreground text-sm font-mono tabular-nums focus:outline-none focus:border-accent transition-colors"
+                        className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-foreground text-sm font-mono tabular-nums focus:outline-none focus:border-accent transition-colors"
                       />
                     </div>
                     <div className="grid grid-cols-4 gap-1.5">
@@ -1155,7 +1155,7 @@ export default function SplitPage() {
                     value={pagesSpec}
                     onChange={(e) => setPagesSpec(e.target.value)}
                     placeholder="e.g. 1-3, 5, 8-"
-                    className="w-full h-10 px-3 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm font-mono"
+                    className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm font-mono"
                   />
                   <p className="text-xs text-muted leading-relaxed">
                     Click thumbnails to toggle pages, or type specs like{' '}
@@ -1225,7 +1225,7 @@ export default function SplitPage() {
                   max={sizeUnit === 'MB' ? TARGET_KB_MAX / 1024 : TARGET_KB_MAX}
                   value={sizeValue}
                   onChange={(e) => setSizeValue(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg border border-border bg-surface text-foreground text-sm font-mono tabular-nums focus:outline-none focus:border-accent transition-colors"
+                  className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-foreground text-sm font-mono tabular-nums focus:outline-none focus:border-accent transition-colors"
                 />
 
                 <div className="grid grid-cols-3 gap-1.5">

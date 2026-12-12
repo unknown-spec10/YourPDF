@@ -8,6 +8,9 @@ import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import ResultCompare from '@/components/compare/ResultCompare'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import DisclosureSection from '@/components/tool/DisclosureSection'
+import FormField from '@/components/tool/FormField'
+import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { outputFileName } from '@/lib/filenames'
@@ -380,24 +383,26 @@ export default function AddPageNumbersPage() {
             </div>
 
             {/* Position */}
-            <div className="flex flex-col gap-1.5 min-w-0">
-              <label htmlFor="page-num-position" className="text-xs font-medium text-foreground">
-                Position
-              </label>
-              <select
-                id="page-num-position"
-                value={position}
-                onChange={(e) => setPosition(e.target.value)}
-                className="w-full h-10 px-3 rounded-lg border border-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
-              >
-                <option value="bottom-center">Footer Center</option>
-                <option value="bottom-left">Footer Left</option>
-                <option value="bottom-right">Footer Right</option>
-                <option value="top-center">Header Center</option>
-                <option value="top-left">Header Left</option>
-                <option value="top-right">Header Right</option>
-              </select>
-            </div>
+            <FormField
+              label="Position"
+              labelClassName="text-xs font-medium text-foreground"
+            >
+              {(fieldProps) => (
+                <select
+                  {...fieldProps}
+                  value={position}
+                  onChange={(e) => setPosition(e.target.value)}
+                  className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
+                >
+                  <option value="bottom-center">Footer Center</option>
+                  <option value="bottom-left">Footer Left</option>
+                  <option value="bottom-right">Footer Right</option>
+                  <option value="top-center">Header Center</option>
+                  <option value="top-left">Header Left</option>
+                  <option value="top-right">Header Right</option>
+                </select>
+              )}
+            </FormField>
 
             {/* Skip Cover Page Row */}
             <div className="flex items-center justify-between gap-2 py-2 px-2.5 rounded-lg bg-background border border-border">
@@ -427,51 +432,60 @@ export default function AddPageNumbersPage() {
                   Skip cover
                 </label>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <label htmlFor="skip-first-input" className="text-[11px] text-muted whitespace-nowrap">
-                  Skip first
-                </label>
-                <input
-                  id="skip-first-input"
-                  type="number"
-                  min={0}
-                  max={numPages !== null ? Math.max(0, numPages) : 999}
-                  value={skipFirst}
-                  onChange={(e) => handleSkipFirstChange(e.target.value)}
-                  className="w-12 h-8 rounded-md border border-border bg-surface px-1.5 text-xs text-center text-foreground focus:outline-none focus:border-accent transition-colors"
-                />
-              </div>
+              <FormField
+                label="Skip first"
+                layout="inline"
+                className="flex items-center gap-1.5 shrink-0"
+                labelClassName="text-[11px] text-muted whitespace-nowrap"
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="number"
+                    min={0}
+                    max={numPages !== null ? Math.max(0, numPages) : 999}
+                    value={skipFirst}
+                    onChange={(e) => handleSkipFirstChange(e.target.value)}
+                    className="w-12 h-8 rounded-md border border-input-border bg-surface px-1.5 text-xs text-center text-foreground focus:outline-none focus:border-accent transition-colors"
+                  />
+                )}
+              </FormField>
             </div>
 
             {/* Pages to number & Start numbering at */}
             <div className="grid grid-cols-2 gap-3">
-              <div className="flex flex-col gap-1.5 min-w-0">
-                <label htmlFor="pages-to-number" className="text-xs font-medium text-foreground">
-                  Pages to number
-                </label>
-                <input
-                  id="pages-to-number"
-                  type="text"
-                  value={pages}
-                  onChange={(e) => setPages(e.target.value)}
-                  placeholder="all or 2-5, 8"
-                  className="w-full h-10 px-3 rounded-lg border border-border bg-surface text-xs font-mono text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors"
-                />
-              </div>
-              <div className="flex flex-col gap-1.5 min-w-0">
-                <label htmlFor="start-numbering-at" className="text-xs font-medium text-foreground">
-                  Start numbering at
-                </label>
-                <input
-                  id="start-numbering-at"
-                  type="number"
-                  min={1}
-                  max={1000000}
-                  value={startNumber}
-                  onChange={(e) => handleStartNumberChange(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg border border-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
-                />
-              </div>
+              <FormField
+                label="Pages to number"
+                labelClassName="text-xs font-medium text-foreground"
+                invalid={numPages !== null && pagesTrimmed !== '' && !pagesValid}
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="text"
+                    value={pages}
+                    onChange={(e) => setPages(e.target.value)}
+                    placeholder="all or 2-5, 8"
+                    className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                  />
+                )}
+              </FormField>
+              <FormField
+                label="Start numbering at"
+                labelClassName="text-xs font-medium text-foreground"
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="number"
+                    min={1}
+                    max={1000000}
+                    value={startNumber}
+                    onChange={(e) => handleStartNumberChange(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
+                  />
+                )}
+              </FormField>
             </div>
 
             {numPages !== null && pagesTrimmed !== '' && !pagesValid && (
@@ -488,112 +502,119 @@ export default function AddPageNumbersPage() {
 
             {/* Format selector + live token preview */}
             <div className="flex flex-col gap-1.5 min-w-0">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="format-select" className="text-xs font-medium text-foreground">
-                  Format
-                </label>
-                <span className="text-[11px] font-mono text-accent truncate max-w-[60%]">
-                  {previewText}
-                </span>
-              </div>
-              <select
-                id="format-select"
-                value={formatPreset}
-                onChange={(e) => {
-                  const next = e.target.value
-                  setFormatPreset(next)
-                  if (next !== 'custom') setCustomTemplate(next)
-                }}
-                className="w-full h-10 px-3 rounded-lg border border-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
+              <FormField
+                label={
+                  <>
+                    <span>Format</span>
+                    <span className="text-[11px] font-mono text-accent truncate max-w-[60%]">
+                      {previewText}
+                    </span>
+                  </>
+                }
+                labelClassName="flex items-center justify-between gap-2 text-xs font-medium text-foreground"
+                error={formatPreset !== 'custom' ? templateError ?? undefined : undefined}
               >
-                {FORMAT_PRESETS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                {(fieldProps) => (
+                  <select
+                    {...fieldProps}
+                    value={formatPreset}
+                    onChange={(e) => {
+                      const next = e.target.value
+                      setFormatPreset(next)
+                      if (next !== 'custom') setCustomTemplate(next)
+                    }}
+                    className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
+                  >
+                    {FORMAT_PRESETS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </FormField>
 
               {formatPreset === 'custom' && (
-                <div className="mt-1 flex flex-col gap-1">
-                  <input
-                    id="custom-format-input"
-                    type="text"
-                    maxLength={80}
-                    value={customTemplate}
-                    onChange={(e) => setCustomTemplate(e.target.value)}
-                    placeholder="e.g. Page {n} of {total}"
-                    className="w-full h-9 px-3 rounded-lg border border-border bg-surface text-xs font-mono text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors"
-                  />
-                  <p className="text-[11px] text-muted">
-                    Use <span className="font-mono text-accent">{'{n}'}</span> for the current number and{' '}
-                    <span className="font-mono text-accent">{'{total}'}</span> for the last number (max 80 chars).
-                  </p>
-                </div>
-              )}
-
-              {templateError && (
-                <p className="text-xs text-danger leading-relaxed">{templateError}</p>
+                <FormField
+                  label="Custom format template"
+                  srOnlyLabel
+                  className="mt-1 flex flex-col gap-1"
+                  hint={
+                    <>
+                      Use <span className="font-mono text-accent">{'{n}'}</span> for the current number and{' '}
+                      <span className="font-mono text-accent">{'{total}'}</span> for the last number (max 80 chars).
+                    </>
+                  }
+                  hintClassName="text-[11px] text-muted"
+                  error={templateError ?? undefined}
+                >
+                  {(fieldProps) => (
+                    <input
+                      {...fieldProps}
+                      type="text"
+                      maxLength={80}
+                      value={customTemplate}
+                      onChange={(e) => setCustomTemplate(e.target.value)}
+                      placeholder="e.g. Page {n} of {total}"
+                      className="w-full h-9 px-3 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                    />
+                  )}
+                </FormField>
               )}
             </div>
 
             {/* Collapsible Advanced Options */}
-            <div className="rounded-xl bg-background border border-border">
-              <button
-                type="button"
-                onClick={() => setShowAdvanced((prev) => !prev)}
-                aria-expanded={showAdvanced}
-                className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-semibold text-foreground hover:text-accent transition-colors cursor-pointer"
-              >
-                <span>Advanced options</span>
-                {showAdvanced ? (
-                  <ChevronUp className="h-4 w-4 text-muted" />
-                ) : (
-                  <ChevronDown className="h-4 w-4 text-muted" />
-                )}
-              </button>
+            <DisclosureSection
+              label={
+                <span className="w-full flex items-center justify-between">
+                  <span>Advanced options</span>
+                  {showAdvanced ? (
+                    <ChevronUp className="h-4 w-4 text-muted" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-muted" aria-hidden="true" />
+                  )}
+                </span>
+              }
+              open={showAdvanced}
+              onToggle={() => setShowAdvanced((prev) => !prev)}
+              className="rounded-xl bg-background border border-border overflow-hidden"
+              buttonClassName="w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-semibold text-foreground hover:text-accent transition-colors cursor-pointer [&>span]:w-full"
+              panelClassName="overflow-hidden"
+            >
+              <div className="px-3.5 pb-3.5 pt-1 flex flex-col gap-3.5 border-t border-border/60">
+                {/* Margin segmented control */}
+                <SegmentedControl
+                  label="Margin"
+                  value={String(margin)}
+                  onChange={(value) => setMargin(Number(value))}
+                  options={MARGIN_PRESETS.map((preset) => ({
+                    value: String(preset.value),
+                    label: preset.label,
+                  }))}
+                  className="flex flex-col gap-1.5 pt-2"
+                  labelClassName="text-xs font-medium text-muted"
+                  groupClassName="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-1 p-1 rounded-lg bg-surface border border-border"
+                  optionClassName={(active) =>
+                    `py-1.5 px-2.5 text-[11px] font-medium rounded-md whitespace-nowrap transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-accent/15 text-foreground border border-accent/40 shadow-sm'
+                        : 'text-muted hover:text-foreground border border-transparent'
+                    }`
+                  }
+                />
 
-              {showAdvanced && (
-                <div className="px-3.5 pb-3.5 pt-1 flex flex-col gap-3.5 border-t border-border/60">
-                  {/* Margin segmented control */}
-                  <div className="flex flex-col gap-1.5 pt-2">
-                    <span className="text-xs font-medium text-muted">Margin</span>
-                    <div
-                      role="group"
-                      aria-label="Margin size"
-                      className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-1 p-1 rounded-lg bg-surface border border-border"
-                    >
-                      {MARGIN_PRESETS.map((preset) => {
-                        const active = margin === preset.value
-                        return (
-                          <button
-                            key={preset.value}
-                            type="button"
-                            onClick={() => setMargin(preset.value)}
-                            aria-pressed={active}
-                            className={`py-1.5 px-2.5 text-[11px] font-medium rounded-md whitespace-nowrap transition-colors cursor-pointer ${
-                              active
-                                ? 'bg-accent/15 text-foreground border border-accent/40 shadow-sm'
-                                : 'text-muted hover:text-foreground border border-transparent'
-                            }`}
-                          >
-                            {preset.label}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Font & Text Color */}
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="flex flex-col gap-1.5">
-                      <label htmlFor="font-select" className="text-xs font-medium text-muted">
-                        Font
-                      </label>
+                {/* Font & Text Color */}
+                <div className="grid grid-cols-2 gap-3">
+                  <FormField
+                    label="Font"
+                    labelClassName="text-xs font-medium text-muted"
+                  >
+                    {(fieldProps) => (
                       <select
-                        id="font-select"
+                        {...fieldProps}
                         value={fontName}
                         onChange={(e) => setFontName(e.target.value)}
-                        className="w-full h-9 px-2.5 rounded-lg border border-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
+                        className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
                       >
                         {FONT_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
@@ -601,16 +622,18 @@ export default function AddPageNumbersPage() {
                           </option>
                         ))}
                       </select>
-                    </div>
-                    <div className="flex flex-col gap-1.5">
-                      <label htmlFor="color-select" className="text-xs font-medium text-muted">
-                        Text Color
-                      </label>
+                    )}
+                  </FormField>
+                  <FormField
+                    label="Text Color"
+                    labelClassName="text-xs font-medium text-muted"
+                  >
+                    {(fieldProps) => (
                       <select
-                        id="color-select"
+                        {...fieldProps}
                         value={color}
                         onChange={(e) => setColor(e.target.value)}
-                        className="w-full h-9 px-2.5 rounded-lg border border-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
+                        className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
                       >
                         {COLOR_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
@@ -618,16 +641,18 @@ export default function AddPageNumbersPage() {
                           </option>
                         ))}
                       </select>
-                    </div>
-                  </div>
+                    )}
+                  </FormField>
+                </div>
 
-                  {/* Font Size Slider */}
-                  <div className="flex flex-col gap-1.5">
-                    <label htmlFor="font-size-slider" className="text-xs font-medium text-muted">
-                      Font Size ({fontSize}pt)
-                    </label>
+                {/* Font Size Slider */}
+                <FormField
+                  label={`Font Size (${fontSize}pt)`}
+                  labelClassName="text-xs font-medium text-muted"
+                >
+                  {(fieldProps) => (
                     <input
-                      id="font-size-slider"
+                      {...fieldProps}
                       type="range"
                       min={8}
                       max={18}
@@ -636,10 +661,10 @@ export default function AddPageNumbersPage() {
                       onChange={(e) => setFontSize(parseInt(e.target.value, 10))}
                       className="w-full h-6 cursor-pointer accent-accent"
                     />
-                  </div>
-                </div>
-              )}
-            </div>
+                  )}
+                </FormField>
+              </div>
+            </DisclosureSection>
           </div>
         }
         preview={{

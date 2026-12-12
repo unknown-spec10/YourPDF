@@ -50,7 +50,7 @@ const baseJob = {
 }
 
 function dropFiles(files: File[]) {
-  const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
+  const dropzone = screen.getByRole('button', { name: /drop/i })
   fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
 }
 

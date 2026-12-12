@@ -50,7 +50,7 @@ const baseJob = {
 }
 
 function dropFiles(files: File[]) {
-  const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
+  const dropzone = screen.getByRole('button', { name: /drop/i })
   fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
 }
 
@@ -80,7 +80,7 @@ function renderShell(overrides: Partial<Parameters<typeof ToolShell>[0]> = {}) {
       errorTitle="Failed"
       supportsBatch
       batch={{
-        endpoint: '/api/compress',
+        endpoint: '/api/v1/compress',
         buildFormData: (file) => {
           const form = new FormData()
           form.append('file', file)
@@ -302,5 +302,107 @@ describe('ToolShell keyboard shortcuts', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
 
     expect(onReset).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not intercept Enter on links', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+    })
+
+    const backLink = screen.getByRole('link', { name: 'Back to tools' })
+    const allowed = fireEvent.keyDown(backLink, { key: 'Enter' })
+
+    expect(allowed).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does not intercept Enter on nested icons inside links', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+    })
+
+    const backLink = screen.getByRole('link', { name: 'Back to tools' })
+    const icon = backLink.querySelector('svg')
+    expect(icon).not.toBeNull()
+
+    const allowed = fireEvent.keyDown(icon!, { key: 'Enter' })
+
+    expect(allowed).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does not intercept Enter on ARIA role="button" controls', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      settings: (
+        <div role="button" tabIndex={0}>
+          <span>Custom action</span>
+        </div>
+      ),
+    })
+
+    const roleButton = screen.getByRole('button', { name: 'Custom action' })
+    expect(fireEvent.keyDown(roleButton, { key: 'Enter' })).toBe(true)
+    expect(fireEvent.keyDown(screen.getByText('Custom action'), { key: 'Enter' })).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does not intercept Enter on ARIA slider, spinbutton, or combobox widgets', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      settings: (
+        <div>
+          <div role="slider" aria-label="Comparison position" aria-valuenow={50} tabIndex={0} />
+          <div role="spinbutton" aria-label="Page number" aria-valuenow={1} tabIndex={0} />
+          <div role="combobox" aria-label="Preset" aria-expanded={false} tabIndex={0} />
+        </div>
+      ),
+    })
+
+    expect(fireEvent.keyDown(screen.getByRole('slider', { name: 'Comparison position' }), { key: 'Enter' })).toBe(true)
+    expect(fireEvent.keyDown(screen.getByRole('spinbutton', { name: 'Page number' }), { key: 'Enter' })).toBe(true)
+    expect(fireEvent.keyDown(screen.getByRole('combobox', { name: 'Preset' }), { key: 'Enter' })).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does not submit on modified or composing Enter', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      settings: <div data-testid="workspace-region" tabIndex={0}>Settings</div>,
+    })
+
+    const region = screen.getByTestId('workspace-region')
+    fireEvent.keyDown(region, { key: 'Enter', ctrlKey: true })
+    fireEvent.keyDown(region, { key: 'Enter', metaKey: true })
+    fireEvent.keyDown(region, { key: 'Enter', altKey: true })
+    fireEvent.keyDown(region, { key: 'Enter', shiftKey: true })
+    fireEvent.keyDown(region, { key: 'Enter', isComposing: true })
+
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('still submits on Enter when focus is on non-interactive workspace content', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      settings: <div data-testid="workspace-region" tabIndex={0}>Settings</div>,
+    })
+
+    const region = screen.getByTestId('workspace-region')
+    const allowed = fireEvent.keyDown(region, { key: 'Enter' })
+
+    expect(allowed).toBe(false)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 })

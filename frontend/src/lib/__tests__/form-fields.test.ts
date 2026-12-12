@@ -84,23 +84,30 @@ function objectKeys(literal: string): string[] {
   return keys
 }
 
-function normalise(raw: string): string {
-  return raw.startsWith('/api/v1/') ? raw : `/api/v1${raw.slice(4)}`
-}
-
 interface Submission {
   file: string
   endpoint: string
   key: string
 }
 
+function legacyEndpoints(): string[] {
+  const legacy: string[] = []
+  for (const path of walk(SRC)) {
+    const source = withoutComments(readFileSync(path, 'utf8'))
+    for (const match of source.matchAll(/['"`}](\/api\/(?!v1\/)[a-z0-9][a-z0-9/-]*)['"`]/g)) {
+      legacy.push(`${path.replace(SRC, 'src')}: ${match[1]}`)
+    }
+  }
+  return legacy
+}
+
 function submissions(): Submission[] {
   const found: Submission[] = []
   for (const path of walk(SRC)) {
     const source = withoutComments(readFileSync(path, 'utf8'))
-    const endpoints = [...source.matchAll(/['`](\/api\/(?:v1\/)?[a-z0-9][a-z0-9/-]*)['`]/g)].map((m) => ({
+    const endpoints = [...source.matchAll(/['"`}](\/api\/v1\/[a-z0-9][a-z0-9/-]*)['"`]/g)].map((m) => ({
       index: m.index ?? 0,
-      endpoint: normalise(m[1]),
+      endpoint: m[1],
     }))
     if (!endpoints.length) continue
     const nearest = (index: number) =>
@@ -130,6 +137,10 @@ describe('frontend form fields are declared by the routes', () => {
       .map(({ file, endpoint, key }) => `${endpoint} has no '${key}' (${file.replace(SRC, 'src')})`)
 
     expect(problems).toEqual([])
+  })
+
+  it('no production file uses an unversioned /api/* literal', () => {
+    expect(legacyEndpoints()).toEqual([])
   })
 
   it('discovers a meaningful number of submissions', () => {

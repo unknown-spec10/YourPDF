@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { RotateCw, RotateCcw } from 'lucide-react'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
@@ -14,7 +14,7 @@ import { IMAGE_PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
 type RotateImageArgs = { file: File; angle: number }
 
 const rotateImageSubmitter = ({ file, angle }: RotateImageArgs) =>
-  submitJob('/api/image/rotate', buildSingleFileFormData(file, { angle }))
+  submitJob('/api/v1/image/rotate', buildSingleFileFormData(file, { angle }))
 
 export default function RotateImagePage() {
   const [file, setFile] = useState<File | null>(null)

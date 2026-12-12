@@ -95,6 +95,7 @@ export function BatchItemRow({
 export function BatchToolbar({
   summary,
   isRunning,
+  isZipping = false,
   canStart,
   disabledReason,
   onStart,
@@ -105,6 +106,7 @@ export function BatchToolbar({
 }: {
   summary: BatchSummary
   isRunning: boolean
+  isZipping?: boolean
   canStart: boolean
   disabledReason?: ReactNode
   onStart: () => void
@@ -188,10 +190,16 @@ export function BatchToolbar({
             <button
               type="button"
               onClick={onDownloadAll}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent/40 bg-accent-subtle px-2.5 text-[11px] font-semibold text-accent hover:bg-surface-2"
+              disabled={isZipping}
+              aria-busy={isZipping}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent/40 bg-accent-subtle px-2.5 text-[11px] font-semibold text-accent hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <FileArchive className="h-3.5 w-3.5" aria-hidden="true" />
-              Download All (.zip)
+              {isZipping ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <FileArchive className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {isZipping ? 'Creating ZIP...' : 'Download All (.zip)'}
             </button>
           ) : null}
 

@@ -40,6 +40,7 @@ from app.tasks import (
     preprocess_ocr_task,
     pdf_to_markdown_task,
     sign_pdf_task,
+    validate_page_number_options,
     workflow_task,
 )
 from app.tasks.pdf.markdown.warnings import notice_for
@@ -751,18 +752,43 @@ def watermark_pdf(
 @router.post("/add-page-numbers")
 def add_page_numbers(
     file: UploadFile = File(...),
-    position: str = Form("bottom-center")
+    position: str = Form("bottom-center"),
+    pages: str = Form("all"),
+    skip_first: int = Form(0),
+    start_number: int = Form(1),
+    format_template: str = Form("Page {n} of {total}"),
+    font_name: str = Form("Helvetica"),
+    font_size: int = Form(10),
+    color: str = Form("gray"),
+    margin: float = Form(36.0),
 ):
     validate_pdf_upload(file)
-    validate_choice(
-        position,
-        {"bottom-left", "bottom-center", "bottom-right", "top-left", "top-center", "top-right"},
-        "Invalid page number position.",
+    color_key, template = validate_page_number_options(
+        position=position,
+        skip_first=skip_first,
+        start_number=start_number,
+        format_template=format_template,
+        font_name=font_name,
+        font_size=font_size,
+        color=color,
+        margin=margin,
     )
 
     relative_path = save_upload_file(file, ".pdf")
 
-    artifact = add_page_numbers_task(relative_path, position, original_filename=file.filename)
+    artifact = add_page_numbers_task(
+        relative_path,
+        position=position,
+        pages=pages,
+        skip_first=skip_first,
+        start_number=start_number,
+        format_template=template,
+        font_name=font_name,
+        font_size=font_size,
+        color=color_key,
+        margin=margin,
+        original_filename=file.filename,
+    )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 

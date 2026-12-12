@@ -3,16 +3,12 @@
 import logging
 import os
 import shutil
-import subprocess
-import sys
 import uuid
 import zipfile
 
 from pdf2image import convert_from_path
 
 from app.tasks.common import (
-    SUBPROCESS_TIMEOUT,
-    SUBPROCESS_TIMEOUT_MESSAGE,
     cleanup_paths,
     count_pdf_pages,
     ensure_tmp_dir,
@@ -20,8 +16,8 @@ from app.tasks.common import (
     read_bytes,
     resolve_path,
     resolve_paths,
-    run_tool,
 )
+from app.tasks.libreoffice import convert_office_to_pdf
 from app.errors import DomainError, InvalidRequest
 from app.limits import validate_render_budget
 
@@ -33,54 +29,10 @@ def _convert_docx_or_pptx_to_pdf(file_path: str, output_dir: str) -> str:
     Converts a document (DOCX/PPTX) to PDF using LibreOffice headless mode.
     Returns the path to the generated PDF.
     """
-    soffice_cmd = None
-    if sys.platform == "win32":
-        paths = [
-            r"C:\Program Files\LibreOffice\program\soffice.exe",
-            r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
-        ]
-        for p in paths:
-            if os.path.exists(p):
-                soffice_cmd = p
-                break
-
-    if not soffice_cmd:
-        for cmd in ["soffice", "libreoffice"]:
-            if shutil.which(cmd):
-                soffice_cmd = cmd
-                break
-
-    if not soffice_cmd:
-        raise Exception("LibreOffice soffice command not found. Cannot perform document conversion.")
-
-    cmd = [soffice_cmd, "--headless", "--convert-to", "pdf", "--outdir", output_dir, file_path]
-    logger.info(f"Running LibreOffice conversion command: {' '.join(cmd)}")
-    try:
-        run_tool(cmd, timeout=SUBPROCESS_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        logger.error("LibreOffice conversion timed out after %s seconds", SUBPROCESS_TIMEOUT)
-        raise DomainError(SUBPROCESS_TIMEOUT_MESSAGE, status_code=504)
-    except subprocess.CalledProcessError:
-        # A package that passes the marker gate can still be unconvertible (a hand-built or
-        # truncated zip). That is a property of the upload, so it answers 400 with copy a
-        # user can act on, not a request-id-less 500.
-        raise InvalidRequest(
-            "This document could not be converted. The file may be corrupt or use "
-            "unsupported features."
-        )
-
-    base_name = os.path.splitext(os.path.basename(file_path))[0]
-    generated_pdf = os.path.join(output_dir, f"{base_name}.pdf")
-    if not os.path.exists(generated_pdf):
-        raise InvalidRequest(
-            "This document could not be converted. The file may be corrupt or use "
-            "unsupported features."
-        )
-
-    return generated_pdf
+    return convert_office_to_pdf(file_path, output_dir)
 
 
-def merge_docx_task(file_paths: list[str], original_filename: str = None) -> tuple[bytes, str]:
+def merge_docx_task(file_paths: list[str], original_filename: str | None = None) -> tuple[bytes, str]:
     """Combine Word documents into one file and return the bytes."""
     logger.info(f"Starting DOCX merge task for files: {file_paths}")
 
@@ -165,7 +117,7 @@ def _render_selected_pages(pdf_path: str, dpi: int, pages: str | None, unit: str
 
 
 def docx_to_images_task(
-    file_path: str, img_format: str, dpi: int, original_filename: str = None, pages: str = "all"
+    file_path: str, img_format: str, dpi: int, original_filename: str | None = None, pages: str = "all"
 ) -> tuple[bytes, str]:
     """Convert DOCX to PDF first, rasterize pages, return single image or ZIP bytes."""
     logger.info(f"Starting DOCX to image task. Format: {img_format}, DPI: {dpi}, Pages: {pages}")
@@ -219,7 +171,7 @@ def docx_to_images_task(
         cleanup_paths(file_path, pdf_path, output_path)
 
 
-def pptx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[bytes, str]:
+def pptx_to_pdf_task(file_path: str, original_filename: str | None = None) -> tuple[bytes, str]:
     """Convert a PPTX to PDF and return the bytes."""
     logger.info(f"Starting PPTX to PDF task for {file_path}")
 
@@ -249,7 +201,7 @@ def pptx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[byt
 
 
 def pptx_to_images_task(
-    file_path: str, img_format: str, dpi: int, original_filename: str = None, pages: str = "all"
+    file_path: str, img_format: str, dpi: int, original_filename: str | None = None, pages: str = "all"
 ) -> tuple[bytes, str]:
     """Convert PPTX to PDF first, rasterize slides, return single image or ZIP bytes."""
     logger.info(f"Starting PPTX to images task for {file_path}. Pages: {pages}")
@@ -303,7 +255,7 @@ def pptx_to_images_task(
         cleanup_paths(file_path, pdf_path, output_path)
 
 
-def merge_pptx_task(file_paths: list[str], original_filename: str = None) -> tuple[bytes, str]:
+def merge_pptx_task(file_paths: list[str], original_filename: str | None = None) -> tuple[bytes, str]:
     """Combine PowerPoint files into one deck and return the bytes."""
     logger.info(f"Starting PPTX merge task for files: {file_paths}")
 

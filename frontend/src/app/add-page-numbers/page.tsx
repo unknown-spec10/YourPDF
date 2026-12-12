@@ -677,35 +677,40 @@ export default function AddPageNumbersPage() {
               aria-label="Page number placement preview"
               className="flex flex-col items-center"
             >
-              <PdfFirstPage
-                url={fileUrl}
-                page={previewPageNumber}
-                title="Page Numbering Preview Viewport"
-                buttonAriaLabel="Zoom page number placement preview"
-                onClick={fileUrl ? () => setIsZoomOpen(true) : undefined}
+              <div
+                className="relative mx-auto w-full max-w-[560px]"
                 style={{ containerType: 'inline-size' }}
-                className={`transition-colors ${fileUrl ? 'hover:border-accent' : ''}`}
               >
-                {fileUrl && (
-                  <>
-                    {!allSkipped && (
-                      <div className="absolute inset-0 pointer-events-none">
-                        <span
-                          className="absolute whitespace-nowrap select-none transition-all duration-200"
-                          style={overlayStyle}
-                        >
-                          {previewText}
-                        </span>
-                      </div>
-                    )}
-                    <div className={PREVIEW_ZOOM_OVERLAY_CLASS}>
+                <PdfFirstPage
+                  url={fileUrl}
+                  page={previewPageNumber}
+                  title="Page Numbering Preview Viewport"
+                  buttonAriaLabel="Zoom page number placement preview"
+                  onClick={fileUrl ? () => setIsZoomOpen(true) : undefined}
+                  className={`transition-colors ${fileUrl ? 'hover:border-accent' : ''}`}
+                >
+                  {fileUrl && (
+                    <div aria-hidden="true" className={PREVIEW_ZOOM_OVERLAY_CLASS}>
                       <div className="p-2 rounded-full bg-accent text-accent-foreground">
                         <ZoomIn className="h-4 w-4" />
                       </div>
                     </div>
-                  </>
+                  )}
+                </PdfFirstPage>
+                {fileUrl && !allSkipped && (
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 pointer-events-none overflow-hidden rounded-lg"
+                  >
+                    <span
+                      className="absolute whitespace-nowrap select-none transition-all duration-200"
+                      style={overlayStyle}
+                    >
+                      {previewText}
+                    </span>
+                  </div>
                 )}
-              </PdfFirstPage>
+              </div>
               <p
                 className={`mt-3 text-center text-xs max-w-[44ch] ${
                   allSkipped ? 'text-danger' : 'text-muted'

@@ -807,3 +807,185 @@ def test_sign_overlay_cache_respects_max_entries_bound(client, monkeypatch):
         assert custom in (page.extract_text() or "")
     assert image_reader_calls == 1
     assert canvas_calls == 4
+
+
+def _embedded_image_dims(pdf_bytes: bytes) -> list[tuple[int, int]]:
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    dims: list[tuple[int, int]] = []
+    seen: set[int] = set()
+
+    def _walk_xobjects(resources) -> None:
+        if not resources:
+            return
+        res_obj = resources.get_object()
+        xobjs = res_obj.get("/XObject")
+        if not xobjs:
+            return
+        for ref in xobjs.get_object().values():
+            obj = ref.get_object()
+            obj_id = id(obj)
+            if obj_id in seen:
+                continue
+            seen.add(obj_id)
+            subtype = obj.get("/Subtype")
+            if subtype == "/Image":
+                dims.append((int(obj["/Width"]), int(obj["/Height"])))
+                smask = obj.get("/SMask")
+                if smask is not None:
+                    smask_obj = smask.get_object()
+                    if id(smask_obj) not in seen and smask_obj.get("/Subtype") == "/Image":
+                        seen.add(id(smask_obj))
+                        dims.append((int(smask_obj["/Width"]), int(smask_obj["/Height"])))
+            elif subtype == "/Form":
+                _walk_xobjects(obj.get("/Resources"))
+
+    for page in reader.pages:
+        _walk_xobjects(page.get("/Resources"))
+    return dims
+
+
+def test_sign_multi_asset_bounds_8000px_png_dimensions(client):
+    import json
+
+    from PIL import Image
+
+    pdf = _make_pdf_bytes(1)
+    png_buf = io.BytesIO()
+    Image.new("L", (8000, 8000), 255).save(png_buf, format="PNG", compress_level=6)
+    huge_png = png_buf.getvalue()
+
+    placements = [
+        {
+            "type": "signature",
+            "page": 1,
+            "cx": 30.0,
+            "cy": 40.0,
+            "width": 25.0,
+            "asset_index": 0,
+        },
+        {
+            "type": "initials",
+            "page": 1,
+            "cx": 70.0,
+            "cy": 60.0,
+            "width": 20.0,
+            "asset_index": 1,
+        },
+    ]
+    files = [
+        ("file", ("doc.pdf", pdf, "application/pdf")),
+        ("assets", ("sig1.png", huge_png, "image/png")),
+        ("assets", ("sig2.png", huge_png, "image/png")),
+    ]
+    response = client.post(
+        "/api/v1/sign",
+        files=files,
+        data={"placements": json.dumps(placements)},
+    )
+    assert response.status_code == 200
+    dims = _embedded_image_dims(response.content)
+    assert len(dims) >= 2
+    assert all(w <= 2000 and h <= 2000 for w, h in dims)
+    assert all(w == 2000 and h == 2000 for w, h in dims)
+
+
+def test_sign_legacy_bounds_oversized_nonsquare_and_preserves_aspect(client):
+    from PIL import Image
+
+    pdf = _make_pdf_bytes(1)
+    png_buf = io.BytesIO()
+    Image.new("L", (4000, 2000), 255).save(png_buf, format="PNG", compress_level=6)
+    wide_png = png_buf.getvalue()
+
+    response = client.post(
+        "/api/v1/sign",
+        files=_sign_files(pdf, sig_bytes=wide_png),
+        data={"pages": "1"},
+    )
+    assert response.status_code == 200
+    dims = _embedded_image_dims(response.content)
+    assert len(dims) >= 1
+    assert all(w == 2000 and h == 1000 for w, h in dims)
+
+
+def test_sign_exif_rotated_jpeg_transposes_and_bounds(client):
+    from PIL import Image
+
+    pdf = _make_pdf_bytes(1)
+    img = Image.new("RGB", (3000, 1500), (20, 40, 180))
+    exif = img.getexif()
+    exif[274] = 6  # Rotate 90 degrees CW -> portrait 1:2 aspect
+    jpg_buf = io.BytesIO()
+    img.save(jpg_buf, format="JPEG", exif=exif.tobytes())
+
+    files = {
+        "file": ("doc.pdf", pdf, "application/pdf"),
+        "signature": ("sig.jpg", jpg_buf.getvalue(), "image/jpeg"),
+    }
+    response = client.post("/api/v1/sign", files=files, data={"pages": "1"})
+    assert response.status_code == 200
+    dims = _embedded_image_dims(response.content)
+    assert len(dims) >= 1
+    for w, h in dims:
+        assert w <= 2000 and h <= 2000
+        assert h > w
+        assert abs((h / w) - 2.0) < 0.02
+
+
+def test_sign_multi_placement_reuses_image_reader_per_asset(client, monkeypatch):
+    import json
+
+    from reportlab.lib import utils as rl_utils
+
+    pdf = _make_pdf_bytes(2)
+    sig_bytes = _make_sig_bytes((300, 100))
+
+    image_reader_calls = 0
+    orig_image_reader = rl_utils.ImageReader
+
+    class SpyImageReader(orig_image_reader):
+        def __init__(self, *args, **kwargs):
+            nonlocal image_reader_calls
+            if args and isinstance(args[0], io.BytesIO):
+                image_reader_calls += 1
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(rl_utils, "ImageReader", SpyImageReader)
+
+    placements = [
+        {
+            "type": "signature",
+            "page": 1,
+            "cx": 30.0,
+            "cy": 30.0,
+            "width": 20.0,
+            "asset_index": 0,
+        },
+        {
+            "type": "signature",
+            "page": 1,
+            "cx": 70.0,
+            "cy": 70.0,
+            "width": 20.0,
+            "asset_index": 0,
+        },
+        {
+            "type": "signature",
+            "page": 2,
+            "cx": 50.0,
+            "cy": 50.0,
+            "width": 25.0,
+            "asset_index": 0,
+        },
+    ]
+    files = [
+        ("file", ("doc.pdf", pdf, "application/pdf")),
+        ("assets", ("sig.png", sig_bytes, "image/png")),
+    ]
+    response = client.post(
+        "/api/v1/sign",
+        files=files,
+        data={"placements": json.dumps(placements)},
+    )
+    assert response.status_code == 200
+    assert image_reader_calls == 1

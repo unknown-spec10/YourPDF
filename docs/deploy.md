@@ -23,14 +23,14 @@ One image serves both halves of the app: the Next.js static export at `/` and th
 ## Two ways to deploy
 
 1. **CI (normal path).** Push to `main` touching `web/**`, `backend/**`, `frontend/**` or the workflow
-   itself, or run the workflow by hand (`gh workflow run "Deploy Web"`). It builds, smokes, deploys.
+   itself, or run the workflow by hand (`gh workflow run "Deploy Web"`). It verifies, builds, smokes, deploys.
 2. **Manual (break-glass).** Below. Use it when CI is broken or you need a one-off flag change.
 
 ### What a push does — and does not create
 
 | Change pushed to `main` | Result |
 |---|---|
-| `web/**`, `backend/**`, `frontend/**`, `.github/workflows/deploy-web.yml` | one image build, smoke gate, one deploy |
+| `web/**`, `backend/**`, `frontend/**`, `.github/workflows/deploy-web.yml` | CI verification, one image build, smoke gate, one deploy |
 | anything else (`docs/**`, `AGENTS.md`, `README.md`, `site/**` unless a path above matches) | nothing — no build, no revision |
 
 A deploy produces **one** image tag and **one** Cloud Run revision, never a new version per push:
@@ -49,28 +49,31 @@ A deploy produces **one** image tag and **one** Cloud Run revision, never a new 
 From the repo root, with `gcloud` authenticated against the project:
 
 ```bash
-# 1. build a plain linux/amd64 image and push it — ONE mutable tag, overwritten
+# 1. build a plain linux/amd64 image locally
 docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
   -f web/Dockerfile -t "yourpdf-web:local" --load .
-docker tag yourpdf-web:local "<dockerhub-user>/yourpdf-web:latest"
-docker push "<dockerhub-user>/yourpdf-web:latest"
 
-# 2. prove the image before it can reach users
+# 2. prove the image before pushing it to Docker Hub
 docker run -d --name smoke -p 8090:8080 yourpdf-web:local
 until curl -fsS http://127.0.0.1:8090/health >/dev/null; do sleep 1; done
 docker exec smoke python -m web.tests.smoke_endpoints --base http://127.0.0.1:8080 --fail-on-skip
+curl -fsS http://127.0.0.1:8090/ | grep -qi "YourPDF"
 docker rm -f smoke
 
-# 3. deploy
+# 3. tag and push only after the smoke gate passes — ONE mutable tag, overwritten
+docker tag yourpdf-web:local "<dockerhub-user>/yourpdf-web:latest"
+docker push "<dockerhub-user>/yourpdf-web:latest"
+
+# 4. deploy
 gcloud run deploy yourpdf-web \
   --image "docker.io/<dockerhub-user>/yourpdf-web:latest" \
   --project gen-lang-client-0977081292 --region asia-south1 --platform managed \
-  --port 8080 --cpu 2 --memory 4Gi --concurrency 1 --timeout 900 \
+  --port 8080 --cpu 2 --memory 4Gi --concurrency 8 --timeout 900 \
   --min-instances 0 --max-instances 2 --cpu-boost --execution-environment gen2 \
   --set-env-vars "YOURPDF_TMP=/tmp,HOME=/tmp,TMPDIR=/tmp,MAX_FILE_SIZE_MB=30,MAX_TOTAL_UPLOAD_MB=30,MAX_RENDER_PAGES=100,MAX_SOURCE_PAGES=300,HEAVY_TASK_TIMEOUT_SEC=60,WORKFLOW_TIMEOUT_SEC=60,LOG_FILE=/tmp/yourpdf.log,YOURPDF_OUT=/app/frontend/out,WEB_LOG_LEVEL=info" \
   --labels "commit=<sha>,managed-by=manual" --quiet
 
-# 4. access: the service is IAP-protected — do NOT grant public access
+# 5. access: the service is IAP-protected — do NOT grant public access
 # Granting allUsers roles/run.invoker makes the IAP gate cosmetic.
 gcloud run services remove-iam-policy-binding yourpdf-web \
   --project gen-lang-client-0977081292 --region asia-south1 \
@@ -78,9 +81,12 @@ gcloud run services remove-iam-policy-binding yourpdf-web \
 ```
 
 Why each flag (full reasoning in [`docs/web-cloud-run.md`](web-cloud-run.md) §4):
-`--concurrency 1` because the tools shell out to single-threaded CPU work; `--timeout 900`
-exceeds both the 600 s in-process command cap and the 120 s OCR-cleanup workflow chain;
-`--memory 4Gi` because `/tmp` is in-memory; `--cpu-boost` and gen2 cut cold start.
+`--concurrency 8` lets static assets, Next.js RSC payloads, and `/health` stream concurrently on
+the asyncio event loop while `ApiConcurrencyMiddleware` caps heavy `/api/` jobs per container to 1
+active + 2 FIFO-queued with a 60 s acquire timeout (`503` + `Retry-After: 5`, retried client-side) and shielded worker
+slot release on disconnect; `--timeout 900` exceeds both the 600 s in-process command cap and the
+120 s OCR-cleanup workflow chain; `--memory 4Gi` because `/tmp` is in-memory; `--cpu-boost` and
+gen2 cut cold start.
 
 The worker-backed tools are different: `HEAVY_TASK_TIMEOUT_SEC=60` and
 `WORKFLOW_TIMEOUT_SEC=60` are their *whole-job* budget, because a spawned worker owns one
@@ -89,9 +95,10 @@ inside it, and the alternative (a 600 s hung worker holding the only slot) is wo
 504. Raise both together if a real corpus needs more; a 300-page redact or Markdown conversion
 is the workload to measure against.
 
-Client-side batch mode sends up to 2–3 concurrent per-file requests. With `--concurrency 1` those
-land on separate instances, so `--max-instances 2` lets one large batch occupy the whole service.
-Raise `--max-instances` (and watch CPU/memory) before advertising batch mode to multiple users.
+Client-side batch mode sends up to 2–3 concurrent per-file requests. One container accepts 1 active
++ 2 queued `/api/` jobs (failing fast with `503` + `Retry-After` beyond that or after 60 s), while
+`--max-instances 2` caps total spend. Raise `--max-instances` (and watch CPU/memory) before
+advertising batch mode to multiple users.
 
 Every unhandled 500 writes its traceback with the request id to
 `/tmp/yourpdf.log` (5 MiB, 3 backups) as well as stdout, so an `X-Request-ID` from a response
@@ -130,17 +137,26 @@ gcloud run services update-traffic yourpdf-web --region asia-south1 --remove-tag
 
 ## What CI does
 
-`.github/workflows/deploy-web.yml`, two jobs:
+`.github/workflows/deploy-web.yml`, three jobs:
 
-**build-and-push** — logs into Docker Hub (`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets), runs
-`docker buildx build --platform linux/amd64 --provenance=false --sbom=false` and pushes a **single
-mutable tag, `:latest`**, overwriting the previous build. There are no per-commit or date-stamped
-tags: the registry holds exactly one tag per repo, and the exact bytes of every deploy live in the
-Cloud Run revision, not in a pile of tags. `--provenance=false --sbom=false` are load-bearing: a
-default buildx push produces an OCI index with an attestation entry, and Cloud Run's `mirror.gcr.io`
-rejects that layout with a misleading `Image '...' not found`. Then it pulls the tag back, runs the smoke suite inside
-the container with `--fail-on-skip` (a missing LibreOffice Impress or tessdata pack must fail here,
-not on a user's `.pptx`), and asserts the static export is in the image.
+**verify** — calls the reusable `.github/workflows/deploy.yml` workflow (`workflow_call`) before any
+container build starts. It runs both `Backend Tests` (`python -m pytest tests` and
+`python -c "import web.serve; web.serve.build_app()"`) and `Frontend Lint & Tests` (Node 24 with
+`npm@11.6.1`, `npm ci --no-audit --no-fund`, `npx tsc --noEmit`, `npm run lint`, and `npm run test`),
+matching the local verification commands in `AGENTS.md`. If any check fails, the pipeline stops
+before touching Docker Hub or Cloud Run.
+
+**build-and-push** — depends on `verify`, runs `docker buildx build --platform linux/amd64 --provenance=false --sbom=false --load`
+to load the image into the local Docker daemon, starts it locally, runs the smoke suite inside the
+container with `--fail-on-skip` (a missing LibreOffice Impress or tessdata pack must fail here, not
+on a user's `.pptx`), and asserts the static export is in the image. Only after the smoke gate passes
+does it log into Docker Hub (`DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets), push a **single
+mutable tag, `:latest`** (overwriting the previous build), and confirm the remote manifest digest
+with `docker buildx imagetools inspect`. There are no per-commit or date-stamped tags: the registry
+holds exactly one tag per repo, and the exact bytes of every deploy live in the Cloud Run revision,
+not in a pile of tags. `--provenance=false --sbom=false` are load-bearing: a default buildx build
+produces an OCI index with an attestation entry, and Cloud Run's `mirror.gcr.io` rejects that layout
+with a misleading `Image '...' not found`.
 
 **deploy** — skipped while `vars.GCP_PROJECT_ID` is empty. Otherwise: WIF auth, resolve `:latest` to
 a digest with `docker buildx imagetools inspect`, deploy `repo@sha256:...` (no `--iap` flag: the

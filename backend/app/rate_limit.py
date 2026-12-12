@@ -4,12 +4,12 @@
 protected file can use the service as a network-speed cracking endpoint. Only *failed*
 attempts count: a legitimate user who unlocks several files is never throttled.
 
-Per process, not shared: Cloud Run runs this service at concurrency 1, so one instance
-covers the common case, and each extra instance gets its own window. The failure map is
-lock-guarded because the sync unlock handlers run in Starlette's threadpool. The key is the direct
-client address by default; only when the peer matches ``TRUSTED_PROXIES`` (IP/CIDR list or
-``*``) is the rightmost ``X-Forwarded-For`` entry trusted, since earlier entries are
-client-supplied and spoofable.
+Per process, not shared: Cloud Run serves static assets and API traffic from the same
+container at ingress concurrency > 1, and each extra instance keeps its own window. The
+failure map is lock-guarded because the sync unlock handlers run in Starlette's threadpool.
+The key is the direct client address by default; only when the peer matches
+``TRUSTED_PROXIES`` (IP/CIDR list or ``*``) is the rightmost ``X-Forwarded-For`` entry
+trusted, since earlier entries are client-supplied and spoofable.
 """
 
 from __future__ import annotations

@@ -210,6 +210,33 @@ def test_keys_are_independent(client: TestClient, monkeypatch):
     assert _attempt(client, headers={"X-Forwarded-For": "198.51.100.7"}).status_code == 400
 
 
+def test_concurrent_rate_limit_updates_are_thread_safe():
+    """Parallel calls to record_failure / is_limited / record_success must not race on _failures."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    shared_key = "198.51.100.42"
+    threads = 8
+    per_thread = 150
+
+    def worker(worker_id: int) -> None:
+        for i in range(per_thread):
+            rate_limit.record_failure(shared_key)
+            rate_limit.is_limited(shared_key)
+            # Also create unique keys to exercise the >1024 pruning path under contention.
+            unique = f"worker-{worker_id}-{i}"
+            rate_limit.record_failure(unique)
+            if i % 3 == 0:
+                rate_limit.record_success(unique)
+
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        futures = [pool.submit(worker, wid) for wid in range(threads)]
+        for fut in futures:
+            fut.result()
+
+    assert len(rate_limit._failures[shared_key]) == threads * per_thread
+    assert rate_limit.is_limited(shared_key) is True
+
+
 def test_concurrent_access_is_thread_safe():
     """Concurrent worker-threadpool /unlock calls must not race on `_failures`."""
     import threading
@@ -234,6 +261,8 @@ def test_concurrent_access_is_thread_safe():
         t.join()
 
     assert not errors, f"concurrent rate_limit errors: {errors}"
+
+
 def _plain_pdf() -> bytes:
     import io
 

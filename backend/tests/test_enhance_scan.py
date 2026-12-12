@@ -352,7 +352,7 @@ def test_cleanup_limit_falls_back_to_original_ocr(tmp_path, monkeypatch):
     def fake_enhance(path, *, options, keep_input=False):
         raise DomainError("too many scanned pages", status_code=400)
 
-    def fake_ocr(input_path, language, original_filename=None, *, lossless=False):
+    def fake_ocr(input_path, language, original_filename=None, *, lossless=False, **kwargs):
         seen["input"] = input_path
         seen["lossless"] = lossless
         return b"%PDF-1.4", "ocr_scan.pdf"
@@ -368,6 +368,57 @@ def test_cleanup_limit_falls_back_to_original_ocr(tmp_path, monkeypatch):
     assert result.cleanup_applied is False
     assert Path(seen["input"]).resolve() == scan_path.resolve()
     assert seen["lossless"] is True
+
+
+def test_preprocess_ocr_output_survives_enhanced_artifact_cleanup(tmp_path, monkeypatch):
+    """Regression (container smoke): ocr_pdf_task writes beside its input, so feeding it
+    the enhanced artifact inside the worker work dir put the OCR output in the dir that
+    preprocess cleanup deletes — the router then streamed a missing file (empty 200)."""
+    from pathlib import Path
+
+    import app.tasks.pdf.enhance_scan.task as enhance_task
+    from app.tasks.common import FileArtifact, cleanup_paths
+    from app.tasks.pdf import ocr as ocr_tasks
+    from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
+
+    scan_path = tmp_path / "scan.pdf"
+    scan_path.write_bytes(_scan_pdf(_raster_text()))
+    work_dir = tmp_path / "enhance_work"
+    work_dir.mkdir()
+    enhanced_file = work_dir / "result.pdf"
+    enhanced_file.write_bytes(b"%PDF-1.4 enhanced")
+
+    def fake_enhance(path, *, options, keep_input=False):
+        return EnhanceScanResult(
+            artifact=FileArtifact(
+                path=str(enhanced_file),
+                download_name="enhanced.pdf",
+                cleanup_paths=(str(work_dir),),
+            ),
+            mode="ocr_clean",
+            pages_processed=1,
+        )
+
+    def fake_ocr(input_path, language, original_filename=None, *, lossless=False, **kwargs):
+        # Mirror the real task: output written beside the input.
+        out = Path(input_path).with_name("ocr_out.pdf")
+        out.write_bytes(b"%PDF-1.4 ocr-output")
+        try:
+            return FileArtifact(path=str(out), download_name="ocr_scan.pdf")
+        finally:
+            cleanup_paths(input_path)
+
+    monkeypatch.setattr(enhance_task, "enhance_scan_task", fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "ocr_pdf_task", fake_ocr)
+
+    result = ocr_tasks.preprocess_ocr_task(
+        str(scan_path), "eng", original_filename="scan.pdf"
+    )
+
+    assert result.artifact is not None
+    assert Path(result.artifact.path).read_bytes() == b"%PDF-1.4 ocr-output"
+    assert not work_dir.exists()  # worker dir still cleaned up
+    result.artifact.cleanup()
 
 
 def test_ocr_endpoint_cleanup_skipped_emits_notice(client, monkeypatch):
@@ -460,6 +511,9 @@ def test_workflow_ocr_preprocess_is_validated_and_forwards_boolean(client, monke
         "remove_shadows": True,
         "only_scanned_pages": True,
         "dpi": 300,
+        "ocr_mode": "skip",
+        "auto_rotate": False,
+        "output_format": "pdf",
     }
 
     bad = client.post(

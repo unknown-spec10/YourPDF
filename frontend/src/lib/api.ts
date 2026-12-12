@@ -1,3 +1,5 @@
+import { loadPdfjs } from '@/lib/pdfjs'
+
 // Same-origin by default: the service serves this export and the API from one container, so an
 // empty base URL means "this origin" and no CORS applies. NEXT_PUBLIC_API_URL exists only for a
 // split deployment (static export on a CDN, API elsewhere).
@@ -10,6 +12,64 @@ export const API_KEY: string = process.env.NEXT_PUBLIC_API_KEY ?? ''
 /** Headers carrying the API key for raw fetch() call sites. Empty when unset. */
 export function apiKeyHeaders(): Record<string, string> {
   return API_KEY ? { 'X-API-Key': API_KEY } : {}
+}
+
+const BUSY_MAX_ATTEMPTS = 3
+const BUSY_MAX_DELAY_MS = 10_000
+
+function busyRetryDelayMs(response: Response): number | null {
+  if (response.status !== 503) return null
+  const seconds = Number(response.headers.get('retry-after'))
+  const baseMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 1000
+  const capped = Math.min(baseMs, BUSY_MAX_DELAY_MS)
+  return capped + (capped > 0 ? Math.random() * 250 : 0)
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/**
+ * Retry a job submission the API gate turned away before admission.
+ *
+ * The backend gate answers 503 + Retry-After only when a request was never admitted (its
+ * multipart body was not read and no work started), so re-sending cannot double-run a job.
+ * Any other status — including a 503 raised later by something else — resolves as-is.
+ * `attempt` must build a fresh request body per call; the wait honours the caller's abort.
+ */
+export async function withBusyRetry<T extends Response>(
+  attempt: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  let response = await attempt()
+  for (let tries = 1; tries < BUSY_MAX_ATTEMPTS; tries++) {
+    const delay = busyRetryDelayMs(response)
+    if (delay === null || signal?.aborted) break
+    void response.body?.cancel().catch(() => {})
+    await sleepAbortable(delay, signal)
+    response = await attempt()
+  }
+  return response
+}
+
+function cloneFormData(formData: FormData): FormData {
+  const clone = new FormData()
+  for (const [key, value] of formData.entries()) clone.append(key, value)
+  return clone
 }
 
 // Only one tool job runs at a time (the backend is a single synchronous
@@ -41,12 +101,16 @@ export async function submitJob(
   }
   activeController = controller
   try {
-    return await fetch(`${API_URL}${endpoint}`, {
-      method: 'POST',
-      body: formData,
-      signal: controller.signal,
-      headers: apiKeyHeaders(),
-    })
+    return await withBusyRetry(
+      () =>
+        fetch(`${API_URL}${endpoint}`, {
+          method: 'POST',
+          body: cloneFormData(formData),
+          signal: controller.signal,
+          headers: apiKeyHeaders(),
+        }),
+      controller.signal,
+    )
   } finally {
     signal?.removeEventListener('abort', abort)
     if (activeController === controller) activeController = null
@@ -83,25 +147,89 @@ export function parseFilenameFromDisposition(header: string | null): string | nu
   return plain ? plain[1].trim() : null
 }
 
+async function readLocalPdfPageCount(
+  file: File | Blob,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  if (signal?.aborted) return null
+  const { getDocument } = await loadPdfjs()
+  if (signal?.aborted) return null
+  const data = new Uint8Array(await file.arrayBuffer())
+  if (signal?.aborted) return null
+  const loadingTask = getDocument({ data })
+  // destroy() exactly once across the abort listener and the finally below, and
+  // never let a synchronous destroy() throw escape (Promise.resolve(x.destroy())
+  // evaluates destroy() before Promise.resolve can catch its rejection).
+  let destroyed = false
+  const destroyOnce = () => {
+    if (destroyed) return
+    destroyed = true
+    try {
+      void Promise.resolve(loadingTask.destroy()).catch(() => {})
+    } catch {
+      // Best-effort teardown only.
+    }
+  }
+  const onAbort = () => {
+    destroyOnce()
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    const loaded = await loadingTask.promise
+    const count = Number(loaded?.numPages)
+    return Number.isFinite(count) && count > 0 ? count : null
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+    destroyOnce()
+  }
+}
+
 /**
- * Page count of an uploaded PDF, or `null` when the service cannot read it.
+ * Page count of an uploaded PDF, or `null` when it cannot be read.
  *
- * Six pages hand-rolled this POST (two different HTTP clients, five copies of the same
- * `console.error`), so each of them re-uploaded the user's file with its own error handling.
+ * Parses locally with `pdfjs-dist` so valid PDFs never leave the browser before submit.
+ * Only when client parsing fails or is unavailable does it fall back once to `/api/v1/pdf-info`
+ * with an isolated per-request AbortController (never touching `activeController`).
  * `null` rather than a throw: every caller uses the count only to validate a page range, and
  * "unknown" is a legitimate answer that must not block the UI.
  */
-export async function pdfPageCount(file: File | Blob): Promise<number | null> {
+export async function pdfPageCount(
+  file: File | Blob,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  if (signal?.aborted) return null
+  try {
+    const localCount = await readLocalPdfPageCount(file, signal)
+    if (localCount !== null) return localCount
+  } catch {
+    // Fall back to server metadata lookup for encrypted/malformed PDFs or unavailable pdfjs-dist.
+  }
+  if (signal?.aborted) return null
+
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  if (signal) {
+    if (signal.aborted) return null
+    signal.addEventListener('abort', onAbort, { once: true })
+  }
+
   const formData = new FormData()
   formData.append('file', file, file instanceof File ? file.name : 'document.pdf')
   try {
-    const response = await submitJob('/api/v1/pdf-info', formData)
+    const response = await fetch(`${API_URL}/api/v1/pdf-info`, {
+      method: 'POST',
+      body: formData,
+      signal: controller.signal,
+      headers: apiKeyHeaders(),
+    })
     if (!response.ok) return null
     const payload = (await response.json()) as { num_pages?: unknown }
     const count = Number(payload?.num_pages)
     return Number.isFinite(count) && count > 0 ? count : null
   } catch {
     return null
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
   }
 }
 

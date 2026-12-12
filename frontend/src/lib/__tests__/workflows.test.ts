@@ -55,6 +55,16 @@ describe('workflow validation', () => {
       validateSteps([{ ...makeStep('watermark'), options: { text: '  ' } }]),
     ).toMatch(/Watermark needs some text/)
   })
+
+  it('validates split_range and organize steps', () => {
+    expect(validateSteps([makeStep('split_range'), makeStep('organize')])).toBeNull()
+    expect(
+      validateSteps([{ ...makeStep('split_range'), options: { pages: '  ' } }]),
+    ).toMatch(/Extract Pages needs a page range/)
+    expect(
+      validateSteps([{ ...makeStep('organize'), options: { page_order: '' } }]),
+    ).toMatch(/Organize Pages needs a page order/)
+  })
 })
 
 describe('workflow sharing and persistence', () => {

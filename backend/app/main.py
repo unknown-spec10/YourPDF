@@ -9,7 +9,12 @@ from app.routers import health_router, image_router, office_router, pdf_router
 from app.config import settings
 from app.errors import DomainError
 from app.logging_setup import configure_logging
-from app.middleware import RequestContextMiddleware, SecurityHeadersMiddleware, SelectiveGzipMiddleware
+from app.middleware import (
+    ApiConcurrencyMiddleware,
+    RequestContextMiddleware,
+    SecurityHeadersMiddleware,
+    SelectiveGzipMiddleware,
+)
 from app.workers.runner import shutdown_worker_pool
 
 logger = logging.getLogger(__name__)
@@ -34,6 +39,18 @@ app = FastAPI(
     lifespan=_lifespan,
 )
 
+# Serialize heavy /api/ jobs per container with a bounded, timed FIFO queue while letting
+# /health, OPTIONS, and static assets stream. Placed inside CORSMiddleware so 503 responses
+# still carry CORS headers in split-origin setups, while api_key_auth runs outside so 401s
+# never consume a concurrency slot.
+app.add_middleware(
+    ApiConcurrencyMiddleware,
+    max_concurrent=settings.max_concurrent_api_jobs,
+    max_queued=settings.max_queued_api_jobs,
+    acquire_timeout_sec=settings.api_queue_timeout_sec,
+    retry_after_sec=settings.api_retry_after_sec,
+)
+
 # Enable CORS for a split deployment (static export on another origin).
 # Use explicit origins from settings instead of "*" because wildcard origins
 # combined with credentials expose the API to any site and browsers reject it.
@@ -49,6 +66,7 @@ app.add_middleware(
     # them the client cannot name the downloaded file or show the job notice.
     expose_headers=[
         "Content-Disposition",
+        "Retry-After",
         "X-Job-Notice",
         "X-Job-Code",
         "X-OCR-Applied",

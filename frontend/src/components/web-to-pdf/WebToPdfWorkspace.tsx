@@ -2,9 +2,10 @@
 
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react'
 import DOMPurify from 'dompurify'
-import { FileCode2, Globe, UploadCloud } from 'lucide-react'
+import { FileCode2, Globe, UploadCloud, X } from 'lucide-react'
 import { marked } from 'marked'
 
+import ErrorBoundary from '@/components/ErrorBoundary'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -92,7 +93,7 @@ function ContentFileLoader({
         const file = event.dataTransfer.files?.[0]
         if (file) onLoad(file)
       }}
-      className={`rounded-lg border border-dashed px-3 py-3 text-center transition-colors ${
+      className={`rounded-xl border border-dashed px-3 py-3 text-center transition-colors has-[:focus-visible]:border-transparent has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring ${
         dragging ? 'border-accent bg-accent-subtle' : 'border-border bg-background'
       }`}
     >
@@ -111,7 +112,7 @@ function ContentFileLoader({
       <button
         type="button"
         onClick={() => inputRef.current?.click()}
-        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold hover:bg-surface-2"
+        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold hover:bg-surface-2 focus-visible:outline-none!"
       >
         <UploadCloud className="h-3.5 w-3.5" />
         {label}
@@ -148,10 +149,39 @@ function pausedPreview(): string {
   return `<!doctype html><html><head>${PREVIEW_CSP}<style>${PREVIEW_CSS}</style></head><body><p style="color:#57606a">Preview paused for documents over 500 KB. Export still renders the full document.</p></body></html>`
 }
 
+function LiveHtmlPreview({
+  content,
+  contentBytes,
+  mode,
+}: {
+  content: string
+  contentBytes: number
+  mode: Mode
+}) {
+  const previewDoc = useMemo(
+    () =>
+      contentBytes > PREVIEW_MAX_BYTES
+        ? pausedPreview()
+        : buildPreview(content, mode),
+    [contentBytes, content, mode],
+  )
+
+  return (
+    <iframe
+      title="Live preview"
+      sandbox=""
+      data-scrollable-preview
+      srcDoc={previewDoc}
+      className="min-h-[420px] w-full flex-1 border-0 bg-white"
+    />
+  )
+}
+
 export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
   const isMarkdown = mode === 'markdown'
+  const defaultFileName = isMarkdown ? 'document.md' : 'document.html'
   const [content, setContent] = useState('')
-  const [fileName, setFileName] = useState(isMarkdown ? 'document.md' : 'document.html')
+  const [fileName, setFileName] = useState(defaultFileName)
   const [pageSize, setPageSize] = useState('A4')
   const [orientation, setOrientation] = useState('portrait')
   const [margins, setMargins] = useState('normal')
@@ -180,37 +210,14 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
 
   const job = useFileJob<SubmitArgs>(submitter)
 
-  // Byte count, word count and the preview all follow the *deferred* value: computing them on
-  // the urgent render meant every keystroke allocated a Blob plus a File of the whole document
-  // (up to 5 MB each) on a page whose editor is the primary interaction.
+  // Byte count and the preview follow the *deferred* value: computing them on the urgent render
+  // would re-encode and re-sanitize the whole document (up to 5 MB) on every keystroke.
   const deferredContent = useDeferredValue(content)
   const contentBytes = useMemo(
     () => new TextEncoder().encode(deferredContent).length,
     [deferredContent],
   )
   const contentTooLarge = contentBytes > MAX_CONTENT_BYTES
-  const wordCount = useMemo(
-    () => (deferredContent.trim() ? deferredContent.trim().split(/\s+/).length : 0),
-    [deferredContent],
-  )
-  const previewDoc = useMemo(
-    () =>
-      contentBytes > PREVIEW_MAX_BYTES
-        ? pausedPreview()
-        : buildPreview(deferredContent, mode),
-    [contentBytes, deferredContent, mode],
-  )
-
-  // ToolShell is file-oriented; this synthetic File keeps its workspace open while the
-  // actual document lives in the editor. It only needs a name and a size, so it is built from
-  // the deferred text — an empty placeholder body avoids copying the document a second time.
-  const syntheticFile = useMemo(
-    () =>
-      new File([new Uint8Array(contentBytes)], fileName, {
-        type: isMarkdown ? 'text/markdown' : 'text/html',
-      }),
-    [contentBytes, fileName, isMarkdown],
-  )
 
   const loadFile = useCallback(
     async (file: File) => {
@@ -248,7 +255,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
       return
     }
     setContent('')
-    setFileName(isMarkdown ? 'document.md' : 'document.html')
+    setFileName(defaultFileName)
     setLoadError(null)
     setPane('editor')
     setPreviewOpen(false)
@@ -332,7 +339,8 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         <span>
           Allow remote images
           <span className="mt-0.5 block font-normal text-muted">
-            Off blocks every HTTP(S) image fetch. On still blocks private and metadata hosts.
+            Keep this off to block external web images. Turning it on loads public web images
+            only and blocks private network addresses.
           </span>
         </span>
         <input
@@ -388,12 +396,34 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
           }`}
         >
           <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">
-              Editor
-            </span>
-            <span className="font-mono text-[10px] tabular-nums text-muted">
-              {formatBytes(contentBytes)} / {MAX_CONTENT_MB} MB
-            </span>
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-muted">
+                Editor
+              </span>
+              <span
+                title={fileName}
+                className="truncate rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-muted"
+              >
+                {fileName}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="font-mono text-[10px] tabular-nums text-muted">
+                {formatBytes(contentBytes)} / {MAX_CONTENT_MB} MB
+              </span>
+              {(content.length > 0 || fileName !== defaultFileName) && (
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  aria-label="Clear editor"
+                  title="Clear editor"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                  <span>Clear</span>
+                </button>
+              )}
+            </div>
           </div>
           <textarea
             aria-label={isMarkdown ? 'Markdown source' : 'HTML source'}
@@ -420,21 +450,27 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
             <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">
               Preview
             </span>
-            <span className="text-[10px] text-muted">sandboxed · scripts off</span>
+            <span className="text-[10px] text-muted">Safe preview · scripts off</span>
           </div>
-          <iframe
-            title="Live preview"
-            sandbox=""
-            data-scrollable-preview
-            srcDoc={previewDoc}
-            className="min-h-[420px] w-full flex-1 border-0 bg-white"
-          />
+          <ErrorBoundary
+            resetKeys={[deferredContent, mode]}
+            fallbackTitle="Preview could not render"
+            fallbackDescription="This document could not be previewed in your browser, but your editor content is still ready to export."
+            fallbackNote="Click Export PDF on the left to continue without preview."
+            fallbackClassName="min-h-[420px] flex-1"
+          >
+            <LiveHtmlPreview
+              content={deferredContent}
+              contentBytes={contentBytes}
+              mode={mode}
+            />
+          </ErrorBoundary>
         </div>
       </div>
 
       <p className="text-[10px] text-muted">
-        The preview runs in a sandboxed iframe with a no-script CSP. The downloaded PDF is
-        rendered server-side by WeasyPrint.
+        Live preview disables scripts for safety. The downloaded PDF is generated on the server
+        for accurate page layout.
       </p>
     </div>
   )
@@ -447,21 +483,15 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         icon={<Icon className="h-5 w-5" />}
         title={title}
         subtitle={subtitle}
+        editorMode
         accept={
           isMarkdown
             ? { 'text/markdown': ['.md', '.markdown'], 'text/plain': ['.txt'] }
             : { 'text/html': ['.html', '.htm'] }
         }
-        file={syntheticFile}
         onFileAccepted={(file) => void loadFile(file)}
         onReset={handleReset}
         onRetry={job.reset}
-        replaceAccept={
-          isMarkdown ? '.md,.markdown,.txt,text/markdown,text/plain' : '.html,.htm,text/html'
-        }
-        fileMeta={`${content.trim() ? `${wordCount} words` : 'Empty document'}${
-          allowRemoteImages ? ' · remote images on' : ''
-        }`}
         job={job}
         onSubmit={handleSubmit}
         submitLabel="Export PDF"
@@ -475,7 +505,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
           loadError ??
           (contentTooLarge ? `Content is over the ${MAX_CONTENT_MB} MB limit. Shorten it before exporting.` : null)
         }
-        busyMessage="Rendering the PDF with WeasyPrint..."
+        busyMessage="Creating your PDF..."
         doneTitle="PDF ready!"
         doneBody="Your document is ready. Download it and check the page breaks before sharing."
         downloadLabel="Download PDF"

@@ -19,6 +19,7 @@ import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfThumbnailCanvas from '@/components/pdf/PdfThumbnailCanvas'
 import { usePdfDocumentCache } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import OrganizerTile from '@/components/organize/OrganizerTile'
@@ -651,7 +652,11 @@ export default function OrganizePage() {
         aria-label="Page organizer workspace"
         className="overflow-hidden rounded-2xl border border-card-border bg-surface shadow-sm"
       >
-        <div className="max-h-[62vh] overflow-y-auto p-4 sm:p-5">
+        <ScrollableRegion
+          variant="custom"
+          aria-label="Reorganized page preview"
+          className="max-h-[62vh] overflow-y-auto p-4 sm:p-5"
+        >
           {items.length > 0 ? (
             <>
               <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
@@ -734,7 +739,7 @@ export default function OrganizePage() {
               </div>
             </div>
           )}
-        </div>
+        </ScrollableRegion>
 
         {/* Collapsible Omitted Pages Strip */}
         {(omittedPages.length > 0 || items.length > 10) && (

@@ -531,3 +531,4 @@ def test_source_page_cap_enforcement_across_parsers(monkeypatch):
 
     # _parse_merge_pages_spec does not enforce source_page_cap()
     assert _parse_merge_pages_spec("1, 1, 1, 1", 5, 0) == [0, 0, 0, 0]
+    assert _parse_merge_pages_spec("all", 5, 0) == [0, 1, 2, 3, 4]

@@ -22,7 +22,7 @@ it, and do not add desktop-only branches, tokens or packaging.
 | `backend/app/validation.py` | `validate_pdf_upload()` / `validate_pdf_pair()` — the only upload gate; `test_architecture.py` fails if a PDF endpoint bypasses it |
 | `backend/app/notices.py` | Every advisory code and its prose; routers emit `X-Job-Notice` **and** `X-Job-Code`. The UI branches on the code, never on the sentence |
 | `backend/app/workers/protocol.py` | `serve(handler)` — the child-process protocol (argv, request, `version: 1` envelope, memory cap) shared by all six workers |
-| `backend/app/config.py` | Settings incl. `MAX_FILE_SIZE_MB`, `MAX_TOTAL_UPLOAD_MB`, `MAX_RENDER_PAGES`, `MAX_SOURCE_PAGES`, `HEAVY_TASK_TIMEOUT_SEC`, `WORKFLOW_TIMEOUT_SEC`, `LOG_FILE` |
+| `backend/app/config.py` | Settings incl. `MAX_FILE_SIZE_MB`, `MAX_TOTAL_UPLOAD_MB`, `MAX_RENDER_PAGES`, `MAX_SOURCE_PAGES`, `HEAVY_TASK_TIMEOUT_SEC`, `WORKFLOW_TIMEOUT_SEC`, `MAX_CONCURRENT_API_JOBS`, `MAX_QUEUED_API_JOBS`, `API_QUEUE_TIMEOUT_SEC`, `LOG_FILE` |
 | `web/serve.py` | Deployment entrypoint: static export at `/`, API at `/api*`, `$PORT` |
 | `frontend/src/app/<tool>/page.tsx` | 33 client-component tool pages using `useFileJob` + `submitJob` |
 | `frontend/src/components/tool/` | `ToolPageLayout` (frame + scrollport), `ToolShell` (file flow), `BatchWorkspace`/`BatchParts` (queue), `PreviewPane`, `ChainBar`, `AlertBanner` - new page code should compose these, not re-implement them |
@@ -46,13 +46,19 @@ restarts on `.py` edits.
 `requirements-dev.txt` adds pytest and is what CI and your venv use. Do not put a test-only
 package in `requirements.txt` — it ships in the image.
 
-**Frontend** (from `frontend/`):
+**Frontend** (from `frontend/`, Node 24 + `npm@11.6.1` with `npm ci`):
 ```powershell
+npm i -g npm@11.6.1
+npm ci --no-audit --no-fund
 npm run dev -- --webpack --port 3000 --hostname 127.0.0.1
 npx tsc --noEmit ; npm run lint ; npm test
+$env:NEXT_PUBLIC_API_URL='' ; npm run build
 ```
 `--webpack` is required: Turbopack dev 404s every sub-route. Open `http://localhost:3000`
 (the CORS allow-list only contains `localhost:3000`), not `127.0.0.1:3000`.
+Pin `npm@11.6.1` before `npm ci` so local installs match CI and `web/Dockerfile` (npm 10
+fails `npm ci` with `Missing: @emnapi/runtime`). Leave `NEXT_PUBLIC_API_URL` empty for
+same-origin static builds served by `web.serve`.
 
 **Whole app, one origin** (from the repo root):
 ```powershell
@@ -135,8 +141,7 @@ the same base image if a dependency changes.
   read-only temp dir turns every OCR into "The file couldn't be written".
 - **`/tmp` is in-memory on Cloud Run and counts against the memory limit.** Uploads, outputs and
   the streamed body all live in RAM, so memory sizing is not just about LibreOffice.
-- **Cloud Run must run this with concurrency 1.** The work is CPU-bound and shells out; the
-  default of 80 would thrash a single vCPU and OOM `soffice`.
+- **Cloud Run runs ingress concurrency 8 only because `ApiConcurrencyMiddleware` gates `/api/` to 1 active job.** Static assets, Next.js RSC payloads, and `/health` stream concurrently on the asyncio event loop, while `/api/` routes are serialized per container (`MAX_CONCURRENT_API_JOBS=1`) behind a bounded FIFO queue (`MAX_QUEUED_API_JOBS=2`) with a 60 s acquire timeout (`API_QUEUE_TIMEOUT_SEC=60` → `503` + `Retry-After: 5`, retried client-side in `submitJob`/batch) and shielded worker-slot release so client disconnects cannot admit a second concurrent `soffice`/`ocrmypdf` subprocess. Ingress stays at 8 (not 32) so Cloud Run's utilization-based autoscaler still scales out; never raise `--concurrency` without keeping `ApiConcurrencyMiddleware` active — `tests/test_architecture.py` enforces this coupling.
 - **Overlay merges must target writer-attached pages.** pypdf 7 removed
   `PageObject.replace_contents()`, which `merge_page` on an unattached reader page used
   internally; `annotate.py` attaches via `writer.add_page(page)` first and merges onto that
@@ -190,6 +195,6 @@ or a worker, expect one of these to fail until the shared seam is used.
 - `docs/development-workflow.md` - **how we work**: spec verification, pre-coding edge cases, decision locks, implementation slices, verification ladder, manual review and commit discipline.
 - `docs/architecture.md` - the service as built.
 - `docs/deploy.md` - the runbook: live facts, manual + CI deploy, WIF setup, verification, rollback, traps.
-- `docs/web-cloud-run.md` — design rationale: why the envelope is 30 MB, why responses stream, why concurrency is 1, and why h2c and a bucket were rejected. `docs/deploy.md` is how to deploy.
+- `docs/web-cloud-run.md` — design rationale: why the envelope is 30 MB, why responses stream, why ingress concurrency is 8 with a bounded in-process API concurrency gate of 1, and why h2c and a bucket were rejected. `docs/deploy.md` is how to deploy.
 - `frontend/AGENTS.md` — this Next.js 16 differs from training data; consult
   `frontend/node_modules/next/dist/docs/` before writing Next code.

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import ToolsPage from '../tools/page'
@@ -39,5 +39,43 @@ describe('ToolsPage category query parameter', () => {
     await waitFor(() => {
       expect(screen.getByRole('tab', { name: 'PDF' })).toHaveAttribute('aria-selected', 'true')
     })
+  })
+})
+
+describe('ToolsPage category tabs reflow layout', () => {
+  afterEach(() => {
+    window.history.replaceState({}, '', '/tools')
+  })
+
+  it('renders the Tool categories tablist with flex-wrap and responsive tab padding', () => {
+    render(<ToolsPage />)
+
+    const tablist = screen.getByRole('tablist', { name: 'Tool categories' })
+    expect(tablist).toHaveClass('flex-wrap', 'rounded-2xl', 'sm:rounded-full')
+
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs).toHaveLength(4)
+    for (const tab of tabs) {
+      expect(tab).toHaveClass('flex-auto', 'min-w-0', 'px-2.5', 'sm:px-3.5')
+      const icon = tab.querySelector('svg')
+      if (icon) {
+        expect(icon).toHaveClass('shrink-0')
+      }
+    }
+  })
+
+  it('preserves aria-selected state when switching category tabs', () => {
+    render(<ToolsPage />)
+
+    const pdfTab = screen.getByRole('tab', { name: 'PDF' })
+    const officeTab = screen.getByRole('tab', { name: 'Office' })
+
+    expect(pdfTab).toHaveAttribute('aria-selected', 'true')
+    expect(officeTab).toHaveAttribute('aria-selected', 'false')
+
+    fireEvent.click(officeTab)
+
+    expect(officeTab).toHaveAttribute('aria-selected', 'true')
+    expect(pdfTab).toHaveAttribute('aria-selected', 'false')
   })
 })

@@ -179,7 +179,7 @@ export default function ToolsPage() {
       <Tabs value={activeCategory} onValueChange={handleCategoryChange}>
         <div className="mb-7 flex flex-col gap-3 md:flex-row md:items-center">
           <TabList
-            className="flex gap-1 rounded-full border border-border bg-surface p-1 sm:w-fit"
+            className="flex flex-wrap gap-1 rounded-2xl border border-border bg-surface p-1 sm:w-fit sm:rounded-full"
             aria-label="Tool categories"
           >
             {CATEGORIES.map((cat) => {
@@ -189,7 +189,7 @@ export default function ToolsPage() {
                 <Tab
                   key={cat.id}
                   value={cat.id}
-                  className={`relative flex flex-1 items-center justify-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer sm:flex-none ${
+                  className={`relative flex min-w-0 flex-auto items-center justify-center gap-1.5 rounded-full px-2.5 py-1.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer sm:flex-none sm:px-3.5 ${
                     isActive ? 'text-foreground' : 'text-muted hover:text-foreground'
                   }`}
                 >
@@ -201,7 +201,7 @@ export default function ToolsPage() {
                     />
                   )}
                   <span className="relative flex items-center gap-1.5">
-                    {Icon && <Icon className="h-3.5 w-3.5" aria-hidden="true" />}
+                    {Icon && <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
                     {cat.label}
                   </span>
                 </Tab>

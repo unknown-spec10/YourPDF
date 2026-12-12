@@ -192,15 +192,6 @@ def signature_headers_for(signed: bool) -> dict[str, str]:
     return _headers(signed)
 
 
-def signature_headers(paths: list[str] | str | None) -> dict[str, str]:
-    """Headers telling the client its signed input was rewritten by this operation."""
-    if paths is None:
-        return {}
-    if isinstance(paths, str):
-        paths = [paths]
-    return _headers(any(has_digital_signature(path) for path in paths if path))
-
-
 def signature_headers_bytes(data: bytes) -> dict[str, str]:
     """Same, for endpoints that hold the upload in memory rather than on disk."""
     return _headers(has_digital_signature_bytes(data))

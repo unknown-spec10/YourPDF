@@ -145,17 +145,6 @@ def write_text(path: str, text: str) -> None:
         f.write(text)
 
 
-def count_pdf_pages(path: str) -> int:
-    """Page count of a PDF on disk, used to enforce the render budget.
-
-    Imported lazily: this module is shared by every task, and pypdf is only needed by the
-    rasterisers.
-    """
-    from pypdf import PdfReader
-
-    return len(PdfReader(path).pages)
-
-
 def run_tool(cmd: list[str], *, timeout: int, check: bool = True) -> subprocess.CompletedProcess:
     """Run an external tool so that a timeout kills its whole tree, not just the launcher.
 

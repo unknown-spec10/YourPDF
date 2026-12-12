@@ -13,7 +13,12 @@ import logging
 import re
 
 from app.errors import InvalidRequest
-from app.limits import MAX_MERGE_PLAN_BLOCKS, source_page_cap
+from app.limits import (
+    MAX_MERGE_PLAN_BLOCKS,
+    MAX_MERGE_PLAN_PAGES,
+    MAX_PAGES_SPEC_CHARS,
+    source_page_cap,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -34,33 +39,24 @@ def _page_number(text: str) -> int:
     return int(value)
 
 
-def _check_selection_cap(count: int) -> None:
-    """Enforce the per-request page selection cap (0 = disabled)."""
-    # One selection may not name more pages than the largest document the service accepts.
-    # Without this, a ~200 KB 'pages'/'page_order' field or an 'all' selection on a huge PDF
-    # could request an unbounded output and pin the request thread for minutes.
-    cap = source_page_cap()
-    if cap > 0 and count > cap:
-        raise InvalidRequest(
-            status_code=400,
-            detail=f"This selection names {count} pages in total; the limit is "
-            f"{cap} per request.",
-        )
-
-
 def _parse_page_range_spec(
     pages: str,
     total_pages: int,
     *,
     file_index: int | None = None,
     allow_open_start: bool = False,
-    enforce_page_cap: bool = True,
+    max_pages: int | None = None,
+    over_cap_detail: str = "",
     empty_detail: str | None = None,
 ) -> list[int]:
     """Parse a 1-based page-range specification into zero-based page indices.
 
     Shared core for ``parse_page_selection``, ``_parse_merge_pages_spec``, and
-    ``_parse_watermark_pages``.
+    ``_parse_watermark_pages``. Enforces ``MAX_PAGES_SPEC_CHARS`` upfront before
+    splitting and checks ``max_pages`` incrementally before appending any page
+    or range so abusive inputs are rejected in O(1) memory and never allocate
+    past the budget. ``max_pages=None`` disables the page-count cap (used when
+    ``source_page_cap() == 0``); ``max_pages=0`` means zero remaining budget.
     """
     context = f" for file index {file_index}" if file_index is not None else ""
     if not isinstance(pages, str):
@@ -68,6 +64,12 @@ def _parse_page_range_spec(
             status_code=400,
             detail=f"Invalid pages specification{context}: "
             "must be a string like '1-3, 5' or 'all'.",
+        )
+    if len(pages) > MAX_PAGES_SPEC_CHARS:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"Invalid pages specification{context}: "
+            f"input is too long (the limit is {MAX_PAGES_SPEC_CHARS} characters).",
         )
     s = pages.strip()
     if not s:
@@ -81,8 +83,8 @@ def _parse_page_range_spec(
             detail=f"Invalid pages specification{context}: {empty_msg}",
         )
     if s.lower() == "all":
-        if enforce_page_cap:
-            _check_selection_cap(total_pages)
+        if max_pages is not None and total_pages > max_pages:
+            raise InvalidRequest(status_code=400, detail=over_cap_detail)
         return list(range(total_pages))
 
     result: list[int] = []
@@ -127,13 +129,16 @@ def _parse_page_range_spec(
                     detail=f"Invalid pages specification '{pages}'{context}: start page {start} exceeds "
                     f"end page {end} in range '{part}'.",
                 )
-            for p in range(start, end + 1):
-                if p < 1 or p > total_pages:
-                    raise InvalidRequest(
-                        status_code=400,
-                        detail=f"Page {p} out of range{context}: file has {total_pages} pages.",
-                    )
-                result.append(p - 1)
+            if end > total_pages:
+                bad_page = max(start, total_pages + 1)
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Page {bad_page} out of range{context}: file has {total_pages} pages.",
+                )
+            range_len = end - start + 1
+            if max_pages is not None and len(result) + range_len > max_pages:
+                raise InvalidRequest(status_code=400, detail=over_cap_detail)
+            result.extend(range(start - 1, end))
         else:
             try:
                 p = _page_number(part)
@@ -153,6 +158,8 @@ def _parse_page_range_spec(
                     status_code=400,
                     detail=f"Page {p} out of range{context}: file has {total_pages} pages.",
                 )
+            if max_pages is not None and len(result) + 1 > max_pages:
+                raise InvalidRequest(status_code=400, detail=over_cap_detail)
             result.append(p - 1)
     if not result:
         raise InvalidRequest(
@@ -160,8 +167,6 @@ def _parse_page_range_spec(
             detail=f"Invalid pages specification '{pages}'{context}: no pages selected. "
             "Expected formats like '1-3', '5', '3-' or 'all'.",
         )
-    if enforce_page_cap:
-        _check_selection_cap(len(result))
     return result
 
 
@@ -176,11 +181,16 @@ def parse_page_selection(pages: str, total_pages: int) -> list[int]:
     Every malformed token raises ``InvalidRequest`` (400) with an
     actionable detail rather than leaking a bare ``ValueError``.
     """
+    cap = source_page_cap()
     return _parse_page_range_spec(
         pages,
         total_pages,
         allow_open_start=False,
-        enforce_page_cap=True,
+        max_pages=cap if cap > 0 else None,
+        over_cap_detail=(
+            f"This selection exceeds the limit of {cap} pages per request "
+            f"(the limit is {cap})."
+        ),
     )
 
 
@@ -265,19 +275,32 @@ def _parse_merge_plan(plan, num_files: int) -> list | None:
             )
     return parsed
 
-def _parse_merge_pages_spec(pages_spec: str, total_pages: int, file_index: int) -> list[int]:
+
+def _parse_merge_pages_spec(
+    pages_spec: str,
+    total_pages: int,
+    file_index: int,
+    max_pages: int = MAX_MERGE_PLAN_PAGES,
+) -> list[int]:
     """Parse a 1-based pages string into zero-based page indices.
 
     Supports ``all``, comma-separated numbers, closed ranges (``1-3``) and
     open-ended ranges (``3-`` means 3 to end). Raises ``InvalidRequest`` 400
-    for unparsable input or page numbers beyond ``total_pages``.
+    for unparsable input, page numbers beyond ``total_pages``, or selections
+    exceeding ``max_pages``.
     """
+    limit_display = max(max_pages, MAX_MERGE_PLAN_PAGES)
     return _parse_page_range_spec(
         pages_spec,
         total_pages,
         file_index=file_index,
         allow_open_start=True,
-        enforce_page_cap=False,
+        max_pages=max_pages,
+        over_cap_detail=(
+            f"This merge plan would produce more than {limit_display} pages "
+            f"(the limit is {limit_display}) and was refused. "
+            "Fewer blocks or narrower page ranges will fit."
+        ),
         empty_detail="pages string must not be empty.",
     )
 
@@ -290,9 +313,14 @@ def _parse_watermark_pages(pages: str, total_pages: int) -> list[int]:
     Raises ``InvalidRequest`` 400 for unparsable input, empty selection,
     or page numbers beyond ``total_pages``.
     """
+    cap = source_page_cap()
     return _parse_page_range_spec(
         pages,
         total_pages,
         allow_open_start=True,
-        enforce_page_cap=True,
+        max_pages=cap if cap > 0 else None,
+        over_cap_detail=(
+            f"This selection exceeds the limit of {cap} pages per request "
+            f"(the limit is {cap})."
+        ),
     )

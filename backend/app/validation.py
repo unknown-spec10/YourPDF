@@ -6,11 +6,15 @@ per-endpoint validation, called only from routers.
 """
 
 import os
+import posixpath
+import re
 import struct
+from urllib.parse import urlsplit
 import zipfile
 import zlib
 
 from fastapi import UploadFile
+from lxml import etree
 from PIL import Image
 
 from app.errors import InvalidRequest
@@ -46,8 +50,6 @@ __all__ = [
 ]
 
 IMAGE_CONTENT_DETAIL = "This image could not be read — upload a valid PNG, JPG, JPEG or WEBP file."
-
-IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
 
 # Rasterising cost grows with the square of DPI: one A4 page at 2400 DPI is ~1 GB of pixels,
 # which is a one-request OOM. The UI offers 100-300, so anything outside that is not a user.
@@ -184,6 +186,157 @@ def validate_image_content(
         raise InvalidRequest(IMAGE_CONTENT_DETAIL)
     finally:
         file.file.seek(0)
+
+
+_ALLOWED_EXTERNAL_REL_TYPES = frozenset(
+    {
+        "http://schemas.openxmlformats.org/officedocument/2006/relationships/hyperlink",
+        "http://purl.oclc.org/ooxml/officedocument/relationships/hyperlink",
+    }
+)
+_SAFE_HYPERLINK_SCHEMES = frozenset({"http", "https", "mailto"})
+_EXTERNAL_LINK_ATTRS = frozenset(
+    {
+        "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}link",
+        "{http://purl.oclc.org/ooxml/officeDocument/relationships}link",
+    }
+)
+_FORBIDDEN_FIELD_INSTR_RE = re.compile(
+    r"^\s*(?:INCLUDEPICTURE|INCLUDETEXT|LINK|DDE|DDEAUTO)(?:\s|$|\"|\\)",
+    re.IGNORECASE,
+)
+_EXTERNAL_LINK_DETAIL = (
+    "This document contains external resource links or dynamic fields, which are not allowed."
+)
+
+
+def _xml_localname(tag: str) -> str:
+    if tag.startswith("{"):
+        return tag.rsplit("}", 1)[1]
+    return tag
+
+
+def _parse_ooxml_xml(raw: bytes, detail: str) -> etree._Element:
+    parser = etree.XMLParser(
+        resolve_entities=False,
+        no_network=True,
+        load_dtd=False,
+        dtd_validation=False,
+        huge_tree=False,
+    )
+    try:
+        root = etree.fromstring(raw, parser=parser)
+    except etree.XMLSyntaxError:
+        raise InvalidRequest(detail)
+    docinfo = root.getroottree().docinfo
+    if docinfo.doctype:
+        raise InvalidRequest(detail)
+    return root
+
+
+def _validate_ooxml_rels(raw: bytes, detail: str) -> None:
+    root = _parse_ooxml_xml(raw, detail)
+    for elem in root.iter():
+        if not isinstance(elem.tag, str) or _xml_localname(elem.tag) != "Relationship":
+            continue
+        target_mode = (elem.get("TargetMode") or "").strip().lower()
+        rel_type = (elem.get("Type") or "").strip().lower()
+        target = (elem.get("Target") or "").strip()
+
+        if any(ord(ch) < 32 for ch in target):
+            raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+
+        is_hyperlink = rel_type in _ALLOWED_EXTERNAL_REL_TYPES
+        if target_mode == "external":
+            if not is_hyperlink:
+                raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+            if target.startswith(("\\\\", "//", "/")):
+                raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+            parts = urlsplit(target)
+            scheme = (parts.scheme or "").lower()
+            if scheme:
+                if scheme not in _SAFE_HYPERLINK_SCHEMES:
+                    raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+            elif target and not target.startswith("#"):
+                raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+        else:
+            if target.startswith(("\\\\", "//")):
+                raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+            parts = urlsplit(target)
+            scheme = (parts.scheme or "").lower()
+            if scheme:
+                if not is_hyperlink or scheme not in _SAFE_HYPERLINK_SCHEMES:
+                    raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+
+
+def _check_field_instruction(instruction: str) -> None:
+    if _FORBIDDEN_FIELD_INSTR_RE.match(instruction):
+        raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+
+
+def _validate_ooxml_xml_part(raw: bytes, detail: str) -> None:
+    root = _parse_ooxml_xml(raw, detail)
+    field_stack: list[list[str]] = []
+
+    for elem in root.iter():
+        if not isinstance(elem.tag, str):
+            continue
+
+        for attr_name in elem.attrib:
+            if attr_name in _EXTERNAL_LINK_ATTRS:
+                raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+
+        local = _xml_localname(elem.tag)
+        if local == "fldSimple":
+            for attr_name, attr_val in elem.attrib.items():
+                if _xml_localname(attr_name) == "instr":
+                    _check_field_instruction(attr_val or "")
+        elif local == "fldChar":
+            fld_type = ""
+            for attr_name, attr_val in elem.attrib.items():
+                if _xml_localname(attr_name) == "fldCharType":
+                    fld_type = (attr_val or "").strip().lower()
+                    break
+            if fld_type == "begin":
+                field_stack.append([])
+            elif fld_type == "separate" and field_stack:
+                _check_field_instruction("".join(field_stack[-1]))
+                field_stack[-1].clear()
+            elif fld_type == "end" and field_stack:
+                _check_field_instruction("".join(field_stack.pop()))
+        elif local == "instrText":
+            text = elem.text or ""
+            if field_stack:
+                field_stack[-1].append(text)
+            else:
+                _check_field_instruction(text)
+
+    while field_stack:
+        _check_field_instruction("".join(field_stack.pop()))
+
+
+def _read_zip_part_bounded(
+    archive: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    *,
+    max_part_bytes: int,
+    remaining_total_bytes: int,
+    kind: str,
+) -> bytes:
+    limit = min(max_part_bytes, remaining_total_bytes)
+    with archive.open(info, "r") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > max_part_bytes:
+        raise InvalidRequest(
+            f"Part '{info.filename}' of this {kind.upper()} would unpack to more "
+            f"than {MAX_OFFICE_PART_MB} MB and was refused."
+        )
+    if len(data) > remaining_total_bytes:
+        raise InvalidRequest(
+            f"This {kind.upper()} would unpack to more than "
+            f"{MAX_OFFICE_TOTAL_MB} MB and was refused."
+        )
+    return data
 
 
 _ZIP_STREAM_CHUNK_SIZE = 64 * 1024
@@ -355,8 +508,12 @@ def validate_office_content(file: UploadFile, kind: str) -> None:
     A plain-text file named ``.docx`` either crashes ``python-docx`` (merge) or is rendered as
     text by LibreOffice and returned as a plausible-looking PDF (single-file conversion).
     Requiring the package marker plus its main part gives one deterministic 400 for both.
+    Also inspects OOXML relationships and document XML parts to reject external resource links
+    and dynamic fields before LibreOffice sees the file.
     """
     detail = f"This file is not a valid {kind.upper()} document."
+    max_part_bytes = MAX_OFFICE_PART_MB * 1024 * 1024
+    max_total_bytes = MAX_OFFICE_TOTAL_MB * 1024 * 1024
     try:
         file.file.seek(0)
         if not zipfile.is_zipfile(file.file):
@@ -367,13 +524,13 @@ def validate_office_content(file: UploadFile, kind: str) -> None:
             if len(infos) > MAX_OFFICE_ENTRIES:
                 raise InvalidRequest(f"This {kind.upper()} has too many parts to process.")
             total_uncompressed = sum(info.file_size for info in infos)
-            if total_uncompressed > MAX_OFFICE_TOTAL_MB * 1024 * 1024:
+            if total_uncompressed > max_total_bytes:
                 raise InvalidRequest(
                     f"This {kind.upper()} would unpack to more than "
                     f"{MAX_OFFICE_TOTAL_MB} MB and was refused."
                 )
             for info in infos:
-                if info.file_size > MAX_OFFICE_PART_MB * 1024 * 1024:
+                if info.file_size > max_part_bytes:
                     raise InvalidRequest(
                         f"Part '{info.filename}' of this {kind.upper()} would unpack to more "
                         f"than {MAX_OFFICE_PART_MB} MB and was refused."
@@ -383,6 +540,36 @@ def validate_office_content(file: UploadFile, kind: str) -> None:
             if "[Content_Types].xml" not in names or main_part not in names:
                 raise InvalidRequest(detail)
         _verify_office_zip_entries(file.file, infos, kind=kind, detail=detail)
+        file.file.seek(0)
+        with zipfile.ZipFile(file.file) as archive:
+            remaining_bytes = max_total_bytes
+            for info in archive.infolist():
+                if info.is_dir():
+                    continue
+                # Normalize dotted/duplicate segments so spellings like
+                # "./word/header1.xml" or "word//header1.xml" cannot dodge the
+                # word//ppt/ prefix check after package readers resolve them.
+                norm_name = posixpath.normpath(
+                    info.filename.replace("\\", "/").lstrip("/").lower()
+                )
+                while norm_name.startswith("../"):
+                    norm_name = norm_name[3:]
+                is_rels = norm_name.endswith(".rels")
+                is_doc_xml = norm_name.startswith(("word/", "ppt/")) and norm_name.endswith(".xml")
+                if not is_rels and not is_doc_xml:
+                    continue
+                raw = _read_zip_part_bounded(
+                    archive,
+                    info,
+                    max_part_bytes=max_part_bytes,
+                    remaining_total_bytes=remaining_bytes,
+                    kind=kind,
+                )
+                remaining_bytes -= len(raw)
+                if is_rels:
+                    _validate_ooxml_rels(raw, detail)
+                else:
+                    _validate_ooxml_xml_part(raw, detail)
     except InvalidRequest:
         raise
     except Exception:

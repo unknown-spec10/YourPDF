@@ -15,12 +15,17 @@ import pytest
 from fastapi import UploadFile
 
 from app.config import settings
+from app.errors import DomainError, InvalidRequest
 from app.limits import (
+    MAX_RENDER_PAGE_PIXELS,
     RenderBudgetExceeded,
     UploadTooLarge,
+    validate_pdf_page_pixels,
     validate_render_budget,
+    validate_render_page_pixels,
     validate_total_size,
 )
+from app.tasks.common import SUBPROCESS_TIMEOUT, SUBPROCESS_TIMEOUT_MESSAGE
 from app.tasks.pdf import pdf_to_images_task
 
 
@@ -191,7 +196,7 @@ def test_dpi_inside_the_range_is_accepted():
 # --- source page cap -----------------------------------------------------------------
 
 
-def _make_blank_pdf(pages: int) -> bytes:
+def _make_blank_pages_pdf(pages: int) -> bytes:
     from pypdf import PdfWriter
 
     writer = PdfWriter()
@@ -231,12 +236,12 @@ def test_parse_page_selection_all_enforces_source_page_cap(monkeypatch):
     with pytest.raises(InvalidRequest) as exc_sel:
         parse_page_selection("all", 350)
     assert exc_sel.value.http_status == 400
-    assert "350" in exc_sel.value.detail and "300" in exc_sel.value.detail
+    assert "limit is 300" in exc_sel.value.detail
 
     with pytest.raises(InvalidRequest) as exc_wm:
         _parse_watermark_pages("all", 350)
     assert exc_wm.value.http_status == 400
-    assert "350" in exc_wm.value.detail and "300" in exc_wm.value.detail
+    assert "limit is 300" in exc_wm.value.detail
 
 
 def test_parse_page_selection_all_zero_disables_cap(monkeypatch):
@@ -271,7 +276,7 @@ def test_source_budgeted_endpoints_reject_over_source_page_cap(
     client, monkeypatch, endpoint, data
 ):
     monkeypatch.setattr(settings, "max_source_pages", 300)
-    pdf_bytes = _make_blank_pdf(350)
+    pdf_bytes = _make_blank_pages_pdf(350)
 
     response = client.post(
         endpoint,
@@ -287,7 +292,7 @@ def test_source_budgeted_endpoints_reject_over_source_page_cap(
 @pytest.mark.parametrize("pages", ["all", "1-2"])
 def test_sign_endpoint_budgets_source_pages_even_for_subset(client, monkeypatch, pages):
     monkeypatch.setattr(settings, "max_source_pages", 300)
-    pdf_bytes = _make_blank_pdf(350)
+    pdf_bytes = _make_blank_pages_pdf(350)
 
     response = client.post(
         "/api/v1/sign",
@@ -296,6 +301,26 @@ def test_sign_endpoint_budgets_source_pages_even_for_subset(client, monkeypatch,
             "signature": ("sig.png", make_png(), "image/png"),
         },
         data={"pages": pages},
+    )
+
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    assert "350" in detail and "300" in detail
+
+
+def test_sign_endpoint_placements_budgets_source_pages(client, monkeypatch):
+    import json
+
+    monkeypatch.setattr(settings, "max_source_pages", 300)
+    pdf_bytes = _make_blank_pages_pdf(350)
+    placements = json.dumps(
+        [{"type": "text", "page": 1, "cx": 50.0, "cy": 50.0, "text": "Approved"}]
+    )
+
+    response = client.post(
+        "/api/v1/sign",
+        files={"file": ("blank.pdf", pdf_bytes, "application/pdf")},
+        data={"placements": placements},
     )
 
     assert response.status_code == 400, response.text
@@ -337,7 +362,7 @@ def test_selection_budgeted_endpoints_allow_small_subset_on_huge_source(
     from pypdf import PdfReader
 
     monkeypatch.setattr(settings, "max_source_pages", 300)
-    pdf_bytes = _make_blank_pdf(350)
+    pdf_bytes = _make_blank_pages_pdf(350)
 
     ok = client.post(
         endpoint,
@@ -354,7 +379,7 @@ def test_selection_budgeted_endpoints_allow_small_subset_on_huge_source(
     )
     assert bad.status_code == 400, f"{endpoint} oversized returned {bad.status_code}: {bad.text}"
     detail = bad.json()["detail"]
-    assert "350" in detail and "300" in detail
+    assert "limit is 300" in detail
 
 
 @pytest.mark.parametrize(
@@ -370,7 +395,7 @@ def test_workflow_steps_enforce_source_page_cap(tmp_path, monkeypatch, step):
 
     monkeypatch.setattr(settings, "max_source_pages", 3)
     src = tmp_path / "over.pdf"
-    src.write_bytes(_make_blank_pdf(4))
+    src.write_bytes(_make_blank_pages_pdf(4))
     out_dir = tmp_path / "out"
     out_dir.mkdir()
 
@@ -392,8 +417,8 @@ def test_merge_allows_multi_file_over_source_cap_and_subset_from_huge_source(cli
     resp_no_plan = client.post(
         "/api/v1/merge",
         files=[
-            ("files", ("a.pdf", _make_blank_pdf(200), "application/pdf")),
-            ("files", ("b.pdf", _make_blank_pdf(200), "application/pdf")),
+            ("files", ("a.pdf", _make_blank_pages_pdf(200), "application/pdf")),
+            ("files", ("b.pdf", _make_blank_pages_pdf(200), "application/pdf")),
         ],
     )
     assert resp_no_plan.status_code == 200, resp_no_plan.text
@@ -404,8 +429,8 @@ def test_merge_allows_multi_file_over_source_cap_and_subset_from_huge_source(cli
     resp_plan = client.post(
         "/api/v1/merge",
         files=[
-            ("files", ("huge.pdf", _make_blank_pdf(350), "application/pdf")),
-            ("files", ("small.pdf", _make_blank_pdf(1), "application/pdf")),
+            ("files", ("huge.pdf", _make_blank_pages_pdf(350), "application/pdf")),
+            ("files", ("small.pdf", _make_blank_pages_pdf(1), "application/pdf")),
         ],
         data={"plan": plan},
     )
@@ -417,15 +442,17 @@ def test_merge_unified_output_cap_boundary_both_modes(client, monkeypatch):
     import json
     from pypdf import PdfReader
     import app.tasks.pdf.merge_split as merge_split
+    import app.tasks.pdf.pages_spec as pages_spec
 
     monkeypatch.setattr(merge_split, "MAX_MERGE_PLAN_PAGES", 5)
+    monkeypatch.setattr(pages_spec, "MAX_MERGE_PLAN_PAGES", 5)
 
     # At boundary (5 pages): both no-plan and with-plan succeed.
     ok_no_plan = client.post(
         "/api/v1/merge",
         files=[
-            ("files", ("a.pdf", _make_blank_pdf(3), "application/pdf")),
-            ("files", ("b.pdf", _make_blank_pdf(2), "application/pdf")),
+            ("files", ("a.pdf", _make_blank_pages_pdf(3), "application/pdf")),
+            ("files", ("b.pdf", _make_blank_pages_pdf(2), "application/pdf")),
         ],
     )
     assert ok_no_plan.status_code == 200, ok_no_plan.text
@@ -434,8 +461,8 @@ def test_merge_unified_output_cap_boundary_both_modes(client, monkeypatch):
     ok_plan = client.post(
         "/api/v1/merge",
         files=[
-            ("files", ("a.pdf", _make_blank_pdf(3), "application/pdf")),
-            ("files", ("b.pdf", _make_blank_pdf(2), "application/pdf")),
+            ("files", ("a.pdf", _make_blank_pages_pdf(3), "application/pdf")),
+            ("files", ("b.pdf", _make_blank_pages_pdf(2), "application/pdf")),
         ],
         data={"plan": json.dumps([{"file": 0, "pages": "all"}, {"file": 1, "pages": "all"}])},
     )
@@ -446,8 +473,8 @@ def test_merge_unified_output_cap_boundary_both_modes(client, monkeypatch):
     bad_no_plan = client.post(
         "/api/v1/merge",
         files=[
-            ("files", ("a.pdf", _make_blank_pdf(3), "application/pdf")),
-            ("files", ("b.pdf", _make_blank_pdf(3), "application/pdf")),
+            ("files", ("a.pdf", _make_blank_pages_pdf(3), "application/pdf")),
+            ("files", ("b.pdf", _make_blank_pages_pdf(3), "application/pdf")),
         ],
     )
     assert bad_no_plan.status_code == 400, bad_no_plan.text
@@ -456,8 +483,8 @@ def test_merge_unified_output_cap_boundary_both_modes(client, monkeypatch):
     bad_plan = client.post(
         "/api/v1/merge",
         files=[
-            ("files", ("a.pdf", _make_blank_pdf(3), "application/pdf")),
-            ("files", ("b.pdf", _make_blank_pdf(3), "application/pdf")),
+            ("files", ("a.pdf", _make_blank_pages_pdf(3), "application/pdf")),
+            ("files", ("b.pdf", _make_blank_pages_pdf(3), "application/pdf")),
         ],
         data={"plan": json.dumps([{"file": 0, "pages": "all"}, {"file": 1, "pages": "all"}])},
     )
@@ -476,7 +503,7 @@ def test_merge_rejects_encrypted_inputs_cleanly_in_both_modes(client, plan_data)
     response = client.post(
         "/api/v1/merge",
         files=[
-            ("files", ("plain.pdf", _make_blank_pdf(1), "application/pdf")),
+            ("files", ("plain.pdf", _make_blank_pages_pdf(1), "application/pdf")),
             ("files", ("locked.pdf", _make_encrypted_pdf(1), "application/pdf")),
         ],
         data=plan_data,
@@ -531,7 +558,7 @@ def test_ocr_source_page_validation_fails_closed_on_corrupt_and_encrypted(client
 
 def test_source_page_cap_zero_disables_task_enforcement(client, monkeypatch):
     monkeypatch.setattr(settings, "max_source_pages", 0)
-    pdf_bytes = _make_blank_pdf(5)
+    pdf_bytes = _make_blank_pages_pdf(5)
 
     response = client.post(
         "/api/v1/rotate",
@@ -562,7 +589,7 @@ def test_sync_tasks_clean_up_input_when_budget_exceeded(tmp_path, monkeypatch):
 
     monkeypatch.setattr(settings, "max_source_pages", 2)
     monkeypatch.setattr(merge_split, "MAX_MERGE_PLAN_PAGES", 2)
-    three_pages = _make_blank_pdf(3)
+    three_pages = _make_blank_pages_pdf(3)
 
     sig_path = tmp_path / "sig.png"
     sig_path.write_bytes(make_png())
@@ -596,8 +623,8 @@ def test_sync_tasks_clean_up_input_when_budget_exceeded(tmp_path, monkeypatch):
 
     p1 = tmp_path / "merge_a.pdf"
     p2 = tmp_path / "merge_b.pdf"
-    p1.write_bytes(_make_blank_pdf(2))
-    p2.write_bytes(_make_blank_pdf(1))
+    p1.write_bytes(_make_blank_pages_pdf(2))
+    p2.write_bytes(_make_blank_pages_pdf(1))
     with pytest.raises(InvalidRequest) as excinfo:
         merge_pdfs_task([str(p1), str(p2)])
     assert excinfo.value.http_status == 400
@@ -605,12 +632,312 @@ def test_sync_tasks_clean_up_input_when_budget_exceeded(tmp_path, monkeypatch):
 
     enc1 = tmp_path / "merge_enc_a.pdf"
     enc2 = tmp_path / "merge_enc_b.pdf"
-    enc1.write_bytes(_make_blank_pdf(1))
+    enc1.write_bytes(_make_blank_pages_pdf(1))
     enc2.write_bytes(_make_encrypted_pdf(1))
     with pytest.raises(InvalidRequest) as excinfo:
         merge_pdfs_task([str(enc1), str(enc2)])
     assert excinfo.value.http_status == 422
     assert not enc1.exists() and not enc2.exists()
 
+
+# --- per-page pixel budget & Poppler timeout ------------------------------------------
+
+
+def _make_blank_pdf(dimensions_pt: list[tuple[float, float]]) -> bytes:
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for width, height in dimensions_pt:
+        writer.add_blank_page(width=width, height=height)
+    buf = BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def test_validate_render_page_pixels_accepts_standard_sizes_at_300_dpi():
+    # A4 (~8.7 MP), Letter (~8.4 MP), Legal (~10.7 MP) all pass at 300 DPI.
+    validate_render_page_pixels(595.28, 841.89, 300)
+    validate_render_page_pixels(612, 792, 300)
+    validate_render_page_pixels(612, 1008, 300)
+
+
+def test_validate_render_page_pixels_rejects_oversized_page():
+    with pytest.raises(RenderBudgetExceeded) as excinfo:
+        validate_render_page_pixels(14400, 14400, 300, page_number=1)
+
+    assert excinfo.value.http_status == 400
+    detail = str(excinfo.value).lower()
+    assert "dpi" in detail
+    assert f"{MAX_RENDER_PAGE_PIXELS:,}" in str(excinfo.value)
+
+
+def test_validate_render_page_pixels_zero_disables_cap():
+    validate_render_page_pixels(14400, 14400, 300, max_pixels=0)
+
+
+def test_validate_pdf_page_pixels_uses_max_of_mediabox_and_cropbox():
+    from pypdf import PdfWriter
+    from pypdf.generic import RectangleObject
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    page.cropbox = RectangleObject((0, 0, 14400, 14400))
+
+    with pytest.raises(RenderBudgetExceeded) as excinfo:
+        validate_pdf_page_pixels(page, 300, page_number=1)
+
+    assert excinfo.value.http_status == 400
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        # Non-numeric box dimension.
+        type("P", (), {"mediabox": type("B", (), {"width": "wide", "height": 10})(), "cropbox": None, "user_unit": 1.0})(),
+        # Non-numeric /UserUnit.
+        type("P", (), {"mediabox": type("B", (), {"width": 612, "height": 792})(), "cropbox": None, "user_unit": "abc"})(),
+        # Box dimension present but missing .height.
+        type("P", (), {"mediabox": type("B", (), {"width": 612})(), "cropbox": None, "user_unit": 1.0})(),
+    ],
+)
+def test_validate_pdf_page_pixels_malformed_geometry_answers_400(page):
+    # Crafted non-numeric/missing box or /UserUnit values are bad input (400),
+    # never a bare ValueError/TypeError escaping as a 500.
+    with pytest.raises(InvalidRequest) as excinfo:
+        validate_pdf_page_pixels(page, 300, page_number=1)
+    assert excinfo.value.http_status == 400
+
+
+def test_validate_render_page_pixels_non_finite_answers_400():
+    with pytest.raises(InvalidRequest):
+        validate_render_page_pixels(float("nan"), 792, 300)
+    with pytest.raises(InvalidRequest):
+        validate_render_page_pixels(612, 792, "high")
+
+
+def test_rasterise_helper_empty_render_answers_400(tmp_path, monkeypatch):
+    # The shared helper replaced office_tasks' private render wrapper (#29): a
+    # Poppler result with no images for the selected page must answer 400, not
+    # leak into a read of an output path that was never written.
+    from app.tasks.pdf import rasterise as rasterise_mod
+
+    monkeypatch.setattr(rasterise_mod, "convert_from_path", lambda *a, **k: [])
+    path = tmp_path / "converted.pdf"
+    path.write_bytes(_make_blank_pdf([(612, 792)]))
+    with pytest.raises(InvalidRequest):
+        rasterise_mod.rasterise_pdf_to_images(
+            str(path),
+            "png",
+            150,
+            tmp_dir=str(tmp_path),
+            pages="1",
+            original_filename="deck.pdf",
+            budget_unit="pages",
+        )
+
+
+def test_pdf_to_images_task_rejects_oversized_mediabox_before_poppler(tmp_path, monkeypatch):
+    from app.tasks.pdf import rasterise as rasterise_mod
+
+    called = False
+
+    def spy_convert(*args, **kwargs):
+        nonlocal called
+        called = True
+        return []
+
+    monkeypatch.setattr(rasterise_mod, "convert_from_path", spy_convert)
+
+    path = tmp_path / "oversized.pdf"
+    path.write_bytes(_make_blank_pdf([(14400, 14400)]))
+
+    with pytest.raises(RenderBudgetExceeded) as excinfo:
+        pdf_to_images_task(str(path), "png", 300, pages="1")
+
+    assert excinfo.value.http_status == 400
+    assert not called
+    assert not path.exists()
+
+
+def test_pdf_to_images_endpoint_rejects_oversized_mediabox_before_poppler(client, monkeypatch):
+    from app.tasks.pdf import rasterise as rasterise_mod
+
+    called = False
+
+    def spy_convert(*args, **kwargs):
+        nonlocal called
+        called = True
+        return []
+
+    monkeypatch.setattr(rasterise_mod, "convert_from_path", spy_convert)
+
+    oversized_pdf = _make_blank_pdf([(14400, 14400)])
+    response = client.post(
+        "/api/v1/pdf-to-images",
+        files={"file": ("oversized.pdf", oversized_pdf, "application/pdf")},
+        data={"format": "png", "dpi": "300", "pages": "1"},
+    )
+
+    assert response.status_code == 400
+    assert "dpi" in response.json()["detail"].lower()
+    assert not called
+
+
+def test_pdf_to_images_task_maps_poppler_timeout_to_504(tmp_path, monkeypatch):
+    from pdf2image.exceptions import PDFPopplerTimeoutError
+
+    from app.tasks.pdf import rasterise as rasterise_mod
+
+    seen_timeouts: list[int | None] = []
+
+    def timeout_convert(*args, **kwargs):
+        seen_timeouts.append(kwargs.get("timeout"))
+        raise PDFPopplerTimeoutError("Run poppler timeout.")
+
+    monkeypatch.setattr(rasterise_mod, "convert_from_path", timeout_convert)
+
+    path = tmp_path / "slow.pdf"
+    path.write_bytes(_make_blank_pdf([(612, 792)]))
+
+    with pytest.raises(DomainError) as excinfo:
+        pdf_to_images_task(str(path), "png", 150, pages="1")
+
+    assert excinfo.value.http_status == 504
+    assert excinfo.value.detail == SUBPROCESS_TIMEOUT_MESSAGE
+    assert len(seen_timeouts) == 1
+    assert seen_timeouts[0] is not None and 0 < seen_timeouts[0] <= SUBPROCESS_TIMEOUT
+    assert not path.exists()
+
+
+def test_pdf_to_images_endpoint_maps_poppler_timeout_to_504(client, monkeypatch):
+    from pdf2image.exceptions import PDFPopplerTimeoutError
+
+    from app.tasks.pdf import rasterise as rasterise_mod
+
+    def timeout_convert(*args, **kwargs):
+        raise PDFPopplerTimeoutError("Run poppler timeout.")
+
+    monkeypatch.setattr(rasterise_mod, "convert_from_path", timeout_convert)
+
+    response = client.post(
+        "/api/v1/pdf-to-images",
+        files={"file": ("slow.pdf", _make_blank_pdf([(612, 792)]), "application/pdf")},
+        data={"format": "png", "dpi": "150", "pages": "1"},
+    )
+
+    assert response.status_code == 504
+    assert response.json()["detail"] == SUBPROCESS_TIMEOUT_MESSAGE
+
+
+def test_rasterise_helper_rejects_oversized_mediabox_before_poppler(tmp_path, monkeypatch):
+    # Office image tasks delegate to rasterise_pdf_to_images (#29), so the
+    # per-page pixel budget lives in the shared helper.
+    from app.tasks.pdf import rasterise as rasterise_mod
+
+    called = False
+
+    def spy_convert(*args, **kwargs):
+        nonlocal called
+        called = True
+        return []
+
+    monkeypatch.setattr(rasterise_mod, "convert_from_path", spy_convert)
+
+    path = tmp_path / "oversized_office.pdf"
+    path.write_bytes(_make_blank_pdf([(14400, 14400)]))
+
+    with pytest.raises(RenderBudgetExceeded) as excinfo:
+        rasterise_mod.rasterise_pdf_to_images(
+            str(path), "png", 300, tmp_dir=str(tmp_path), pages="all", budget_unit="pages"
+        )
+
+    assert excinfo.value.http_status == 400
+    assert not called
+
+
+def test_rasterise_helper_maps_poppler_timeout_to_504(tmp_path, monkeypatch):
+    from pdf2image.exceptions import PDFPopplerTimeoutError
+
+    from app.tasks.pdf import rasterise as rasterise_mod
+
+    seen_timeouts: list[int | None] = []
+
+    def timeout_convert(*args, **kwargs):
+        seen_timeouts.append(kwargs.get("timeout"))
+        raise PDFPopplerTimeoutError("Run poppler timeout.")
+
+    monkeypatch.setattr(rasterise_mod, "convert_from_path", timeout_convert)
+
+    path = tmp_path / "slow_office.pdf"
+    path.write_bytes(_make_blank_pdf([(612, 792)]))
+
+    with pytest.raises(DomainError) as excinfo:
+        rasterise_mod.rasterise_pdf_to_images(
+            str(path), "png", 150, tmp_dir=str(tmp_path), pages="all", budget_unit="slides"
+        )
+
+    assert excinfo.value.http_status == 504
+    assert excinfo.value.detail == SUBPROCESS_TIMEOUT_MESSAGE
+    assert len(seen_timeouts) == 1
+    assert seen_timeouts[0] is not None and 0 < seen_timeouts[0] <= SUBPROCESS_TIMEOUT
+
+
+def test_office_render_selected_pages_chunks_all_and_closes_images(tmp_path, monkeypatch):
+    import zipfile
+    from PIL import Image
+
+    from app.tasks import office_tasks
+    from app.tasks.pdf import rasterise as rasterise_mod
+
+    calls: list[tuple[int, int, int | None]] = []
+    closed_flags: list[bool] = []
+
+    class TrackingImage:
+        def __init__(self) -> None:
+            self._img = Image.new("RGB", (8, 8), (10, 20, 30))
+            self._idx = len(closed_flags)
+            closed_flags.append(False)
+
+        def save(self, fp, format=None):
+            self._img.save(fp, format=format)
+
+        def close(self):
+            closed_flags[self._idx] = True
+            self._img.close()
+
+    def fake_convert(pdf_path, dpi=200, first_page=None, last_page=None, timeout=None, **kwargs):
+        calls.append((first_page, last_page, timeout))
+        return [TrackingImage() for _ in range(last_page - first_page + 1)]
+
+    monkeypatch.setattr(rasterise_mod, "convert_from_path", fake_convert)
+
+    converted_pdf = tmp_path / "converted.pdf"
+    converted_pdf.write_bytes(_make_blank_pdf([(612, 792)] * 25))
+    docx_input = tmp_path / "input.docx"
+    docx_input.write_bytes(b"placeholder")
+
+    monkeypatch.setattr(
+        office_tasks, "_convert_docx_or_pptx_to_pdf", lambda *_args, **_kwargs: str(converted_pdf)
+    )
+
+    artifact = office_tasks.docx_to_images_task(
+        str(docx_input), "png", 150, original_filename="deck.docx", pages="all"
+    )
+    data, download_name = artifact
+
+    assert download_name == "images_deck.zip"
+    assert [(first, last) for first, last, _ in calls] == [(1, 10), (11, 20), (21, 25)]
+    assert all(t is not None and 0 < t <= SUBPROCESS_TIMEOUT for _, _, t in calls)
+    assert len(closed_flags) == 25 and all(closed_flags)
+    artifact.cleanup()
+    with zipfile.ZipFile(BytesIO(data)) as zf:
+        assert len(zf.namelist()) == 25
+        assert "page_1.png" in zf.namelist()
+        assert "page_25.png" in zf.namelist()
+    assert not docx_input.exists()
+    assert not converted_pdf.exists()
+
+
+# --- streaming responses --------------------------------------------------------------
 
 

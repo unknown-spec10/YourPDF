@@ -135,7 +135,11 @@ def test_stored_empty_and_data_descriptor_entries_pass():
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("[Content_Types].xml", "<Types/>", compress_type=zipfile.ZIP_STORED)
-        zf.writestr("word/document.xml", "<w:document/>", compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>',
+            compress_type=zipfile.ZIP_DEFLATED,
+        )
         zf.writestr("custom/empty.bin", b"", compress_type=zipfile.ZIP_DEFLATED)
         # Writing via zf.open(..., "w") sets the data-descriptor flag (bit 3) with LFH sizes/CRC = 0.
         with zf.open("custom/streamed.txt", "w") as handle:

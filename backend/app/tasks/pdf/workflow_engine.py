@@ -56,6 +56,7 @@ def _refuse_encrypted_inputs(input_paths: list[str], first_tool: str) -> None:
 
 def _step_failure(index: int, tool: str, exc: Exception) -> InvalidRequest:
     status = 400
+    code: str | None = None
     if isinstance(exc, DomainError):
         detail = exc.detail or str(exc)
         # A timeout is a 504 on the direct routes; the chain must not relabel it 400.
@@ -63,10 +64,16 @@ def _step_failure(index: int, tool: str, exc: Exception) -> InvalidRequest:
     elif isinstance(exc, ValueError):
         # pdf_security uses ValueError with user-facing copy for wrong/empty passwords.
         detail = str(exc)
+        if tool == "unlock":
+            code = "UNLOCK_FAILED"
     else:
         logger.exception("Workflow step %s (%s) failed", index + 1, tool)
         detail = "The document may be unsupported or the tool may be unavailable."
-    return InvalidRequest(f"Step {index + 1} ({tool}) failed: {detail}", status_code=status)
+    return InvalidRequest(
+        f"Step {index + 1} ({tool}) failed: {detail}",
+        status_code=status,
+        code=code,
+    )
 
 
 def _materialize_step_output(result: FileArtifact | bytes | tuple, dest: Path) -> Path:
@@ -124,9 +131,10 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
         )
     if tool == "ocr":
         # The workflow worker is already a child process, so run the enhancement engine
-        # directly instead of spawning a second worker. `--skip-text` keeps preserved digital
-        # pages from tripping ocrmypdf, and the lossless output flags preserve the cleaned
-        # raster before recognition.
+        # directly instead of spawning a second worker. Lossless output flags preserve the
+        # cleaned raster before recognition.
+        ocr_mode = str(options.get("ocr_mode", "skip"))
+        auto_rotate = bool(options.get("auto_rotate", False))
         if options.get("preprocess"):
             source = Path(input_path)
             enhanced_path = source.with_name(f"{source.stem}_enhanced.pdf")
@@ -158,6 +166,8 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
                             language=options["language"],
                             original_filename=None,
                             lossless=True,
+                            ocr_mode=ocr_mode,
+                            auto_rotate=auto_rotate,
                         )
                     )
                 return _unwrap_step_result(
@@ -166,6 +176,8 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
                         language=options["language"],
                         original_filename=None,
                         lossless=True,
+                        ocr_mode=ocr_mode,
+                        auto_rotate=auto_rotate,
                     )
                 )
             finally:
@@ -176,6 +188,8 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
                 language=options["language"],
                 original_filename=None,
                 lossless=True,
+                ocr_mode=ocr_mode,
+                auto_rotate=auto_rotate,
             )
         )
     # Unreachable: `validate_steps` rejects an unknown tool before this runs.

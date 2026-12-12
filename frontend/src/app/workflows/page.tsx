@@ -34,7 +34,14 @@ import {
   totalBytes,
 } from '@/lib/limits'
 import { formatBytes } from '@/lib/format'
-import { OCR_LANGUAGE_OPTIONS } from '@/lib/ocr'
+import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
+import {
+  OCR_MODE_OPTIONS,
+  formatLanguageCodes,
+  parseLanguageCodes,
+  useOcrLanguages,
+  type OcrLanguageOption,
+} from '@/lib/ocr'
 import {
   BUILTIN_RECIPES,
   MAX_WORKFLOW_STEPS,
@@ -110,9 +117,13 @@ const submitter = ({ files, steps }: RunArgs) => {
 function StepOptions({
   step,
   onChange,
+  ocrLanguages,
+  maxOcrLanguages,
 }: {
   step: WorkflowStep
   onChange: (key: string, value: string | number | boolean) => void
+  ocrLanguages: readonly OcrLanguageOption[]
+  maxOcrLanguages: number
 }) {
   if (step.tool === 'merge') {
     return (
@@ -132,7 +143,7 @@ function StepOptions({
             aria-label="Step compression mode"
             value={isTarget ? 'target' : 'level'}
             onChange={(event) => onChange('__compress_mode', event.target.value)}
-            className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
           >
             <option value="level">Quality preset</option>
             <option value="target">Target size</option>
@@ -148,7 +159,7 @@ function StepOptions({
               max={TARGET_KB_MAX}
               value={step.options.target_kb === undefined ? '' : String(step.options.target_kb)}
               onChange={(event) => onChange('target_kb', event.target.value)}
-              className="h-8 w-24 rounded-md border border-border bg-background px-2 text-xs text-foreground tabular-nums"
+              className="h-8 w-24 rounded-md border border-input-border bg-background px-2 text-xs text-foreground tabular-nums"
             />
           </label>
         ) : (
@@ -158,7 +169,7 @@ function StepOptions({
               aria-label="Step compression level"
               value={String(step.options.level ?? 'medium')}
               onChange={(event) => onChange('level', event.target.value)}
-              className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+              className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
             >
               <option value="low">Low</option>
               <option value="medium">Medium</option>
@@ -178,7 +189,7 @@ function StepOptions({
           aria-label="Step rotation angle"
           value={String(step.options.angle ?? 90)}
           onChange={(event) => onChange('angle', Number(event.target.value))}
-          className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+          className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
         >
           <option value="90">90°</option>
           <option value="180">180°</option>
@@ -196,7 +207,7 @@ function StepOptions({
           value={String(step.options.text ?? '')}
           onChange={(event) => onChange('text', event.target.value)}
           placeholder="Watermark text"
-          className="h-8 rounded-md border border-border bg-background px-2 text-xs"
+          className="h-8 rounded-md border border-input-border bg-background px-2 text-xs"
         />
         <div className="grid grid-cols-2 gap-1.5">
           <label className="flex items-center gap-1.5 text-[10px] text-muted">
@@ -208,7 +219,7 @@ function StepOptions({
               step={0.05}
               value={Number(step.options.opacity ?? 0.3)}
               onChange={(event) => onChange('opacity', Number(event.target.value))}
-              className="h-7 w-full rounded-md border border-border bg-background px-1.5 text-xs"
+              className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs"
             />
           </label>
           <input
@@ -216,7 +227,7 @@ function StepOptions({
             value={String(step.options.pages ?? 'all')}
             onChange={(event) => onChange('pages', event.target.value)}
             placeholder="pages: all"
-            className="h-7 rounded-md border border-border bg-background px-1.5 text-[10px]"
+            className="h-7 rounded-md border border-input-border bg-background px-1.5 text-[10px]"
           />
         </div>
       </div>
@@ -231,7 +242,7 @@ function StepOptions({
           aria-label="Page number position"
           value={String(step.options.position ?? 'bottom-center')}
           onChange={(event) => onChange('position', event.target.value)}
-          className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+          className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
         >
           {PAGE_NUMBER_POSITIONS.map(([value, label]) => (
             <option key={value} value={value}>
@@ -244,22 +255,45 @@ function StepOptions({
   }
 
   if (step.tool === 'ocr') {
+    const selectedLangs = parseLanguageCodes(String(step.options.language ?? 'eng'))
     return (
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-1 text-[11px] text-muted">
+          <span>Languages</span>
+          <OcrLanguagePicker
+            languages={ocrLanguages}
+            selected={selectedLangs}
+            onChange={(next) => onChange('language', formatLanguageCodes(next) || 'eng')}
+            maxLanguages={maxOcrLanguages}
+            inputId={`workflow-ocr-lang-${step.id}`}
+            ariaLabel="OCR language"
+            compact
+          />
+        </div>
         <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
-          <span>Language</span>
+          <span>OCR mode</span>
           <select
-            aria-label="OCR language"
-            value={String(step.options.language ?? 'eng')}
-            onChange={(event) => onChange('language', event.target.value)}
-            className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+            aria-label="Workflow OCR mode"
+            value={String(step.options.ocr_mode ?? 'skip')}
+            onChange={(event) => onChange('ocr_mode', event.target.value)}
+            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
           >
-            {OCR_LANGUAGE_OPTIONS.map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
+            {OCR_MODE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
               </option>
             ))}
           </select>
+        </label>
+        <label className="flex items-center gap-2 text-[11px] text-muted">
+          <input
+            type="checkbox"
+            aria-label="Auto-rotate pages in workflow OCR"
+            checked={Boolean(step.options.auto_rotate ?? false)}
+            onChange={(event) => onChange('auto_rotate', event.target.checked)}
+            className="h-3.5 w-3.5 accent-accent"
+          />
+          <span>Auto-rotate pages</span>
         </label>
         <label className="flex items-center gap-2 text-[11px] text-muted">
           <input
@@ -284,7 +318,7 @@ function StepOptions({
         value={String(step.options.password ?? '')}
         onChange={(event) => onChange('password', event.target.value)}
         placeholder="Enter when running"
-        className="h-8 rounded-md border border-border bg-background px-2 text-xs"
+        className="h-8 rounded-md border border-input-border bg-background px-2 text-xs"
       />
     </label>
   )
@@ -309,6 +343,7 @@ function Pipeline({ steps }: { steps: WorkflowStep[] }) {
 }
 
 export default function WorkflowsPage() {
+  const { languages: ocrLanguages, maxLanguages: maxOcrLanguages } = useOcrLanguages()
   const [steps, setSteps] = useState<WorkflowStep[]>([])
   const [name, setName] = useState('')
   const [files, setFiles] = useState<File[]>([])
@@ -467,6 +502,21 @@ export default function WorkflowsPage() {
           return {
             ...step,
             options: value === 'target' ? { target_kb: 200 } : { level: 'medium' },
+          }
+        }
+        if (step.tool === 'ocr') {
+          if (key === 'ocr_mode' && value !== 'skip') {
+            // Scan cleanup preserves digital pages, so non-skip modes cannot combine with preprocess.
+            return {
+              ...step,
+              options: { ...step.options, ocr_mode: value, preprocess: false },
+            }
+          }
+          if (key === 'preprocess' && value === true && step.options.ocr_mode && step.options.ocr_mode !== 'skip') {
+            return {
+              ...step,
+              options: { ...step.options, preprocess: true, ocr_mode: 'skip' },
+            }
           }
         }
         return { ...step, options: { ...step.options, [key]: value } }
@@ -688,6 +738,8 @@ export default function WorkflowsPage() {
               <StepOptions
                 step={step}
                 onChange={(key, value) => updateOption(index, key, value)}
+                ocrLanguages={ocrLanguages}
+                maxOcrLanguages={maxOcrLanguages}
               />
             </div>
           </div>
@@ -702,7 +754,7 @@ export default function WorkflowsPage() {
           if (event.target.value) addStep(event.target.value as WorkflowTool)
           event.target.value = ''
         }}
-        className="mt-2 h-9 w-full rounded-lg border border-border bg-background px-2 text-xs disabled:opacity-50"
+        className="mt-2 h-9 w-full rounded-lg border border-input-border bg-background px-2 text-xs disabled:opacity-50"
       >
         <option value="">Add a step…</option>
         {ADD_ORDER.map((tool) => (
@@ -725,7 +777,7 @@ export default function WorkflowsPage() {
           value={name}
           onChange={(event) => setName(event.target.value)}
           placeholder="Name this workflow"
-          className="h-9 rounded-lg border border-border bg-background px-2.5 text-xs"
+          className="h-9 rounded-lg border border-input-border bg-background px-2.5 text-xs"
         />
         <div className="grid grid-cols-2 gap-1.5">
           <button

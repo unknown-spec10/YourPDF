@@ -388,7 +388,7 @@ export default function AddPageNumbersPage() {
                 id="page-num-position"
                 value={position}
                 onChange={(e) => setPosition(e.target.value)}
-                className="w-full h-10 px-3 rounded-lg border border-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
+                className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
               >
                 <option value="bottom-center">Footer Center</option>
                 <option value="bottom-left">Footer Left</option>
@@ -438,7 +438,7 @@ export default function AddPageNumbersPage() {
                   max={numPages !== null ? Math.max(0, numPages) : 999}
                   value={skipFirst}
                   onChange={(e) => handleSkipFirstChange(e.target.value)}
-                  className="w-12 h-8 rounded-md border border-border bg-surface px-1.5 text-xs text-center text-foreground focus:outline-none focus:border-accent transition-colors"
+                  className="w-12 h-8 rounded-md border border-input-border bg-surface px-1.5 text-xs text-center text-foreground focus:outline-none focus:border-accent transition-colors"
                 />
               </div>
             </div>
@@ -455,7 +455,7 @@ export default function AddPageNumbersPage() {
                   value={pages}
                   onChange={(e) => setPages(e.target.value)}
                   placeholder="all or 2-5, 8"
-                  className="w-full h-10 px-3 rounded-lg border border-border bg-surface text-xs font-mono text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors"
+                  className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
                 />
               </div>
               <div className="flex flex-col gap-1.5 min-w-0">
@@ -469,7 +469,7 @@ export default function AddPageNumbersPage() {
                   max={1000000}
                   value={startNumber}
                   onChange={(e) => handleStartNumberChange(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg border border-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
+                  className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
                 />
               </div>
             </div>
@@ -504,7 +504,7 @@ export default function AddPageNumbersPage() {
                   setFormatPreset(next)
                   if (next !== 'custom') setCustomTemplate(next)
                 }}
-                className="w-full h-10 px-3 rounded-lg border border-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
+                className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-sm text-foreground focus:outline-none focus:border-accent transition-colors"
               >
                 {FORMAT_PRESETS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -522,7 +522,7 @@ export default function AddPageNumbersPage() {
                     value={customTemplate}
                     onChange={(e) => setCustomTemplate(e.target.value)}
                     placeholder="e.g. Page {n} of {total}"
-                    className="w-full h-9 px-3 rounded-lg border border-border bg-surface text-xs font-mono text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors"
+                    className="w-full h-9 px-3 rounded-lg border border-input-border bg-surface text-xs font-mono text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
                   />
                   <p className="text-[11px] text-muted">
                     Use <span className="font-mono text-accent">{'{n}'}</span> for the current number and{' '}
@@ -593,7 +593,7 @@ export default function AddPageNumbersPage() {
                         id="font-select"
                         value={fontName}
                         onChange={(e) => setFontName(e.target.value)}
-                        className="w-full h-9 px-2.5 rounded-lg border border-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
+                        className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
                       >
                         {FONT_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
@@ -610,7 +610,7 @@ export default function AddPageNumbersPage() {
                         id="color-select"
                         value={color}
                         onChange={(e) => setColor(e.target.value)}
-                        className="w-full h-9 px-2.5 rounded-lg border border-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
+                        className="w-full h-9 px-2.5 rounded-lg border border-input-border bg-surface text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
                       >
                         {COLOR_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>

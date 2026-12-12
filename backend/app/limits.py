@@ -158,6 +158,7 @@ MAX_OFFICE_ENTRIES = 4_096
 # budgets. Raw page-spec strings are also length-capped upfront before splitting.
 MAX_MERGE_PLAN_BLOCKS = 200
 MAX_MERGE_PLAN_PAGES = 3_000
+MAX_SPLIT_RANGES = 200
 MAX_PAGES_SPEC_CHARS = 16_384
 
 

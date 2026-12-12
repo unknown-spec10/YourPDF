@@ -175,6 +175,7 @@ export default function Navbar() {
         <Link href="/" className="group flex items-center" aria-label="YourPDF — home">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
+            id="theme-lockup"
             src={
               theme === 'dark'
                 ? '/brand/yourpdf-lockup-dark.png'

@@ -17,6 +17,7 @@ import {
 
 import PdfBeforeAfter from '@/components/compare/PdfBeforeAfter'
 import DropZone from '@/components/DropZone'
+import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
@@ -833,6 +834,14 @@ export default function ComparePage() {
                             : `Page pair ${index + 1}`
 
                     return (
+                      <ErrorBoundary
+                        key={`${index}-${pair.page_a}-${pair.page_b}`}
+                        resetKeys={[fileA, fileB, zoom]}
+                        fallbackTitle="Preview could not render"
+                        fallbackDescription="This page pair could not be previewed in your browser."
+                        fallbackNote="Retry this pair, or switch to Visual Diff for server-rendered pages."
+                        fallbackClassName="min-h-[220px]"
+                      >
                     <PreviewTriggerButton
                       key={`${index}-${pair.page_a}-${pair.page_b}`}
                       data-pair-index={index}
@@ -931,6 +940,7 @@ export default function ComparePage() {
                         </div>
                       </div>
                     </PreviewTriggerButton>
+                      </ErrorBoundary>
                     )
                   })}
                 </div>
@@ -1008,27 +1018,34 @@ export default function ComparePage() {
           ) : (
             <div className="min-h-0 min-w-0 flex-1 overflow-y-auto rounded-xl border border-card-border bg-surface p-3 shadow-sm">
               {fileA && fileB && active ? (
-                <PdfBeforeAfter
-                  beforeFile={fileA}
-                  afterBlob={fileB}
-                  beforeLabel="Original"
-                  afterLabel="Modified"
-                  beforeDescription={sliderSideDescription(
-                    active,
-                    'before',
-                    result.truncated,
-                    recommendedVisual,
-                  )}
-                  afterDescription={sliderSideDescription(
-                    active,
-                    'after',
-                    result.truncated,
-                    recommendedVisual,
-                  )}
-                  ariaLabel="Original and modified page comparison"
-                  pageA={active.page_a}
-                  pageB={active.page_b}
-                />
+                <ErrorBoundary
+                  resetKeys={[fileA, fileB, activePair, mode]}
+                  fallbackTitle="Slider preview could not render"
+                  fallbackDescription="This page comparison could not render in your browser."
+                  fallbackNote="You can retry the preview or switch to Visual Diff for server-rendered pages."
+                >
+                  <PdfBeforeAfter
+                    beforeFile={fileA}
+                    afterBlob={fileB}
+                    beforeLabel="Original"
+                    afterLabel="Modified"
+                    beforeDescription={sliderSideDescription(
+                      active,
+                      'before',
+                      result.truncated,
+                      recommendedVisual,
+                    )}
+                    afterDescription={sliderSideDescription(
+                      active,
+                      'after',
+                      result.truncated,
+                      recommendedVisual,
+                    )}
+                    ariaLabel="Original and modified page comparison"
+                    pageA={active.page_a}
+                    pageB={active.page_b}
+                  />
+                </ErrorBoundary>
               ) : (
                 <p className="px-4 py-10 text-center text-xs text-muted">
                   Choose a page pair to compare.

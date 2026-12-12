@@ -505,7 +505,7 @@ export default function WatermarkPage() {
                     value={text}
                     onChange={(e) => setText(e.target.value)}
                     placeholder="e.g. CONFIDENTIAL / DO NOT COPY"
-                    className="w-full h-10 px-3 rounded-lg border border-border bg-background text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
+                    className="w-full h-10 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
                   />
                 </div>
 
@@ -716,7 +716,7 @@ export default function WatermarkPage() {
                 placeholder="e.g. all or 1-3, 5"
                 aria-invalid={pagesInvalid || undefined}
                 aria-describedby={pagesInvalid ? 'watermark-pages-error' : undefined}
-                className="w-full h-9 px-3 rounded-lg border border-border bg-background text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-xs font-mono"
+                className="w-full h-9 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-xs font-mono"
               />
               <p className="text-[11px] text-muted leading-relaxed">
                 e.g., <span className="font-mono text-accent">all</span>,{' '}

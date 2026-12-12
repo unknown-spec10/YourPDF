@@ -10,7 +10,7 @@ import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
 import { MAX_IMAGE_DIMENSION } from '@/lib/limits'
-import { IMAGE_PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 type ResizeImageArgs = { file: File; mode: 'pixels' | 'percentage'; width: string; height: string; maintain_aspect: boolean; percentage: number }
 
@@ -214,7 +214,11 @@ export default function ResizeImagePage() {
         title: 'Source preview',
         aside: mode === 'percentage' ? `${percentage}%` : `${width || 'auto'} × ${height || 'auto'}`,
         children: (
-          <div className={`${IMAGE_PREVIEW_PANE_CLASS} flex items-center justify-center bg-background rounded-lg border border-border`}>
+          <ScrollableRegion
+            variant="image"
+            aria-label="Source image preview"
+            className="flex items-center justify-center bg-background rounded-lg border border-border"
+          >
             {imgSrc ? (
               <img
                 src={imgSrc}
@@ -227,7 +231,7 @@ export default function ResizeImagePage() {
                 <span>Loading preview…</span>
               </div>
             )}
-          </div>
+          </ScrollableRegion>
         ),
       }}
     />

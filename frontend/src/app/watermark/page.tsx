@@ -17,7 +17,8 @@ import { parsePageSpec } from '@/lib/pageRanges'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
+import { PREVIEW_ZOOM_OVERLAY_CLASS } from '@/components/tool/PreviewTriggerButton'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
 type WatermarkMode = 'text' | 'image'
@@ -832,13 +833,18 @@ export default function WatermarkPage() {
           }`,
           aside: previewAside,
           children: (
-            <div className={`${PREVIEW_PANE_CLASS} flex flex-col items-center`}>
+            <ScrollableRegion
+              variant="pdf"
+              aria-label="Watermark preview"
+              className="flex flex-col items-center"
+            >
               <PdfFirstPage
                 url={fileUrl}
                 title="Watermark Preview Viewport"
-                onClick={() => fileUrl && setIsZoomOpen(true)}
+                buttonAriaLabel="Zoom watermark preview"
+                onClick={fileUrl ? () => setIsZoomOpen(true) : undefined}
                 style={{ containerType: 'inline-size' }}
-                className={`group transition-colors ${fileUrl ? 'cursor-pointer hover:border-accent' : ''}`}
+                className={`transition-colors ${fileUrl ? 'hover:border-accent' : ''}`}
               >
                 {fileUrl && (
                   <>
@@ -856,7 +862,7 @@ export default function WatermarkPage() {
                       layer={layer}
                       paddingClass="p-5"
                     />
-                    <div className="absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
+                    <div className={PREVIEW_ZOOM_OVERLAY_CLASS}>
                       <div className="p-2 rounded-full bg-accent text-accent-foreground">
                         <ZoomIn className="h-4 w-4" />
                       </div>
@@ -876,7 +882,7 @@ export default function WatermarkPage() {
                     ? 'Upload a PNG, JPG, or WEBP image to preview the watermark here.'
                     : 'Type watermark text to preview the overlay here.'}
               </p>
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

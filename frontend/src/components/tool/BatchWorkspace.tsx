@@ -1,13 +1,15 @@
 'use client'
 
+import { useState } from 'react'
 import { AlertTriangle, Plus } from 'lucide-react'
 
 import FilePickerButton from '@/components/FilePickerButton'
 import AlertBanner from '@/components/tool/AlertBanner'
 import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
+import { buildEditedFileName, splitFileName } from '@/lib/filenames'
 import { MAX_BATCH_FILES, MAX_FILE_SIZE_MB } from '@/lib/limits'
-import type { BatchJob } from '@/hooks/useBatchJob'
+import type { BatchItem, BatchJob } from '@/hooks/useBatchJob'
 
 interface BatchWorkspaceProps {
   batchJob: BatchJob
@@ -18,6 +20,9 @@ interface BatchWorkspaceProps {
   submitHint?: string
   accept?: string
   zipName: string
+  route?: string
+  busyChainKey?: string | null
+  onChainItem?: (item: BatchItem, href: string) => void
   onClear: () => void
 }
 
@@ -35,9 +40,17 @@ export default function BatchWorkspace({
   submitHint,
   accept,
   zipName,
+  route = '',
+  busyChainKey = null,
+  onChainItem,
   onClear,
 }: BatchWorkspaceProps) {
   const noticeCount = batchJob.items.filter((item) => Boolean(item.notice)).length
+  const { stem: defaultZipStem } = splitFileName(zipName, 'batch_files', '.zip')
+  const [customZipStem, setCustomZipStem] = useState<{ key: string; value: string } | null>(null)
+  const currentZipStem =
+    customZipStem && customZipStem.key === zipName ? customZipStem.value : defaultZipStem
+  const resolvedZipName = buildEditedFileName(currentZipStem, '.zip', defaultZipStem)
 
   return (
     <>
@@ -52,10 +65,13 @@ export default function BatchWorkspace({
             ? submitHint ?? 'Complete the required options before starting the batch.'
             : null
         }
+        zipStem={currentZipStem}
+        onZipStemChange={(value) => setCustomZipStem({ key: zipName, value })}
         onStart={() => void batchJob.start()}
         onCancel={batchJob.cancel}
         onRetryFailed={() => void batchJob.retryFailed()}
-        onDownloadAll={() => void batchJob.downloadAllZip(zipName)}
+        onRerunAll={() => void batchJob.rerunAll()}
+        onDownloadAll={() => void batchJob.downloadAllZip(resolvedZipName)}
         onClear={onClear}
       />
 
@@ -100,9 +116,23 @@ export default function BatchWorkspace({
             </span>
           </div>
           <ul data-testid="batch-queue" className="flex max-h-[62vh] flex-col gap-2 overflow-y-auto p-3">
-            {batchJob.items.map((item) => (
-              <BatchItemRow key={item.id} item={item} onRemove={batchJob.removeFile} />
-            ))}
+            {batchJob.items.map((item) => {
+              const prefix = `${item.id}:`
+              const busyTarget =
+                busyChainKey && busyChainKey.startsWith(prefix)
+                  ? busyChainKey.slice(prefix.length)
+                  : null
+              return (
+                <BatchItemRow
+                  key={item.id}
+                  item={item}
+                  route={route}
+                  busyChainTarget={busyTarget}
+                  onRemove={batchJob.removeFile}
+                  onChain={onChainItem}
+                />
+              )
+            })}
           </ul>
         </div>
       </div>

@@ -21,9 +21,9 @@ from app.tasks.pdf.compress import compress_pdf_task
 from app.tasks.pdf.encrypted import EncryptedPdf
 from app.tasks.pdf.enhance_scan.engine import enhance_scan_path
 from app.tasks.pdf.enhance_scan.spec import EnhanceOptions
-from app.tasks.pdf.merge_split import merge_pdfs_task
+from app.tasks.pdf.merge_split import merge_pdfs_task, split_pdf_task
 from app.tasks.pdf.ocr import ocr_pdf_task
-from app.tasks.pdf.transform import rotate_pdf_task
+from app.tasks.pdf.transform import organize_pdf_task, rotate_pdf_task
 from app.tasks.pdf.workflow_spec import validate_files_for_steps, validate_steps
 
 logger = logging.getLogger(__name__)
@@ -100,6 +100,23 @@ def _unwrap_step_result(result: FileArtifact | bytes | tuple) -> FileArtifact | 
 
 
 def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | bytes:
+    if tool == "split_range":
+        return _unwrap_step_result(
+            split_pdf_task(
+                input_path,
+                mode="custom",
+                pages_spec=options["pages"],
+                original_filename=None,
+            )
+        )
+    if tool == "organize":
+        return _unwrap_step_result(
+            organize_pdf_task(
+                input_path,
+                page_order=options["page_order"],
+                original_filename=None,
+            )
+        )
     if tool == "compress":
         res = compress_pdf_task(
             input_path,

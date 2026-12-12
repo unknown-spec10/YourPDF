@@ -11,6 +11,7 @@ import {
   PDF_TOOLS,
   TOOL_COUNT,
   TOOLS,
+  getChainableTools,
   groupToolsByTone,
   searchTools,
 } from '@/lib/tools'
@@ -69,11 +70,52 @@ describe('tool catalog', () => {
     expect(new Set(hrefs).size).toBe(hrefs.length)
   })
 
-  it('chain targets point at real tool pages', () => {
+  it('every chainable tool route resolves to a real tool page', () => {
     const routes = new Set(pageRoutes())
-    const dangling = CHAIN_TARGETS.map((target) => target.href).filter((href) => !routes.has(href))
+    const samples = [
+      { mimeType: 'application/pdf', fileName: 'report.pdf' },
+      { mimeType: 'image/png', fileName: 'photo.png' },
+      { mimeType: 'image/webp', fileName: 'photo.webp' },
+      { mimeType: 'image/bmp', fileName: 'photo.bmp' },
+      {
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        fileName: 'doc.docx',
+      },
+      {
+        mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        fileName: 'deck.pptx',
+      },
+    ]
 
-    expect(dangling).toEqual([])
+    for (const sample of samples) {
+      const { recommended, all } = getChainableTools(sample)
+      expect(all.length).toBeGreaterThan(0)
+      expect(recommended.length).toBeLessThanOrEqual(4)
+      const dangling = all.map((tool) => tool.href).filter((href) => !routes.has(href))
+      expect(dangling).toEqual([])
+    }
+
+    // Respect MIME compatibility: WEBP is not offered to Images to PDF (PNG/JPEG only)
+    const webpTools = getChainableTools({ mimeType: 'image/webp', fileName: 'photo.webp' }).all
+    expect(webpTools.some((t) => t.href === '/images-to-pdf')).toBe(false)
+    expect(webpTools.some((t) => t.href === '/compress-image')).toBe(true)
+
+    // BMP is only offered to Convert Image
+    const bmpTools = getChainableTools({ mimeType: 'image/bmp', fileName: 'photo.bmp' }).all
+    expect(bmpTools.map((t) => t.href)).toEqual(['/convert-image'])
+  })
+
+  it('chain targets cover all 18 PDF-accepting tools and exclude non-PDF inputs', () => {
+    const hrefs = new Set(CHAIN_TARGETS.map((target) => target.href))
+
+    expect(CHAIN_TARGETS).toHaveLength(18)
+    expect(hrefs.has('/images-to-pdf')).toBe(false)
+    expect(hrefs.has('/markdown-to-pdf')).toBe(false)
+    expect(hrefs.has('/html-to-pdf')).toBe(false)
+    expect(hrefs.has('/docx-to-pdf')).toBe(false)
+    expect(hrefs.has('/sign')).toBe(true)
+    expect(hrefs.has('/redact')).toBe(true)
+    expect(hrefs.has('/workflows')).toBe(true)
   })
 
   it('every tool has explicit suite matching its catalog list and non-empty keywords', () => {

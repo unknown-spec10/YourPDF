@@ -2,8 +2,10 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { ChevronLeft, ChevronRight, Loader2, Minus, Plus, X } from 'lucide-react'
-import type { RenderTask } from 'pdfjs-dist'
+import { ChevronLeft, ChevronRight, Loader2, Minus, Plus, RefreshCw, X } from 'lucide-react'
+import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
+import ErrorBoundary from '@/components/ErrorBoundary'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
 import { usePdfDocument } from './pdf/usePdfDocument'
 
@@ -217,12 +219,20 @@ export default function PdfPreviewModal({
       return
     }
     if (pageCount <= 1) return
-    if (event.key === 'ArrowLeft') {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      const scrollNode = scrollRef.current
+      // Only the scroll node itself counts: when focus is on an inner control,
+      // suppressing page navigation here would dead-key the arrows (native
+      // arrow scrolling does not reliably apply to descendants).
+      const isScrollViewportFocused =
+        scrollNode !== null && document.activeElement === scrollNode
+      const overflowsHorizontally =
+        scrollNode !== null && scrollNode.scrollWidth > scrollNode.clientWidth
+      if (isScrollViewportFocused && overflowsHorizontally) {
+        return
+      }
       event.preventDefault()
-      goToPage(pageNumber - 1)
-    } else if (event.key === 'ArrowRight') {
-      event.preventDefault()
-      goToPage(pageNumber + 1)
+      goToPage(event.key === 'ArrowLeft' ? pageNumber - 1 : pageNumber + 1)
     }
   }
 
@@ -281,48 +291,85 @@ export default function PdfPreviewModal({
             <X className="h-5 w-5" />
           </button>
 
-          <div
+          <ScrollableRegion
             ref={scrollRef}
+            variant="custom"
+            aria-label={`Zoomable preview of ${fileName}`}
             className="flex max-h-[85vh] max-w-[90vw] animate-lightbox-in overflow-auto overscroll-contain rounded-lg p-2 sm:p-4"
           >
-            {empty ? (
-              <div className="m-auto flex min-h-[180px] w-[min(26rem,80vw)] flex-col items-center justify-center gap-2 rounded-xl border border-white/15 bg-black/55 px-5 py-6 text-center text-white backdrop-blur-md">
-                <p className="text-sm font-semibold">No preview URL found.</p>
-                <p className="text-xs text-white/70">
-                  The processed file is still ready to download.
-                </p>
-              </div>
-            ) : error ? (
-              <div
-                role="alert"
-                className="m-auto flex min-h-[180px] w-[min(26rem,80vw)] flex-col items-center justify-center gap-3 rounded-xl border border-white/15 bg-black/55 px-5 py-6 text-center text-white backdrop-blur-md"
-              >
-                <p className="text-sm font-semibold">Preview unavailable</p>
-                <p className="text-xs leading-relaxed text-white/70">{error}</p>
-                <a
-                  href={pdfUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-9 items-center rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white transition-colors hover:bg-white/20"
+            <ErrorBoundary
+              resetKeys={[pdfUrl, pageNumber, isOpen]}
+              fallback={({ reset }) => (
+                <div
+                  role="alert"
+                  className="m-auto flex min-h-[180px] w-[min(26rem,80vw)] flex-col items-center justify-center gap-3 rounded-xl border border-white/15 bg-black/55 px-5 py-6 text-center text-white backdrop-blur-md"
                 >
-                  Open PDF in a new tab
-                </a>
-              </div>
-            ) : showSpinner ? (
-              <div className="m-auto flex min-h-[180px] w-[min(20rem,70vw)] flex-col items-center justify-center gap-3 text-white/80" role="status">
-                <Loader2 className="h-6 w-6 animate-spin" />
-                <span className="text-xs">Loading preview…</span>
-              </div>
-            ) : (
-              <canvas
-                ref={canvasRef}
-                data-testid="pdf-preview-canvas"
-                role="img"
-                aria-label={`Preview of page ${pageNumber}`}
-                className="m-auto block max-w-none rounded-lg bg-white shadow-2xl"
-              />
-            )}
-          </div>
+                  <p className="text-sm font-semibold">Preview could not render</p>
+                  <p className="text-xs leading-relaxed text-white/70">
+                    This PDF could not be previewed in your browser, but your file is still ready to download.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={reset}
+                      className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Retry preview</span>
+                    </button>
+                    {pdfUrl && (
+                      <a
+                        href={pdfUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex h-9 items-center rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        Open PDF in a new tab
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+            >
+              {empty ? (
+                <div className="m-auto flex min-h-[180px] w-[min(26rem,80vw)] flex-col items-center justify-center gap-2 rounded-xl border border-white/15 bg-black/55 px-5 py-6 text-center text-white backdrop-blur-md">
+                  <p className="text-sm font-semibold">No preview URL found.</p>
+                  <p className="text-xs text-white/70">
+                    The processed file is still ready to download.
+                  </p>
+                </div>
+              ) : error ? (
+                <div
+                  role="alert"
+                  className="m-auto flex min-h-[180px] w-[min(26rem,80vw)] flex-col items-center justify-center gap-3 rounded-xl border border-white/15 bg-black/55 px-5 py-6 text-center text-white backdrop-blur-md"
+                >
+                  <p className="text-sm font-semibold">Preview unavailable</p>
+                  <p className="text-xs leading-relaxed text-white/70">{error}</p>
+                  <a
+                    href={pdfUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-9 items-center rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white transition-colors hover:bg-white/20"
+                  >
+                    Open PDF in a new tab
+                  </a>
+                </div>
+              ) : showSpinner ? (
+                <div className="m-auto flex min-h-[180px] w-[min(20rem,70vw)] flex-col items-center justify-center gap-3 text-white/80" role="status">
+                  <Loader2 className="h-6 w-6 animate-spin" />
+                  <span className="text-xs">Loading preview…</span>
+                </div>
+              ) : (
+                <canvas
+                  ref={canvasRef}
+                  data-testid="pdf-preview-canvas"
+                  role="img"
+                  aria-label={`Preview of page ${pageNumber}`}
+                  className="m-auto block max-w-none rounded-lg bg-white shadow-2xl"
+                />
+              )}
+            </ErrorBoundary>
+          </ScrollableRegion>
 
           {showHud && (
             <div className="absolute bottom-4 left-1/2 z-30 flex -translate-x-1/2 animate-lightbox-in items-center gap-1 rounded-full border border-white/15 bg-black/60 px-3 py-1.5 text-white shadow-lg backdrop-blur-md sm:bottom-6">

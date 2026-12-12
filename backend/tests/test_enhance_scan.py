@@ -352,7 +352,7 @@ def test_cleanup_limit_falls_back_to_original_ocr(tmp_path, monkeypatch):
     def fake_enhance(path, *, options, keep_input=False):
         raise DomainError("too many scanned pages", status_code=400)
 
-    def fake_ocr(input_path, language, original_filename=None, *, lossless=False):
+    def fake_ocr(input_path, language, original_filename=None, *, lossless=False, **kwargs):
         seen["input"] = input_path
         seen["lossless"] = lossless
         return b"%PDF-1.4", "ocr_scan.pdf"
@@ -460,6 +460,9 @@ def test_workflow_ocr_preprocess_is_validated_and_forwards_boolean(client, monke
         "remove_shadows": True,
         "only_scanned_pages": True,
         "dpi": 300,
+        "ocr_mode": "skip",
+        "auto_rotate": False,
+        "output_format": "pdf",
     }
 
     bad = client.post(

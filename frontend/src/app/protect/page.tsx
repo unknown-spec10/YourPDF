@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Lock, Key, Eye, EyeOff } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
@@ -12,12 +12,12 @@ import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 type ProtectArgs = { file: File; password: string }
 
 const protectSubmitter = ({ file, password }: ProtectArgs) =>
-  submitJob('/api/protect', buildSingleFileFormData(file, { password }))
+  submitJob('/api/v1/protect', buildSingleFileFormData(file, { password }))
 
 export default function ProtectPage() {
   const [file, setFile] = useState<File | null>(null)
@@ -53,7 +53,7 @@ export default function ProtectPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/protect',
+          endpoint: '/api/v1/protect',
           buildFormData: (forFile) => buildSingleFileFormData(forFile, { password }),
           concurrency: LIGHT_BATCH_CONCURRENCY,
           operation: 'protected',
@@ -106,7 +106,7 @@ export default function ProtectPage() {
             </span>
           ),
           children: (
-            <div className={PREVIEW_PANE_CLASS}>
+            <ScrollableRegion variant="pdf" aria-label="Protected document preview">
               {/*
                 The pane is capped at 52vh / 68vh, but a 560 px-wide 3:4 frame is 747 px tall,
                 so the card centred in it fell below the fold on short or landscape viewports.
@@ -178,7 +178,7 @@ export default function ProtectPage() {
                   </div>
                 )}
               </PdfFirstPage>
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

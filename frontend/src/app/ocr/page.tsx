@@ -22,7 +22,7 @@ import {
   type OcrMode,
   type OcrOutputFormat,
 } from '@/lib/ocr'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
@@ -67,7 +67,7 @@ function buildOcrFormData({
   })
 }
 
-const ocrSubmitter = (args: OcrArgs) => submitJob('/api/ocr', buildOcrFormData(args))
+const ocrSubmitter = (args: OcrArgs) => submitJob('/api/v1/ocr', buildOcrFormData(args))
 
 export default function OcrPage() {
   const { languages: availableLanguages, maxLanguages, loadedFromServer } = useOcrLanguages()
@@ -137,7 +137,7 @@ export default function OcrPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/ocr',
+          endpoint: '/api/v1/ocr',
           buildFormData: (forFile) =>
             buildOcrFormData({
               file: forFile,
@@ -422,14 +422,14 @@ export default function OcrPage() {
           title: '02 — Scanned page preview',
           aside: plusLanguageLabels || 'No language',
           children: (
-            <div className={PREVIEW_PANE_CLASS}>
+            <ScrollableRegion variant="pdf" aria-label="Scanned page preview">
               <PdfFirstPage url={fileUrl} />
               <p className='mt-2.5 text-center text-xs text-muted'>
                 {isTextOutput
                   ? 'Output exports recognized text as a UTF-8 plain text (.txt) file.'
                   : 'Output keeps the same layout with selectable, copy-pasteable text.'}
               </p>
-            </div>
+            </ScrollableRegion>
           ),
         }}
       />

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { RefreshCw, Image as ImageIcon } from 'lucide-react'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
@@ -9,13 +9,13 @@ import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { CONVERT_IMAGE_ACCEPT } from '@/lib/uploads'
-import { IMAGE_PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
 type ConvertImageArgs = { file: File; target_format: ImageFormat; render_width?: string }
 
 const convertImageSubmitter = ({ file, target_format, render_width }: ConvertImageArgs) =>
   submitJob(
-    '/api/image/convert',
+    '/api/v1/image/convert',
     buildSingleFileFormData(
       file,
       render_width ? { target_format, render_width } : { target_format },
@@ -155,7 +155,11 @@ export default function ConvertImagePage() {
         title: 'Source preview',
         aside: `to ${targetFormat.toUpperCase()}`,
         children: (
-          <div className={`${IMAGE_PREVIEW_PANE_CLASS} flex items-center justify-center bg-background rounded-lg border border-border`}>
+          <ScrollableRegion
+            variant="image"
+            aria-label="Source image preview"
+            className="flex items-center justify-center bg-background rounded-lg border border-border"
+          >
             {imgSrc ? (
               <img
                 src={imgSrc}
@@ -168,7 +172,7 @@ export default function ConvertImagePage() {
                 <span>Loading preview…</span>
               </div>
             )}
-          </div>
+          </ScrollableRegion>
         ),
       }}
     />

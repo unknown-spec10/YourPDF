@@ -614,6 +614,184 @@ def test_add_page_numbers_roundtrip(client):
     assert len(PdfReader(io.BytesIO(response.content)).pages) == 1
 
 
+def test_add_page_numbers_default_backward_compatibility(client):
+    response = client.post(
+        "/api/add-page-numbers", files=_pdf_file(pages=3), data={"position": "bottom-center"}
+    )
+    assert response.status_code == 200
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 3
+    assert "Page 1 of 3" in (reader.pages[0].extract_text() or "")
+    assert "Page 2 of 3" in (reader.pages[1].extract_text() or "")
+    assert "Page 3 of 3" in (reader.pages[2].extract_text() or "")
+
+
+def test_add_page_numbers_skip_first(client):
+    response = client.post(
+        "/api/add-page-numbers",
+        files=_pdf_file(pages=3),
+        data={"position": "bottom-center", "skip_first": "1"},
+    )
+    assert response.status_code == 200
+    reader = PdfReader(io.BytesIO(response.content))
+    assert (reader.pages[0].extract_text() or "").strip() == ""
+    assert "Page 1 of 2" in (reader.pages[1].extract_text() or "")
+    assert "Page 2 of 2" in (reader.pages[2].extract_text() or "")
+
+
+def test_add_page_numbers_custom_pages_start_and_template(client):
+    response = client.post(
+        "/api/add-page-numbers",
+        files=_pdf_file(pages=5),
+        data={
+            "position": "bottom-right",
+            "pages": "1-4",
+            "skip_first": "1",
+            "start_number": "5",
+            "format_template": "{n} / {total}",
+        },
+    )
+    assert response.status_code == 200
+    reader = PdfReader(io.BytesIO(response.content))
+    assert (reader.pages[0].extract_text() or "").strip() == ""
+    assert "5 / 7" in (reader.pages[1].extract_text() or "")
+    assert "6 / 7" in (reader.pages[2].extract_text() or "")
+    assert "7 / 7" in (reader.pages[3].extract_text() or "")
+    assert (reader.pages[4].extract_text() or "").strip() == ""
+
+
+def test_add_page_numbers_template_ignores_unknown_braces(client):
+    response = client.post(
+        "/api/add-page-numbers",
+        files=_pdf_file(pages=2),
+        data={"format_template": "Sec {unknown} { {n} of {total}"},
+    )
+    assert response.status_code == 200
+    reader = PdfReader(io.BytesIO(response.content))
+    assert "Sec {unknown} { 1 of 2" in (reader.pages[0].extract_text() or "")
+    assert "Sec {unknown} { 2 of 2" in (reader.pages[1].extract_text() or "")
+
+
+def test_add_page_numbers_custom_style_and_position(client):
+    writer = PdfWriter()
+    writer.add_blank_page(width=612, height=792)
+    buf = io.BytesIO()
+    writer.write(buf)
+
+    response = client.post(
+        "/api/add-page-numbers",
+        files={"file": ("letter.pdf", buf.getvalue(), "application/pdf")},
+        data={
+            "position": "top-left",
+            "font_name": "Courier",
+            "font_size": "14",
+            "color": "dark-blue",
+            "margin": "54",
+            "format_template": "Page {n}",
+        },
+    )
+    assert response.status_code == 200
+
+    positions = []
+
+    def visit(text, cm, tm, font_dict, size):
+        if text.strip():
+            positions.append(
+                (
+                    tm[4] * cm[0] + tm[5] * cm[2] + cm[4],
+                    tm[4] * cm[1] + tm[5] * cm[3] + cm[5],
+                    size,
+                )
+            )
+
+    page = PdfReader(io.BytesIO(response.content)).pages[0]
+    page.extract_text(visitor_text=visit)
+    assert positions
+    x, y, size = positions[0]
+    assert abs(x - 54.0) < 1.5
+    assert abs(y - (792.0 - 54.0)) < 1.5
+    assert abs(size - 14.0) < 0.5
+
+
+def test_add_page_numbers_invalid_params_return_400(client):
+    invalid_cases = [
+        {"position": "middle-center"},
+        {"skip_first": "-1"},
+        {"start_number": "0"},
+        {"font_name": "ComicSans"},
+        {"font_size": "4"},
+        {"font_size": "100"},
+        {"color": "neon-pink"},
+        {"margin": "2"},
+        {"margin": "200"},
+        {"margin": "nan"},
+        {"format_template": "   "},
+        {"format_template": "X" * 81},
+        {"pages": "99"},
+        {"skip_first": "2"},  # skips all pages on a 2-page PDF
+        {"pages": "1", "skip_first": "1"},  # skip_first skips the only selected page
+    ]
+    for data in invalid_cases:
+        response = client.post(
+            "/api/add-page-numbers", files=_pdf_file(pages=2), data=data
+        )
+        assert response.status_code == 400, f"Expected 400 for {data}, got {response.status_code}"
+
+
+def test_add_page_numbers_encrypted_pdf_rejected(client):
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.encrypt("secret")
+    buf = io.BytesIO()
+    writer.write(buf)
+
+    response = client.post(
+        "/api/add-page-numbers",
+        files={"file": ("locked.pdf", buf.getvalue(), "application/pdf")},
+        data={"position": "bottom-center"},
+    )
+    # Shared encrypted gate: 422 + ENCRYPTED_PDF code (UI branches on the code).
+    assert response.status_code == 422
+    assert response.json()["code"] == "ENCRYPTED_PDF"
+
+
+def test_add_page_numbers_rotated_and_cropped_page(client):
+    from pypdf.generic import RectangleObject
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    # Offset /CropBox (400x600) with /Rotate 90 -> displayed size is 600x400.
+    page.cropbox = RectangleObject((50, 40, 450, 640))
+    page.rotate(90)
+    buf = io.BytesIO()
+    writer.write(buf)
+
+    response = client.post(
+        "/api/add-page-numbers",
+        files={"file": ("rotated_cropped.pdf", buf.getvalue(), "application/pdf")},
+        data={"position": "bottom-center", "margin": "36", "format_template": "{n}"},
+    )
+    assert response.status_code == 200
+
+    positions = []
+
+    def visit(text, cm, tm, font_dict, size):
+        if text.strip():
+            positions.append(
+                (
+                    tm[4] * cm[0] + tm[5] * cm[2] + cm[4],
+                    tm[4] * cm[1] + tm[5] * cm[3] + cm[5],
+                )
+            )
+
+    out_page = PdfReader(io.BytesIO(response.content)).pages[0]
+    out_page.extract_text(visitor_text=visit)
+    assert positions, "page number text missing on rotated cropped page"
+    x, y = positions[0]
+    # Unrotated cropbox is [50..450] x [40..640]. With /Rotate 90 CW, display bottom-center
+    # (disp_x=300, disp_y=36) maps to unrotated x = 50 + (400 - 36) = 414, y = 40 + 300 = 340.
+    assert abs(x - 414.0) < 5.0
+    assert abs(y - 340.0) < 10.0
 def test_watermark_caches_overlay_on_uniform_multipage_pdf(client, monkeypatch):
     from app.tasks.pdf import annotate
 

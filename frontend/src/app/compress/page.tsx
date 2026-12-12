@@ -178,7 +178,7 @@ export default function CompressPage() {
                   max={TARGET_KB_MAX}
                   value={targetKb}
                   onChange={(event) => setTargetKb(event.target.value)}
-                  className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm tabular-nums"
+                  className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm tabular-nums"
                 />
                 <div className="grid grid-cols-4 gap-2">
                   {TARGET_PRESETS_KB.map((kb) => (

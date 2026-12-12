@@ -49,7 +49,7 @@ import WorkflowsPage from '../workflows/page'
 
 function dropPdfs(names: string[]) {
   const files = names.map((name) => new File(['%PDF-1.4'], name, { type: 'application/pdf' }))
-  const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
+  const dropzone = screen.getByRole('button', { name: /drop/i })
   fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
 }
 

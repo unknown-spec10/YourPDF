@@ -712,7 +712,7 @@ def _load_rgba_png(image_path: str, max_side: int = MAX_SIGN_IMAGE_SIDE) -> tupl
             src_w, src_h = im.size
             if src_w <= 0 or src_h <= 0:
                 raise ValueError("empty image")
-            im.thumbnail((max_side, max_side), PILImage.LANCZOS)
+            im.thumbnail((max_side, max_side), PILImage.Resampling.LANCZOS)
             oriented = PILImageOps.exif_transpose(im)
             rgba = None
             try:

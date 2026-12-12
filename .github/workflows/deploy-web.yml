@@ -1,6 +1,6 @@
 name: Deploy Web
 
-# Builds the container, proves it works *inside* the image, then deploys to Cloud Run.
+# Runs CI verification, builds the container, proves it works *inside* the image, then deploys to Cloud Run.
 #
 # Registry is Docker Hub (deepdocker2023/yourpdf-web), NOT Artifact Registry: that is what
 # the live service was deployed from, and Cloud Run pulls it via its mirror.gcr.io mirror.
@@ -48,37 +48,21 @@ permissions:
 
 concurrency:
   group: deploy-web
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
+  verify:
+    name: Verify
+    uses: ./.github/workflows/deploy.yml
+
   build-and-push:
     name: Build, smoke, push
+    needs: verify
     runs-on: ubuntu-latest
     env:
       IMAGE_REPO: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/yourpdf-web
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          # Same major as web/Dockerfile (node:24-bookworm-slim) so a test pass means what the
-          # image build will do, not what a different Node resolves.
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Frontend unit tests
-        # The "switch account" logic (query preservation, de-dup, hidden when IAP is off) is
-        # pure frontend code that the container smoke suite never exercises. Without this step
-        # the vitest suite only ever runs on the author's laptop.
-        run: |
-          cd frontend
-          # Must match web/Dockerfile: npm 10 resolves the optional platform deps in the
-          # lockfile differently and `npm ci` dies with "Missing: @emnapi/runtime".
-          npm i -g npm@11.6.1
-          npm ci --no-audit --no-fund
-          npm test
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -228,7 +212,7 @@ jobs:
               --max-instances 2 \
               --cpu-boost \
               --execution-environment gen2 \
-              --set-env-vars "YOURPDF_TMP=/tmp,HOME=/tmp,TMPDIR=/tmp,MAX_FILE_SIZE_MB=30,MAX_TOTAL_UPLOAD_MB=30,MAX_RENDER_PAGES=100,YOURPDF_OUT=/app/frontend/out,WEB_LOG_LEVEL=info" \
+              --set-env-vars "YOURPDF_TMP=/tmp,HOME=/tmp,TMPDIR=/tmp,MAX_FILE_SIZE_MB=30,MAX_TOTAL_UPLOAD_MB=30,MAX_RENDER_PAGES=100,YOURPDF_OUT=/app/frontend/out,WEB_LOG_LEVEL=info,TRUSTED_PROXIES=*" \
               --labels "commit=${{ github.sha }},managed-by=github-actions" \
               --quiet; then
               deployed=true

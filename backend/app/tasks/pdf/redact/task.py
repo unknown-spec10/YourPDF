@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 
 from app.config import settings
-from app.tasks.common import cleanup_paths, output_filename as output_name, resolve_path
+from app.tasks.common import FileArtifact, cleanup_paths, output_filename as output_name, resolve_path
 from app.workers.runner import run_json_worker
 from app.tasks.pdf.redact.pii import MAX_PII_MATCHES
 
@@ -27,11 +27,38 @@ class PiiDetectionResult:
     timed_out: bool = False
 
 
-@dataclass(frozen=True)
 class RedactionResult:
-    data: bytes
-    download_name: str
-    warnings: list[str] = field(default_factory=list)
+    def __init__(
+        self,
+        data: bytes | FileArtifact | None = None,
+        download_name: str = "",
+        warnings: list[str] | None = None,
+        signatures_invalidated: bool = False,
+        *,
+        artifact: FileArtifact | None = None,
+    ) -> None:
+        if isinstance(data, FileArtifact) and artifact is None:
+            artifact = data
+            data = None
+        self._data = data
+        self.artifact = artifact
+        self.download_name = download_name or (artifact.download_name if artifact else "")
+        self.warnings = list(warnings) if warnings is not None else []
+        self.signatures_invalidated = signatures_invalidated
+
+    @property
+    def output(self) -> FileArtifact | bytes:
+        if self.artifact is not None:
+            return self.artifact
+        return self._data if self._data is not None else b""
+
+    @property
+    def data(self) -> bytes:
+        if self._data is not None:
+            return self._data
+        if self.artifact is not None:
+            return self.artifact.read_bytes()
+        return b""
 
 
 def detect_pii_task(
@@ -88,6 +115,8 @@ def apply_redaction_task(
     original_filename: str | None = None,
 ) -> RedactionResult:
     resolved = resolve_path(file_path)
+    run = None
+    keep_run = False
     try:
         run = run_json_worker(
             "app.workers.pdf_redact_worker",
@@ -102,15 +131,39 @@ def apply_redaction_task(
             },
             timeout_sec=settings.heavy_task_timeout_sec,
         )
+        download_name = output_name(
+            "redacted", original_filename, extension=".pdf"
+        )
+        warnings = list(run.payload.get("warnings") or [])
+        signatures_invalidated = bool(run.payload.get("signatures_invalidated"))
+
+        file_paths = getattr(run, "file_paths", None)
+        pdf_path = file_paths.get("pdf") if file_paths else None
+        if pdf_path is not None:
+            work_dir = getattr(run, "work_dir", None)
+            cleanup = (str(work_dir),) if work_dir is not None else ()
+            keep_run = True
+            return RedactionResult(
+                artifact=FileArtifact(
+                    path=str(pdf_path),
+                    download_name=download_name,
+                    cleanup_paths=cleanup,
+                ),
+                download_name=download_name,
+                warnings=warnings,
+                signatures_invalidated=signatures_invalidated,
+            )
+
         pdf = run.files.get("pdf")
         if not pdf:
             raise RuntimeError("The redaction worker returned no PDF.")
         return RedactionResult(
             data=pdf,
-            download_name=output_name(
-                "redacted", original_filename, extension=".pdf"
-            ),
-            warnings=list(run.payload.get("warnings") or []),
+            download_name=download_name,
+            warnings=warnings,
+            signatures_invalidated=signatures_invalidated,
         )
     finally:
         cleanup_paths(resolved)
+        if run is not None and not keep_run and hasattr(run, "cleanup"):
+            run.cleanup()

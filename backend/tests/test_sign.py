@@ -53,8 +53,9 @@ def _content_len(page) -> int:
     contents = page.get("/Contents")
     if contents is None:
         return 0
+    contents = contents.get_object()
     if isinstance(contents, ArrayObject):
-        return sum(len(obj.get_data()) for obj in contents)
+        return sum(len(obj.get_object().get_data()) for obj in contents)
     return len(contents.get_data())
 
 

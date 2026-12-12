@@ -16,11 +16,12 @@ import os
 import uuid
 
 from app.errors import DomainError, InvalidRequest
+from app.pdf_signatures import has_digital_signature_reader
 from pypdf import PdfReader, PdfWriter, Transformation
 
 from app.tasks.common import (
+    FileArtifact,
     cleanup_paths,
-    read_bytes,
     resolve_path,
 )
 
@@ -145,9 +146,9 @@ def watermark_pdf_task(
     rotation: int = 45,
     font_size: int = 48,
     pages: str = "all",
-    original_filename: str = None,
-) -> tuple[bytes, str]:
-    """Apply a text watermark to selected PDF pages and return the bytes."""
+    original_filename: str | None = None,
+) -> FileArtifact:
+    """Apply a text watermark to selected PDF pages and return a FileArtifact."""
     logger.info(f"Starting PDF watermarking task for {file_path}")
 
     file_path = resolve_path(file_path)
@@ -158,6 +159,7 @@ def watermark_pdf_task(
     output_dir = os.path.dirname(file_path)
     output_filename = f"watermarked_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
 
     try:
         reader = PdfReader(file_path)
@@ -166,19 +168,21 @@ def watermark_pdf_task(
         if reader.is_encrypted:
             raise InvalidRequest("This PDF is password-protected. Unlock it first, then watermark it.")
 
+        signatures_invalidated = has_digital_signature_reader(reader, file_path)
         total_pages = len(reader.pages)
         target_indices = set(_parse_watermark_pages(pages, total_pages))
 
         writer = PdfWriter()
         overlay_cache = OrderedDict()
         for idx, page in enumerate(reader.pages):
+            out_page = writer.add_page(page)
             if idx in target_indices:
                 # The overlay used to be a Letter page merged with no transform. That put the
                 # mark 25 pt below centre on A4 and left it in Letter's centre on larger or
                 # landscape pages. Build one overlay per unique displayed size, and un-rotate
                 # it for pages carrying /Rotate (same corner math as sign_pdf_task).
-                rotation_deg = float(page.rotation or 0) % 360
-                box = page.cropbox if "/CropBox" in page else page.mediabox
+                rotation_deg = float(out_page.rotation or 0) % 360
+                box = out_page.cropbox if "/CropBox" in out_page else out_page.mediabox
                 x0, y0 = float(box.left), float(box.bottom)
                 page_width, page_height = float(box.width), float(box.height)
                 if rotation_deg % 180 == 90:
@@ -209,7 +213,7 @@ def watermark_pdf_task(
                         overlay_cache[size_key] = overlay_page
 
                 if rotation_deg == 0:
-                    page.merge_page(overlay_page)
+                    out_page.merge_page(overlay_page)
                 else:
                     rad = math.radians(rotation_deg)
                     cos_a = math.cos(rad)
@@ -220,22 +224,28 @@ def watermark_pdf_task(
                     transform = Transformation().rotate(rotation_deg).translate(
                         x0 - min(xs), y0 - min(ys)
                     )
-                    page.merge_transformed_page(overlay_page, transform)
-            writer.add_page(page)
+                    out_page.merge_transformed_page(overlay_page, transform)
 
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "watermarked", original_filename, extension=".pdf"
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
     except Exception as e:
         logger.error(f"Watermark task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 def _format_sign_date(dt) -> str:
     """Format like "Oct 5, 2026" (no leading zero on day)."""
@@ -253,7 +263,7 @@ def sign_pdf_task(
     date_text: str | None = None,
     date_size: float = 12.0,
     date_position: str = "below",
-    original_filename: str = None,
+    original_filename: str | None = None,
 ) -> tuple[bytes, str]:
     """Overlay a signature image onto selected PDF pages and return the bytes.
 
@@ -316,6 +326,7 @@ def sign_pdf_task(
     output_dir = os.path.dirname(file_path)
     output_filename = f"signed_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
 
     try:
         from reportlab.lib.colors import HexColor
@@ -323,6 +334,7 @@ def sign_pdf_task(
         from reportlab.pdfgen import canvas
 
         reader = PdfReader(file_path)
+        signatures_invalidated = has_digital_signature_reader(reader, file_path)
         total_pages = len(reader.pages)
         target_indices = set(_parse_watermark_pages(pages, total_pages))
 
@@ -330,14 +342,14 @@ def sign_pdf_task(
         img_reader = ImageReader(io.BytesIO(png_bytes)) if target_indices else None
         overlay_cache = OrderedDict()
         for idx, page in enumerate(reader.pages):
+            out_page = writer.add_page(page)
             if idx not in target_indices:
-                writer.add_page(page)
                 continue
 
-            existing_rot = float(page.rotation or 0)
+            existing_rot = float(out_page.rotation or 0)
             rot_norm = existing_rot % 360
 
-            box = page.cropbox if "/CropBox" in page else page.mediabox
+            box = out_page.cropbox if "/CropBox" in out_page else out_page.mediabox
             x0, y0 = float(box.left), float(box.bottom)
             x1, y1 = float(box.right), float(box.top)
             w = x1 - x0
@@ -398,7 +410,7 @@ def sign_pdf_task(
                     overlay_cache[size_key] = overlay_page
 
             if rot_norm == 0:
-                page.merge_page(overlay_page)
+                out_page.merge_page(overlay_page)
             else:
                 # Un-rotate overlay (DISPLAY -> unrotated) with corner math,
                 # same pattern as rotate_pdf_task's arbitrary-angle path.
@@ -412,27 +424,33 @@ def sign_pdf_task(
                 tx = x0 - min(xs)
                 ty = y0 - min(ys)
                 transform = Transformation().rotate(rot_norm).translate(tx, ty)
-                page.merge_transformed_page(overlay_page, transform)
-            writer.add_page(page)
+                out_page.merge_transformed_page(overlay_page, transform)
 
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        data = read_bytes(output_path)
         download_name = output_name("signed", original_filename, extension=".pdf")
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
     except DomainError:
         raise
     except Exception as e:
         logger.error(f"Sign task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, signature_path, output_path)
+        cleanup_paths(file_path, signature_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 def add_page_numbers_task(
-    file_path: str, position: str = "bottom-center", original_filename: str = None
-) -> tuple[bytes, str]:
-    """Stamp page numbers onto all PDF pages and return the bytes."""
+    file_path: str, position: str = "bottom-center", original_filename: str | None = None
+) -> FileArtifact:
+    """Stamp page numbers onto all PDF pages and return a FileArtifact."""
     logger.info(f"Starting page numbering task for {file_path}. Position: {position}")
 
     file_path = resolve_path(file_path)
@@ -443,9 +461,11 @@ def add_page_numbers_task(
     output_dir = os.path.dirname(file_path)
     output_filename = f"numbered_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
 
     try:
         reader = PdfReader(file_path)
+        signatures_invalidated = has_digital_signature_reader(reader, file_path)
         writer = PdfWriter()
         total_pages = len(reader.pages)
 
@@ -466,19 +486,26 @@ def add_page_numbers_task(
 
             num_reader = PdfReader(overlay_buf)
             for idx, page in enumerate(reader.pages):
-                page.merge_page(num_reader.pages[idx])
-                writer.add_page(page)
+                out_page = writer.add_page(page)
+                out_page.merge_page(num_reader.pages[idx])
 
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "numbered", original_filename, extension=".pdf"
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
     except Exception as e:
         logger.error(f"Page numbering task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)

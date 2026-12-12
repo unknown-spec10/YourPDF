@@ -12,11 +12,13 @@ import subprocess
 import time
 import uuid
 from dataclasses import dataclass, field
+from typing import ClassVar
 
 from app.errors import DomainError, InvalidRequest
 from app.limits import TARGET_KB_MAX, TARGET_KB_MIN, validate_source_pages
 from app.notices import ALREADY_OPTIMIZED, TARGET_ALREADY_MET, TARGET_NOT_REACHED
 from app.pdf_signatures import has_digital_signature_reader
+from app.tasks.artifacts import ArtifactResultMixin
 from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
@@ -107,7 +109,9 @@ def _downsample_args(resolution: int, jpeg: bool) -> list[str]:
 
 
 @dataclass(frozen=True)
-class CompressResult:
+class CompressResult(ArtifactResultMixin):
+    _require_payload: ClassVar[bool] = True
+
     download_name: str
     original_size: int
     output_size: int
@@ -152,20 +156,6 @@ class CompressResult:
         object.__setattr__(self, "signatures_invalidated", signatures_invalidated)
         object.__setattr__(self, "artifact", artifact)
         object.__setattr__(self, "_data", data)
-
-    @property
-    def output(self) -> FileArtifact | bytes:
-        if self.artifact is not None:
-            return self.artifact
-        assert self._data is not None
-        return self._data
-
-    @property
-    def data(self) -> bytes:
-        if self._data is not None:
-            return self._data
-        assert self.artifact is not None
-        return self.artifact.read_bytes()
 
 
 def _gs_command(

@@ -11,6 +11,7 @@ written once at the end.
 from __future__ import annotations
 
 import io
+import math
 import os
 import shutil
 import time
@@ -48,9 +49,11 @@ from app.tasks.pdf.enhance_scan.spec import (  # noqa: E402
 )
 from app.tasks.pdf.textlayer import page_is_scanned  # noqa: E402
 
-# Live text lines produce strong row-sum variance when they are horizontal. Keep the search on a
-# thumbnail; a full-resolution projection over ~38 candidate angles would dominate the budget.
+# Live text lines produce strong row-sum variance when they are horizontal. Project foreground
+# pixel coordinates from a downscaled binary mask directly with NumPy instead of warping the
+# mask image for each candidate angle, and cap dense/inverted pages with a deterministic stride.
 _SKEW_WIDTH = 1000
+_MAX_SKEW_POINTS = 60_000
 _DESKEW_GRID = 1.0
 _DESKEW_FINE_GRID = 0.2
 _DESKEW_NOOP_DEG = 0.3
@@ -156,31 +159,61 @@ def _text_mask(gray: np.ndarray) -> np.ndarray:
     return mask
 
 
-def _projection_variance(mask: np.ndarray, angle: float) -> float:
+def _foreground_coords(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return centered foreground ``(dx, dy)`` float32 coordinates, stride-capped for dense pages."""
+    ys, xs = np.nonzero(mask)
+    count = ys.size
+    if count == 0:
+        empty = np.empty(0, dtype=np.float32)
+        return empty, empty
+
+    if count > _MAX_SKEW_POINTS:
+        stride = (count + _MAX_SKEW_POINTS - 1) // _MAX_SKEW_POINTS
+        ys = ys[::stride]
+        xs = xs[::stride]
+
     height, width = mask.shape
-    matrix = cv2.getRotationMatrix2D((width / 2.0, height / 2.0), angle, 1.0)
-    rotated = cv2.warpAffine(
-        mask,
-        matrix,
-        (width, height),
-        flags=cv2.INTER_NEAREST,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=0,
-    )
-    return float(rotated.sum(axis=1, dtype=np.float64).var())
+    dx = xs.astype(np.float32) - np.float32(width / 2.0)
+    dy = ys.astype(np.float32) - np.float32(height / 2.0)
+    return dx, dy
+
+
+def _projection_variance(
+    dx: np.ndarray,
+    dy: np.ndarray,
+    angle: float,
+    *,
+    offset: float,
+    num_bins: int,
+) -> float:
+    """Score horizontal line alignment by projecting foreground coordinates onto rotated rows."""
+    rad = math.radians(angle)
+    neg_sin = np.float32(-math.sin(rad))
+    cos_a = np.float32(math.cos(rad))
+    # Matches cv2.getRotationMatrix2D((width / 2, height / 2), angle, 1.0) row transform:
+    # y' - cy = -sin(angle) * (x - cx) + cos(angle) * (y - cy).
+    rows = (neg_sin * dx + cos_a * dy + np.float32(offset)).astype(np.intp)
+    counts = np.bincount(rows, minlength=num_bins)
+    return float(counts.var())
 
 
 def _detect_skew(gray: np.ndarray, deadline: float) -> float:
     mask = _text_mask(gray)
-    if not mask.any():
+    dx, dy = _foreground_coords(mask)
+    if dx.size == 0:
         return 0.0
+
+    height, width = mask.shape
+    pad = int(math.ceil(math.hypot(width / 2.0, height / 2.0))) + 1
+    offset = pad + 0.5
+    num_bins = 2 * pad + 2
 
     coarse = np.arange(-12.0, 12.0 + _DESKEW_GRID / 2.0, _DESKEW_GRID)
     best_angle = 0.0
     best_score = -1.0
     for angle in coarse:
         _check_deadline(deadline)
-        score = _projection_variance(mask, float(angle))
+        score = _projection_variance(dx, dy, float(angle), offset=offset, num_bins=num_bins)
         if score > best_score:
             best_score = score
             best_angle = float(angle)
@@ -192,7 +225,7 @@ def _detect_skew(gray: np.ndarray, deadline: float) -> float:
     )
     for angle in fine:
         _check_deadline(deadline)
-        score = _projection_variance(mask, float(angle))
+        score = _projection_variance(dx, dy, float(angle), offset=offset, num_bins=num_bins)
         if score > best_score:
             best_score = score
             best_angle = float(angle)

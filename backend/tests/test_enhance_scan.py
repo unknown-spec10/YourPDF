@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import statistics
 import time
 
 import numpy as np
@@ -11,7 +12,7 @@ import pymupdf
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 
-from app.errors import InvalidRequest
+from app.errors import DomainError, InvalidRequest
 from app.tasks.pdf.encrypted import EncryptedPdf
 from app.tasks.pdf.enhance_scan import engine
 from app.tasks.pdf.enhance_scan.spec import (
@@ -516,3 +517,188 @@ def test_workflow_ocr_preprocess_is_validated_and_forwards_boolean(client, monke
         },
     )
     assert bad.status_code == 400
+
+
+_A4_BASE_IMAGE: Image.Image | None = None
+
+
+def _a4_text_gray(skew: float = 0.0) -> np.ndarray:
+    """Return a synthetic 300 DPI A4 grayscale scan rotated by ``skew`` degrees."""
+    global _A4_BASE_IMAGE
+    if _A4_BASE_IMAGE is None:
+        doc = pymupdf.open()
+        try:
+            page = doc.new_page(width=595, height=842)
+            for row in range(28):
+                page.insert_text(
+                    (72, 72 + row * 25),
+                    f"Line {row:02d}: The quick brown fox jumps over the lazy dog 0123456789.",
+                    fontsize=14,
+                )
+            pix = doc[0].get_pixmap(dpi=300, alpha=False)
+            _A4_BASE_IMAGE = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        finally:
+            doc.close()
+
+    image = _A4_BASE_IMAGE
+    if skew:
+        image = image.rotate(
+            skew, resample=Image.Resampling.BICUBIC, expand=False, fillcolor="white"
+        )
+    return engine.cv2.cvtColor(np.asarray(image), engine.cv2.COLOR_RGB2GRAY)
+
+
+def _legacy_warp_detect_skew(gray: np.ndarray) -> float:
+    """Baseline 38-warpAffine skew detector kept in tests for before/after benchmarking."""
+    mask = engine._text_mask(gray)
+    if not mask.any():
+        return 0.0
+
+    height, width = mask.shape
+
+    def warp_variance(angle: float) -> float:
+        matrix = engine.cv2.getRotationMatrix2D((width / 2.0, height / 2.0), angle, 1.0)
+        rotated = engine.cv2.warpAffine(
+            mask,
+            matrix,
+            (width, height),
+            flags=engine.cv2.INTER_NEAREST,
+            borderMode=engine.cv2.BORDER_CONSTANT,
+            borderValue=0,
+        )
+        return float(rotated.sum(axis=1, dtype=np.float64).var())
+
+    coarse = np.arange(-12.0, 12.0 + engine._DESKEW_GRID / 2.0, engine._DESKEW_GRID)
+    best_angle = 0.0
+    best_score = -1.0
+    for angle in coarse:
+        score = warp_variance(float(angle))
+        if score > best_score:
+            best_score = score
+            best_angle = float(angle)
+
+    fine = np.arange(
+        best_angle - 1.2,
+        best_angle + 1.2 + engine._DESKEW_FINE_GRID / 2.0,
+        engine._DESKEW_FINE_GRID,
+    )
+    for angle in fine:
+        score = warp_variance(float(angle))
+        if score > best_score:
+            best_score = score
+            best_angle = float(angle)
+    return best_angle
+
+
+def benchmark_detect_skew(*, pages: int = 1, repeats: int = 3) -> dict[str, float]:
+    """Repeatable before-and-after benchmark comparing legacy warpAffine vs coordinate projection."""
+    engine.cv2.setNumThreads(1)
+    angles = [-11.6, -7.4, -3.7, 0.0, 3.7, 7.4, 11.6]
+    page_images = [_a4_text_gray(angles[i % len(angles)]) for i in range(pages)]
+
+    baseline_runs_ms: list[float] = []
+    new_runs_ms: list[float] = []
+    for _ in range(repeats):
+        t0 = time.perf_counter()
+        for gray in page_images:
+            _legacy_warp_detect_skew(gray)
+        baseline_runs_ms.append((time.perf_counter() - t0) * 1000.0)
+
+        t0 = time.perf_counter()
+        for gray in page_images:
+            engine._detect_skew(gray, time.monotonic() + 60.0)
+        new_runs_ms.append((time.perf_counter() - t0) * 1000.0)
+
+    baseline_median_ms = statistics.median(baseline_runs_ms)
+    new_median_ms = statistics.median(new_runs_ms)
+    reduction_pct = (
+        ((baseline_median_ms - new_median_ms) / baseline_median_ms) * 100.0
+        if baseline_median_ms > 0
+        else 0.0
+    )
+    return {
+        "pages": float(pages),
+        "baseline_median_ms": baseline_median_ms,
+        "new_median_ms": new_median_ms,
+        "baseline_per_page_ms": baseline_median_ms / pages,
+        "new_per_page_ms": new_median_ms / pages,
+        "reduction_pct": reduction_pct,
+    }
+
+
+def test_detect_skew_uses_zero_warp_affine_calls(monkeypatch):
+    def fail_warp(*args, **kwargs):
+        raise AssertionError("cv2.warpAffine must not be called during _detect_skew")
+
+    monkeypatch.setattr(engine.cv2, "warpAffine", fail_warp)
+
+    detected = engine._detect_skew(_a4_text_gray(3.7), time.monotonic() + 30.0)
+    assert abs(detected - (-3.7)) <= 0.4
+
+    blank = np.full((3509, 2480), 255, dtype=np.uint8)
+    assert engine._detect_skew(blank, time.monotonic() + 30.0) == 0.0
+
+
+@pytest.mark.parametrize("skew_deg", [-11.6, -7.4, -3.7, 0.0, 3.7, 7.4, 11.6])
+def test_detect_skew_accuracy_across_range(skew_deg):
+    gray = _a4_text_gray(skew_deg)
+    detected = engine._detect_skew(gray, time.monotonic() + 30.0)
+    # PIL.Image.rotate(skew_deg) rotates CCW; _detect_skew returns the correcting angle.
+    assert abs(detected - (-skew_deg)) <= 0.4
+
+    if skew_deg == 0.0:
+        _, _, applied = engine._rotate(gray, None, detected)
+        assert applied == 0.0
+
+
+@pytest.mark.parametrize("skew_deg", [-11.6, -3.7, 0.0, 3.7, 11.6])
+def test_detect_skew_matches_baseline_accuracy(skew_deg):
+    gray = _a4_text_gray(skew_deg)
+    baseline = _legacy_warp_detect_skew(gray)
+    detected = engine._detect_skew(gray, time.monotonic() + 30.0)
+    assert abs(detected - baseline) <= 0.2 + 1e-9
+
+
+def test_detect_skew_dense_dark_page_respects_stride_cap():
+    # Mostly dark 300 DPI A4 page with light horizontal rules to force >1M foreground pixels.
+    dark = np.full((3509, 2480), 20, dtype=np.uint8)
+    dark[::40, :] = 240
+
+    mask = engine._text_mask(dark)
+    assert int(np.count_nonzero(mask)) > engine._MAX_SKEW_POINTS
+
+    dx1, dy1 = engine._foreground_coords(mask)
+    dx2, dy2 = engine._foreground_coords(mask)
+    assert 0 < dx1.size <= engine._MAX_SKEW_POINTS
+    assert np.array_equal(dx1, dx2)
+    assert np.array_equal(dy1, dy2)
+
+    t0 = time.perf_counter()
+    detected = engine._detect_skew(dark, time.monotonic() + 30.0)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert -12.0 <= detected <= 12.0
+    assert elapsed_ms < 500.0
+
+
+@pytest.mark.parametrize("expire_on_call", [5, 28])
+def test_detect_skew_raises_timeout_when_deadline_expires_mid_search(monkeypatch, expire_on_call):
+    gray = _a4_text_gray(3.7)
+    calls = {"count": 0}
+
+    def fake_monotonic() -> float:
+        calls["count"] += 1
+        return 100.0 if calls["count"] < expire_on_call else 200.0
+
+    monkeypatch.setattr(engine.time, "monotonic", fake_monotonic)
+
+    with pytest.raises(DomainError) as excinfo:
+        engine._detect_skew(gray, deadline=150.0)
+
+    assert excinfo.value.code == "PROCESSING_TIMEOUT"
+    assert excinfo.value.http_status == 504
+    assert calls["count"] == expire_on_call
+
+
+def test_detect_skew_benchmark_beats_baseline():
+    result = benchmark_detect_skew(pages=1, repeats=3)
+    assert result["reduction_pct"] >= 50.0

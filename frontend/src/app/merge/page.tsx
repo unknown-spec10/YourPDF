@@ -5,6 +5,8 @@ import { motion } from 'framer-motion'
 import { Layers, ArrowUp, ArrowDown, X, Plus, ZoomIn, FileText, ArrowLeftRight, ListOrdered, ArrowUpDown } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import FormField from '@/components/tool/FormField'
+import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrlMap } from '@/hooks/useObjectUrlMap'
 import { pdfPageCount, submitJob, buildMultiFileFormData } from '@/lib/api'
@@ -316,32 +318,33 @@ export default function MergePage() {
   const inProgress = isSubmitting || isDone || isError
 
   const modeToggle = (
-    <div className="grid grid-cols-2 gap-2 sm:gap-3">
-      <button
-        type="button"
-        onClick={() => setMode('simple')}
-        className={`py-2 sm:py-3 px-3 sm:px-4 rounded-lg text-sm font-semibold border transition-all cursor-pointer text-center flex flex-col gap-0.5 sm:gap-1 ${
-          mode === 'simple'
+    <SegmentedControl
+      ariaLabel="Merge mode"
+      options={[
+        {
+          value: 'simple',
+          label: 'Simple Merge',
+          description: 'Append each file whole, in order',
+        },
+        {
+          value: 'custom',
+          label: 'Custom Sequence',
+          description: 'Pick pages per file, in any order',
+        },
+      ]}
+      value={mode}
+      onChange={setMode}
+      groupClassName="grid grid-cols-2 gap-2 sm:gap-3"
+      optionClassName={(selected) =>
+        `py-2 sm:py-3 px-3 sm:px-4 rounded-lg text-sm font-semibold border transition-all cursor-pointer text-center flex flex-col gap-0.5 sm:gap-1 ${
+          selected
             ? 'bg-accent/10 border-accent text-accent'
             : 'border-border bg-surface hover:bg-background'
-        }`}
-      >
-        <span className="font-bold">Simple Merge</span>
-        <span className="text-xs text-muted font-normal">Append each file whole, in order</span>
-      </button>
-      <button
-        type="button"
-        onClick={() => setMode('custom')}
-        className={`py-2 sm:py-3 px-3 sm:px-4 rounded-lg text-sm font-semibold border transition-all cursor-pointer text-center flex flex-col gap-0.5 sm:gap-1 ${
-          mode === 'custom'
-            ? 'bg-accent/10 border-accent text-accent'
-            : 'border-border bg-surface hover:bg-background'
-        }`}
-      >
-        <span className="font-bold">Custom Sequence</span>
-        <span className="text-xs text-muted font-normal">Pick pages per file, in any order</span>
-      </button>
-    </div>
+        }`
+      }
+      optionLabelClassName="font-bold"
+      descriptionClassName="text-xs text-muted font-normal"
+    />
   )
 
   const openFileZoom = (index: number) => {
@@ -470,46 +473,62 @@ export default function MergePage() {
                           </div>
 
                           <div className="flex flex-row items-center gap-1.5 sm:gap-2">
-                            <input
-                              type="text"
-                              value={block.pages}
-                              onChange={(e) => handleBlockPagesChange(block.id, e.target.value)}
-                              placeholder="all, 1-3, 5"
-                              aria-invalid={invalid}
-                              className={`min-w-0 flex-1 h-9 px-2.5 rounded-lg border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm ${invalid ? 'border-danger' : 'border-input-border'}`}
-                            />
+                            <FormField
+                              label={`Page range for block ${blockIndex + 1} (${file?.name ?? 'Removed file'})`}
+                              srOnlyLabel
+                              className="min-w-0 flex-1"
+                              invalid={invalid}
+                              describedBy={invalid ? `${block.id}-error` : undefined}
+                            >
+                              {(fieldProps) => (
+                                <input
+                                  {...fieldProps}
+                                  type="text"
+                                  value={block.pages}
+                                  onChange={(e) => handleBlockPagesChange(block.id, e.target.value)}
+                                  placeholder="all, 1-3, 5"
+                                  className={`w-full min-w-0 h-9 px-2.5 rounded-lg border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm ${invalid ? 'border-danger' : 'border-input-border'}`}
+                                />
+                              )}
+                            </FormField>
                             <p className={`text-xs font-semibold shrink-0 ${invalid ? 'text-danger' : 'text-muted'}`}>
                               {parsed.valid ? formatPages(parsed.pages.length) : 'Invalid'}
                             </p>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <button
+                                type="button"
                                 onClick={() => handleBlockMoveUp(blockIndex)}
                                 disabled={blockIndex === 0}
                                 className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:bg-background hover:text-foreground transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                                aria-label={`Move block ${blockIndex + 1} (${file?.name ?? 'Removed file'}) up`}
                                 title="Move block up"
                               >
-                                <ArrowUp className="h-4 w-4" />
+                                <ArrowUp className="h-4 w-4" aria-hidden="true" />
                               </button>
                               <button
+                                type="button"
                                 onClick={() => handleBlockMoveDown(blockIndex)}
                                 disabled={blockIndex === blocks.length - 1}
                                 className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:bg-background hover:text-foreground transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                                aria-label={`Move block ${blockIndex + 1} (${file?.name ?? 'Removed file'}) down`}
                                 title="Move block down"
                               >
-                                <ArrowDown className="h-4 w-4" />
+                                <ArrowDown className="h-4 w-4" aria-hidden="true" />
                               </button>
                               <button
+                                type="button"
                                 onClick={() => handleBlockRemove(block.id)}
                                 className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:text-danger hover:border-danger/40 hover:bg-danger-subtle transition-all cursor-pointer"
+                                aria-label={`Remove block ${blockIndex + 1} (${file?.name ?? 'Removed file'})`}
                                 title="Remove block"
                               >
-                                <X className="h-4 w-4" />
+                                <X className="h-4 w-4" aria-hidden="true" />
                               </button>
                             </div>
                           </div>
 
                           {invalid && (
-                            <p className="text-xs text-danger leading-relaxed">{parsed.error}</p>
+                            <p id={`${block.id}-error`} className="text-xs text-danger leading-relaxed">{parsed.error}</p>
                           )}
                         </div>
                       )
@@ -518,22 +537,32 @@ export default function MergePage() {
 
                   {files.length > 0 && (
                     <div className="flex flex-col sm:flex-row gap-2">
-                      <select
-                        value={addFileKey || fileKeys[0] || ''}
-                        onChange={(e) => setAddFileKey(e.target.value)}
-                        className="w-full sm:flex-1 h-10 px-3 rounded-lg border border-input-border bg-surface text-foreground focus:outline-none focus:border-accent transition-colors text-sm cursor-pointer"
+                      <FormField
+                        label="File for new section"
+                        srOnlyLabel
+                        className="w-full sm:flex-1"
                       >
-                        {files.map((file, index) => (
-                          <option key={fileKeys[index]} value={fileKeys[index]}>
-                            {file.name}
-                          </option>
-                        ))}
-                      </select>
+                        {(fieldProps) => (
+                          <select
+                            {...fieldProps}
+                            value={addFileKey || fileKeys[0] || ''}
+                            onChange={(e) => setAddFileKey(e.target.value)}
+                            className="w-full h-10 px-3 rounded-lg border border-input-border bg-surface text-foreground focus:outline-none focus:border-accent transition-colors text-sm cursor-pointer"
+                          >
+                            {files.map((file, index) => (
+                              <option key={fileKeys[index]} value={fileKeys[index]}>
+                                {file.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </FormField>
                       <button
+                        type="button"
                         onClick={handleAddBlock}
                         className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-border px-4 text-sm font-semibold hover:bg-surface transition-colors cursor-pointer shrink-0"
                       >
-                        <Plus className="h-4 w-4" />
+                        <Plus className="h-4 w-4" aria-hidden="true" />
                         <span>Add section</span>
                       </button>
                     </div>
@@ -608,27 +637,33 @@ export default function MergePage() {
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">
                                 <button
+                                  type="button"
                                   onClick={() => handleMoveUp(index)}
                                   disabled={index === 0}
                                   className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:bg-background hover:text-foreground transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                                  aria-label={`Move ${file.name} up`}
                                   title="Move up"
                                 >
-                                  <ArrowUp className="h-4 w-4" />
+                                  <ArrowUp className="h-4 w-4" aria-hidden="true" />
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={() => handleMoveDown(index)}
                                   disabled={index === files.length - 1}
                                   className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:bg-background hover:text-foreground transition-all disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                                  aria-label={`Move ${file.name} down`}
                                   title="Move down"
                                 >
-                                  <ArrowDown className="h-4 w-4" />
+                                  <ArrowDown className="h-4 w-4" aria-hidden="true" />
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={() => handleRemove(index)}
                                   className="h-7 w-7 flex items-center justify-center rounded-lg border border-border text-muted hover:text-danger hover:border-danger/40 hover:bg-danger-subtle transition-all cursor-pointer"
+                                  aria-label={`Remove ${file.name}`}
                                   title="Remove file"
                                 >
-                                  <X className="h-4 w-4" />
+                                  <X className="h-4 w-4" aria-hidden="true" />
                                 </button>
                               </div>
                             </div>

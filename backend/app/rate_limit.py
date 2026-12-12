@@ -2,7 +2,9 @@
 
 ``/unlock`` decrypts an uploaded PDF with a user-supplied password, so an attacker with a
 protected file can use the service as a network-speed cracking endpoint. Only *failed*
-attempts count: a legitimate user who unlocks several files is never throttled.
+attempts count, and successes do not reset the window — otherwise one decoy success would
+erase any number of guesses. A legitimate user who never fails is never throttled; one who
+does must wait for the oldest failures to slide out of the window.
 
 Per process, not shared: Cloud Run serves static assets and API traffic from the same
 container at ingress concurrency > 1, and each extra instance keeps its own window. The
@@ -127,11 +129,6 @@ def record_failure(key: str) -> None:
                 _failures.pop(stale, None)
             while len(_failures) > MAX_KEYS:
                 _failures.popitem(last=False)
-
-
-def record_success(key: str) -> None:
-    with _failures_lock:
-        _failures.pop(key, None)
 
 
 def reset() -> None:

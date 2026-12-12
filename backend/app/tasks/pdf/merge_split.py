@@ -228,9 +228,10 @@ def _split_by_size(
 ) -> Iterator[tuple[str, bytes]]:
     """Greedily pack sequential pages into PDFs whose serialized size is <= ``max_size_kb`` KB.
 
-    Yields chunks as they fill so callers can stream them into a ZIP without
-    retaining every chunk (candidate re-serialization is bounded by the
-    source-page cap enforced below).
+    Uses exponential search followed by binary search for each chunk boundary so
+    a chunk of K pages performs O(log K) serializations instead of O(K), while
+    yielding chunks as they fill so callers can stream them into a ZIP without
+    retaining every chunk.
     """
     max_bytes = max_size_kb * 1024
     cap = source_page_cap()
@@ -242,52 +243,57 @@ def _split_by_size(
         )
 
     chunk_count = 0
-    current_pages: list[int] = []
-    current_bytes: bytes = b""
+    start = 0
 
-    def _chunk_name(pages: list[int]) -> str:
-        start = pages[0] + 1
-        end = pages[-1] + 1
+    def _chunk_name(start_idx: int, end_idx: int) -> str:
+        start_page = start_idx + 1
+        end_page = end_idx
         idx = chunk_count + 1
         return (
-            f"part_{idx}_page_{start}.pdf"
-            if start == end
-            else f"part_{idx}_pages_{start}-{end}.pdf"
+            f"part_{idx}_page_{start_page}.pdf"
+            if start_page == end_page
+            else f"part_{idx}_pages_{start_page}-{end_page}.pdf"
         )
 
-    for page_idx in range(total_pages):
-        candidate_pages = current_pages + [page_idx]
-        candidate_bytes = _serialize_pdf_pages(reader, candidate_pages)
-
-        if len(candidate_bytes) <= max_bytes:
-            current_pages = candidate_pages
-            current_bytes = candidate_bytes
-            continue
-
-        if not current_pages:
-            size_kb = len(candidate_bytes) / 1024
+    while start < total_pages:
+        best_end = start + 1
+        best_bytes = _serialize_pdf_pages(reader, [start])
+        if len(best_bytes) > max_bytes:
+            size_kb = len(best_bytes) / 1024
             raise InvalidRequest(
                 status_code=400,
-                detail=f"Page {page_idx + 1} is {size_kb:.1f} KB on its own, which exceeds "
+                detail=f"Page {start + 1} is {size_kb:.1f} KB on its own, which exceeds "
                 f"the {max_size_kb} KB limit. Increase the target size or compress the PDF first.",
             )
 
-        yield _chunk_name(current_pages), current_bytes
+        step = 2
+        hi: int | None = None
+        while best_end < total_pages:
+            candidate_end = min(start + step, total_pages)
+            candidate_bytes = _serialize_pdf_pages(reader, list(range(start, candidate_end)))
+            if len(candidate_bytes) <= max_bytes:
+                best_end = candidate_end
+                best_bytes = candidate_bytes
+                step *= 2
+            else:
+                hi = candidate_end
+                break
+
+        if hi is not None:
+            lo = best_end
+            while lo + 1 < hi:
+                mid = (lo + hi) // 2
+                candidate_bytes = _serialize_pdf_pages(reader, list(range(start, mid)))
+                if len(candidate_bytes) <= max_bytes:
+                    lo = mid
+                    best_bytes = candidate_bytes
+                else:
+                    hi = mid
+            best_end = lo
+
+        yield _chunk_name(start, best_end), best_bytes
         chunk_count += 1
-
-        single_bytes = _serialize_pdf_pages(reader, [page_idx])
-        if len(single_bytes) > max_bytes:
-            size_kb = len(single_bytes) / 1024
-            raise InvalidRequest(
-                status_code=400,
-                detail=f"Page {page_idx + 1} is {size_kb:.1f} KB on its own, which exceeds "
-                f"the {max_size_kb} KB limit. Increase the target size or compress the PDF first.",
-            )
-        current_pages = [page_idx]
-        current_bytes = single_bytes
-
-    if current_pages:
-        yield _chunk_name(current_pages), current_bytes
+        start = best_end
 
 
 def split_pdf_task(

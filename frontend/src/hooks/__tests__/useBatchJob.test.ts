@@ -266,6 +266,223 @@ describe('useBatchJob', () => {
     ])
   })
 
+  it('resumes cancelled items without re-running completed files and includes newly added files', async () => {
+    const calls: string[] = []
+    let blockSecond = true
+    let secondStarted!: () => void
+    const secondInFlight = new Promise<void>((resolve) => {
+      secondStarted = resolve
+    })
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        const file = (init?.body as FormData).get('file') as File
+        calls.push(file.name)
+        if (file.name === 'b.pdf' && blockSecond) {
+          secondStarted()
+          return new Promise((_resolve, reject) => {
+            const signal = init?.signal as AbortSignal
+            signal.addEventListener('abort', () => {
+              reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+            })
+          })
+        }
+        return Promise.resolve(fileResponse(`compressed_${file.name}`))
+      }),
+    )
+
+    const { result } = renderHook(() => useBatchJob(config({ concurrency: 1 })))
+    act(() => {
+      result.current.addFiles([
+        new File(['x'], 'a.pdf', { type: 'application/pdf' }),
+        new File(['x'], 'b.pdf', { type: 'application/pdf' }),
+        new File(['x'], 'c.pdf', { type: 'application/pdf' }),
+      ])
+    })
+
+    let firstRun: Promise<void>
+    act(() => {
+      firstRun = result.current.start()
+    })
+    await secondInFlight
+
+    act(() => {
+      result.current.cancel()
+    })
+    await act(async () => {
+      await firstRun
+    })
+
+    expect(result.current.summary).toMatchObject({
+      total: 3,
+      done: 1,
+      failed: 0,
+      queued: 0,
+      processing: 0,
+      cancelled: 2,
+    })
+
+    act(() => {
+      result.current.addFiles([new File(['x'], 'd.pdf', { type: 'application/pdf' })])
+    })
+    expect(result.current.summary).toMatchObject({
+      total: 4,
+      done: 1,
+      queued: 1,
+      cancelled: 2,
+    })
+
+    blockSecond = false
+    await act(async () => {
+      await result.current.start()
+    })
+
+    expect(result.current.summary).toMatchObject({
+      total: 4,
+      done: 4,
+      failed: 0,
+      queued: 0,
+      processing: 0,
+      cancelled: 0,
+    })
+    expect(calls.filter((name) => name === 'a.pdf')).toHaveLength(1)
+    expect(calls.filter((name) => name === 'b.pdf')).toHaveLength(2)
+    expect(calls.filter((name) => name === 'c.pdf')).toHaveLength(1)
+    expect(calls.filter((name) => name === 'd.pdf')).toHaveLength(1)
+  })
+
+  it('applies updated settings when resuming cancelled items', async () => {
+    const builderFor = (value: string) => (file: File) => {
+      const form = new FormData()
+      form.append('file', file)
+      form.append('quality', value)
+      return form
+    }
+    const seen: Array<{ name: string; quality: string }> = []
+    let abortFirstRun = true
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        const form = init?.body as FormData
+        const file = form.get('file') as File
+        seen.push({ name: file.name, quality: String(form.get('quality')) })
+        if (abortFirstRun) {
+          return new Promise((_resolve, reject) => {
+            const signal = init?.signal as AbortSignal
+            signal.addEventListener('abort', () => {
+              reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+            })
+          })
+        }
+        return Promise.resolve(fileResponse(`compressed_${file.name}`))
+      }),
+    )
+
+    const { result, rerender } = renderHook(
+      ({ buildFormData }: { buildFormData: (file: File) => FormData }) =>
+        useBatchJob(config({ buildFormData, concurrency: 1 })),
+      { initialProps: { buildFormData: builderFor('low') } },
+    )
+    act(() => {
+      result.current.addFiles(files(2))
+    })
+
+    let firstRun: Promise<void>
+    act(() => {
+      firstRun = result.current.start()
+    })
+    await waitFor(() => expect(seen).toHaveLength(1))
+
+    act(() => {
+      result.current.cancel()
+    })
+    await act(async () => {
+      await firstRun
+    })
+
+    abortFirstRun = false
+    seen.length = 0
+    rerender({ buildFormData: builderFor('high') })
+
+    await act(async () => {
+      await result.current.start()
+    })
+
+    expect(seen).toEqual([
+      { name: 'file-1.pdf', quality: 'high' },
+      { name: 'file-2.pdf', quality: 'high' },
+    ])
+    expect(result.current.summary).toMatchObject({ done: 2, cancelled: 0 })
+  })
+
+  it('ignores stale abort rejections after an item has been restarted', async () => {
+    let rejectStale!: (reason?: unknown) => void
+    let resolveRestarted!: (value: unknown) => void
+    let callCount = 0
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => {
+        callCount += 1
+        if (callCount === 1) {
+          return new Promise((_resolve, reject) => {
+            rejectStale = reject
+          })
+        }
+        return new Promise((resolve) => {
+          resolveRestarted = resolve
+        })
+      }),
+    )
+
+    const { result } = renderHook(() => useBatchJob(config({ concurrency: 1 })))
+    act(() => {
+      result.current.addFiles(files(1))
+    })
+
+    let firstRun: Promise<void>
+    act(() => {
+      firstRun = result.current.start()
+    })
+    await waitFor(() => expect(callCount).toBe(1))
+
+    act(() => {
+      result.current.cancel()
+    })
+    expect(result.current.items[0].status).toBe('cancelled')
+
+    let secondRun: Promise<void>
+    act(() => {
+      secondRun = result.current.start()
+    })
+    await waitFor(() => expect(callCount).toBe(2))
+    expect(result.current.items[0].status).toBe('processing')
+
+    await act(async () => {
+      rejectStale(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      await firstRun
+    })
+
+    expect(result.current.items[0].status).toBe('processing')
+
+    resolveRestarted(fileResponse('compressed_file-1.pdf'))
+    await act(async () => {
+      await secondRun
+    })
+
+    expect(result.current.items[0].status).toBe('done')
+    expect(result.current.summary).toMatchObject({
+      total: 1,
+      done: 1,
+      failed: 0,
+      queued: 0,
+      processing: 0,
+      cancelled: 0,
+    })
+  })
+
   it('bundles succeeded files and deduplicates colliding names', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => fileResponse('compressed_same.pdf')))
 

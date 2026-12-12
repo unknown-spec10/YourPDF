@@ -64,6 +64,7 @@ export interface BatchSummary {
   failed: number
   queued: number
   processing: number
+  cancelled: number
 }
 
 export interface AddFilesResult {
@@ -284,16 +285,17 @@ export function useBatchJob({
       const item = itemsRef.current.find((candidate) => candidate.id === id)
       if (!item || item.status !== 'queued' || token !== runTokenRef.current) return
 
+      const controller = new AbortController()
+      controllersRef.current.set(id, controller)
+
       const markCancelled = () => {
+        if (controllersRef.current.get(id) !== controller) return
         commit((current) =>
           current.map((candidate) =>
             candidate.id === id ? { ...candidate, status: 'cancelled', error: undefined } : candidate,
           ),
         )
       }
-
-      const controller = new AbortController()
-      controllersRef.current.set(id, controller)
       commit((current) =>
         current.map((candidate) =>
           candidate.id === id
@@ -395,7 +397,9 @@ export function useBatchJob({
           )
         }
       } finally {
-        controllersRef.current.delete(id)
+        if (controllersRef.current.get(id) === controller) {
+          controllersRef.current.delete(id)
+        }
       }
     },
     [commit],
@@ -403,8 +407,20 @@ export function useBatchJob({
 
   const start = useCallback(async () => {
     if (runningRef.current) return
-    const queued = itemsRef.current.filter((item) => item.status === 'queued')
-    if (queued.length === 0) return
+    const runnable = itemsRef.current.filter(
+      (item) => item.status === 'queued' || item.status === 'cancelled',
+    )
+    if (runnable.length === 0) return
+
+    if (runnable.some((item) => item.status === 'cancelled')) {
+      commit((current) =>
+        current.map((item) =>
+          item.status === 'cancelled'
+            ? { ...item, status: 'queued', error: undefined, notice: undefined, noticeCode: null }
+            : item,
+        ),
+      )
+    }
 
     // Settings snapshot for this run. Pages rebuild `buildFormData` from live state on every
     // render, so without this copy a slider moved mid-batch would change the files that have not
@@ -417,7 +433,7 @@ export function useBatchJob({
     setIsRunning(true)
     setAddMessage(null)
 
-    const workerCount = Math.max(1, Math.min(run.concurrency, queued.length))
+    const workerCount = Math.max(1, Math.min(run.concurrency, runnable.length))
     const worker = async () => {
       while (!cancelledRef.current && token === runTokenRef.current) {
         const next = itemsRef.current.find((item) => item.status === 'queued')
@@ -434,7 +450,7 @@ export function useBatchJob({
         setIsRunning(false)
       }
     }
-  }, [processItem])
+  }, [commit, processItem])
 
   const retryFailed = useCallback(async () => {
     if (runningRef.current) return
@@ -453,9 +469,12 @@ export function useBatchJob({
     cancelledRef.current = true
     runTokenRef.current += 1
     controllersRef.current.forEach((controller) => controller.abort())
+    controllersRef.current.clear()
     commit((current) =>
       current.map((item) =>
-        item.status === 'queued' ? { ...item, status: 'cancelled' } : item,
+        item.status === 'queued' || item.status === 'processing'
+          ? { ...item, status: 'cancelled', error: undefined }
+          : item,
       ),
     )
     runningRef.current = false
@@ -546,13 +565,15 @@ export function useBatchJob({
     let failed = 0
     let queued = 0
     let processing = 0
+    let cancelled = 0
     for (const item of items) {
       if (item.status === 'done') done += 1
       else if (item.status === 'error') failed += 1
       else if (item.status === 'queued') queued += 1
       else if (item.status === 'processing') processing += 1
+      else if (item.status === 'cancelled') cancelled += 1
     }
-    return { total: items.length, done, failed, queued, processing }
+    return { total: items.length, done, failed, queued, processing, cancelled }
   }, [items])
 
   return useMemo<BatchJob>(

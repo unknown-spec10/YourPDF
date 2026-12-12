@@ -6,7 +6,7 @@ import { BatchToolbar } from '../BatchParts'
 function renderToolbar(overrides: Partial<Parameters<typeof BatchToolbar>[0]> = {}) {
   return render(
     <BatchToolbar
-      summary={{ total: 2, done: 2, failed: 0, queued: 0, processing: 0 }}
+      summary={{ total: 2, done: 2, failed: 0, queued: 0, processing: 0, cancelled: 0 }}
       isRunning={false}
       isZipping={false}
       canStart

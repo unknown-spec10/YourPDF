@@ -55,7 +55,7 @@ function docxResponse() {
 
 function selectFile() {
   const file = new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' })
-  const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
+  const dropzone = screen.getByRole('button', { name: /drop/i })
   fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
   return file
 }
@@ -82,7 +82,7 @@ describe('PDF to Word scan cleanup', () => {
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/pdf-to-docx')
+    expect(endpoint).toBe('/api/v1/pdf-to-docx')
     expect((form as FormData).get('preprocess')).toBe('true')
     expect(await screen.findByText('Download Word File')).toBeInTheDocument()
   })

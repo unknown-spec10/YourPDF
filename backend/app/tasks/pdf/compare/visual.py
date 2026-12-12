@@ -20,6 +20,7 @@ from app.tasks.pdf.compare.engine import EncryptedPdf, _open_unlocked
 DPI = 150
 CHANGE_THRESHOLD = 25
 CHANGE_COLOR = (212, 101, 55)  # --accent-signal
+CONTOUR_COLOR = (31, 33, 31)  # --foreground (1px dark charcoal outline for non-color contrast)
 MAX_VISUAL_PIXELS = 25_000_000
 MAX_VISUAL_DIMENSION = 16_384
 
@@ -84,7 +85,18 @@ def _compose(a: np.ndarray, b: np.ndarray, changed: np.ndarray) -> np.ndarray:
     ) / 2.0
     dimmed = np.clip(gray * 0.45 + 100.0, 0, 255).astype(np.uint8)
     output = np.repeat(dimmed[:, :, None], 3, axis=2)
+    if not np.any(changed):
+        return output
     output[changed] = CHANGE_COLOR
+    dilated = changed.copy()
+    if changed.shape[0] > 1:
+        dilated[1:, :] |= changed[:-1, :]
+        dilated[:-1, :] |= changed[1:, :]
+    if changed.shape[1] > 1:
+        dilated[:, 1:] |= changed[:, :-1]
+        dilated[:, :-1] |= changed[:, 1:]
+    contour = dilated & ~changed
+    output[contour] = CONTOUR_COLOR
     return output
 
 

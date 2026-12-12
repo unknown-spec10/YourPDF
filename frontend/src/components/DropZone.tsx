@@ -2,7 +2,7 @@
 
 import { useCallback, useId, useState } from 'react'
 import { useDropzone, Accept } from 'react-dropzone'
-import { motion } from 'framer-motion'
+import { motion, useReducedMotion } from 'framer-motion'
 import { UploadCloud, AlertCircle } from 'lucide-react'
 import { MAX_TOTAL_UPLOAD_BYTES } from '@/lib/limits'
 
@@ -20,6 +20,7 @@ interface DropZoneProps {
   disabled?: boolean
   placeholderText?: string
   error?: string | null
+  headingLevel?: 'h2' | 'h3' | 'h4'
 }
 
 export default function DropZone({
@@ -36,8 +37,11 @@ export default function DropZone({
   disabled = false,
   placeholderText = 'Drop your PDF here',
   error = null,
+  headingLevel = 'h2',
 }: DropZoneProps) {
+  const Heading = headingLevel
   const messageId = useId()
+  const reduceMotion = useReducedMotion()
   const [localError, setLocalError] = useState<string | null>(null)
   const limitLabel = sizeLimitLabel ?? `${maxSize / 1024 / 1024} MB per request`
 
@@ -85,19 +89,42 @@ export default function DropZone({
 
   const shownError = localError ?? error
   const hasError = Boolean(shownError) || isDragReject
+  // The heading is the aria-describedby target while hasError, so it must carry
+  // the rejection reason during a rejected drag — not "Release to upload",
+  // which would announce the opposite of what will happen on release.
+  const headingText = shownError
+    ? shownError
+    : isDragReject
+      ? 'This file type is not supported — try another file'
+      : isDragActive
+        ? 'Release to upload your file'
+        : placeholderText
 
   return (
-    <div {...getRootProps()} className="w-full cursor-pointer outline-none">
-      <input {...getInputProps()} />
+    <div
+      {...getRootProps({
+        role: 'button',
+        tabIndex: disabled ? -1 : 0,
+        'aria-label': placeholderText,
+        'aria-disabled': disabled,
+        'aria-describedby': hasError ? messageId : undefined,
+      })}
+      className={`w-full rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+        disabled ? 'cursor-not-allowed' : 'cursor-pointer'
+      }`}
+    >
+      {/* Explicit tabIndex -1: the root is the single tab stop regardless of
+          react-dropzone's getInputProps defaults. */}
+      <input {...getInputProps({ 'aria-label': placeholderText, tabIndex: -1 })} />
       <motion.div
-        whileHover={{ scale: disabled ? 1 : 1.005, y: disabled ? 0 : -1 }}
-        whileTap={{ scale: disabled ? 1 : 0.998 }}
+        whileHover={reduceMotion || disabled ? undefined : { scale: 1.005, y: -1 }}
+        whileTap={reduceMotion || disabled ? undefined : { scale: 0.998 }}
         animate={{
           borderColor: hasError
             ? 'var(--danger)'
             : isDragActive
               ? 'var(--accent-signal)'
-              : 'var(--border)',
+              : 'var(--input-border)',
           backgroundColor: hasError
             ? 'var(--danger-subtle)'
             : isDragActive
@@ -105,12 +132,9 @@ export default function DropZone({
               : 'var(--surface)',
         }}
         transition={{ duration: 0.2, ease: 'easeOut' }}
-        role="button"
-        aria-disabled={disabled}
-        aria-describedby={hasError ? messageId : undefined}
-        className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-surface p-6 text-center transition-shadow duration-200 sm:p-10 ${
+        className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-input-border bg-surface p-6 text-center transition-shadow duration-200 sm:p-10 ${
           disabled ? 'cursor-not-allowed opacity-50' : ''
-        } ${!hasError && !isDragActive ? 'hover:border-[var(--accent-signal)]' : ''} focus-visible:outline-2 focus-visible:outline-ring`}
+        } ${!hasError && !isDragActive ? 'hover:border-[var(--accent-signal)]' : ''}`}
         style={{ boxShadow: isDragActive ? 'var(--shadow-lg)' : 'var(--shadow-sm)' }}
       >
         <div
@@ -133,7 +157,7 @@ export default function DropZone({
           )}
         </div>
 
-        <h3
+        <Heading
           id={messageId}
           className="mt-4 text-[15px] font-semibold tracking-tight text-foreground"
           // A rejected file used to open a blocking alert. The same sentence is now announced
@@ -141,18 +165,10 @@ export default function DropZone({
           role={hasError ? 'alert' : undefined}
           aria-live={hasError ? 'polite' : undefined}
         >
-          {hasError && shownError
-            ? shownError
-            : isDragActive
-              ? 'Release to upload your file'
-              : placeholderText}
-        </h3>
-        <p className="mt-1 text-sm text-muted">
-          {hasError && !shownError
-            ? 'This file type is not supported — try another file'
-            : 'or click to browse from your device'}
-        </p>
-        <p className="mt-3 font-mono text-xs tabular-nums text-muted/80">
+          {headingText}
+        </Heading>
+        <p className="mt-1 text-sm text-muted">or click to browse from your device</p>
+        <p className="mt-3 font-mono text-xs tabular-nums text-muted">
           Maximum {limitLabel}
         </p>
       </motion.div>

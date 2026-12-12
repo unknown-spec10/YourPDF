@@ -17,10 +17,10 @@ from pypdf import PdfReader, PdfWriter, Transformation
 from pypdf.generic import RectangleObject
 
 from app.errors import InvalidRequest
+from app.pdf_signatures import has_digital_signature_reader
 from app.tasks.common import (
+    FileArtifact,
     cleanup_paths,
-    ensure_tmp_dir,
-    read_bytes,
     resolve_path,
     resolve_paths,
 )
@@ -37,8 +37,8 @@ _A4_HEIGHT_PT = 841.89
 
 
 
-def rotate_pdf_task(file_path: str, rotation: float, original_filename: str = None) -> tuple[bytes, str]:
-    """Rotate all PDF pages and return the bytes.
+def rotate_pdf_task(file_path: str, rotation: float, original_filename: str | None = None) -> FileArtifact:
+    """Rotate all PDF pages and return a FileArtifact.
 
     Multiples of 90 use the fast ``/Rotate`` path. Any other angle rotates
     page content via a transform onto a resized blank page.
@@ -53,9 +53,11 @@ def rotate_pdf_task(file_path: str, rotation: float, original_filename: str = No
     output_dir = os.path.dirname(file_path)
     output_filename = f"rotated_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
 
     try:
         reader = PdfReader(file_path)
+        signatures_invalidated = has_digital_signature_reader(reader, file_path)
         writer = PdfWriter()
 
         rot = float(rotation)
@@ -92,16 +94,23 @@ def rotate_pdf_task(file_path: str, rotation: float, original_filename: str = No
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "rotated", original_filename, extension=".pdf"
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
     except Exception as e:
         logger.error(f"Rotation task failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path, output_path)
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)
 
 def _page_size_pt(page) -> tuple[float, float]:
     box = page.mediabox
@@ -118,8 +127,8 @@ def organize_pdf_task(
     original_filename: str | None = None,
     *,
     plan: str | list[dict] | None = None,
-) -> tuple[bytes, str]:
-    """Reorder, rotate, duplicate, delete, insert blank pages, or combine PDF pages."""
+) -> FileArtifact:
+    """Reorder, rotate, duplicate, delete, insert blank pages, or combine PDF pages and return a FileArtifact."""
     raw_paths = [file_path] if isinstance(file_path, str) else list(file_path)
     resolved_paths = resolve_paths(raw_paths)
 
@@ -145,19 +154,25 @@ def organize_pdf_task(
             len(page_order or ""),
         )
 
-    output_dir = ensure_tmp_dir()
+    output_dir = os.path.dirname(resolved_paths[0])
     output_filename = f"organized_{uuid.uuid4()}.pdf"
     output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
 
     try:
         for fp in resolved_paths:
             require_pypdf_unlocked(fp, "Unlock this PDF before organizing its pages.")
 
         writer = PdfWriter()
+        signatures_invalidated = False
 
         if plan is not None:
             parsed_plan = parse_organize_plan(plan, len(resolved_paths))
             readers = [PdfReader(fp) for fp in resolved_paths]
+            signatures_invalidated = any(
+                has_digital_signature_reader(reader, fp)
+                for reader, fp in zip(readers, resolved_paths)
+            )
 
             # Validate all source page bounds up front before building the output.
             for idx, item in enumerate(parsed_plan):
@@ -202,6 +217,7 @@ def organize_pdf_task(
             if not page_order:
                 raise InvalidRequest("Page order specification is required.")
             reader = PdfReader(resolved_paths[0])
+            signatures_invalidated = has_digital_signature_reader(reader, resolved_paths[0])
             total_pages = len(reader.pages)
             # Validate before opening any output; malformed tokens raise
             # InvalidRequest (400), and duplicates / omissions are preserved.
@@ -216,13 +232,20 @@ def organize_pdf_task(
         with open(output_path, "wb") as f:
             writer.write(f)
 
-        data = read_bytes(output_path)
         download_name = output_name(
             "organized", original_filename, extension=".pdf"
         )
-        return data, download_name
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
     except Exception as e:
         logger.error(f"Organization task failed: {e}")
         raise e
     finally:
-        cleanup_paths(*resolved_paths, output_path)
+        cleanup_paths(*resolved_paths)
+        if not keep_output:
+            cleanup_paths(output_path)

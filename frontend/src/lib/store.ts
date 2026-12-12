@@ -6,9 +6,21 @@ interface AppState {
   toggleTheme: () => void
 }
 
+function initialTheme(): 'light' | 'dark' {
+  // Client-side only: reading the saved theme at store creation makes the first
+  // hydrating render agree with the pre-paint script's DOM (see layout.tsx), so a
+  // saved-light user never sees the dark lockup flash. Server prerender stays dark.
+  if (typeof window === 'undefined') return 'dark'
+  try {
+    return localStorage.getItem('yourpdf-theme') === 'light' ? 'light' : 'dark'
+  } catch {
+    return 'dark'
+  }
+}
+
 export const useAppStore = create<AppState>((set) => ({
   // Default theme is dark as defined in UX specifications
-  theme: 'dark',
+  theme: initialTheme(),
   setTheme: (theme) => set({ theme }),
   toggleTheme: () =>
     set((state) => {

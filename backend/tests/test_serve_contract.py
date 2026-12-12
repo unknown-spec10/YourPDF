@@ -582,7 +582,9 @@ def test_precompressed_static_with_rsc_rewrite_and_cache_middleware(tmp_path):
     (tmp_path / "tools" / "index.html.gz").write_bytes(html_gz)
 
     inner = Starlette(routes=[Mount("/", app=PrecompressedStaticFiles(directory=str(tmp_path), html=True))])
-    wrapped = RscPrefetchRewriteMiddleware(StaticCacheHeadersMiddleware(SelectiveGzipMiddleware(inner)))
+    wrapped = RscPrefetchRewriteMiddleware(
+        StaticCacheHeadersMiddleware(SelectiveGzipMiddleware(inner)), out_dir=tmp_path
+    )
 
     # Dotted RSC prefetch URL rewrites to nested __PAGE__.txt and serves pre-compressed .gz.
     status, headers, body = _asgi_request(

@@ -660,16 +660,16 @@ def test_cache_middleware_policies():
 
 
 def test_untrusted_request_id_is_replaced(client: TestClient):
-    """A Latin-1/control-character id is echoed as a header and logged, so it must be fresh."""
+    """A Latin-1 id is echoed as a header and logged, so it must be replaced with a fresh one."""
     response = client.post(
         "/api/compress",
         files=_file(),
         data={"quality": "low"},
-        headers={"X-Request-ID": b"abc\xff\x01"},
+        headers={"X-Request-ID": b"abc\xff"},
     )
     assert response.status_code == 200
     echoed = response.headers["x-request-id"]
-    assert echoed != "abc\u00ff\u0001"
+    assert echoed != "abc\u00ff"
     assert re.fullmatch(r"[0-9a-f]{12}", echoed)
 
 

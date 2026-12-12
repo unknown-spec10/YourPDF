@@ -34,7 +34,14 @@ import {
   totalBytes,
 } from '@/lib/limits'
 import { formatBytes } from '@/lib/format'
-import { OCR_LANGUAGE_OPTIONS } from '@/lib/ocr'
+import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
+import {
+  OCR_MODE_OPTIONS,
+  formatLanguageCodes,
+  parseLanguageCodes,
+  useOcrLanguages,
+  type OcrLanguageOption,
+} from '@/lib/ocr'
 import {
   BUILTIN_RECIPES,
   MAX_WORKFLOW_STEPS,
@@ -110,9 +117,13 @@ const submitter = ({ files, steps }: RunArgs) => {
 function StepOptions({
   step,
   onChange,
+  ocrLanguages,
+  maxOcrLanguages,
 }: {
   step: WorkflowStep
   onChange: (key: string, value: string | number | boolean) => void
+  ocrLanguages: readonly OcrLanguageOption[]
+  maxOcrLanguages: number
 }) {
   if (step.tool === 'merge') {
     return (
@@ -244,22 +255,45 @@ function StepOptions({
   }
 
   if (step.tool === 'ocr') {
+    const selectedLangs = parseLanguageCodes(String(step.options.language ?? 'eng'))
     return (
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-1 text-[11px] text-muted">
+          <span>Languages</span>
+          <OcrLanguagePicker
+            languages={ocrLanguages}
+            selected={selectedLangs}
+            onChange={(next) => onChange('language', formatLanguageCodes(next) || 'eng')}
+            maxLanguages={maxOcrLanguages}
+            inputId={`workflow-ocr-lang-${step.id}`}
+            ariaLabel="OCR language"
+            compact
+          />
+        </div>
         <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
-          <span>Language</span>
+          <span>OCR mode</span>
           <select
-            aria-label="OCR language"
-            value={String(step.options.language ?? 'eng')}
-            onChange={(event) => onChange('language', event.target.value)}
+            aria-label="Workflow OCR mode"
+            value={String(step.options.ocr_mode ?? 'skip')}
+            onChange={(event) => onChange('ocr_mode', event.target.value)}
             className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
           >
-            {OCR_LANGUAGE_OPTIONS.map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
+            {OCR_MODE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
               </option>
             ))}
           </select>
+        </label>
+        <label className="flex items-center gap-2 text-[11px] text-muted">
+          <input
+            type="checkbox"
+            aria-label="Auto-rotate pages in workflow OCR"
+            checked={Boolean(step.options.auto_rotate ?? false)}
+            onChange={(event) => onChange('auto_rotate', event.target.checked)}
+            className="h-3.5 w-3.5 accent-accent"
+          />
+          <span>Auto-rotate pages</span>
         </label>
         <label className="flex items-center gap-2 text-[11px] text-muted">
           <input
@@ -309,6 +343,7 @@ function Pipeline({ steps }: { steps: WorkflowStep[] }) {
 }
 
 export default function WorkflowsPage() {
+  const { languages: ocrLanguages, maxLanguages: maxOcrLanguages } = useOcrLanguages()
   const [steps, setSteps] = useState<WorkflowStep[]>([])
   const [name, setName] = useState('')
   const [files, setFiles] = useState<File[]>([])
@@ -467,6 +502,21 @@ export default function WorkflowsPage() {
           return {
             ...step,
             options: value === 'target' ? { target_kb: 200 } : { level: 'medium' },
+          }
+        }
+        if (step.tool === 'ocr') {
+          if (key === 'ocr_mode' && value !== 'skip') {
+            // Scan cleanup preserves digital pages, so non-skip modes cannot combine with preprocess.
+            return {
+              ...step,
+              options: { ...step.options, ocr_mode: value, preprocess: false },
+            }
+          }
+          if (key === 'preprocess' && value === true && step.options.ocr_mode && step.options.ocr_mode !== 'skip') {
+            return {
+              ...step,
+              options: { ...step.options, preprocess: true, ocr_mode: 'skip' },
+            }
           }
         }
         return { ...step, options: { ...step.options, [key]: value } }
@@ -688,6 +738,8 @@ export default function WorkflowsPage() {
               <StepOptions
                 step={step}
                 onChange={(key, value) => updateOption(index, key, value)}
+                ocrLanguages={ocrLanguages}
+                maxOcrLanguages={maxOcrLanguages}
               />
             </div>
           </div>

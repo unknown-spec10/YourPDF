@@ -1,7 +1,8 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import { BatchToolbar } from '../BatchParts'
+import { BatchItemRow, BatchToolbar } from '../BatchParts'
+import type { BatchItem } from '@/hooks/useBatchJob'
 
 function renderToolbar(overrides: Partial<Parameters<typeof BatchToolbar>[0]> = {}) {
   return render(
@@ -36,5 +37,61 @@ describe('BatchToolbar', () => {
     expect(button).toBeDisabled()
     expect(button).toHaveAttribute('aria-busy', 'true')
     expect(screen.queryByRole('button', { name: 'Download All (.zip)' })).toBeNull()
+  })
+})
+
+describe('BatchItemRow unlock handoff', () => {
+  const lockedFile = new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })
+
+  const baseErrorItem: BatchItem = {
+    id: 'row-1',
+    file: lockedFile,
+    status: 'error',
+    error: 'Unlock this PDF before compressing it.',
+    errorCode: 'ENCRYPTED_PDF',
+  }
+
+  it('renders an Unlock PDF action button for ENCRYPTED_PDF rows and invokes onUnlock', () => {
+    const onUnlock = vi.fn()
+    render(
+      <ul>
+        <BatchItemRow
+          item={baseErrorItem}
+          route="/compress"
+          onRemove={vi.fn()}
+          onUnlock={onUnlock}
+        />
+      </ul>,
+    )
+
+    const button = screen.getByRole('button', { name: /Unlock PDF/i })
+    fireEvent.click(button)
+    expect(onUnlock).toHaveBeenCalledWith(baseErrorItem)
+  })
+
+  it('hides the Unlock PDF button on /unlock or for non-encrypted errors', () => {
+    const { rerender } = render(
+      <ul>
+        <BatchItemRow
+          item={baseErrorItem}
+          route="/unlock"
+          onRemove={vi.fn()}
+          onUnlock={vi.fn()}
+        />
+      </ul>,
+    )
+    expect(screen.queryByRole('button', { name: /Unlock PDF/i })).toBeNull()
+
+    rerender(
+      <ul>
+        <BatchItemRow
+          item={{ ...baseErrorItem, errorCode: 'CORRUPT_PDF' }}
+          route="/compress"
+          onRemove={vi.fn()}
+          onUnlock={vi.fn()}
+        />
+      </ul>,
+    )
+    expect(screen.queryByRole('button', { name: /Unlock PDF/i })).toBeNull()
   })
 })

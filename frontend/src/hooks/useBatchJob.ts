@@ -9,7 +9,7 @@ import {
   parseFilenameFromDisposition,
   withBusyRetry,
 } from '@/lib/api'
-import { detailToMessage, messageForStatus } from '@/hooks/useFileJob'
+import { parseJobError } from '@/lib/job-errors'
 import { outputFileName } from '@/lib/filenames'
 import {
   BATCH_CONCURRENCY,
@@ -34,6 +34,8 @@ export interface BatchItem {
   /** Stable code for `notice` (`X-Job-Code`); branch on this, never on the prose. */
   noticeCode?: string | null
   error?: string
+  /** Machine-readable error code from the server (e.g. `ENCRYPTED_PDF`), if any. */
+  errorCode?: string | null
 }
 
 export interface BatchConfig {
@@ -116,6 +118,15 @@ function signature(file: File): string {
 
 function isAbortError(error: unknown): boolean {
   return (error as { name?: string } | null)?.name === 'AbortError'
+}
+
+class BatchItemError extends Error {
+  readonly code: string | null
+
+  constructor(message: string, code: string | null) {
+    super(message)
+    this.code = code
+  }
 }
 
 function extensionFor(contentType: string): string {
@@ -294,7 +305,9 @@ export function useBatchJob({
         if (controllersRef.current.get(id) !== controller) return
         commit((current) =>
           current.map((candidate) =>
-            candidate.id === id ? { ...candidate, status: 'cancelled', error: undefined } : candidate,
+            candidate.id === id
+              ? { ...candidate, status: 'cancelled', error: undefined, errorCode: null }
+              : candidate,
           ),
         )
       }
@@ -305,6 +318,7 @@ export function useBatchJob({
                 ...candidate,
                 status: 'processing',
                 error: undefined,
+                errorCode: null,
                 notice: undefined,
                 noticeCode: null,
                 resultBlob: undefined,
@@ -329,13 +343,8 @@ export function useBatchJob({
         )
 
         if (!response.ok) {
-          let detail: string | null = null
-          try {
-            detail = detailToMessage(await response.json())
-          } catch {
-            // A proxy HTML 502 has no JSON body; the status still explains it.
-          }
-          throw new Error(messageForStatus(response.status, detail))
+          const { message, code } = await parseJobError(response)
+          throw new BatchItemError(message, code)
         }
 
         if (token !== runTokenRef.current) return
@@ -396,9 +405,12 @@ export function useBatchJob({
             error instanceof Error && error.message
               ? error.message
               : 'This file could not be processed.'
+          const errorCode = error instanceof BatchItemError ? error.code : null
           commit((current) =>
             current.map((candidate) =>
-              candidate.id === id ? { ...candidate, status: 'error', error: message } : candidate,
+              candidate.id === id
+                ? { ...candidate, status: 'error', error: message, errorCode }
+                : candidate,
             ),
           )
         }
@@ -422,7 +434,14 @@ export function useBatchJob({
       commit((current) =>
         current.map((item) =>
           item.status === 'cancelled'
-            ? { ...item, status: 'queued', error: undefined, notice: undefined, noticeCode: null }
+            ? {
+                ...item,
+                status: 'queued',
+                error: undefined,
+                errorCode: null,
+                notice: undefined,
+                noticeCode: null,
+              }
             : item,
         ),
       )
@@ -464,7 +483,14 @@ export function useBatchJob({
     commit((current) =>
       current.map((item) =>
         item.status === 'error'
-          ? { ...item, status: 'queued', error: undefined, notice: undefined, noticeCode: null }
+          ? {
+              ...item,
+              status: 'queued',
+              error: undefined,
+              errorCode: null,
+              notice: undefined,
+              noticeCode: null,
+            }
           : item,
       ),
     )
@@ -497,7 +523,7 @@ export function useBatchJob({
     commit((current) =>
       current.map((item) =>
         item.status === 'queued' || item.status === 'processing'
-          ? { ...item, status: 'cancelled', error: undefined }
+          ? { ...item, status: 'cancelled', error: undefined, errorCode: null }
           : item,
       ),
     )

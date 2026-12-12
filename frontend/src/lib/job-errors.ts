@@ -52,14 +52,39 @@ export function messageForStatus(status: number, serverDetail: string | null): s
   return `Request failed (${status}).`
 }
 
-/** Read a failed response's body once and return the message to show. */
-export async function errorMessageFor(response: Response): Promise<string> {
+export interface JobError {
+  message: string
+  code: string | null
+}
+
+/** Extract the backend's structured machine-readable error code (e.g. `ENCRYPTED_PDF`). */
+export function errorCodeFrom(body: unknown): string | null {
+  if (body && typeof body === 'object' && !Array.isArray(body)) {
+    const code = (body as { code?: unknown }).code
+    if (typeof code === 'string' && code.trim()) return code.trim()
+  }
+  return null
+}
+
+/** Read a failed response's body once and return both user-facing message and structured error code. */
+export async function parseJobError(response: Response): Promise<JobError> {
   let detail: string | null = null
+  let code: string | null = null
   try {
-    detail = detailToMessage(await response.json())
+    const body = await response.json()
+    detail = detailToMessage(body)
+    code = errorCodeFrom(body)
   } catch {
     // Non-JSON error body (an HTML 502 from a proxy, for instance): the status-based text is
     // the best available answer.
   }
-  return messageForStatus(response.status, detail)
+  return {
+    message: messageForStatus(response.status, detail),
+    code,
+  }
+}
+
+/** Read a failed response's body once and return the message to show. */
+export async function errorMessageFor(response: Response): Promise<string> {
+  return (await parseJobError(response)).message
 }

@@ -114,6 +114,14 @@ the container ("worker exited without a result") while every test passed on Wind
 limit is skipped. The process-group timeout and the 4 GiB instance limit are the real guards.
 The startup banner prints `worker_memory_limit=off|N` so a revision's log states it.
 
+**Worker pool kill-switch (`WORKER_POOL_MAX_PROCS`).** By default each instance keeps up to
+`WORKER_POOL_MAX_PROCS=2` warm per-module worker processes in an LRU pool, retiring a worker after
+`WORKER_MAX_JOBS=50` jobs or when its post-job RSS exceeds `WORKER_MAX_RSS_MB=768` MiB (as well as
+on timeouts, crashes, or internal errors). Warm workers preserve process isolation and per-request
+temp directories, but retain native-library caches (WeasyPrint/fontconfig, OpenCV, MuPDF) across
+jobs until retired. Set `WORKER_POOL_MAX_PROCS=0` via `--update-env-vars` as a kill-switch to
+revert immediately to pure one-shot per-request workers without redeploying code.
+
 **`--no-traffic` is rejected when the service does not exist yet** (`--no-traffic not supported when
 creating a new service`). It is only usable on updates, e.g. to stage a canary:
 

@@ -59,3 +59,24 @@ def test_internal_worker_error_appends_the_worker_log(tmp_path):
 
     assert "MemoryError" in str(raised.value)
     assert "Traceback" in str(raised.value)
+
+
+def test_process_rss_mb_reads_current_process():
+    import os
+    import sys
+    from app.process import process_rss_mb
+
+    assert process_rss_mb(-1) is None
+    rss = process_rss_mb(os.getpid())
+    if sys.platform.startswith("linux") or sys.platform == "win32":
+        assert rss is not None and rss > 0
+
+
+def test_serve_requires_request_and_result_outside_loop_mode(monkeypatch):
+    import sys
+    from app.workers.protocol import serve
+
+    monkeypatch.setattr(sys, "argv", ["worker"])
+    with pytest.raises(SystemExit) as excinfo:
+        serve(lambda _req, _out: {})
+    assert excinfo.value.code == 2

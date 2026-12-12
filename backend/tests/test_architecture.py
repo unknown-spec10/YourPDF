@@ -391,6 +391,22 @@ def test_routers_do_not_return_exception_text_or_500s():
     assert not five_hundreds, f"routers building their own 500s: {sorted(five_hundreds)}"
 
 
+def test_no_router_defines_an_async_handler():
+    """All routers perform synchronous I/O and CPU work, so handlers must be sync `def`.
+
+    FastAPI offloads `def` routes to its worker threadpool. An `async def` handler that runs
+    synchronous validation, pypdf crypto, or signature scanning executes directly on the
+    single Uvicorn event loop and stalls `/health`, static assets, and concurrent traffic.
+    """
+    offenders: list[str] = []
+    for name, source in ROUTER_SOURCES.items():
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.AsyncFunctionDef):
+                offenders.append(f"{name}:{node.name}")
+    assert not offenders, f"routers defining async def handlers: {offenders}"
+
+
 def test_the_error_envelope_is_never_built_from_exception_text():
     """The router-only scan missed uploads.py, which echoed an OSError (a server path).
 

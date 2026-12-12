@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,7 +13,9 @@ from app.middleware import (
     ApiConcurrencyMiddleware,
     RequestContextMiddleware,
     SecurityHeadersMiddleware,
+    SelectiveGzipMiddleware,
 )
+from app.workers.runner import shutdown_worker_pool
 
 logger = logging.getLogger(__name__)
 
@@ -20,10 +23,20 @@ logger = logging.getLogger(__name__)
 # request id in a 500 body still has a traceback the operator can find after the fact.
 configure_logging()
 
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        shutdown_worker_pool()
+
+
 app = FastAPI(
     title="YourPDF API",
     description="Backend processing engine for YourPDF tools.",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=_lifespan,
 )
 
 # Serialize heavy /api/ jobs per container with a bounded, timed FIFO queue while letting
@@ -71,6 +84,8 @@ app.add_middleware(
     ],
 )
 
+# Selective pure-ASGI gzip for dynamic text/JSON/SVG API responses (>500 B); skips binary streams.
+app.add_middleware(SelectiveGzipMiddleware)
 # One id per request, echoed as X-Request-ID and included in every access log line.
 app.add_middleware(RequestContextMiddleware)
 # Baseline hardening headers (CSP, nosniff, referrer policy, frame denial) on every response.

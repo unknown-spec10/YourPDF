@@ -27,9 +27,20 @@ class Settings(BaseSettings):
     max_queued_api_jobs: int = Field(2, ge=0, validation_alias="MAX_QUEUED_API_JOBS")
     api_queue_timeout_sec: float = Field(15.0, gt=0, validation_alias="API_QUEUE_TIMEOUT_SEC")
     api_retry_after_sec: int = Field(5, ge=1, validation_alias="API_RETRY_AFTER_SEC")
+    # Bounded LRU pool of warm per-module Python workers. Keeps heavy native stacks
+    # (PyMuPDF, WeasyPrint, OpenCV, NumPy) warm across requests without leaking them into
+    # the FastAPI process. `worker_pool_max_procs=0` disables pooling (one-shot per call).
+    worker_pool_max_procs: int = Field(2, validation_alias="WORKER_POOL_MAX_PROCS")
+    worker_max_jobs: int = Field(50, validation_alias="WORKER_MAX_JOBS")
+    worker_max_rss_mb: int = Field(768, validation_alias="WORKER_MAX_RSS_MB")
     # Persistent rotating log. Empty means <tmp>/yourpdf.log; the stream handler always stays
     # on so Cloud Run still collects stdout.
     log_file: str = Field("", validation_alias="LOG_FILE")
+    # Reverse proxies trusted to append X-Forwarded-For (used by the /unlock rate limiter).
+    # Empty disables X-Forwarded-For trust so direct clients cannot spoof it. Accepts a
+    # comma-separated list of IP addresses, CIDR ranges, or "*" (for managed platforms like
+    # Cloud Run where every request arrives through the platform load balancer).
+    trusted_proxies: str = Field("", validation_alias="TRUSTED_PROXIES")
 
     @property
     def cors_origins_list(self) -> list[str]:

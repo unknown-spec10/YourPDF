@@ -83,9 +83,8 @@ docker run -d --name yourpdf -p 8090:8080 yourpdf-web:local
 docker exec yourpdf python -m web.tests.smoke_endpoints --base http://127.0.0.1:8080 --fail-on-skip
 ```
 `--fail-on-skip` is the deploy gate: a missing native tool must fail the build, not quietly
-reduce coverage. `backend/requirements-image.lock` is the Linux-resolved set (the Windows
-`requirements.lock` pins `pikepdf 10.7.3`, which `ocrmypdf` 17 refuses); regenerate it on the
-same base image if a dependency changes.
+reduce coverage. `backend/requirements-image.lock` is the Linux-resolved set; regenerate it on
+the same base image if a dependency changes.
 
 ## Limits (do not regress these)
 

@@ -12,7 +12,7 @@ import logging
 from dataclasses import dataclass
 
 from app.config import settings
-from app.tasks.common import cleanup_paths, resolve_path
+from app.tasks.common import FileArtifact, cleanup_paths, resolve_path
 from app.tasks.common import output_filename as output_name
 from app.tasks.pdf.encrypted import EncryptedPdf
 from app.tasks.pdf.enhance_scan.spec import ENHANCE_OCR_WORKFLOW_TIMEOUT_SEC
@@ -21,10 +21,34 @@ from app.workers.runner import run_json_worker
 logger = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
 class WorkflowResult:
-    data: bytes
-    download_name: str
+    def __init__(
+        self,
+        data: bytes | FileArtifact | None = None,
+        download_name: str = "",
+        *,
+        artifact: FileArtifact | None = None,
+    ) -> None:
+        if isinstance(data, FileArtifact) and artifact is None:
+            artifact = data
+            data = None
+        self._data = data
+        self.artifact = artifact
+        self.download_name = download_name or (artifact.download_name if artifact else "")
+
+    @property
+    def output(self) -> FileArtifact | bytes:
+        if self.artifact is not None:
+            return self.artifact
+        return self._data if self._data is not None else b""
+
+    @property
+    def data(self) -> bytes:
+        if self._data is not None:
+            return self._data
+        if self.artifact is not None:
+            return self.artifact.read_bytes()
+        return b""
 
 
 def workflow_task(
@@ -44,6 +68,8 @@ def workflow_task(
         if isinstance(step, dict)
     ):
         timeout = max(timeout, ENHANCE_OCR_WORKFLOW_TIMEOUT_SEC)
+    run = None
+    keep_run = False
     try:
         run = run_json_worker(
             "app.workers.workflow_worker",
@@ -54,15 +80,33 @@ def workflow_task(
             },
             timeout_sec=timeout,
         )
+        download_name = output_name("workflow", original_filename, extension=".pdf")
+        run_paths = getattr(run, "file_paths", None)
+        pdf_path = run_paths.get("pdf") if run_paths else None
+        if pdf_path is not None:
+            work_dir = getattr(run, "work_dir", None)
+            cleanup = (str(work_dir),) if work_dir is not None else ()
+            keep_run = True
+            return WorkflowResult(
+                artifact=FileArtifact(
+                    path=str(pdf_path),
+                    download_name=download_name,
+                    cleanup_paths=cleanup,
+                ),
+                download_name=download_name,
+            )
+
         pdf = run.files.get("pdf")
         if not pdf:
             raise RuntimeError("The workflow worker returned no PDF.")
         return WorkflowResult(
             data=pdf,
-            download_name=output_name("workflow", original_filename, extension=".pdf"),
+            download_name=download_name,
         )
     finally:
         cleanup_paths(*resolved)
+        if run is not None and not keep_run and hasattr(run, "cleanup"):
+            run.cleanup()
 
 
 __all__ = ["EncryptedPdf", "WorkflowResult", "workflow_task"]

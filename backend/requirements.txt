@@ -25,8 +25,7 @@ nh3>=0.2.18,<0.3
 markdown-it-py>=3,<4
 mdit-py-plugins>=0.4,<0.5
 linkify-it-py>=2,<3  # required by MarkdownIt("gfm-like")
-# OCR driver. Not in the Windows-era lock because the desktop build ran the bundled CLI; the
-# container installs this and shells out to the console script it provides.
+# OCR driver. Installed in the container and invoked via `python -m ocrmypdf`.
 ocrmypdf>=17.0,<18
 
 # HTTP client for `web/tests/smoke_endpoints.py`, which runs *inside* the container as the

@@ -4,10 +4,13 @@ One rule throughout: malformed, corrupt, encrypted or out-of-range input answers
 an actionable detail instead of escaping as a generic 500 or silently producing output.
 """
 
+import concurrent.futures
 import io
+from pathlib import Path
+import zipfile
 
 import pytest
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 
 
 def _pdf_bytes() -> bytes:
@@ -189,3 +192,55 @@ def test_non_ascii_download_name_uses_rfc5987(client):
     disposition = response.headers["content-disposition"]
     assert "filename*=UTF-8''" in disposition
     assert "filename=" in disposition
+
+
+def _multi_page_text_pdf_bytes(marker: str, pages: int = 12) -> bytes:
+    from reportlab.pdfgen import canvas
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(200, 200))
+    for page_num in range(1, pages + 1):
+        c.drawString(20, 100, f"{marker} PAGE_{page_num}")
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def test_concurrent_split_all_does_not_leak_pages_or_leave_temp_files(client):
+    from app.storage import tmp_root
+
+    pages = 12
+    doc_a = _multi_page_text_pdf_bytes("DOC_A_MARKER", pages=pages)
+    doc_b = _multi_page_text_pdf_bytes("DOC_B_MARKER", pages=pages)
+
+    tasks = [
+        ("DOC_A_MARKER", "DOC_B_MARKER", doc_a, f"doc_a_{i}.pdf")
+        if i % 2 == 0
+        else ("DOC_B_MARKER", "DOC_A_MARKER", doc_b, f"doc_b_{i}.pdf")
+        for i in range(8)
+    ]
+
+    def post_split(data: bytes, filename: str):
+        return client.post(
+            "/api/v1/split",
+            files={"file": (filename, data, "application/pdf")},
+            data={"mode": "all"},
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [
+            (expected, other, pool.submit(post_split, data, fname))
+            for expected, other, data, fname in tasks
+        ]
+        for expected, other, fut in futures:
+            response = fut.result()
+            assert response.status_code == 200
+            with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
+                names = zf.namelist()
+                assert names == [f"page_{i}.pdf" for i in range(1, pages + 1)]
+                for member in names:
+                    text = PdfReader(io.BytesIO(zf.read(member))).pages[0].extract_text() or ""
+                    assert expected in text
+                    assert other not in text
+
+    assert list(Path(tmp_root()).glob("page_*.pdf")) == []

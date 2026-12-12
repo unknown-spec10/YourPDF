@@ -18,6 +18,7 @@ import {
 
 import PdfBeforeAfter from '@/components/compare/PdfBeforeAfter'
 import DropZone from '@/components/DropZone'
+import FilePickerButton from '@/components/FilePickerButton'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import ToolHeader from '@/components/tool/ToolHeader'
 import { errorMessageFor } from '@/lib/job-errors'
@@ -145,19 +146,16 @@ function UploadSlot({
               {formatBytes(file.size)}
             </p>
           </div>
-          <label className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-border px-2.5 text-[11px] font-semibold text-muted hover:bg-surface-2 hover:text-foreground">
+          <FilePickerButton
+            accept="application/pdf,.pdf"
+            ariaLabel={`Replace ${label}`}
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg border border-border px-2.5 text-[11px] font-semibold text-muted hover:bg-surface-2 hover:text-foreground"
+            onFilesSelected={(next) => {
+              if (next[0]) onFile(next[0])
+            }}
+          >
             Replace
-            <input
-              type="file"
-              accept="application/pdf,.pdf"
-              className="hidden"
-              onChange={(event) => {
-                const next = event.target.files?.[0]
-                if (next) onFile(next)
-                event.target.value = ''
-              }}
-            />
-          </label>
+          </FilePickerButton>
           <button
             type="button"
             onClick={onClear}

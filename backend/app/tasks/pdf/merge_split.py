@@ -8,6 +8,7 @@ back as a ``Response``. ``extract_text`` is the exception: with
 with JSON.
 """
 
+import io
 import logging
 import os
 import uuid
@@ -77,7 +78,10 @@ def merge_pdfs_task(
                 file_index = block["file"]
                 pages_spec = block["pages"]
                 total_pages = len(readers[file_index].pages)
-                block_pages = _parse_merge_pages_spec(pages_spec, total_pages, file_index)
+                remaining = MAX_MERGE_PLAN_PAGES - planned_pages
+                block_pages = _parse_merge_pages_spec(
+                    pages_spec, total_pages, file_index, max_pages=remaining
+                )
                 # Budget the whole plan before cloning: blocks x 'all' on large files is the
                 # one merge shape whose cost is chosen by the request, not the upload.
                 if planned_pages + len(block_pages) > MAX_MERGE_PLAN_PAGES:
@@ -149,13 +153,9 @@ def split_pdf_task(file_path: str, mode: str, pages_spec: str, original_filename
                     writer.add_page(reader.pages[page_num])
 
                     page_name = f"page_{page_num + 1}.pdf"
-                    page_temp_path = os.path.join(tmp_dir, page_name)
-
-                    with open(page_temp_path, "wb") as f:
-                        writer.write(f)
-
-                    zipf.write(page_temp_path, page_name)
-                    os.remove(page_temp_path)
+                    with io.BytesIO() as buf:
+                        writer.write(buf)
+                        zipf.writestr(page_name, buf.getvalue())
 
             download_name = output_name("split", original_filename, extension=".zip")
         else:

@@ -15,6 +15,7 @@ import {
   Check,
   CalendarDays,
 } from 'lucide-react'
+import FilePickerButton from '@/components/FilePickerButton'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import ResultCompare from '@/components/compare/ResultCompare'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -470,19 +471,14 @@ function UploadStudio({ onUse }: { onUse: (dataUrl: string) => void }) {
 
   return (
     <div className="flex flex-col gap-3">
-      <label className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-surface text-sm font-semibold text-muted hover:text-foreground hover:border-accent/60 transition-colors">
-        <Upload className="h-4 w-4" />
+      <FilePickerButton
+        accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+        className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-surface text-sm font-semibold text-muted hover:text-foreground hover:border-accent/60 transition-colors"
+        onFilesSelected={(next) => handleFile(next[0])}
+      >
+        <Upload className="h-4 w-4" aria-hidden="true" />
         <span>{preview ? 'Choose a different image' : 'Choose PNG or JPG (max 5 MB)'}</span>
-        <input
-          type="file"
-          accept="image/png,image/jpeg,.png,.jpg,.jpeg"
-          className="hidden"
-          onChange={(e) => {
-            handleFile(e.target.files?.[0])
-            e.target.value = ''
-          }}
-        />
-      </label>
+      </FilePickerButton>
       {error && <p className="text-xs text-danger leading-relaxed">{error}</p>}
       {preview && (
         <div className="rounded-xl border border-border p-4 overflow-hidden" style={CHECKERBOARD}>

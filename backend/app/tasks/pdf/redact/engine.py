@@ -215,6 +215,27 @@ def apply_redactions(
                 text=pymupdf.PDF_REDACT_TEXT_REMOVE,
             )
 
+            for annot in list(page.annots() or []):
+                try:
+                    if any(annot.rect.intersects(rect) for rect in rects):
+                        page.delete_annot(annot)
+                except Exception:
+                    logger.warning(
+                        "Could not delete an annotation on page %s", page_index + 1
+                    )
+
+            for link in list(page.get_links() or []):
+                try:
+                    link_rect = link.get("from")
+                    if link_rect is not None and any(
+                        pymupdf.Rect(link_rect).intersects(rect) for rect in rects
+                    ):
+                        page.delete_link(link)
+                except Exception:
+                    logger.warning(
+                        "Could not delete a link on page %s", page_index + 1
+                    )
+
             for widget in list(page.widgets()):
                 try:
                     if widget.rect.intersects(rects[0]) or any(

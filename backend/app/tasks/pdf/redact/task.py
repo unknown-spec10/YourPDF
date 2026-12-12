@@ -53,6 +53,9 @@ def detect_pii_task(
     *,
     categories: list[str],
     custom_terms: list[str],
+    whole_word: bool = False,
+    case_sensitive: bool = False,
+    use_regex: bool = False,
 ) -> PiiDetectionResult:
     resolved = resolve_path(file_path)
     started = time.monotonic()
@@ -65,6 +68,9 @@ def detect_pii_task(
                 "input_path": resolved,
                 "categories": categories,
                 "custom_terms": custom_terms,
+                "whole_word": whole_word,
+                "case_sensitive": case_sensitive,
+                "use_regex": use_regex,
                 "max_pages": settings.max_source_pages,
                 "max_matches": MAX_PII_MATCHES,
                 # Leave the runner a few seconds to write the result before its hard kill.

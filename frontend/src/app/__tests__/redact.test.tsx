@@ -296,4 +296,71 @@ describe('Redact page', () => {
     const removeButton = screen.getByRole('button', { name: 'Remove redaction box' })
     expect(removeButton).toHaveClass('h-6', 'w-6', 'min-h-6', 'min-w-6', '-right-3', '-top-3')
   })
+
+  it('adds custom term chips via Enter and multiline paste without splitting commas, and submits match-mode flags', async () => {
+    render(<RedactPage />)
+    selectFile()
+    await screen.findByRole('button', { name: /Apply Redaction/ })
+
+    const input = screen.getByLabelText('Custom terms')
+    fireEvent.change(input, { target: { value: 'John' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(screen.getByText('John')).toBeInTheDocument()
+
+    // Comma quantifiers in regex and commas in names stay intact inside a single chip
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: () => 'DE\\d{2}\\s?\\d{4,18}\nSmith, John\n',
+      },
+    })
+    expect(screen.getByText('DE\\d{2}\\s?\\d{4,18}')).toBeInTheDocument()
+    expect(screen.getByText('Smith, John')).toBeInTheDocument()
+
+    // Remove a chip via its close button
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Smith, John' }))
+    expect(screen.queryByText('Smith, John')).not.toBeInTheDocument()
+
+    // Toggle Whole word, Case sensitive, and Use regex
+    fireEvent.click(screen.getByLabelText('Whole word'))
+    fireEvent.click(screen.getByLabelText('Case sensitive'))
+    fireEvent.click(screen.getByLabelText('Use regex'))
+
+    fireEvent.click(screen.getByRole('button', { name: /Scan for sensitive info/ }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
+
+    const [endpoint, form] = mocks.submitJob.mock.calls[0]
+    expect(endpoint).toBe('/api/v1/redact/detect-pii')
+    expect(JSON.parse((form as FormData).get('custom_terms') as string)).toEqual([
+      'John',
+      'DE\\d{2}\\s?\\d{4,18}',
+    ])
+    expect((form as FormData).get('whole_word')).toBe('true')
+    expect((form as FormData).get('case_sensitive')).toBe('true')
+    expect((form as FormData).get('use_regex')).toBe('true')
+  })
+
+  it('surfaces HTTP 400 regex syntax errors in detectError', async () => {
+    mocks.submitJob.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      headers: {
+        get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : null),
+      },
+      json: async () => ({ detail: "Invalid regular expression '[unclosed': unterminated character set" }),
+      blob: async () => new Blob(),
+    })
+
+    render(<RedactPage />)
+    selectFile()
+    await screen.findByRole('button', { name: /Apply Redaction/ })
+
+    const input = screen.getByLabelText('Custom terms')
+    fireEvent.change(input, { target: { value: '[unclosed' } })
+    fireEvent.click(screen.getByLabelText('Use regex'))
+    fireEvent.click(screen.getByRole('button', { name: /Scan for sensitive info/ }))
+
+    expect(
+      await screen.findByText(/Invalid regular expression '\[unclosed'/),
+    ).toBeInTheDocument()
+  })
 })

@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { useCallback, useMemo, useState } from 'react'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { MAX_RENDER_PAGES } from '@/lib/limits'
+import { BATCH_CONCURRENCY, MAX_RENDER_PAGES } from '@/lib/limits'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 
@@ -102,6 +102,14 @@ export default function OfficeToImagesPage({
       dropzoneHint={dropzoneHint}
       file={file}
       onFileAccepted={setFile}
+      supportsBatch
+      batch={{
+        endpoint,
+        buildFormData: (forFile) =>
+          buildSingleFileFormData(forFile, { format, dpi, pages: pages.trim() || 'all' }),
+        concurrency: BATCH_CONCURRENCY,
+        operation: 'images',
+      }}
       onReset={handleReset}
       onRetry={job.reset}
       fileMeta={`${format.toUpperCase()} · ${dpi} DPI`}

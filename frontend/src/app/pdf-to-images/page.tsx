@@ -5,7 +5,7 @@ import { Image as ImageIcon, Settings } from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { pdfPageCount, submitJob, buildSingleFileFormData } from '@/lib/api'
-import { MAX_RENDER_PAGES } from '@/lib/limits'
+import { BATCH_CONCURRENCY, MAX_RENDER_PAGES } from '@/lib/limits'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
@@ -77,6 +77,14 @@ export default function PdfToImagesPage() {
       subtitle='Convert your PDF pages into high-quality images (PNG, JPG).'
       file={file}
       onFileAccepted={setFile}
+      supportsBatch
+      batch={{
+        endpoint: '/api/v1/pdf-to-images',
+        buildFormData: (forFile) =>
+          buildSingleFileFormData(forFile, { format, dpi, pages: pages.trim() || 'all' }),
+        concurrency: BATCH_CONCURRENCY,
+        operation: 'images',
+      }}
       onReset={handleReset}
       onRetry={job.reset}
       fileMeta={`${format.toUpperCase()} · ${dpi} DPI`}

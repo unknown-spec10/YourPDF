@@ -5,11 +5,12 @@ from __future__ import annotations
 import io
 import logging
 import os
+import re
 import time
 
 import pymupdf
 
-from app.errors import DomainError
+from app.errors import DomainError, InvalidRequest
 from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_pymupdf
 from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
@@ -30,12 +31,35 @@ def detect_pii(
     *,
     categories: list[str],
     custom_terms: list[str],
+    whole_word: bool = False,
+    case_sensitive: bool = False,
+    use_regex: bool = False,
     max_pages: int = 300,
     max_matches: int = pii.MAX_PII_MATCHES,
     time_budget_sec: float = 50.0,
 ) -> dict:
+    compiled_custom_patterns: list[re.Pattern[str]] = []
+    for term in custom_terms:
+        if not term:
+            continue
+        try:
+            compiled_custom_patterns.append(
+                pii.compile_custom_pattern(
+                    term,
+                    whole_word=whole_word,
+                    case_sensitive=case_sensitive,
+                    use_regex=use_regex,
+                )
+            )
+        except re.error as exc:
+            raise InvalidRequest(f"Invalid regular expression {term!r}: {exc}") from exc
+
     doc = _open_unlocked(input_path)
     started = time.monotonic()
+
+    def budget_exhausted() -> bool:
+        return time_budget_sec > 0 and time.monotonic() - started >= time_budget_sec
+
     try:
         validate_source_pages(doc.page_count, limit=max_pages)
 
@@ -49,7 +73,7 @@ def detect_pii(
             if len(matches) >= max_matches:
                 truncated = True
                 break
-            if time_budget_sec > 0 and time.monotonic() - started >= time_budget_sec:
+            if budget_exhausted():
                 truncated = True
                 timed_out = True
                 break
@@ -69,8 +93,17 @@ def detect_pii(
                 probe,
                 categories,
                 custom_terms,
+                whole_word=whole_word,
+                case_sensitive=case_sensitive,
+                use_regex=use_regex,
+                compiled_custom_patterns=compiled_custom_patterns,
+                should_stop=budget_exhausted,
                 max_matches=max_matches - len(matches),
             )
+            if budget_exhausted():
+                truncated = True
+                timed_out = True
+                break
             if not candidates:
                 continue
 
@@ -80,7 +113,7 @@ def detect_pii(
                 flat = pii.flatten_dict(page.get_text("dict"))
             else:
                 flat = pii.flatten_rawdict(page.get_text("rawdict"))
-            if time_budget_sec > 0 and time.monotonic() - started >= time_budget_sec:
+            if budget_exhausted():
                 truncated = True
                 timed_out = True
                 break
@@ -88,8 +121,14 @@ def detect_pii(
                 flat,
                 categories,
                 custom_terms,
+                whole_word=whole_word,
+                case_sensitive=case_sensitive,
+                use_regex=use_regex,
+                compiled_custom_patterns=compiled_custom_patterns,
+                should_stop=budget_exhausted,
                 max_matches=max_matches - len(matches),
             )
+            page_timed_out = budget_exhausted()
             for match in found:
                 value = flat.text[match.start : match.end]
                 rects, bbox = pii.rects_for_range(
@@ -111,6 +150,10 @@ def detect_pii(
                 if len(matches) >= max_matches:
                     truncated = True
                     break
+            if page_timed_out:
+                truncated = True
+                timed_out = True
+                break
             if page_truncated or truncated:
                 truncated = True
                 break

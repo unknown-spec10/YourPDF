@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Plus, Scissors, X, ZoomIn } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Plus, Scissors, X, ZoomIn } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -9,11 +9,7 @@ import { outputFileName } from '@/lib/filenames'
 import { buildSingleFileFormData, pdfPageCount, submitJob } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
-import {
-  PREVIEW_TILE_LIMIT,
-  PreviewOverflowTile,
-  ScrollableRegion,
-} from '@/components/tool/PreviewPane'
+import { PREVIEW_TILE_LIMIT, ScrollableRegion } from '@/components/tool/PreviewPane'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { formatPages, pluralize } from '@/lib/format'
 import { MAX_SPLIT_RANGES, TARGET_KB_MAX, TARGET_KB_MIN } from '@/lib/limits'
@@ -24,6 +20,7 @@ import {
   formatPagesToSpec,
   mergeAdjacentRanges,
   parseMaxSizeKb,
+  sliceGroupedPagesWindow,
   splitRangeAtPage,
   validateCustomRanges,
   type SizeUnit,
@@ -120,6 +117,7 @@ export default function SplitPage() {
   const fileUrl = useObjectUrl(file)
   const [numPages, setNumPages] = useState<number | null>(null)
   const [pageCountLoading, setPageCountLoading] = useState(false)
+  const [windowIndex, setWindowIndex] = useState(0)
   const [zoomPage, setZoomPage] = useState<number | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const previewPaneRef = useRef<HTMLDivElement | null>(null)
@@ -155,13 +153,6 @@ export default function SplitPage() {
     setFormError(null)
   }, [activeTab, rangeSubMode, customRanges, mergeRanges, fixedInterval, pagesSpec, mergeSelectedPages, sizeValue, sizeUnit])
 
-  // Reset preview scroll position when switching tabs or range sub-modes so Page 1 is visible.
-  useEffect(() => {
-    if (previewPaneRef.current) {
-      previewPaneRef.current.scrollTop = 0
-    }
-  }, [activeTab, rangeSubMode])
-
   // Derived validations for each mode
   const customValidation = useMemo(
     () => validateCustomRanges(customRanges, numPages),
@@ -172,6 +163,65 @@ export default function SplitPage() {
     () => buildFixedChunks(numPages, fixedInterval),
     [numPages, fixedInterval],
   )
+
+  const customPreviewGroups = useMemo(() => {
+    if (numPages === null) return []
+    return customValidation.valid
+      ? customValidation.parsed
+      : [
+          {
+            id: 'fallback',
+            from: 1,
+            to: numPages,
+            pages: Array.from({ length: numPages }, (_, i) => i + 1),
+          },
+        ]
+  }, [customValidation.valid, customValidation.parsed, numPages])
+
+  const fixedPreviewChunks = useMemo(() => {
+    if (numPages === null) return []
+    return fixedValidation.valid
+      ? fixedValidation.chunks
+      : [
+          {
+            index: 1,
+            from: 1,
+            to: numPages,
+            pages: Array.from({ length: numPages }, (_, i) => i + 1),
+          },
+        ]
+  }, [fixedValidation.valid, fixedValidation.chunks, numPages])
+
+  const customWindow = useMemo(
+    () => sliceGroupedPagesWindow(customPreviewGroups, windowIndex, PREVIEW_TILE_LIMIT),
+    [customPreviewGroups, windowIndex],
+  )
+
+  const fixedWindow = useMemo(
+    () => sliceGroupedPagesWindow(fixedPreviewChunks, windowIndex, PREVIEW_TILE_LIMIT),
+    [fixedPreviewChunks, windowIndex],
+  )
+
+  const flatTotalItems = numPages ?? 0
+  const flatTotalWindows = Math.max(1, Math.ceil(flatTotalItems / PREVIEW_TILE_LIMIT))
+  const flatSafeWindow = Math.max(0, Math.min(windowIndex, flatTotalWindows - 1))
+  const flatWindowStart = flatTotalItems > 0 ? flatSafeWindow * PREVIEW_TILE_LIMIT + 1 : 0
+  const flatWindowEnd =
+    flatTotalItems > 0 ? Math.min(flatTotalItems, flatWindowStart + PREVIEW_TILE_LIMIT - 1) : 0
+
+  const activeSafeWindow =
+    activeTab === 'ranges'
+      ? rangeSubMode === 'custom'
+        ? customWindow.safeWindow
+        : fixedWindow.safeWindow
+      : flatSafeWindow
+
+  // Reset preview scroll position when switching tabs, range sub-modes, or preview windows.
+  useEffect(() => {
+    if (previewPaneRef.current) {
+      previewPaneRef.current.scrollTop = 0
+    }
+  }, [activeTab, rangeSubMode, activeSafeWindow])
 
   const parsedPagesSpec = useMemo(() => {
     if (!pagesSpec.trim()) {
@@ -398,6 +448,35 @@ export default function SplitPage() {
     setPagesSpec(numPages === 1 ? '1' : `1-${numPages}`)
   }
 
+  const handleSelectOddPages = () => {
+    if (numPages === null || numPages < 1) return
+    const oddPages: number[] = []
+    for (let p = 1; p <= numPages; p += 2) {
+      oddPages.push(p)
+    }
+    setPagesSpec(formatPagesToSpec(oddPages))
+  }
+
+  const handleSelectEvenPages = () => {
+    if (numPages === null || numPages < 2) return
+    const evenPages: number[] = []
+    for (let p = 2; p <= numPages; p += 2) {
+      evenPages.push(p)
+    }
+    setPagesSpec(formatPagesToSpec(evenPages))
+  }
+
+  const handleInvertPages = () => {
+    if (numPages === null || numPages < 1) return
+    const invertedPages: number[] = []
+    for (let p = 1; p <= numPages; p += 1) {
+      if (!selectedPageSet.has(p)) {
+        invertedPages.push(p)
+      }
+    }
+    setPagesSpec(formatPagesToSpec(invertedPages))
+  }
+
   const handleClearPages = () => {
     setPagesSpec('')
   }
@@ -406,6 +485,7 @@ export default function SplitPage() {
     setFile(nextFile)
     setFormError(null)
     setPagesSpec('')
+    setWindowIndex(0)
     setZoomPage(null)
     setIsPreviewOpen(false)
   }
@@ -415,6 +495,7 @@ export default function SplitPage() {
     reset()
     setNumPages(null)
     setPageCountLoading(false)
+    setWindowIndex(0)
     setCustomRanges([{ id: 'range-initial', from: '1', to: '1' }])
     setMergeRanges(false)
     setFixedInterval('2')
@@ -612,6 +693,52 @@ export default function SplitPage() {
     )
   }
 
+  const renderPaginationBar = (
+    windowStart: number,
+    windowEnd: number,
+    totalItems: number,
+    safeWindow: number,
+    totalWindows: number,
+    firstVisiblePage?: number,
+    lastVisiblePage?: number,
+  ) => {
+    if (totalWindows <= 1) return null
+    // Grouped windows can start past page 1 (e.g. a single 20–40 range): ordinal
+    // offsets would mislabel tiles, so show actual page numbers there.
+    const grouped = firstVisiblePage !== undefined && lastVisiblePage !== undefined
+    const label =
+      grouped && (firstVisiblePage !== windowStart || lastVisiblePage !== windowEnd)
+        ? `Pages ${firstVisiblePage}–${lastVisiblePage} of ${totalItems} selected`
+        : `Pages ${windowStart}–${windowEnd} of ${totalItems}`
+    return (
+      <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs">
+        <span className="font-mono tabular-nums text-muted">{label}</span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setWindowIndex(Math.max(0, safeWindow - 1))}
+            disabled={safeWindow === 0}
+            aria-label="Previous pages"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border bg-surface text-foreground hover:bg-surface-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Prev</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setWindowIndex(Math.min(totalWindows - 1, safeWindow + 1))}
+            disabled={safeWindow >= totalWindows - 1}
+            aria-label="Next pages"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border bg-surface text-foreground hover:bg-surface-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
+          >
+            <span>Next</span>
+            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   // Render preview body according to active tab
   const renderPreviewContent = () => {
     if (pageCountLoading) {
@@ -635,32 +762,26 @@ export default function SplitPage() {
 
     // 1. Ranges -> Custom ranges (grouped sections with scissor cut dividers)
     if (activeTab === 'ranges' && rangeSubMode === 'custom') {
-      const groups = customValidation.valid
-        ? customValidation.parsed
-        : [
-            {
-              id: 'fallback',
-              from: 1,
-              to: numPages,
-              pages: Array.from({ length: numPages }, (_, i) => i + 1),
-            },
-          ]
-
-      let remainingBudget = PREVIEW_TILE_LIMIT
-      let totalHidden = 0
-
       return (
         <div className="flex flex-col gap-3">
-          {groups.map((group, groupIdx) => {
-            const visiblePages = group.pages.slice(0, remainingBudget)
-            const hiddenInGroup = group.pages.length - visiblePages.length
-            remainingBudget = Math.max(0, remainingBudget - visiblePages.length)
-            totalHidden += hiddenInGroup
-
-            const nextGroup = groups[groupIdx + 1]
+          {renderPaginationBar(
+            customWindow.windowStart,
+            customWindow.windowEnd,
+            customWindow.totalItems,
+            customWindow.safeWindow,
+            customWindow.totalWindows,
+            customWindow.firstVisiblePage,
+            customWindow.lastVisiblePage,
+          )}
+          {customWindow.groups.map((slice) => {
+            const { group, groupIndex, visiblePages, showsGroupEnd } = slice
+            const nextGroup = customPreviewGroups[groupIndex + 1]
             const isContiguousWithNext =
-              customValidation.valid && nextGroup && group.to + 1 === nextGroup.from
-            const dotClass = GROUP_DOT_CLASSES[groupIdx % GROUP_DOT_CLASSES.length]
+              customValidation.valid &&
+              showsGroupEnd &&
+              Boolean(nextGroup) &&
+              group.to + 1 === nextGroup.from
+            const dotClass = GROUP_DOT_CLASSES[groupIndex % GROUP_DOT_CLASSES.length]
 
             return (
               <div key={group.id} className="flex flex-col gap-3">
@@ -669,7 +790,7 @@ export default function SplitPage() {
                     <span className="inline-flex items-center gap-2 text-xs font-semibold text-foreground">
                       <span className={`h-2 w-2 rounded-full ${dotClass}`} aria-hidden="true" />
                       <span>
-                        Range {groupIdx + 1} · {formatRangeSpan(group.from, group.to)}
+                        Range {groupIndex + 1} · {formatRangeSpan(group.from, group.to)}
                       </span>
                     </span>
                     <span className="text-[11px] font-mono tabular-nums text-muted">
@@ -677,44 +798,32 @@ export default function SplitPage() {
                     </span>
                   </div>
 
-                  {visiblePages.length > 0 ? (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      {visiblePages.map((pageNum) =>
-                        renderThumbnailTile({
-                          key: `${group.id}-p-${pageNum}`,
-                          pageNum,
-                          onSplitAfter:
-                            customValidation.valid &&
-                            pageNum < group.to &&
-                            customRanges.length < MAX_SPLIT_RANGES
-                              ? () => handleSplitAtPage(groupIdx, pageNum)
-                              : undefined,
-                          splitAfterLabel: `Split between page ${pageNum} and page ${pageNum + 1}`,
-                        }),
-                      )}
-                      {hiddenInGroup > 0 && (
-                        <PreviewOverflowTile count={hiddenInGroup} label="more pages in range" />
-                      )}
-                    </div>
-                  ) : (
-                    <div className="rounded-lg border border-dashed border-border bg-background/60 px-3 py-2.5 text-xs text-muted flex items-center justify-between">
-                      <span>
-                        {formatRangeSpan(group.from, group.to)} ({formatPages(group.pages.length)})
-                      </span>
-                      <span className="font-mono text-[11px]">Preview capped at {PREVIEW_TILE_LIMIT}</span>
-                    </div>
-                  )}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {visiblePages.map((pageNum) =>
+                      renderThumbnailTile({
+                        key: `${group.id}-p-${pageNum}`,
+                        pageNum,
+                        onSplitAfter:
+                          customValidation.valid &&
+                          pageNum < group.to &&
+                          customRanges.length < MAX_SPLIT_RANGES
+                            ? () => handleSplitAtPage(groupIndex, pageNum)
+                            : undefined,
+                        splitAfterLabel: `Split between page ${pageNum} and page ${pageNum + 1}`,
+                      }),
+                    )}
+                  </div>
                 </div>
 
                 {/* Clickable scissor cut divider between contiguous ranges */}
-                {isContiguousWithNext && (
+                {isContiguousWithNext && nextGroup && (
                   <div className="relative flex items-center justify-center py-1">
                     <div className="w-full border-t border-dashed border-accent/50" />
                     <button
                       type="button"
-                      onClick={() => handleMergeCut(groupIdx)}
+                      onClick={() => handleMergeCut(groupIndex)}
                       aria-label={`Remove split cut between page ${group.to} and page ${nextGroup.from}`}
-                      title={`Click to merge Range ${groupIdx + 1} and Range ${groupIdx + 2}`}
+                      title={`Click to merge Range ${groupIndex + 1} and Range ${groupIndex + 2}`}
                       className="absolute inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface border border-accent/60 text-[11px] font-semibold text-accent hover:bg-accent hover:text-accent-foreground transition-colors shadow-sm cursor-pointer"
                     >
                       <Scissors className="h-3 w-3" />
@@ -725,41 +834,26 @@ export default function SplitPage() {
               </div>
             )
           })}
-
-          {totalHidden > 0 && (
-            <p className="text-[11px] text-muted text-center">
-              Showing first {PREVIEW_TILE_LIMIT} thumbnails ({totalHidden} more pages will still be
-              processed).
-            </p>
-          )}
         </div>
       )
     }
 
     // 2. Ranges -> Fixed ranges
     if (activeTab === 'ranges' && rangeSubMode === 'fixed') {
-      const chunks = fixedValidation.valid
-        ? fixedValidation.chunks
-        : [
-            {
-              index: 1,
-              from: 1,
-              to: numPages,
-              pages: Array.from({ length: numPages }, (_, i) => i + 1),
-            },
-          ]
-
-      let remainingBudget = PREVIEW_TILE_LIMIT
-      let totalHidden = 0
-
       return (
         <div className="flex flex-col gap-3">
-          {chunks.map((chunk, idx) => {
-            const visiblePages = chunk.pages.slice(0, remainingBudget)
-            const hiddenInChunk = chunk.pages.length - visiblePages.length
-            remainingBudget = Math.max(0, remainingBudget - visiblePages.length)
-            totalHidden += hiddenInChunk
-            const dotClass = GROUP_DOT_CLASSES[idx % GROUP_DOT_CLASSES.length]
+          {renderPaginationBar(
+            fixedWindow.windowStart,
+            fixedWindow.windowEnd,
+            fixedWindow.totalItems,
+            fixedWindow.safeWindow,
+            fixedWindow.totalWindows,
+            fixedWindow.firstVisiblePage,
+            fixedWindow.lastVisiblePage,
+          )}
+          {fixedWindow.groups.map((slice) => {
+            const { group: chunk, groupIndex, visiblePages, hasNextVisibleAdjacent } = slice
+            const dotClass = GROUP_DOT_CLASSES[groupIndex % GROUP_DOT_CLASSES.length]
 
             return (
               <div key={chunk.index} className="flex flex-col gap-3">
@@ -776,29 +870,17 @@ export default function SplitPage() {
                     </span>
                   </div>
 
-                  {visiblePages.length > 0 ? (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      {visiblePages.map((pageNum) =>
-                        renderThumbnailTile({
-                          key: `fixed-${chunk.index}-p-${pageNum}`,
-                          pageNum,
-                        }),
-                      )}
-                      {hiddenInChunk > 0 && (
-                        <PreviewOverflowTile count={hiddenInChunk} label="more pages in part" />
-                      )}
-                    </div>
-                  ) : (
-                    <div className="rounded-lg border border-dashed border-border bg-background/60 px-3 py-2.5 text-xs text-muted flex items-center justify-between">
-                      <span>
-                        Part {chunk.index} · {formatRangeSpan(chunk.from, chunk.to)}
-                      </span>
-                      <span className="font-mono text-[11px]">{formatPages(chunk.pages.length)}</span>
-                    </div>
-                  )}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {visiblePages.map((pageNum) =>
+                      renderThumbnailTile({
+                        key: `fixed-${chunk.index}-p-${pageNum}`,
+                        pageNum,
+                      }),
+                    )}
+                  </div>
                 </div>
 
-                {idx < chunks.length - 1 && (
+                {hasNextVisibleAdjacent && (
                   <div className="relative flex items-center justify-center py-0.5" aria-hidden="true">
                     <div className="w-full border-t border-dashed border-accent/40" />
                     <span className="absolute inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface border border-border text-[10px] font-medium text-muted">
@@ -810,43 +892,46 @@ export default function SplitPage() {
               </div>
             )
           })}
-
-          {totalHidden > 0 && (
-            <p className="text-[11px] text-muted text-center">
-              Showing first {PREVIEW_TILE_LIMIT} thumbnails ({totalHidden} more pages will still be
-              split).
-            </p>
-          )}
         </div>
       )
     }
 
     // 3. Pages tab (clickable source thumbnails synced with pagesSpec)
     if (activeTab === 'pages') {
-      const visibleCount = Math.min(numPages, PREVIEW_TILE_LIMIT)
-      const hiddenCount = numPages - visibleCount
+      const visiblePages = Array.from(
+        { length: flatWindowEnd - flatWindowStart + 1 },
+        (_, i) => flatWindowStart + i,
+      )
 
       return (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {Array.from({ length: visibleCount }, (_, i) => i + 1).map((pageNum) =>
-            renderThumbnailTile({
-              key: `select-p-${pageNum}`,
-              pageNum,
-              interactive: true,
-              selected: selectedPageSet.has(pageNum),
-              onTileClick: () => handleTogglePage(pageNum),
-            }),
+        <div className="flex flex-col gap-3">
+          {renderPaginationBar(
+            flatWindowStart,
+            flatWindowEnd,
+            flatTotalItems,
+            flatSafeWindow,
+            flatTotalWindows,
           )}
-          {hiddenCount > 0 && (
-            <PreviewOverflowTile count={hiddenCount} label="more source pages" />
-          )}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {visiblePages.map((pageNum) =>
+              renderThumbnailTile({
+                key: `select-p-${pageNum}`,
+                pageNum,
+                interactive: true,
+                selected: selectedPageSet.has(pageNum),
+                onTileClick: () => handleTogglePage(pageNum),
+              }),
+            )}
+          </div>
         </div>
       )
     }
 
     // 4. Size tab (source thumbnails + size-packing summary)
-    const visibleCount = Math.min(numPages, PREVIEW_TILE_LIMIT)
-    const hiddenCount = numPages - visibleCount
+    const visiblePages = Array.from(
+      { length: flatWindowEnd - flatWindowStart + 1 },
+      (_, i) => flatWindowStart + i,
+    )
     const sizeLabel =
       sizeValidation.valid && sizeValidation.kb !== null
         ? sizeUnit === 'MB'
@@ -861,15 +946,19 @@ export default function SplitPage() {
           <span className="font-mono font-semibold text-foreground">{sizeLabel}</span> each. Exact
           split points are computed on the server from each page&apos;s serialized size.
         </div>
+        {renderPaginationBar(
+          flatWindowStart,
+          flatWindowEnd,
+          flatTotalItems,
+          flatSafeWindow,
+          flatTotalWindows,
+        )}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {Array.from({ length: visibleCount }, (_, i) => i + 1).map((pageNum) =>
+          {visiblePages.map((pageNum) =>
             renderThumbnailTile({
               key: `size-p-${pageNum}`,
               pageNum,
             }),
-          )}
-          {hiddenCount > 0 && (
-            <PreviewOverflowTile count={hiddenCount} label="more source pages" />
           )}
         </div>
       </div>
@@ -923,7 +1012,10 @@ export default function SplitPage() {
                     type="button"
                     role="tab"
                     aria-selected={isActive}
-                    onClick={() => setActiveTab(tab.id)}
+                    onClick={() => {
+                      setActiveTab(tab.id)
+                      setWindowIndex(0)
+                    }}
                     className={`py-1.5 px-2 rounded-md text-xs cursor-pointer ${
                       isActive
                         ? 'bg-accent text-accent-foreground font-semibold shadow-sm'
@@ -944,7 +1036,10 @@ export default function SplitPage() {
                   <button
                     type="button"
                     aria-pressed={rangeSubMode === 'custom'}
-                    onClick={() => setRangeSubMode('custom')}
+                    onClick={() => {
+                      setRangeSubMode('custom')
+                      setWindowIndex(0)
+                    }}
                     className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                       rangeSubMode === 'custom'
                         ? 'bg-accent/10 border-accent text-foreground'
@@ -956,7 +1051,10 @@ export default function SplitPage() {
                   <button
                     type="button"
                     aria-pressed={rangeSubMode === 'fixed'}
-                    onClick={() => setRangeSubMode('fixed')}
+                    onClick={() => {
+                      setRangeSubMode('fixed')
+                      setWindowIndex(0)
+                    }}
                     className={`py-2 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                       rangeSubMode === 'fixed'
                         ? 'bg-accent/10 border-accent text-foreground'
@@ -1121,15 +1219,39 @@ export default function SplitPage() {
             {/* PAGES TAB */}
             {activeTab === 'pages' && (
               <div className="flex flex-col gap-3.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-col gap-2">
                   <span className="text-xs font-semibold text-foreground">Quick select</span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={handleSelectAllPages}
                       className="px-2.5 py-1 rounded-md text-xs font-semibold border border-border bg-background hover:border-accent/50 text-foreground transition-colors cursor-pointer"
                     >
                       Select all
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSelectOddPages}
+                      disabled={numPages === null || numPages < 1}
+                      className="px-2.5 py-1 rounded-md text-xs font-semibold border border-border bg-background hover:border-accent/50 text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      Odd
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSelectEvenPages}
+                      disabled={numPages === null || numPages < 2}
+                      className="px-2.5 py-1 rounded-md text-xs font-semibold border border-border bg-background hover:border-accent/50 text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      Even
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleInvertPages}
+                      disabled={numPages === null || numPages < 1}
+                      className="px-2.5 py-1 rounded-md text-xs font-semibold border border-border bg-background hover:border-accent/50 text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      Invert
                     </button>
                     <button
                       type="button"

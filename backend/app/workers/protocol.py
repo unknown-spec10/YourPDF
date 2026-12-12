@@ -19,8 +19,8 @@ import os
 import socket
 import sys
 import traceback
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Callable, Iterator
 
 from app.errors import DomainError
 from app.tasks.pdf.encrypted import EncryptedPdf

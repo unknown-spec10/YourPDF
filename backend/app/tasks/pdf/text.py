@@ -11,8 +11,6 @@ with JSON.
 import logging
 import os
 import shutil
-import subprocess
-import sys
 import uuid
 from typing import NamedTuple
 
@@ -20,14 +18,12 @@ from app.errors import DomainError, InvalidRequest
 from pdf2docx import Converter
 from pypdf import PdfReader
 
+from app.tasks.libreoffice import convert_office_to_pdf
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.common import (
-    SUBPROCESS_TIMEOUT,
-    SUBPROCESS_TIMEOUT_MESSAGE,
     cleanup_paths,
     read_bytes,
     resolve_path,
-    run_tool,
     write_bytes,
 )
 
@@ -40,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 
 def extract_text_task(
-    file_path: str, export_txt: bool, original_filename: str = None
+    file_path: str, export_txt: bool, original_filename: str | None = None
 ) -> tuple[bytes | str, str | None]:
     """Extract text; export_txt=True returns (txt bytes, name), else (text, None)."""
     logger.info(f"Starting text extraction task. export_txt: {export_txt}")
@@ -139,10 +135,10 @@ def _pdf_text_layout(file_path: str) -> str:
     Every page with displayed (non-invisible) text is ``digital``; a page with only
     invisible text has an OCR layer; a page with neither is a raw scan.
     """
-    import fitz
+    import pymupdf
 
     try:
-        with fitz.open(file_path) as doc:
+        with pymupdf.open(file_path) as doc:
             total = doc.page_count
             displayed = 0
             hidden = 0
@@ -169,7 +165,7 @@ def _docx_has_text(file_path: str) -> bool:
 
 def pdf_to_docx_task(
     file_path: str,
-    original_filename: str = None,
+    original_filename: str | None = None,
     *,
     preprocess: bool = True,
 ) -> PdfToDocxResult:
@@ -318,7 +314,7 @@ def pdf_to_docx_task(
     finally:
         cleanup_paths(file_path, output_path, ocr_path, enhanced_path)
 
-def docx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[bytes, str]:
+def docx_to_pdf_task(file_path: str, original_filename: str | None = None) -> tuple[bytes, str]:
     """Convert a DOCX to PDF via LibreOffice and return bytes.
 
     LibreOffice is the only converter, on every platform: the old Windows MS Word COM
@@ -338,57 +334,16 @@ def docx_to_pdf_task(file_path: str, original_filename: str = None) -> tuple[byt
     output_path = os.path.join(output_dir, output_filename)
 
     try:
-        soffice_cmd = None
-        if sys.platform == "win32":
-            paths = [
-                r"C:\Program Files\LibreOffice\program\soffice.exe",
-                r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
-            ]
-            for p in paths:
-                if os.path.exists(p):
-                    soffice_cmd = p
-                    break
-
-        if not soffice_cmd:
-            for cmd in ["soffice", "libreoffice"]:
-                if shutil.which(cmd):
-                    soffice_cmd = cmd
-                    break
-
-        converted = False
-        if soffice_cmd:
-            cmd = [soffice_cmd, "--headless", "--convert-to", "pdf", "--outdir", output_dir, file_path]
-            logger.info(f"Running LibreOffice conversion: {' '.join(cmd)}")
-            try:
-                run_tool(cmd, timeout=SUBPROCESS_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                logger.error("LibreOffice conversion timed out after %s seconds", SUBPROCESS_TIMEOUT)
-                raise DomainError(SUBPROCESS_TIMEOUT_MESSAGE, status_code=504)
-            except subprocess.CalledProcessError:
-                # A package that passed the marker gate can still be unconvertible. That is
-                # a property of the upload: 400, not a request-id-less 500.
-                raise InvalidRequest(
-                    "This Word document could not be converted. It may be corrupt or use "
-                    "unsupported features."
-                )
-
-            base_name = os.path.splitext(os.path.basename(file_path))[0]
-            generated_pdf = os.path.join(output_dir, f"{base_name}.pdf")
-            if os.path.exists(generated_pdf):
-                if generated_pdf != output_path:
-                    shutil.move(generated_pdf, output_path)
-                converted = True
-
-        if not converted:
-            if not soffice_cmd:
-                # A deployment fault, not the user's: keep it a 500 with the tool named.
-                raise Exception(
-                    "Could not convert DOCX to PDF. LibreOffice headless is not installed."
-                )
-            raise InvalidRequest(
-                "This Word document could not be converted. It may be corrupt, or its "
-                "formatting may use features the converter does not support."
-            )
+        generated_pdf = convert_office_to_pdf(
+            file_path,
+            output_dir,
+            document_label="Word document",
+            missing_message=(
+                "Could not convert DOCX to PDF. LibreOffice headless is not installed."
+            ),
+        )
+        if generated_pdf != output_path:
+            shutil.move(generated_pdf, output_path)
 
         data = read_bytes(output_path)
         download_name = output_name(

@@ -705,7 +705,7 @@ export default function ToolShell({
                 </div>
                 {doneMedia}
                 <div className="min-w-0">
-                  <h3 className="text-2xl font-bold">{doneTitle}</h3>
+                  <h2 className="text-2xl font-bold">{doneTitle}</h2>
                   <p className="text-sm text-muted mt-1">{doneBody}</p>
                   {notice && (
                     <AlertBanner tone="warning" className="mt-3">
@@ -765,7 +765,7 @@ export default function ToolShell({
                   <AlertTriangle className="h-7 w-7" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-2xl font-bold">{errorTitle}</h3>
+                  <h2 className="text-2xl font-bold">{errorTitle}</h2>
                   <p className="text-sm text-muted mt-1 max-w-md">
                     {submitError || 'An unexpected error occurred during processing.'}
                   </p>

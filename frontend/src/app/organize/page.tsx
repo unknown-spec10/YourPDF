@@ -572,7 +572,7 @@ export default function OrganizePage() {
               <select
                 value={targetFileId}
                 onChange={(e) => setRangeTargetFileId(e.target.value)}
-                className="h-9 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground focus:border-accent focus:outline-none"
+                className="h-9 rounded-lg border border-input-border bg-background px-2.5 text-xs font-medium text-foreground focus:border-accent focus:outline-none"
               >
                 {sources.map((source) => (
                   <option key={source.id} value={source.id}>
@@ -598,7 +598,7 @@ export default function OrganizePage() {
                 }
               }}
               placeholder="Enter page range (e.g. 1-10, 15-20 or all)"
-              className="h-9 flex-1 rounded-lg border border-border bg-background px-3 text-xs text-foreground placeholder-muted focus:border-accent focus:outline-none"
+              className="h-9 flex-1 rounded-lg border border-input-border bg-background px-3 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
             />
             <button
               type="button"

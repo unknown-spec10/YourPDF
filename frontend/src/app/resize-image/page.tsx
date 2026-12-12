@@ -198,7 +198,7 @@ export default function ResizeImagePage() {
                     aria-pressed={percentage === val}
                     className={`py-1.5 px-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                       percentage === val
-                        ? 'bg-accent/10 border-accent text-accent'
+                        ? 'bg-accent/10 border-accent text-accent-text'
                         : 'border-border hover:border-accent/50'
                     }`}
                   >

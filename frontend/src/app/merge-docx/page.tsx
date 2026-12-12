@@ -12,7 +12,7 @@ import { MAX_TOTAL_UPLOAD_MB } from '@/lib/limits'
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
 const mergeDocxSubmitter = (files: File[]) =>
-  submitJob('/api/office/merge-docx', buildMultiFileFormData(files))
+  submitJob('/api/v1/office/merge-docx', buildMultiFileFormData(files))
 
 export default function MergeDocxPage() {
   const [files, setFiles] = useState<File[]>([])

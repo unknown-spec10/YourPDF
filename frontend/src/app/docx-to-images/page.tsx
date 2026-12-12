@@ -14,7 +14,7 @@ const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingm
 type DocxToImagesArgs = { file: File; format: string; dpi: number; pages: string }
 
 const docxToImagesSubmitter = ({ file, format, dpi, pages }: DocxToImagesArgs) =>
-  submitJob('/api/office/docx-to-images', buildSingleFileFormData(file, { format, dpi, pages }))
+  submitJob('/api/v1/office/docx-to-images', buildSingleFileFormData(file, { format, dpi, pages }))
 
 export default function DocxToImagesPage() {
   const [file, setFile] = useState<File | null>(null)
@@ -111,7 +111,7 @@ export default function DocxToImagesPage() {
                   onChange={(event) => setPages(event.target.value)}
                   placeholder="all"
                   aria-label="Pages to render"
-                  className="h-10 w-full rounded-lg border border-border bg-surface px-3 font-mono text-[13px] outline-none transition-colors focus:border-accent"
+                  className="h-10 w-full rounded-lg border border-input-border bg-surface px-3 font-mono text-[13px] outline-none transition-colors focus:border-accent"
                 />
                 <p className="text-xs text-muted leading-relaxed">
                   <code>all</code>, or a range like <code>1-3, 5</code>. Renders up to{' '}

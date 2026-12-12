@@ -21,6 +21,8 @@ import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ResultCompare from '@/components/compare/ResultCompare'
 import type { NormalizedRect, PdfViewerMode } from '@/components/pdf/PdfCanvasViewer'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import FormField from '@/components/tool/FormField'
+import SegmentedControl from '@/components/tool/SegmentedControl'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
@@ -134,7 +136,7 @@ type ApplyArgs = {
 
 const applySubmitter = ({ file, redactions, strip_metadata, fill_color }: ApplyArgs) =>
   submitJob(
-    '/api/redact/apply',
+    '/api/v1/redact/apply',
     buildSingleFileFormData(file, {
       redactions: JSON.stringify(
         redactions.map(({ page, x0, y0, x1, y1 }) => ({ page, x0, y0, x1, y1 })),
@@ -231,7 +233,7 @@ export default function RedactPage() {
     setTimedOut(false)
     try {
       const response = await submitJob(
-        '/api/redact/detect-pii',
+        '/api/v1/redact/detect-pii',
         buildSingleFileFormData(file, {
           categories: JSON.stringify(categories),
           custom_terms: JSON.stringify(terms),
@@ -360,7 +362,7 @@ export default function RedactPage() {
       <ToolShell
         icon={<Highlighter className="h-5 w-5" />}
         title="True Redact"
-        subtitle="Permanently remove text, images, links, widgets, and hidden metadata."
+        subtitle="Permanently remove text, images, links, form fields, and hidden metadata."
         accept={{ 'application/pdf': ['.pdf'] }}
         file={file}
         onFileAccepted={(next) => {
@@ -400,32 +402,36 @@ export default function RedactPage() {
           ) : null
         }
         errorTitle="Redaction failed"
-        dropzoneHint="Up to 300 pages. Detected PII is review-only until you apply the redactions."
+        dropzoneHint="Up to 300 pages. Detected sensitive information is review-only until you apply the redactions."
         workspace={
           <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
             <aside className="flex min-w-0 flex-col gap-3">
               <div className="rounded-xl border border-border bg-surface p-3">
-                <p className="mb-2 text-[13px] font-semibold">Selection mode</p>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setMode('draw')}
-                    className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold ${
-                      mode === 'draw' ? 'border-accent bg-accent/10 text-accent' : 'border-border'
-                    }`}
-                  >
-                    <MousePointer2 className="h-3.5 w-3.5" /> Draw box
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMode('select-text')}
-                    className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold ${
-                      mode === 'select-text' ? 'border-accent bg-accent/10 text-accent' : 'border-border'
-                    }`}
-                  >
-                    <ScanSearch className="h-3.5 w-3.5" /> Select text
-                  </button>
-                </div>
+                <SegmentedControl
+                  label="Selection mode"
+                  options={[
+                    {
+                      value: 'draw',
+                      label: 'Draw box',
+                      icon: <MousePointer2 className="h-3.5 w-3.5" aria-hidden="true" />,
+                    },
+                    {
+                      value: 'select-text',
+                      label: 'Select text',
+                      icon: <ScanSearch className="h-3.5 w-3.5" aria-hidden="true" />,
+                    },
+                  ]}
+                  value={mode}
+                  onChange={setMode}
+                  className="flex flex-col gap-2"
+                  labelClassName="text-[13px] font-semibold"
+                  groupClassName="grid grid-cols-2 gap-1.5"
+                  optionClassName={(selected) =>
+                    `inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                      selected ? 'border-accent bg-accent/10 text-accent' : 'border-border'
+                    }`
+                  }
+                />
                 <p className="mt-2 text-[11px] leading-relaxed text-muted">
                   {mode === 'draw'
                     ? 'Drag over the page to mark an area.'
@@ -434,7 +440,7 @@ export default function RedactPage() {
               </div>
 
               <div className="rounded-xl border border-border bg-surface p-3">
-                <p className="mb-2 text-[13px] font-semibold">Auto-detect PII</p>
+                <p className="mb-2 text-[13px] font-semibold">Auto-detect sensitive info</p>
                 <div className="grid grid-cols-2 gap-2">
                   {PII_CATEGORIES.map(([id, label]) => (
                     <label key={id} className="flex min-h-6 cursor-pointer items-center gap-2 text-xs text-muted">
@@ -455,16 +461,25 @@ export default function RedactPage() {
                     </label>
                   ))}
                 </div>
-                <input
-                  type="text"
-                  value={customTerms}
-                  onChange={(event) => {
-                    setHasDetected(false)
-                    setCustomTerms(event.target.value)
-                  }}
-                  placeholder="Custom terms, comma separated"
-                  className="mt-2 h-9 w-full rounded-lg border border-border bg-background px-2.5 text-xs"
-                />
+                <FormField
+                  label="Custom terms"
+                  className="mt-2 flex flex-col gap-1 min-w-0"
+                  labelClassName="text-[11px] font-semibold text-muted"
+                >
+                  {(fieldProps) => (
+                    <input
+                      {...fieldProps}
+                      type="text"
+                      value={customTerms}
+                      onChange={(event) => {
+                        setHasDetected(false)
+                        setCustomTerms(event.target.value)
+                      }}
+                      placeholder="Custom terms, comma separated"
+                      className="h-9 w-full rounded-lg border border-input-border bg-background px-2.5 text-xs"
+                    />
+                  )}
+                </FormField>
                 <button
                   type="button"
                   onClick={() => void detect()}
@@ -472,7 +487,7 @@ export default function RedactPage() {
                   className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground disabled:opacity-50"
                 >
                   {detecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanSearch className="h-3.5 w-3.5" />}
-                  {detecting ? 'Scanning…' : 'Detect PII'}
+                  {detecting ? 'Scanning…' : 'Scan for sensitive info'}
                 </button>
                 {detectError && <p className="mt-2 text-[11px] text-danger">{detectError}</p>}
                 {hasDetected && !detecting && matches.length === 0 && !timedOut && (
@@ -480,8 +495,8 @@ export default function RedactPage() {
                     role="status"
                     className="mt-2 rounded-lg border border-border bg-background px-2.5 py-2 text-[11px] leading-relaxed text-muted"
                   >
-                    No PII matches found for the selected categories. Draw boxes manually or
-                    enable more categories.
+                    No sensitive information found for the selected categories. Draw boxes
+                    manually or enable more categories.
                   </p>
                 )}
                 {timedOut && (
@@ -587,7 +602,7 @@ export default function RedactPage() {
                     type="color"
                     value={fillColor}
                     onChange={(event) => setFillColor(event.target.value)}
-                    className="h-7 w-10 rounded border border-border bg-background"
+                    className="h-7 w-10 rounded border border-input-border bg-background"
                   />
                 </label>
                 <button

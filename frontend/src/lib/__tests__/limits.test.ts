@@ -9,6 +9,7 @@ import {
   MAX_IMAGE_DIMENSION,
   MAX_RENDER_PAGES,
   MAX_SOURCE_PAGES,
+  MAX_SPLIT_RANGES,
   MAX_TOTAL_UPLOAD_MB,
   TARGET_KB_MAX,
   TARGET_KB_MIN,
@@ -43,5 +44,6 @@ describe('frontend limits mirror the backend', () => {
     expect(MAX_CONTENT_MB).toBe(backendConstant('limits.py', 'WEB_CONTENT_MAX_MB'))
     expect(TARGET_KB_MIN).toBe(backendConstant('limits.py', 'TARGET_KB_MIN'))
     expect(TARGET_KB_MAX).toBe(backendConstant('limits.py', 'TARGET_KB_MAX'))
+    expect(MAX_SPLIT_RANGES).toBe(backendConstant('limits.py', 'MAX_SPLIT_RANGES'))
   })
 })

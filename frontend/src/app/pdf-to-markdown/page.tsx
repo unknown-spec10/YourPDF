@@ -15,13 +15,14 @@ import {
 
 import MarkdownPreview from '@/components/markdown/MarkdownPreview'
 import ToolShell from '@/components/tool/ToolShell'
+import { Tab, TabList, TabPanel, Tabs } from '@/components/ui/Tabs'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { stashFile } from '@/lib/handoff'
 import { BATCH_CONCURRENCY, MAX_SOURCE_PAGES } from '@/lib/limits'
-import { PREVIEW_PANE_CLASS } from '@/components/tool/PreviewPane'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 
 type PdfToMarkdownArgs = {
@@ -33,7 +34,7 @@ type PdfToMarkdownArgs = {
 
 const submitter = ({ file, pages, include_images, page_separators }: PdfToMarkdownArgs) =>
   submitJob(
-    '/api/pdf-to-markdown',
+    '/api/v1/pdf-to-markdown',
     buildSingleFileFormData(file, { pages, include_images, page_separators }),
   )
 
@@ -104,7 +105,7 @@ export default function PdfToMarkdownPage() {
     <div className="mx-auto w-full max-w-4xl min-w-0 text-left">
       <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h3 className="text-xl font-bold">Markdown ready</h3>
+          <h2 className="text-xl font-bold">Markdown ready</h2>
           <p className="mt-1 font-mono text-[11px] tabular-nums text-muted">
             {job.data?.page_count ?? 0} pages &bull; {job.data?.word_count ?? 0} words
           </p>
@@ -182,49 +183,44 @@ export default function PdfToMarkdownPage() {
 
       {hasText ? (
         <div className="overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm">
-          <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2" role="tablist">
-            <div className="flex gap-1">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'preview'}
-                onClick={() => setTab('preview')}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors cursor-pointer ${
-                  tab === 'preview' ? 'bg-surface-2 text-foreground' : 'text-muted hover:text-foreground'
-                }`}
-              >
-                <Eye className="h-3.5 w-3.5" />
-                Rendered
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'raw'}
-                onClick={() => setTab('raw')}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors cursor-pointer ${
-                  tab === 'raw' ? 'bg-surface-2 text-foreground' : 'text-muted hover:text-foreground'
-                }`}
-              >
-                <Code2 className="h-3.5 w-3.5" />
-                Raw
-              </button>
+          <Tabs value={tab} onValueChange={setTab}>
+            <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+              <TabList className="flex gap-1" aria-label="Markdown output format">
+                <Tab
+                  value="preview"
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                    tab === 'preview' ? 'bg-surface-2 text-foreground' : 'text-muted hover:text-foreground'
+                  }`}
+                >
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                  Rendered
+                </Tab>
+                <Tab
+                  value="raw"
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                    tab === 'raw' ? 'bg-surface-2 text-foreground' : 'text-muted hover:text-foreground'
+                  }`}
+                >
+                  <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Raw
+                </Tab>
+              </TabList>
+              {warnings.length > 0 && (
+                <span className="truncate font-mono text-[10px] text-warning">{warnings.join(', ')}</span>
+              )}
             </div>
-            {warnings.length > 0 && (
-              <span className="truncate font-mono text-[10px] text-warning">{warnings.join(', ')}</span>
-            )}
-          </div>
-          <div className="max-h-[60vh] overflow-y-auto p-4">
-            {tab === 'preview' ? (
+            <TabPanel value="preview" className="max-h-[60vh] overflow-y-auto p-4 focus:outline-none">
               <MarkdownPreview markdown={markdown} />
-            ) : (
+            </TabPanel>
+            <TabPanel value="raw" className="max-h-[60vh] overflow-y-auto p-4 focus:outline-none">
               <pre
                 data-testid="markdown-raw"
                 className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground"
               >
                 {markdown}
               </pre>
-            )}
-          </div>
+            </TabPanel>
+          </Tabs>
         </div>
       ) : (
         <p className="rounded-xl border border-border bg-surface px-4 py-6 text-center text-sm text-muted">
@@ -244,7 +240,7 @@ export default function PdfToMarkdownPage() {
       onFileAccepted={setFile}
       supportsBatch
       batch={{
-        endpoint: '/api/pdf-to-markdown',
+        endpoint: '/api/v1/pdf-to-markdown',
         buildFormData: (forFile) =>
           buildSingleFileFormData(forFile, {
             pages: pages.trim() || 'all',
@@ -285,7 +281,7 @@ export default function PdfToMarkdownPage() {
               value={pages}
               onChange={(event) => setPages(event.target.value)}
               placeholder="all, or 1-3, 5"
-              className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground placeholder:text-muted/70 focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+              className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
             />
           </label>
 
@@ -320,15 +316,14 @@ export default function PdfToMarkdownPage() {
         title: '02 - Source preview',
         aside: 'page 1',
         children: (
-          <div className={PREVIEW_PANE_CLASS}>
-
+          <ScrollableRegion variant="pdf" aria-label="Source document preview">
               <PdfFirstPage url={fileUrl} />
             <p className="mt-2.5 text-center text-xs text-muted">
               {includeImages
                 ? 'Images are extracted into the downloaded ZIP; preview is text-only.'
                 : 'Markdown is previewed after conversion.'}
             </p>
-          </div>
+          </ScrollableRegion>
         ),
       }}
     />

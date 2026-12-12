@@ -21,9 +21,9 @@ from app.tasks.pdf.compress import compress_pdf_task
 from app.tasks.pdf.encrypted import EncryptedPdf
 from app.tasks.pdf.enhance_scan.engine import enhance_scan_path
 from app.tasks.pdf.enhance_scan.spec import EnhanceOptions
-from app.tasks.pdf.merge_split import merge_pdfs_task
+from app.tasks.pdf.merge_split import merge_pdfs_task, split_pdf_task
 from app.tasks.pdf.ocr import ocr_pdf_task
-from app.tasks.pdf.transform import rotate_pdf_task
+from app.tasks.pdf.transform import organize_pdf_task, rotate_pdf_task
 from app.tasks.pdf.workflow_spec import validate_files_for_steps, validate_steps
 
 logger = logging.getLogger(__name__)
@@ -100,6 +100,23 @@ def _unwrap_step_result(result: FileArtifact | bytes | tuple) -> FileArtifact | 
 
 
 def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | bytes:
+    if tool == "split_range":
+        return _unwrap_step_result(
+            split_pdf_task(
+                input_path,
+                mode="custom",
+                pages_spec=options["pages"],
+                original_filename=None,
+            )
+        )
+    if tool == "organize":
+        return _unwrap_step_result(
+            organize_pdf_task(
+                input_path,
+                page_order=options["page_order"],
+                original_filename=None,
+            )
+        )
     if tool == "compress":
         res = compress_pdf_task(
             input_path,
@@ -131,9 +148,10 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
         )
     if tool == "ocr":
         # The workflow worker is already a child process, so run the enhancement engine
-        # directly instead of spawning a second worker. `--skip-text` keeps preserved digital
-        # pages from tripping ocrmypdf, and the lossless output flags preserve the cleaned
-        # raster before recognition.
+        # directly instead of spawning a second worker. Lossless output flags preserve the
+        # cleaned raster before recognition.
+        ocr_mode = str(options.get("ocr_mode", "skip"))
+        auto_rotate = bool(options.get("auto_rotate", False))
         if options.get("preprocess"):
             source = Path(input_path)
             enhanced_path = source.with_name(f"{source.stem}_enhanced.pdf")
@@ -165,6 +183,8 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
                             language=options["language"],
                             original_filename=None,
                             lossless=True,
+                            ocr_mode=ocr_mode,
+                            auto_rotate=auto_rotate,
                         )
                     )
                 return _unwrap_step_result(
@@ -173,6 +193,8 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
                         language=options["language"],
                         original_filename=None,
                         lossless=True,
+                        ocr_mode=ocr_mode,
+                        auto_rotate=auto_rotate,
                     )
                 )
             finally:
@@ -183,6 +205,8 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
                 language=options["language"],
                 original_filename=None,
                 lossless=True,
+                ocr_mode=ocr_mode,
+                auto_rotate=auto_rotate,
             )
         )
     # Unreachable: `validate_steps` rejects an unknown tool before this runs.

@@ -14,7 +14,7 @@ import { BATCH_CONCURRENCY } from '@/lib/limits'
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
 const docxToPdfSubmitter = (file: File) =>
-  submitJob('/api/docx-to-pdf', buildSingleFileFormData(file))
+  submitJob('/api/v1/docx-to-pdf', buildSingleFileFormData(file))
 
 export default function DocxToPdfPage() {
   const [file, setFile] = useState<File | null>(null)
@@ -46,7 +46,7 @@ export default function DocxToPdfPage() {
         onFileAccepted={setFile}
         supportsBatch
         batch={{
-          endpoint: '/api/docx-to-pdf',
+          endpoint: '/api/v1/docx-to-pdf',
           buildFormData: (forFile) => buildSingleFileFormData(forFile),
           concurrency: BATCH_CONCURRENCY,
           operation: 'converted',

@@ -1,0 +1,242 @@
+'use client'
+
+import type { DragEvent } from 'react'
+import type { PDFDocumentProxy } from 'pdfjs-dist'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  FileText,
+  Move,
+  Plus,
+  RotateCcw,
+  RotateCw,
+  Trash2,
+  ZoomIn,
+} from 'lucide-react'
+import PdfThumbnailCanvas from '@/components/pdf/PdfThumbnailCanvas'
+import type { OrganizerItem } from './types'
+
+export interface OrganizerTileProps {
+  item: OrganizerItem
+  index: number
+  total: number
+  doc: PDFDocumentProxy | null
+  fileIndex: number
+  fileLabel: string
+  isDragging: boolean
+  isDragTarget: boolean
+  onDragStart: (index: number, event: DragEvent<HTMLElement>) => void
+  onDragOver: (index: number, event: DragEvent<HTMLElement>) => void
+  onDrop: (index: number, event: DragEvent<HTMLElement>) => void
+  onDragEnd: () => void
+  onMoveLeft: (index: number) => void
+  onMoveRight: (index: number) => void
+  onRotateLeft: (uid: string) => void
+  onRotateRight: (uid: string) => void
+  onDuplicate: (index: number) => void
+  onZoom: (item: OrganizerItem) => void
+  onDelete: (index: number) => void
+  onInsertBlankAfter: (index: number) => void
+}
+
+export default function OrganizerTile({
+  item,
+  index,
+  total,
+  doc,
+  fileIndex,
+  fileLabel,
+  isDragging,
+  isDragTarget,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
+  onMoveLeft,
+  onMoveRight,
+  onRotateLeft,
+  onRotateRight,
+  onDuplicate,
+  onZoom,
+  onDelete,
+  onInsertBlankAfter,
+}: OrganizerTileProps) {
+  const isBlank = item.kind === 'blank'
+  const isSecondaryFile = !isBlank && fileIndex > 0
+  const isHighlighted = isDragging || isDragTarget
+
+  const badgeText = isBlank ? 'Inserted' : `${fileLabel} · p.${item.page}`
+
+  return (
+    <div className="group/slot relative flex items-stretch min-w-0">
+      <article
+        draggable
+        onDragStart={(e) => onDragStart(index, e)}
+        onDragOver={(e) => onDragOver(index, e)}
+        onDrop={(e) => onDrop(index, e)}
+        onDragEnd={onDragEnd}
+        data-testid={`organizer-tile-${index}`}
+        className={`relative flex w-full min-w-0 flex-col gap-2 rounded-xl p-2.5 transition-colors select-none ${
+          isHighlighted
+            ? 'border-2 border-accent bg-surface shadow-md ring-2 ring-accent/20 cursor-grabbing'
+            : 'border border-card-border bg-background/90 hover:border-border cursor-grab'
+        }`}
+      >
+        {/* Header: Position, drag indicator, rotation badge, source badge */}
+        <div className="flex items-center justify-between gap-1 min-w-0">
+          <div className="flex items-center gap-1 min-w-0">
+            <span
+              className={`text-[11px] font-semibold tabular-nums ${
+                isHighlighted ? 'text-accent' : 'text-foreground'
+              }`}
+            >
+              Pos {index + 1}
+            </span>
+            {isHighlighted && (
+              <span
+                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-accent-subtle text-accent"
+                aria-hidden="true"
+              >
+                <Move className="h-2.5 w-2.5" />
+              </span>
+            )}
+            {item.rotation !== 0 && (
+              <span className="shrink-0 rounded border border-warning/35 bg-warning-subtle px-1 py-0.2 font-mono text-[10px] font-semibold text-warning">
+                {item.rotation}°
+              </span>
+            )}
+          </div>
+
+          <span
+            title={badgeText}
+            className={`max-w-[62%] truncate rounded px-1.5 py-0.5 text-[10px] font-medium ${
+              isSecondaryFile
+                ? 'border border-success/35 bg-success-subtle font-semibold text-success'
+                : 'bg-surface-2 text-muted'
+            }`}
+          >
+            {badgeText}
+          </span>
+        </div>
+
+        {/* Thumbnail stage */}
+        {isBlank ? (
+          <div className="aspect-[3/4] flex flex-col items-center justify-center gap-1.5 rounded-md border-2 border-dashed border-border bg-surface/60 text-muted">
+            <FileText className="h-5 w-5 text-muted/70" aria-hidden="true" />
+            <span className="text-[11px] font-medium">Blank page</span>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onZoom(item)}
+            aria-label={`Zoom ${fileLabel} page ${item.page}`}
+            className="group/preview relative aspect-[3/4] w-full overflow-hidden rounded-md border border-border/60 bg-surface-2/70 p-1.5 text-left transition-colors hover:border-accent cursor-pointer"
+          >
+            <PdfThumbnailCanvas
+              doc={doc}
+              page={item.page}
+              rotation={item.rotation}
+              title={`${fileLabel} page ${item.page}`}
+              className="p-1"
+            />
+            <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-overlay opacity-0 transition-opacity group-hover/preview:opacity-100">
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-accent text-accent-foreground shadow-sm">
+                <ZoomIn className="h-4 w-4" aria-hidden="true" />
+              </span>
+            </span>
+          </button>
+        )}
+
+        {/* Inline Controls */}
+        <div className="flex items-center justify-between gap-0.5 pt-0.5 text-muted">
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => onMoveLeft(index)}
+              disabled={index === 0}
+              aria-label={`Move position ${index + 1} earlier`}
+              title="Move earlier"
+              className="rounded p-1 transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onMoveRight(index)}
+              disabled={index === total - 1}
+              aria-label={`Move position ${index + 1} later`}
+              title="Move later"
+              className="rounded p-1 transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+            >
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onRotateLeft(item.uid)}
+            aria-label={`Rotate position ${index + 1} counter-clockwise`}
+            title="Rotate left 90°"
+            className="rounded p-1 transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onRotateRight(item.uid)}
+            aria-label={`Rotate position ${index + 1} clockwise`}
+            title="Rotate right 90°"
+            className="rounded p-1 transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
+          >
+            <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onDuplicate(index)}
+            aria-label={`Duplicate position ${index + 1}`}
+            title="Duplicate page"
+            className="rounded p-1 transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
+          >
+            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+
+          {!isBlank && (
+            <button
+              type="button"
+              onClick={() => onZoom(item)}
+              aria-label={`Inspect position ${index + 1} in zoom view`}
+              title="Zoom preview"
+              className="rounded p-1 transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
+            >
+              <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onDelete(index)}
+            aria-label={`Delete position ${index + 1}`}
+            title="Delete page"
+            className="rounded p-1 transition-colors hover:bg-danger-subtle hover:text-danger cursor-pointer"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </article>
+
+      {/* Insert-between blank page affordance */}
+      <button
+        type="button"
+        onClick={() => onInsertBlankAfter(index)}
+        aria-label={`Insert blank page after position ${index + 1}`}
+        title="Insert blank page here"
+        className="hidden md:flex absolute -right-3 top-1/2 z-10 h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full bg-accent text-accent-foreground opacity-0 shadow-md ring-2 ring-surface transition-all hover:scale-110 hover:bg-accent-hover focus:opacity-100 group-hover/slot:opacity-100 cursor-pointer"
+      >
+        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+    </div>
+  )
+}

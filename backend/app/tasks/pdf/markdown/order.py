@@ -13,11 +13,8 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-from typing import TypeVar
 
 from app.tasks.pdf.markdown.model import BBox
-
-T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -160,7 +157,7 @@ def order_layout(items: list[LayoutItem]) -> list[LayoutItem]:
     return ordered
 
 
-def order_items(items: list[tuple[BBox, T]], page_width: float) -> list[T]:
+def order_items[T](items: list[tuple[BBox, T]], page_width: float) -> list[T]:
     """Backward-compatible wrapper used by callers that only have ``(bbox, object)``."""
     del page_width  # content bounds are derived from the items themselves
     layout = [

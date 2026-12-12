@@ -27,27 +27,46 @@ vi.mock('@/lib/api', async (importOriginal) => {
 
 vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
   default: ({
+    renderOverlay,
     onDrawBox,
     onTextSelection,
+    onDocumentLoaded,
+    registerCommitTextSelection,
   }: {
+    renderOverlay?: (pageIndex: number, width: number, height: number) => React.ReactNode
     onDrawBox?: (page: number, rect: { x0: number; y0: number; x1: number; y1: number }) => void
     onTextSelection?: (page: number, rects: { x0: number; y0: number; x1: number; y1: number }[]) => void
-  }) => (
-    <div>
-      <button
-        type="button"
-        onClick={() => onDrawBox?.(0, { x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.2 })}
-      >
-        mock draw
-      </button>
-      <button
-        type="button"
-        onClick={() => onTextSelection?.(0, [{ x0: 0.2, y0: 0.2, x1: 0.4, y1: 0.3 }])}
-      >
-        mock text selection
-      </button>
-    </div>
-  ),
+    onDocumentLoaded?: (pageCount: number) => void
+    registerCommitTextSelection?: (commit: (() => boolean) | null) => void
+  }) => {
+    registerCommitTextSelection?.(() => {
+      onTextSelection?.(0, [{ x0: 0.2, y0: 0.2, x1: 0.4, y1: 0.3 }])
+      return true
+    })
+    return (
+      <div>
+        <button
+          type="button"
+          onClick={() => onDocumentLoaded?.(3)}
+        >
+          mock load 3 pages
+        </button>
+        <button
+          type="button"
+          onClick={() => onDrawBox?.(0, { x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.2 })}
+        >
+          mock draw
+        </button>
+        <button
+          type="button"
+          onClick={() => onTextSelection?.(0, [{ x0: 0.2, y0: 0.2, x1: 0.4, y1: 0.3 }])}
+        >
+          mock text selection
+        </button>
+        <div>{renderOverlay?.(0, 595, 842)}</div>
+      </div>
+    )
+  },
 }))
 
 import RedactPage from '../redact/page'
@@ -82,7 +101,7 @@ function pdfResponse() {
 
 function selectFile() {
   const file = new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' })
-  const dropzone = document.querySelector('[role="presentation"]') as HTMLElement
+  const dropzone = screen.getByRole('button', { name: /drop/i })
   fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
   return file
 }
@@ -130,7 +149,7 @@ describe('Redact page', () => {
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
 
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
-    expect(endpoint).toBe('/api/redact/apply')
+    expect(endpoint).toBe('/api/v1/redact/apply')
     const redactions = JSON.parse((form as FormData).get('redactions') as string)
     expect(redactions).toEqual([{ page: 0, x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.2 }])
     expect((form as FormData).get('strip_metadata')).toBe('true')
@@ -166,10 +185,10 @@ describe('Redact page', () => {
     selectFile()
     await screen.findByRole('button', { name: /Apply Redaction/ })
 
-    fireEvent.click(screen.getByRole('button', { name: /Detect PII/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Scan for sensitive info/ }))
 
     expect(
-      await screen.findByText(/No PII matches found for the selected categories/),
+      await screen.findByText(/No sensitive information found for the selected categories/),
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Apply Redaction/ })).toBeDisabled()
   })
@@ -179,7 +198,7 @@ describe('Redact page', () => {
     const file = selectFile()
     await screen.findByRole('button', { name: /Apply Redaction/ })
 
-    fireEvent.click(screen.getByRole('button', { name: /Detect PII/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Scan for sensitive info/ }))
     expect(await screen.findByText('j***@example.com')).toBeInTheDocument()
     expect(screen.getByText(/1\/500 boxes/)).toBeInTheDocument()
     expect(screen.getByText(/Pages 2 are scanned/)).toBeInTheDocument()
@@ -187,5 +206,94 @@ describe('Redact page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Run OCR first/ }))
     await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/ocr', file))
     expect(mocks.push).toHaveBeenCalledWith('/ocr')
+  })
+
+  it('adds a focused redaction box, moves and resizes it via keyboard and sidebar controls, supports undo/redo, and deletes with Delete', async () => {
+    render(<RedactPage />)
+    selectFile()
+    await screen.findByRole('button', { name: /Apply Redaction/ })
+
+    fireEvent.click(screen.getByRole('button', { name: /Add redaction box/ }))
+    expect(screen.getByText(/1\/500 boxes/)).toBeInTheDocument()
+
+    const box = await screen.findByRole('group', { name: /Redaction box on page 1/ })
+    expect(box).toHaveAttribute('tabindex', '0')
+    expect(box).toHaveFocus()
+
+    // Initial centered box: 37.5% x 45%, 25% wide x 10% tall
+    expect(screen.getByLabelText('X (%)')).toHaveValue(37.5)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(45)
+    expect(screen.getByLabelText('Width (%)')).toHaveValue(25)
+    expect(screen.getByLabelText('Height (%)')).toHaveValue(10)
+
+    // Keyboard move (ArrowRight = +1%, Shift+ArrowDown = +5%)
+    fireEvent.keyDown(box, { key: 'ArrowRight' })
+    expect(screen.getByLabelText('X (%)')).toHaveValue(38.5)
+    fireEvent.keyDown(box, { key: 'ArrowDown', shiftKey: true })
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(50)
+
+    // Consecutive moves are one coalesced gesture: a single Undo reverts both
+    // (pre-fix each keydown committed its own history entry).
+    fireEvent.click(screen.getByLabelText('Undo'))
+    expect(screen.getByLabelText('X (%)')).toHaveValue(37.5)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(45)
+    fireEvent.click(screen.getByLabelText('Redo'))
+    expect(screen.getByLabelText('X (%)')).toHaveValue(38.5)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(50)
+
+    // Keyboard resize (Alt+ArrowRight = +1% width, Alt+ArrowDown = +1% height)
+    fireEvent.keyDown(box, { key: 'ArrowRight', altKey: true })
+    fireEvent.keyDown(box, { key: 'ArrowDown', altKey: true })
+    expect(screen.getByLabelText('Width (%)')).toHaveValue(26)
+    expect(screen.getByLabelText('Height (%)')).toHaveValue(11)
+
+    // Undo and redo box edit
+    fireEvent.click(screen.getByLabelText('Undo'))
+    expect(screen.getByLabelText('Height (%)')).toHaveValue(10)
+    fireEvent.click(screen.getByLabelText('Redo'))
+    expect(screen.getByLabelText('Height (%)')).toHaveValue(11)
+
+    // Sidebar nudge button and numeric input
+    fireEvent.click(screen.getByRole('button', { name: 'Move redaction box left' }))
+    expect(screen.getByLabelText('X (%)')).toHaveValue(37.5)
+    fireEvent.change(screen.getByLabelText('Width (%)'), { target: { value: '30' } })
+    expect(screen.getByLabelText('Width (%)')).toHaveValue(30)
+
+    // Delete key removes the box
+    fireEvent.keyDown(box, { key: 'Delete' })
+    expect(screen.getByText(/0\/500 boxes/)).toBeInTheDocument()
+  })
+
+  it('commits selected text via the Redact selected text button in select-text mode', async () => {
+    render(<RedactPage />)
+    selectFile()
+    await screen.findByRole('button', { name: /Apply Redaction/ })
+
+    fireEvent.click(screen.getByRole('button', { name: /Select text/ }))
+    const commitBtn = await screen.findByRole('button', { name: /Redact selected text/ })
+    fireEvent.click(commitBtn)
+
+    expect(screen.getByText(/1\/500 boxes/)).toBeInTheDocument()
+  })
+
+  it('enforces 24px accessible targets for PII checkboxes, metadata checkbox, and remove button', async () => {
+    render(<RedactPage />)
+    selectFile()
+    await screen.findByRole('button', { name: /Apply Redaction/ })
+
+    for (const labelText of ['Email', 'Phone', 'Card', 'SSN', 'Aadhaar', 'PAN', 'IP']) {
+      const checkbox = screen.getByLabelText(labelText)
+      expect(checkbox).toHaveClass('h-4', 'w-4')
+      const label = checkbox.closest('label')
+      expect(label).toHaveClass('min-h-6', 'cursor-pointer')
+    }
+
+    const metadataCheckbox = screen.getByLabelText('Strip metadata & thumbnails')
+    expect(metadataCheckbox).toHaveClass('h-4', 'w-4')
+    expect(metadataCheckbox.closest('label')).toHaveClass('min-h-6')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'mock draw' }))
+    const removeButton = screen.getByRole('button', { name: 'Remove redaction box' })
+    expect(removeButton).toHaveClass('h-6', 'w-6', 'min-h-6', 'min-w-6', '-right-3', '-top-3')
   })
 })

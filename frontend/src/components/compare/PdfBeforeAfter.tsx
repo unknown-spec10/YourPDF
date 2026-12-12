@@ -5,7 +5,9 @@ import type { UIEvent } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 
+import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
+import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import BeforeAfterSlider from './BeforeAfterSlider'
 
 const DEFAULT_PAGE_WIDTH = 612
@@ -17,6 +19,8 @@ export interface PdfBeforeAfterProps {
   afterBlob: Blob
   beforeLabel?: string
   afterLabel?: string
+  beforeDescription?: string
+  afterDescription?: string
   /**
    * Controlled 0-based page indices for aligned comparisons. Pass `null` on the side where the
    * page does not exist. When omitted, the slider owns page navigation.
@@ -63,6 +67,7 @@ interface PdfPageLayerProps {
   scale: number
   loading: boolean
   side: 'Before' | 'After'
+  description?: string
 }
 
 /**
@@ -73,7 +78,7 @@ interface PdfPageLayerProps {
  * Deliberately not `PdfPageCanvas`: that component owns a text layer, overlays and per-page
  * sizing, while a comparison needs two bare canvases at one shared scale and scroll origin.
  */
-function PdfPageLayer({ doc, pageIndex, scale, loading, side }: PdfPageLayerProps) {
+function PdfPageLayer({ doc, pageIndex, scale, loading, side, description }: PdfPageLayerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [failed, setFailed] = useState(false)
 
@@ -90,29 +95,17 @@ function PdfPageLayer({ doc, pageIndex, scale, loading, side }: PdfPageLayerProp
       const canvas = canvasRef.current
       if (!canvas) return
 
-      const ratio = Math.min(
-        window.devicePixelRatio || 1,
-        2,
-        MAX_RENDER_PIXELS / Math.max(viewport.width, 1),
-      )
-      canvas.width = Math.max(1, Math.floor(viewport.width * ratio))
-      canvas.height = Math.max(1, Math.floor(viewport.height * ratio))
-      canvas.style.width = `${viewport.width}px`
-      canvas.style.height = `${viewport.height}px`
-
-      const context = canvas.getContext('2d')
-      if (!context) return
-      renderTask = page.render({
-        canvas,
-        canvasContext: context,
-        viewport,
-        transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
+      renderTask = renderPdfPageToCanvas(page, canvas, viewport, {
+        maxDpr: 2,
+        maxPixels: MAX_RENDER_PIXELS,
+        pixelCapAxis: 'width',
       })
+      if (!renderTask) return
       await renderTask.promise
     }
 
     render().catch((reason: unknown) => {
-      if ((reason as { name?: string })?.name === 'RenderingCancelledException') return
+      if (isRenderCancelledError(reason)) return
       if (!cancelled) setFailed(true)
     })
 
@@ -138,11 +131,15 @@ function PdfPageLayer({ doc, pageIndex, scale, loading, side }: PdfPageLayerProp
     )
   }
 
+  const canvasLabel = description
+    ? `${side} page ${pageIndex + 1}, ${description}`
+    : `${side} page ${pageIndex + 1}`
+
   return (
     <canvas
       ref={canvasRef}
       role="img"
-      aria-label={`${side} page ${pageIndex + 1}`}
+      aria-label={canvasLabel}
       className="block max-w-none bg-white"
     />
   )
@@ -160,6 +157,8 @@ export default function PdfBeforeAfter({
   afterBlob,
   beforeLabel,
   afterLabel,
+  beforeDescription,
+  afterDescription,
   pageA,
   pageB,
   initialPosition = 50,
@@ -340,13 +339,16 @@ export default function PdfBeforeAfter({
                 scale={scale}
                 loading={before.loading}
                 side="Before"
+                description={beforeDescription}
               />
             </div>
           </div>
         }
         after={
-          <div
+          <ScrollableRegion
             ref={scrollRef}
+            variant="custom"
+            aria-label={ariaLabel ? `${ariaLabel} scrollable viewport` : 'Comparison scrollable viewport'}
             className="w-full overflow-auto"
             style={{ height: `${viewportHeight}px` }}
             onScroll={onScroll}
@@ -361,9 +363,10 @@ export default function PdfBeforeAfter({
                 scale={scale}
                 loading={after.loading}
                 side="After"
+                description={afterDescription}
               />
             </div>
-          </div>
+          </ScrollableRegion>
         }
       />
       {loading && (

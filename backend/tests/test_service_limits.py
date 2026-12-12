@@ -473,14 +473,16 @@ def test_office_render_selected_pages_chunks_all_and_closes_images(tmp_path, mon
         office_tasks, "_convert_docx_or_pptx_to_pdf", lambda *_args, **_kwargs: str(converted_pdf)
     )
 
-    data, download_name = office_tasks.docx_to_images_task(
+    artifact = office_tasks.docx_to_images_task(
         str(docx_input), "png", 150, original_filename="deck.docx", pages="all"
     )
+    data, download_name = artifact
 
     assert download_name == "images_deck.zip"
     assert [(first, last) for first, last, _ in calls] == [(1, 10), (11, 20), (21, 25)]
     assert all(t is not None and 0 < t <= SUBPROCESS_TIMEOUT for _, _, t in calls)
     assert len(closed_flags) == 25 and all(closed_flags)
+    artifact.cleanup()
     with zipfile.ZipFile(BytesIO(data)) as zf:
         assert len(zf.namelist()) == 25
         assert "page_1.png" in zf.namelist()

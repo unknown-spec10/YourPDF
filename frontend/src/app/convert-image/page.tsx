@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { RefreshCw, Image as ImageIcon } from 'lucide-react'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
@@ -142,7 +142,7 @@ export default function ConvertImagePage() {
                 step={1}
                 value={renderWidth}
                 onChange={(e) => setRenderWidth(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-lg border border-border bg-surface text-foreground placeholder-muted focus:outline-none focus:border-accent transition-colors text-sm"
+                className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
               />
               <p className="text-xs text-muted leading-relaxed">
                 SVG is vector — it renders at this width with aspect preserved. Leave empty for the original size.

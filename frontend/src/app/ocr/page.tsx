@@ -313,7 +313,7 @@ export default function OcrPage() {
                         onChange={(event) =>
                           setCleanupMode(event.target.value as EnhanceCleanupMode)
                         }
-                        className='w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-foreground focus:border-accent focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50'
+                        className='w-full rounded-lg border border-input-border bg-surface-2 px-2.5 py-1.5 text-xs text-foreground focus:border-accent focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50'
                       >
                         {CLEANUP_MODE_OPTIONS.map((option) => (
                           <option key={option.value} value={option.value}>

@@ -242,4 +242,35 @@ describe('useFileJob', () => {
     })
     expect(result.current.isSubmitting).toBe(false)
   })
+
+  it('captures errorCode on failed JSON responses and clears it on reset and new submits', async () => {
+    const submitter = vi
+      .fn()
+      .mockResolvedValueOnce(
+        errorResponse(422, {
+          detail: 'Unlock this PDF before compressing it.',
+          code: 'ENCRYPTED_PDF',
+        }),
+      )
+      .mockResolvedValueOnce(fileResponse())
+    const { result } = renderHook(() => useFileJob(submitter))
+
+    await act(async () => {
+      await result.current.submit('locked')
+    })
+    expect(result.current.isError).toBe(true)
+    expect(result.current.submitError).toBe('Unlock this PDF before compressing it.')
+    expect(result.current.errorCode).toBe('ENCRYPTED_PDF')
+
+    act(() => {
+      result.current.reset()
+    })
+    expect(result.current.errorCode).toBeNull()
+
+    await act(async () => {
+      await result.current.submit('unlocked')
+    })
+    expect(result.current.isDone).toBe(true)
+    expect(result.current.errorCode).toBeNull()
+  })
 })

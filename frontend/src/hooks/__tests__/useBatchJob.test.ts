@@ -871,6 +871,49 @@ describe('useBatchJob', () => {
     expect(entries).toEqual(cases.map((entry) => entry.expected).sort())
   })
 
+  it('stores errorCode on failed batch items and clears it on retry', async () => {
+    let failLocked = true
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const file = (init?.body as FormData).get('file') as File
+        if (file.name === 'locked.pdf' && failLocked) {
+          return errorResponse(422, 'Unlock this PDF before compressing it.')
+        }
+        return fileResponse(`compressed_${file.name}`)
+      }),
+    )
+
+    const { result } = renderHook(() => useBatchJob(config()))
+    act(() => {
+      result.current.addFiles([
+        new File(['%PDF-1.4'], 'normal.pdf', { type: 'application/pdf' }),
+        new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' }),
+      ])
+    })
+
+    await act(async () => {
+      await result.current.start()
+    })
+
+    const lockedItem = result.current.items.find((item) => item.file.name === 'locked.pdf')
+    const normalItem = result.current.items.find((item) => item.file.name === 'normal.pdf')
+    expect(normalItem?.status).toBe('done')
+    expect(normalItem?.errorCode).toBeNull()
+    expect(lockedItem?.status).toBe('error')
+    expect(lockedItem?.error).toBe('Unlock this PDF before compressing it.')
+    expect(lockedItem?.errorCode).toBe('ENCRYPTED_PDF')
+
+    failLocked = false
+    await act(async () => {
+      await result.current.retryFailed()
+    })
+
+    const retried = result.current.items.find((item) => item.file.name === 'locked.pdf')
+    expect(retried?.status).toBe('done')
+    expect(retried?.errorCode).toBeNull()
+  })
+
   it('turns a JSON extract-text response into a downloadable .txt Blob', async () => {
     vi.stubGlobal(
       'fetch',

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { detailToMessage, messageForStatus } from '@/hooks/useFileJob'
+import { errorCodeFrom, errorMessageFor, parseJobError } from '@/lib/job-errors'
+import { buildUnlockHandoffHref, resolveReturnTool } from '@/lib/tools'
 import {
   MAX_TOTAL_UPLOAD_BYTES,
   exceedsUploadBudget,
@@ -109,5 +111,73 @@ describe('upload budget', () => {
 
     expect(accepted).toHaveLength(0)
     expect(skipped).toHaveLength(1)
+  })
+})
+
+describe('parseJobError and errorCodeFrom', () => {
+  it('extracts a non-empty string code and ignores invalid shapes', () => {
+    expect(errorCodeFrom({ detail: 'Locked', code: 'ENCRYPTED_PDF' })).toBe('ENCRYPTED_PDF')
+    expect(errorCodeFrom({ code: '  ENCRYPTED_PDF  ' })).toBe('ENCRYPTED_PDF')
+    expect(errorCodeFrom({ code: '' })).toBeNull()
+    expect(errorCodeFrom({ code: 42 })).toBeNull()
+    expect(errorCodeFrom(['ENCRYPTED_PDF'])).toBeNull()
+    expect(errorCodeFrom(null)).toBeNull()
+  })
+
+  it('parses both detail and code from a failed JSON response', async () => {
+    const response = {
+      status: 422,
+      json: async () => ({
+        detail: 'Unlock this PDF before compressing it.',
+        code: 'ENCRYPTED_PDF',
+      }),
+    } as unknown as Response
+
+    await expect(parseJobError(response)).resolves.toEqual({
+      message: 'Unlock this PDF before compressing it.',
+      code: 'ENCRYPTED_PDF',
+    })
+  })
+
+  it('falls back to status text and null code on non-JSON responses', async () => {
+    const response = {
+      status: 502,
+      json: async () => {
+        throw new SyntaxError('not json')
+      },
+    } as unknown as Response
+
+    const parsed = await parseJobError(response)
+    expect(parsed.code).toBeNull()
+    expect(parsed.message).toMatch(/server could not finish/i)
+  })
+
+  it('keeps errorMessageFor backward-compatible', async () => {
+    const response = {
+      status: 422,
+      json: async () => ({ detail: 'Password required', code: 'ENCRYPTED_PDF' }),
+    } as unknown as Response
+
+    await expect(errorMessageFor(response)).resolves.toBe('Password required')
+  })
+})
+
+describe('returnTo validation and unlock handoff href', () => {
+  it('resolves valid internal tool routes including trailing slashes', () => {
+    expect(resolveReturnTool('/compress')?.name).toBe('Compress PDF')
+    expect(resolveReturnTool('/compress/')?.href).toBe('/compress')
+    expect(buildUnlockHandoffHref('/compress/')).toBe('/unlock?returnTo=%2Fcompress')
+  })
+
+  it('rejects external URLs, protocol-relative paths, query strings, unknown routes, and /unlock', () => {
+    expect(resolveReturnTool('https://evil.example')).toBeNull()
+    expect(resolveReturnTool('//evil.example/compress')).toBeNull()
+    expect(resolveReturnTool('/compress?next=https://evil.example')).toBeNull()
+    expect(resolveReturnTool('/compress#hash')).toBeNull()
+    expect(resolveReturnTool('/not-a-tool')).toBeNull()
+    expect(resolveReturnTool('/unlock')).toBeNull()
+    expect(resolveReturnTool('/unlock/')).toBeNull()
+    expect(buildUnlockHandoffHref('/unlock')).toBe('/unlock')
+    expect(buildUnlockHandoffHref('https://evil.example')).toBe('/unlock')
   })
 })

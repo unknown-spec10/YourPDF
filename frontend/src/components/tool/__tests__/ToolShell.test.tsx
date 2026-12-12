@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
+  pathname: '/compress',
   takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
@@ -11,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mocks.push }),
-  usePathname: () => '/compress',
+  usePathname: () => mocks.pathname,
 }))
 
 vi.mock('@/lib/handoff', () => ({
@@ -25,6 +26,7 @@ import ToolShell from '../ToolShell'
 // Shared defaults for describes that don't set their own: takeFile must
 // resolve (mount effect chains .then on it) and stash/clear must not throw.
 beforeEach(() => {
+  mocks.pathname = '/compress'
   mocks.takeFile.mockResolvedValue(null)
   mocks.stashFile.mockResolvedValue(undefined)
   mocks.clearHandoff.mockResolvedValue(undefined)
@@ -850,5 +852,121 @@ describe('ToolShell initial SSR markup', () => {
 
     expect(html).toContain('aria-label="Merge PDF upload"')
     expect(html).not.toMatch(/style="[^"]*opacity\s*:\s*0(?:[;\s"]|$)/i)
+  })
+})
+
+describe('ToolShell encrypted PDF unlock handoff', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.pathname = '/compress'
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.stashFile.mockResolvedValue(undefined)
+    URL.createObjectURL = vi.fn(() => 'blob:batch-result')
+    URL.revokeObjectURL = vi.fn()
+  })
+
+  it('shows Unlock this PDF on single-file ENCRYPTED_PDF errors, stashes the file, and navigates with returnTo', async () => {
+    const lockedFile = new File(['%PDF-1.4'], 'Q4-Financial-Report.pdf', {
+      type: 'application/pdf',
+    })
+    renderShell({
+      file: lockedFile,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'Unlock this PDF before compressing it.',
+        errorCode: 'ENCRYPTED_PDF',
+      },
+    })
+
+    expect(screen.getByText('Q4-Financial-Report.pdf')).toBeInTheDocument()
+    expect(screen.getByText(/Password protected/i)).toBeInTheDocument()
+    expect(
+      screen.getByText(/opens in Unlock PDF and returns to Compress PDF once unlocked/i),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Unlock this PDF/i }))
+
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', lockedFile))
+    expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fcompress')
+  })
+
+  it('does not show Unlock this PDF when already on /unlock', () => {
+    mocks.pathname = '/unlock'
+    const lockedFile = new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })
+    renderShell({
+      title: 'Unlock PDF',
+      file: lockedFile,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'Incorrect password.',
+        errorCode: 'ENCRYPTED_PDF',
+      },
+    })
+
+    expect(screen.queryByRole('button', { name: /Unlock this PDF/i })).toBeNull()
+  })
+
+  it('surfaces a fallback message when IndexedDB stash fails', async () => {
+    mocks.stashFile.mockRejectedValueOnce(new Error('QuotaExceededError'))
+    const lockedFile = new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })
+    renderShell({
+      file: lockedFile,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'Unlock this PDF before compressing it.',
+        errorCode: 'ENCRYPTED_PDF',
+      },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Unlock this PDF/i }))
+
+    expect(await screen.findByText(/Could not send this file to Unlock PDF/i)).toBeInTheDocument()
+    expect(mocks.push).not.toHaveBeenCalled()
+  })
+
+  it('completes normal files and exposes an Unlock PDF handoff on failed encrypted batch rows', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const file = (init?.body as FormData).get('file') as File
+        if (file.name === 'locked.pdf') {
+          return {
+            ok: false,
+            status: 422,
+            headers: { get: () => 'application/json' },
+            json: async () => ({
+              detail: 'Unlock this PDF before compressing it.',
+              code: 'ENCRYPTED_PDF',
+            }),
+            blob: async () => new Blob(),
+          }
+        }
+        return pdfResponse(`compressed_${file.name}`)
+      }),
+    )
+
+    renderShell()
+    const normalFile = new File(['%PDF-1.4'], 'normal.pdf', { type: 'application/pdf' })
+    const lockedFile = new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })
+    dropFiles([normalFile, lockedFile])
+
+    expect(await screen.findByText('locked.pdf')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+
+    await waitFor(() => expect(screen.getByText('Done')).toBeInTheDocument())
+    const unlockButton = await screen.findByRole('button', { name: /Unlock PDF/i })
+    // Guard: unlocking navigates away and would discard the completed result, so
+    // the handoff stays disabled while a sibling file is done. Removing the
+    // completed item (after downloading it) re-enables it.
+    expect(unlockButton).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove normal.pdf' }))
+    await waitFor(() => expect(unlockButton).not.toBeDisabled())
+    fireEvent.click(unlockButton)
+
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', lockedFile))
+    expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fcompress')
   })
 })

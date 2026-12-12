@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { parseFilenameFromDisposition } from '@/lib/api'
-import { detailToMessage, messageForStatus } from '@/lib/job-errors'
+import { parseJobError } from '@/lib/job-errors'
 
 /**
  * Submits tool args and resolves the raw fetch Response.
@@ -48,6 +48,8 @@ export interface UseFileJobReturn<TArgs> {
   isSubmitting: boolean
   /** Always a sentence the user can act on — never a raw object. */
   submitError: string | null
+  /** Machine-readable error code from the server (e.g. `ENCRYPTED_PDF`), or null. */
+  errorCode: string | null
   /** Server-provided note about how the job was handled, if any. */
   notice: string | null
   /** Stable code for that note (`X-Job-Code`); branch on this, never on the prose. */
@@ -75,6 +77,7 @@ export function useFileJob<TArgs>(
 ): UseFileJobReturn<TArgs> {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const [errorCode, setErrorCode] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [noticeCode, setNoticeCode] = useState<string | null>(null)
   const [compressionStrategy, setCompressionStrategy] = useState<string | null>(null)
@@ -110,6 +113,7 @@ export function useFileJob<TArgs>(
       inFlightRef.current = true
       setIsSubmitting(true)
       setSubmitError(null)
+      setErrorCode(null)
       setNotice(null)
       setNoticeCode(null)
       setCompressionStrategy(null)
@@ -123,14 +127,9 @@ export function useFileJob<TArgs>(
       try {
         const res = await submitter(args)
         if (!res.ok) {
-          let serverDetail: string | null = null
-          try {
-            serverDetail = detailToMessage(await res.json())
-          } catch {
-            // Non-JSON error body (an HTML 502 from a proxy, for instance): fall through to
-            // the status-based message.
-          }
-          setSubmitError(messageForStatus(res.status, serverDetail))
+          const { message, code } = await parseJobError(res)
+          setSubmitError(message)
+          setErrorCode(code)
           setIsError(true)
           return false
         }
@@ -165,12 +164,14 @@ export function useFileJob<TArgs>(
           setFileName(null)
           setData(null)
           setSubmitError(null)
+          setErrorCode(null)
           setCompressionStrategy(null)
           setIsDone(false)
           setIsError(false)
           return true
         }
         setSubmitError('Could not reach the server. Check your connection and try again.')
+        setErrorCode(null)
         setIsError(true)
         return false
       } finally {
@@ -188,6 +189,7 @@ export function useFileJob<TArgs>(
     setFileName(null)
     setData(null)
     setSubmitError(null)
+    setErrorCode(null)
     setNotice(null)
     setNoticeCode(null)
     setCompressionStrategy(null)
@@ -204,6 +206,7 @@ export function useFileJob<TArgs>(
     data,
     isSubmitting,
     submitError,
+    errorCode,
     notice,
     noticeCode,
     compressionStrategy,

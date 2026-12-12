@@ -17,6 +17,7 @@ import re
 import uuid
 
 from app.errors import DomainError, InvalidRequest
+from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_reader
 from pypdf import PdfReader, PdfWriter, Transformation
 
@@ -449,6 +450,9 @@ def watermark_pdf_task(
 
         signatures_invalidated = has_digital_signature_reader(reader, file_path)
         total_pages = len(reader.pages)
+        # Watermark rewrites every source page into the output PDF even for a subset selection,
+        # so its work is proportional to the full document rather than just the overlaid pages.
+        validate_source_pages(total_pages)
         target_indices = set(_parse_watermark_pages(pages, total_pages))
         merge_over = layer == "over"
 
@@ -787,8 +791,9 @@ def sign_pdf_task(
 
         if placements is not None:
             reader = PdfReader(file_path)
-            signatures_invalidated = has_digital_signature_reader(reader, file_path)
             total_pages = len(reader.pages)
+            validate_source_pages(total_pages)
+            signatures_invalidated = has_digital_signature_reader(reader, file_path)
             validated = validate_sign_placements(
                 placements,
                 asset_count=len(resolved_asset_paths),
@@ -930,6 +935,9 @@ def sign_pdf_task(
         reader = PdfReader(file_path)
         signatures_invalidated = has_digital_signature_reader(reader, file_path)
         total_pages = len(reader.pages)
+        # Signing rewrites every source page into the output PDF even for a subset selection,
+        # so its work is proportional to the full document rather than just the signed pages.
+        validate_source_pages(total_pages)
         target_indices = set(_parse_watermark_pages(pages, total_pages))
 
         writer = PdfWriter()
@@ -1071,9 +1079,10 @@ def add_page_numbers_task(
         # also maps unreadable bytes to an actionable 400 instead of a 500.
         require_pypdf_unlocked(file_path, "Unlock this PDF before adding page numbers.")
         reader = PdfReader(file_path)
+        total_pages = len(reader.pages)
+        validate_source_pages(total_pages)
         signatures_invalidated = has_digital_signature_reader(reader, file_path)
         writer = PdfWriter()
-        total_pages = len(reader.pages)
         raw_indices = _parse_watermark_pages(pages, total_pages)
         target_indices = sorted({i for i in raw_indices if i >= skip_first})
         if not target_indices:

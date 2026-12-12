@@ -13,6 +13,7 @@ import sys
 import uuid
 
 from app.errors import DomainError, InvalidRequest
+from app.limits import validate_source_pages
 from app.tasks.common import (
     FileArtifact,
     SUBPROCESS_TIMEOUT,
@@ -195,6 +196,36 @@ def _run_ocrmypdf(
             raise InvalidRequest(reason)
         raise Exception(_ocr_error_summary(tail))
 
+def _validate_ocr_source_pages(file_path: str) -> None:
+    """Fail-closed readability, encryption, and MAX_SOURCE_PAGES check before OCR.
+
+    Refuses unreadable (400) or encrypted (422) PDFs upfront instead of falling through
+    to ocrmypdf, so a parser differential between pypdf and qpdf/pikepdf cannot bypass
+    MAX_SOURCE_PAGES.
+    """
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(file_path)
+    except Exception:
+        raise InvalidRequest(
+            "This file could not be read as a PDF. It may be corrupt or truncated."
+        )
+    if reader.is_encrypted:
+        raise InvalidRequest(
+            "This PDF is password-protected. Remove the password with the Unlock tool, then run OCR.",
+            status_code=422,
+            code="ENCRYPTED_PDF",
+        )
+    try:
+        page_count = len(reader.pages)
+    except Exception:
+        raise InvalidRequest(
+            "This file could not be read as a PDF. It may be corrupt or truncated."
+        )
+    validate_source_pages(page_count)
+
+
 def ocr_pdf_task(
     file_path: str,
     language: str = "eng",
@@ -230,6 +261,7 @@ def ocr_pdf_task(
     keep_artifact_path: str | None = None
 
     try:
+        _validate_ocr_source_pages(file_path)
         _run_ocrmypdf(
             file_path,
             output_path,
@@ -340,6 +372,7 @@ def preprocess_ocr_task(
     cleanup_skipped = False
     ocr_source = resolved
     try:
+        _validate_ocr_source_pages(resolved)
         try:
             enhanced = enhance_scan_task(
                 resolved,

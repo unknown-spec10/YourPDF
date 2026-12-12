@@ -30,6 +30,18 @@ export default function Footer() {
               <Link href="/tools" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
                 Tools
               </Link>
+              <Link href="/workflows" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
+                Workflows
+              </Link>
+              <Link href="/tools?category=pdf" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
+                PDF tools
+              </Link>
+              <Link href="/tools?category=image" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
+                Image tools
+              </Link>
+              <Link href="/tools?category=office" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
+                Office tools
+              </Link>
               <Link href="/how-it-works" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
                 How it works
               </Link>

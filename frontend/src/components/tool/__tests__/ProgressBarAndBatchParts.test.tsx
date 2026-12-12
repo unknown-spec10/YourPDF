@@ -65,7 +65,7 @@ describe('BatchParts accessibility', () => {
   it('summarizes batch completion, failures, and notices in a single persistent polite live region', () => {
     const { container, rerender } = render(
       <BatchToolbar
-        summary={{ total: 3, done: 0, failed: 0, queued: 3, processing: 0 }}
+        summary={{ total: 3, done: 0, failed: 0, queued: 3, processing: 0, cancelled: 0 }}
         noticeCount={0}
         isRunning={false}
         canStart
@@ -85,7 +85,7 @@ describe('BatchParts accessibility', () => {
 
     rerender(
       <BatchToolbar
-        summary={{ total: 3, done: 1, failed: 2, queued: 0, processing: 0 }}
+        summary={{ total: 3, done: 1, failed: 2, queued: 0, processing: 0, cancelled: 0 }}
         noticeCount={1}
         isRunning={false}
         canStart

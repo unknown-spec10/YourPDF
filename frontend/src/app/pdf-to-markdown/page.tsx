@@ -34,7 +34,7 @@ type PdfToMarkdownArgs = {
 
 const submitter = ({ file, pages, include_images, page_separators }: PdfToMarkdownArgs) =>
   submitJob(
-    '/api/pdf-to-markdown',
+    '/api/v1/pdf-to-markdown',
     buildSingleFileFormData(file, { pages, include_images, page_separators }),
   )
 
@@ -240,7 +240,7 @@ export default function PdfToMarkdownPage() {
       onFileAccepted={setFile}
       supportsBatch
       batch={{
-        endpoint: '/api/pdf-to-markdown',
+        endpoint: '/api/v1/pdf-to-markdown',
         buildFormData: (forFile) =>
           buildSingleFileFormData(forFile, {
             pages: pages.trim() || 'all',

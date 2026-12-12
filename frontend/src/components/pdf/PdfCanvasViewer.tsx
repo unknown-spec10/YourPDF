@@ -1,7 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import {
   TextLayer,
   type PDFDocumentProxy,
@@ -9,7 +9,8 @@ import {
   type RenderTask,
 } from 'pdfjs-dist'
 import 'pdfjs-dist/web/pdf_viewer.css'
-import '@/lib/pdfjs'
+import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
+import { createCenteredNormalizedRect } from './CanvasPositionControls'
 import { usePdfDocument } from './usePdfDocument'
 
 export interface NormalizedRect {
@@ -30,6 +31,7 @@ interface PdfCanvasViewerProps {
   onDrawBox?: (pageIndex: number, rect: NormalizedRect) => void
   onTextSelection?: (pageIndex: number, rects: NormalizedRect[]) => void
   onDocumentLoaded?: (pageCount: number) => void
+  registerCommitTextSelection?: (commit: (() => boolean) | null) => void
   className?: string
 }
 
@@ -41,10 +43,43 @@ export interface PdfPageCanvasProps {
   renderOverlay?: PdfCanvasViewerProps['renderOverlay']
   onDrawBox?: PdfCanvasViewerProps['onDrawBox']
   onTextSelection?: PdfCanvasViewerProps['onTextSelection']
+  onRegisterCommitTextSelection?: (pageIndex: number, commit: (() => boolean) | null) => void
 }
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
+}
+
+export function commitCurrentTextSelection(
+  container: HTMLElement | null,
+  pageIndex: number,
+  onTextSelection?: (pageIndex: number, rects: NormalizedRect[]) => void,
+): boolean {
+  if (!container || !onTextSelection) return false
+  const selection = window.getSelection()
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return false
+  const pageRect = container.getBoundingClientRect()
+  if (!pageRect.width || !pageRect.height) return false
+  const rects: NormalizedRect[] = []
+  for (let i = 0; i < selection.rangeCount; i += 1) {
+    const range = selection.getRangeAt(i)
+    const inContainer =
+      !range.commonAncestorContainer ||
+      container.contains(range.commonAncestorContainer) ||
+      (typeof range.intersectsNode === 'function' && range.intersectsNode(container))
+    if (!inContainer) continue
+    for (const clientRect of Array.from(range.getClientRects())) {
+      if (clientRect.width <= 0 || clientRect.height <= 0) continue
+      const x0 = clamp01((clientRect.left - pageRect.left) / pageRect.width)
+      const y0 = clamp01((clientRect.top - pageRect.top) / pageRect.height)
+      const x1 = clamp01((clientRect.right - pageRect.left) / pageRect.width)
+      const y1 = clamp01((clientRect.bottom - pageRect.top) / pageRect.height)
+      if (x1 > x0 && y1 > y0) rects.push({ x0, y0, x1, y1 })
+    }
+  }
+  if (!rects.length) return false
+  onTextSelection(pageIndex, rects)
+  return true
 }
 
 export function PdfPageCanvas({
@@ -55,6 +90,7 @@ export function PdfPageCanvas({
   renderOverlay,
   onDrawBox,
   onTextSelection,
+  onRegisterCommitTextSelection,
 }: PdfPageCanvasProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -97,20 +133,8 @@ export function PdfPageCanvas({
       if (!canvas || !container) return
 
       setSize({ width: viewport.width, height: viewport.height })
-      const outputScale = window.devicePixelRatio || 1
-      canvas.width = Math.floor(viewport.width * outputScale)
-      canvas.height = Math.floor(viewport.height * outputScale)
-      canvas.style.width = `${viewport.width}px`
-      canvas.style.height = `${viewport.height}px`
-      const context = canvas.getContext('2d')
-      if (!context) return
-
-      renderTask = page.render({
-        canvas,
-        canvasContext: context,
-        viewport,
-        transform: outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined,
-      })
+      renderTask = renderPdfPageToCanvas(page, canvas, viewport)
+      if (!renderTask) return
       await renderTask.promise
       if (cancelled) return
 
@@ -127,7 +151,7 @@ export function PdfPageCanvas({
     }
 
     render().catch((error) => {
-      if ((error as { name?: string })?.name !== 'RenderingCancelledException') {
+      if (!isRenderCancelledError(error)) {
         console.error('PDF page render failed', error)
       }
     })
@@ -186,28 +210,38 @@ export function PdfPageCanvas({
     }
     if (rect.x1 - rect.x0 >= 0.004 && rect.y1 - rect.y0 >= 0.004) {
       onDrawBox?.(pageIndex, rect)
+    } else if (rect.x1 - rect.x0 < 0.004 && rect.y1 - rect.y0 < 0.004) {
+      onDrawBox?.(pageIndex, createCenteredNormalizedRect(point.x, point.y))
     }
   }
 
-  const onTextPointerUp = () => {
-    if (mode !== 'select-text' || !onTextSelection) return
-    const selection = window.getSelection()
-    const container = textRef.current
-    if (!selection || selection.isCollapsed || !container || selection.rangeCount === 0) return
-    const pageRect = container.getBoundingClientRect()
-    if (!pageRect.width || !pageRect.height) return
-    const rects: NormalizedRect[] = []
-    for (let i = 0; i < selection.rangeCount; i += 1) {
-      for (const clientRect of Array.from(selection.getRangeAt(i).getClientRects())) {
-        if (clientRect.width <= 0 || clientRect.height <= 0) continue
-        const x0 = clamp01((clientRect.left - pageRect.left) / pageRect.width)
-        const y0 = clamp01((clientRect.top - pageRect.top) / pageRect.height)
-        const x1 = clamp01((clientRect.right - pageRect.left) / pageRect.width)
-        const y1 = clamp01((clientRect.bottom - pageRect.top) / pageRect.height)
-        if (x1 > x0 && y1 > y0) rects.push({ x0, y0, x1, y1 })
-      }
+  const onPointerCancel = () => {
+    drawing.current = null
+    setDraft(null)
+  }
+
+  const commitSelection = useCallback(() => {
+    if (mode !== 'select-text' || !onTextSelection) return false
+    return commitCurrentTextSelection(textRef.current, pageIndex, onTextSelection)
+  }, [mode, onTextSelection, pageIndex])
+
+  useEffect(() => {
+    if (!onRegisterCommitTextSelection) return
+    onRegisterCommitTextSelection(pageIndex, commitSelection)
+    return () => {
+      onRegisterCommitTextSelection(pageIndex, null)
     }
-    if (rects.length) onTextSelection(pageIndex, rects)
+  }, [commitSelection, onRegisterCommitTextSelection, pageIndex])
+
+  const onTextPointerUp = () => {
+    commitSelection()
+  }
+
+  const onTextKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (mode !== 'select-text' || event.key !== 'Enter') return
+    if (commitSelection()) {
+      event.preventDefault()
+    }
   }
 
   return (
@@ -220,17 +254,25 @@ export function PdfPageCanvas({
       <canvas ref={canvasRef} className="absolute inset-0 z-0 h-full w-full" />
       <div
         ref={textRef}
-        className="textLayer absolute inset-0 z-20"
+        tabIndex={mode === 'select-text' ? 0 : undefined}
+        aria-label={
+          mode === 'select-text'
+            ? `Selectable text on page ${pageIndex + 1}. Select text and press Enter to redact.`
+            : undefined
+        }
+        className="textLayer absolute inset-0 z-20 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
         style={{ pointerEvents: mode === 'select-text' ? 'auto' : 'none' }}
         onPointerUp={onTextPointerUp}
+        onKeyDown={onTextKeyDown}
       />
       <div
+        data-testid={`pdf-draw-layer-${pageIndex}`}
         className="absolute inset-0 z-10"
         style={{ pointerEvents: mode === 'draw' ? 'auto' : 'none', cursor: mode === 'draw' ? 'crosshair' : undefined }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
+        onPointerCancel={onPointerCancel}
       />
       <div className="pointer-events-none absolute inset-0 z-30">
         {renderOverlay?.(pageIndex, size.width, size.height)}
@@ -262,9 +304,36 @@ export default function PdfCanvasViewer({
   onDrawBox,
   onTextSelection,
   onDocumentLoaded,
+  registerCommitTextSelection,
   className = '',
 }: PdfCanvasViewerProps) {
   const { doc, pageCount, error, loading } = usePdfDocument(file, onDocumentLoaded)
+  const pageCommittersRef = useRef(new Map<number, () => boolean>())
+
+  const handleRegisterPageCommit = useCallback(
+    (pageIndex: number, commit: (() => boolean) | null) => {
+      if (commit) {
+        pageCommittersRef.current.set(pageIndex, commit)
+      } else {
+        pageCommittersRef.current.delete(pageIndex)
+      }
+    },
+    [],
+  )
+
+  useEffect(() => {
+    if (!registerCommitTextSelection) return
+    registerCommitTextSelection(() => {
+      let committed = false
+      for (const commit of pageCommittersRef.current.values()) {
+        if (commit()) committed = true
+      }
+      return committed
+    })
+    return () => {
+      registerCommitTextSelection(null)
+    }
+  }, [registerCommitTextSelection])
 
   const changeZoom = (delta: number) => {
     onZoomChange?.(Math.max(0.5, Math.min(2.5, Number((zoom + delta).toFixed(2)))))
@@ -317,6 +386,7 @@ export default function PdfCanvasViewer({
             renderOverlay={renderOverlay}
             onDrawBox={onDrawBox}
             onTextSelection={onTextSelection}
+            onRegisterCommitTextSelection={handleRegisterPageCommit}
           />
         ))}
     </div>

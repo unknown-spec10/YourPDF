@@ -45,6 +45,7 @@ export default function BatchWorkspace({
         summary={batchJob.summary}
         noticeCount={noticeCount}
         isRunning={batchJob.isRunning}
+        isZipping={batchJob.isZipping}
         canStart={!submitDisabled}
         disabledReason={
           submitDisabled

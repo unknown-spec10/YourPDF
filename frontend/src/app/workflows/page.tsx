@@ -114,7 +114,7 @@ const submitter = ({ files, steps }: RunArgs) => {
       }),
     ),
   )
-  return submitJob('/api/workflow/run', form)
+  return submitJob('/api/v1/workflow/run', form)
 }
 
 function StepOptions({

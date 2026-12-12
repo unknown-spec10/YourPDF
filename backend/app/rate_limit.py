@@ -129,11 +129,6 @@ def record_failure(key: str) -> None:
                 _failures.popitem(last=False)
 
 
-def record_success(key: str) -> None:
-    with _failures_lock:
-        _failures.pop(key, None)
-
-
 def reset() -> None:
     """Test hook: clear every window."""
     with _failures_lock:

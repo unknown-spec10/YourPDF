@@ -129,7 +129,7 @@ function getPresetPixelRect(preset: PresetId, dims: Dimensions): PixelRect {
 }
 
 const cropImageSubmitter = ({ file, x, y, width, height }: CropImageArgs) =>
-  submitJob('/api/image/crop', buildSingleFileFormData(file, { x, y, width, height }))
+  submitJob('/api/v1/image/crop', buildSingleFileFormData(file, { x, y, width, height }))
 
 export default function CropImagePage() {
   const [file, setFile] = useState<File | null>(null)

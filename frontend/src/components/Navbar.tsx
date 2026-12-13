@@ -7,6 +7,7 @@ import { usePathname } from 'next/navigation'
 import { Sun, Moon, Menu, X, ShieldCheck, ArrowLeftRight, ChevronDown } from 'lucide-react'
 import { useAppStore } from '@/lib/store'
 import { IAP_ENABLED, buildSwitchAccountHref } from '@/lib/iap'
+import { KNOWN_TOOL_ROUTE_SET } from '@/lib/toolRoutes'
 import type { SuiteId } from './NavbarToolsMenu'
 
 const DesktopToolsMenu = dynamic(
@@ -164,7 +165,7 @@ export default function Navbar() {
   const isWorkflowsActive = normalizedPathname === '/workflows'
   const isHowItWorksActive = normalizedPathname === '/how-it-works'
   const isToolsActive =
-    normalizedPathname !== '/' && !isWorkflowsActive && !isHowItWorksActive
+    normalizedPathname === '/tools' || KNOWN_TOOL_ROUTE_SET.has(normalizedPathname)
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-border/70 bg-background/80 backdrop-blur-xl">
@@ -191,31 +192,19 @@ export default function Navbar() {
         {/* Navigation (Desktop) */}
         <nav className="hidden items-center gap-1 text-sm font-medium md:flex" aria-label="Primary">
           <div className="relative flex items-center" ref={toolsMenuRef}>
-            <Link
-              href="/tools"
-              onClick={() => setIsToolsMenuOpen(false)}
-              aria-current={normalizedPathname === '/tools' ? 'page' : undefined}
-              className={`rounded-l-md py-2 pr-1.5 pl-3 transition-colors duration-150 ${
-                isToolsActive || isToolsMenuOpen
-                  ? 'text-foreground'
-                  : 'text-muted hover:text-foreground'
-              }`}
-            >
-              Tools
-            </Link>
             <button
               ref={toolsButtonRef}
               type="button"
               onClick={() => setIsToolsMenuOpen((open) => !open)}
-              aria-label="Toggle tools menu"
               aria-expanded={isToolsMenuOpen}
               aria-controls={isToolsMenuOpen ? 'desktop-tools-menu' : undefined}
-              className={`inline-flex items-center justify-center rounded-r-md py-2 pr-2.5 pl-1 transition-colors duration-150 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-2 transition-colors duration-150 cursor-pointer ${
                 isToolsActive || isToolsMenuOpen
                   ? 'text-foreground'
                   : 'text-muted hover:text-foreground'
               }`}
             >
+              <span>Tools</span>
               <ChevronDown
                 className={`h-3.5 w-3.5 transition-transform duration-150 ${
                   isToolsMenuOpen ? 'rotate-180 text-foreground' : 'text-muted'

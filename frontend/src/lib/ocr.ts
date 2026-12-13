@@ -55,10 +55,26 @@ export const OCR_LANGUAGE_LABELS: Record<string, string> = Object.fromEntries(
   DEFAULT_OCR_LANGUAGES.map(({ code, label }) => [code, label]),
 )
 
-export const OCR_MODE_OPTIONS: ReadonlyArray<{ value: OcrMode; label: string }> = [
-  { value: 'skip', label: 'Skip text' },
-  { value: 'force', label: 'Force OCR' },
-  { value: 'redo', label: 'Redo OCR' },
+export const OCR_MODE_OPTIONS: ReadonlyArray<{
+  value: OcrMode
+  label: string
+  description: string
+}> = [
+  {
+    value: 'skip',
+    label: 'Skip text',
+    description: 'Only recognize pages that do not already have selectable text.',
+  },
+  {
+    value: 'force',
+    label: 'Force OCR',
+    description: 'Run text recognition on every page, even if selectable text already exists.',
+  },
+  {
+    value: 'redo',
+    label: 'Redo OCR',
+    description: 'Replace an existing text layer with fresh text recognition.',
+  },
 ]
 
 export const OCR_OUTPUT_FORMAT_OPTIONS: ReadonlyArray<{

@@ -12,13 +12,14 @@ import { useDragReorder } from '@/hooks/useDragReorder'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrlMap } from '@/hooks/useObjectUrlMap'
 import { moveAt, swapAt, useOrderedList } from '@/hooks/useOrderedList'
-import { pdfPageCount, submitJob, buildMultiFileFormData } from '@/lib/api'
+import { submitJob, buildMultiFileFormData } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { parsePageSpec } from '@/lib/pageRanges'
 import { formatBytes, formatPages } from '@/lib/format'
 import { MAX_MERGE_PLAN_BLOCKS, MAX_MERGE_PLAN_PAGES } from '@/lib/limits'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
+import { usePdfPageCounts } from '@/components/pdf/usePdfDocument'
 import { PREVIEW_TILE_LIMIT, PreviewOverflowTile } from '@/components/tool/PreviewPane'
 import {
   PREVIEW_ZOOM_OVERLAY_CLASS,
@@ -71,13 +72,23 @@ export default function MergePage() {
   } = useOrderedList<File>()
   const [mode, setMode] = useState<MergeMode>('simple')
   const [addBookmarks, setAddBookmarks] = useState(false)
+  const [hasEditedPlan, setHasEditedPlan] = useState(false)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [focusedBlockInputId, setFocusedBlockInputId] = useState<string | null>(null)
   const fileKeys = useMemo(() => fileEntries.map((entry) => entry.key), [fileEntries])
   // URLs follow the file list by key; the hook revokes a departed file's URL and everything
   // on unmount, so no page-local revoke bookkeeping is needed.
   const fileUrls = useObjectUrlMap(files, (_, index) => fileEntries[index]?.key ?? String(index))
-  const [pageCounts, setPageCounts] = useState<Record<string, number>>({})
+  const pageCountEntries = useMemo(
+    () =>
+      fileEntries.map(({ key, item }) => ({
+        key,
+        url: fileUrls[key],
+        file: item,
+      })),
+    [fileEntries, fileUrls],
+  )
+  const pageCounts = usePdfPageCounts(pageCountEntries)
   const [blocks, setBlocks] = useState<SequenceBlock[]>([])
   // "Interleave pages" emits one block per page of every file, and the API refuses a plan above
   // MAX_MERGE_PLAN_BLOCKS blocks, so the preset says why instead of building one it cannot send.
@@ -87,24 +98,6 @@ export default function MergePage() {
   const [addFileKey, setAddFileKey] = useState<string>('')
   const [zoom, setZoom] = useState<ZoomTarget | null>(null)
   const blockCounter = useRef(0)
-  const countControllersRef = useRef<Map<string, AbortController>>(new Map())
-
-  const abortPageCount = (key: string) => {
-    const controller = countControllersRef.current.get(key)
-    if (controller) {
-      controller.abort()
-      countControllersRef.current.delete(key)
-    }
-  }
-
-  const abortAllPageCounts = () => {
-    for (const controller of countControllersRef.current.values()) {
-      controller.abort()
-    }
-    countControllersRef.current.clear()
-  }
-
-  useEffect(() => () => abortAllPageCounts(), [])
 
   const {
     isSubmitting,
@@ -116,20 +109,6 @@ export default function MergePage() {
     downloadUrl,
     fileName,
   } = useFileJob<MergeArgs>(mergeSubmitter)
-
-  const fetchPageCount = (file: File, key: string) => {
-    abortPageCount(key)
-    const controller = new AbortController()
-    countControllersRef.current.set(key, controller)
-    void pdfPageCount(file, controller.signal).then((count) => {
-      if (countControllersRef.current.get(key) === controller) {
-        countControllersRef.current.delete(key)
-      }
-      if (!controller.signal.aborted && count !== null) {
-        setPageCounts((prev) => (prev[key] !== undefined ? prev : { ...prev, [key]: count }))
-      }
-    })
-  }
 
   // Keep the "add block" selector pointed at a live file.
   useEffect(() => {
@@ -150,51 +129,51 @@ export default function MergePage() {
     const added = appendFiles(next)
     if (added.length === 0) return
     setBlocks((prev) => [...prev, ...added.map(({ key }) => makeBlock(key, 'all'))])
-    added.forEach(({ key, item }) => fetchPageCount(item, key))
   }
 
   const handleRemove = (index: number) => {
     const key = fileEntries[index]?.key
     removeFile(index)
+    setHasEditedPlan(true)
     if (key !== undefined) {
-      abortPageCount(key)
       setBlocks((prev) => prev.filter((b) => b.fileKey !== key))
-      setPageCounts((prev) => {
-        if (!(key in prev)) return prev
-        const copy = { ...prev }
-        delete copy[key]
-        return copy
-      })
     }
   }
 
   const handleAddBlock = () => {
     const key = addFileKey || fileKeys[0]
     if (!key) return
+    setHasEditedPlan(true)
     setBlocks((prev) => [...prev, makeBlock(key, 'all')])
   }
 
   const handleBlockPagesChange = (id: string, pages: string) => {
+    setHasEditedPlan(true)
     setBlocks((prev) => prev.map((b) => (b.id === id ? { ...b, pages } : b)))
   }
 
   const handleBlockMoveUp = (index: number) => {
+    setHasEditedPlan(true)
     setBlocks((prev) => swapAt(prev, index, index - 1))
   }
 
   const handleBlockMoveDown = (index: number) => {
+    setHasEditedPlan(true)
     setBlocks((prev) => swapAt(prev, index, index + 1))
   }
 
   const handleBlockMove = useCallback((fromIndex: number, toIndex: number) => {
+    setHasEditedPlan(true)
     setBlocks((prev) => moveAt(prev, fromIndex, toIndex))
   }, [])
 
   const handleSortFilesAsc = useCallback(() => {
+    setHasEditedPlan(true)
     sortFilesBy((a, b) => compareFileNames(a.name, b.name))
   }, [sortFilesBy])
 
   const handleSortFilesDesc = useCallback(() => {
+    setHasEditedPlan(true)
     sortFilesBy((a, b) => compareFileNames(b.name, a.name))
   }, [sortFilesBy])
 
@@ -224,12 +203,20 @@ export default function MergePage() {
     })
   }, [fileNameByKey])
 
+  const handleFileMove = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      setHasEditedPlan(true)
+      moveFile(fromIndex, toIndex)
+    },
+    [moveFile],
+  )
+
   const {
     dragIndex: fileDragIndex,
     dragOverIndex: fileDragOverIndex,
     handleDragEnd: resetFileDrag,
     getItemProps: getFileDragProps,
-  } = useDragReorder(moveFile)
+  } = useDragReorder(handleFileMove)
 
   const canStartBlockDrag = useCallback(
     (index: number, event: DragEvent<HTMLElement>) => {
@@ -253,6 +240,7 @@ export default function MergePage() {
   } = useDragReorder(handleBlockMove, { canDragStart: canStartBlockDrag })
 
   const handleBlockRemove = (id: string) => {
+    setHasEditedPlan(true)
     const target = blocks.find((b) => b.id === id)
     if (!target) {
       setBlocks((prev) => prev.filter((b) => b.id !== id))
@@ -266,13 +254,6 @@ export default function MergePage() {
     if (!stillUsed) {
       const key = target.fileKey
       removeFileByKey(key)
-      abortPageCount(key)
-      setPageCounts((prev) => {
-        if (!(key in prev)) return prev
-        const copy = { ...prev }
-        delete copy[key]
-        return copy
-      })
     }
   }
 
@@ -389,13 +370,12 @@ export default function MergePage() {
   }
 
   const handleReset = () => {
-    abortAllPageCounts()
-    // Clearing the file list is enough: the URL map follows it and revokes the rest.
+    // Clearing the file list is enough: the URL map and page-count hook follow it and clean up.
     resetFiles()
-    setPageCounts({})
     setBlocks([])
     setAddFileKey('')
     setAddBookmarks(false)
+    setHasEditedPlan(false)
     resetFileDrag()
     resetBlockDrag()
     setFocusedBlockInputId(null)
@@ -476,6 +456,7 @@ export default function MergePage() {
         onFilesAccepted={handleFilesAccepted}
         onReset={handleReset}
         onRetry={reset}
+        hasUnsavedChanges={hasEditedPlan || mode === 'custom' || addBookmarks}
         fileMeta={`${files.length} PDF${files.length === 1 ? '' : 's'} · ${
           mode === 'custom' ? `${formatPages(totalOutputPages)} planned` : 'whole files'
         }`}
@@ -751,8 +732,14 @@ export default function MergePage() {
                               <ReorderControls
                                 index={index}
                                 count={fileEntries.length}
-                                onMoveUp={() => moveFileUp(index)}
-                                onMoveDown={() => moveFileDown(index)}
+                                onMoveUp={() => {
+                                  moveFileUp(index)
+                                  setHasEditedPlan(true)
+                                }}
+                                onMoveDown={() => {
+                                  moveFileDown(index)
+                                  setHasEditedPlan(true)
+                                }}
                                 onRemove={() => handleRemove(index)}
                                 moveUpLabel={`Move ${file.name} up`}
                                 moveDownLabel={`Move ${file.name} down`}

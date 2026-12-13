@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
+import { fetchServerPdfPageCount } from '@/lib/api'
 import { loadPdfjs, type PdfjsModule } from '@/lib/pdfjs'
 
 /**
@@ -232,6 +233,255 @@ export function usePdfDocument(
   }, [source])
 
   return { doc, pageCount, error, loading }
+}
+
+export interface PdfPageCountState {
+  pageCount: number | null
+  loading: boolean
+  error: string | null
+}
+
+function normalizePageCount(numPages: unknown): number | null {
+  const count = Number(numPages)
+  return Number.isFinite(count) && count > 0 ? count : null
+}
+
+/**
+ * Read a PDF's page count through the shared ref-counted document cache.
+ *
+ * Passing the same object URL key used by `PdfFirstPage` / `PdfPagePreview` ensures `pdfjs-dist`
+ * parses the file once into `urlCache` instead of once for counting and once for rendering.
+ * When local parsing fails (e.g. encrypted or malformed PDF), falls back once to
+ * `/api/v1/pdf-info` via `fetchServerPdfPageCount` and aborts the request on change or unmount.
+ */
+export function usePdfPageCount(
+  source: PdfSource,
+  fallbackFile?: File | Blob | null,
+): PdfPageCountState {
+  const [pageCount, setPageCount] = useState<number | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const fallbackFileRef = useRef(fallbackFile)
+
+  // Synced in a preceding effect so a 1-render lag in `useObjectUrl(file)` during file
+  // replacement does not re-acquire the outgoing revoked URL before `source` updates.
+  useEffect(() => {
+    fallbackFileRef.current = fallbackFile
+  })
+
+  useEffect(() => {
+    if (!source) {
+      setPageCount(null)
+      setLoading(false)
+      setError(null)
+      return
+    }
+
+    let cancelled = false
+    const fallbackController = new AbortController()
+    const entry = acquireDocument(source)
+
+    const resolveFallback = (message: string) => {
+      const targetFile = fallbackFileRef.current ?? (source instanceof Blob ? source : null)
+      if (!targetFile) {
+        setPageCount(null)
+        setError(message)
+        setLoading(false)
+        return
+      }
+      void fetchServerPdfPageCount(targetFile, fallbackController.signal).then((count) => {
+        if (cancelled || fallbackController.signal.aborted) return
+        if (count !== null) {
+          setPageCount(count)
+          setError(null)
+        } else {
+          setPageCount(null)
+          setError(message)
+        }
+        setLoading(false)
+      })
+    }
+
+    if (entry.doc) {
+      const count = normalizePageCount(entry.doc.numPages)
+      if (count !== null) {
+        setPageCount(count)
+        setError(null)
+        setLoading(false)
+      } else {
+        setPageCount(null)
+        setError(null)
+        setLoading(true)
+        resolveFallback('Could not open this PDF.')
+      }
+    } else {
+      setPageCount(null)
+      setError(null)
+      setLoading(true)
+
+      entry.promise.then(
+        (loaded) => {
+          if (cancelled) return
+          const count = normalizePageCount(loaded?.numPages)
+          if (count !== null) {
+            setPageCount(count)
+            setError(null)
+            setLoading(false)
+          } else {
+            resolveFallback('Could not open this PDF.')
+          }
+        },
+        (reason) => {
+          if (cancelled) return
+          const message = (reason as Error)?.message || 'Could not open this PDF.'
+          resolveFallback(message)
+        },
+      )
+    }
+
+    return () => {
+      cancelled = true
+      fallbackController.abort()
+      releaseDocument(entry)
+    }
+  }, [source])
+
+  return { pageCount, loading, error }
+}
+
+export interface PdfPageCountEntry {
+  key: string
+  url: string | null | undefined
+  file: File | Blob
+}
+
+interface ActivePageCountRecord {
+  url: string
+  cacheEntry: CacheEntry
+  fallbackController: AbortController
+  cancelled: boolean
+}
+
+/**
+ * Shared ref-counted page-count hook for multi-file workspaces (e.g. `/merge`).
+ *
+ * Each `{ key, url, file }` entry acquires one `urlCache` subscription keyed by `url` so page
+ * counting and `PdfPagePreview` tiles share a single `PDFDocumentProxy` per file. Reordering
+ * entries keeps surviving subscriptions alive without re-parsing; removing an entry or unmounting
+ * releases the cached document and aborts any in-flight `/api/v1/pdf-info` fallback.
+ */
+export function usePdfPageCounts(
+  entries: ReadonlyArray<PdfPageCountEntry>,
+): Record<string, number> {
+  const activeRef = useRef<Map<string, ActivePageCountRecord>>(new Map())
+  const [counts, setCounts] = useState<Record<string, number>>({})
+
+  useEffect(() => {
+    const active = activeRef.current
+    const desiredByKey = new Map<string, { url: string; file: File | Blob }>()
+    for (const entry of entries) {
+      if (entry.url) {
+        desiredByKey.set(entry.key, { url: entry.url, file: entry.file })
+      }
+    }
+
+    const removedKeys: string[] = []
+    for (const [key, record] of Array.from(active.entries())) {
+      const desired = desiredByKey.get(key)
+      if (!desired || desired.url !== record.url) {
+        record.cancelled = true
+        record.fallbackController.abort()
+        releaseDocument(record.cacheEntry)
+        active.delete(key)
+        removedKeys.push(key)
+      }
+    }
+
+    const immediateCounts: Record<string, number> = {}
+    let hasImmediateCounts = false
+
+    for (const [key, { url, file }] of desiredByKey.entries()) {
+      if (active.has(key)) continue
+      const cacheEntry = acquireDocument(url)
+      const record: ActivePageCountRecord = {
+        url,
+        cacheEntry,
+        fallbackController: new AbortController(),
+        cancelled: false,
+      }
+      active.set(key, record)
+
+      const runFallback = () => {
+        void fetchServerPdfPageCount(file, record.fallbackController.signal).then((count) => {
+          if (record.cancelled || record.fallbackController.signal.aborted) return
+          if (count !== null) {
+            setCounts((prev) => (prev[key] === count ? prev : { ...prev, [key]: count }))
+          }
+        })
+      }
+
+      if (cacheEntry.doc) {
+        const count = normalizePageCount(cacheEntry.doc.numPages)
+        if (count !== null) {
+          immediateCounts[key] = count
+          hasImmediateCounts = true
+        } else {
+          runFallback()
+        }
+      } else {
+        cacheEntry.promise.then(
+          (loaded) => {
+            if (record.cancelled) return
+            const count = normalizePageCount(loaded?.numPages)
+            if (count !== null) {
+              setCounts((prev) => (prev[key] === count ? prev : { ...prev, [key]: count }))
+            } else {
+              runFallback()
+            }
+          },
+          () => {
+            if (record.cancelled) return
+            runFallback()
+          },
+        )
+      }
+    }
+
+    if (removedKeys.length > 0 || hasImmediateCounts) {
+      setCounts((prev) => {
+        let next = prev
+        for (const key of removedKeys) {
+          if (key in next) {
+            if (next === prev) next = { ...prev }
+            delete next[key]
+          }
+        }
+        if (hasImmediateCounts) {
+          for (const [key, count] of Object.entries(immediateCounts)) {
+            if (next[key] !== count) {
+              if (next === prev) next = { ...prev }
+              next[key] = count
+            }
+          }
+        }
+        return next
+      })
+    }
+  }, [entries])
+
+  useEffect(() => {
+    const active = activeRef.current
+    return () => {
+      for (const record of active.values()) {
+        record.cancelled = true
+        record.fallbackController.abort()
+        releaseDocument(record.cacheEntry)
+      }
+      active.clear()
+    }
+  }, [])
+
+  return counts
 }
 
 export interface CachedPdfDocument {

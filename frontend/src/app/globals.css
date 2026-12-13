@@ -14,6 +14,7 @@
  */
 
 :root {
+  color-scheme: light;
   /* Chrome heights, named once. Four files used to hard-code `4rem`, `6rem`, `13.5rem`
      and `5rem` for the same frame, so a header tweak silently clipped a preview. */
   --navbar-h: 4rem;
@@ -67,11 +68,14 @@
 
   --accent-rgb: 159, 69, 32;
 
-  /* Semantic tints for the tool directory: three muted families so 16 identical cards become
-     scannable without shouting. Organise = terracotta, Convert = sage, Security = plum. */
+  /* Semantic tints for the tool directory: four muted families so cards become
+     scannable without shouting. Organize = amber, Optimize = slate blue, Convert = sage, Security = plum. */
   --tint-organize: #8a6a1f;
   --tint-organize-bg: color-mix(in srgb, #8a6a1f 11%, var(--surface));
   --tint-organize-border: color-mix(in srgb, #8a6a1f 24%, var(--border));
+  --tint-optimize: #2f5f7a;
+  --tint-optimize-bg: color-mix(in srgb, #2f5f7a 11%, var(--surface));
+  --tint-optimize-border: color-mix(in srgb, #2f5f7a 24%, var(--border));
   --tint-convert: #3d6753;
   --tint-convert-bg: color-mix(in srgb, #4a7c62 11%, var(--surface));
   --tint-convert-border: color-mix(in srgb, #4a7c62 22%, var(--border));
@@ -93,6 +97,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --background: #161614;
   --foreground: #f3f0e8;
   --surface: #1f1e1c;
@@ -132,6 +137,9 @@
   --tint-organize: #d9a94e;
   --tint-organize-bg: color-mix(in srgb, #d9a94e 14%, var(--surface));
   --tint-organize-border: color-mix(in srgb, #d9a94e 28%, var(--border));
+  --tint-optimize: #7eb6d9;
+  --tint-optimize-bg: color-mix(in srgb, #7eb6d9 14%, var(--surface));
+  --tint-optimize-border: color-mix(in srgb, #7eb6d9 26%, var(--border));
   --tint-convert: #8fc0a4;
   --tint-convert-bg: color-mix(in srgb, #8fc0a4 14%, var(--surface));
   --tint-convert-border: color-mix(in srgb, #8fc0a4 26%, var(--border));
@@ -609,6 +617,11 @@ progress.spinner:indeterminate::-moz-progress-bar {
   color: var(--tint-organize);
   background-color: var(--tint-organize-bg);
   border-color: var(--tint-organize-border);
+}
+.tone-optimize {
+  color: var(--tint-optimize);
+  background-color: var(--tint-optimize-bg);
+  border-color: var(--tint-optimize-border);
 }
 .tone-convert {
   color: var(--tint-convert);

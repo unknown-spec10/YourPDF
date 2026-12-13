@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Image as ImageIcon } from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
 import ImageConversionSettings, {
@@ -10,10 +10,11 @@ import ImageConversionSettings, {
 } from '@/components/tool/ImageConversionSettings'
 import ImageResultGallery from '@/components/tool/ImageResultGallery'
 import { useFileJob } from '@/hooks/useFileJob'
-import { pdfPageCount, submitJob, buildSingleFileFormData } from '@/lib/api'
+import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { BATCH_CONCURRENCY, MAX_RENDER_PAGES } from '@/lib/limits'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
+import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { formatPages } from '@/lib/format'
 
@@ -47,10 +48,10 @@ export default function PdfToImagesPage() {
   const [dpi, setDpi] = useState<number>(150)
   // Sent to the API as the page spec ("all", "1-3, 5").
   const [pages, setPages] = useState<string>('all')
-  const [pageCount, setPageCount] = useState<number | null>(null)
-  const [countingPages, setCountingPages] = useState(false)
 
   const fileUrl = useObjectUrl(file)
+  const { pageCount, loading: hookCountingPages } = usePdfPageCount(fileUrl, file)
+  const countingPages = Boolean(file) && (!fileUrl || hookCountingPages)
 
   const job = useFileJob<PdfToImagesArgs>(pdfToImagesSubmitter)
 
@@ -66,28 +67,6 @@ export default function PdfToImagesPage() {
     })
   }
 
-  // Page count is read locally with pdfjs-dist (falling back to /api/v1/pdf-info only on error).
-  useEffect(() => {
-    if (!file) {
-      setPageCount(null)
-      setCountingPages(false)
-      return
-    }
-    const controller = new AbortController()
-    setPageCount(null)
-    setCountingPages(true)
-    void pdfPageCount(file, controller.signal)
-      .then((count) => {
-        if (!controller.signal.aborted && count !== null) setPageCount(count)
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setCountingPages(false)
-      })
-    return () => {
-      controller.abort()
-    }
-  }, [file])
-
   const overBudget =
     mode === 'pages' &&
     pages.trim().toLowerCase() === 'all' &&
@@ -97,7 +76,6 @@ export default function PdfToImagesPage() {
   const handleReset = () => {
     setFile(null)
     setPages('all')
-    setPageCount(null)
     job.reset()
   }
 

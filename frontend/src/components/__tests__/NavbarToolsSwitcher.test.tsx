@@ -1,39 +1,43 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const pathnameState = vi.hoisted(() => ({ current: '/' }))
+const navigationState = vi.hoisted(() => ({
+  pathname: '/',
+  push: vi.fn(),
+}))
 
 vi.mock('next/navigation', () => ({
-  usePathname: () => pathnameState.current,
+  usePathname: () => navigationState.pathname,
+  useRouter: () => ({ push: navigationState.push }),
 }))
 
 import Navbar from '../Navbar'
 
 describe('Navbar tool switcher', () => {
   beforeEach(() => {
-    pathnameState.current = '/'
+    navigationState.pathname = '/'
+    navigationState.push.mockReset()
     localStorage.clear()
   })
 
-  it('keeps /tools directly reachable via link alongside a disclosure toggle without aria-haspopup', () => {
+  it('renders a single unified Tools disclosure button without aria-haspopup or split link', () => {
     render(<Navbar />)
 
-    const toolsLink = screen.getByRole('link', { name: /^Tools$/i })
-    expect(toolsLink).toHaveAttribute('href', '/tools')
+    expect(screen.queryByRole('link', { name: /^Tools$/i })).toBeNull()
 
-    const toolsToggle = screen.getByRole('button', { name: /Toggle tools menu/i })
-    expect(toolsToggle).toHaveAttribute('aria-expanded', 'false')
-    expect(toolsToggle).not.toHaveAttribute('aria-haspopup')
-    expect(toolsToggle).not.toHaveAttribute('aria-controls')
+    const toolsButton = screen.getByRole('button', { name: /^Tools$/i })
+    expect(toolsButton).toHaveAttribute('aria-expanded', 'false')
+    expect(toolsButton).not.toHaveAttribute('aria-haspopup')
+    expect(toolsButton).not.toHaveAttribute('aria-controls')
   })
 
-  it('lazy-loads the desktop Tools menu with All tools and grouped suites, and closes on tool click', async () => {
+  it('lazy-loads the desktop Tools menu with live search, All tools, grouped suites, and excludes Custom Workflows', async () => {
     render(<Navbar />)
 
-    const toolsToggle = screen.getByRole('button', { name: /Toggle tools menu/i })
-    fireEvent.click(toolsToggle)
-    expect(toolsToggle).toHaveAttribute('aria-expanded', 'true')
-    expect(toolsToggle).toHaveAttribute('aria-controls', 'desktop-tools-menu')
+    const toolsButton = screen.getByRole('button', { name: /^Tools$/i })
+    fireEvent.click(toolsButton)
+    expect(toolsButton).toHaveAttribute('aria-expanded', 'true')
+    expect(toolsButton).toHaveAttribute('aria-controls', 'desktop-tools-menu')
 
     const allToolsLink = await screen.findByRole('link', { name: /All tools/i })
     expect(allToolsLink).toHaveAttribute('href', '/tools')
@@ -45,54 +49,86 @@ describe('Navbar tool switcher', () => {
     expect(mergeLink).toHaveAttribute('href', '/merge')
     expect(cropLink).toHaveAttribute('href', '/crop-image')
     expect(pptLink).toHaveAttribute('href', '/pptx-to-pdf')
+    expect(screen.queryByRole('link', { name: /Custom Workflows/i })).toBeNull()
 
     fireEvent.click(cropLink)
-    expect(toolsToggle).toHaveAttribute('aria-expanded', 'false')
-    expect(toolsToggle).not.toHaveAttribute('aria-controls')
+    expect(toolsButton).toHaveAttribute('aria-expanded', 'false')
+    expect(toolsButton).not.toHaveAttribute('aria-controls')
   })
 
-  it('closes the desktop Tools menu on Escape and restores focus to the trigger button', async () => {
+  it('filters desktop Tools menu live across all three suites and navigates on Enter', async () => {
     render(<Navbar />)
 
-    const toolsToggle = screen.getByRole('button', { name: /Toggle tools menu/i })
-    fireEvent.click(toolsToggle)
-    expect(toolsToggle).toHaveAttribute('aria-expanded', 'true')
+    const toolsButton = screen.getByRole('button', { name: /^Tools$/i })
+    fireEvent.click(toolsButton)
 
+    const searchInput = await screen.findByRole('searchbox', { name: 'Search tools' })
+    expect(document.activeElement).toBe(searchInput)
+
+    fireEvent.change(searchInput, { target: { value: 'word' } })
+    expect(screen.getByRole('status')).toHaveTextContent(/matching “word”/i)
+    expect(screen.getByRole('link', { name: /PDF to Word/i })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Word to PDF/i })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Crop Image/i })).toBeNull()
+
+    fireEvent.keyDown(searchInput, { key: 'Enter' })
+    expect(navigationState.push).toHaveBeenCalledWith('/pdf-to-docx')
+    expect(toolsButton).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('closes the desktop Tools menu on Escape from search input or links and restores focus to the unified Tools button', async () => {
+    render(<Navbar />)
+
+    const toolsButton = screen.getByRole('button', { name: /^Tools$/i })
+    fireEvent.click(toolsButton)
+    expect(toolsButton).toHaveAttribute('aria-expanded', 'true')
+
+    const searchInput = await screen.findByRole('searchbox', { name: 'Search tools' })
+    fireEvent.change(searchInput, { target: { value: 'compress' } })
+    fireEvent.keyDown(searchInput, { key: 'Escape' })
+    expect(toolsButton).toHaveAttribute('aria-expanded', 'false')
+    expect(document.activeElement).toBe(toolsButton)
+
+    fireEvent.click(toolsButton)
     const cropLink = await screen.findByRole('link', { name: 'Crop Image' })
     cropLink.focus()
     expect(document.activeElement).toBe(cropLink)
 
     fireEvent.keyDown(document, { key: 'Escape' })
-    expect(toolsToggle).toHaveAttribute('aria-expanded', 'false')
-    expect(document.activeElement).toBe(toolsToggle)
+    expect(toolsButton).toHaveAttribute('aria-expanded', 'false')
+    expect(document.activeElement).toBe(toolsButton)
   })
 
   it('closes the desktop Tools menu on outside click and on pathname change', async () => {
     const { rerender } = render(<Navbar />)
 
-    const toolsToggle = screen.getByRole('button', { name: /Toggle tools menu/i })
-    fireEvent.click(toolsToggle)
+    const toolsButton = screen.getByRole('button', { name: /^Tools$/i })
+    fireEvent.click(toolsButton)
     await screen.findByRole('link', { name: 'Merge PDF' })
-    expect(toolsToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(toolsButton).toHaveAttribute('aria-expanded', 'true')
 
     fireEvent.mouseDown(document.body)
-    expect(toolsToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toolsButton).toHaveAttribute('aria-expanded', 'false')
 
-    fireEvent.click(toolsToggle)
-    expect(toolsToggle).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(toolsButton)
+    expect(toolsButton).toHaveAttribute('aria-expanded', 'true')
 
-    pathnameState.current = '/crop-image'
+    navigationState.pathname = '/crop-image'
     rerender(<Navbar />)
-    expect(toolsToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toolsButton).toHaveAttribute('aria-expanded', 'false')
   })
 
-  it('expands suite links inside the mobile navigation panel with non-dangling aria-controls', async () => {
+  it('expands suite links inside the mobile navigation panel without duplicating Custom Workflows', async () => {
     render(<Navbar />)
 
     const mobileToggle = screen.getByRole('button', { name: /Toggle mobile menu/i })
     fireEvent.click(mobileToggle)
 
-    const imageSuiteToggle = await screen.findByRole('button', { name: /Image tools/i })
+    const pdfSuiteToggle = await screen.findByRole('button', { name: /PDF tools/i })
+    fireEvent.click(pdfSuiteToggle)
+    expect(screen.queryByRole('link', { name: /Custom Workflows/i })).toBeNull()
+
+    const imageSuiteToggle = screen.getByRole('button', { name: /Image tools/i })
     expect(imageSuiteToggle).toHaveAttribute('aria-expanded', 'false')
     expect(imageSuiteToggle).not.toHaveAttribute('aria-controls')
 
@@ -103,14 +139,33 @@ describe('Navbar tool switcher', () => {
   })
 
   it('keeps the Workflows top-level link reachable and marks it active on /workflows', () => {
-    pathnameState.current = '/workflows'
+    navigationState.pathname = '/workflows'
     render(<Navbar />)
 
     const workflowsLink = screen.getByRole('link', { name: /^Workflows$/i })
     expect(workflowsLink).toHaveAttribute('href', '/workflows')
     expect(workflowsLink).toHaveAttribute('aria-current', 'page')
 
-    const toolsLink = screen.getByRole('link', { name: /^Tools$/i })
-    expect(toolsLink).not.toHaveAttribute('aria-current')
+    const toolsButton = screen.getByRole('button', { name: /^Tools$/i })
+    expect(toolsButton).toHaveClass('text-muted')
+  })
+
+  it('highlights Tools only on /tools and known tool routes, not on unknown 404 routes', () => {
+    navigationState.pathname = '/does-not-exist-404'
+    const { rerender } = render(<Navbar />)
+
+    const toolsButton = screen.getByRole('button', { name: /^Tools$/i })
+    expect(toolsButton).toHaveClass('text-muted')
+    expect(toolsButton.parentElement?.querySelector('.bg-accent')).toBeNull()
+
+    navigationState.pathname = '/tools'
+    rerender(<Navbar />)
+    expect(toolsButton).toHaveClass('text-foreground')
+    expect(toolsButton.parentElement?.querySelector('.bg-accent')).not.toBeNull()
+
+    navigationState.pathname = '/compress'
+    rerender(<Navbar />)
+    expect(toolsButton).toHaveClass('text-foreground')
+    expect(toolsButton.parentElement?.querySelector('.bg-accent')).not.toBeNull()
   })
 })

@@ -1,11 +1,12 @@
 import type { ComponentType } from 'react'
 import {
+  AlignLeft,
   Crop,
   Eye,
-  File,
   FileCode2,
   FileImage,
-  FileSpreadsheet,
+  FileOutput,
+  FilePlus2,
   FileText,
   GitCompareArrows,
   Globe,
@@ -16,10 +17,14 @@ import {
   Layers,
   Lock,
   Maximize,
+  Minimize2,
   PenLine,
+  Presentation,
   RefreshCw,
   RotateCw,
   Scissors,
+  ScrollText,
+  Shrink,
   Type,
   Unlock,
   Workflow,
@@ -27,7 +32,7 @@ import {
 
 export type ToolSuite = 'pdf' | 'image' | 'office'
 
-export type ToolTone = 'organize' | 'convert' | 'security'
+export type ToolTone = 'organize' | 'optimize' | 'convert' | 'security'
 
 export type InputCategory = 'pdf' | 'image' | 'docx' | 'pptx'
 
@@ -41,6 +46,7 @@ export const SUITE_LABELS: Record<ToolSuite, string> = {
 
 export const TONE_SECTIONS: readonly { tone: ToolTone; label: string }[] = [
   { tone: 'organize', label: 'Organize' },
+  { tone: 'optimize', label: 'Optimize' },
   { tone: 'convert', label: 'Convert' },
   { tone: 'security', label: 'Security' },
 ]
@@ -95,6 +101,23 @@ export interface HomepageSuite {
   featuredTools: Tool[]
 }
 
+/**
+ * Top-level Workflows page metadata kept for post-result chaining and unlock return handoff
+ * without duplicating Custom Workflows inside navigation tool grids or menus.
+ */
+const WORKFLOWS_CHAIN_TOOL: Tool = {
+  name: 'Custom Workflows',
+  description: 'Chain several PDF steps once, then run the whole recipe on a fresh file.',
+  href: '/workflows',
+  suite: 'pdf',
+  tone: 'organize',
+  keywords: ['pipeline', 'chain', 'recipe', 'automate', 'batch', 'steps'],
+  icon: Workflow,
+  accepts: ['pdf'],
+  chainPriority: 17,
+  acceptsPdf: true,
+}
+
 export const PDF_TOOLS: Tool[] = [
   {
     name: 'Merge PDF',
@@ -106,18 +129,6 @@ export const PDF_TOOLS: Tool[] = [
     icon: Layers,
     accepts: ['pdf'],
     chainPriority: 13,
-    acceptsPdf: true,
-  },
-  {
-    name: 'Custom Workflows',
-    description: 'Chain several PDF steps once, then run the whole recipe on a fresh file.',
-    href: '/workflows',
-    suite: 'pdf',
-    tone: 'organize',
-    keywords: ['pipeline', 'chain', 'recipe', 'automate', 'batch', 'steps'],
-    icon: Workflow,
-    accepts: ['pdf'],
-    chainPriority: 17,
     acceptsPdf: true,
   },
   {
@@ -137,9 +148,9 @@ export const PDF_TOOLS: Tool[] = [
     description: 'Reduce PDF file size while maintaining maximum quality.',
     href: '/compress',
     suite: 'pdf',
-    tone: 'convert',
+    tone: 'optimize',
     keywords: ['shrink', 'reduce', 'optimize', 'smaller', 'size', 'ghostscript'],
-    icon: FileSpreadsheet,
+    icon: Minimize2,
     accepts: ['pdf'],
     chainPriority: 1,
     acceptsPdf: true,
@@ -176,7 +187,7 @@ export const PDF_TOOLS: Tool[] = [
     suite: 'pdf',
     tone: 'convert',
     keywords: ['txt', 'copy', 'plain text', 'scrape', 'read'],
-    icon: FileText,
+    icon: AlignLeft,
     accepts: ['pdf'],
     chainPriority: 18,
     acceptsPdf: true,
@@ -188,7 +199,7 @@ export const PDF_TOOLS: Tool[] = [
     suite: 'pdf',
     tone: 'convert',
     keywords: ['md', 'markdown', 'export', 'convert'],
-    icon: FileText,
+    icon: ScrollText,
     accepts: ['pdf'],
     chainPriority: 14,
     acceptsPdf: true,
@@ -198,7 +209,7 @@ export const PDF_TOOLS: Tool[] = [
     description: 'Spot text and visual differences between two versions of a PDF.',
     href: '/compare',
     suite: 'pdf',
-    tone: 'security',
+    tone: 'organize',
     keywords: ['diff', 'difference', 'changes', 'redline', 'versions'],
     icon: GitCompareArrows,
     accepts: ['pdf'],
@@ -355,9 +366,9 @@ export const IMAGE_TOOLS: Tool[] = [
     description: 'Reduce image file sizes for JPG, PNG, and WEBP with customizable quality levels.',
     href: '/compress-image',
     suite: 'image',
-    tone: 'convert',
+    tone: 'optimize',
     keywords: ['jpg', 'jpeg', 'png', 'webp', 'shrink', 'reduce', 'optimize', 'photo'],
-    icon: FileSpreadsheet,
+    icon: Shrink,
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
     chainPriority: 1,
@@ -367,7 +378,7 @@ export const IMAGE_TOOLS: Tool[] = [
     description: 'Resize image dimensions by percentage or specific pixel dimensions.',
     href: '/resize-image',
     suite: 'image',
-    tone: 'convert',
+    tone: 'optimize',
     keywords: ['scale', 'dimensions', 'width', 'height', 'pixels', 'photo'],
     icon: Maximize,
     accepts: ['image'],
@@ -379,7 +390,7 @@ export const IMAGE_TOOLS: Tool[] = [
     description: 'Crop and trim specific areas of your images interactively.',
     href: '/crop-image',
     suite: 'image',
-    tone: 'convert',
+    tone: 'optimize',
     keywords: ['trim', 'cut', 'frame', 'photo'],
     icon: Crop,
     accepts: ['image'],
@@ -432,7 +443,7 @@ export const OFFICE_TOOLS: Tool[] = [
     suite: 'office',
     tone: 'organize',
     keywords: ['docx', 'doc', 'word', 'combine', 'join', 'document', 'microsoft word'],
-    icon: FileText,
+    icon: FilePlus2,
     accepts: ['docx'],
     chainPriority: 3,
   },
@@ -443,7 +454,7 @@ export const OFFICE_TOOLS: Tool[] = [
     suite: 'office',
     tone: 'convert',
     keywords: ['docx', 'doc', 'word', 'document', 'microsoft word', 'convert', 'pdf'],
-    icon: File,
+    icon: FileOutput,
     accepts: ['docx'],
     chainPriority: 1,
   },
@@ -465,7 +476,7 @@ export const OFFICE_TOOLS: Tool[] = [
     suite: 'office',
     tone: 'convert',
     keywords: ['pptx', 'ppt', 'powerpoint', 'slides', 'presentation', 'deck', 'convert', 'pdf'],
-    icon: File,
+    icon: Presentation,
     accepts: ['pptx'],
     chainPriority: 1,
   },
@@ -520,6 +531,7 @@ export function resolveReturnTool(returnTo: string | null | undefined): Tool | n
   }
   const normalized = normalizeToolRoute(trimmed)
   if (normalized === '/unlock') return null
+  if (normalized === WORKFLOWS_CHAIN_TOOL.href) return WORKFLOWS_CHAIN_TOOL
   return TOOLS.find((tool) => tool.href === normalized) ?? null
 }
 
@@ -556,7 +568,7 @@ export function searchTools(query: string, tools: Tool[] = TOOLS): Tool[] {
   })
 }
 
-/** Group tools into Organize, Convert, and Security sections, omitting empty groups. */
+/** Group tools into Organize, Optimize, Convert, and Security sections, omitting empty groups. */
 export function groupToolsByTone(tools: Tool[]): ToolSection[] {
   return TONE_SECTIONS.map(({ tone, label }) => ({
     tone,
@@ -638,7 +650,8 @@ export function getChainableTools({
   if (!detected) return { recommended: [], all: [] }
 
   const current = route.replace(/\/+$/, '')
-  const compatible = TOOLS.filter((tool) => {
+  const chainablePool = [...TOOLS, WORKFLOWS_CHAIN_TOOL]
+  const compatible = chainablePool.filter((tool) => {
     if (tool.href === current) return false
     if (!tool.accepts.includes(detected.category)) return false
     if (tool.acceptedMimeTypes && !tool.acceptedMimeTypes.includes(detected.mimeType)) {
@@ -684,16 +697,16 @@ const SHORT_CHAIN_LABELS: Record<string, string> = {
  * Derived directly from `PDF_TOOLS` via `acceptsPdf`, so every PDF-accepting tool is reachable
  * and any removed route is caught by the catalog test.
  */
-export const CHAIN_TARGETS: ChainTarget[] = PDF_TOOLS.filter((tool) => tool.acceptsPdf).map(
-  (tool) => ({
+export const CHAIN_TARGETS: ChainTarget[] = [...PDF_TOOLS, WORKFLOWS_CHAIN_TOOL]
+  .filter((tool) => tool.acceptsPdf)
+  .map((tool) => ({
     label: SHORT_CHAIN_LABELS[tool.href] ?? tool.name,
     name: tool.name,
     href: tool.href,
     tone: tool.tone,
     description: tool.description,
     icon: tool.icon,
-  }),
-)
+  }))
 
 export const TOOL_COUNT = TOOLS.length
 
@@ -708,6 +721,15 @@ function pickTools(catalog: Tool[], hrefs: readonly string[]): Tool[] {
   })
 }
 
+export const HOMEPAGE_QUICK_TOOLS: Tool[] = pickTools(TOOLS, [
+  '/compress',
+  '/merge',
+  '/split',
+  '/pdf-to-docx',
+  '/docx-to-pdf',
+  '/compress-image',
+])
+
 export const HOMEPAGE_SUITES: HomepageSuite[] = [
   {
     id: 'pdf',
@@ -716,7 +738,7 @@ export const HOMEPAGE_SUITES: HomepageSuite[] = [
     description: 'Organize, convert, redact, and sign PDFs.',
     href: '/tools?category=pdf',
     toolCount: PDF_TOOLS.length,
-    featuredTools: pickTools(PDF_TOOLS, ['/merge', '/redact', '/sign', '/compare']),
+    featuredTools: pickTools(PDF_TOOLS, ['/compress', '/merge', '/split', '/pdf-to-docx']),
   },
   {
     id: 'image',
@@ -740,9 +762,9 @@ export const HOMEPAGE_SUITES: HomepageSuite[] = [
     href: '/tools?category=office',
     toolCount: OFFICE_TOOLS.length,
     featuredTools: pickTools(OFFICE_TOOLS, [
-      '/merge-docx',
+      '/docx-to-pdf',
       '/pptx-to-pdf',
-      '/docx-to-images',
+      '/merge-docx',
       '/merge-pptx',
     ]),
   },

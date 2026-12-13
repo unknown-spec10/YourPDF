@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { parseFilenameFromDisposition } from '@/lib/api'
-import { parseJobError } from '@/lib/job-errors'
+import { networkErrorMessage, parseJobError } from '@/lib/job-errors'
 
 /**
  * Submits tool args and resolves the raw fetch Response.
@@ -170,7 +170,7 @@ export function useFileJob<TArgs>(
           setIsError(false)
           return true
         }
-        setSubmitError('Could not reach the server. Check your connection and try again.')
+        setSubmitError(networkErrorMessage(err))
         setErrorCode(null)
         setIsError(true)
         return false

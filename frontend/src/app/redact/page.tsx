@@ -1096,6 +1096,12 @@ export default function RedactPage() {
                     Use regex
                   </label>
                 </div>
+                {useRegex && (
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                    RE2 syntax: \d, \w and \b match ASCII only, $ matches at the very end of
+                    text, and lookarounds/backreferences are rejected.
+                  </p>
+                )}
                 <button
                   type="button"
                   onClick={() => void detect()}

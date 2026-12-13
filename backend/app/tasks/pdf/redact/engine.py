@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import time
+from typing import Any
 
 import pymupdf
 
@@ -38,7 +39,7 @@ def detect_pii(
     max_matches: int = pii.MAX_PII_MATCHES,
     time_budget_sec: float = 50.0,
 ) -> dict:
-    compiled_custom_patterns: list[re.Pattern[str]] = []
+    compiled_custom_patterns: list[Any] = []
     for term in custom_terms:
         if not term:
             continue
@@ -51,8 +52,12 @@ def detect_pii(
                     use_regex=use_regex,
                 )
             )
-        except re.error as exc:
-            raise InvalidRequest(f"Invalid regular expression {term!r}: {exc}") from exc
+        except (re.error, pii.RegexCompileError) as exc:
+            raise InvalidRequest(
+                f"Invalid regular expression {term!r}: {pii.format_regex_error(exc)}"
+            ) from exc
+        except ValueError as exc:
+            raise InvalidRequest(f"Regular expression {term!r} is not allowed: {exc}") from exc
 
     doc = _open_unlocked(input_path)
     started = time.monotonic()
@@ -79,16 +84,16 @@ def detect_pii(
                 break
 
             page = doc[page_index]
-            if page_is_scanned(page):
+            # Cheap prefilter: plain text is much cheaper than texttrace/rawdict.
+            # Only inspect the text trace when plain text is empty, and only build the
+            # char->bbox map for pages that actually contain a candidate.
+            plain = page.get_text("text") or ""
+            if not plain.strip() and page_is_scanned(page):
                 scanned_pages.append(page_index)
                 continue
-
-            # Cheap prefilter: plain text is much cheaper than rawdict. Only build the
-            # char->bbox map for pages that actually contain a candidate.
-            plain = page.get_text("text")
             if not plain:
                 continue
-            probe = pii.FlatPage(plain, [None] * len(plain), [0] * len(plain))
+            probe = pii.FlatPage(plain, [], [])
             candidates, _ = pii.find_matches(
                 probe,
                 categories,
@@ -98,7 +103,7 @@ def detect_pii(
                 use_regex=use_regex,
                 compiled_custom_patterns=compiled_custom_patterns,
                 should_stop=budget_exhausted,
-                max_matches=max_matches - len(matches),
+                max_matches=1,
             )
             if budget_exhausted():
                 truncated = True

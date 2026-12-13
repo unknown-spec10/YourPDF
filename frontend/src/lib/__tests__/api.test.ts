@@ -12,6 +12,7 @@ vi.mock('pdfjs-dist', () => ({
 
 import {
   cancelActiveJob,
+  fetchServerPdfPageCount,
   parseFilenameFromDisposition,
   pdfPageCount,
   submitJob,
@@ -162,6 +163,56 @@ describe('pdfPageCount', () => {
     pdfjsMock.getDocument.mockClear()
     expect(await pdfPageCount(new Blob(['%PDF-1.4']), controller.signal)).toBeNull()
     expect(pdfjsMock.getDocument).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('fetchServerPdfPageCount', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('posts to /api/v1/pdf-info without invoking pdfjs-dist and validates positive counts', async () => {
+    pdfjsMock.getDocument.mockClear()
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ num_pages: 12 }) })
+    expect(await fetchServerPdfPageCount(new File(['%PDF'], 'doc.pdf'))).toBe(12)
+    expect(pdfjsMock.getDocument).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/api/v1/pdf-info')
+
+    fetchMock.mockResolvedValueOnce({ ok: false })
+    expect(await fetchServerPdfPageCount(new Blob(['x']))).toBeNull()
+
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ num_pages: 0 }) })
+    expect(await fetchServerPdfPageCount(new Blob(['x']))).toBeNull()
+  })
+
+  it('forwards AbortSignal and skips fetch when already aborted', async () => {
+    let seenSignal: AbortSignal | undefined
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      seenSignal = init?.signal as AbortSignal | undefined
+      return new Promise<Response>((_, reject) => {
+        seenSignal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('aborted', 'AbortError')),
+          { once: true },
+        )
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const controller = new AbortController()
+    const pending = fetchServerPdfPageCount(new Blob(['corrupt']), controller.signal)
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    controller.abort()
+    expect(seenSignal?.aborted).toBe(true)
+    expect(await pending).toBeNull()
+
+    fetchMock.mockClear()
+    expect(await fetchServerPdfPageCount(new Blob(['corrupt']), controller.signal)).toBeNull()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })

@@ -11,6 +11,10 @@ const NON_TOOL_ROUTE_METADATA: Record<string, RouteMetaEntry> = {
     title: 'All Tools',
     description: `Browse all ${TOOL_COUNT} free, private PDF, image, and Office tools on YourPDF.`,
   },
+  '/workflows': {
+    title: 'Custom Workflows',
+    description: 'Chain several PDF steps once, then run the whole recipe on a fresh file.',
+  },
   '/how-it-works': {
     title: 'How It Works',
     description:

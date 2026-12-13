@@ -15,6 +15,7 @@ import {
   groupToolsByTone,
   searchTools,
 } from '@/lib/tools'
+import { KNOWN_TOOL_ROUTES } from '@/lib/toolRoutes'
 
 /**
  * The tool catalog and the App Router are two hand-maintained lists of the same thing.
@@ -25,8 +26,8 @@ import {
 
 const APP_DIR = join(process.cwd(), 'src', 'app')
 
-/** Routes that are real but are not tools (index, marketing, placeholder). */
-const NON_TOOL_ROUTES = new Set(['tools', 'how-it-works'])
+/** Routes that are real but are not standalone catalog tool cards. */
+const NON_TOOL_ROUTES = new Set(['tools', 'how-it-works', 'workflows'])
 
 function pageRoutes(): string[] {
   return readdirSync(APP_DIR, { withFileTypes: true })
@@ -68,6 +69,11 @@ describe('tool catalog', () => {
     const hrefs = catalogHrefs()
 
     expect(new Set(hrefs).size).toBe(hrefs.length)
+  })
+
+  it('keeps KNOWN_TOOL_ROUTES in exact parity with TOOLS and excludes /workflows', () => {
+    expect([...KNOWN_TOOL_ROUTES].sort()).toEqual(catalogHrefs())
+    expect(KNOWN_TOOL_ROUTES).not.toContain('/workflows')
   })
 
   it('every chainable tool route resolves to a real tool page', () => {

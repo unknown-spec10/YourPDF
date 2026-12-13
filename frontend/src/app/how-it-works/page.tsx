@@ -2,7 +2,6 @@ import Link from 'next/link'
 import {
   ArrowLeft,
   ArrowRight,
-  ArrowUpRight,
   Cpu,
   ShieldCheck,
   UploadCloud,
@@ -171,10 +170,10 @@ export default function HowItWorksPage() {
         <section className="pt-6 text-center">
           <Link
             href="/tools"
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-foreground px-6 text-sm font-semibold text-background shadow-md transition-all duration-150 hover:opacity-90 active:scale-[0.98] motion-reduce:transform-none motion-reduce:scale-100 motion-reduce:transition-none"
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-accent px-6 text-sm font-semibold text-accent-foreground shadow-md transition-all duration-150 hover:bg-accent-hover active:scale-[0.98] motion-reduce:transform-none motion-reduce:scale-100 motion-reduce:transition-none"
           >
-            Browse tools
-            <ArrowUpRight className="h-4 w-4" />
+            <span>Browse tools</span>
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Link>
         </section>
       </div>

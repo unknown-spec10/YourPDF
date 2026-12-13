@@ -296,7 +296,8 @@ export default function WatermarkPage() {
   // parser swapped min/max, so a reversed range like 5-3 previewed as valid and then 400'd.
   const pagesTrimmed = pages.trim()
   const isPagesAll = pagesTrimmed.toLowerCase() === 'all'
-  const parsedPages = parsePageSpec(pagesTrimmed, numPages ?? undefined)
+  // The watermark endpoint accepts an open start (-3), so the preview does too.
+  const parsedPages = parsePageSpec(pagesTrimmed, numPages ?? undefined, { allowOpenStart: true })
   const selectedPages = new Set(parsedPages.pages)
   const pagesValid = numPages === null ? true : parsedPages.valid
   const pagesInvalid = numPages !== null && pagesTrimmed !== '' && !pagesValid

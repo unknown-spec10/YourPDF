@@ -195,4 +195,245 @@ describe('OrganizePage visual organizer', () => {
     expect(await screen.findByText(/is password-protected/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Organize PDF/i })).toBeDisabled()
   })
+
+  it('supports checkbox toggle, Shift-click range selection, presets across paginated items, and Clear', async () => {
+    mocks.getDocument.mockReturnValue(mockPdfDoc(30))
+
+    render(<OrganizePage />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('big.pdf', 30)] } })
+
+    await screen.findByTestId('organizer-tile-23')
+
+    // Bulk bar hidden when nothing selected
+    expect(screen.queryByRole('region', { name: 'Bulk page actions' })).not.toBeInTheDocument()
+
+    // Single toggle Pos 2
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select position 2' }))
+    expect(screen.getByTestId('selection-count-badge')).toHaveTextContent('1 selected')
+    expect(screen.getByTestId('organizer-tile-1')).toHaveAttribute('data-selected', 'true')
+
+    // Shift-click Pos 5 selects visual span Pos 2..5 (4 tiles)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select position 5' }), { shiftKey: true })
+    expect(screen.getByTestId('selection-count-badge')).toHaveTextContent('4 selected')
+    expect(screen.getByTestId('organizer-tile-2')).toHaveAttribute('data-selected', 'true')
+    expect(screen.getByTestId('organizer-tile-3')).toHaveAttribute('data-selected', 'true')
+    expect(screen.getByTestId('organizer-tile-4')).toHaveAttribute('data-selected', 'true')
+
+    // Presets operate across ALL 30 items, even beyond TILE_BATCH_STEP (24)
+    fireEvent.click(screen.getByRole('button', { name: /^All$/i }))
+    expect(screen.getByTestId('selection-count-badge')).toHaveTextContent('30 selected')
+
+    fireEvent.click(screen.getByRole('button', { name: /^Odd$/i }))
+    expect(screen.getByTestId('selection-count-badge')).toHaveTextContent('15 selected')
+    expect(screen.getByTestId('organizer-tile-0')).toHaveAttribute('data-selected', 'true')
+    expect(screen.getByTestId('organizer-tile-1')).toHaveAttribute('data-selected', 'false')
+
+    fireEvent.click(screen.getByRole('button', { name: /^Even$/i }))
+    expect(screen.getByTestId('selection-count-badge')).toHaveTextContent('15 selected')
+    expect(screen.getByTestId('organizer-tile-0')).toHaveAttribute('data-selected', 'false')
+    expect(screen.getByTestId('organizer-tile-1')).toHaveAttribute('data-selected', 'true')
+
+    // Invert flips odd/even
+    fireEvent.click(screen.getByRole('button', { name: /^Invert$/i }))
+    expect(screen.getByTestId('selection-count-badge')).toHaveTextContent('15 selected')
+    expect(screen.getByTestId('organizer-tile-0')).toHaveAttribute('data-selected', 'true')
+    expect(screen.getByTestId('organizer-tile-1')).toHaveAttribute('data-selected', 'false')
+
+    // Clear hides bulk bar
+    fireEvent.click(screen.getByRole('button', { name: /Clear selection/i }))
+    expect(screen.queryByRole('region', { name: 'Bulk page actions' })).not.toBeInTheDocument()
+  })
+
+  it('applies bulk rotate, duplicate, insert blank after, reverse, and delete as single undoable steps with Redo', async () => {
+    mocks.getDocument.mockReturnValue(mockPdfDoc(4))
+    mocks.submitJob.mockResolvedValue(
+      new Response('%PDF-1.4 result', {
+        status: 200,
+        headers: { 'Content-Type': 'application/pdf' },
+      }),
+    )
+
+    render(<OrganizePage />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('doc.pdf', 4)] } })
+
+    await screen.findByTestId('organizer-tile-3')
+
+    // Select Pos 2 and Pos 3
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select position 2' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select position 3' }), { shiftKey: true })
+    expect(screen.getByTestId('selection-count-badge')).toHaveTextContent('2 selected')
+
+    // Bulk Rotate right -> 2 tiles get 90°
+    fireEvent.click(screen.getByRole('button', { name: /^Rotate right$/i }))
+    expect(screen.getAllByText('90°')).toHaveLength(2)
+
+    // Single Undo reverts BOTH rotations, Redo restores BOTH
+    fireEvent.click(screen.getByRole('button', { name: /^Undo$/i }))
+    expect(screen.queryByText('90°')).not.toBeInTheDocument()
+    const redoBtn = screen.getByRole('button', { name: /^Redo$/i })
+    expect(redoBtn).toBeEnabled()
+    fireEvent.click(redoBtn)
+    expect(screen.getAllByText('90°')).toHaveLength(2)
+
+    // Bulk Rotate left brings them back to 0° and clears Redo
+    fireEvent.click(screen.getByRole('button', { name: /^Rotate left$/i }))
+    expect(screen.queryByText('90°')).not.toBeInTheDocument()
+    expect(redoBtn).toBeDisabled()
+
+    // Bulk Reverse selected (swaps p.2 and p.3 in place -> 1, 3, 2, 4)
+    fireEvent.click(screen.getByRole('button', { name: /Reverse selected/i }))
+    expect(screen.getByTestId('organizer-tile-1')).toHaveTextContent('doc · p.3')
+    expect(screen.getByTestId('organizer-tile-2')).toHaveTextContent('doc · p.2')
+
+    // Bulk Duplicate (adds copies of selected p.3 and p.2 -> 6 pages total)
+    fireEvent.click(screen.getByRole('button', { name: /^Duplicate$/i }))
+    expect(screen.getByText('6 pages in output')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Undo$/i }))
+    expect(screen.getByText('4 pages in output')).toBeInTheDocument()
+
+    // Bulk Insert blank after (adds 2 blank pages -> 6 pages total)
+    fireEvent.click(screen.getByRole('button', { name: /Insert blank after selected/i }))
+    expect(screen.getByText('6 pages in output')).toBeInTheDocument()
+    expect(screen.getAllByText('Blank page')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: /^Undo$/i }))
+    expect(screen.getByText('4 pages in output')).toBeInTheDocument()
+
+    // Bulk Delete removes both selected pages in one step and prunes selection
+    fireEvent.click(screen.getByRole('button', { name: /Delete selected/i }))
+    expect(screen.getByText('2 pages in output')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Bulk page actions' })).not.toBeInTheDocument()
+
+    // Undo restores the 2 deleted pages without re-selecting stale UIDs
+    fireEvent.click(screen.getByRole('button', { name: /^Undo$/i }))
+    expect(screen.getByText('4 pages in output')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Bulk page actions' })).not.toBeInTheDocument()
+  })
+
+  it('clears redo history when a new file hydrates after an undo', async () => {
+    mocks.getDocument.mockReturnValue(mockPdfDoc(4))
+
+    render(<OrganizePage />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('doc.pdf', 4)] } })
+    await screen.findByTestId('organizer-tile-3')
+
+    // Delete one page, then undo it: redo is now armed.
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select position 2' }))
+    fireEvent.click(screen.getByRole('button', { name: /Delete selected/i }))
+    expect(screen.getByText('3 pages in output')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Undo$/i }))
+    expect(screen.getByText('4 pages in output')).toBeInTheDocument()
+    const redoBtn = screen.getByRole('button', { name: /^Redo$/i })
+    expect(redoBtn).toBeEnabled()
+
+    // Adding another file hydrates new pages; redo must be cleared, or applying it would
+    // restore the pre-addition snapshot and silently drop the new file's pages. The workspace
+    // "Add PDF" picker owns its (hidden) file input right after the button.
+    const addInput = screen.getByRole('button', { name: 'Add PDF' })
+      .nextElementSibling as HTMLInputElement
+    fireEvent.change(addInput, { target: { files: [makeFakePdfFile('other.pdf', 4)] } })
+    // Fresh queries inside waitFor: hydration re-renders replace tile/button nodes, so a
+    // captured element can be detached by the time an assertion runs.
+    await waitFor(
+      () => {
+        expect(screen.getByText('8 pages in output')).toBeInTheDocument()
+        expect(screen.getByText(/other · p\.1/)).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /^Redo$/i })).toBeDisabled()
+      },
+      { timeout: 5000 },
+    )
+  }, 20000)
+
+  it('reverses all pages from top-bar Reverse button when fewer than 2 pages are selected and supports descending range spec', async () => {
+    mocks.getDocument.mockReturnValue(mockPdfDoc(4))
+
+    render(<OrganizePage />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('scan.pdf', 4)] } })
+
+    await screen.findByTestId('organizer-tile-3')
+
+    // Top-bar Reverse reverses all pages: 4, 3, 2, 1
+    fireEvent.click(screen.getByRole('button', { name: 'Reverse order' }))
+    expect(screen.getByTestId('organizer-tile-0')).toHaveTextContent('scan · p.4')
+    expect(screen.getByTestId('organizer-tile-3')).toHaveTextContent('scan · p.1')
+
+    // Descending range spec in Organize: 3-1
+    fireEvent.click(screen.getByRole('button', { name: /Range spec/i }))
+    const rangeInput = screen.getByRole('textbox', { name: 'Page range specification' })
+    fireEvent.change(rangeInput, { target: { value: '3-1' } })
+    expect(screen.getByText('Selects 3 pages')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Apply range/i }))
+    expect(screen.getAllByTestId(/^organizer-tile-/)).toHaveLength(3)
+    expect(screen.getByTestId('organizer-tile-0')).toHaveTextContent('scan · p.3')
+    expect(screen.getByTestId('organizer-tile-2')).toHaveTextContent('scan · p.1')
+  })
+
+  it('supports keyboard shortcuts and ignores them inside text inputs and open dialogs', async () => {
+    mocks.getDocument.mockReturnValue(mockPdfDoc(4))
+
+    render(<OrganizePage />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('keys.pdf', 4)] } })
+
+    await screen.findByTestId('organizer-tile-3')
+
+    // Ctrl+A selects all
+    fireEvent.keyDown(window, { key: 'a', ctrlKey: true })
+    expect(screen.getByTestId('selection-count-badge')).toHaveTextContent('4 selected')
+
+    // Escape clears selection
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('region', { name: 'Bulk page actions' })).not.toBeInTheDocument()
+
+    // Select Pos 1 and press Delete
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select position 1' }))
+    fireEvent.keyDown(window, { key: 'Delete' })
+    expect(screen.getByText('3 pages in output')).toBeInTheDocument()
+
+    // Ctrl+Z undoes, Ctrl+Shift+Z redoes, Ctrl+Z undoes, Ctrl+Y redoes
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    expect(screen.getByText('4 pages in output')).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true })
+    expect(screen.getByText('3 pages in output')).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    expect(screen.getByText('4 pages in output')).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'y', ctrlKey: true })
+    expect(screen.getByText('3 pages in output')).toBeInTheDocument()
+
+    // Shortcuts ignored when focus is inside the Range spec text input
+    fireEvent.click(screen.getByRole('button', { name: /Range spec/i }))
+    const rangeInput = screen.getByRole('textbox', { name: 'Page range specification' })
+    rangeInput.focus()
+    fireEvent.keyDown(rangeInput, { key: 'z', ctrlKey: true })
+    expect(screen.getByText('3 pages in output')).toBeInTheDocument()
+    fireEvent.keyDown(rangeInput, { key: 'a', ctrlKey: true })
+    expect(screen.queryByRole('region', { name: 'Bulk page actions' })).not.toBeInTheDocument()
+    rangeInput.blur()
+
+    // Shortcuts ignored when ZoomDialog is open
+    fireEvent.click(screen.getByLabelText('Inspect position 1 in zoom view'))
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    expect(screen.getByText('3 pages in output')).toBeInTheDocument()
+  })
+
+  it('exposes an inline mobile insert-blank button in each tile action row below md', async () => {
+    mocks.getDocument.mockReturnValue(mockPdfDoc(2))
+
+    render(<OrganizePage />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('mobile.pdf', 2)] } })
+
+    await screen.findByTestId('organizer-tile-1')
+
+    const mobileInsertBtn = screen.getByTestId('tile-insert-blank-inline-0')
+    expect(mobileInsertBtn).toHaveClass('md:hidden')
+    expect(mobileInsertBtn).toHaveAccessibleName('Insert blank page after position 1')
+
+    fireEvent.click(mobileInsertBtn)
+    expect(screen.getByText('3 pages in output')).toBeInTheDocument()
+    expect(screen.getByTestId('organizer-tile-1')).toHaveTextContent('Blank page')
+  })
 })

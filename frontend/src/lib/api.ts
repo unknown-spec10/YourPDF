@@ -19,7 +19,10 @@ const BUSY_MAX_DELAY_MS = 10_000
 
 function busyRetryDelayMs(response: Response): number | null {
   if (response.status !== 503) return null
-  const seconds = Number(response.headers.get('retry-after'))
+  // `Headers.get` answers null when the header is absent, and `Number(null)` is 0 — a fresh
+  // instance behind a proxy may answer 503 without it, so keep the documented 1 s fallback.
+  const header = response.headers.get('retry-after')
+  const seconds = header === null ? Number.NaN : Number(header)
   const baseMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 1000
   const capped = Math.min(baseMs, BUSY_MAX_DELAY_MS)
   return capped + (capped > 0 ? Math.random() * 250 : 0)

@@ -209,6 +209,29 @@ describe('submitJob', () => {
     vi.unstubAllGlobals()
   })
 
+  it('falls back to the 1s delay when a 503 carries no retry-after header', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchMock = vi.fn(() =>
+        Promise.resolve(fetchMock.mock.calls.length === 1 ? fakeResponse(503) : fakeResponse(200)),
+      )
+      vi.stubGlobal('fetch', fetchMock)
+
+      const pending = submitJob('/api/v1/compress', new FormData())
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+      // Number(null) is 0, which used to retry instantly; the fallback is 1s (+ up to 250ms jitter).
+      await vi.advanceTimersByTimeAsync(999)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(251)
+      const response = await pending
+      expect(response.status).toBe(200)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('does not retry non-503 responses', async () => {
     const fetchMock = vi.fn(() => Promise.resolve(fakeResponse(400)))
     vi.stubGlobal('fetch', fetchMock)

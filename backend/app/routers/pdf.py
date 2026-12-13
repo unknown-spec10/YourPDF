@@ -271,6 +271,9 @@ def markdown_to_pdf(
     margins: str = Form("normal"),
     preset: str = Form("github"),
     allow_remote_images: bool = Form(False),
+    header_text: str | None = Form(None),
+    footer_text: str | None = Form(None),
+    show_page_numbers: bool = Form(False),
 ):
     text, original_filename = _web_content(content, file)
     result = markdown_to_pdf_task(
@@ -281,6 +284,9 @@ def markdown_to_pdf(
         preset=web_presets.preset(preset),
         allow_remote_images=allow_remote_images,
         original_filename=original_filename,
+        header_text=web_presets.header_footer_text(header_text, "header_text"),
+        footer_text=web_presets.header_footer_text(footer_text, "footer_text"),
+        show_page_numbers=show_page_numbers,
     )
     return file_response(result.output, result.download_name)
 
@@ -289,19 +295,58 @@ def markdown_to_pdf(
 def html_to_pdf(
     content: str | None = Form(None),
     file: UploadFile | None = File(None),
+    url: str | None = Form(None),
     page_size: str = Form("A4"),
     orientation: str = Form("portrait"),
     margins: str = Form("normal"),
     allow_remote_images: bool = Form(False),
+    header_text: str | None = Form(None),
+    footer_text: str | None = Form(None),
+    show_page_numbers: bool = Form(False),
 ):
+    from app.tasks.pdf.web_to_pdf.ssrf import validate_public_http_url
+
+    clean_url = (url or "").strip()
+    has_url = bool(clean_url)
+    has_content = bool(content and content.strip())
+    has_file = file is not None
+
+    if has_url and (has_content or has_file):
+        raise InvalidRequest("Provide only one of url, content, or file.")
+
+    validated_page_size = web_presets.page_size(page_size)
+    validated_orientation = web_presets.orientation(orientation)
+    validated_margins = web_presets.margin(margins)
+    validated_header = web_presets.header_footer_text(header_text, "header_text")
+    validated_footer = web_presets.header_footer_text(footer_text, "footer_text")
+
+    if has_url:
+        parsed_url = validate_public_http_url(clean_url)
+        result = html_to_pdf_task(
+            "",
+            url=clean_url,
+            page_size=validated_page_size,
+            orientation=validated_orientation,
+            margins=validated_margins,
+            allow_remote_images=allow_remote_images,
+            original_filename=f"{parsed_url.host}.html",
+            header_text=validated_header,
+            footer_text=validated_footer,
+            show_page_numbers=show_page_numbers,
+        )
+        return file_response(result.output, result.download_name)
+
     text, original_filename = _web_content(content, file)
     result = html_to_pdf_task(
         text,
-        page_size=web_presets.page_size(page_size),
-        orientation=web_presets.orientation(orientation),
-        margins=web_presets.margin(margins),
+        page_size=validated_page_size,
+        orientation=validated_orientation,
+        margins=validated_margins,
         allow_remote_images=allow_remote_images,
         original_filename=original_filename,
+        header_text=validated_header,
+        footer_text=validated_footer,
+        show_page_numbers=show_page_numbers,
     )
     return file_response(result.output, result.download_name)
 
@@ -966,6 +1011,7 @@ def add_page_numbers(
     font_size: int = Form(10),
     color: str = Form("gray"),
     margin: float = Form(36.0),
+    page_mode: str = Form("single"),
 ):
     validate_pdf_upload(file)
     color_key, template = validate_page_number_options(
@@ -977,6 +1023,7 @@ def add_page_numbers(
         font_size=font_size,
         color=color,
         margin=margin,
+        page_mode=page_mode,
     )
 
     relative_path = save_upload_file(file, ".pdf")
@@ -993,6 +1040,7 @@ def add_page_numbers(
         color=color_key,
         margin=margin,
         original_filename=file.filename,
+        page_mode=page_mode,
     )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 

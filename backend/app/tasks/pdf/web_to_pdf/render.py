@@ -11,7 +11,9 @@ import html as html_module
 import logging
 import os
 import re
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 import nh3
 from markdown_it import MarkdownIt
@@ -20,7 +22,7 @@ from mdit_py_plugins.tasklists import tasklists_plugin
 from app.errors import DomainError
 from app.limits import WEB_CONTENT_MAX_LINE_CHARS, WEB_CONTENT_MAX_MB
 from app.tasks.pdf.web_to_pdf import presets
-from app.tasks.pdf.web_to_pdf.ssrf import SafeUrlFetcher, SsrfError
+from app.tasks.pdf.web_to_pdf.ssrf import MAX_STYLESHEETS, SafeUrlFetcher, SsrfError
 
 logger = logging.getLogger(__name__)
 # fontTools logs every table it prunes at INFO; the worker captures it in the log file, but
@@ -395,6 +397,163 @@ def _document(body: str, css: str, lang: str | None = None) -> str:
     )
 
 
+_CSS_IMPORT_RE = re.compile(r"@import\b[^;{}]*;?", re.IGNORECASE)
+_CSS_URL_RE = re.compile(r"url\(\s*(['\"]?)([^)'\"\s]+)\1\s*\)", re.IGNORECASE)
+
+
+def _resolve_relative_url(value: str, base_url: str) -> str:
+    candidate = (value or "").strip()
+    if not candidate or candidate.startswith("#"):
+        return candidate
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return candidate
+    if parts.scheme:
+        return candidate
+    return urljoin(base_url, candidate)
+
+
+class _StylesheetLinkParser(HTMLParser):
+    def __init__(self, base_url: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self._base_url = base_url
+        self.urls: list[str] = []
+        self._seen: set[str] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "link":
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        rels = {token.lower() for token in attr_map.get("rel", "").split()}
+        href = attr_map.get("href", "").strip()
+        if "stylesheet" not in rels or not href:
+            return
+        resolved = _resolve_relative_url(href, self._base_url)
+        if resolved and resolved not in self._seen:
+            self._seen.add(resolved)
+            self.urls.append(resolved)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+
+
+def _extract_stylesheet_urls(raw_html: str, base_url: str) -> list[str]:
+    parser = _StylesheetLinkParser(base_url)
+    parser.feed(raw_html or "")
+    parser.close()
+    return parser.urls
+
+
+class _RelativeUrlRewriter(HTMLParser):
+    def __init__(self, base_url: str) -> None:
+        super().__init__(convert_charrefs=False)
+        self._base_url = base_url
+        self._out: list[str] = []
+
+    def _rewrite_tag(
+        self, tag: str, attrs: list[tuple[str, str | None]], *, self_closing: bool
+    ) -> None:
+        lower_tag = tag.lower()
+        target_attr = "src" if lower_tag == "img" else ("href" if lower_tag == "a" else None)
+        if target_attr is None:
+            raw = self.get_starttag_text()
+            if raw is not None:
+                self._out.append(raw)
+            return
+
+        rebuilt = [f"<{tag}"]
+        for name, value in attrs:
+            if value is None:
+                rebuilt.append(f" {name}")
+                continue
+            decoded_value = html_module.unescape(value)
+            if name.lower() == target_attr:
+                decoded_value = _resolve_relative_url(decoded_value, self._base_url)
+            escaped_value = html_module.escape(decoded_value, quote=True)
+            rebuilt.append(f' {name}="{escaped_value}"')
+        rebuilt.append(" />" if self_closing else ">")
+        self._out.append("".join(rebuilt))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._rewrite_tag(tag, attrs, self_closing=False)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._rewrite_tag(tag, attrs, self_closing=True)
+
+    def handle_endtag(self, tag: str) -> None:
+        self._out.append(f"</{tag}>")
+
+    def handle_data(self, data: str) -> None:
+        self._out.append(data)
+
+    def handle_entityref(self, name: str) -> None:
+        self._out.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        self._out.append(f"&#{name};")
+
+    def handle_comment(self, data: str) -> None:
+        self._out.append(f"<!--{data}-->")
+
+    def handle_decl(self, decl: str) -> None:
+        self._out.append(f"<!{decl}>")
+
+    def handle_pi(self, data: str) -> None:
+        self._out.append(f"<?{data}>")
+
+    def get_html(self) -> str:
+        return "".join(self._out)
+
+
+def _rewrite_relative_html_urls(raw_html: str, base_url: str) -> str:
+    rewriter = _RelativeUrlRewriter(base_url)
+    rewriter.feed(raw_html or "")
+    rewriter.close()
+    return rewriter.get_html()
+
+
+def _rewrite_relative_css_urls(css: str, base_url: str) -> str:
+    stripped = _CSS_IMPORT_RE.sub("", css or "")
+
+    def _replace(match: re.Match[str]) -> str:
+        quote = match.group(1) or '"'
+        target = match.group(2)
+        resolved = _resolve_relative_url(target, base_url)
+        return f"url({quote}{resolved}{quote})"
+
+    return _CSS_URL_RE.sub(_replace, stripped)
+
+
+def _reject_pathological_lines(text: str) -> None:
+    """The editor-content line guard, applied equally to fetched content: a multi-MB single
+    line makes nh3/WeasyPrint scan pathological input while holding the serialized heavy lane."""
+    if any(len(line) > WEB_CONTENT_MAX_LINE_CHARS for line in text.splitlines()):
+        raise DomainError(
+            f"A single line is longer than {WEB_CONTENT_MAX_LINE_CHARS:,} characters. "
+            "Break long lines into paragraphs before rendering."
+        )
+
+
+def _fetch_url_document(url: str, fetcher: SafeUrlFetcher) -> tuple[str, str, str]:
+    """Fetch a public webpage and its bounded external CSS, rewriting relative asset URLs."""
+    raw_html, final_url = fetcher.fetch_html_document(url)
+    _reject_pathological_lines(raw_html)
+
+    linked_css_parts: list[str] = []
+    for stylesheet_url in _extract_stylesheet_urls(raw_html, final_url)[:MAX_STYLESHEETS]:
+        try:
+            css_text, css_final_url = fetcher.fetch_stylesheet(stylesheet_url)
+        except SsrfError as exc:
+            logger.warning("Skipping external stylesheet %s: %s", stylesheet_url, exc)
+            continue
+        _reject_pathological_lines(css_text)
+        linked_css_parts.append(_rewrite_relative_css_urls(css_text, css_final_url))
+
+    rewritten_html = _rewrite_relative_html_urls(raw_html, final_url)
+    return rewritten_html, "\n".join(linked_css_parts), final_url
+
+
 def render_markdown(
     markdown: str,
     *,
@@ -402,6 +561,9 @@ def render_markdown(
     orientation: str,
     margins: str,
     preset: str,
+    header_text: str | None = None,
+    footer_text: str | None = None,
+    show_page_numbers: bool = False,
 ) -> str:
     """Render Markdown to a complete, sanitized HTML document."""
     size = presets.page_size(page_size)
@@ -420,6 +582,9 @@ def render_markdown(
         margin_value=margin_value,
         preset_name=preset_name,
         user_css=user_css,
+        header_text=header_text,
+        footer_text=footer_text,
+        show_page_numbers=show_page_numbers,
     )
     return _document(body, css, lang)
 
@@ -430,18 +595,29 @@ def render_html(
     page_size: str,
     orientation: str,
     margins: str,
+    extra_css: str = "",
+    base_url: str | None = None,
+    header_text: str | None = None,
+    footer_text: str | None = None,
+    show_page_numbers: bool = False,
 ) -> str:
     """Sanitize an HTML document and add page geometry plus defensive print CSS."""
     size = presets.page_size(page_size)
     direction = presets.orientation(orientation)
     margin_value = presets.margin(margins)
 
-    body, user_css, lang = _sanitize_fragment(html)
+    body, inline_css, lang = _sanitize_fragment(html)
+    if base_url and inline_css:
+        inline_css = _rewrite_relative_css_urls(inline_css, base_url)
+    combined_user_css = "\n".join(part for part in (extra_css, inline_css) if part)
     css = presets.html_css(
         size=size,
         direction=direction,
         margin_value=margin_value,
-        user_css=user_css,
+        user_css=combined_user_css,
+        header_text=header_text,
+        footer_text=footer_text,
+        show_page_numbers=show_page_numbers,
     )
     return _document(body, css, lang)
 
@@ -456,40 +632,67 @@ def render_to_pdf(
     preset: str = "github",
     allow_remote_images: bool = False,
     output_path: str,
+    url: str | None = None,
+    header_text: str | None = None,
+    footer_text: str | None = None,
+    show_page_numbers: bool = False,
+    fetcher: SafeUrlFetcher | None = None,
 ) -> None:
     """Render one document to ``output_path``. Raises DomainError for bad input."""
-    if len(content.encode("utf-8")) > MAX_CONTENT_BYTES:
-        raise DomainError("Content exceeds the 5 MB limit.")
-    if any(len(line) > WEB_CONTENT_MAX_LINE_CHARS for line in content.splitlines()):
-        raise DomainError(
-            f"A single line is longer than {WEB_CONTENT_MAX_LINE_CHARS:,} characters. "
-            "Break long lines into paragraphs before rendering."
-        )
+    active_fetcher = fetcher or SafeUrlFetcher(allow_remote=allow_remote_images)
 
-    if mode == "markdown":
-        html = render_markdown(
-            content,
-            page_size=page_size,
-            orientation=orientation,
-            margins=margins,
-            preset=preset,
-        )
-    elif mode == "html":
+    if url:
+        if mode != "html":
+            raise DomainError("URL conversion is only supported for HTML to PDF.")
+        try:
+            fetched_html, fetched_css, final_url = _fetch_url_document(url, active_fetcher)
+        except SsrfError as exc:
+            raise DomainError(str(exc)) from exc
         html = render_html(
-            content,
+            fetched_html,
             page_size=page_size,
             orientation=orientation,
             margins=margins,
+            extra_css=fetched_css,
+            base_url=final_url,
+            header_text=header_text,
+            footer_text=footer_text,
+            show_page_numbers=show_page_numbers,
         )
     else:
-        raise DomainError("Unknown document mode.")
+        if len(content.encode("utf-8")) > MAX_CONTENT_BYTES:
+            raise DomainError("Content exceeds the 5 MB limit.")
+        _reject_pathological_lines(content)
 
-    fetcher = SafeUrlFetcher(allow_remote=allow_remote_images)
+        if mode == "markdown":
+            html = render_markdown(
+                content,
+                page_size=page_size,
+                orientation=orientation,
+                margins=margins,
+                preset=preset,
+                header_text=header_text,
+                footer_text=footer_text,
+                show_page_numbers=show_page_numbers,
+            )
+        elif mode == "html":
+            html = render_html(
+                content,
+                page_size=page_size,
+                orientation=orientation,
+                margins=margins,
+                header_text=header_text,
+                footer_text=footer_text,
+                show_page_numbers=show_page_numbers,
+            )
+        else:
+            raise DomainError("Unknown document mode.")
+
     try:
         weasyprint.HTML(
             string=html,
             base_url=None,
-            url_fetcher=fetcher,
+            url_fetcher=active_fetcher,
         ).write_pdf(output_path)
     except SsrfError as exc:
         raise DomainError(str(exc)) from exc

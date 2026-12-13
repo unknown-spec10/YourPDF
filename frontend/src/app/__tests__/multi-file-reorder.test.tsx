@@ -31,7 +31,11 @@ vi.mock('@/lib/api', async (importOriginal) => {
 })
 
 vi.mock('@/components/mammoth/DocxPreview', () => ({
-  default: ({ source }: { source: File }) => <div data-testid="docx-preview">{source.name}</div>,
+  default: ({ source, variant }: { source: File; variant?: string }) => (
+    <div data-testid="docx-preview" data-variant={variant}>
+      {source.name}
+    </div>
+  ),
 }))
 
 vi.mock('@/components/pdf/PdfPagePreview', () => ({
@@ -46,6 +50,23 @@ import ImagesToPdfPage from '../images-to-pdf/page'
 import MergeDocxPage from '../merge-docx/page'
 import MergePptxPage from '../merge-pptx/page'
 import MergePage from '../merge/page'
+
+function binaryResponse(filename: string, contentType: string) {
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) => {
+        const lower = name.toLowerCase()
+        if (lower === 'content-type') return contentType
+        if (lower === 'content-disposition') return `attachment; filename="${filename}"`
+        return null
+      },
+    },
+    json: async () => ({}),
+    blob: async () => new Blob(['bytes'], { type: contentType }),
+  }
+}
 
 function dropFiles(files: File[]) {
   const dropzone = screen.getByRole('button', { name: /drop/i })
@@ -303,11 +324,12 @@ describe('Multi-file reorder controls and reset behavior', () => {
     // Interleave needs loaded page counts; the merge button enables once they land.
     const mergeButton = await screen.findByRole('button', { name: /Merge sequence/ })
     await waitFor(() => expect(mergeButton).not.toBeDisabled())
-    fireEvent.click(screen.getByRole('button', { name: /Interleave pages/ }))
 
-    // 2 × 150 interleaved pages = 300 blocks, over the 200-block server cap.
+    // 2 × 150 interleaved pages = 300 blocks, over the 200-block server cap: the preset is
+    // refused up front (disabled, with the reason inline) instead of building an unsendable plan.
+    const interleaveButton = screen.getByRole('button', { name: /Interleave pages/ })
+    await waitFor(() => expect(interleaveButton).toBeDisabled())
     expect(await screen.findByText(/limit is 200/)).toBeInTheDocument()
-    expect(mergeButton).toBeDisabled()
     expect(mocks.submitJob).not.toHaveBeenCalled()
   }, 20000)
 
@@ -340,5 +362,107 @@ describe('Multi-file reorder controls and reset behavior', () => {
     expect(endpoint).toBe('/api/v1/merge')
     expect(formData).toBeInstanceOf(FormData)
     expect((formData as FormData).get('add_bookmarks')).toBe('true')
+  })
+
+  it('validates single-file state, renders compact DocxPreview, submits reordered files, and resets on /merge-docx', async () => {
+    const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    mocks.submitJob.mockResolvedValue(binaryResponse('merged_two.docx', docxMime))
+
+    const first = new File(['docx-a'], 'one.docx', { type: docxMime })
+    const second = new File(['docx-b'], 'two.docx', { type: docxMime })
+
+    render(<MergeDocxPage />)
+    dropFiles([first])
+
+    const singleSubmit = await screen.findByRole('button', { name: 'Merge 1 Word Document' })
+    expect(singleSubmit).toBeDisabled()
+    expect(
+      screen.getByText('Add at least one more file to enable merging.'),
+    ).toBeInTheDocument()
+    const previewsSingle = screen.getAllByTestId('docx-preview')
+    expect(previewsSingle).toHaveLength(1)
+    expect(previewsSingle[0]).toHaveTextContent('one.docx')
+    expect(previewsSingle[0]).toHaveAttribute('data-variant', 'compact')
+    expect(mocks.submitJob).not.toHaveBeenCalled()
+
+    // Add second file via Replace/Add input or dropping another file: remove then drop pair
+    fireEvent.click(screen.getByRole('button', { name: 'Remove all files' }))
+    await screen.findByRole('button', { name: /drop/i })
+
+    dropFiles([first, second])
+    const moveDownOne = await screen.findByRole('button', { name: 'Move one.docx down' })
+    fireEvent.click(moveDownOne)
+
+    const previewsBoth = screen.getAllByTestId('docx-preview')
+    expect(previewsBoth.map((el) => el.textContent)).toEqual(['two.docx', 'one.docx'])
+
+    const mergeButton = screen.getByRole('button', { name: 'Merge 2 Word Documents' })
+    expect(mergeButton).not.toBeDisabled()
+    fireEvent.click(mergeButton)
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const [endpoint, formData] = mocks.submitJob.mock.calls[0]
+    expect(endpoint).toBe('/api/v1/office/merge-docx')
+    expect(formData).toBeInstanceOf(FormData)
+    expect((formData as FormData).getAll('files')).toEqual([second, first])
+
+    expect(await screen.findByText('Word Documents Merged!')).toBeInTheDocument()
+    expect(
+      screen.getByText('Your combined DOCX file is ready. Click below to download.'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Download DOCX')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /start over|process another|another file/i }))
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+  })
+
+  it('validates single-file state without DocxPreview, submits reordered decks, and resets on /merge-pptx', async () => {
+    const pptxMime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    mocks.submitJob.mockResolvedValue(binaryResponse('merged_deck-b.pptx', pptxMime))
+
+    const deckA = new File(['pptx-a'], 'deck-a.pptx', { type: pptxMime })
+    const deckB = new File(['pptx-b'], 'deck-b.pptx', { type: pptxMime })
+
+    render(<MergePptxPage />)
+    dropFiles([deckA])
+
+    const singleSubmit = await screen.findByRole('button', {
+      name: 'Merge 1 PowerPoint presentation',
+    })
+    expect(singleSubmit).toBeDisabled()
+    expect(
+      screen.getByText('Add at least one more deck to enable merging.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('docx-preview')).not.toBeInTheDocument()
+    expect(mocks.submitJob).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove all files' }))
+    await screen.findByRole('button', { name: /drop/i })
+
+    dropFiles([deckA, deckB])
+    const moveDownDeckA = await screen.findByRole('button', { name: 'Move deck-a.pptx down' })
+    fireEvent.click(moveDownDeckA)
+
+    expect(screen.queryByTestId('docx-preview')).not.toBeInTheDocument()
+    const mergeButton = screen.getByRole('button', {
+      name: 'Merge 2 PowerPoint presentations',
+    })
+    expect(mergeButton).not.toBeDisabled()
+    fireEvent.click(mergeButton)
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const [endpoint, formData] = mocks.submitJob.mock.calls[0]
+    expect(endpoint).toBe('/api/v1/office/merge-pptx')
+    expect(formData).toBeInstanceOf(FormData)
+    expect((formData as FormData).getAll('files')).toEqual([deckB, deckA])
+
+    expect(await screen.findByText('PowerPoint Presentations Merged!')).toBeInTheDocument()
+    expect(
+      screen.getByText('Your combined PPTX presentation is ready. Click below to download.'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Download PPTX')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /start over|process another|another file/i }))
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
   })
 })

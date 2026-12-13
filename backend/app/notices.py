@@ -20,6 +20,7 @@ CODE_HEADER = "X-Job-Code"
 # Compress ---------------------------------------------------------------------------------
 ALREADY_OPTIMIZED = "ALREADY_OPTIMIZED"
 IMAGE_ALREADY_OPTIMIZED = "IMAGE_ALREADY_OPTIMIZED"
+IMAGE_ALREADY_SMALLER = "IMAGE_ALREADY_SMALLER"
 TARGET_ALREADY_MET = "TARGET_ALREADY_MET"
 TARGET_NOT_REACHED = "TARGET_NOT_REACHED"
 
@@ -44,6 +45,7 @@ IMAGES_TRUNCATED = "IMAGES_TRUNCATED"
 _MESSAGES: dict[str, str] = {
     ALREADY_OPTIMIZED: "This PDF is already optimized; original file returned.",
     IMAGE_ALREADY_OPTIMIZED: "This image is already optimized at this level; the original file was returned.",
+    IMAGE_ALREADY_SMALLER: "This image is already smaller than the target dimensions; the original file was returned.",
     TARGET_ALREADY_MET: "The file is already at or below the target size; original returned.",
     TARGET_NOT_REACHED: "The target size could not be reached; the closest result is returned.",
     COMPARE_TIMED_OUT: "Comparison stopped early; showing partial results.",

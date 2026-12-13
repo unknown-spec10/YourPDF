@@ -28,11 +28,11 @@ describe('PreviewTriggerButton', () => {
     expect(onClick).toHaveBeenCalledTimes(1)
   })
 
-  it('accepts the legacy layout prop as a no-op and honours disabled state', () => {
+  it('honours disabled state', () => {
     const onClick = vi.fn()
 
     render(
-      <PreviewTriggerButton layout disabled aria-label="Zoom page 2" onClick={onClick}>
+      <PreviewTriggerButton disabled aria-label="Zoom page 2" onClick={onClick}>
         <span>Page 2</span>
       </PreviewTriggerButton>,
     )

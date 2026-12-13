@@ -14,8 +14,6 @@ type AccessibleButtonLabel =
 
 export type PreviewTriggerButtonProps = ButtonProps &
   AccessibleButtonLabel & {
-    /** @deprecated Kept for backwards compatibility; renders a native `<button>` with CSS transitions. */
-    layout?: boolean
     children?: ReactNode
   }
 
@@ -29,8 +27,7 @@ const BASE_TRIGGER_CLASS =
  * and focus-visible rings work consistently without re-implementing button behavior on `<div>` elements.
  */
 export const PreviewTriggerButton = forwardRef<HTMLButtonElement, PreviewTriggerButtonProps>(
-  function PreviewTriggerButton({ layout: _layout, className = '', children, ...rest }, ref) {
-    void _layout
+  function PreviewTriggerButton({ className = '', children, ...rest }, ref) {
     const mergedClassName = `${BASE_TRIGGER_CLASS} ${className}`.trim()
 
     return (

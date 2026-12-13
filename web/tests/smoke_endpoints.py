@@ -16,6 +16,7 @@ Exits 1 if any endpoint FAILs. SKIPs never fail the run but are always printed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -127,10 +128,8 @@ def weasyprint_available() -> bool:
                 r"C:\Program Files (x86)\Tesseract-OCR",
             ):
                 if candidate and os.path.isdir(candidate):
-                    try:
+                    with contextlib.suppress(OSError):
                         os.add_dll_directory(candidate)
-                    except OSError:
-                        pass
         import weasyprint  # noqa: F401
 
         return True

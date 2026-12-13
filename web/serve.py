@@ -17,6 +17,7 @@ because it is application behaviour, not deployment plumbing.
 
 from __future__ import annotations
 
+import contextlib
 import mimetypes
 import os
 import re
@@ -174,10 +175,8 @@ def prune_tmp() -> None:
     for pattern in ("upload_*", "output_*"):
         for path in tmp.glob(pattern):
             if path.is_file():
-                try:
+                with contextlib.suppress(OSError):
                     path.unlink()
-                except OSError:
-                    pass
     # Per-invocation LibreOffice profiles are direct children of the tmp root
     # (both the Python tasks' TemporaryDirectory(prefix="lo-") and the Docker
     # soffice wrapper's mktemp -d). The wrapper trap cannot run under the

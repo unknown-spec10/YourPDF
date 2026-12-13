@@ -15,6 +15,7 @@ Everything here is pure Python and unit-testable without WeasyPrint.
 from __future__ import annotations
 
 import base64
+import contextlib
 import http.client
 import ipaddress
 import re
@@ -291,10 +292,8 @@ class SafeUrlFetcher:
             except OSError as exc:
                 last_error = exc
             finally:
-                try:
+                with contextlib.suppress(Exception):
                     connection.close()
-                except Exception:
-                    pass
 
         raise SsrfError("Could not connect to the image host.") from last_error
 

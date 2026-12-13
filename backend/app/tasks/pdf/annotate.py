@@ -8,6 +8,7 @@ back as a ``Response``. ``extract_text`` is the exception: with
 with JSON.
 """
 
+import contextlib
 import io
 import logging
 import math
@@ -422,10 +423,8 @@ def watermark_pdf_task(
                     # one-job-at-a-time instance. Draft-decode (JPEG) + thumbnail to
                     # display relevance (<=2000px per side — the watermark never
                     # renders larger than a page) before transposing EXIF / RGBA.
-                    try:
+                    with contextlib.suppress(Exception):
                         im.draft("RGB", (2000, 2000))
-                    except Exception:
-                        pass
                     im.load()
                     src_w, src_h = im.size
                     if src_w <= 0 or src_h <= 0:
@@ -704,10 +703,8 @@ def _load_rgba_png(image_path: str, max_side: int = MAX_SIGN_IMAGE_SIDE) -> tupl
         from PIL import Image as PILImage, ImageOps as PILImageOps
 
         with PILImage.open(image_path) as im:
-            try:
+            with contextlib.suppress(Exception):
                 im.draft("RGB", (max_side, max_side))
-            except Exception:
-                pass
             im.load()
             src_w, src_h = im.size
             if src_w <= 0 or src_h <= 0:

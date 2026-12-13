@@ -8,6 +8,7 @@ back as a ``Response``. ``extract_text`` is the exception: with
 with JSON.
 """
 
+import contextlib
 import io
 import logging
 import os
@@ -204,10 +205,8 @@ def merge_pdfs_task(
         logger.error(f"Merge task failed: {e}")
         raise e
     finally:
-        try:
+        with contextlib.suppress(Exception):
             merger.close()
-        except Exception:
-            pass
         cleanup_paths(*resolved_paths)
         if not keep_output:
             cleanup_paths(output_path)

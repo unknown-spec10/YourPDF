@@ -15,6 +15,7 @@ corrupt control messages and internal errors keep traceback details.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
 import os
 import secrets
@@ -155,10 +156,8 @@ class _PipeControlChannel:
             fd = getattr(self, attr)
             if fd is not None:
                 setattr(self, attr, None)
-                try:
+                with contextlib.suppress(OSError):
                     os.close(fd)
-                except OSError:
-                    pass
 
     def accept(self, timeout: float) -> None:
         return None
@@ -217,10 +216,8 @@ class _PipeControlChannel:
             fd = getattr(self, attr)
             if fd is not None:
                 setattr(self, attr, None)
-                try:
+                with contextlib.suppress(OSError):
                     os.close(fd)
-                except OSError:
-                    pass
 
 
 class _SocketControlChannel:
@@ -269,10 +266,8 @@ class _SocketControlChannel:
                     if process is not None and process.poll() is not None:
                         return
         finally:
-            try:
+            with contextlib.suppress(OSError):
                 self._listener.close()
-            except OSError:
-                pass
             self._listener = None
 
     def verify_ready(self, message: dict) -> bool:
@@ -318,10 +313,8 @@ class _SocketControlChannel:
             sock = getattr(self, attr)
             if sock is not None:
                 setattr(self, attr, None)
-                try:
+                with contextlib.suppress(OSError):
                     sock.close()
-                except OSError:
-                    pass
 
 
 def _looks_like_oneshot_cli(returncode: int | None, boot_log: str) -> bool:
@@ -378,10 +371,8 @@ class _PooledWorker:
             channel.after_spawn()
         except Exception:
             channel.close()
-            try:
+            with contextlib.suppress(OSError):
                 boot_log_path.unlink(missing_ok=True)
-            except OSError:
-                pass
             raise
 
         worker = cls(module, process, channel, boot_log_path)
@@ -463,16 +454,12 @@ class _PooledWorker:
             self._closed = True
             try:
                 if graceful and self.process.poll() is None:
-                    try:
+                    with contextlib.suppress(OSError):
                         self._channel.send_json({"shutdown": True})
-                    except OSError:
-                        pass
                 self._channel.close()
                 if graceful and self.process.poll() is None:
-                    try:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
                         self.process.wait(timeout=1.5)
-                    except subprocess.TimeoutExpired:
-                        pass
                 if self.process.poll() is None:
                     kill_tree(self.process.pid, is_posix=posix())
                     try:
@@ -485,10 +472,8 @@ class _PooledWorker:
                             pass
             finally:
                 self._channel.close()
-                try:
+                with contextlib.suppress(OSError):
                     self._boot_log_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
 
     def kill(self) -> None:
         self.close(graceful=False)

@@ -9,6 +9,7 @@ This module has no HTTP or task imports.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
 import signal
@@ -41,10 +42,8 @@ def kill_tree(pid: int, is_posix: bool | None = None) -> None:
                 check=False,
             )
     except Exception:
-        try:
+        with contextlib.suppress(Exception):
             os.kill(pid, signal.SIGKILL)
-        except Exception:
-            pass
 
 
 def process_rss_mb(pid: int) -> float | None:

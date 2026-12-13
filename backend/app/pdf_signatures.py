@@ -17,6 +17,7 @@ costs a missed hint while a false positive would nag on every file.
 
 from __future__ import annotations
 
+import contextlib
 import io
 
 from pypdf import PdfReader
@@ -92,10 +93,8 @@ def _stream_has_sig_markers(stream: io.BufferedIOBase | io.RawIOBase | io.BytesI
         return False
     finally:
         if pos is not None:
-            try:
+            with contextlib.suppress(Exception):
                 stream.seek(pos)
-            except Exception:
-                pass
     return False
 
 

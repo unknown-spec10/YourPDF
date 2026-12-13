@@ -4,9 +4,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   pdfPageCount: vi.fn(),
+  getDocument: vi.fn(),
   takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
+}))
+
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  getDocument: mocks.getDocument,
 }))
 
 vi.mock('next/navigation', () => ({
@@ -51,12 +57,19 @@ function dropFiles(files: File[]) {
 }
 
 describe('icon-only controls carry accessible names (#58 residual)', () => {
+  let urlSeq = 0
+
   beforeEach(() => {
     vi.clearAllMocks()
+    urlSeq = 0
     localStorage.clear()
     mocks.takeFile.mockResolvedValue(null)
     mocks.pdfPageCount.mockResolvedValue(3)
-    URL.createObjectURL = vi.fn(() => 'blob:mock-url')
+    mocks.getDocument.mockImplementation(() => ({
+      promise: Promise.resolve({ numPages: 3, getPage: vi.fn() }),
+      destroy: vi.fn(),
+    }))
+    URL.createObjectURL = vi.fn(() => `blob:mock-url-${++urlSeq}`)
     URL.revokeObjectURL = vi.fn()
   })
 

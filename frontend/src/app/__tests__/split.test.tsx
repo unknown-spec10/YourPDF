@@ -3,7 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
-  pdfPageCount: vi.fn(),
+  getDocument: vi.fn(),
+}))
+
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  getDocument: mocks.getDocument,
 }))
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -11,7 +16,6 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return {
     ...actual,
     submitJob: mocks.submitJob,
-    pdfPageCount: mocks.pdfPageCount,
   }
 })
 
@@ -33,11 +37,23 @@ vi.mock('@/components/tool/ZoomDialog', () => ({
 
 import SplitPage from '../split/page'
 
+function mockDocPages(numPages: number) {
+  mocks.getDocument.mockImplementation(() => ({
+    promise: Promise.resolve({ numPages, getPage: vi.fn() }),
+    destroy: vi.fn(),
+  }))
+}
+
 describe('Split PDF workspace', () => {
+  let urlSeq = 0
+
   beforeEach(() => {
+    urlSeq = 0
+    URL.createObjectURL = vi.fn(() => `blob:split-test-${++urlSeq}`)
+    URL.revokeObjectURL = vi.fn()
     mocks.submitJob.mockReset()
-    mocks.pdfPageCount.mockReset()
-    mocks.pdfPageCount.mockResolvedValue(6)
+    mocks.getDocument.mockReset()
+    mockDocPages(6)
     mocks.submitJob.mockResolvedValue({
       ok: true,
       status: 200,
@@ -61,7 +77,7 @@ describe('Split PDF workspace', () => {
   }
 
   it('paginates 16-page previews across 12-tile windows and allows scissor splits past page 12', async () => {
-    mocks.pdfPageCount.mockResolvedValue(16)
+    mockDocPages(16)
     render(<SplitPage />)
     upload()
 
@@ -106,7 +122,7 @@ describe('Split PDF workspace', () => {
   })
 
   it('labels grouped windows by actual pages when the range does not start at page 1', async () => {
-    mocks.pdfPageCount.mockResolvedValue(40)
+    mockDocPages(40)
     render(<SplitPage />)
     upload()
 
@@ -129,7 +145,7 @@ describe('Split PDF workspace', () => {
   })
 
   it('paginates Pages mode for clicking pages 13-16 and supports Odd, Even, and Invert quick select', async () => {
-    mocks.pdfPageCount.mockResolvedValue(16)
+    mockDocPages(16)
     render(<SplitPage />)
     upload()
 
@@ -163,7 +179,7 @@ describe('Split PDF workspace', () => {
   })
 
   it('disables Even quick select on a 1-page PDF while keeping Odd and Invert enabled', async () => {
-    mocks.pdfPageCount.mockResolvedValue(1)
+    mockDocPages(1)
     render(<SplitPage />)
     upload()
 
@@ -176,7 +192,7 @@ describe('Split PDF workspace', () => {
   })
 
   it('paginates Fixed ranges and Size tabs and resets window index on mode switches', async () => {
-    mocks.pdfPageCount.mockResolvedValue(16)
+    mockDocPages(16)
     render(<SplitPage />)
     upload()
 

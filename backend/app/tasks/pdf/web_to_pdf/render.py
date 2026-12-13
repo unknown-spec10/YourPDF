@@ -525,9 +525,20 @@ def _rewrite_relative_css_urls(css: str, base_url: str) -> str:
     return _CSS_URL_RE.sub(_replace, stripped)
 
 
+def _reject_pathological_lines(text: str) -> None:
+    """The editor-content line guard, applied equally to fetched content: a multi-MB single
+    line makes nh3/WeasyPrint scan pathological input while holding the serialized heavy lane."""
+    if any(len(line) > WEB_CONTENT_MAX_LINE_CHARS for line in text.splitlines()):
+        raise DomainError(
+            f"A single line is longer than {WEB_CONTENT_MAX_LINE_CHARS:,} characters. "
+            "Break long lines into paragraphs before rendering."
+        )
+
+
 def _fetch_url_document(url: str, fetcher: SafeUrlFetcher) -> tuple[str, str, str]:
     """Fetch a public webpage and its bounded external CSS, rewriting relative asset URLs."""
     raw_html, final_url = fetcher.fetch_html_document(url)
+    _reject_pathological_lines(raw_html)
 
     linked_css_parts: list[str] = []
     for stylesheet_url in _extract_stylesheet_urls(raw_html, final_url)[:MAX_STYLESHEETS]:
@@ -536,6 +547,7 @@ def _fetch_url_document(url: str, fetcher: SafeUrlFetcher) -> tuple[str, str, st
         except SsrfError as exc:
             logger.warning("Skipping external stylesheet %s: %s", stylesheet_url, exc)
             continue
+        _reject_pathological_lines(css_text)
         linked_css_parts.append(_rewrite_relative_css_urls(css_text, css_final_url))
 
     rewritten_html = _rewrite_relative_html_urls(raw_html, final_url)
@@ -650,11 +662,7 @@ def render_to_pdf(
     else:
         if len(content.encode("utf-8")) > MAX_CONTENT_BYTES:
             raise DomainError("Content exceeds the 5 MB limit.")
-        if any(len(line) > WEB_CONTENT_MAX_LINE_CHARS for line in content.splitlines()):
-            raise DomainError(
-                f"A single line is longer than {WEB_CONTENT_MAX_LINE_CHARS:,} characters. "
-                "Break long lines into paragraphs before rendering."
-            )
+        _reject_pathological_lines(content)
 
         if mode == "markdown":
             html = render_markdown(

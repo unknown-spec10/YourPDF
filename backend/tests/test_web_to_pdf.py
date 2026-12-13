@@ -585,6 +585,63 @@ def test_render_to_pdf_url_fetches_html_and_css_and_rewrites_relative_urls(tmp_p
         doc.close()
 
 
+def test_render_to_pdf_url_rejects_fetched_pathological_lines(tmp_path, monkeypatch):
+    """Fetched HTML/CSS get the same single-line guard as editor content: a multi-MB single
+    line must 400 before nh3/WeasyPrint scan it, not hold the heavy lane for 60s."""
+    import socket
+
+    from app.errors import DomainError
+    from app.limits import WEB_CONTENT_MAX_LINE_CHARS
+    from app.tasks.pdf.web_to_pdf.ssrf import SafeUrlFetcher
+
+    def resolve(host, port, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    def make_fetcher(html_body: bytes, css_body: bytes = b"body { margin: 0; }"):
+        fetcher = SafeUrlFetcher(allow_remote=False, resolver=resolve)
+
+        def fake_fetch_http(parsed, addresses, *, accept, max_bytes):
+            if parsed.path.endswith(".css"):
+                return (200, {"content-type": "text/css"}, css_body)
+            return (200, {"content-type": "text/html; charset=utf-8"}, html_body)
+
+        monkeypatch.setattr(fetcher, "_fetch_http", fake_fetch_http)
+        return fetcher
+
+    long_line = "a" * (WEB_CONTENT_MAX_LINE_CHARS + 10)
+
+    # Fetched HTML with one pathological line.
+    fetcher = make_fetcher(f"<html><body>{long_line}</body></html>".encode())
+    with pytest.raises(DomainError, match="single line"):
+        render_to_pdf(
+            "html",
+            "",
+            url="https://example.com/page",
+            page_size="A4",
+            orientation="portrait",
+            margins="normal",
+            output_path=str(tmp_path / "long-html.pdf"),
+            fetcher=fetcher,
+        )
+
+    # Fetched stylesheet with one pathological line.
+    css_fetcher = make_fetcher(
+        b'<html><head><link rel="stylesheet" href="/big.css"></head><body>ok</body></html>',
+        css_body=f"body {{ content: '{long_line}'; }}".encode(),
+    )
+    with pytest.raises(DomainError, match="single line"):
+        render_to_pdf(
+            "html",
+            "",
+            url="https://example.com/page",
+            page_size="A4",
+            orientation="portrait",
+            margins="normal",
+            output_path=str(tmp_path / "long-css.pdf"),
+            fetcher=css_fetcher,
+        )
+
+
 def test_html_to_pdf_endpoint_rejects_url_combined_with_content_or_file(client: TestClient):
     resp_content = _post(
         client,

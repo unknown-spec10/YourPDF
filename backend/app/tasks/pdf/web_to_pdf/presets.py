@@ -155,7 +155,8 @@ def escape_css_string(value: str) -> str:
     escaped = value.replace("\\", "\\\\")
     escaped = escaped.replace('"', '\\"').replace("'", "\\'")
     escaped = escaped.replace("\r\n", "\\A ").replace("\r", "\\A ").replace("\n", "\\A ")
-    return escaped
+    # Strip any remaining C0 controls (tab excepted): they have no business in a CSS string.
+    return "".join(ch for ch in escaped if ch == "\t" or ord(ch) >= 0x20)
 
 
 def page_rule(

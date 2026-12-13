@@ -17,6 +17,7 @@ Everything here is pure Python and unit-testable without WeasyPrint.
 from __future__ import annotations
 
 import base64
+import contextlib
 import http.client
 import ipaddress
 import re
@@ -35,6 +36,7 @@ MAX_STYLESHEETS = 10
 MAX_STYLESHEET_BYTES = 1 * 1024 * 1024
 MAX_REDIRECTS = 3
 TIMEOUT_SEC = 5.0
+MAX_URL_CHARS = 8192
 
 _DATA_URL_RE = re.compile(
     r"^data:(image/(?:png|jpeg|webp|gif|svg\+xml));base64,", re.IGNORECASE | re.DOTALL
@@ -51,10 +53,21 @@ class SsrfError(ValueError):
 
 def validate_public_http_url(url: str) -> HttpUrl:
     """Pure syntax/scheme/port validation for router-side URL checks (no DNS/network I/O)."""
+    if len(url) > MAX_URL_CHARS:
+        raise InvalidRequest(f"URL must be at most {MAX_URL_CHARS} characters.")
     try:
-        return parse_http_url(url, allow_remote=True)
+        parsed = parse_http_url(url, allow_remote=True)
     except SsrfError as exc:
         raise InvalidRequest(str(exc)) from exc
+    # Fast-fail IP literals router-side: a private/reserved literal would otherwise be
+    # rejected only after spawning the heavy worker's resolver.
+    try:
+        ipaddress.ip_address(parsed.host)
+    except ValueError:
+        return parsed
+    if not is_public_ip(parsed.host):
+        raise InvalidRequest("URL host is a private or special-purpose address.")
+    return parsed
 
 
 def _decode_text(body: bytes, content_type_header: str) -> str:
@@ -313,7 +326,12 @@ class SafeUrlFetcher:
                 location = headers.get("location")
                 if not location:
                     raise SsrfError(f"Redirect while fetching {resource_label} had no Location.")
-                current = urljoin(current, location)
+                try:
+                    current = urljoin(current, location)
+                except ValueError as exc:
+                    raise SsrfError(
+                        f"Redirect while fetching {resource_label} was invalid."
+                    ) from exc
                 # Re-validate before the next hop; this is what stops a redirect to a
                 # private address or a non-http scheme.
                 parsed = parse_http_url(current, allow_remote=allow_remote)
@@ -385,7 +403,7 @@ class SafeUrlFetcher:
         accept: str,
         max_bytes: int,
     ) -> tuple[int, dict[str, str], bytes]:
-        last_error: OSError | None = None
+        last_error: Exception | None = None
         for _family, ip in addresses:
             connection = self._connection(parsed, ip)
             try:
@@ -406,13 +424,13 @@ class SafeUrlFetcher:
                     return response.status, headers, b""
                 body = response.read(max_bytes + 1)
                 return response.status, headers, body
-            except OSError as exc:
+            except (OSError, http.client.HTTPException) as exc:
+                # A garbage origin response surfaces as HTTPException, not OSError; in URL mode
+                # the origin is attacker-controlled, so it must map to SsrfError (400), not 500.
                 last_error = exc
             finally:
-                try:
+                with contextlib.suppress(Exception):
                     connection.close()
-                except Exception:
-                    pass
 
         raise SsrfError("Could not connect to the target host.") from last_error
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import socket
 
 import pytest
@@ -494,3 +495,63 @@ def test_validate_public_http_url_translates_errors_to_invalid_request():
 
     with pytest.raises(InvalidRequest):
         validate_public_http_url("http://example.com:8080/guide")
+
+
+def test_validate_public_http_url_rejects_overlong_and_private_ip_literals():
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.web_to_pdf.ssrf import MAX_URL_CHARS
+
+    with pytest.raises(InvalidRequest, match="8192"):
+        validate_public_http_url("https://example.com/" + "a" * MAX_URL_CHARS)
+
+    for url in (
+        "http://127.0.0.1/admin",
+        "http://10.0.0.5/",
+        "http://192.168.1.1/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]/",
+        "http://[fe80::1]/",
+    ):
+        with pytest.raises(InvalidRequest, match="private"):
+            validate_public_http_url(url)
+
+    # Public IP literals still pass.
+    assert validate_public_http_url("http://8.8.8.8/guide").host == "8.8.8.8"
+
+
+def test_fetch_redirect_with_malformed_location_is_ssrf_error_not_500(monkeypatch):
+    fetcher = SafeUrlFetcher(
+        allow_remote=False,
+        resolver=_resolver({"example.com": "93.184.216.34"}),
+    )
+    monkeypatch.setattr(
+        fetcher,
+        "_fetch_http",
+        lambda parsed, addresses, *, accept, max_bytes: (302, {"location": "http://[::1"}, b""),
+    )
+    with pytest.raises(SsrfError, match="invalid"):
+        fetcher.fetch_html_document("https://example.com/start")
+
+
+def test_fetch_http_garbage_origin_response_is_ssrf_error_not_500(monkeypatch):
+    fetcher = SafeUrlFetcher(allow_remote=False)
+
+    class GarbageConnection:
+        def request(self, *_args, **_kwargs):
+            return None
+
+        def getresponse(self):
+            raise http.client.BadStatusLine("this is not an HTTP response")
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(fetcher, "_connection", lambda parsed, ip: GarbageConnection())
+    parsed = parse_http_url("https://example.com/", allow_remote=True)
+    with pytest.raises(SsrfError, match="connect"):
+        fetcher._fetch_http(
+            parsed,
+            [(socket.AF_INET, "93.184.216.34")],
+            accept="text/html",
+            max_bytes=1024,
+        )

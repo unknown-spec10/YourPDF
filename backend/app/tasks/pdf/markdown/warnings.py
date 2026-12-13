@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from app.limits import MAX_EXTRACTED_BYTES
+
 SCANNED_PAGES = "SCANNED_PAGES"
 IMAGE_LIMIT = "IMAGE_LIMIT"
+IMAGE_SIZE_LIMIT = "IMAGE_SIZE_LIMIT"
 TABLE_PARSE_FAILED = "TABLE_PARSE_FAILED"
 IMAGE_PARSE_FAILED = "IMAGE_PARSE_FAILED"
 NO_TEXT = "NO_TEXT"
@@ -12,6 +15,10 @@ LEGACY_INDIC_FONT = "LEGACY_INDIC_FONT"
 _MESSAGES = {
     SCANNED_PAGES: ("Some pages have no text layer. Run OCR PDF first for those pages."),
     IMAGE_LIMIT: "Only the first 200 images were included.",
+    IMAGE_SIZE_LIMIT: (
+        f"Image extraction stopped at the {MAX_EXTRACTED_BYTES // (1024 * 1024)} MB "
+        "size limit; remaining images were omitted."
+    ),
     TABLE_PARSE_FAILED: "Some tables could not be read and were kept as text.",
     IMAGE_PARSE_FAILED: "Some images could not be extracted.",
     NO_TEXT: "No selectable text found. Run OCR PDF first.",

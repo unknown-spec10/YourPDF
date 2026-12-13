@@ -13,10 +13,13 @@ from app.errors import InvalidRequest
 from app.limits import (
     MAX_EXTRACTED_BYTES,
     MAX_EXTRACTED_IMAGES,
-    MAX_IMAGE_DIMENSION,
     validate_source_pages,
 )
 from app.tasks.pdf.encrypted import EncryptedPdf
+from app.tasks.pdf.image_limits import (
+    check_dimensions,
+    ensure_xref_within_dimension_limits,
+)
 from app.tasks.pdf.pages_spec import _parse_watermark_pages
 
 _ALPHA_MODES = frozenset({"RGBA", "LA", "PA"})
@@ -31,41 +34,18 @@ class ExtractionResult:
     size_truncated: bool = False
 
 
-def _check_dimensions(width: int, height: int) -> None:
-    if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
-        raise InvalidRequest(
-            f"Embedded image dimensions must be at most {MAX_IMAGE_DIMENSION} pixels on each side."
-        )
-
-
-def _xref_within_dimension_limits(doc: pymupdf.Document, xref: int) -> bool:
-    """Pre-check an XObject's /Width and /Height from its dictionary, before any Pixmap
-    allocation. Non-integer/indirect values skip the pre-check (the post-decode check stands)."""
-    for key in ("Width", "Height"):
-        key_type, key_val = doc.xref_get_key(xref, key)
-        if key_type in ("int", "float"):
-            try:
-                if int(float(key_val)) > MAX_IMAGE_DIMENSION:
-                    return False
-            except ValueError:
-                continue
-    return True
-
-
 def _pixmap_to_pil(doc: pymupdf.Document, xref: int, smask: int) -> Image.Image:
+    ensure_xref_within_dimension_limits(doc, xref, check_smask=False)
     pix = pymupdf.Pixmap(doc, xref)
-    _check_dimensions(pix.width, pix.height)
+    check_dimensions(pix.width, pix.height)
 
     if pix.n - int(bool(pix.alpha)) >= 4:
         pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
 
     if smask:
-        if not _xref_within_dimension_limits(doc, smask):
-            raise InvalidRequest(
-                f"Embedded image dimensions must be at most {MAX_IMAGE_DIMENSION} pixels on each side."
-            )
+        ensure_xref_within_dimension_limits(doc, smask, check_smask=False)
         mask_pix = pymupdf.Pixmap(doc, smask)
-        _check_dimensions(mask_pix.width, mask_pix.height)
+        check_dimensions(mask_pix.width, mask_pix.height)
         if pix.alpha:
             pix = pymupdf.Pixmap(pix, 0)
         if pix.width == mask_pix.width and pix.height == mask_pix.height:
@@ -174,13 +154,18 @@ def extract(request: dict) -> ExtractionResult:
                     break
 
                 try:
+                    ensure_xref_within_dimension_limits(doc, xref)
+                    smask_hint = int(image[1] or 0) if len(image) > 1 else 0
+                    if smask_hint:
+                        ensure_xref_within_dimension_limits(doc, smask_hint, check_smask=False)
+
                     data = doc.extract_image(xref)
                     if not data:
                         continue
 
                     width = int(data.get("width") or 0)
                     height = int(data.get("height") or 0)
-                    _check_dimensions(width, height)
+                    check_dimensions(width, height)
 
                     src_ext_raw = str(data.get("ext") or "").lower()
                     src_ext = "jpg" if src_ext_raw in {"jpg", "jpeg"} else src_ext_raw
@@ -211,7 +196,7 @@ def extract(request: dict) -> ExtractionResult:
                             pil_img.close()
                     else:
                         with Image.open(io.BytesIO(payload)) as pil_img:
-                            _check_dimensions(*pil_img.size)
+                            check_dimensions(*pil_img.size)
                             _save_pil_image(pil_img, out_path, target_ext, quality)
                 except InvalidRequest:
                     raise

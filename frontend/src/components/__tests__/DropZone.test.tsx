@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import DropZone from '../DropZone'
+import DropZone, { type RejectedFile } from '../DropZone'
 
 function dropFiles(files: File[]) {
   const dropzone = screen.getByRole('button', { name: 'Drop your PDF here' })
@@ -9,7 +9,7 @@ function dropFiles(files: File[]) {
 }
 
 describe('DropZone mixed drops', () => {
-  it('accepts supported files and reports the unsupported ones', async () => {
+  it('accepts supported files and reports structured rejection reasons for unsupported ones', async () => {
     const onFilesAccepted = vi.fn()
     const onFilesRejected = vi.fn()
     render(
@@ -29,13 +29,42 @@ describe('DropZone mixed drops', () => {
     await waitFor(() => expect(onFilesAccepted).toHaveBeenCalledTimes(1))
     expect(onFilesAccepted.mock.calls[0][0].map((file: File) => file.name)).toEqual(['good.pdf'])
     expect(onFilesRejected).toHaveBeenCalledTimes(1)
-    expect(onFilesRejected.mock.calls[0][0].map((file: File) => file.name)).toEqual(['notes.txt'])
+    const rejections = onFilesRejected.mock.calls[0][0] as RejectedFile[]
+    expect(rejections.map((item) => ({ name: item.file.name, reason: item.reason }))).toEqual([
+      { name: 'notes.txt', reason: 'invalid-type' },
+    ])
     const alert = screen.getByRole('alert')
     expect(alert).toHaveTextContent('Invalid file type. Only .PDF files are supported.')
     expect(screen.getByRole('button', { name: 'Drop your PDF here' })).toHaveAttribute(
       'aria-describedby',
       alert.id,
     )
+  })
+
+  it('classifies oversized PDFs as too-large in mixed drops', async () => {
+    const onFilesAccepted = vi.fn()
+    const onFilesRejected = vi.fn()
+    render(
+      <DropZone
+        onFileAccepted={vi.fn()}
+        onFilesAccepted={onFilesAccepted}
+        onFilesRejected={onFilesRejected}
+        multiple
+      />,
+    )
+
+    const validPdf = new File(['%PDF-1.4'], 'valid.pdf', { type: 'application/pdf' })
+    const oversizedPdf = new File(['%PDF-1.4'], 'huge.pdf', { type: 'application/pdf' })
+    Object.defineProperty(oversizedPdf, 'size', { value: 31 * 1024 * 1024 })
+
+    dropFiles([validPdf, oversizedPdf])
+
+    await waitFor(() => expect(onFilesAccepted).toHaveBeenCalledTimes(1))
+    expect(onFilesRejected).toHaveBeenCalledTimes(1)
+    const rejections = onFilesRejected.mock.calls[0][0] as RejectedFile[]
+    expect(rejections.map((item) => ({ name: item.file.name, reason: item.reason }))).toEqual([
+      { name: 'huge.pdf', reason: 'too-large' },
+    ])
   })
 })
 

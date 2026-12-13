@@ -5,10 +5,15 @@ import { Settings } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
-import DisclosureSection from '@/components/tool/DisclosureSection'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import {
+  COMPRESSION_PRESETS,
+  DEFAULT_COMPRESSION_PRESET,
+  getCompressionPreset,
+  type CompressionPresetId,
+} from '@/lib/compressionPresets'
 import { formatBytes } from '@/lib/format'
 import { outputFileName } from '@/lib/filenames'
 import { LIGHT_BATCH_CONCURRENCY, TARGET_KB_MAX, TARGET_KB_MIN } from '@/lib/limits'
@@ -31,31 +36,22 @@ const compressSubmitter = ({ file, quality, targetKb }: CompressArgs) =>
 
 const TARGET_PRESETS_KB = [100, 200, 500, 1024] as const
 
-const LEVELS = {
-  low: { label: 'Low', qualityLabel: 'Print quality', factor: 0.8, reduction: '~20%' },
-  medium: { label: 'Medium', qualityLabel: 'Balanced quality', factor: 0.4, reduction: '~60%' },
-  high: { label: 'High', qualityLabel: 'Smallest file', factor: 0.2, reduction: '~80%' },
-} as const
-
-type Quality = keyof typeof LEVELS
-
 export default function CompressPage() {
   const [file, setFile] = useState<File | null>(null)
-  const [quality, setQuality] = useState<Quality>('medium')
+  const [presetId, setPresetId] = useState<CompressionPresetId>(DEFAULT_COMPRESSION_PRESET)
   const [mode, setMode] = useState<'preset' | 'target'>('preset')
   // Keep the raw text so the field can be cleared. Number('') is 0, which made a leading
   // zero reappear on every delete and prevented typing a new value from scratch.
   const [targetKb, setTargetKb] = useState('200')
-  const [showAdvanced, setShowAdvanced] = useState(false)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
 
   const job = useFileJob<CompressArgs>(compressSubmitter)
-  const level = LEVELS[quality]
+  const preset = getCompressionPreset(presetId)
   const isTarget = mode === 'target'
   const targetKbValue = Number(targetKb)
   const targetValid =
     /^[0-9]+$/.test(targetKb) && targetKbValue >= TARGET_KB_MIN && targetKbValue <= TARGET_KB_MAX
-  const estimated = file && !isTarget ? formatBytes(file.size * level.factor) : null
+  const estimated = file && !isTarget ? formatBytes(file.size * preset.pdfFactor) : null
   const alreadyOptimized = job.noticeCode === 'ALREADY_OPTIMIZED'
   // Lossless results render pixel-identically, so a comparison slider can only
   // look broken; lossy (Ghostscript) results open zoomed, where quality loss shows.
@@ -68,7 +64,9 @@ export default function CompressPage() {
   const handleSubmit = async () => {
     if (!file) return
     if (isTarget && !targetValid) return
-    await job.submit(isTarget ? { file, targetKb: targetKbValue } : { file, quality })
+    await job.submit(
+      isTarget ? { file, targetKb: targetKbValue } : { file, quality: preset.pdfLevel },
+    )
   }
 
   const handleReset = () => {
@@ -91,14 +89,14 @@ export default function CompressPage() {
           buildFormData: (forFile) =>
             buildSingleFileFormData(
               forFile,
-              isTarget ? { target_kb: targetKbValue } : { quality },
+              isTarget ? { target_kb: targetKbValue } : { quality: preset.pdfLevel },
             ),
           concurrency: LIGHT_BATCH_CONCURRENCY,
           operation: 'compressed',
         }}
         onReset={handleReset}
         onRetry={job.reset}
-        fileMeta={isTarget ? `Target ≤ ${targetKb} KB` : `${level.label} · ${level.qualityLabel}`}
+        fileMeta={isTarget ? `Target ≤ ${targetKb} KB` : `${preset.label} · ${preset.pdfSubtitle}`}
         job={job}
         onSubmit={handleSubmit}
         submitLabel={isTarget ? 'Compress to target' : 'Compress PDF'}
@@ -108,7 +106,7 @@ export default function CompressPage() {
             ? `Target size must be between ${TARGET_KB_MIN} and ${TARGET_KB_MAX} KB.`
             : undefined
         }
-        dropzoneHint="Pick a quality preset or a target file size. Target mode searches for the best result at or below it."
+        dropzoneHint="Pick a compression preset or a target file size. Target mode searches for the best result at or below it."
         busyMessage={isTarget ? 'Compressing to target size...' : 'Compressing PDF...'}
         doneTitle={
           isTarget
@@ -163,7 +161,7 @@ export default function CompressPage() {
             <SegmentedControl
               label="01 — Compression"
               options={[
-                { value: 'preset', label: 'Quality preset' },
+                { value: 'preset', label: 'Preset' },
                 { value: 'target', label: 'Target size' },
               ]}
               value={mode}
@@ -214,54 +212,43 @@ export default function CompressPage() {
                 )}
               </div>
             ) : (
-              <DisclosureSection
-                open={showAdvanced}
-                onToggle={() => setShowAdvanced(!showAdvanced)}
-                label="Advanced options"
-                icon={<Settings className="h-4 w-4" aria-hidden="true" />}
-                panelClassName="mt-2.5 flex flex-col gap-2.5 rounded-xl bg-background border border-border p-3"
-                collapsedSummary={
-                  <p className="mt-1.5 text-xs text-muted leading-relaxed">
-                    {level.label} ({level.qualityLabel}){estimated ? ` \u00b7 ~${estimated} estimated.` : '.'}
-                  </p>
-                }
-              >
+              <div className="flex flex-col gap-3">
                 <SegmentedControl
-                  label="Compression Level"
-                  options={(Object.keys(LEVELS) as Quality[]).map((key) => ({
-                    value: key,
-                    label: LEVELS[key].label,
+                  label="Compression level"
+                  labelClassName="text-xs font-medium text-muted"
+                  options={COMPRESSION_PRESETS.map((item) => ({
+                    value: item.id,
+                    label: item.label,
+                    description: `${item.pdfSubtitle} · ${item.pdfReduction} smaller`,
                   }))}
-                  value={quality}
-                  onChange={setQuality}
-                  className="flex flex-col gap-2.5"
-                  groupClassName="grid grid-cols-3 gap-2"
+                  value={presetId}
+                  onChange={setPresetId}
+                  groupClassName="flex flex-col gap-2"
+                  optionClassName={(selected) =>
+                    `w-full rounded-xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+                      selected
+                        ? 'border-accent bg-accent/10 text-foreground'
+                        : 'border-border bg-surface hover:border-accent/50'
+                    }`
+                  }
+                  optionLabelClassName="block text-[13px] font-semibold"
+                  descriptionClassName="block text-xs text-muted font-normal mt-0.5"
                 />
-                <span className="text-xs text-muted leading-relaxed flex flex-col gap-1.5">
-                  <span>
-                    <strong>
-                      {level.label} Compression ({level.qualityLabel})
-                    </strong>
-                    :{' '}
-                    {quality === 'low'
-                      ? 'Minimal compression, highest print quality. Recommended for printing.'
-                      : quality === 'medium'
-                        ? 'Balanced compression and quality. Recommended for e-books and general use.'
-                        : 'Maximum file size reduction. Recommended for web and screens.'}
-                  </span>
+                <div className="flex flex-col gap-1.5 text-xs leading-relaxed">
+                  <p className="text-muted">{preset.pdfDescription}</p>
                   {estimated && (
-                    <span className="text-accent font-semibold">
-                      Estimated size: ~{estimated} ({level.reduction} reduction)
-                    </span>
+                    <p className="text-accent font-semibold">
+                      Estimated size: ~{estimated} ({preset.pdfReduction} smaller)
+                    </p>
                   )}
-                </span>
-              </DisclosureSection>
+                </div>
+              </div>
             )}
           </>
         }
         preview={{
           title: '02 — First page preview',
-          aside: isTarget ? `Target ≤ ${targetKb} KB` : `${level.label} · ${level.qualityLabel}`,
+          aside: isTarget ? `Target ≤ ${targetKb} KB` : `${preset.label} · ${preset.pdfSubtitle}`,
           children: (
             <ScrollableRegion variant="pdf" aria-label="First page preview">
               <PdfFirstPage file={file} />

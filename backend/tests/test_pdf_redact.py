@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 
 import pymupdf
 import pytest
@@ -14,9 +15,10 @@ from reportlab.pdfgen import canvas
 
 from app.config import settings
 from app.errors import InvalidRequest
-from app.tasks.pdf.redact import apply_redaction_task, detect_pii_task
+from app.tasks.pdf.redact import apply_redaction_task, detect_pii_task, pii as pii_module
 from app.tasks.pdf.redact.pii import (
     FlatPage,
+    RegexCompileError,
     compile_custom_pattern,
     find_matches,
     flatten_dict,
@@ -670,9 +672,20 @@ def test_regex_match_mode_with_comma_quantifiers_and_zero_length_safety():
         "ACCT-12345",
     ]
 
-    # Zero-length regex matches (e.g. lookahead/empty alternation) are safely skipped
-    zero_matches, _ = find_matches(page, [], [r"(?=IBAN)", r""], use_regex=True)
+    # Zero-length regex matches (e.g. anchors/boundaries) are safely skipped
+    zero_matches, _ = find_matches(page, [], [r"^", r"\b", r""], use_regex=True)
     assert zero_matches == []
+
+
+def test_regex_whole_word_boundaries():
+    page = _flat("John, john, Johnson, foo_John, John_bar, and John")
+    matches, _ = find_matches(page, [], [r"John"], whole_word=True, use_regex=True)
+    assert [page.text[m.start : m.end] for m in matches] == ["John", "john", "John"]
+
+    exact, _ = find_matches(
+        page, [], [r"John"], whole_word=True, case_sensitive=True, use_regex=True
+    )
+    assert [page.text[m.start : m.end] for m in exact] == ["John", "John"]
 
 
 def test_parse_categories_validates_regex_when_enabled():
@@ -697,14 +710,14 @@ def test_parse_categories_validates_regex_when_enabled():
     assert regex_terms == [r"DE\d{2}\s?\d{4,18}"]
 
 
-def test_parse_categories_rejects_catastrophic_regex_shapes():
-    # Nested quantifiers backtrack inside a single finditer call, where the
-    # between-patterns time budget cannot interrupt them: refuse up front (400).
-    for pattern in (r"(a+)+$", r"(x+x+)+y", r"(\w+\s?)*$"):
+def test_parse_categories_rejects_unsupported_pcre_regex_constructs():
+    # RE2 does not support lookarounds or backreferences; refuse up front with HTTP 400.
+    for pattern in (r"(?=(a+)+b)", r"(?<=foo)bar", r"(a)\1"):
         with pytest.raises(InvalidRequest) as excinfo:
             parse_categories("[]", json.dumps([pattern]), use_regex=True)
         assert excinfo.value.http_status == 400
-        assert "not allowed" in str(excinfo.value)
+        assert "Invalid regular expression" in str(excinfo.value)
+        assert "not supported" in str(excinfo.value)
 
     # Ordinary quantified patterns stay allowed.
     for pattern in (r"(ab)+", r"\d{4}-\d{2}", r"a+", r"(?:ab|cd)+", r"DE\d{2}\s?\d{4,18}"):
@@ -712,11 +725,116 @@ def test_parse_categories_rejects_catastrophic_regex_shapes():
         assert terms == [pattern]
 
 
-def test_compile_custom_pattern_rejects_nested_quantifiers_directly():
-    with pytest.raises(ValueError, match="nested quantifiers"):
-        compile_custom_pattern("(a+)+$", use_regex=True)
+def test_re2_executes_backtracking_shapes_in_linear_time():
+    # Patterns that cause catastrophic backtracking in Python's re engine run in
+    # guaranteed linear time under RE2.
+    page = _flat("a" * 30 + "!")
+    for pattern in (r"(a+)+$", r"(x+x+)+y", r"(\w+\s?)*$", r"(a|a)+b", r"a+a+a+a+a+b"):
+        started = time.monotonic()
+        matches, _ = find_matches(page, [], [pattern], use_regex=True)
+        elapsed = time.monotonic() - started
+        assert matches == []
+        assert elapsed < 1.0, f"Pattern {pattern!r} took {elapsed:.2f}s"
+
+
+def test_compile_custom_pattern_rejects_lookaround_directly():
+    with pytest.raises(RegexCompileError):
+        compile_custom_pattern(r"(?=(a+)+b)", use_regex=True)
     # Literal mode never parses the term as a pattern.
-    compile_custom_pattern("(a+)+$", use_regex=False)
+    compile_custom_pattern(r"(?=(a+)+b)", use_regex=False)
+
+
+def test_re2_ascii_semantics_are_explicit():
+    # Accepted RE2 patterns differ from Python re on str: \w/\d are ASCII classes and $
+    # is end-of-text only. These pins document the accepted semantics (also in the UI copy).
+    page = _flat("café ١٢٣45")
+    matches, _ = find_matches(page, [], [r"\w+"], use_regex=True)
+    assert [page.text[m.start : m.end] for m in matches] == ["caf", "45"]
+
+    page_nl = _flat("abc\n")
+    matches_nl, _ = find_matches(page_nl, [], [r"abc$"], use_regex=True)
+    assert matches_nl == []
+    matches_end, _ = find_matches(_flat("abc"), [], [r"abc$"], use_regex=True)
+    assert len(matches_end) == 1
+
+
+def test_re2_whole_word_candidate_cap_counts_only_valid_matches():
+    # 2100 boundary-invalid raw matches precede one valid match; with the default 2000
+    # candidate cap the valid match must still be found (filter before cap).
+    text = "xabc " * 2100 + "abc"
+    page = _flat(text)
+    matches, _ = find_matches(page, [], ["abc"], whole_word=True, use_regex=True)
+    assert matches
+    last = matches[-1]
+    assert page.text[last.start : last.end] == "abc"
+    assert last.start == len(text) - 3
+
+
+def test_format_regex_error_notes_only_for_unsupported_constructs():
+    with pytest.raises(InvalidRequest) as lookaround:
+        parse_categories("[]", json.dumps([r"(?=x)a"]), use_regex=True)
+    assert "lookarounds and atomic groups are not supported" in str(lookaround.value)
+
+    with pytest.raises(InvalidRequest) as backref:
+        parse_categories("[]", json.dumps([r"(a)\1"]), use_regex=True)
+    assert "backreferences are not supported" in str(backref.value)
+
+    # Other invalid escapes get no misleading suffix, still a 400.
+    with pytest.raises(InvalidRequest) as bad_escape:
+        parse_categories("[]", json.dumps([r"abc\Z"]), use_regex=True)
+    assert "not supported" not in str(bad_escape.value)
+
+
+def test_pii_module_does_not_import_re2_at_top_level():
+    # The parent process imports pii via spec.py on every redact request; re2 must load
+    # lazily on first regex compile, never at module import.
+    assert not hasattr(pii_module, "re2")
+
+
+def test_detect_pii_engine_maps_re2_error_to_invalid_request(tmp_path):
+    import app.tasks.pdf.redact.engine as engine
+
+    source = _pdf(tmp_path / "re2-err.pdf", text="a" * 30 + "!")
+    for pattern in (r"(?=(a+)+b)", r"(a)\1"):
+        with pytest.raises(InvalidRequest) as excinfo:
+            engine.detect_pii(source, categories=[], custom_terms=[pattern], use_regex=True)
+        assert excinfo.value.http_status == 400
+        assert "Invalid regular expression" in str(excinfo.value)
+
+
+def test_detect_pii_endpoint_redos_regression(client: TestClient, tmp_path):
+    source = _pdf(tmp_path / "redos-probe.pdf", text="a" * 30 + "!")
+    pdf_bytes = open(source, "rb").read()
+
+    # Lookaround with nested quantifier is rejected up front with HTTP 400.
+    lookaround_resp = client.post(
+        "/api/v1/redact/detect-pii",
+        files={"file": ("probe.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "categories": "[]",
+            "custom_terms": json.dumps([r"(?=(a+)+b)"]),
+            "use_regex": "true",
+        },
+    )
+    assert lookaround_resp.status_code == 400
+    assert "Invalid regular expression" in lookaround_resp.json()["detail"]
+
+    # Overlapping alternation and sequential quantifiers execute in linear time.
+    for pattern in (r"(a|a)+b", r"a+a+a+a+a+b"):
+        started = time.monotonic()
+        resp = client.post(
+            "/api/v1/redact/detect-pii",
+            files={"file": ("probe.pdf", pdf_bytes, "application/pdf")},
+            data={
+                "categories": "[]",
+                "custom_terms": json.dumps([pattern]),
+                "use_regex": "true",
+            },
+        )
+        elapsed = time.monotonic() - started
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["matches"] == []
+        assert elapsed < 2.0, f"Pattern {pattern!r} took {elapsed:.2f}s"
 
 
 def test_detect_pii_endpoint_match_modes_and_invalid_regex_400(client: TestClient, tmp_path):
@@ -786,3 +904,164 @@ def test_time_budget_stops_between_custom_patterns(tmp_path, monkeypatch):
     )
     assert result["timed_out"] is True
     assert result["truncated"] is True
+
+
+def test_detect_pii_skips_page_is_scanned_on_digital_pages_and_keeps_scanned_pages(
+    tmp_path, monkeypatch
+):
+    import app.tasks.pdf.redact.engine as engine
+
+    source = tmp_path / "mixed.pdf"
+    doc = pymupdf.open()
+    # Page 0: digital page with PII
+    p0 = doc.new_page(width=600, height=800)
+    p0.insert_text((72, 72), "Contact alice@example.com for details.", fontsize=12)
+    # Page 1: image-only scanned page (no text layer)
+    p1 = doc.new_page(width=600, height=800)
+    img = PILImage.new("RGB", (64, 64), (240, 240, 240))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    p1.insert_image(pymupdf.Rect(50, 50, 250, 250), stream=buf.getvalue())
+    # Page 2: OCR-layered page (invisible text, render_mode=3)
+    p2 = doc.new_page(width=600, height=800)
+    p2.insert_text((72, 72), "OCR bob@example.com", fontsize=12, render_mode=3)
+    # Page 3: blank page (no text, no images)
+    doc.new_page(width=600, height=800)
+    doc.save(source)
+    doc.close()
+
+    checked_pages: list[int] = []
+    original_page_is_scanned = engine.page_is_scanned
+
+    def spy_page_is_scanned(page):
+        checked_pages.append(page.number)
+        return original_page_is_scanned(page)
+
+    monkeypatch.setattr(engine, "page_is_scanned", spy_page_is_scanned)
+
+    result = engine.detect_pii(str(source), categories=["email"], custom_terms=[])
+
+    # Digital page 0 and OCR-layered page 2 both have plain text and must skip page_is_scanned.
+    assert checked_pages == [1, 3]
+    assert result["scanned_pages"] == [1, 3]
+    assert sorted(m["page"] for m in result["matches"]) == [0, 2]
+
+
+def test_page_text_flags_single_pass_early_return():
+    from app.tasks.pdf.textlayer import page_text_flags
+
+    class _CountingSpans:
+        def __init__(self, items: list[dict]):
+            self._items = items
+            self.iterated = 0
+
+        def __iter__(self):
+            for item in self._items:
+                self.iterated += 1
+                yield item
+
+    class _FakePage:
+        def __init__(self, spans):
+            self._spans = spans
+
+        def get_texttrace(self):
+            return self._spans
+
+    spans = _CountingSpans([{"type": 0}, {"type": 3}, {"type": 0}, {"type": 3}])
+    assert page_text_flags(_FakePage(spans)) == (True, True)
+    assert spans.iterated == 2
+
+    assert page_text_flags(_FakePage([])) == (False, False)
+    assert page_text_flags(_FakePage([{"type": 0}])) == (True, False)
+    assert page_text_flags(_FakePage([{"type": 3}])) == (False, True)
+
+
+def test_find_matches_normalizes_once_for_credit_card_and_phone(monkeypatch):
+    import app.tasks.pdf.redact.pii as pii
+
+    calls = {"count": 0}
+    original = pii.normalize_with_map
+
+    def spy_normalize(text: str, drop: set[str]):
+        calls["count"] += 1
+        return original(text, drop)
+
+    monkeypatch.setattr(pii, "normalize_with_map", spy_normalize)
+
+    page = _flat("card 4111 1111 1111 1111 and phone +1 (555) 234-5678")
+    matches, truncated = find_matches(page, ["credit_card", "phone"], [])
+    assert not truncated
+    assert calls["count"] == 1
+    assert {m.category for m in matches} == {"credit_card", "phone"}
+
+    calls["count"] = 0
+    find_matches(page, ["email"], [])
+    assert calls["count"] == 0
+
+
+def test_bisect_overlaps_boundaries_and_search_order():
+    from app.tasks.pdf.redact.pii import _overlaps
+
+    occupied = [(10, 20), (30, 40)]
+    # Adjacent intervals (prev_end == start or end == next_start) do not overlap.
+    assert _overlaps(0, 10, occupied) is False
+    assert _overlaps(20, 30, occupied) is False
+    assert _overlaps(40, 50, occupied) is False
+    # Partial, contained, enclosing, same-start, and exact-duplicate intervals overlap.
+    assert _overlaps(5, 11, occupied) is True
+    assert _overlaps(10, 15, occupied) is True
+    assert _overlaps(10, 20, occupied) is True
+    assert _overlaps(10, 25, occupied) is True
+    assert _overlaps(12, 18, occupied) is True
+    assert _overlaps(19, 31, occupied) is True
+
+    # Adjacent custom terms (prev_end == start) are both kept; overlapping lower-priority
+    # categories lose to higher-priority categories per SEARCH_ORDER. (The third term
+    # duplicates AA's span and adds zero-width matches the overlap guard skips — the role a
+    # lookahead term played before RE2, which rejects lookarounds.)
+    page = _flat("AABB card 4111 1111 1111 1111 ssn 123-45-6789")
+    matches, _ = find_matches(
+        page,
+        ["credit_card", "ssn", "phone"],
+        ["AA", "BB", "AA|"],
+        use_regex=True,
+    )
+    by_text = {(page.text[m.start : m.end], m.category) for m in matches}
+    assert ("AA", "custom") in by_text
+    assert ("BB", "custom") in by_text
+    # Credit card and SSN win over phone per SEARCH_ORDER.
+    assert ("4111 1111 1111 1111", "credit_card") in by_text
+    assert ("123-45-6789", "ssn") in by_text
+    assert all(m.category != "phone" for m in matches)
+
+
+def test_detect_pii_probe_short_circuits_with_max_matches_one(tmp_path, monkeypatch):
+    import app.tasks.pdf.redact.engine as engine
+    import app.tasks.pdf.redact.pii as pii
+
+    source = _pdf(
+        tmp_path / "probe.pdf",
+        text="a@example.com b@example.com 4111 1111 1111 1111 +1-555-234-5678",
+    )
+    recorded_calls: list[tuple[int, int, int]] = []
+    original_find = pii.find_matches
+
+    def spy_find(page, *args, **kwargs):
+        recorded_calls.append((len(page.bboxes), len(page.line_ids), kwargs.get("max_matches", -1)))
+        return original_find(page, *args, **kwargs)
+
+    monkeypatch.setattr(pii, "find_matches", spy_find)
+
+    result = engine.detect_pii(
+        source,
+        categories=["email", "credit_card", "phone"],
+        custom_terms=[],
+    )
+    assert len(recorded_calls) == 2
+    # First call is the probe: empty bboxes/line_ids and max_matches=1.
+    assert recorded_calls[0] == (0, 0, 1)
+    # Second call is the real pass with populated char boxes and full match budget.
+    assert recorded_calls[1][0] > 0
+    assert recorded_calls[1][1] > 0
+    assert recorded_calls[1][2] == pii.MAX_PII_MATCHES
+    assert len(result["matches"]) == 4

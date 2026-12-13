@@ -7,6 +7,7 @@ resolving relative files against the server's filesystem.
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import html as html_module
 import logging
@@ -23,7 +24,12 @@ from mdit_py_plugins.tasklists import tasklists_plugin
 from app.errors import DomainError
 from app.limits import WEB_CONTENT_MAX_LINE_CHARS, WEB_CONTENT_MAX_MB
 from app.tasks.pdf.web_to_pdf import presets
-from app.tasks.pdf.web_to_pdf.ssrf import MAX_STYLESHEETS, SafeUrlFetcher, SsrfError
+from app.tasks.pdf.web_to_pdf.ssrf import (
+    MAX_REMOTE_ASSETS,
+    MAX_STYLESHEETS,
+    SafeUrlFetcher,
+    SsrfError,
+)
 
 logger = logging.getLogger(__name__)
 # fontTools logs every table it prunes at INFO; the worker captures it in the log file, but
@@ -398,6 +404,79 @@ def _document(body: str, css: str, lang: str | None = None) -> str:
 
 _CSS_IMPORT_RE = re.compile(r"@import\b[^;{}]*;?", re.IGNORECASE)
 _CSS_URL_RE = re.compile(r"url\(\s*(['\"]?)([^)'\"\s]+)\1\s*\)", re.IGNORECASE)
+_MAX_FETCH_WORKERS = 4
+
+
+def _is_http_url(candidate: str) -> bool:
+    if not candidate:
+        return False
+    try:
+        scheme = (urlsplit(candidate).scheme or "").lower()
+    except ValueError:
+        return False
+    return scheme in {"http", "https"}
+
+
+class _RemoteImageUrlParser(HTMLParser):
+    """Extract remote HTTP(S) image URLs from sanitized HTML and embedded CSS."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._in_style = False
+        self._style_chunks: list[str] = []
+        self.img_urls: list[str] = []
+        self.css_urls: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lower_tag = tag.lower()
+        if lower_tag == "style":
+            self._in_style = True
+            return
+        for name, value in attrs:
+            if not value:
+                continue
+            lower_name = name.lower()
+            if lower_tag == "img" and lower_name == "src":
+                candidate = value.strip()
+                if _is_http_url(candidate):
+                    self.img_urls.append(candidate)
+            elif lower_name == "style":
+                for match in _CSS_URL_RE.finditer(value):
+                    candidate = match.group(2).strip()
+                    if _is_http_url(candidate):
+                        self.css_urls.append(candidate)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "style" and self._in_style:
+            self._in_style = False
+            css_text = "".join(self._style_chunks)
+            self._style_chunks.clear()
+            for match in _CSS_URL_RE.finditer(css_text):
+                candidate = match.group(2).strip()
+                if _is_http_url(candidate):
+                    self.css_urls.append(candidate)
+
+    def handle_data(self, data: str) -> None:
+        if self._in_style:
+            self._style_chunks.append(data)
+
+
+def _extract_remote_image_urls(html_doc: str) -> list[str]:
+    """Return deduplicated HTTP(S) image URLs, prioritizing ``<img>`` over CSS ``url(...)``."""
+    parser = _RemoteImageUrlParser()
+    parser.feed(html_doc or "")
+    parser.close()
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for candidate in (*parser.img_urls, *parser.css_urls):
+        if candidate not in seen:
+            seen.add(candidate)
+            deduped.append(candidate)
+    return deduped
 
 
 def _resolve_relative_url(value: str, base_url: str) -> str:
@@ -539,13 +618,32 @@ def _fetch_url_document(url: str, fetcher: SafeUrlFetcher) -> tuple[str, str, st
     raw_html, final_url = fetcher.fetch_html_document(url)
     _reject_pathological_lines(raw_html)
 
-    linked_css_parts: list[str] = []
-    for stylesheet_url in _extract_stylesheet_urls(raw_html, final_url)[:MAX_STYLESHEETS]:
+    stylesheet_urls = _extract_stylesheet_urls(raw_html, final_url)[:MAX_STYLESHEETS]
+    fetched_stylesheets: list[tuple[str, tuple[str, str] | SsrfError]] = []
+
+    def _fetch_one(stylesheet_url: str) -> tuple[str, tuple[str, str] | SsrfError]:
         try:
-            css_text, css_final_url = fetcher.fetch_stylesheet(stylesheet_url)
+            return stylesheet_url, fetcher.fetch_stylesheet(stylesheet_url)
         except SsrfError as exc:
-            logger.warning("Skipping external stylesheet %s: %s", stylesheet_url, exc)
+            return stylesheet_url, exc
+        except Exception:
+            # Worker-thread failures surface as a skipped stylesheet, not an unmapped 500.
+            return stylesheet_url, SsrfError("Could not fetch the stylesheet.")
+
+    if len(stylesheet_urls) == 1:
+        fetched_stylesheets = [_fetch_one(stylesheet_urls[0])]
+    elif len(stylesheet_urls) > 1:
+        worker_count = min(_MAX_FETCH_WORKERS, len(stylesheet_urls))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as executor:
+            futures = [executor.submit(_fetch_one, s_url) for s_url in stylesheet_urls]
+            fetched_stylesheets = [future.result() for future in futures]
+
+    linked_css_parts: list[str] = []
+    for stylesheet_url, outcome in fetched_stylesheets:
+        if isinstance(outcome, SsrfError):
+            logger.warning("Skipping external stylesheet %s: %s", stylesheet_url, outcome)
             continue
+        css_text, css_final_url = outcome
         _reject_pathological_lines(css_text)
         linked_css_parts.append(_rewrite_relative_css_urls(css_text, css_final_url))
 
@@ -639,67 +737,74 @@ def render_to_pdf(
 ) -> None:
     """Render one document to ``output_path``. Raises DomainError for bad input."""
     active_fetcher = fetcher or SafeUrlFetcher(allow_remote=allow_remote_images)
-
-    if url:
-        if mode != "html":
-            raise DomainError("URL conversion is only supported for HTML to PDF.")
-        try:
-            fetched_html, fetched_css, final_url = _fetch_url_document(url, active_fetcher)
-        except SsrfError as exc:
-            raise DomainError(str(exc)) from exc
-        html = render_html(
-            fetched_html,
-            page_size=page_size,
-            orientation=orientation,
-            margins=margins,
-            extra_css=fetched_css,
-            base_url=final_url,
-            header_text=header_text,
-            footer_text=footer_text,
-            show_page_numbers=show_page_numbers,
-        )
-    else:
-        if len(content.encode("utf-8")) > MAX_CONTENT_BYTES:
-            raise DomainError("Content exceeds the 5 MB limit.")
-        _reject_pathological_lines(content)
-
-        if mode == "markdown":
-            html = render_markdown(
-                content,
-                page_size=page_size,
-                orientation=orientation,
-                margins=margins,
-                preset=preset,
-                header_text=header_text,
-                footer_text=footer_text,
-                show_page_numbers=show_page_numbers,
-            )
-        elif mode == "html":
+    try:
+        if url:
+            if mode != "html":
+                raise DomainError("URL conversion is only supported for HTML to PDF.")
+            try:
+                fetched_html, fetched_css, final_url = _fetch_url_document(url, active_fetcher)
+            except SsrfError as exc:
+                raise DomainError(str(exc)) from exc
             html = render_html(
-                content,
+                fetched_html,
                 page_size=page_size,
                 orientation=orientation,
                 margins=margins,
+                extra_css=fetched_css,
+                base_url=final_url,
                 header_text=header_text,
                 footer_text=footer_text,
                 show_page_numbers=show_page_numbers,
             )
         else:
-            raise DomainError("Unknown document mode.")
+            if len(content.encode("utf-8")) > MAX_CONTENT_BYTES:
+                raise DomainError("Content exceeds the 5 MB limit.")
+            _reject_pathological_lines(content)
 
-    try:
-        weasyprint.HTML(
-            string=html,
-            base_url=None,
-            url_fetcher=active_fetcher,
-        ).write_pdf(output_path)
-    except SsrfError as exc:
-        raise DomainError(str(exc)) from exc
-    except Exception as exc:
-        logger.exception("WeasyPrint failed to render the document")
-        raise DomainError(
-            "The document could not be rendered as a PDF. Check its HTML and try again."
-        ) from exc
+            if mode == "markdown":
+                html = render_markdown(
+                    content,
+                    page_size=page_size,
+                    orientation=orientation,
+                    margins=margins,
+                    preset=preset,
+                    header_text=header_text,
+                    footer_text=footer_text,
+                    show_page_numbers=show_page_numbers,
+                )
+            elif mode == "html":
+                html = render_html(
+                    content,
+                    page_size=page_size,
+                    orientation=orientation,
+                    margins=margins,
+                    header_text=header_text,
+                    footer_text=footer_text,
+                    show_page_numbers=show_page_numbers,
+                )
+            else:
+                raise DomainError("Unknown document mode.")
+
+        if active_fetcher.allow_remote:
+            image_urls = _extract_remote_image_urls(html)[:MAX_REMOTE_ASSETS]
+            if image_urls:
+                active_fetcher.prefetch_images(image_urls, max_workers=_MAX_FETCH_WORKERS)
+
+        try:
+            weasyprint.HTML(
+                string=html,
+                base_url=None,
+                url_fetcher=active_fetcher,
+            ).write_pdf(output_path)
+        except SsrfError as exc:
+            raise DomainError(str(exc)) from exc
+        except Exception as exc:
+            logger.exception("WeasyPrint failed to render the document")
+            raise DomainError(
+                "The document could not be rendered as a PDF. Check its HTML and try again."
+            ) from exc
+    finally:
+        active_fetcher.close()
 
     path = Path(output_path)
     if not path.is_file() or path.stat().st_size == 0:

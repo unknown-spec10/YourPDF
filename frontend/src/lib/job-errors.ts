@@ -84,6 +84,18 @@ export async function parseJobError(response: Response): Promise<JobError> {
   }
 }
 
+/** Plain recovery copy shown when a network/transport exception prevents reaching the server. */
+export const NETWORK_ERROR_MESSAGE =
+  'Could not reach the server. Check your connection and try again.'
+
+/**
+ * Map unexpected client/network exceptions (such as fetch `TypeError: Failed to fetch` or
+ * Safari's `Load failed`) to plain recovery copy without exposing raw browser error text.
+ */
+export function networkErrorMessage(_error?: unknown): string {
+  return NETWORK_ERROR_MESSAGE
+}
+
 /** Read a failed response's body once and return the message to show. */
 export async function errorMessageFor(response: Response): Promise<string> {
   return (await parseJobError(response)).message

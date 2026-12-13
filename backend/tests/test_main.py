@@ -1141,6 +1141,124 @@ def test_resize_image_missing_dims(client):
     assert response.status_code == 400
 
 
+def test_resize_image_do_not_enlarge_returns_original_with_notice(client):
+    img = Image.new("RGB", (100, 80), "blue")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    original = buf.getvalue()
+
+    response = client.post(
+        "/api/v1/image/resize",
+        files={"file": ("small.png", original, "image/png")},
+        data={
+            "width": "400",
+            "height": "320",
+            "maintain_aspect": "true",
+            "do_not_enlarge": "true",
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers["x-job-code"] == "IMAGE_ALREADY_SMALLER"
+    assert "already smaller" in response.headers["x-job-notice"].lower()
+    assert response.content == original
+    assert Image.open(io.BytesIO(response.content)).size == (100, 80)
+
+
+def test_resize_image_do_not_enlarge_unlocked_clamps_and_skips_when_neither_shrinks(client):
+    img = Image.new("RGB", (100, 80), "green")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    original = buf.getvalue()
+
+    # Width exceeds original, height shrinks -> clamp width to 100, shrink height to 40, no notice.
+    clamped = client.post(
+        "/api/v1/image/resize",
+        files={"file": ("small.png", original, "image/png")},
+        data={
+            "width": "200",
+            "height": "40",
+            "maintain_aspect": "false",
+            "do_not_enlarge": "true",
+        },
+    )
+    assert clamped.status_code == 200
+    assert "x-job-code" not in clamped.headers
+    assert Image.open(io.BytesIO(clamped.content)).size == (100, 40)
+
+    # Both axes >= original -> neither axis shrinks -> return original with notice.
+    passthrough = client.post(
+        "/api/v1/image/resize",
+        files={"file": ("small.png", original, "image/png")},
+        data={
+            "width": "200",
+            "height": "160",
+            "maintain_aspect": "false",
+            "do_not_enlarge": "true",
+        },
+    )
+    assert passthrough.status_code == 200
+    assert passthrough.headers["x-job-code"] == "IMAGE_ALREADY_SMALLER"
+    assert passthrough.content == original
+
+
+def test_resize_image_do_not_enlarge_respects_exif_orientation(client):
+    # Stored as 120x60 landscape with EXIF orientation 6 (90° CW -> oriented 60x120 portrait).
+    img = Image.new("RGB", (120, 60), "red")
+    exif = img.getexif()
+    exif[274] = 6  # Orientation = Rotate 90 CW
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", exif=exif)
+    original = buf.getvalue()
+
+    # Target width 80 exceeds oriented width (60), so single-axis resize would enlarge -> passthrough.
+    response = client.post(
+        "/api/v1/image/resize",
+        files={"file": ("portrait.jpg", original, "image/jpeg")},
+        data={"width": "80", "maintain_aspect": "true", "do_not_enlarge": "true"},
+    )
+    assert response.status_code == 200
+    assert response.headers["x-job-code"] == "IMAGE_ALREADY_SMALLER"
+    assert response.content == original
+
+
+def test_resize_image_percentage_upscaling(client):
+    img = Image.new("RGB", (100, 50), "purple")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    original = buf.getvalue()
+
+    # Without the guard, percentage mode upscales freely.
+    response = client.post(
+        "/api/v1/image/resize",
+        files={"file": ("small.png", original, "image/png")},
+        data={"percentage": "200"},
+    )
+    assert response.status_code == 200
+    assert "x-job-code" not in response.headers
+    assert Image.open(io.BytesIO(response.content)).size == (200, 100)
+
+    # With do_not_enlarge, percentage > 100 returns the original with the notice instead of
+    # silently ignoring the guard (the pre-fix behavior enshrined here).
+    guarded = client.post(
+        "/api/v1/image/resize",
+        files={"file": ("small.png", original, "image/png")},
+        data={"percentage": "200", "do_not_enlarge": "true"},
+    )
+    assert guarded.status_code == 200
+    assert guarded.headers["x-job-code"] == "IMAGE_ALREADY_SMALLER"
+    assert guarded.content == original
+
+    # The guard does not block shrinking percentages.
+    shrunk = client.post(
+        "/api/v1/image/resize",
+        files={"file": ("small.png", original, "image/png")},
+        data={"percentage": "50", "do_not_enlarge": "true"},
+    )
+    assert shrunk.status_code == 200
+    assert "x-job-code" not in shrunk.headers
+    assert Image.open(io.BytesIO(shrunk.content)).size == (50, 25)
+
+
 def test_crop_image_roundtrip(client):
     response = client.post(
         "/api/image/crop",

@@ -56,6 +56,7 @@ def resize_image(
     height: int = Form(None),
     percentage: int = Form(None),
     maintain_aspect: bool = Form(True),
+    do_not_enlarge: bool = Form(False),
 ):
     validate_image_file(file)
     validate_image_content(file)
@@ -69,15 +70,18 @@ def resize_image(
     # task, where the source size is known.
     validate_dimension(percentage, "Percentage", maximum=1000)
     _, relative_path = save_uploaded_image(file, "resize")
+    result = resize_image_task(
+        relative_path,
+        width,
+        height,
+        percentage,
+        maintain_aspect,
+        do_not_enlarge=do_not_enlarge,
+        original_filename=file.filename,
+    )
     return file_response(
-        resize_image_task(
-            relative_path,
-            width,
-            height,
-            percentage,
-            maintain_aspect,
-            original_filename=file.filename,
-        )
+        result.output,
+        headers=notice_headers(result.notice_code),
     )
 
 

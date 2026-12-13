@@ -167,6 +167,11 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     }
   }, [doc, pageIndex, scale, visible])
 
+  // A11y decision (recorded): the TextLayer DOM exists only in select-text mode. In idle/draw
+  // the canvas is paint-only, so screen-reader text browsing of the page is unavailable there —
+  // accepted for the lazy-build perf win (no getTextContent/TextLayer per page). Consumers
+  // compensate in their primary mode: compare exposes the accessible changes list, and redact
+  // users who need the text layer switch to select-text, where it builds on entry.
   useEffect(() => {
     const container = textRef.current
     if (!visible || mode !== 'select-text') {

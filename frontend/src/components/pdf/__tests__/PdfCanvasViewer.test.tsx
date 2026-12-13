@@ -302,6 +302,59 @@ describe('PdfPageCanvas lazy TextLayer, HiDPI pixel caps, and memoization', () =
     expect(canvas.width * canvas.height * 4).toBeLessThan(17_000_000)
   })
 
+  it('commits a text selection after switching from idle into select-text (lazy build path)', async () => {
+    const onTextSelection = vi.fn()
+    const doc = createMockDoc()
+
+    const { container, rerender } = render(
+      <PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="idle" onTextSelection={onTextSelection} />,
+    )
+    await waitFor(() => expect(doc.getPage).toHaveBeenCalled())
+
+    rerender(
+      <PdfPageCanvas
+        doc={doc}
+        pageIndex={0}
+        scale={1}
+        mode="select-text"
+        onTextSelection={onTextSelection}
+      />,
+    )
+    await waitFor(() => expect(pdfMocks.textLayerRender).toHaveBeenCalled())
+
+    const textLayer = container.querySelector('.textLayer') as HTMLElement
+    vi.spyOn(textLayer, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 500,
+      bottom: 800,
+      width: 500,
+      height: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    const span = document.createElement('span')
+    span.textContent = 'Secret text'
+    textLayer.appendChild(span)
+
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      isCollapsed: false,
+      rangeCount: 1,
+      getRangeAt: () => ({
+        commonAncestorContainer: span,
+        intersectsNode: () => true,
+        getClientRects: () => [
+          { left: 100, top: 160, right: 250, bottom: 200, width: 150, height: 40 },
+        ],
+      }),
+    } as unknown as Selection)
+
+    fireEvent.keyDown(textLayer, { key: 'Enter' })
+    expect(onTextSelection).toHaveBeenCalledWith(0, [{ x0: 0.2, y0: 0.2, x1: 0.5, y1: 0.25 }])
+  })
+
   it('exports PdfPageCanvas wrapped in React.memo', () => {
     expect((PdfPageCanvas as unknown as { $$typeof?: symbol }).$$typeof).toBe(
       Symbol.for('react.memo'),

@@ -66,4 +66,32 @@ describe('parsePageSpec', () => {
     expect(result.pages).toEqual([])
     expect(result.error).toMatch(message)
   })
+
+  it('supports descending ranges only when allowDescending is true', () => {
+    expect(parsePageSpec('10-1', 10)).toEqual({
+      pages: [],
+      valid: false,
+      error: "Start page exceeds end page in '10-1'.",
+    })
+
+    expect(parsePageSpec('10-1', 10, { allowDescending: true })).toEqual({
+      pages: [10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
+      valid: true,
+      error: null,
+    })
+
+    expect(parsePageSpec('5-3, 1, 2-3', 5, { allowDescending: true })).toEqual({
+      pages: [5, 4, 3, 1, 2, 3],
+      valid: true,
+      error: null,
+    })
+
+    const outOfRange = parsePageSpec('12-1', 10, { allowDescending: true })
+    expect(outOfRange.valid).toBe(false)
+    expect(outOfRange.error).toMatch(/out of range/)
+
+    const openOutOfRange = parsePageSpec('9-', 5, { allowDescending: true })
+    expect(openOutOfRange.valid).toBe(false)
+    expect(openOutOfRange.error).toMatch(/out of range/)
+  })
 })

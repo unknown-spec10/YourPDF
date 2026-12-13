@@ -16,6 +16,8 @@
 export interface PageSpecOptions {
   /** Accept `-3` as "from page 1": only the endpoints that do (`parse_page_selection` does not). */
   allowOpenStart?: boolean
+  /** Allow descending ranges like `10-1` (expanded in reverse order). Defaults to `false`. */
+  allowDescending?: boolean
 }
 
 export interface ParsedPageSpec {
@@ -46,6 +48,7 @@ export function parsePageSpec(
   total: number | undefined,
   options?: PageSpecOptions,
 ): ParsedPageSpec {
+  const allowDescending = options?.allowDescending ?? false
   if (total === undefined) {
     return { pages: [], valid: false, error: 'Loading page count…' }
   }
@@ -88,13 +91,17 @@ export function parsePageSpec(
       if (start < 1 || end < 1) {
         return fail(`Page numbers in '${part}' must be >= 1.`)
       }
-      if (start > end) {
+      if (start > end && !allowDescending) {
         return fail(`Start page exceeds end page in '${part}'.`)
       }
       if (start > total || end > total) {
         return fail(`Range '${part}' is out of range (file has ${total} pages).`)
       }
-      for (let page = start; page <= end; page += 1) pages.push(page)
+      if (start <= end) {
+        for (let page = start; page <= end; page += 1) pages.push(page)
+      } else {
+        for (let page = start; page >= end; page -= 1) pages.push(page)
+      }
       continue
     }
 

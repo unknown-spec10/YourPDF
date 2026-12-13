@@ -230,41 +230,254 @@ describe('Custom Workflows page', () => {
     expect(submittedNames).toEqual(['doc-3.pdf', 'doc-2.pdf', 'doc-1.pdf'])
   })
 
-  it('pauses extra files when switching to a single-PDF recipe and restores them on Merge', async () => {
+  it('switches loaded files seamlessly between Merge combined mode and non-Merge batch queue', async () => {
     render(<WorkflowsPage />)
 
     fireEvent.click(await screen.findByRole('button', { name: /Merge, Compress & Number/ }))
     dropPdfs(3)
     await screen.findByText('doc-3.pdf')
 
-    // Switch to Compress & Protect (single-PDF recipe)
+    // Switch to Compress & Protect (non-Merge recipe) — all 3 files stay active in the batch queue
     fireEvent.click(screen.getByRole('button', { name: /Compress & Protect/ }))
 
-    expect(screen.getByText(/2 extra files paused/)).toBeTruthy()
-    expect(screen.getAllByText('Paused')).toHaveLength(2)
-
-    // Running submits only the first active file
-    fireEvent.change(screen.getByLabelText('Protect password'), {
-      target: { value: 'secret' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
-    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
-    const singleForm = mocks.submitJob.mock.calls[0][1] as FormData
-    expect((singleForm.getAll('files') as File[]).map((file) => file.name)).toEqual(['doc-1.pdf'])
-
-    // Switching back to Merge restores all 3 files without losing them
-    fireEvent.click(screen.getByRole('button', { name: /Merge, Compress & Number/ }))
-    expect(screen.queryByText(/extra files paused/)).toBeNull()
+    expect(screen.queryByText(/extra files paused/i)).toBeNull()
+    expect(screen.getByTestId('batch-queue')).toBeTruthy()
     expect(screen.getByText('doc-1.pdf')).toBeTruthy()
     expect(screen.getByText('doc-2.pdf')).toBeTruthy()
     expect(screen.getByText('doc-3.pdf')).toBeTruthy()
 
-    // Switching again and clicking Remove extra files trims to the active file
-    fireEvent.click(screen.getByRole('button', { name: /Compress & Protect/ }))
-    fireEvent.click(screen.getByRole('button', { name: 'Remove extra files' }))
-    expect(screen.queryByText('doc-2.pdf')).toBeNull()
-    expect(screen.queryByText('doc-3.pdf')).toBeNull()
+    // Switching back to Merge restores all 3 files in combined-file mode
+    fireEvent.click(screen.getByRole('button', { name: /Merge, Compress & Number/ }))
+    expect(screen.queryByTestId('batch-queue')).toBeNull()
     expect(screen.getByText('doc-1.pdf')).toBeTruthy()
+    expect(screen.getByText('doc-2.pdf')).toBeTruthy()
+    expect(screen.getByText('doc-3.pdf')).toBeTruthy()
+    expect(screen.getByText(/30 MB combined limit/i)).toBeTruthy()
+  })
+
+  it('queues multiple PDFs for a non-Merge workflow, runs per-file requests, retries failed, and downloads ZIP', async () => {
+    let workflowCallCount = 0
+    const workflowCalls: Array<[string, RequestInit | undefined]> = []
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/ocr/languages')) {
+        return new Response(JSON.stringify({ languages: [], max_languages: 3 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      workflowCallCount += 1
+      workflowCalls.push([url, init])
+      if (workflowCallCount === 2) {
+        return {
+          ok: false,
+          status: 400,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          json: async () => ({ detail: 'Temporary error' }),
+          text: async () => JSON.stringify({ detail: 'Temporary error' }),
+        }
+      }
+      const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46])
+      const blob = new Blob([pdfBytes], { type: 'application/pdf' })
+      // jsdom Blob may lack arrayBuffer(); attach it so fflate ZIP download works in tests.
+      if (typeof blob.arrayBuffer !== 'function') {
+        Object.defineProperty(blob, 'arrayBuffer', {
+          value: async () => pdfBytes.buffer.slice(0),
+        })
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `attachment; filename="workflow_doc-${workflowCallCount}.pdf"`,
+        }),
+        blob: async () => blob,
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(<WorkflowsPage />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+      dropPdfs(3)
+
+      expect(await screen.findByTestId('batch-queue')).toBeTruthy()
+      expect(screen.queryByText(/paused/i)).toBeNull()
+      expect(screen.getByText('doc-1.pdf')).toBeTruthy()
+      expect(screen.getByText('doc-2.pdf')).toBeTruthy()
+      expect(screen.getByText('doc-3.pdf')).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Process 3 files' }))
+
+      await waitFor(() => expect(workflowCalls).toHaveLength(3))
+      expect(await screen.findByText('Temporary error')).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Retry failed' })).toBeTruthy()
+
+      // Retry failed file
+      fireEvent.click(screen.getByRole('button', { name: 'Retry failed' }))
+      await waitFor(() => expect(workflowCalls).toHaveLength(4))
+      await waitFor(() => expect(screen.getByText('3 / 3 completed')).toBeTruthy())
+
+      // Verify each batch request sent 1 file to /api/v1/workflow/run
+      for (const [url, init] of workflowCalls) {
+        expect(url).toContain('/api/v1/workflow/run')
+        const body = init?.body as FormData
+        expect(body.getAll('files')).toHaveLength(1)
+      }
+
+      // Trigger ZIP download
+      const downloadAll = screen.getByRole('button', { name: /Download All \(\.zip\)/i })
+      fireEvent.click(downloadAll)
+      await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalled())
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('exports recipe JSON without passwords and imports JSON with error feedback on malformed input', async () => {
+    const readBlob = (blob: Blob) =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result ?? ''))
+        reader.onerror = () => reject(reader.error ?? new Error('Read failed'))
+        reader.readAsText(blob)
+      })
+
+    render(<WorkflowsPage />)
+
+    // Load Compress & Protect and enter a password
+    fireEvent.click(await screen.findByRole('button', { name: /Compress & Protect/ }))
+    fireEvent.change(screen.getByLabelText('Protect password'), {
+      target: { value: 'super-secret' },
+    })
+
+    // Capture the Blob passed to URL.createObjectURL on Export JSON
+    let exportedBlob: Blob | null = null
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      exportedBlob = blob as Blob
+      return 'blob:recipe-json'
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export JSON' }))
+    expect(exportedBlob).not.toBeNull()
+    const exportedText = await readBlob(exportedBlob!)
+    expect(exportedText).not.toContain('super-secret')
+    expect(JSON.parse(exportedText).steps.map((s: { tool: string }) => s.tool)).toEqual([
+      'compress',
+      'protect',
+    ])
+
+    // Import malformed JSON -> shows clear error
+    const importBtn = screen.getByRole('button', { name: 'Import JSON' })
+    const importInput = importBtn.nextElementSibling as HTMLInputElement
+    const badFile = new File(['{not valid json'], 'bad.json', { type: 'application/json' })
+    fireEvent.change(importInput, { target: { files: [badFile] } })
+    expect(await screen.findByText(/Invalid JSON file/i)).toBeTruthy()
+
+    // Import valid JSON -> loads and saves recipe
+    const validRecipe = JSON.stringify({
+      version: 1,
+      name: 'Team Watermark',
+      steps: [
+        {
+          tool: 'watermark',
+          options: { text: 'TEAM', color: 'blue', opacity: 0.5, rotation: 30, font_size: 60, pages: 'all' },
+        },
+        { tool: 'compress', options: { level: 'high' } },
+      ],
+    })
+    const goodFile = new File([validRecipe], 'team-watermark.json', { type: 'application/json' })
+    fireEvent.change(importInput, { target: { files: [goodFile] } })
+
+    expect(await screen.findByText(/Imported "Team Watermark"/i)).toBeTruthy()
+    expect(stepLabels()).toEqual(['1. Watermark', '2. Compress'])
+  })
+
+  it('reorders steps via drag-and-drop, disables draggable while editing inputs, and rejects invalid Merge/Protect moves', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'watermark' } })
+    fireEvent.change(add, { target: { value: 'compress' } })
+    expect(stepLabels()).toEqual(['1. Watermark', '2. Compress'])
+
+    const card0 = screen.getByTestId('workflow-step-card-0')
+    const card1 = screen.getByTestId('workflow-step-card-1')
+    expect(card0.getAttribute('draggable')).toBe('true')
+
+    // Focusing an input inside the step card disables draggable so text selection works
+    const textInput = screen.getByLabelText('Watermark text')
+    fireEvent.focus(textInput)
+    expect(card0.getAttribute('draggable')).toBe('false')
+    fireEvent.blur(textInput)
+    expect(card0.getAttribute('draggable')).toBe('true')
+
+    // Drag step 0 onto step 1 -> reorders to Compress, Watermark
+    const dataTransfer = {
+      effectAllowed: 'move',
+      dropEffect: 'move',
+      setData: vi.fn(),
+      getData: () => '0',
+    }
+    fireEvent.dragStart(card0, { dataTransfer })
+    fireEvent.dragOver(card1, { dataTransfer })
+    fireEvent.drop(card1, { dataTransfer })
+    fireEvent.dragEnd(card0)
+    expect(stepLabels()).toEqual(['1. Compress', '2. Watermark'])
+
+    // Adding Protect and attempting to drag it before the final step is rejected
+    fireEvent.change(add, { target: { value: 'protect' } })
+    expect(stepLabels()).toEqual(['1. Compress', '2. Watermark', '3. Protect'])
+
+    const protectCard = screen.getByTestId('workflow-step-card-2')
+    const firstCard = screen.getByTestId('workflow-step-card-0')
+    const protectTransfer = {
+      effectAllowed: 'move',
+      dropEffect: 'move',
+      setData: vi.fn(),
+      getData: () => '2',
+    }
+    fireEvent.dragStart(protectCard, { dataTransfer: protectTransfer })
+    fireEvent.dragOver(firstCard, { dataTransfer: protectTransfer })
+    fireEvent.drop(firstCard, { dataTransfer: protectTransfer })
+    fireEvent.dragEnd(protectCard)
+
+    expect(stepLabels()).toEqual(['1. Compress', '2. Watermark', '3. Protect'])
+    expect(screen.getByText(/Protect PDF must be the final workflow step/i)).toBeTruthy()
+  })
+
+  it('renders watermark color, rotation, and font size controls and submits them', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'watermark' } })
+
+    fireEvent.change(screen.getByLabelText('Watermark text'), { target: { value: 'DRAFT' } })
+    fireEvent.change(screen.getByLabelText('Color'), { target: { value: 'red' } })
+    fireEvent.change(screen.getByLabelText('Rotation (°)'), { target: { value: '30' } })
+    fireEvent.change(screen.getByLabelText('Font size (pt)'), { target: { value: '64' } })
+
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    expect(JSON.parse(form.get('steps') as string)).toEqual([
+      {
+        tool: 'watermark',
+        options: {
+          text: 'DRAFT',
+          color: 'red',
+          opacity: 0.3,
+          rotation: 30,
+          font_size: 64,
+          pages: 'all',
+        },
+      },
+    ])
   })
 
   it('forwards chosen OCR languages, mode, and auto-rotate in workflow steps', async () => {

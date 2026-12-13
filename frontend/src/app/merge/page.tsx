@@ -5,8 +5,10 @@ import { Layers, Plus, ZoomIn, FileText, ArrowLeftRight, ListOrdered, ArrowUpDow
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
+import OrderedListToolbar, { compareFileNames } from '@/components/tool/OrderedListToolbar'
 import ReorderControls from '@/components/tool/ReorderControls'
 import SegmentedControl from '@/components/tool/SegmentedControl'
+import { useDragReorder } from '@/hooks/useDragReorder'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrlMap } from '@/hooks/useObjectUrlMap'
 import { moveAt, swapAt, useOrderedList } from '@/hooks/useOrderedList'
@@ -35,9 +37,6 @@ const mergeSubmitter = ({ files, plan, addBookmarks }: MergeArgs) => {
     buildMultiFileFormData(files, Object.keys(params).length > 0 ? params : undefined),
   )
 }
-
-const compareFileNames = (a: string, b: string): number =>
-  a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
 
 type MergeMode = 'simple' | 'custom'
 
@@ -75,10 +74,6 @@ export default function MergePage() {
   const [addBookmarks, setAddBookmarks] = useState(false)
   const [hasEditedPlan, setHasEditedPlan] = useState(false)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
-  const [fileDragIndex, setFileDragIndex] = useState<number | null>(null)
-  const [fileDragOverIndex, setFileDragOverIndex] = useState<number | null>(null)
-  const [blockDragIndex, setBlockDragIndex] = useState<number | null>(null)
-  const [blockDragOverIndex, setBlockDragOverIndex] = useState<number | null>(null)
   const [focusedBlockInputId, setFocusedBlockInputId] = useState<string | null>(null)
   const fileKeys = useMemo(() => fileEntries.map((entry) => entry.key), [fileEntries])
   // URLs follow the file list by key; the hook revokes a departed file's URL and everything
@@ -208,78 +203,41 @@ export default function MergePage() {
     })
   }, [fileNameByKey])
 
-  const handleFileDragStart = useCallback((index: number, event: DragEvent<HTMLElement>) => {
-    setFileDragIndex(index)
-    event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('text/plain', String(index))
-  }, [])
-
-  const handleFileDragOver = useCallback((index: number, event: DragEvent<HTMLElement>) => {
-    event.preventDefault()
-    event.dataTransfer.dropEffect = 'move'
-    setFileDragOverIndex(index)
-  }, [])
-
-  const handleFileDrop = useCallback(
-    (targetIndex: number, event: DragEvent<HTMLElement>) => {
-      event.preventDefault()
-      const raw = event.dataTransfer?.getData('text/plain')
-      const from = fileDragIndex ?? (raw !== undefined && raw.trim() !== '' ? Number(raw) : NaN)
-      if (Number.isInteger(from) && from !== targetIndex) {
-        moveFile(from, targetIndex)
-        setHasEditedPlan(true)
-      }
-      setFileDragIndex(null)
-      setFileDragOverIndex(null)
+  const handleFileMove = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      setHasEditedPlan(true)
+      moveFile(fromIndex, toIndex)
     },
-    [fileDragIndex, moveFile],
+    [moveFile],
   )
 
-  const handleFileDragEnd = useCallback(() => {
-    setFileDragIndex(null)
-    setFileDragOverIndex(null)
-  }, [])
+  const {
+    dragIndex: fileDragIndex,
+    dragOverIndex: fileDragOverIndex,
+    handleDragEnd: resetFileDrag,
+    getItemProps: getFileDragProps,
+  } = useDragReorder(handleFileMove)
 
-  const handleBlockDragStart = useCallback(
-    (index: number, blockId: string, event: DragEvent<HTMLElement>) => {
+  const canStartBlockDrag = useCallback(
+    (index: number, event: DragEvent<HTMLElement>) => {
+      const block = blocks[index]
       if (
-        focusedBlockInputId === blockId ||
+        (block && focusedBlockInputId === block.id) ||
         (event.target instanceof HTMLElement && event.target.closest('input, textarea, select'))
       ) {
-        event.preventDefault()
-        return
+        return false
       }
-      setBlockDragIndex(index)
-      event.dataTransfer.effectAllowed = 'move'
-      event.dataTransfer.setData('text/plain', String(index))
+      return true
     },
-    [focusedBlockInputId],
+    [blocks, focusedBlockInputId],
   )
 
-  const handleBlockDragOver = useCallback((index: number, event: DragEvent<HTMLElement>) => {
-    event.preventDefault()
-    event.dataTransfer.dropEffect = 'move'
-    setBlockDragOverIndex(index)
-  }, [])
-
-  const handleBlockDrop = useCallback(
-    (targetIndex: number, event: DragEvent<HTMLElement>) => {
-      event.preventDefault()
-      const raw = event.dataTransfer?.getData('text/plain')
-      const from = blockDragIndex ?? (raw !== undefined && raw.trim() !== '' ? Number(raw) : NaN)
-      if (Number.isInteger(from) && from !== targetIndex) {
-        handleBlockMove(from, targetIndex)
-      }
-      setBlockDragIndex(null)
-      setBlockDragOverIndex(null)
-    },
-    [blockDragIndex, handleBlockMove],
-  )
-
-  const handleBlockDragEnd = useCallback(() => {
-    setBlockDragIndex(null)
-    setBlockDragOverIndex(null)
-  }, [])
+  const {
+    dragIndex: blockDragIndex,
+    dragOverIndex: blockDragOverIndex,
+    handleDragEnd: resetBlockDrag,
+    getItemProps: getBlockDragProps,
+  } = useDragReorder(handleBlockMove, { canDragStart: canStartBlockDrag })
 
   const handleBlockRemove = (id: string) => {
     setHasEditedPlan(true)
@@ -418,10 +376,8 @@ export default function MergePage() {
     setAddFileKey('')
     setAddBookmarks(false)
     setHasEditedPlan(false)
-    setFileDragIndex(null)
-    setFileDragOverIndex(null)
-    setBlockDragIndex(null)
-    setBlockDragOverIndex(null)
+    resetFileDrag()
+    resetBlockDrag()
     setFocusedBlockInputId(null)
     setZoom(null)
     setFormError(null)
@@ -540,11 +496,7 @@ export default function MergePage() {
                       return (
                         <div
                           key={block.id}
-                          draggable={!isEditingRange}
-                          onDragStart={(e) => handleBlockDragStart(blockIndex, block.id, e)}
-                          onDragOver={(e) => handleBlockDragOver(blockIndex, e)}
-                          onDrop={(e) => handleBlockDrop(blockIndex, e)}
-                          onDragEnd={handleBlockDragEnd}
+                          {...getBlockDragProps(blockIndex, { disabled: isEditingRange })}
                           data-testid={`merge-block-row-${blockIndex}`}
                           className={`flex flex-col gap-2 rounded-xl border p-2.5 sm:p-3 bg-surface transition-colors ${
                             isDragTarget
@@ -705,29 +657,11 @@ export default function MergePage() {
                   )}
                   {mode === 'simple' && (
                     <div className="flex flex-col gap-2 sm:gap-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs text-muted leading-relaxed">
-                          Drag to reorder or use arrows
-                        </p>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={handleSortFilesAsc}
-                            disabled={fileEntries.length < 2}
-                            className="inline-flex h-7 items-center rounded-lg border border-border bg-surface px-2.5 text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                          >
-                            Sort A-Z
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleSortFilesDesc}
-                            disabled={fileEntries.length < 2}
-                            className="inline-flex h-7 items-center rounded-lg border border-border bg-surface px-2.5 text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                          >
-                            Sort Z-A
-                          </button>
-                        </div>
-                      </div>
+                      <OrderedListToolbar
+                        count={fileEntries.length}
+                        onSortAsc={handleSortFilesAsc}
+                        onSortDesc={handleSortFilesDesc}
+                      />
                       {fileEntries.map(({ key, item: file }, index) => {
                         const url = fileUrls[key]
                         const total = pageCounts[key]
@@ -737,11 +671,7 @@ export default function MergePage() {
                         return (
                           <div
                             key={key}
-                            draggable
-                            onDragStart={(e) => handleFileDragStart(index, e)}
-                            onDragOver={(e) => handleFileDragOver(index, e)}
-                            onDrop={(e) => handleFileDrop(index, e)}
-                            onDragEnd={handleFileDragEnd}
+                            {...getFileDragProps(index)}
                             data-testid={`merge-file-row-${index}`}
                             className={`flex flex-col gap-2 rounded-xl border p-2.5 sm:p-3 bg-surface transition-colors select-none ${
                               isDragTarget

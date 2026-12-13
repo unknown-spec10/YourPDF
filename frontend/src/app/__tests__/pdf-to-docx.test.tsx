@@ -107,7 +107,7 @@ describe('PDF to Word OCR controls', () => {
       screen.getByText('Text preview appears after conversion alongside your Word download.'),
     ).toBeInTheDocument()
     expect(
-      screen.queryByText(/download only, no in-browser preview/i),
+      screen.queryByText(/no in-browser preview/i),
     ).not.toBeInTheDocument()
 
     const cleanupCheckbox = screen.getByLabelText('Clean up scans before OCR')

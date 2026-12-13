@@ -72,10 +72,10 @@ from app.tasks.pdf.workflow_spec import (
 from app.uploads import save_multi_upload, save_upload_file, save_uploaded_image
 from app.validation import (
     validate_choice,
-    validate_dpi,
     validate_extension,
     validate_file_size,
     validate_image_content,
+    validate_image_output_options,
     validate_office_content,
     validate_opacity,
     validate_pdf_pair,
@@ -533,19 +533,11 @@ def pdf_to_images(
         "Invalid mode. Choose pages or extract.",
     )
 
-    fmt_raw = format.strip().lower()
-    validate_choice(
-        fmt_raw,
-        {"png", "jpg", "jpeg", "webp"},
-        "Invalid format preference. Choose PNG, JPG, or WebP.",
+    fmt_norm = validate_image_output_options(
+        format,
+        quality,
+        dpi=dpi if mode_norm == "pages" else None,
     )
-    fmt_norm = "jpg" if fmt_raw == "jpeg" else fmt_raw
-
-    if not (1 <= quality <= 100):
-        raise InvalidRequest("Quality must be between 1 and 100.")
-
-    if mode_norm == "pages":
-        validate_dpi(dpi)
 
     relative_path = save_upload_file(file, ".pdf")
     if mode_norm == "extract":

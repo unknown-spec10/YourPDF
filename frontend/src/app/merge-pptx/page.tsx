@@ -19,12 +19,12 @@ export default function MergePptxPage() {
       submitItemLabel="PowerPoint presentation"
       submitHint="Add at least one more deck to enable merging."
       dropzoneText="Drop your PowerPoint files here (PPTX)"
-      dropzoneHint="Add two or more .pptx decks. Arrange the order, then merge."
+      dropzoneHint="Add two or more .pptx decks. Drag to reorder, sort A–Z, or use arrows, then merge."
       busyMessage="Merging presentation files..."
       doneTitle="PowerPoint Presentations Merged!"
       doneBody="Your combined PPTX presentation is ready. Click below to download."
       downloadLabel="Download PPTX"
-      settingsText="Top deck merges first. Use the arrows to reorder before merging."
+      settingsText="Top deck merges first. Drag rows, use Sort A-Z / Z-A, or use the arrows to reorder before merging."
     />
   )
 }

@@ -2,17 +2,23 @@
 
 import type { ReactNode } from 'react'
 import { useCallback, useMemo, useState } from 'react'
+import ImageConversionSettings, {
+  IMAGE_FORMAT_LABELS,
+  type ImageFormat,
+} from '@/components/tool/ImageConversionSettings'
+import ImageResultGallery from '@/components/tool/ImageResultGallery'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { BATCH_CONCURRENCY, MAX_RENDER_PAGES } from '@/lib/limits'
+import { BATCH_CONCURRENCY } from '@/lib/limits'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 
-export type OfficeImageFormat = 'png' | 'jpg' | 'jpeg'
+export type OfficeImageFormat = ImageFormat
 
 type OfficeToImagesArgs = {
   file: File
   format: OfficeImageFormat
+  quality: number
   dpi: number
   pages: string
 }
@@ -33,7 +39,13 @@ export interface OfficeToImagesPageProps {
   unitLabel: string
   unitPluralLower: string
   mediumDpiTarget: string
-  renderPreview?: (params: { file: File; format: OfficeImageFormat; dpi: number }) => ReactNode
+  renderPreview?: (params: {
+    file: File
+    format: OfficeImageFormat
+    formatLabel: string
+    quality: number
+    dpi: number
+  }) => ReactNode
   fallbackPreviewCaption?: string
 }
 
@@ -58,18 +70,25 @@ export default function OfficeToImagesPage({
 }: OfficeToImagesPageProps) {
   const [file, setFile] = useState<File | null>(null)
   const [format, setFormat] = useState<OfficeImageFormat>('png')
+  const [quality, setQuality] = useState<number>(85)
   const [dpi, setDpi] = useState<number>(150)
   const [pages, setPages] = useState('all')
-  const [showAdvanced, setShowAdvanced] = useState(true)
 
   const accept = useMemo(() => ({ [mimeType]: [extension] }), [mimeType, extension])
 
   const submitter = useCallback(
-    ({ file: selectedFile, format: outputFormat, dpi: resolution, pages: pageRange }: OfficeToImagesArgs) =>
+    ({
+      file: selectedFile,
+      format: outputFormat,
+      quality: outputQuality,
+      dpi: resolution,
+      pages: pageRange,
+    }: OfficeToImagesArgs) =>
       submitJob(
         endpoint,
         buildSingleFileFormData(selectedFile, {
           format: outputFormat,
+          quality: outputQuality,
           dpi: resolution,
           pages: pageRange,
         }),
@@ -79,10 +98,17 @@ export default function OfficeToImagesPage({
 
   const job = useFileJob<OfficeToImagesArgs>(submitter)
   const isZip = (job.fileName ?? '').toLowerCase().endsWith('.zip')
+  const showQuality = format === 'jpg' || format === 'webp'
+  const formatLabel = IMAGE_FORMAT_LABELS[format]
+  const fileMeta = [
+    formatLabel,
+    ...(showQuality ? [`${quality}% quality`] : []),
+    `${dpi} DPI`,
+  ].join(' · ')
 
   const handleSubmit = async () => {
     if (!file) return
-    await job.submit({ file, format, dpi, pages: pages.trim() || 'all' })
+    await job.submit({ file, format, quality, dpi, pages: pages.trim() || 'all' })
   }
 
   const handleReset = () => {
@@ -106,114 +132,54 @@ export default function OfficeToImagesPage({
       batch={{
         endpoint,
         buildFormData: (forFile) =>
-          buildSingleFileFormData(forFile, { format, dpi, pages: pages.trim() || 'all' }),
+          buildSingleFileFormData(forFile, {
+            format,
+            quality,
+            dpi,
+            pages: pages.trim() || 'all',
+          }),
         concurrency: BATCH_CONCURRENCY,
         operation: 'images',
       }}
       onReset={handleReset}
       onRetry={job.reset}
-      fileMeta={`${format.toUpperCase()} · ${dpi} DPI`}
+      fileMeta={fileMeta}
       job={job}
       onSubmit={handleSubmit}
       submitLabel="Convert to Images"
       busyMessage={busyMessage}
       doneTitle="Conversion Completed!"
       doneBody={isZip ? zipDoneBody : 'Your image file is ready for download.'}
-      downloadLabel={isZip ? 'Download ZIP' : `Download ${format.toUpperCase()}`}
+      downloadLabel={isZip ? 'Download ZIP' : `Download ${formatLabel}`}
+      doneMedia={
+        job.resultBlob ? (
+          <ImageResultGallery
+            blob={job.resultBlob}
+            fileName={job.fileName}
+            downloadUrl={job.downloadUrl}
+            mode="pages"
+          />
+        ) : undefined
+      }
       errorTitle="Conversion Failed"
       settings={
-        <>
-          <button
-            type="button"
-            onClick={() => setShowAdvanced(!showAdvanced)}
-            aria-expanded={showAdvanced}
-            className="inline-flex items-center justify-between gap-2 text-[13px] font-semibold text-muted hover:text-foreground transition-colors cursor-pointer"
-          >
-            <span>Image settings</span>
-            <span className="text-xs font-normal">{showAdvanced ? 'Hide' : 'Show'}</span>
-          </button>
-
-          {showAdvanced && (
-            <div className="flex flex-col gap-4 min-w-0">
-              <div className="flex flex-col gap-2">
-                <span className="text-[13px] font-semibold">Output format</span>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['png', 'jpg', 'jpeg'] as const).map((fmt) => (
-                    <button
-                      key={fmt}
-                      type="button"
-                      onClick={() => setFormat(fmt)}
-                      aria-pressed={format === fmt}
-                      className={`h-10 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer ${
-                        format === fmt
-                          ? 'border-accent bg-accent/10 text-foreground'
-                          : 'border-border hover:border-accent/50'
-                      }`}
-                    >
-                      {fmt.toUpperCase()}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-2">
-                <span className="flex items-baseline justify-between gap-2 text-[13px] font-semibold">
-                  <span>{unitLabel}</span>
-                  <span className="font-mono text-xs tabular-nums text-muted">
-                    up to {MAX_RENDER_PAGES}
-                  </span>
-                </span>
-                <input
-                  type="text"
-                  value={pages}
-                  onChange={(event) => setPages(event.target.value)}
-                  placeholder="all"
-                  aria-label={`${unitLabel} to render`}
-                  className="h-10 w-full rounded-lg border border-input-border bg-surface px-3 font-mono text-[13px] outline-none transition-colors focus:border-accent"
-                />
-                <p className="text-xs text-muted leading-relaxed">
-                  <code>all</code>, or a range like <code>1-3, 5</code>. Renders up to{' '}
-                  {MAX_RENDER_PAGES} {unitPluralLower} per job.
-                </p>
-              </div>
-
-              <div className="flex flex-col gap-2">
-                <span className="flex items-baseline justify-between gap-2 text-[13px] font-semibold">
-                  <span>Resolution</span>
-                  <span className="font-mono text-xs tabular-nums text-accent">{dpi} DPI</span>
-                </span>
-                <div className="grid grid-cols-4 gap-2">
-                  {([100, 150, 200, 300] as const).map((resolution) => (
-                    <button
-                      key={resolution}
-                      type="button"
-                      onClick={() => setDpi(resolution)}
-                      aria-pressed={dpi === resolution}
-                      className={`h-10 rounded-lg text-[13px] font-semibold border transition-colors cursor-pointer ${
-                        dpi === resolution
-                          ? 'border-accent bg-accent/10 text-foreground'
-                          : 'border-border hover:border-accent/50'
-                      }`}
-                    >
-                      {resolution}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-xs text-muted leading-relaxed">
-                  {dpi <= 100 && 'Low: smallest ZIP size, lower image quality.'}
-                  {dpi === 150 &&
-                    `Medium: balanced size and quality. Recommended for ${mediumDpiTarget}.`}
-                  {dpi === 200 && 'High: detailed image rendering. Larger file size.'}
-                  {dpi === 300 && 'Super high: high resolution print standard. Large file size.'}
-                </p>
-              </div>
-            </div>
-          )}
-        </>
+        <ImageConversionSettings
+          format={format}
+          onFormatChange={setFormat}
+          quality={quality}
+          onQualityChange={setQuality}
+          dpi={dpi}
+          onDpiChange={setDpi}
+          pages={pages}
+          onPagesChange={setPages}
+          unitLabel={unitLabel}
+          unitPluralLower={unitPluralLower}
+          mediumDpiTarget={mediumDpiTarget}
+        />
       }
       preview={{
         title: previewTitle,
-        aside: `${format.toUpperCase()} · ${dpi} DPI`,
+        aside: fileMeta,
         children: file && (
           <>
             <div className="flex items-center gap-3 min-w-0 rounded-lg border border-border bg-background p-4">
@@ -228,11 +194,11 @@ export default function OfficeToImagesPage({
               </div>
             </div>
             {renderPreview ? (
-              renderPreview({ file, format, dpi })
+              renderPreview({ file, format, formatLabel, quality, dpi })
             ) : fallbackPreviewCaption ? (
               <p className="mt-3 text-[11px] leading-relaxed text-muted">
-                {fallbackPreviewCaption} Output is a ZIP of {format.toUpperCase()} images at {dpi}{' '}
-                DPI.
+                {fallbackPreviewCaption} Output is {fileMeta} in an in-browser gallery and ZIP
+                archive.
               </p>
             ) : null}
           </>

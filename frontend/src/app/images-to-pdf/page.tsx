@@ -1,10 +1,12 @@
 'use client'
 
-import { useState } from 'react'
-import { FileImage } from 'lucide-react'
+import { useCallback, useState } from 'react'
+import { FileImage, GripVertical } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import OrderedListToolbar, { compareFileNames } from '@/components/tool/OrderedListToolbar'
 import ReorderControls from '@/components/tool/ReorderControls'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import { useDragReorder } from '@/hooks/useDragReorder'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrlMap } from '@/hooks/useObjectUrlMap'
 import { useOrderedList } from '@/hooks/useOrderedList'
@@ -40,8 +42,10 @@ export default function ImagesToPdfPage() {
     entries: fileEntries,
     items: files,
     append: appendFiles,
+    move: moveFile,
     moveUp: moveFileUp,
     moveDown: moveFileDown,
+    sortBy: sortFilesBy,
     remove: removeFile,
     reset: resetFiles,
   } = useOrderedList<File>()
@@ -52,6 +56,15 @@ export default function ImagesToPdfPage() {
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const previewUrls = useObjectUrlMap(files, (_, index) => fileEntries[index]?.key ?? String(index))
+  const { dragIndex, dragOverIndex, getItemProps } = useDragReorder(moveFile)
+
+  const handleSortAsc = useCallback(() => {
+    sortFilesBy((a, b) => compareFileNames(a.name, b.name))
+  }, [sortFilesBy])
+
+  const handleSortDesc = useCallback(() => {
+    sortFilesBy((a, b) => compareFileNames(b.name, a.name))
+  }, [sortFilesBy])
 
   const job = useFileJob<ImagesToPdfJobArgs>(imagesToPdfSubmitter)
 
@@ -158,18 +171,42 @@ export default function ImagesToPdfPage() {
           title: 'Page order',
           aside: formatPages(files.length),
           children: (
-            <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[420px] max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden">
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
-                {fileEntries.map(({ key, item: file }, index) => {
-                  const url = previewUrls[key]
-                  return (
-                    <div
-                      key={key}
-                      className="relative aspect-[3/4] min-w-0 p-2 rounded-lg border border-border bg-background flex flex-col transition-colors"
-                    >
-                      <div className="text-[10px] font-semibold text-muted uppercase tracking-wide mb-1 truncate">
-                        Page {index + 1}
-                      </div>
+            <div className="flex flex-col gap-2.5">
+              <OrderedListToolbar
+                count={fileEntries.length}
+                onSortAsc={handleSortAsc}
+                onSortDesc={handleSortDesc}
+              />
+              <div className="min-h-[280px] sm:min-h-[360px] lg:min-h-[420px] max-h-[52vh] lg:max-h-[68vh] overflow-y-auto overflow-x-hidden">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
+                  {fileEntries.map(({ key, item: file }, index) => {
+                    const url = previewUrls[key]
+                    const isDragging = dragIndex === index
+                    const isDragTarget = dragOverIndex === index
+                    return (
+                      <div
+                        key={key}
+                        {...getItemProps(index)}
+                        data-testid={`image-order-card-${index}`}
+                        className={`relative aspect-[3/4] min-w-0 p-2 rounded-lg border bg-background flex flex-col transition-colors select-none ${
+                          isDragTarget
+                            ? 'border-accent ring-2 ring-accent/25'
+                            : 'border-border hover:bg-surface-2/40'
+                        } ${isDragging ? 'opacity-60 cursor-grabbing' : 'cursor-grab'}`}
+                      >
+                        <div className="flex items-center gap-1 text-[10px] font-semibold text-muted uppercase tracking-wide mb-1 min-w-0">
+                          <span
+                            aria-hidden="true"
+                            className={`shrink-0 transition-colors ${
+                              isDragTarget || isDragging
+                                ? 'text-accent cursor-grabbing'
+                                : 'text-muted/70 cursor-grab'
+                            }`}
+                          >
+                            <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
+                          </span>
+                          <span className="truncate">Page {index + 1}</span>
+                        </div>
                       <div className="relative w-full flex-1 min-h-0 rounded border border-card-border bg-surface overflow-hidden mb-1.5">
                         {url && !failedPreviews[key] ? (
                           <img
@@ -208,9 +245,10 @@ export default function ImagesToPdfPage() {
                         removeTitle="Remove image"
                         className="mt-1.5 justify-center"
                       />
-                    </div>
-                  )
-                })}
+                      </div>
+                    )
+                  })}
+                </div>
               </div>
             </div>
           ),

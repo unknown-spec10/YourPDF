@@ -325,4 +325,57 @@ describe('Sign PDF multi-field workspace', () => {
     await waitFor(() => expect(widthSlider.value).toBe('50'))
     expect(resizeButton).toHaveAttribute('aria-valuetext', '50% of page width')
   })
+
+  it('closes the signature panel on Escape without wiping the PDF and confirms Remove file when fields are placed', async () => {
+    render(<SignPage />)
+    dropPdf()
+
+    await screen.findByTestId('sign-preview-stage')
+
+    // Open signature studio panel
+    const newBtn = screen.getByRole('button', { name: '+ New' })
+    fireEvent.click(newBtn)
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
+
+    // Pressing Escape closes the studio panel and keeps the PDF intact
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+    expect(screen.getByTestId('sign-preview-stage')).toBeInTheDocument()
+
+    // Pressing Escape again on the workspace does not wipe the PDF
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.getByTestId('sign-preview-stage')).toBeInTheDocument()
+
+    // Place a Date field to make workspace dirty
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    const stage = screen.getByTestId('sign-preview-stage')
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 700,
+      right: 500,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+    fireEvent.click(stage, { clientX: 250, clientY: 350 })
+    expect(await screen.findByText(/1 field placed/i)).toBeInTheDocument()
+
+    // Clicking Remove file opens ConfirmDialog with safe focus on Keep editing
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    const keepBtn = screen.getByRole('button', { name: 'Keep editing' })
+    expect(document.activeElement).toBe(keepBtn)
+
+    // Keep editing preserves the PDF and placed field
+    fireEvent.click(keepBtn)
+    expect(screen.getByText(/1 field placed/i)).toBeInTheDocument()
+
+    // Discard and remove clears the workspace
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+  })
 })

@@ -1304,7 +1304,7 @@ export default function OrganizePage() {
         onFilesAccepted={handleFilesAccepted}
         onReset={handleResetAll}
         onRetry={job.reset}
-        escapeClears={selectedCount === 0}
+        hasUnsavedChanges={undoStack.length > 0}
         fileMeta={items.length > 0 ? `${formatPages(items.length)} in output` : undefined}
         job={job}
         onSubmit={handleSubmit}

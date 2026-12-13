@@ -94,4 +94,34 @@ describe('BatchItemRow unlock handoff', () => {
     )
     expect(screen.queryByRole('button', { name: /Unlock PDF/i })).toBeNull()
   })
+
+  it('sets data-chain-popover="open" on the row while the Continue popover is open and closes on Escape', () => {
+    const doneItem: BatchItem = {
+      id: 'row-done',
+      file: lockedFile,
+      status: 'done',
+      downloadUrl: 'blob:done',
+      downloadName: 'compressed_locked.pdf',
+      resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+    }
+    render(
+      <ul>
+        <BatchItemRow
+          item={doneItem}
+          route="/compress"
+          onRemove={vi.fn()}
+          onChain={vi.fn()}
+        />
+      </ul>,
+    )
+
+    const row = screen.getByRole('listitem')
+    expect(row).not.toHaveAttribute('data-chain-popover')
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue compressed_locked\.pdf with another tool/i }))
+    expect(row).toHaveAttribute('data-chain-popover', 'open')
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(row).not.toHaveAttribute('data-chain-popover')
+  })
 })

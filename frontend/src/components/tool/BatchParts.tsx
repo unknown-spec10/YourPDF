@@ -144,7 +144,7 @@ export function BatchItemRow({
   return (
     <li
       ref={rowRef}
-      data-chain-popover-open={menuOpen ? 'true' : undefined}
+      data-chain-popover={menuOpen ? 'open' : undefined}
       className="rounded-xl border border-border bg-background px-3 py-2.5"
     >
       <div className="flex items-center gap-2">

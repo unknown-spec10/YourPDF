@@ -965,6 +965,17 @@ export default function SplitPage() {
     )
   }
 
+  const hasUnsavedChanges =
+    customRanges.length > 1 ||
+    (numPages !== null &&
+      customRanges.length === 1 &&
+      (customRanges[0].from !== '1' || customRanges[0].to !== String(numPages))) ||
+    mergeRanges ||
+    pagesSpec.trim().length > 0 ||
+    fixedInterval !== '2' ||
+    sizeValue !== '2' ||
+    sizeUnit !== 'MB'
+
   return (
     <>
       <ToolShell
@@ -975,6 +986,7 @@ export default function SplitPage() {
         onFileAccepted={handleFileAccepted}
         onReset={handleReset}
         onRetry={reset}
+        hasUnsavedChanges={hasUnsavedChanges}
         fileMeta={fileMeta}
         job={job}
         validationError={formError ?? activeValidationError}

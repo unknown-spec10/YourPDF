@@ -521,7 +521,7 @@ describe('ToolShell keyboard shortcuts', () => {
     dialog.remove()
   })
 
-  it('still clears the files with Escape when no dialog is open', () => {
+  it('does not clear the workspace on Escape by default', () => {
     const onReset = vi.fn()
     renderShell({
       file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
@@ -530,6 +530,103 @@ describe('ToolShell keyboard shortcuts', () => {
 
     fireEvent.keyDown(window, { key: 'Escape' })
 
+    expect(onReset).not.toHaveBeenCalled()
+  })
+
+  it('clears the files with Escape when escapeClears is explicitly enabled and workspace is clean', () => {
+    const onReset = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onReset,
+      escapeClears: true,
+    })
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    expect(onReset).toHaveBeenCalledTimes(1)
+  })
+
+  it('delegates Escape to onEscapeOverlay and keeps the workspace intact when handled', () => {
+    const onReset = vi.fn()
+    const onEscapeOverlay = vi.fn(() => true)
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onReset,
+      escapeClears: true,
+      onEscapeOverlay,
+    })
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    expect(onEscapeOverlay).toHaveBeenCalledTimes(1)
+    expect(onReset).not.toHaveBeenCalled()
+  })
+
+  it('skips Escape reset while a batch job is running even when escapeClears is true', async () => {
+    const onReset = vi.fn()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise(() => {})),
+    )
+    try {
+      renderShell({
+        onReset,
+        escapeClears: true,
+      })
+
+      dropFiles(makeFiles(2))
+      expect(await screen.findByText('doc-1.pdf')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+      await screen.findByRole('button', { name: 'Cancel' })
+
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(onReset).not.toHaveBeenCalled()
+      expect(screen.getByText('doc-1.pdf')).toBeInTheDocument()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('resets immediately on Remove file when hasUnsavedChanges is false', () => {
+    const onReset = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onReset,
+      hasUnsavedChanges: false,
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+
+    expect(onReset).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: 'Keep editing' })).toBeNull()
+  })
+
+  it('opens ConfirmDialog on Remove file when hasUnsavedChanges is true and respects Keep editing vs Discard', () => {
+    const onReset = vi.fn()
+    renderShell({
+      title: 'Sign PDF',
+      file: new File(['%PDF-1.4'], 'sample_3page.pdf', { type: 'application/pdf' }),
+      onReset,
+      hasUnsavedChanges: true,
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+
+    expect(onReset).not.toHaveBeenCalled()
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    expect(
+      screen.getByText(/Removing sample_3page\.pdf will discard your unsaved changes in Sign PDF\./),
+    ).toBeInTheDocument()
+
+    const keepEditingBtn = screen.getByRole('button', { name: 'Keep editing' })
+    expect(document.activeElement).toBe(keepEditingBtn)
+
+    fireEvent.click(keepEditingBtn)
+    expect(onReset).not.toHaveBeenCalled()
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
     expect(onReset).toHaveBeenCalledTimes(1)
   })
 

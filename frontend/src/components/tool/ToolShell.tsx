@@ -27,6 +27,7 @@ import ProgressBar from '@/components/ProgressBar'
 import AlertBanner from '@/components/tool/AlertBanner'
 import BatchWorkspace from '@/components/tool/BatchWorkspace'
 import ChainBar from '@/components/tool/ChainBar'
+import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
@@ -154,8 +155,15 @@ export interface ToolShellProps {
    * (merge/redact/sign/split/watermark), which would turn Adjust into "Start over".
    */
   onAdjustSettings?: () => void
-  /** Editor-style tools disable Esc-to-clear so a stray Escape cannot delete typed content. */
+  /** Opt in to Esc-to-clear; disabled by default so a stray Escape cannot wipe active work. */
   escapeClears?: boolean
+  /** When true, removing or clearing files opens a confirmation dialog before discarding edits. */
+  hasUnsavedChanges?: boolean
+  /**
+   * Optional handler invoked on Escape before ToolShell's own Escape behavior.
+   * Return `true` when a local panel/overlay handled Escape so ToolShell leaves the workspace intact.
+   */
+  onEscapeOverlay?: () => boolean
   /**
    * Editor-native mode: opens the workspace immediately without requiring an uploaded `File`
    * and omits the top selected-file bar.
@@ -254,7 +262,9 @@ export default function ToolShell({
   errorTitle,
   onRetry,
   onAdjustSettings,
-  escapeClears = true,
+  escapeClears = false,
+  hasUnsavedChanges = false,
+  onEscapeOverlay,
   editorMode = false,
 }: ToolShellProps) {
   const { isSubmitting, isDone, isError, submitError, downloadUrl, fileName, resultBlob, notice } = job
@@ -263,6 +273,7 @@ export default function ToolShell({
   const [unlockBusy, setUnlockBusy] = useState<string | null>(null)
   const [unlockError, setUnlockError] = useState<string | null>(null)
   const [customStem, setCustomStem] = useState<{ key: string; value: string } | null>(null)
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false)
   const router = useRouter()
   const pathname = usePathname()
   const isMulti = Array.isArray(files)
@@ -346,6 +357,7 @@ export default function ToolShell({
     [route, isMulti, file, fileResetKey],
   )
   const reset = useCallback(() => {
+    setConfirmResetOpen(false)
     batchJob.reset()
     setShareStatus(null)
     setFileNotice(null)
@@ -354,6 +366,13 @@ export default function ToolShell({
     void clearHandoff(route)
     onReset()
   }, [batchJob, route, onReset])
+  const requestReset = useCallback(() => {
+    if (hasUnsavedChanges || batchJob.isRunning) {
+      setConfirmResetOpen(true)
+      return
+    }
+    reset()
+  }, [hasUnsavedChanges, batchJob.isRunning, reset])
   const retry = useCallback(() => {
     setUnlockError(null)
     if (onRetry) onRetry()
@@ -463,6 +482,11 @@ export default function ToolShell({
   useEffect(() => {
     addFilesRef.current = addFiles
   }, [addFiles])
+
+  const onEscapeOverlayRef = useRef(onEscapeOverlay)
+  useEffect(() => {
+    onEscapeOverlayRef.current = onEscapeOverlay
+  }, [onEscapeOverlay])
 
   // Web Share is a mobile-first affordance: the file is already in memory, so sharing it to
   // Mail/Drive/WhatsApp skips the download-then-find-it-again dance. Feature-detected, because
@@ -599,8 +623,14 @@ export default function ToolShell({
         target?.tagName === 'SELECT' ||
         Boolean(target?.isContentEditable)
 
-      if (event.key === 'Escape' && !typing && isActive && !isSubmitting && escapeClears) {
-        reset()
+      if (event.key === 'Escape') {
+        if (onEscapeOverlayRef.current?.()) {
+          event.preventDefault()
+          return
+        }
+        if (!typing && isActive && !isSubmitting && !batchJob.isRunning && escapeClears) {
+          requestReset()
+        }
         return
       }
 
@@ -636,7 +666,7 @@ export default function ToolShell({
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [isActive, isSubmitting, submitDisabled, isDone, downloadUrl, resolvedFileName, reset, onSubmit, overBudget, escapeClears])
+  }, [isActive, isSubmitting, batchJob.isRunning, submitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
 
   // Paste a screenshot or a copied file straight into the tool.
   useEffect(() => {
@@ -718,7 +748,7 @@ export default function ToolShell({
                   ? undefined
                   : (item) => void handoffToUnlock(item.file, `batch:${item.id}`)
               }
-              onClear={reset}
+              onClear={requestReset}
             />
           </div>
         )}
@@ -785,7 +815,7 @@ export default function ToolShell({
               )}
               <button
                 type="button"
-                onClick={reset}
+                onClick={requestReset}
                 aria-label={isMulti ? 'Remove all files' : 'Remove file'}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-danger-subtle hover:text-danger transition-colors cursor-pointer"
               >
@@ -1148,6 +1178,29 @@ export default function ToolShell({
           )}
         </div>
       </div>
+      <ConfirmDialog
+        open={confirmResetOpen}
+        title={batchJob.isRunning ? 'Stop batch and clear queue?' : 'Discard unsaved edits?'}
+        description={
+          batchJob.isRunning
+            ? `Files are still processing in ${title}. Clearing the queue will cancel remaining files.`
+            : !isMulti && !batchMode && selected[0]
+              ? `Removing ${selected[0].name} will discard your unsaved changes in ${title}. You cannot undo this action.`
+              : isMulti && selected.length > 0
+                ? `Removing all ${selected.length} files will discard your unsaved changes in ${title}. You cannot undo this action.`
+                : `Clearing this workspace will discard your unsaved changes in ${title}. You cannot undo this action.`
+        }
+        confirmLabel={
+          batchJob.isRunning
+            ? 'Stop and clear'
+            : isMulti
+              ? 'Discard and remove all'
+              : 'Discard and remove'
+        }
+        cancelLabel={batchJob.isRunning ? 'Keep processing' : 'Keep editing'}
+        onConfirm={reset}
+        onCancel={() => setConfirmResetOpen(false)}
+      />
     </ToolPageLayout>
   )
 }

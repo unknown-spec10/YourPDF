@@ -786,3 +786,162 @@ def test_time_budget_stops_between_custom_patterns(tmp_path, monkeypatch):
     )
     assert result["timed_out"] is True
     assert result["truncated"] is True
+
+
+def test_detect_pii_skips_page_is_scanned_on_digital_pages_and_keeps_scanned_pages(
+    tmp_path, monkeypatch
+):
+    import app.tasks.pdf.redact.engine as engine
+
+    source = tmp_path / "mixed.pdf"
+    doc = pymupdf.open()
+    # Page 0: digital page with PII
+    p0 = doc.new_page(width=600, height=800)
+    p0.insert_text((72, 72), "Contact alice@example.com for details.", fontsize=12)
+    # Page 1: image-only scanned page (no text layer)
+    p1 = doc.new_page(width=600, height=800)
+    img = PILImage.new("RGB", (64, 64), (240, 240, 240))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    p1.insert_image(pymupdf.Rect(50, 50, 250, 250), stream=buf.getvalue())
+    # Page 2: OCR-layered page (invisible text, render_mode=3)
+    p2 = doc.new_page(width=600, height=800)
+    p2.insert_text((72, 72), "OCR bob@example.com", fontsize=12, render_mode=3)
+    # Page 3: blank page (no text, no images)
+    doc.new_page(width=600, height=800)
+    doc.save(source)
+    doc.close()
+
+    checked_pages: list[int] = []
+    original_page_is_scanned = engine.page_is_scanned
+
+    def spy_page_is_scanned(page):
+        checked_pages.append(page.number)
+        return original_page_is_scanned(page)
+
+    monkeypatch.setattr(engine, "page_is_scanned", spy_page_is_scanned)
+
+    result = engine.detect_pii(str(source), categories=["email"], custom_terms=[])
+
+    # Digital page 0 and OCR-layered page 2 both have plain text and must skip page_is_scanned.
+    assert checked_pages == [1, 3]
+    assert result["scanned_pages"] == [1, 3]
+    assert sorted(m["page"] for m in result["matches"]) == [0, 2]
+
+
+def test_page_text_flags_single_pass_early_return():
+    from app.tasks.pdf.textlayer import page_text_flags
+
+    class _CountingSpans:
+        def __init__(self, items: list[dict]):
+            self._items = items
+            self.iterated = 0
+
+        def __iter__(self):
+            for item in self._items:
+                self.iterated += 1
+                yield item
+
+    class _FakePage:
+        def __init__(self, spans):
+            self._spans = spans
+
+        def get_texttrace(self):
+            return self._spans
+
+    spans = _CountingSpans([{"type": 0}, {"type": 3}, {"type": 0}, {"type": 3}])
+    assert page_text_flags(_FakePage(spans)) == (True, True)
+    assert spans.iterated == 2
+
+    assert page_text_flags(_FakePage([])) == (False, False)
+    assert page_text_flags(_FakePage([{"type": 0}])) == (True, False)
+    assert page_text_flags(_FakePage([{"type": 3}])) == (False, True)
+
+
+def test_find_matches_normalizes_once_for_credit_card_and_phone(monkeypatch):
+    import app.tasks.pdf.redact.pii as pii
+
+    calls = {"count": 0}
+    original = pii.normalize_with_map
+
+    def spy_normalize(text: str, drop: set[str]):
+        calls["count"] += 1
+        return original(text, drop)
+
+    monkeypatch.setattr(pii, "normalize_with_map", spy_normalize)
+
+    page = _flat("card 4111 1111 1111 1111 and phone +1 (555) 234-5678")
+    matches, truncated = find_matches(page, ["credit_card", "phone"], [])
+    assert not truncated
+    assert calls["count"] == 1
+    assert {m.category for m in matches} == {"credit_card", "phone"}
+
+    calls["count"] = 0
+    find_matches(page, ["email"], [])
+    assert calls["count"] == 0
+
+
+def test_bisect_overlaps_boundaries_and_search_order():
+    from app.tasks.pdf.redact.pii import _overlaps
+
+    occupied = [(10, 20), (30, 40)]
+    # Adjacent intervals (prev_end == start or end == next_start) do not overlap.
+    assert _overlaps(0, 10, occupied) is False
+    assert _overlaps(20, 30, occupied) is False
+    assert _overlaps(40, 50, occupied) is False
+    # Partial, contained, enclosing, same-start, and exact-duplicate intervals overlap.
+    assert _overlaps(5, 11, occupied) is True
+    assert _overlaps(10, 15, occupied) is True
+    assert _overlaps(10, 20, occupied) is True
+    assert _overlaps(10, 25, occupied) is True
+    assert _overlaps(12, 18, occupied) is True
+    assert _overlaps(19, 31, occupied) is True
+
+    # Adjacent custom terms (prev_end == start) are both kept; overlapping lower-priority
+    # categories lose to higher-priority categories per SEARCH_ORDER.
+    page = _flat("AABB card 4111 1111 1111 1111 ssn 123-45-6789")
+    matches, _ = find_matches(
+        page,
+        ["credit_card", "ssn", "phone"],
+        ["AA", "BB", r"(?=AA)"],
+        use_regex=True,
+    )
+    by_text = {(page.text[m.start : m.end], m.category) for m in matches}
+    assert ("AA", "custom") in by_text
+    assert ("BB", "custom") in by_text
+    # Credit card and SSN win over phone per SEARCH_ORDER.
+    assert ("4111 1111 1111 1111", "credit_card") in by_text
+    assert ("123-45-6789", "ssn") in by_text
+    assert all(m.category != "phone" for m in matches)
+
+
+def test_detect_pii_probe_short_circuits_with_max_matches_one(tmp_path, monkeypatch):
+    import app.tasks.pdf.redact.engine as engine
+    import app.tasks.pdf.redact.pii as pii
+
+    source = _pdf(
+        tmp_path / "probe.pdf",
+        text="a@example.com b@example.com 4111 1111 1111 1111 +1-555-234-5678",
+    )
+    recorded_calls: list[tuple[int, int, int]] = []
+    original_find = pii.find_matches
+
+    def spy_find(page, *args, **kwargs):
+        recorded_calls.append((len(page.bboxes), len(page.line_ids), kwargs.get("max_matches", -1)))
+        return original_find(page, *args, **kwargs)
+
+    monkeypatch.setattr(pii, "find_matches", spy_find)
+
+    result = engine.detect_pii(
+        source,
+        categories=["email", "credit_card", "phone"],
+        custom_terms=[],
+    )
+    assert len(recorded_calls) == 2
+    # First call is the probe: empty bboxes/line_ids and max_matches=1.
+    assert recorded_calls[0] == (0, 0, 1)
+    # Second call is the real pass with populated char boxes and full match budget.
+    assert recorded_calls[1][0] > 0
+    assert recorded_calls[1][1] > 0
+    assert recorded_calls[1][2] == pii.MAX_PII_MATCHES
+    assert len(result["matches"]) == 4

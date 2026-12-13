@@ -510,4 +510,38 @@ describe('Custom Workflows page', () => {
       },
     })
   })
+
+  it('displays explicit outcome preset labels for Compress steps while preserving high/medium/low wire values', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'compress' } })
+
+    const modeSelect = screen.getByLabelText('Step compression mode') as HTMLSelectElement
+    expect(Array.from(modeSelect.options).map((option) => [option.value, option.text])).toEqual([
+      ['level', 'Preset'],
+      ['target', 'Target size'],
+    ])
+
+    const levelSelect = screen.getByLabelText('Step compression level') as HTMLSelectElement
+    expect(Array.from(levelSelect.options).map((option) => [option.value, option.text])).toEqual([
+      ['high', 'Max compression (Smallest file)'],
+      ['medium', 'Balanced (Recommended)'],
+      ['low', 'Max quality (Print quality)'],
+    ])
+    expect(levelSelect.value).toBe('medium')
+
+    fireEvent.change(levelSelect, { target: { value: 'high' } })
+    expect(levelSelect.value).toBe('high')
+
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    expect(JSON.parse(form.get('steps') as string)).toEqual([
+      { tool: 'compress', options: { level: 'high' } },
+    ])
+  })
 })

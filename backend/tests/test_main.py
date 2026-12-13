@@ -1335,10 +1335,10 @@ def test_watermark_image_tile_position(client):
 
 
 def test_watermark_image_empty_text(client):
-    # Empty required Form fields are rejected by the framework with 422
-    # (unchanged pre-existing behavior).
+    # `text` is optional since the logo-upload mode landed (either source may be sent), so an
+    # empty text field reaches the handler and answers with its actionable 400, not FastAPI's 422.
     response = client.post("/api/image/watermark", files=_image_file(), data={"text": ""})
-    assert response.status_code == 422
+    assert response.status_code == 400
 
 
 def test_merge_docx_roundtrip(client):

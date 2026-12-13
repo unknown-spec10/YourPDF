@@ -1354,7 +1354,7 @@ export default function SignPage() {
         submitDisabled={!file || fields.length === 0}
         submitHint={
           fields.length === 0
-            ? 'Select a field tool and click on the page to place it.'
+            ? 'Select a field tool and tap or click on the page to place it.'
             : undefined
         }
         dropzoneHint="Your saved signatures and initials stay in this browser — nothing is uploaded until you sign."
@@ -1374,10 +1374,37 @@ export default function SignPage() {
           ) : null
         }
         errorTitle="Signing Failed"
+        mobileQuickBar={
+          <nav
+            aria-label="Field tools"
+            data-testid="sign-mobile-quick-bar"
+            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
+          >
+            {fieldTools.map((tool) => {
+              const active = armedTool === tool.id
+              return (
+                <button
+                  key={tool.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleSelectTool(tool.id)}
+                  className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                    active
+                      ? 'border-accent bg-accent/15 text-accent-text'
+                      : 'border-card-border bg-surface text-muted hover:text-foreground'
+                  }`}
+                >
+                  {tool.icon}
+                  <span>{tool.label}</span>
+                </button>
+              )
+            })}
+          </nav>
+        }
         settings={
           <>
-            {/* 01 — Add fields */}
-            <div className="flex flex-col gap-3 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 shadow-sm">
+            {/* 01 — Add fields (desktop sidebar; mobile uses the single-row quick bar above preview) */}
+            <div className="hidden lg:flex flex-col gap-3 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 shadow-sm">
               <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
                 01 — Add fields
               </h2>
@@ -1764,7 +1791,7 @@ export default function SignPage() {
                     <InkSwatches value={activeColor} onChange={setActiveColor} />
                   </div>
                   <p className="text-xs text-muted leading-relaxed">
-                    Click anywhere on the page to place a field, or select an existing field to edit its properties.
+                    Tap or click anywhere on the page to place a field, or select an existing field to edit its properties.
                   </p>
                 </div>
               )}
@@ -1780,9 +1807,9 @@ export default function SignPage() {
                 onClick={() => setPreviewPage((p) => Math.max(1, p - 1))}
                 disabled={numPages === null || previewPage <= 1}
                 aria-label="Previous page"
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface-2 px-2 text-xs font-medium text-muted hover:text-foreground disabled:opacity-40 cursor-pointer transition-colors"
+                className="inline-flex h-9 w-9 sm:h-7 sm:w-auto items-center justify-center gap-1 rounded-md border border-border bg-surface-2 sm:px-2 text-xs font-medium text-muted hover:text-foreground disabled:opacity-40 cursor-pointer transition-colors"
               >
-                <ChevronLeft className="h-3.5 w-3.5" />
+                <ChevronLeft className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                 <span className="hidden sm:inline">Previous</span>
               </button>
               <input
@@ -1796,17 +1823,17 @@ export default function SignPage() {
                   setPreviewPage(numPages ? clamp(n, 1, numPages) : Math.max(1, n))
                 }}
                 aria-label="Preview page number"
-                className="h-7 w-12 rounded-md border border-input-border bg-surface px-1 text-center text-xs font-mono font-semibold tabular-nums text-foreground focus:outline-none focus:border-accent"
+                className="h-9 sm:h-7 w-11 sm:w-12 rounded-md border border-input-border bg-surface px-1 text-center text-xs font-mono font-semibold tabular-nums text-foreground focus:outline-none focus:border-accent"
               />
               <button
                 type="button"
                 onClick={() => setPreviewPage((p) => (numPages ? Math.min(numPages, p + 1) : p + 1))}
                 disabled={numPages === null || (numPages !== null && previewPage >= numPages)}
                 aria-label="Next page"
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface-2 px-2 text-xs font-medium text-muted hover:text-foreground disabled:opacity-40 cursor-pointer transition-colors"
+                className="inline-flex h-9 w-9 sm:h-7 sm:w-auto items-center justify-center gap-1 rounded-md border border-border bg-surface-2 sm:px-2 text-xs font-medium text-muted hover:text-foreground disabled:opacity-40 cursor-pointer transition-colors"
               >
                 <span className="hidden sm:inline">Next</span>
-                <ChevronRight className="h-3.5 w-3.5" />
+                <ChevronRight className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               </button>
             </span>
           ),
@@ -1992,8 +2019,8 @@ export default function SignPage() {
                   </div>
                 )}
               </ScrollableRegion>
-              <p className="mt-3 text-center text-xs text-muted">
-                Click anywhere on the page to place the selected field. Drag any field, use arrow keys when focused (Shift for 5%, +/− to resize, Delete to remove), or edit the position controls.
+              <p className="mt-2.5 text-center text-xs text-muted">
+                Tap or click anywhere on the page to place the selected field. Drag any field, use arrow keys when focused (Shift for 5%, +/− to resize, Delete to remove), or edit the position controls.
               </p>
               <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
                 {liveStatus}

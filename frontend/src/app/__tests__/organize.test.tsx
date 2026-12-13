@@ -419,8 +419,21 @@ describe('OrganizePage visual organizer', () => {
     expect(screen.getByText('3 pages in output')).toBeInTheDocument()
   })
 
-  it('exposes an inline mobile insert-blank button in each tile action row below md', async () => {
+  it('exposes 36x36px primary buttons and a More actions overflow menu below md', async () => {
     mocks.getDocument.mockReturnValue(mockPdfDoc(2))
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query.includes('767px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    )
 
     render(<OrganizePage />)
     const input = document.querySelector('input[type="file"]') as HTMLInputElement
@@ -428,12 +441,65 @@ describe('OrganizePage visual organizer', () => {
 
     await screen.findByTestId('organizer-tile-1')
 
+    const moreBtn = await screen.findByTestId('tile-more-actions-0')
+    const rotateBtn = screen.getByLabelText('Rotate position 1 clockwise')
+    const deleteBtn = screen.getByLabelText('Delete position 1')
+
+    expect(rotateBtn).toHaveClass('h-9', 'w-9')
+    expect(deleteBtn).toHaveClass('h-9', 'w-9')
+    expect(moreBtn).toHaveClass('h-9', 'w-9')
+    expect(moreBtn).toHaveAttribute('aria-haspopup', 'menu')
+    expect(moreBtn).toHaveAttribute('aria-expanded', 'false')
+
+    // Open More actions overflow menu and insert a blank page after position 1
+    fireEvent.click(moreBtn)
+    expect(moreBtn).toHaveAttribute('aria-expanded', 'true')
+
     const mobileInsertBtn = screen.getByTestId('tile-insert-blank-inline-0')
-    expect(mobileInsertBtn).toHaveClass('md:hidden')
     expect(mobileInsertBtn).toHaveAccessibleName('Insert blank page after position 1')
 
     fireEvent.click(mobileInsertBtn)
     expect(screen.getByText('3 pages in output')).toBeInTheDocument()
     expect(screen.getByTestId('organizer-tile-1')).toHaveTextContent('Blank page')
+  })
+
+  it('moves focus into the tile overflow menu and supports Arrow keys and Escape', async () => {
+    mocks.getDocument.mockReturnValue(mockPdfDoc(3))
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query.includes('767px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    )
+
+    render(<OrganizePage />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('mobile.pdf', 3)] } })
+    await screen.findByTestId('organizer-tile-2')
+
+    const moreBtn = await screen.findByTestId('tile-more-actions-1')
+    fireEvent.click(moreBtn)
+
+    const moveEarlier = screen.getByRole('menuitem', { name: 'Move position 2 earlier' })
+    const moveLater = screen.getByRole('menuitem', { name: 'Move position 2 later' })
+    // Focus lands on the first enabled item when the menu opens.
+    expect(document.activeElement).toBe(moveEarlier)
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(moveLater)
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(moveEarlier)
+
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+    expect(moreBtn).toHaveAttribute('aria-expanded', 'false')
+    expect(document.activeElement).toBe(moreBtn)
   })
 })

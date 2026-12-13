@@ -171,6 +171,7 @@ describe('Custom Workflows page', () => {
     fireEvent.change(add, { target: { value: 'organize' } })
 
     expect(stepLabels()).toEqual(['1. Extract Pages', '2. Organize Pages'])
+    expect(screen.getByText(/puts page 2 first, then 1, then page 3 to the end/)).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Extract pages range'), {
       target: { value: '1-2' },
     })
@@ -455,6 +456,10 @@ describe('Custom Workflows page', () => {
     fireEvent.change(add, { target: { value: 'watermark' } })
 
     fireEvent.change(screen.getByLabelText('Watermark text'), { target: { value: 'DRAFT' } })
+    const opacityInput = screen.getByLabelText('Opacity (%)') as HTMLInputElement
+    expect(opacityInput.value).toBe('30')
+    fireEvent.change(opacityInput, { target: { value: '50' } })
+    expect(opacityInput.value).toBe('50')
     fireEvent.change(screen.getByLabelText('Color'), { target: { value: 'red' } })
     fireEvent.change(screen.getByLabelText('Rotation (°)'), { target: { value: '30' } })
     fireEvent.change(screen.getByLabelText('Font size (pt)'), { target: { value: '64' } })
@@ -471,7 +476,7 @@ describe('Custom Workflows page', () => {
         options: {
           text: 'DRAFT',
           color: 'red',
-          opacity: 0.3,
+          opacity: 0.5,
           rotation: 30,
           font_size: 64,
           pages: 'all',
@@ -489,9 +494,16 @@ describe('Custom Workflows page', () => {
     fireEvent.change(langInput, { target: { value: 'German' } })
     fireEvent.click(await screen.findByRole('option', { name: /German/ }))
 
+    expect(
+      screen.getByText('Only recognize pages that do not already have selectable text.'),
+    ).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Workflow OCR mode'), {
       target: { value: 'redo' },
     })
+    expect(
+      screen.getByText('Replace an existing text layer with fresh text recognition.'),
+    ).toBeTruthy()
+    expect(screen.getByLabelText('Straighten pages and remove shadows first')).toBeTruthy()
     fireEvent.click(screen.getByLabelText('Auto-rotate pages in workflow OCR'))
 
     dropPdfs(1)

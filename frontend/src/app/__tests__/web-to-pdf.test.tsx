@@ -102,6 +102,8 @@ describe('Markdown/HTML to PDF workspace', () => {
   it('sanitizes HTML preview and omits the Markdown preset', async () => {
     render(<WebToPdfWorkspace mode="html" />)
 
+    fireEvent.click(screen.getByRole('tab', { name: 'HTML Editor' }))
+
     fireEvent.change(screen.getByLabelText('HTML source'), {
       target: {
         value:
@@ -120,6 +122,7 @@ describe('Markdown/HTML to PDF workspace', () => {
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
     expect(endpoint).toBe('/api/v1/html-to-pdf')
     expect((form as FormData).get('preset')).toBeNull()
+    expect((form as FormData).get('url')).toBeNull()
     expect((form as FormData).get('content')).toContain('<h1>Title</h1>')
   })
 
@@ -182,11 +185,13 @@ describe('Markdown/HTML to PDF workspace', () => {
     expect(screen.queryByRole('button', { name: 'Replace' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Remove file' })).toBeNull()
 
-    // Default filename pill appears in the editor header
+    // Switch to HTML Editor to check default filename pill
+    fireEvent.click(screen.getByRole('tab', { name: 'HTML Editor' }))
     expect(screen.getByText('document.html')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Clear editor' })).toBeNull()
 
-    // Loading a .html file updates content and header filename
+    // Switch to Upload File and load an .html file -> populates editor and switches to HTML Editor
+    fireEvent.click(screen.getByRole('tab', { name: 'Upload File' }))
     const file = new File(['<h1>Loaded</h1>'], 'report.html', { type: 'text/html' })
     fireEvent.change(screen.getByLabelText('Load HTML file'), {
       target: { files: [file] },
@@ -210,5 +215,89 @@ describe('Markdown/HTML to PDF workspace', () => {
 
     fireEvent.keyDown(window, { key: 'Enter' })
     expect(mocks.submitJob).not.toHaveBeenCalled()
+  })
+
+  it('submits a public URL with expanded page sizes and header/footer options', async () => {
+    render(<WebToPdfWorkspace mode="html" />)
+
+    expect(screen.getByRole('tab', { name: 'URL' })).toHaveAttribute('aria-selected', 'true')
+    expect(
+      screen.getByText(/Scripts are disabled and private network addresses are blocked/i),
+    ).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Webpage URL'), {
+      target: { value: 'https://docs.example.com/architecture-guide' },
+    })
+    fireEvent.change(screen.getByLabelText('Page size'), { target: { value: 'SinglePage' } })
+    fireEvent.change(screen.getByLabelText('Orientation'), { target: { value: 'landscape' } })
+    fireEvent.change(screen.getByLabelText('Margins'), { target: { value: 'narrow' } })
+    fireEvent.change(screen.getByLabelText('Header text'), {
+      target: { value: 'Quarterly Report' },
+    })
+    fireEvent.change(screen.getByLabelText('Footer text'), { target: { value: 'Confidential' } })
+    fireEvent.click(screen.getByLabelText('Show page numbers'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export PDF' }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
+
+    const [endpoint, form] = mocks.submitJob.mock.calls[0]
+    expect(endpoint).toBe('/api/v1/html-to-pdf')
+    expect((form as FormData).get('url')).toBe('https://docs.example.com/architecture-guide')
+    expect((form as FormData).get('content')).toBeNull()
+    expect((form as FormData).get('page_size')).toBe('SinglePage')
+    expect((form as FormData).get('orientation')).toBe('landscape')
+    expect((form as FormData).get('margins')).toBe('narrow')
+    expect((form as FormData).get('header_text')).toBe('Quarterly Report')
+    expect((form as FormData).get('footer_text')).toBe('Confidential')
+    expect((form as FormData).get('show_page_numbers')).toBe('true')
+  })
+
+  it('validates URL input and blocks private network targets and non-standard ports', () => {
+    render(<WebToPdfWorkspace mode="html" />)
+
+    const urlInput = screen.getByLabelText('Webpage URL')
+    const exportBtn = screen.getByRole('button', { name: 'Export PDF' })
+    expect(exportBtn).toBeDisabled()
+
+    fireEvent.change(urlInput, { target: { value: 'http://127.0.0.1/secret' } })
+    expect(exportBtn).toBeDisabled()
+    expect(screen.getAllByText(/Private, loopback, and local network addresses are blocked/i).length).toBeGreaterThan(0)
+
+    fireEvent.change(urlInput, { target: { value: 'https://example.com:8080/page' } })
+    expect(exportBtn).toBeDisabled()
+    expect(screen.getAllByText(/Only standard web ports \(80 and 443\) are supported/i).length).toBeGreaterThan(0)
+
+    fireEvent.change(urlInput, { target: { value: 'https://example.com/page' } })
+    expect(exportBtn).not.toBeDisabled()
+  })
+
+  it('updates live preview sheet geometry, margins, header, footer, and page numbers immediately', () => {
+    render(<WebToPdfWorkspace mode="html" />)
+
+    const sheet = screen.getByTestId('preview-paper-sheet')
+    expect(sheet).toHaveAttribute('data-page-size', 'A4')
+    expect(sheet).toHaveAttribute('data-orientation', 'portrait')
+    expect(sheet).toHaveAttribute('data-margins', 'normal')
+    expect(screen.getByTestId('preview-meta')).toHaveTextContent(
+      'A4 · Portrait · 20 mm margins · Safe preview',
+    )
+
+    fireEvent.change(screen.getByLabelText('Page size'), { target: { value: 'Legal' } })
+    fireEvent.change(screen.getByLabelText('Orientation'), { target: { value: 'landscape' } })
+    fireEvent.change(screen.getByLabelText('Margins'), { target: { value: 'none' } })
+    fireEvent.change(screen.getByLabelText('Header text'), { target: { value: 'Invoice #42' } })
+    fireEvent.change(screen.getByLabelText('Footer text'), { target: { value: 'Acme Corp' } })
+    fireEvent.click(screen.getByLabelText('Show page numbers'))
+
+    expect(sheet).toHaveAttribute('data-page-size', 'Legal')
+    expect(sheet).toHaveAttribute('data-orientation', 'landscape')
+    expect(sheet).toHaveAttribute('data-margins', 'none')
+    expect(sheet.style.padding).toBe('0px')
+    expect(screen.getByTestId('preview-meta')).toHaveTextContent(
+      'Legal · Landscape · 0 mm margins · Safe preview',
+    )
+    expect(screen.getByTestId('preview-header-bar')).toHaveTextContent('Invoice #42')
+    expect(screen.getByTestId('preview-footer-text')).toHaveTextContent('Acme Corp')
+    expect(screen.getByTestId('preview-page-number')).toHaveTextContent('Page 1 of 1')
   })
 })

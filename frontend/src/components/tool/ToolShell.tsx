@@ -20,13 +20,14 @@ import {
   X,
 } from 'lucide-react'
 
-import DropZone from '@/components/DropZone'
+import DropZone, { type RejectedFile } from '@/components/DropZone'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
 import ProgressBar from '@/components/ProgressBar'
 import AlertBanner from '@/components/tool/AlertBanner'
 import BatchWorkspace from '@/components/tool/BatchWorkspace'
 import ChainBar from '@/components/tool/ChainBar'
+import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
@@ -168,8 +169,20 @@ export interface ToolShellProps {
    * (merge/redact/sign/split/watermark), which would turn Adjust into "Start over".
    */
   onAdjustSettings?: () => void
-  /** Editor-style tools disable Esc-to-clear so a stray Escape cannot delete typed content. */
+  /** Opt in to Esc-to-clear; disabled by default so a stray Escape cannot wipe active work. */
   escapeClears?: boolean
+  /**
+   * When true, removing or clearing files opens a confirmation dialog before discarding edits,
+   * and tab close/reload is guarded via `beforeunload`. In-app tool-switch navigation is NOT
+   * intercepted (Next.js client routing) — pages with precious state confirm at their own
+   * destructive actions (recipe switches, dismiss buttons) as well.
+   */
+  hasUnsavedChanges?: boolean
+  /**
+   * Optional handler invoked on Escape before ToolShell's own Escape behavior.
+   * Return `true` when a local panel/overlay handled Escape so ToolShell leaves the workspace intact.
+   */
+  onEscapeOverlay?: () => boolean
   /**
    * Editor-native mode: opens the workspace immediately without requiring an uploaded `File`
    * and omits the top selected-file bar.
@@ -271,7 +284,9 @@ export default function ToolShell({
   errorTitle,
   onRetry,
   onAdjustSettings,
-  escapeClears = true,
+  escapeClears = false,
+  hasUnsavedChanges = false,
+  onEscapeOverlay,
   editorMode = false,
 }: ToolShellProps) {
   const { isSubmitting, isDone, isError, submitError, downloadUrl, fileName, resultBlob, notice } = job
@@ -279,10 +294,12 @@ export default function ToolShell({
   const [fileNotice, setFileNotice] = useState<string | null>(null)
   const [unlockBusy, setUnlockBusy] = useState<string | null>(null)
   const [unlockError, setUnlockError] = useState<string | null>(null)
+  const [batchChainError, setBatchChainError] = useState<string | null>(null)
   const [customStem, setCustomStem] = useState<{ key: string; value: string } | null>(null)
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
   const mobileSettingsTriggerRef = useRef<HTMLButtonElement>(null)
   const isCompactViewport = useMediaQuery('(max-width: 1023px)')
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false)
   const router = useRouter()
   const pathname = usePathname()
   const isMulti = Array.isArray(files)
@@ -375,14 +392,32 @@ export default function ToolShell({
     [route, isMulti, file, fileResetKey],
   )
   const reset = useCallback(() => {
+    setConfirmResetOpen(false)
     batchJob.reset()
     setShareStatus(null)
     setFileNotice(null)
     setUnlockError(null)
+    setBatchChainError(null)
     setCustomStem(null)
     void clearHandoff(route)
     onReset()
   }, [batchJob, route, onReset])
+  const requestReset = useCallback(() => {
+    if (hasUnsavedChanges || batchJob.isRunning) {
+      setConfirmResetOpen(true)
+      return
+    }
+    reset()
+  }, [hasUnsavedChanges, batchJob.isRunning, reset])
+  // Tab close / reload guard (in-app Next navigation cannot be intercepted generically).
+  useEffect(() => {
+    if (!hasUnsavedChanges) return
+    const handler = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+    }
+    window.addEventListener('beforeunload', handler)
+    return () => window.removeEventListener('beforeunload', handler)
+  }, [hasUnsavedChanges])
   const retry = useCallback(() => {
     setUnlockError(null)
     if (onRetry) onRetry()
@@ -398,18 +433,42 @@ export default function ToolShell({
     return (extensions.length ? extensions : values).join(', ').toUpperCase()
   }, [accept])
 
-  // DropZone calls this for files it refused in a mixed drop, and the two file-picker inputs
-  // below call it too — they used to bypass the accept list entirely. The notice lives here
-  // because the drop zone is unmounted as soon as any valid file is accepted.
+  // DropZone calls this for files it refused in a mixed drop, and the file-picker inputs
+  // and paste handler below call it too — they used to bypass the accept/size checks. The notice
+  // lives here because the drop zone is unmounted as soon as any valid file is accepted.
   const rejectFiles = useCallback(
-    (rejected: File[]) => {
-      if (rejected.length === 0) return
-      const name = rejected[0].name
-      setFileNotice(
-        `${rejected.length} file${rejected.length === 1 ? '' : 's'} not added${
-          rejected.length === 1 ? ` (${name})` : ''
-        } — only ${acceptedExtensions} files are supported.`,
-      )
+    (rejections: RejectedFile[]) => {
+      if (rejections.length === 0) return
+      const tooLarge = rejections.filter((item) => item.reason === 'too-large')
+      const invalidType = rejections.filter((item) => item.reason === 'invalid-type')
+      const other = rejections.filter((item) => item.reason === 'other')
+      const parts: string[] = []
+
+      if (tooLarge.length > 0) {
+        const name = tooLarge[0].file.name
+        parts.push(
+          `${tooLarge.length} file${tooLarge.length === 1 ? '' : 's'} not added${
+            tooLarge.length === 1 ? ` (${name})` : ''
+          } — ${tooLarge.length === 1 ? 'it exceeds' : 'they exceed'} the ${MAX_FILE_SIZE_MB} MB limit.`,
+        )
+      }
+      if (invalidType.length > 0) {
+        const name = invalidType[0].file.name
+        parts.push(
+          `${invalidType.length} file${invalidType.length === 1 ? '' : 's'} not added${
+            invalidType.length === 1 ? ` (${name})` : ''
+          } — only ${acceptedExtensions} files are supported.`,
+        )
+      }
+      if (other.length > 0) {
+        const name = other[0].file.name
+        parts.push(
+          `${other.length} file${other.length === 1 ? '' : 's'} not added${
+            other.length === 1 ? ` (${name})` : ''
+          } — ${other.length === 1 ? 'it' : 'they'} could not be uploaded.`,
+        )
+      }
+      setFileNotice(parts.join(' '))
     },
     [acceptedExtensions],
   )
@@ -431,7 +490,29 @@ export default function ToolShell({
   const acceptedOnly = useCallback(
     (incoming: File[]) => {
       const accepted = incoming.filter(matchesAccept)
-      rejectFiles(incoming.filter((file) => !matchesAccept(file)))
+      const rejected: RejectedFile[] = incoming
+        .filter((file) => !matchesAccept(file))
+        .map((file) => ({ file, reason: 'invalid-type' }))
+      rejectFiles(rejected)
+      return accepted
+    },
+    [matchesAccept, rejectFiles],
+  )
+
+  const validateIncoming = useCallback(
+    (incoming: File[]) => {
+      const accepted: File[] = []
+      const rejected: RejectedFile[] = []
+      for (const candidate of incoming) {
+        if (!matchesAccept(candidate)) {
+          rejected.push({ file: candidate, reason: 'invalid-type' })
+        } else if (candidate.size > MAX_FILE_SIZE_BYTES) {
+          rejected.push({ file: candidate, reason: 'too-large' })
+        } else {
+          accepted.push(candidate)
+        }
+      }
+      rejectFiles(rejected)
       return accepted
     },
     [matchesAccept, rejectFiles],
@@ -442,16 +523,16 @@ export default function ToolShell({
   const addIncoming = useCallback(
     (raw: File[]) => {
       setFileNotice(null)
-      const incoming = acceptedOnly(raw)
+      const incoming = validateIncoming(raw)
       if (incoming.length === 0) return
-      if (!batchEnabled || incoming.length === 1) {
-        if (onFileAccepted) onFileAccepted(incoming[0])
-        else if (onFilesAccepted) onFilesAccepted([incoming[0]])
+      if (batchEnabled && (batchMode || incoming.length > 1)) {
+        batchJob.addFiles(incoming)
         return
       }
-      batchJob.addFiles(incoming)
+      if (onFileAccepted) onFileAccepted(incoming[0])
+      else if (onFilesAccepted) onFilesAccepted([incoming[0]])
     },
-    [acceptedOnly, batchEnabled, batchJob, onFileAccepted, onFilesAccepted],
+    [validateIncoming, batchEnabled, batchMode, batchJob, onFileAccepted, onFilesAccepted],
   )
 
   const batchZipName = outputFileName(
@@ -467,12 +548,13 @@ export default function ToolShell({
   const addFiles = useCallback(
     (raw: File[]) => {
       setFileNotice(null)
-      const incoming = acceptedOnly(raw)
-      if (incoming.length === 0) return
       if (!isMulti || !onFilesAccepted) {
+        const incoming = validateIncoming(raw)
         if (incoming[0] && onFileAccepted) onFileAccepted(incoming[0])
         return
       }
+      const incoming = acceptedOnly(raw)
+      if (incoming.length === 0) return
       const { accepted, skipped } = fitToBudget(selected, incoming)
       if (accepted.length) onFilesAccepted(accepted)
       setBudgetNotice(
@@ -483,15 +565,24 @@ export default function ToolShell({
           : null,
       )
     },
-    [acceptedOnly, isMulti, onFilesAccepted, onFileAccepted, selected],
+    [acceptedOnly, validateIncoming, isMulti, onFilesAccepted, onFileAccepted, selected],
   )
 
-  // Keep the latest `addFiles` reachable from a stable listener without re-binding it. The dep
-  // array is explicit: the ref only refreshes when `addFiles` actually changed.
+  // Keep the latest `addFiles` and `addIncoming` reachable from stable listeners without
+  // re-binding them. The dep arrays are explicit so refs only refresh when callbacks change.
   const addFilesRef = useRef(addFiles)
   useEffect(() => {
     addFilesRef.current = addFiles
   }, [addFiles])
+  const addIncomingRef = useRef(addIncoming)
+  useEffect(() => {
+    addIncomingRef.current = addIncoming
+  }, [addIncoming])
+
+  const onEscapeOverlayRef = useRef(onEscapeOverlay)
+  useEffect(() => {
+    onEscapeOverlayRef.current = onEscapeOverlay
+  }, [onEscapeOverlay])
 
   // Web Share is a mobile-first affordance: the file is already in memory, so sharing it to
   // Mail/Drive/WhatsApp skips the download-then-find-it-again dance. Feature-detected, because
@@ -580,9 +671,14 @@ export default function ToolShell({
         type: item.resultBlob.type || 'application/octet-stream',
       })
       setChainBusy(`${item.id}:${target}`)
+      setBatchChainError(null)
       try {
         await stashFile(target, fileToStash)
         router.push(target)
+      } catch {
+        setBatchChainError(
+          'Could not prepare this file for the next tool — download it below and open the target tool manually.',
+        )
       } finally {
         setChainBusy(null)
       }
@@ -628,8 +724,14 @@ export default function ToolShell({
         target?.tagName === 'SELECT' ||
         Boolean(target?.isContentEditable)
 
-      if (event.key === 'Escape' && !typing && isActive && !isSubmitting && escapeClears) {
-        reset()
+      if (event.key === 'Escape') {
+        if (onEscapeOverlayRef.current?.()) {
+          event.preventDefault()
+          return
+        }
+        if (!typing && isActive && !isSubmitting && !batchJob.isRunning && escapeClears) {
+          requestReset()
+        }
         return
       }
 
@@ -665,7 +767,7 @@ export default function ToolShell({
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [isActive, isSubmitting, submitDisabled, isDone, downloadUrl, resolvedFileName, reset, onSubmit, overBudget, escapeClears])
+  }, [isActive, isSubmitting, batchJob.isRunning, submitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
 
   // Paste a screenshot or a copied file straight into the tool.
   useEffect(() => {
@@ -674,11 +776,15 @@ export default function ToolShell({
       const pasted = Array.from(event.clipboardData?.files ?? [])
       if (pasted.length === 0) return
       event.preventDefault()
-      addFilesRef.current(pasted)
+      if (batchEnabled) {
+        addIncomingRef.current(pasted)
+      } else {
+        addFilesRef.current(pasted)
+      }
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [isDone])
+  }, [isDone, batchEnabled])
 
   return (
     <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={isActive}>
@@ -712,6 +818,7 @@ export default function ToolShell({
               sizeLimitLabel={
                 batchEnabled ? `${MAX_FILE_SIZE_MB} MB per file` : undefined
               }
+              error={fileNotice}
             />
             {batchEnabled ? (
               <p className="text-center text-xs text-muted">
@@ -733,6 +840,7 @@ export default function ToolShell({
               batchJob={batchJob}
               settings={settings}
               validationError={validationError}
+              fileNotice={fileNotice}
               submitDisabled={Boolean(submitDisabled)}
               submitHint={typeof submitHint === 'string' ? submitHint : undefined}
               accept={replaceAccept}
@@ -740,6 +848,8 @@ export default function ToolShell({
               route={route}
               busyChainKey={chainBusy}
               busyUnlockItemId={busyUnlockItemId}
+              chainError={batchChainError}
+              onDismissChainError={() => setBatchChainError(null)}
               unlockError={unlockError}
               onChainItem={(item, href) => void chainBatchItem(item, href)}
               onUnlockItem={
@@ -747,7 +857,7 @@ export default function ToolShell({
                   ? undefined
                   : (item) => void handoffToUnlock(item.file, `batch:${item.id}`)
               }
-              onClear={reset}
+              onClear={requestReset}
             />
           </div>
         )}
@@ -803,11 +913,19 @@ export default function ToolShell({
                   ariaLabel="Replace"
                   className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors"
                   onFilesSelected={(next) => {
-                    const file = next[0]
-                    if (file) {
-                      void clearHandoff(route)
-                      onFileAccepted?.(file)
+                    const candidate = next[0]
+                    if (!candidate) return
+                    if (!matchesAccept(candidate)) {
+                      rejectFiles([{ file: candidate, reason: 'invalid-type' }])
+                      return
                     }
+                    if (candidate.size > MAX_FILE_SIZE_BYTES) {
+                      rejectFiles([{ file: candidate, reason: 'too-large' }])
+                      return
+                    }
+                    setFileNotice(null)
+                    void clearHandoff(route)
+                    onFileAccepted?.(candidate)
                   }}
                 >
                   <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
@@ -816,7 +934,7 @@ export default function ToolShell({
               )}
               <button
                 type="button"
-                onClick={reset}
+                onClick={requestReset}
                 aria-label={isMulti ? 'Remove all files' : 'Remove file'}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-danger-subtle hover:text-danger transition-colors cursor-pointer"
               >
@@ -1240,6 +1358,29 @@ export default function ToolShell({
           )}
         </div>
       </div>
+      <ConfirmDialog
+        open={confirmResetOpen}
+        title={batchJob.isRunning ? 'Stop batch and clear queue?' : 'Discard unsaved edits?'}
+        description={
+          batchJob.isRunning
+            ? `Files are still processing in ${title}. Clearing the queue will cancel remaining files.`
+            : !isMulti && !batchMode && selected[0]
+              ? `Removing ${selected[0].name} will discard your unsaved changes in ${title}. You cannot undo this action.`
+              : isMulti && selected.length > 0
+                ? `Removing all ${selected.length} files will discard your unsaved changes in ${title}. You cannot undo this action.`
+                : `Clearing this workspace will discard your unsaved changes in ${title}. You cannot undo this action.`
+        }
+        confirmLabel={
+          batchJob.isRunning
+            ? 'Stop and clear'
+            : isMulti
+              ? 'Discard and remove all'
+              : 'Discard and remove'
+        }
+        cancelLabel={batchJob.isRunning ? 'Keep processing' : 'Keep editing'}
+        onConfirm={reset}
+        onCancel={() => setConfirmResetOpen(false)}
+      />
     </ToolPageLayout>
   )
 }

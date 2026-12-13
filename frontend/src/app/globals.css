@@ -270,10 +270,28 @@ p {
 }
 
 .animate-orb-1 {
+  background-image: radial-gradient(
+    circle closest-side,
+    rgba(var(--accent-rgb), 0.07) 0%,
+    rgba(var(--accent-rgb), 0.055) 28%,
+    rgba(var(--accent-rgb), 0.03) 52%,
+    rgba(var(--accent-rgb), 0.01) 72%,
+    rgba(var(--accent-rgb), 0) 88%,
+    transparent 100%
+  );
   animation: float-orb-1 26s infinite alternate ease-in-out;
 }
 
 .animate-orb-2 {
+  background-image: radial-gradient(
+    circle closest-side,
+    rgba(var(--accent-rgb), 0.05) 0%,
+    rgba(var(--accent-rgb), 0.04) 28%,
+    rgba(var(--accent-rgb), 0.022) 52%,
+    rgba(var(--accent-rgb), 0.008) 72%,
+    rgba(var(--accent-rgb), 0) 88%,
+    transparent 100%
+  );
   animation: float-orb-2 32s infinite alternate ease-in-out;
 }
 

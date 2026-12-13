@@ -1317,6 +1317,7 @@ export default function OrganizePage() {
         onFilesAccepted={handleFilesAccepted}
         onReset={handleResetAll}
         onRetry={job.reset}
+        hasUnsavedChanges={undoStack.length > 0}
         escapeClears={selectedCount === 0}
         hideFileBar
         fileMeta={items.length > 0 ? `${formatPages(items.length)} in output` : undefined}

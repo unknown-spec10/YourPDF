@@ -28,6 +28,7 @@ import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
 import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
 import ChainBar from '@/components/tool/ChainBar'
+import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import FormField from '@/components/tool/FormField'
@@ -35,6 +36,7 @@ import { useBatchJob, type BatchItem } from '@/hooks/useBatchJob'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useJobFocus } from '@/hooks/useJobFocus'
 import { submitJob } from '@/lib/api'
+import { COMPRESSION_PRESETS } from '@/lib/compressionPresets'
 import { handoffResultFile } from '@/lib/chainHandoff'
 import { buildEditedFileName, sanitizeFileStem } from '@/lib/filenames'
 import { takeFile } from '@/lib/handoff'
@@ -217,7 +219,7 @@ function StepOptions({
             onChange={(event) => onChange('__compress_mode', event.target.value)}
             className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
           >
-            <option value="level">Quality preset</option>
+            <option value="level">Preset</option>
             <option value="target">Target size</option>
           </select>
         </label>
@@ -242,9 +244,11 @@ function StepOptions({
               onChange={(event) => onChange('level', event.target.value)}
               className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
             >
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
+              {COMPRESSION_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.pdfLevel}>
+                  {preset.workflowLabel}
+                </option>
+              ))}
             </select>
           </label>
         )}
@@ -499,11 +503,23 @@ function Pipeline({ steps }: { steps: WorkflowStep[] }) {
   )
 }
 
+function recipeSignature(recipeName: string, recipeSteps: WorkflowStep[]): string {
+  return JSON.stringify({
+    name: recipeName.trim(),
+    steps: recipeSteps.map((step) => ({ tool: step.tool, options: step.options })),
+  })
+}
+
 export default function WorkflowsPage() {
   const router = useRouter()
   const { languages: ocrLanguages, maxLanguages: maxOcrLanguages } = useOcrLanguages()
   const [steps, setSteps] = useState<WorkflowStep[]>([])
   const [name, setName] = useState('')
+  const [savedBaseline, setSavedBaseline] = useState<string>(() => recipeSignature('', []))
+  const [pendingSwitchRecipe, setPendingSwitchRecipe] = useState<WorkflowRecipe | null>(null)
+  const [pendingDeleteRecipe, setPendingDeleteRecipe] = useState<WorkflowRecipe | null>(null)
+  const [pendingNewWorkflow, setPendingNewWorkflow] = useState(false)
+  const [pendingImportShared, setPendingImportShared] = useState(false)
   const [files, setFiles] = useState<File[]>([])
   const [customRecipes, setCustomRecipes] = useState<WorkflowRecipe[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -595,6 +611,10 @@ export default function WorkflowsPage() {
     () => [...BUILTIN_RECIPES, ...customRecipes],
     [customRecipes],
   )
+  const hasUnsavedSteps = useMemo(
+    () => recipeSignature(name, steps) !== savedBaseline,
+    [name, steps, savedBaseline],
+  )
 
   useEffect(() => {
     setCustomRecipes(loadCustomRecipes())
@@ -603,6 +623,7 @@ export default function WorkflowsPage() {
     if (incoming) {
       setSteps(incoming.steps)
       setName(incoming.name)
+      setSavedBaseline(recipeSignature(incoming.name, incoming.steps))
       setShared(incoming)
       setEditingId(null)
       setSelectedId(null)
@@ -693,11 +714,12 @@ export default function WorkflowsPage() {
     })
   }
 
-  const selectRecipe = (recipe: WorkflowRecipe) => {
+  const applySelectRecipe = (recipe: WorkflowRecipe) => {
     const clone = cloneRecipe(recipe)
     syncFilesForSteps(clone.steps, true)
     setSteps(clone.steps)
     setName(recipe.name)
+    setSavedBaseline(recipeSignature(recipe.name, clone.steps))
     setEditingId(recipe.builtin ? null : recipe.id)
     setSelectedId(recipe.id)
     setShared(null)
@@ -707,6 +729,14 @@ export default function WorkflowsPage() {
     if (window.location.hash) {
       window.history.replaceState(null, '', window.location.pathname)
     }
+  }
+
+  const selectRecipe = (recipe: WorkflowRecipe) => {
+    if (hasUnsavedSteps) {
+      setPendingSwitchRecipe(recipe)
+      return
+    }
+    applySelectRecipe(recipe)
   }
 
   const addStep = (tool: WorkflowTool) => {
@@ -867,6 +897,7 @@ export default function WorkflowsPage() {
     setCustomRecipes(next)
     setEditingId(id)
     setSelectedId(id)
+    setSavedBaseline(recipeSignature(name.trim(), steps))
     setMessage('Workflow saved. Passwords are not stored.')
   }
 
@@ -906,6 +937,15 @@ export default function WorkflowsPage() {
 
   const importShared = () => {
     if (!shared) return
+    if (hasUnsavedSteps) {
+      setPendingImportShared(true)
+      return
+    }
+    applyImportShared()
+  }
+
+  const applyImportShared = () => {
+    if (!shared) return
     const recipe: WorkflowRecipe = {
       id: makeId(),
       name: shared.name || 'Shared workflow',
@@ -920,6 +960,7 @@ export default function WorkflowsPage() {
     setCustomRecipes(next)
     setSteps(recipe.steps)
     setName(recipe.name)
+    setSavedBaseline(recipeSignature(recipe.name, recipe.steps))
     setEditingId(recipe.id)
     setSelectedId(recipe.id)
     setShared(null)
@@ -989,6 +1030,7 @@ export default function WorkflowsPage() {
     setCustomRecipes(next)
     setSteps(recipe.steps)
     setName(recipe.name)
+    setSavedBaseline(recipeSignature(recipe.name, recipe.steps))
     setEditingId(recipe.id)
     setSelectedId(recipe.id)
     setShared(null)
@@ -1069,8 +1111,17 @@ export default function WorkflowsPage() {
   }
 
   const newWorkflow = () => {
+    if (hasUnsavedSteps) {
+      setPendingNewWorkflow(true)
+      return
+    }
+    applyNewWorkflow()
+  }
+
+  const applyNewWorkflow = () => {
     setSteps([])
     setName('')
+    setSavedBaseline(recipeSignature('', []))
     setFiles([])
     setEditingId(null)
     setSelectedId(null)
@@ -1139,7 +1190,7 @@ export default function WorkflowsPage() {
               <button
                 type="button"
                 aria-label={`Delete ${recipe.name}`}
-                onClick={() => deleteRecipe(recipe.id)}
+                onClick={() => setPendingDeleteRecipe(recipe)}
                 className="flex w-8 shrink-0 items-center justify-center rounded-lg border border-border text-muted hover:border-danger/40 hover:bg-danger-subtle hover:text-danger"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -1713,6 +1764,74 @@ export default function WorkflowsPage() {
           fileName={job.fileName ?? 'workflow.pdf'}
         />
       )}
+
+      <ConfirmDialog
+        open={pendingSwitchRecipe !== null}
+        title="Discard unsaved workflow changes?"
+        description={
+          pendingSwitchRecipe
+            ? `Switching to "${pendingSwitchRecipe.name}" will replace your unsaved workflow steps. You cannot undo this action.`
+            : ''
+        }
+        confirmLabel="Discard and switch"
+        cancelLabel="Keep editing"
+        onConfirm={() => {
+          if (pendingSwitchRecipe) {
+            applySelectRecipe(pendingSwitchRecipe)
+          }
+          setPendingSwitchRecipe(null)
+        }}
+        onCancel={() => setPendingSwitchRecipe(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingDeleteRecipe !== null}
+        title="Delete saved workflow?"
+        description={
+          pendingDeleteRecipe
+            ? `"${pendingDeleteRecipe.name}" will be permanently removed from this browser. You cannot undo this action.`
+            : ''
+        }
+        confirmLabel="Delete workflow"
+        cancelLabel="Keep workflow"
+        onConfirm={() => {
+          if (pendingDeleteRecipe) {
+            deleteRecipe(pendingDeleteRecipe.id)
+          }
+          setPendingDeleteRecipe(null)
+        }}
+        onCancel={() => setPendingDeleteRecipe(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingNewWorkflow}
+        title="Discard unsaved workflow changes?"
+        description="Starting a new workflow will discard your unsaved workflow steps and files. You cannot undo this action."
+        confirmLabel="Discard and start new"
+        cancelLabel="Keep editing"
+        onConfirm={() => {
+          applyNewWorkflow()
+          setPendingNewWorkflow(false)
+        }}
+        onCancel={() => setPendingNewWorkflow(false)}
+      />
+
+      <ConfirmDialog
+        open={pendingImportShared}
+        title="Discard unsaved workflow changes?"
+        description={
+          shared
+            ? `Importing "${shared.name}" will replace your unsaved workflow steps. You cannot undo this action.`
+            : ''
+        }
+        confirmLabel="Discard and import"
+        cancelLabel="Keep editing"
+        onConfirm={() => {
+          applyImportShared()
+          setPendingImportShared(false)
+        }}
+        onCancel={() => setPendingImportShared(false)}
+      />
     </>
   )
 }

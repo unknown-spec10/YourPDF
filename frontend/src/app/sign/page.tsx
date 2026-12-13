@@ -1310,6 +1310,15 @@ export default function SignPage() {
     reset()
   }
 
+  const studioToggleRef = useRef<HTMLButtonElement>(null)
+
+  const handleEscapeOverlay = useCallback(() => {
+    if (!studioOpen) return false
+    setStudioOpen(false)
+    requestAnimationFrame(() => studioToggleRef.current?.focus())
+    return true
+  }, [studioOpen])
+
   const fieldTools: { id: FieldType; label: string; icon: React.ReactNode }[] = [
     { id: 'signature', label: 'Signature', icon: <PenLine className="h-4 w-4" /> },
     { id: 'initials', label: 'Initials', icon: <span className="text-xs font-bold leading-4 tracking-tight">AB</span> },
@@ -1335,6 +1344,8 @@ export default function SignPage() {
         }}
         onReset={handleReset}
         onRetry={reset}
+        hasUnsavedChanges={fields.length > 0}
+        onEscapeOverlay={handleEscapeOverlay}
         fileMeta={`${numPages !== null ? formatPages(numPages) : 'reading…'} · ${pluralize(fields.length, 'field')} placed`}
         job={job}
         validationError={formError}
@@ -1427,6 +1438,7 @@ export default function SignPage() {
                   02 — Saved library
                 </h2>
                 <button
+                  ref={studioToggleRef}
                   type="button"
                   onClick={() => {
                     if (studioOpen) {

@@ -175,9 +175,10 @@ the same base image if a dependency changes.
   120-second workflow deadline. If cleanup hits a cap/timeout, OCR falls back to the original and
   emits `CLEANUP_SKIPPED`; do not turn that optimization into a hard failure. Do not reintroduce
   a standalone enhance-scan endpoint or tool page.
-- PDF→Word classifies the text layer and **auto-OCRs scans**; an unreadable scan returns 422.
-  It cleans the full-scan branch automatically before that OCR (no UI toggle), with the same
-  `CLEANUP_SKIPPED` fallback. `X-OCR-Applied` / `X-Job-Notice` drive the UI notice.
+- PDF→Word classifies the text layer and supports `ocr_mode` (`auto`, `always`, `off`), `language`,
+  and `preprocess` scan cleanup with UI controls. `auto` OCRs full scans and mixed PDFs (`--skip-text`),
+  `always` forces OCR on all pages (`--force-ocr`), and `off` skips OCR (preserving mixed-page images
+  and 422 on unreadable scans), keeping the `CLEANUP_SKIPPED` fallback and `X-OCR-Applied` / `X-Job-Notice` headers.
 - **Cancelling a job only aborts the browser's fetch.** The server keeps working; there is no
   cross-instance cancellation channel. Do not advertise server-side cancel without building it.
 - **Do not cap worker address space.** `WORKER_MEMORY_LIMIT_MB` is unset by default, and that is

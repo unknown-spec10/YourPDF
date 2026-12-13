@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 import textwrap
+import threading
 import time
 from pathlib import Path
 
@@ -22,6 +23,25 @@ from app.workers.runner import (
 
 
 def _pid_alive(pid: int) -> bool:
+    if sys.platform.startswith("win"):
+        # os.kill(pid, 0) is unreliable on Windows: it does not raise for dead pids whose
+        # Popen handle is still referenced (e.g. held by the long-lived reaper thread's
+        # frame), which made inline-close tests pass by accident of handle closure timing.
+        # Ask the kernel for the exit code instead: a dead pid either won't open or
+        # reports a code other than STILL_ACTIVE (259).
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -29,8 +49,6 @@ def _pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     except (OSError, SystemError):
-        # Windows raises SystemError ("returned a result with an exception set")
-        # from os.kill(pid, 0) for a dead pid instead of OSError; treat as dead.
         return False
     if sys.platform.startswith("linux"):
         try:
@@ -187,6 +205,7 @@ def test_pool_reuses_same_pid_until_max_jobs(tmp_path, monkeypatch):
         assert r2.files["markdown"] == b"two"
         # After 2 jobs with max_jobs=2, the first worker must be retired.
         assert pool.idle_workers() == []
+        assert pool.drain_closing(timeout=5.0)
         assert not _pid_alive(pid1)
         assert not _pid_alive(tracked1)
 
@@ -214,6 +233,7 @@ def test_pool_recycles_worker_when_rss_exceeds_limit(tmp_path, monkeypatch):
         assert r2.payload["pid"] == pid1
         # Second call reported 900 MiB > 768 MiB -> retired.
         assert pool.idle_workers() == []
+        assert pool.drain_closing(timeout=5.0)
         assert not _pid_alive(pid1)
 
         r3 = pool.run(mod, {"mode": "ok"}, timeout_sec=10)
@@ -249,6 +269,7 @@ def test_pool_evicts_lru_idle_worker_across_three_modules(tmp_path, monkeypatch)
         assert idle_after_c[0][1] == tracked_a
         tracked_c = idle_after_c[1][1]
         assert tracked_c not in (tracked_a, tracked_b)
+        assert pool.drain_closing(timeout=5.0)
         assert not _pid_alive(pid_b)
         assert not _pid_alive(tracked_b)
         assert _pid_alive(pid_a)
@@ -527,3 +548,339 @@ def test_socket_control_channel_recv_json_skips_blank_lines_handles_eof_and_time
     finally:
         client.close()
         channel.close()
+
+
+def _write_slow_shutdown_worker(directory: Path, name: str, delay_sec: float = 0.6) -> str:
+    """Create a persistent worker that delays exit after receiving ``{"shutdown": True}``."""
+    source = textwrap.dedent(
+        f"""
+        from __future__ import annotations
+
+        import os
+        import time
+        from pathlib import Path
+
+        from app.workers.protocol import serve
+
+
+        def _handler(request: dict, output_dir: Path) -> dict:
+            (output_dir / "output.md").write_text(request.get("text", "ok"), encoding="utf-8")
+            return {{
+                "artifacts": {{"markdown": "output.md"}},
+                "pid": os.getpid(),
+                "worker_name": __name__,
+            }}
+
+
+        if __name__ == "__main__":
+            code = serve(_handler)
+            time.sleep({delay_sec!r})
+            raise SystemExit(code)
+        """
+    ).lstrip()
+    (directory / f"{name}.py").write_text(source, encoding="utf-8")
+    return name
+
+
+def test_pool_eviction_and_retirement_do_not_block_on_close(tmp_path, monkeypatch):
+    """Regression test: neither _acquire eviction nor _release retirement may block on close()."""
+    mod_a = _write_persistent_worker(tmp_path, "reap_nonblock_a")
+    mod_b = _write_persistent_worker(tmp_path, "reap_nonblock_b")
+    mod_c = _write_persistent_worker(tmp_path, "reap_nonblock_c")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+
+    real_close = runner_mod._PooledWorker.close
+    close_started = threading.Event()
+    allow_close = threading.Event()
+    closed_boot_logs: list[Path] = []
+
+    def gated_close(self, *, graceful: bool = True) -> None:
+        if graceful:
+            close_started.set()
+            allow_close.wait(timeout=3.0)
+        closed_boot_logs.append(self._boot_log_path)
+        real_close(self, graceful=graceful)
+
+    monkeypatch.setattr(runner_mod._PooledWorker, "close", gated_close)
+
+    # 1. Retirement (_release) must return immediately without waiting for close().
+    retire_pool = WorkerPool(max_procs=2, max_jobs=1, max_rss_mb=0)
+    try:
+        t0 = time.monotonic()
+        r1 = retire_pool.run(mod_a, {"mode": "ok", "text": "retire"}, timeout_sec=10)
+        elapsed = time.monotonic() - t0
+        pid_retired = r1.payload["pid"]
+
+        assert elapsed < 1.5, f"_release blocked on close() for {elapsed:.2f}s"
+        assert close_started.wait(timeout=2.0), "background reaper did not start closing worker"
+        assert retire_pool.closing_workers(), "retiring worker should be tracked while in-flight"
+        assert not retire_pool.drain_closing(timeout=0.05)
+
+        allow_close.set()
+        assert retire_pool.drain_closing(timeout=5.0)
+        assert retire_pool.closing_workers() == []
+        assert not _pid_alive(pid_retired)
+        assert all(not path.exists() for path in closed_boot_logs)
+    finally:
+        allow_close.set()
+        retire_pool.shutdown()
+
+    # 2. Eviction (_acquire) must return immediately without waiting for close().
+    close_started.clear()
+    allow_close.clear()
+    closed_boot_logs.clear()
+
+    evict_pool = WorkerPool(max_procs=2, max_jobs=50, max_rss_mb=0)
+    try:
+        evict_pool.run(mod_a, {"mode": "ok"}, timeout_sec=10)
+        pid_b = evict_pool.run(mod_b, {"mode": "ok"}, timeout_sec=10).payload["pid"]
+        # Touch mod_a so mod_b is evicted when mod_c starts.
+        evict_pool.run(mod_a, {"mode": "ok"}, timeout_sec=10)
+
+        t0 = time.monotonic()
+        evict_pool.run(mod_c, {"mode": "ok", "text": "evict"}, timeout_sec=10)
+        elapsed = time.monotonic() - t0
+
+        assert elapsed < 1.5, f"_acquire blocked on close() for {elapsed:.2f}s"
+        assert close_started.wait(timeout=2.0), "background reaper did not start closing evicted"
+        assert [m for m, _p in evict_pool.closing_workers()] == [mod_b]
+
+        allow_close.set()
+        assert evict_pool.drain_closing(timeout=5.0)
+        assert evict_pool.closing_workers() == []
+        assert not _pid_alive(pid_b)
+        assert all(not path.exists() for path in closed_boot_logs)
+    finally:
+        allow_close.set()
+        evict_pool.shutdown()
+
+
+def test_pool_pending_close_cap_escalates_excess_closures(tmp_path, monkeypatch):
+    """When pending background closures exceed the safety cap, excess queued workers are killed."""
+    mod = _write_persistent_worker(tmp_path, "reap_cap_worker")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+
+    real_close = runner_mod._PooledWorker.close
+    first_close_started = threading.Event()
+    allow_graceful = threading.Event()
+    graceful_flags: list[bool] = []
+    flags_lock = threading.Lock()
+
+    def tracking_close(self, *, graceful: bool = True) -> None:
+        with flags_lock:
+            graceful_flags.append(graceful)
+        if graceful:
+            first_close_started.set()
+            allow_graceful.wait(timeout=5.0)
+        real_close(self, graceful=graceful)
+
+    monkeypatch.setattr(runner_mod._PooledWorker, "close", tracking_close)
+
+    # max_pending_closes=1: 1 in-flight graceful close is allowed; when a 2nd retires and a 3rd
+    # job needs to spawn, the queued 2nd worker must be escalated with kill() (graceful=False).
+    pool = WorkerPool(max_procs=1, max_jobs=1, max_rss_mb=0, max_pending_closes=1)
+    try:
+        pid1 = pool.run(mod, {"mode": "ok", "text": "1"}, timeout_sec=10).payload["pid"]
+        assert first_close_started.wait(timeout=2.0)
+
+        # 2nd job spawns while pid1 is in-flight (len(_closing) == 1 <= cap), then retires -> queued.
+        pid2 = pool.run(mod, {"mode": "ok", "text": "2"}, timeout_sec=10).payload["pid"]
+        assert len(pool.closing_workers()) == 2
+
+        # 3rd job sees len(_closing) == 2 > cap (1): must escalate queued pid2 with kill() before
+        # spawning the replacement worker.
+        pid3 = pool.run(mod, {"mode": "ok", "text": "3"}, timeout_sec=10).payload["pid"]
+        assert pid2 not in (pid1, pid3)
+        assert not _pid_alive(pid2)
+        with flags_lock:
+            assert False in graceful_flags, "expected excess pending closure to escalate via kill()"
+
+        allow_graceful.set()
+        assert pool.drain_closing(timeout=5.0)
+        assert not _pid_alive(pid1)
+        assert not _pid_alive(pid3)
+    finally:
+        allow_graceful.set()
+        pool.shutdown()
+
+
+def test_pool_shutdown_waits_for_inflight_background_closures(tmp_path, monkeypatch):
+    """shutdown() must drain queued and in-flight background closures before returning."""
+    mod = _write_slow_shutdown_worker(tmp_path, "reap_shutdown_slow", delay_sec=0.4)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+
+    pool = WorkerPool(max_procs=2, max_jobs=1, max_rss_mb=0)
+    pid1 = pool.run(mod, {"text": "slow-1"}, timeout_sec=10).payload["pid"]
+    # Worker retired asynchronously and is still sleeping in its shutdown delay.
+    assert _pid_alive(pid1)
+
+    pool.shutdown()
+    assert pool.idle_workers() == []
+    assert pool.closing_workers() == []
+    assert not _pid_alive(pid1)
+
+
+def test_fastapi_lifespan_waits_for_inflight_background_closures(tmp_path, monkeypatch):
+    """FastAPI lifespan exit leaves zero live worker PIDs even with in-flight background closes."""
+    mod_a = _write_slow_shutdown_worker(tmp_path, "reap_lifespan_a", delay_sec=0.4)
+    mod_b = _write_slow_shutdown_worker(tmp_path, "reap_lifespan_b", delay_sec=0.4)
+    mod_c = _write_slow_shutdown_worker(tmp_path, "reap_lifespan_c", delay_sec=0.4)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+
+    shutdown_worker_pool()
+    with TestClient(fastapi_app):
+        pid_a = run_json_worker(mod_a, {"text": "a"}, timeout_sec=10).payload["pid"]
+        pid_b = run_json_worker(mod_b, {"text": "b"}, timeout_sec=10).payload["pid"]
+        # Evict mod_a to the background reaper right before lifespan shutdown.
+        pid_c = run_json_worker(mod_c, {"text": "c"}, timeout_sec=10).payload["pid"]
+
+    pool = get_worker_pool()
+    assert pool.idle_workers() == []
+    assert pool.closing_workers() == []
+    assert not _pid_alive(pid_a)
+    assert not _pid_alive(pid_b)
+    assert not _pid_alive(pid_c)
+
+
+def test_pool_socket_control_channel_background_reaping(tmp_path, monkeypatch):
+    """Background reaping cleanly closes loopback socket channels and reaps child PIDs."""
+    mod = _write_slow_shutdown_worker(tmp_path, "reap_socket_slow", delay_sec=0.2)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setattr(runner_mod, "_create_control_channel", runner_mod._SocketControlChannel)
+
+    pool = WorkerPool(max_procs=2, max_jobs=1, max_rss_mb=0)
+    try:
+        pid1 = pool.run(mod, {"text": "sock-retire"}, timeout_sec=10).payload["pid"]
+        assert pool.drain_closing(timeout=5.0)
+        assert pool.closing_workers() == []
+        assert not _pid_alive(pid1)
+    finally:
+        pool.shutdown()
+
+
+def test_pool_is_reusable_after_shutdown(tmp_path, monkeypatch):
+    """shutdown() resets reaper state so the same pool instance can serve new jobs.
+
+    The module singleton relies on this: lifespan exit calls shutdown_worker_pool(),
+    and a later TestClient context reuses _DEFAULT_POOL.
+    """
+    mod = _write_persistent_worker(tmp_path, "reap_reuse_worker")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+
+    pool = WorkerPool(max_procs=1, max_jobs=50, max_rss_mb=0)
+    try:
+        first = pool.run(mod, {"mode": "ok", "text": "before"}, timeout_sec=10)
+        assert first.files["markdown"] == b"before"
+
+        pool.shutdown()
+        assert pool.closing_workers() == []
+
+        second = pool.run(mod, {"mode": "ok", "text": "after"}, timeout_sec=10)
+        assert second.files["markdown"] == b"after"
+        assert second.payload["pid"] != first.payload["pid"]
+    finally:
+        pool.shutdown()
+
+
+def test_reaper_survives_close_exception(tmp_path, monkeypatch):
+    """A close() that raises must not kill the reaper thread: the worker is still
+    untracked (finally pop) and the pool keeps serving jobs afterwards."""
+    mod = _write_persistent_worker(tmp_path, "reap_flaky_close_worker")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+
+    real_close = runner_mod._PooledWorker.close
+    state = {"raised": False}
+
+    def flaky_close(self, *, graceful: bool = True) -> None:
+        real_close(self, graceful=graceful)
+        if graceful and not state["raised"]:
+            state["raised"] = True
+            raise RuntimeError("close exploded after terminating the worker")
+
+    monkeypatch.setattr(runner_mod._PooledWorker, "close", flaky_close)
+
+    pool = WorkerPool(max_procs=1, max_jobs=1, max_rss_mb=0)
+    try:
+        pool.run(mod, {"mode": "ok", "text": "1"}, timeout_sec=10)
+        assert pool.drain_closing(timeout=5.0)
+        assert pool.closing_workers() == []
+
+        # Reaper thread survived: retirement of the next worker is still reaped in background.
+        pool.run(mod, {"mode": "ok", "text": "2"}, timeout_sec=10)
+        assert pool.drain_closing(timeout=5.0)
+        assert pool.closing_workers() == []
+    finally:
+        pool.shutdown()
+
+
+def test_oneshot_path_enforces_pending_close_cap(tmp_path, monkeypatch):
+    """At capacity, _acquire falls back to oneshot — the pending-close cap must be
+    enforced there too, or alive processes drift past max_procs + cap."""
+    mod = _write_persistent_worker(tmp_path, "reap_oneshot_cap_worker")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+
+    real_close = runner_mod._PooledWorker.close
+    first_close_started = threading.Event()
+    allow_graceful = threading.Event()
+    graceful_flags: list[bool] = []
+    flags_lock = threading.Lock()
+
+    def tracking_close(self, *, graceful: bool = True) -> None:
+        with flags_lock:
+            graceful_flags.append(graceful)
+        if graceful:
+            first_close_started.set()
+            allow_graceful.wait(timeout=5.0)
+        real_close(self, graceful=graceful)
+
+    monkeypatch.setattr(runner_mod._PooledWorker, "close", tracking_close)
+
+    pool = WorkerPool(max_procs=1, max_jobs=1, max_rss_mb=0, max_pending_closes=1)
+    entered = tmp_path / "entered.txt"
+    gate = tmp_path / "gate.txt"
+    holder: dict[str, object] = {}
+    try:
+        pid1 = pool.run(mod, {"mode": "ok", "text": "1"}, timeout_sec=10).payload["pid"]
+        assert first_close_started.wait(timeout=2.0)
+
+        # pid2 spawns (closing == cap), runs, retires -> queued behind gated pid1.
+        pid2 = pool.run(mod, {"mode": "ok", "text": "2"}, timeout_sec=10).payload["pid"]
+        assert len(pool.closing_workers()) == 2
+
+        def hold_job() -> None:
+            try:
+                holder["result"] = pool.run(
+                    mod,
+                    {"mode": "block", "entered": str(entered), "gate": str(gate)},
+                    timeout_sec=15,
+                )
+            except BaseException as exc:  # surfaced by the join assertions below
+                holder["error"] = exc
+
+        holder_thread = threading.Thread(target=hold_job)
+        holder_thread.start()
+        # Wait until the holder's pooled worker (pid3) is active and occupying the only slot.
+        deadline = time.monotonic() + 5.0
+        while not entered.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert entered.exists(), "holder job never started"
+
+        # Pool at capacity -> oneshot path: must escalate queued pid2 (kill) before spawning.
+        result = pool.run(mod, {"mode": "ok", "text": "oneshot"}, timeout_sec=10)
+        assert result.files["markdown"] == b"oneshot"
+        assert not _pid_alive(pid2)
+
+        gate.write_text("go", encoding="utf-8")
+        holder_thread.join(timeout=10)
+        assert not holder_thread.is_alive()
+        assert "error" not in holder, holder.get("error")
+
+        allow_graceful.set()
+        assert pool.drain_closing(timeout=5.0)
+        assert not _pid_alive(pid1)
+        with flags_lock:
+            assert False in graceful_flags, "expected oneshot path to escalate via kill()"
+    finally:
+        allow_graceful.set()
+        gate.write_text("go", encoding="utf-8")
+        pool.shutdown()

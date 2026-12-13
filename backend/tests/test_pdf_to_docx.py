@@ -227,8 +227,10 @@ def test_preprocess_passes_lossless_flag_to_ocr(tmp_path, monkeypatch):
             signatures_invalidated=False,
         )
 
-    def fake_ocr(input_path, output_path, language="eng", *, lossless=False):
+    def fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["language"] = language
         seen["lossless"] = lossless
+        seen["ocr_mode"] = ocr_mode
         Path(output_path).write_bytes(_make_digital_pdf("OCR output"))
 
     class FakeConverter:
@@ -254,6 +256,8 @@ def test_preprocess_passes_lossless_flag_to_ocr(tmp_path, monkeypatch):
     assert result.cleanup_applied is True
     assert result.pages_processed == 1
     assert seen["lossless"] is True
+    assert seen["language"] == "eng"
+    assert seen["ocr_mode"] == "skip"
 
 
 def test_cleanup_limit_falls_back_to_original(tmp_path, monkeypatch):
@@ -270,9 +274,10 @@ def test_cleanup_limit_falls_back_to_original(tmp_path, monkeypatch):
     def fake_enhance(path, *, options, keep_input=False):
         raise DomainError("too many scanned pages", status_code=400)
 
-    def fake_ocr(input_path, output_path, language="eng", *, lossless=False):
+    def fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
         seen["input"] = input_path
         seen["lossless"] = lossless
+        seen["ocr_mode"] = ocr_mode
         Path(output_path).write_bytes(_make_digital_pdf("OCR output"))
 
     class FakeConverter:
@@ -348,7 +353,8 @@ def test_blank_scan_returns_422(client):
     response = _post(client, _make_blank_pdf(), name="blank.pdf")
 
     assert response.status_code == 422
-    assert "could not read any text" in response.json()["detail"]
+    # Auto mode OCRs the blank scan first, so the detail is the mode-aware OCR-ran wording.
+    assert "produced no readable text" in response.json()["detail"]
     assert not response.content.startswith(b"PK")
 
 
@@ -380,12 +386,332 @@ def test_pdf_text_layout_detects_existing_ocr_layer(tmp_path):
     assert _pdf_text_layout(str(ocr_path)) == "ocr"
 
 
-def test_mixed_pdf_keeps_scanned_pages_as_images(client):
-    """The mixed branch converts without OCR and tells the user what happened."""
-    response = _post(client, _make_mixed_pdf(), name="mixed.pdf")
+def test_mixed_pdf_keeps_scanned_pages_as_images_when_ocr_off(client, monkeypatch):
+    """In ocr_mode=off, the mixed branch converts without OCR and keeps scanned pages as images."""
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    called = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("OCR should not run when ocr_mode=off")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fail_if_called)
+
+    response = _post(client, _make_mixed_pdf(), name="mixed.pdf", data={"ocr_mode": "off"})
 
     assert response.status_code == 200
+    assert called is False
     assert response.headers["x-ocr-applied"] == "0"
     notice = response.headers.get("x-job-notice", "")
     assert "page images" in notice
     assert "Digital page text" in _docx_text(response.content)
+
+
+def test_mixed_pdf_auto_mode_runs_skip_ocr_with_language(client, monkeypatch):
+    """In auto mode, mixed PDFs run _run_ocrmypdf with ocr_mode=skip and requested language."""
+    from pathlib import Path
+
+    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
+
+    seen = {}
+
+    def fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["language"] = language
+        seen["lossless"] = lossless
+        seen["ocr_mode"] = ocr_mode
+        Path(output_path).write_bytes(_make_digital_pdf("Digital and OCR text"))
+
+    class FakeConverter:
+        def __init__(self, source):
+            self.source = source
+
+        def convert(self, output_path, **kwargs):
+            from docx import Document
+
+            seen["converter_ocr"] = kwargs.get("ocr")
+            document = Document()
+            document.add_paragraph("Digital and OCR text")
+            document.save(output_path)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
+    monkeypatch.setattr(text_tasks, "Converter", FakeConverter)
+
+    response = _post(
+        client,
+        _make_mixed_pdf(),
+        name="mixed.pdf",
+        data={"language": "deu+eng", "ocr_mode": "auto", "preprocess": "false"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "1"
+    assert seen["language"] == "deu+eng"
+    assert seen["ocr_mode"] == "skip"
+    assert seen["lossless"] is False
+    assert seen["converter_ocr"] == 2
+
+
+def test_always_mode_forces_ocr_on_digital_pdf(client, monkeypatch):
+    """In always mode, OCR runs with ocr_mode=force even on a digital PDF."""
+    from pathlib import Path
+
+    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
+
+    seen = {}
+
+    def fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["language"] = language
+        seen["ocr_mode"] = ocr_mode
+        Path(output_path).write_bytes(_make_digital_pdf("Forced OCR output"))
+
+    class FakeConverter:
+        def __init__(self, source):
+            self.source = source
+
+        def convert(self, output_path, **kwargs):
+            from docx import Document
+
+            seen["converter_ocr"] = kwargs.get("ocr")
+            document = Document()
+            document.add_paragraph("Forced OCR output")
+            document.save(output_path)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
+    monkeypatch.setattr(text_tasks, "Converter", FakeConverter)
+
+    response = _post(
+        client,
+        _make_digital_pdf(),
+        name="digital.pdf",
+        data={"language": "fra", "ocr_mode": "always", "preprocess": "false"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "1"
+    assert seen["language"] == "fra"
+    assert seen["ocr_mode"] == "force"
+    assert seen["converter_ocr"] == 2
+
+
+def test_mixed_auto_with_preprocess_runs_cleanup_then_ocr(client, monkeypatch):
+    """Mixed + auto + preprocess=true: cleanup runs first (lossless OCR), OCR_APPLIED code set."""
+    from pathlib import Path
+
+    import app.tasks.pdf.enhance_scan.task as enhance_task
+    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
+    from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
+
+    seen = {}
+
+    def fake_enhance(path, *, options, keep_input=False):
+        seen["enhance_called"] = True
+        return EnhanceScanResult(
+            data=_make_mixed_pdf(),
+            mode="ocr_clean",
+            pages_processed=1,
+            pages_skipped_digital=1,
+            max_deskew_deg=0.0,
+            signatures_invalidated=False,
+        )
+
+    def fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["lossless"] = lossless
+        seen["ocr_mode"] = ocr_mode
+        Path(output_path).write_bytes(_make_digital_pdf("Digital and OCR text"))
+
+    class FakeConverter:
+        def __init__(self, source):
+            self.source = source
+
+        def convert(self, output_path, **kwargs):
+            from docx import Document
+
+            document = Document()
+            document.add_paragraph("Digital and OCR text")
+            document.save(output_path)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(enhance_task, "enhance_scan_task", fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
+    monkeypatch.setattr(text_tasks, "Converter", FakeConverter)
+
+    response = _post(
+        client,
+        _make_mixed_pdf(),
+        name="mixed.pdf",
+        data={"ocr_mode": "auto", "preprocess": "true"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert seen["enhance_called"] is True
+    assert seen["lossless"] is True
+    assert seen["ocr_mode"] == "skip"
+    assert response.headers["x-ocr-applied"] == "1"
+    assert response.headers["x-job-code"] == "OCR_APPLIED"
+
+
+def test_always_with_preprocess_on_digital_pdf_runs_cleanup_then_forced_ocr(client, monkeypatch):
+    """Always + preprocess=true on a digital PDF: cleanup copies through, then forced OCR."""
+    from pathlib import Path
+
+    import app.tasks.pdf.enhance_scan.task as enhance_task
+    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
+    from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
+
+    seen = {}
+
+    def fake_enhance(path, *, options, keep_input=False):
+        seen["enhance_called"] = True
+        return EnhanceScanResult(
+            data=_make_digital_pdf("digital"),
+            mode="ocr_clean",
+            pages_processed=0,
+            pages_skipped_digital=1,
+            max_deskew_deg=0.0,
+            signatures_invalidated=False,
+        )
+
+    def fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["lossless"] = lossless
+        seen["ocr_mode"] = ocr_mode
+        Path(output_path).write_bytes(_make_digital_pdf("Forced OCR output"))
+
+    class FakeConverter:
+        def __init__(self, source):
+            self.source = source
+
+        def convert(self, output_path, **kwargs):
+            from docx import Document
+
+            document = Document()
+            document.add_paragraph("Forced OCR output")
+            document.save(output_path)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(enhance_task, "enhance_scan_task", fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
+    monkeypatch.setattr(text_tasks, "Converter", FakeConverter)
+
+    response = _post(
+        client,
+        _make_digital_pdf(),
+        name="digital.pdf",
+        data={"ocr_mode": "always", "preprocess": "true"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert seen["enhance_called"] is True
+    assert seen["lossless"] is True
+    assert seen["ocr_mode"] == "force"
+
+
+def test_off_mode_ignores_invalid_language(client, monkeypatch):
+    """With OCR off the language value is never read, so an invalid one must not 400."""
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("OCR should not run when ocr_mode=off")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fail_if_called)
+
+    response = _post(
+        client,
+        _make_mixed_pdf(),
+        name="mixed.pdf",
+        data={"ocr_mode": "off", "language": "notalang"},
+    )
+    assert response.status_code == 200
+
+
+def test_always_mode_422_detail_says_ocr_ran(client, monkeypatch):
+    """Forced OCR that yields no text gets the mode-aware 422 detail, not the scan advice."""
+    from pathlib import Path
+
+    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
+
+    def fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        Path(output_path).write_bytes(_make_digital_pdf("anything"))
+
+    class EmptyConverter:
+        def __init__(self, source):
+            self.source = source
+
+        def convert(self, output_path, **kwargs):
+            from docx import Document
+
+            Document().save(output_path)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
+    monkeypatch.setattr(text_tasks, "Converter", EmptyConverter)
+
+    response = _post(
+        client,
+        _make_digital_pdf(),
+        name="digital.pdf",
+        data={"ocr_mode": "always", "preprocess": "false"},
+    )
+    assert response.status_code == 422
+    assert "OCR ran on this PDF but produced no readable text" in response.json()["detail"]
+
+
+def test_task_rejects_invalid_language_before_ocr(tmp_path, monkeypatch):
+    """Direct task callers hit the same closed-registry gate as the router."""
+    from app.errors import InvalidRequest
+    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("OCR must not run with an invalid language")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fail_if_called)
+    source = tmp_path / "digital.pdf"
+    source.write_bytes(_make_digital_pdf())
+
+    with pytest.raises(InvalidRequest):
+        text_tasks.pdf_to_docx_task(str(source), language="notalang", ocr_mode="always")
+
+
+def test_off_mode_skips_ocr_and_returns_422_on_unreadable_scan(client, monkeypatch):
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("OCR must not run when ocr_mode=off")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fail_if_called)
+
+    response = _post(
+        client,
+        _make_scan_pdf(),
+        name="scan.pdf",
+        data={"ocr_mode": "off"},
+    )
+
+    assert response.status_code == 422
+    assert "could not read any text" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"language": "notalang"},
+        {"language": "eng+deu+fra+spa"},
+        {"ocr_mode": "invalid"},
+    ],
+)
+def test_invalid_language_or_ocr_mode_returns_400(client, data):
+    response = _post(client, _make_digital_pdf(), data=data)
+    assert response.status_code == 400

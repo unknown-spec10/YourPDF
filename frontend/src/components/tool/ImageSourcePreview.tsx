@@ -63,7 +63,12 @@ export function ImageSourcePreview({
         overlay != null && overlay !== false ? (
           <div className="relative inline-block max-w-full min-w-0">
             {imageElement}
-            {overlay}
+            <div
+              className="pointer-events-none absolute inset-0 overflow-hidden"
+              style={{ containerType: 'inline-size' }}
+            >
+              {overlay}
+            </div>
           </div>
         ) : (
           imageElement

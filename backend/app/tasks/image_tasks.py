@@ -568,20 +568,274 @@ def rotate_image_task(
             cleanup_paths(output_path)
 
 
+_WATERMARK_MARGIN = 0.05
+_WATERMARK_REF_WIDTH = 612.0
+_MAX_LOGO_DECODE_SIDE = 2000
+_WATERMARK_COLORS = {
+    "red": (255, 0, 0),
+    "green": (0, 255, 0),
+    "blue": (0, 0, 255),
+    "gray": (128, 128, 128),
+    "black": (0, 0, 0),
+    "white": (255, 255, 255),
+}
+
+
+def _load_watermark_font(px_size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = (
+        ("arialbd.ttf", "arial.ttf")
+        if sys.platform == "win32"
+        else (
+            "LiberationSans-Bold.ttf",
+            "LiberationSans-Regular.ttf",
+            "DejaVuSans-Bold.ttf",
+            "DejaVuSans.ttf",
+            "NotoSans-Bold.ttf",
+            "NotoSans-Regular.ttf",
+        )
+    )
+    for name in candidates:
+        try:
+            return ImageFont.truetype(name, px_size)
+        except OSError:
+            continue
+    try:
+        return ImageFont.load_default(size=px_size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _resolve_image_watermark_coords(
+    position: str,
+    width: int,
+    height: int,
+    stamp_w: int,
+    stamp_h: int,
+) -> tuple[float, float]:
+    """Return the (cx, cy) draw center in Pillow top-left coordinates for the 9 grid anchors."""
+    margin_x = width * _WATERMARK_MARGIN
+    margin_y = height * _WATERMARK_MARGIN
+
+    if "left" in position:
+        cx = min(width / 2.0, margin_x + stamp_w / 2.0)
+    elif "right" in position:
+        cx = max(width / 2.0, width - margin_x - stamp_w / 2.0)
+    else:
+        cx = width / 2.0
+
+    if "top" in position:
+        cy = min(height / 2.0, margin_y + stamp_h / 2.0)
+    elif "bottom" in position:
+        cy = max(height / 2.0, height - margin_y - stamp_h / 2.0)
+    else:
+        cy = height / 2.0
+
+    return cx, cy
+
+
+def _tile_centers(
+    width: int, height: int, cols: int = 3, rows: int = 3
+) -> list[tuple[float, float]]:
+    cell_w = width / cols
+    cell_h = height / rows
+    centers: list[tuple[float, float]] = []
+    for row in range(rows):
+        cy = (row + 0.5) * cell_h
+        for col in range(cols):
+            cx = (col + 0.5) * cell_w
+            centers.append((cx, cy))
+    return centers
+
+
+def _composite_stamp(layer: Image.Image, stamp: Image.Image, cx: float, cy: float) -> None:
+    """Alpha-composite ``stamp`` centered at ``(cx, cy)`` onto ``layer``, clipping to bounds."""
+    w, h = layer.size
+    sw, sh = stamp.size
+    x0 = int(round(cx - sw / 2.0))
+    y0 = int(round(cy - sh / 2.0))
+    src_x0 = max(0, -x0)
+    src_y0 = max(0, -y0)
+    dst_x0 = max(0, x0)
+    dst_y0 = max(0, y0)
+    copy_w = min(sw - src_x0, w - dst_x0)
+    copy_h = min(sh - src_y0, h - dst_y0)
+    if copy_w <= 0 or copy_h <= 0:
+        return
+    layer.alpha_composite(
+        stamp,
+        dest=(dst_x0, dst_y0),
+        source=(src_x0, src_y0, src_x0 + copy_w, src_y0 + copy_h),
+    )
+
+
+def _build_logo_stamp(
+    resolved_image_path: str,
+    target_w: int,
+    target_h: int,
+    image_scale: float,
+    opacity: float,
+    rotation: int,
+    tile: bool,
+) -> Image.Image:
+    if not os.path.exists(resolved_image_path):
+        raise InvalidRequest("Watermark image is invalid or unreadable.")
+    try:
+        with Image.open(resolved_image_path) as logo_im:
+            # Bound decode memory BEFORE full-size RGBA operations (matching PDF watermark).
+            try:
+                logo_im.draft("RGB", (_MAX_LOGO_DECODE_SIDE, _MAX_LOGO_DECODE_SIDE))
+            except Exception:
+                pass
+            logo_im.load()
+            src_w, src_h = logo_im.size
+            if src_w <= 0 or src_h <= 0:
+                raise ValueError("empty image")
+            logo_im.thumbnail(
+                (_MAX_LOGO_DECODE_SIDE, _MAX_LOGO_DECODE_SIDE),
+                Image.Resampling.LANCZOS,
+            )
+            oriented = _apply_exif_orientation(logo_im)
+            try:
+                logo_rgba = oriented.convert("RGBA")
+            finally:
+                if oriented is not logo_im:
+                    oriented.close()
+    except DomainError:
+        raise
+    except Exception:
+        raise InvalidRequest("Watermark image is invalid or unreadable.")
+
+    lw, lh = logo_rgba.size
+    aspect = float(lh) / float(lw) if lw > 0 else 1.0
+    stamp_w = max(1.0, target_w * float(image_scale))
+    stamp_h = stamp_w * aspect
+    if tile:
+        max_w = (target_w / 3.0) * 0.9
+        max_h = (target_h / 3.0) * 0.9
+        if stamp_w > max_w:
+            stamp_w = max_w
+            stamp_h = stamp_w * aspect
+        if stamp_h > max_h:
+            stamp_h = max_h
+            stamp_w = stamp_h / aspect if aspect > 0 else stamp_w
+    else:
+        max_h = target_h * (1.0 - 2 * _WATERMARK_MARGIN)
+        if stamp_h > max_h:
+            stamp_h = max_h
+            stamp_w = stamp_h / aspect if aspect > 0 else stamp_w
+
+    resized = logo_rgba.resize(
+        (max(1, int(round(stamp_w))), max(1, int(round(stamp_h)))),
+        Image.Resampling.LANCZOS,
+    )
+    logo_rgba.close()
+    # Scale alpha in place via the band (no split/merge copies).
+    alpha = resized.getchannel("A")
+    resized.putalpha(alpha.point(lambda p: int(round(p * float(opacity)))))
+    if rotation % 360 != 0:
+        # Negate angle so positive rotation is clockwise, matching CSS rotate(Xdeg).
+        rotated = resized.rotate(-rotation, expand=True, resample=Image.Resampling.BICUBIC)
+        resized.close()
+        return rotated
+    return resized
+
+
+def _build_text_stamp(
+    text: str,
+    color: str,
+    opacity: float,
+    font_size: int,
+    rotation: int,
+    target_w: int,
+    target_h: int,
+    tile: bool,
+) -> Image.Image:
+    if len(text) > 200:
+        raise InvalidRequest("Watermark text must be at most 200 characters.")
+    base_color = _WATERMARK_COLORS.get(color.lower(), (128, 128, 128))
+    rgba_color = base_color + (int(round(float(opacity) * 255)),)
+
+    effective_pt = min(font_size, 32) if tile else font_size
+    px_size = max(8, int(round(target_w * (effective_pt / _WATERMARK_REF_WIDTH))))
+    font = _load_watermark_font(px_size)
+
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    bbox = probe.textbbox((0, 0), text, font=font)
+    text_w = max(1, bbox[2] - bbox[0])
+    text_h = max(1, bbox[3] - bbox[1])
+    pad = max(4, px_size // 8)
+
+    # Bound the stamp allocation BEFORE Image.new: px_size scales with target width, so a long
+    # string at max font on an 8000px image otherwise allocates GBs on the in-process light
+    # lane. Shrinking the font first is invisible — the stamp is resized to fit the target
+    # below anyway. 8.4M px ≈ 32 MiB RGBA (rotation expand can roughly double it, transiently).
+    max_stamp_pixels = 8_388_608
+    while (text_w + 2 * pad) * (text_h + 2 * pad) > max_stamp_pixels and px_size > 8:
+        px_size = max(8, px_size // 2)
+        font = _load_watermark_font(px_size)
+        bbox = probe.textbbox((0, 0), text, font=font)
+        text_w = max(1, bbox[2] - bbox[0])
+        text_h = max(1, bbox[3] - bbox[1])
+        pad = max(4, px_size // 8)
+
+    stamp = Image.new("RGBA", (text_w + 2 * pad, text_h + 2 * pad), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(stamp)
+    draw.text((pad - bbox[0], pad - bbox[1]), text, font=font, fill=rgba_color)
+
+    if rotation % 360 != 0:
+        rotated = stamp.rotate(-rotation, expand=True, resample=Image.Resampling.BICUBIC)
+        stamp.close()
+        stamp = rotated
+
+    max_w = (target_w / 3.0) * 0.9 if tile else target_w * (1.0 - 2 * _WATERMARK_MARGIN)
+    max_h = (target_h / 3.0) * 0.9 if tile else target_h * (1.0 - 2 * _WATERMARK_MARGIN)
+    sw, sh = stamp.size
+    if sw > max_w or sh > max_h:
+        scale = min(max_w / sw, max_h / sh)
+        new_size = (max(1, int(round(sw * scale))), max(1, int(round(sh * scale))))
+        shrunk = stamp.resize(new_size, Image.Resampling.LANCZOS)
+        stamp.close()
+        stamp = shrunk
+
+    return stamp
+
+
 def watermark_image_task(
     file_path: str,
-    text: str,
+    text: str = "",
     color: str = "gray",
     opacity: float = 0.3,
     position: str = "center",
     original_filename: str | None = None,
+    *,
+    image_path: str | None = None,
+    rotation: int = 0,
+    font_size: int = 48,
+    image_scale: float = 0.25,
+    tile: bool = False,
 ) -> FileArtifact:
-    """Overlay a text watermark on an image and return a FileArtifact."""
-    logger.info("Starting image watermark task for %s with %d-character text", file_path, len(text))
+    """Overlay a text or logo watermark on an image and return a FileArtifact.
+
+    When both ``image_path`` and ``text`` are provided, ``image_path`` takes precedence.
+    """
+    logger.info(
+        "Starting image watermark task for %s (mode=%s)",
+        file_path,
+        "image" if image_path else "text",
+    )
 
     file_path = resolve_path(file_path)
+    resolved_image_path = resolve_path(image_path) if image_path else None
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"Input file not found: {file_path}")
+
+    if position == "tile":
+        tile = True
+        position = "center"
+
+    clean_text = (text or "").strip()
+    if resolved_image_path is None and not clean_text:
+        raise InvalidRequest("Provide either watermark text or a watermark image.")
 
     ext = os.path.splitext(file_path)[1].lower()
     output_filename = f"watermarked_{uuid.uuid4()}{ext}"
@@ -592,53 +846,28 @@ def watermark_image_task(
     try:
         with Image.open(file_path) as img:
             img = _apply_exif_orientation(img)
-            watermark_layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
-            draw = ImageDraw.Draw(watermark_layer)
+            w, h = img.size
+            watermark_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
 
-            colors_map = {
-                "red": (255, 0, 0),
-                "green": (0, 255, 0),
-                "blue": (0, 0, 255),
-                "gray": (128, 128, 128),
-                "black": (0, 0, 0),
-                "white": (255, 255, 255),
-            }
-            base_color = colors_map.get(color.lower(), (128, 128, 128))
-            rgba_color = base_color + (int(opacity * 255),)
-
-            font_size = max(16, int(img.size[0] / 20))
+            if resolved_image_path is not None:
+                stamp = _build_logo_stamp(
+                    resolved_image_path, w, h, image_scale, opacity, rotation, tile
+                )
+            else:
+                stamp = _build_text_stamp(
+                    clean_text, color, opacity, font_size, rotation, w, h, tile
+                )
 
             try:
-                font = ImageFont.load_default()
-                if sys.platform == "win32":
-                    font = ImageFont.truetype("arial.ttf", font_size)
-                else:
-                    font = ImageFont.truetype("LiberationSans-Regular.ttf", font_size)
-            except OSError:
-                font = ImageFont.load_default()
-
-            w, h = img.size
-
-            bbox = draw.textbbox((0, 0), text, font=font)
-            text_w = bbox[2] - bbox[0]
-            text_h = bbox[3] - bbox[1]
-
-            if position == "center":
-                draw.text(((w - text_w) / 2, (h - text_h) / 2), text, font=font, fill=rgba_color)
-            elif position == "top-left":
-                draw.text((20, 20), text, font=font, fill=rgba_color)
-            elif position == "top-right":
-                draw.text((w - text_w - 20, 20), text, font=font, fill=rgba_color)
-            elif position == "bottom-left":
-                draw.text((20, h - text_h - 20), text, font=font, fill=rgba_color)
-            elif position == "bottom-right":
-                draw.text((w - text_w - 20, h - text_h - 20), text, font=font, fill=rgba_color)
-            elif position == "tile":
-                step_x = max(100, int(text_w * 1.5))
-                step_y = max(100, int(text_h * 2.0))
-                for x_pos in range(0, w, step_x):
-                    for y_pos in range(0, h, step_y):
-                        draw.text((x_pos, y_pos), text, font=font, fill=rgba_color)
+                centers = (
+                    _tile_centers(w, h)
+                    if tile
+                    else [_resolve_image_watermark_coords(position, w, h, *stamp.size)]
+                )
+                for cx, cy in centers:
+                    _composite_stamp(watermark_layer, stamp, cx, cy)
+            finally:
+                stamp.close()
 
             orig_rgba = img.convert("RGBA")
             watermarked_img = Image.alpha_composite(orig_rgba, watermark_layer)
@@ -659,6 +888,6 @@ def watermark_image_task(
         logger.error(f"Image watermark failed: {e}")
         raise e
     finally:
-        cleanup_paths(file_path)
+        cleanup_paths(file_path, resolved_image_path)
         if not keep_output:
             cleanup_paths(output_path)

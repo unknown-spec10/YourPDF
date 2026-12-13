@@ -1,62 +1,257 @@
 'use client'
 
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import {
   ArrowRight,
   ChevronRight,
+  Search,
   ShieldCheck,
   Server,
   Trash2,
   FileCheck,
   Lock,
   EyeOff,
+  X,
 } from 'lucide-react'
-import { HOMEPAGE_SUITES } from '@/lib/tools'
+import {
+  HOMEPAGE_QUICK_TOOLS,
+  HOMEPAGE_SUITES,
+  SUITE_LABELS,
+  TOOL_COUNT,
+  searchTools,
+} from '@/lib/tools'
 
 export default function Home() {
+  const router = useRouter()
+  const [query, setQuery] = useState('')
+  const [isSearchOpen, setIsSearchOpen] = useState(false)
+  const [activeIndex, setActiveIndex] = useState(0)
+  const searchContainerRef = useRef<HTMLDivElement>(null)
+
+  const trimmedQuery = query.trim()
+  const searchResults = useMemo(
+    () => (trimmedQuery.length > 0 ? searchTools(trimmedQuery) : []),
+    [trimmedQuery],
+  )
+  const showResults = isSearchOpen && trimmedQuery.length > 0
+
+  useEffect(() => {
+    if (!isSearchOpen) return
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(event.target as Node)
+      ) {
+        setIsSearchOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [isSearchOpen])
+
+  const handleSearchSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (trimmedQuery.length === 0) {
+      router.push('/tools')
+      return
+    }
+    const target = searchResults[activeIndex] ?? searchResults[0]
+    if (target) {
+      setIsSearchOpen(false)
+      router.push(target.href)
+    } else {
+      // Query matched nothing: fall through to the full catalog instead of a dead end.
+      router.push('/tools')
+    }
+  }
+
+  // Results render as a plain link list (not a listbox/combobox): links are Tab-reachable,
+  // and the sr-only live status announces the match count. Arrow keys only move the visual
+  // highlight, which follows the same order Tab would.
+  const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Escape') {
+      if (isSearchOpen) {
+        event.preventDefault()
+        setIsSearchOpen(false)
+      } else if (query.length > 0) {
+        event.preventDefault()
+        setQuery('')
+      }
+      return
+    }
+    if (!showResults || searchResults.length === 0) return
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setActiveIndex((prev) => (prev + 1) % searchResults.length)
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      setActiveIndex((prev) => (prev - 1 + searchResults.length) % searchResults.length)
+    }
+  }
+
   return (
-    <div className="mx-auto w-full max-w-6xl px-5 py-14 sm:px-6 md:py-24">
-      {/* 1. Hero Section */}
-      <section className="mb-20 flex flex-col items-center text-center md:mb-28">
-        <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3.5 py-1.5 text-[13px] font-medium text-muted">
+    <div className="mx-auto w-full max-w-6xl px-5 pt-6 pb-14 sm:px-6 md:pt-8 md:pb-20">
+      {/* 1. Compact Search-First Hero Section */}
+      <section className="mb-10 flex flex-col items-center text-center md:mb-12">
+        <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-muted">
           <span className="h-1.5 w-1.5 rounded-full bg-success" />
           <span>Privacy-first · Open source</span>
         </div>
 
-        <h1 className="max-w-3xl text-4xl leading-[1.05] font-extrabold tracking-tight text-foreground sm:text-5xl md:text-6xl">
-          Your PDF tools.
+        <h1 className="max-w-3xl text-3xl leading-[1.1] font-extrabold tracking-tight text-foreground sm:text-[2.75rem]">
+          Your PDF, Image &amp; Office tools.
           <br />
           <span className="text-muted">Private by default.</span>
         </h1>
 
-        <p className="mt-5 max-w-xl text-base leading-relaxed text-muted md:text-lg">
+        <p className="mt-3 max-w-2xl text-sm leading-relaxed text-muted sm:text-[15px]">
           No account. No subscription. No trackers. Files are processed on our servers and hard-deleted the moment your task finishes.
         </p>
 
-        <div className="mt-8 flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
-          <Link
-            href="/tools"
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-accent px-6 text-sm font-semibold text-accent-foreground shadow-md transition-all duration-150 hover:bg-accent-hover active:scale-[0.98]"
-          >
-            <span>Get started</span>
-            <ArrowRight className="h-4 w-4" />
-          </Link>
-          <Link
-            href="/how-it-works"
-            className="inline-flex h-11 items-center justify-center rounded-lg border border-border bg-surface px-6 text-sm font-semibold text-foreground transition-colors duration-150 hover:bg-surface-2"
-          >
-            How it works
-          </Link>
+        {/* Inline Hero Search Bar */}
+        <div ref={searchContainerRef} className="relative mt-5 w-full max-w-2xl">
+          <form onSubmit={handleSearchSubmit} role="search">
+            <div className="flex items-center rounded-full border border-input-border bg-surface p-1.5 shadow-md transition-all focus-within:border-accent focus-within:ring-2 focus-within:ring-ring">
+              <div className="pointer-events-none flex items-center pr-2.5 pl-3 text-muted">
+                <Search className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value)
+                  setActiveIndex(0)
+                  setIsSearchOpen(true)
+                }}
+                onFocus={() => {
+                  if (trimmedQuery.length > 0) setIsSearchOpen(true)
+                }}
+                onKeyDown={handleSearchKeyDown}
+                placeholder={`Search all ${TOOL_COUNT} tools (e.g. Compress PDF, Word to PDF)...`}
+                aria-label={`Search all ${TOOL_COUNT} tools`}
+                autoComplete="off"
+                className="w-full min-w-0 bg-transparent px-1 py-1.5 text-sm text-foreground placeholder:text-muted focus:outline-none [&::-webkit-search-cancel-button]:appearance-none"
+              />
+              {query.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery('')
+                    setActiveIndex(0)
+                    setIsSearchOpen(false)
+                  }}
+                  aria-label="Clear search"
+                  className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+              <Link
+                href="/tools"
+                className="inline-flex shrink-0 items-center justify-center rounded-full bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground transition-colors duration-150 hover:bg-accent-hover sm:text-sm"
+              >
+                Browse all
+              </Link>
+            </div>
+          </form>
+
+          {/* Live screen reader status for hero search */}
+          <p className="sr-only" role="status" aria-live="polite">
+            {trimmedQuery.length > 0
+              ? `${searchResults.length} ${searchResults.length === 1 ? 'tool' : 'tools'} matching “${trimmedQuery}”`
+              : ''}
+          </p>
+
+          {showResults && (
+            <div
+              id="hero-search-results"
+              className="absolute right-0 left-0 top-full z-30 mt-2 max-h-80 overflow-y-auto rounded-2xl border border-card-border bg-surface p-2 text-left shadow-lg"
+            >
+              {searchResults.length === 0 ? (
+                <div className="px-3 py-5 text-center">
+                  <p className="text-sm font-medium text-foreground">
+                    No tools match “{trimmedQuery}”
+                  </p>
+                  <Link
+                    href="/tools"
+                    className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-accent hover:text-accent-hover"
+                  >
+                    <span>Browse all {TOOL_COUNT} tools</span>
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Link>
+                </div>
+              ) : (
+                <ul className="flex flex-col gap-0.5">
+                  {searchResults.map((tool, index) => {
+                    const Icon = tool.icon
+                    const isHighlighted = index === activeIndex
+                    return (
+                      <li key={tool.href}>
+                        <Link
+                          href={tool.href}
+                          onClick={() => setIsSearchOpen(false)}
+                          onMouseEnter={() => setActiveIndex(index)}
+                          className={`flex items-center gap-3 rounded-xl px-3 py-2 transition-colors ${
+                            isHighlighted ? 'bg-surface-2' : 'hover:bg-surface-2'
+                          }`}
+                        >
+                          <span
+                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border tone-${tool.tone}`}
+                            aria-hidden="true"
+                          >
+                            <Icon className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-semibold text-foreground">
+                              {tool.name}
+                            </span>
+                            <span className="block truncate text-xs text-muted">
+                              {tool.description}
+                            </span>
+                          </span>
+                          <span className="shrink-0 rounded-full border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-muted">
+                            {SUITE_LABELS[tool.suite]}
+                          </span>
+                        </Link>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
         </div>
+
+        {/* Six Quick-Task Launch Chips */}
+        <nav
+          aria-label="Quick tasks"
+          className="mt-3.5 flex max-w-3xl flex-wrap items-center justify-center gap-2"
+        >
+          {HOMEPAGE_QUICK_TOOLS.map((tool) => {
+            const Icon = tool.icon
+            return (
+              <Link
+                key={tool.href}
+                href={tool.href}
+                className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground/90 transition-colors hover:border-[var(--accent-signal)] hover:bg-surface-2 hover:text-foreground"
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                <span>{tool.name}</span>
+              </Link>
+            )
+          })}
+        </nav>
       </section>
 
       {/* 2. Categorized Features Showcase */}
-      <section className="mb-20 md:mb-28">
-        <div className="mb-10 text-center">
-          <h2 className="text-2xl font-bold tracking-tight text-foreground md:text-[28px]">
+      <section className="mb-16 md:mb-24">
+        <div className="mb-6 text-center">
+          <h2 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
             Complete toolkit for every workflow
           </h2>
-          <p className="mx-auto mt-2 max-w-lg text-[15px] leading-relaxed text-muted">
+          <p className="mx-auto mt-1 max-w-lg text-sm leading-relaxed text-muted">
             Professional utilities grouped into focused, high-signal workflows.
           </p>
         </div>

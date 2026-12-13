@@ -1,14 +1,54 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, test } from 'vitest'
-import { HOMEPAGE_SUITES } from '@/lib/tools'
+import { beforeEach, expect, test, vi } from 'vitest'
+import { HOMEPAGE_QUICK_TOOLS, HOMEPAGE_SUITES, TOOL_COUNT } from '@/lib/tools'
 import Home from '../page'
 
-test('renders brand landing heading', () => {
+const mockPush = vi.fn()
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mockPush }),
+}))
+
+beforeEach(() => {
+  mockPush.mockReset()
+})
+
+test('renders inclusive brand landing heading and six quick-task chips', () => {
   render(<Home />)
   const heading = screen.getByRole('heading', { level: 1 })
   expect(heading).toBeInTheDocument()
-  expect(heading).toHaveTextContent(/Your PDF tools/i)
+  expect(heading).toHaveTextContent(/Your PDF, Image & Office tools\./i)
+  expect(heading).toHaveTextContent(/Private by default\./i)
+
+  const quickNav = screen.getByRole('navigation', { name: 'Quick tasks' })
+  const quickLinks = within(quickNav).getAllByRole('link')
+  expect(quickLinks).toHaveLength(6)
+  for (const tool of HOMEPAGE_QUICK_TOOLS) {
+    const chip = within(quickNav).getByRole('link', { name: tool.name })
+    expect(chip).toHaveAttribute('href', tool.href)
+  }
+})
+
+test('filters tools in the hero search bar and navigates on Enter', () => {
+  render(<Home />)
+  const searchInput = screen.getByRole('searchbox', { name: `Search all ${TOOL_COUNT} tools` })
+
+  fireEvent.change(searchInput, { target: { value: 'compress' } })
+  expect(screen.getByRole('link', { name: /Compress PDF/i })).toHaveAttribute('href', '/compress')
+  expect(screen.getByRole('link', { name: /Compress Image/i })).toHaveAttribute(
+    'href',
+    '/compress-image',
+  )
+
+  fireEvent.submit(searchInput.closest('form')!)
+  expect(mockPush).toHaveBeenCalledWith('/compress')
+
+  fireEvent.change(searchInput, { target: { value: 'word' } })
+  expect(screen.getByRole('link', { name: /Word to PDF/i })).toHaveAttribute(
+    'href',
+    '/docx-to-pdf',
+  )
 })
 
 test('renders catalog-driven suite cards with clickable tool links and suite deep links', () => {
@@ -17,17 +57,18 @@ test('renders catalog-driven suite cards with clickable tool links and suite dee
   for (const suite of HOMEPAGE_SUITES) {
     const suiteHeading = screen.getByRole('heading', { name: suite.title })
     expect(suiteHeading).toBeInTheDocument()
-    // Two suites can share a tool count (Image and Office both have 6), so
-    // scope the badge assertion to this suite's card.
+    // Two suites can share a tool count (Image and Office both have 6), and
+    // featured tools can also appear in the hero quick-task chips, so scope
+    // assertions to this suite's card.
     const suiteCard = suiteHeading.closest('article')!
     expect(within(suiteCard).getByText(`${suite.toolCount} tools`)).toBeInTheDocument()
 
     for (const tool of suite.featuredTools) {
-      const toolLink = screen.getByRole('link', { name: tool.name })
+      const toolLink = within(suiteCard).getByRole('link', { name: tool.name })
       expect(toolLink).toHaveAttribute('href', tool.href)
     }
 
-    const exploreLink = screen.getByRole('link', {
+    const exploreLink = within(suiteCard).getByRole('link', {
       name: `Explore all ${suite.toolCount} ${suite.shortLabel} tools`,
     })
     expect(exploreLink).toHaveAttribute('href', suite.href)
@@ -39,8 +80,8 @@ test('renders catalog-driven suite cards with clickable tool links and suite dee
 
 test('renders initial SSR markup without inline opacity:0', () => {
   const html = renderToStaticMarkup(<Home />)
-  expect(html).toContain('Your PDF tools.')
-  expect(html).toContain('Get started')
+  expect(html).toContain('Your PDF, Image &amp; Office tools.')
+  expect(html).toContain('Browse all')
   expect(html).toContain('Complete toolkit for every workflow')
   expect(html).not.toMatch(/style="[^"]*opacity\s*:\s*0(?:[;\s"]|$)/i)
 })

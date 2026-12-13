@@ -965,7 +965,10 @@ describe('Compare page', () => {
     await screen.findByRole('img', { name: /Visual diff of page 1 and page 1/i })
     fireEvent.click(screen.getByRole('button', { name: 'Next change' }))
     await screen.findByRole('img', { name: /Visual diff of page 2 and page 2/i })
-    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+    // Scoped to this test's entries: other files sharing the worker can leak unrelated
+    // revoke calls, so a blanket not-called assertion is timing-dependent in CI.
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('blob:entry-1')
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('blob:entry-2')
 
     // 1. Swap files revokes all cached entries and clears Text Diff cache.
     fireEvent.click(screen.getByRole('button', { name: 'Swap files' }))

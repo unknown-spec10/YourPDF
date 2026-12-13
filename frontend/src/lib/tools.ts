@@ -95,6 +95,23 @@ export interface HomepageSuite {
   featuredTools: Tool[]
 }
 
+/**
+ * Top-level Workflows page metadata kept for post-result chaining and unlock return handoff
+ * without duplicating Custom Workflows inside navigation tool grids or menus.
+ */
+const WORKFLOWS_CHAIN_TOOL: Tool = {
+  name: 'Custom Workflows',
+  description: 'Chain several PDF steps once, then run the whole recipe on a fresh file.',
+  href: '/workflows',
+  suite: 'pdf',
+  tone: 'organize',
+  keywords: ['pipeline', 'chain', 'recipe', 'automate', 'batch', 'steps'],
+  icon: Workflow,
+  accepts: ['pdf'],
+  chainPriority: 17,
+  acceptsPdf: true,
+}
+
 export const PDF_TOOLS: Tool[] = [
   {
     name: 'Merge PDF',
@@ -106,18 +123,6 @@ export const PDF_TOOLS: Tool[] = [
     icon: Layers,
     accepts: ['pdf'],
     chainPriority: 13,
-    acceptsPdf: true,
-  },
-  {
-    name: 'Custom Workflows',
-    description: 'Chain several PDF steps once, then run the whole recipe on a fresh file.',
-    href: '/workflows',
-    suite: 'pdf',
-    tone: 'organize',
-    keywords: ['pipeline', 'chain', 'recipe', 'automate', 'batch', 'steps'],
-    icon: Workflow,
-    accepts: ['pdf'],
-    chainPriority: 17,
     acceptsPdf: true,
   },
   {
@@ -520,6 +525,7 @@ export function resolveReturnTool(returnTo: string | null | undefined): Tool | n
   }
   const normalized = normalizeToolRoute(trimmed)
   if (normalized === '/unlock') return null
+  if (normalized === WORKFLOWS_CHAIN_TOOL.href) return WORKFLOWS_CHAIN_TOOL
   return TOOLS.find((tool) => tool.href === normalized) ?? null
 }
 
@@ -638,7 +644,8 @@ export function getChainableTools({
   if (!detected) return { recommended: [], all: [] }
 
   const current = route.replace(/\/+$/, '')
-  const compatible = TOOLS.filter((tool) => {
+  const chainablePool = [...TOOLS, WORKFLOWS_CHAIN_TOOL]
+  const compatible = chainablePool.filter((tool) => {
     if (tool.href === current) return false
     if (!tool.accepts.includes(detected.category)) return false
     if (tool.acceptedMimeTypes && !tool.acceptedMimeTypes.includes(detected.mimeType)) {
@@ -684,16 +691,16 @@ const SHORT_CHAIN_LABELS: Record<string, string> = {
  * Derived directly from `PDF_TOOLS` via `acceptsPdf`, so every PDF-accepting tool is reachable
  * and any removed route is caught by the catalog test.
  */
-export const CHAIN_TARGETS: ChainTarget[] = PDF_TOOLS.filter((tool) => tool.acceptsPdf).map(
-  (tool) => ({
+export const CHAIN_TARGETS: ChainTarget[] = [...PDF_TOOLS, WORKFLOWS_CHAIN_TOOL]
+  .filter((tool) => tool.acceptsPdf)
+  .map((tool) => ({
     label: SHORT_CHAIN_LABELS[tool.href] ?? tool.name,
     name: tool.name,
     href: tool.href,
     tone: tool.tone,
     description: tool.description,
     icon: tool.icon,
-  }),
-)
+  }))
 
 export const TOOL_COUNT = TOOLS.length
 

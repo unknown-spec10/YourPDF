@@ -1,12 +1,24 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, test, vi } from 'vitest'
+import { beforeEach, describe, expect, it, test, vi } from 'vitest'
 
 import ToolsPage from '@/app/tools/page'
-import { PDF_TOOLS, TOOL_COUNT } from '@/lib/tools'
+import { IMAGE_TOOLS, OFFICE_TOOLS, PDF_TOOLS, TOOL_COUNT, TOOLS } from '@/lib/tools'
+
+const navigationState = vi.hoisted(() => ({
+  search: '',
+  push: vi.fn(),
+}))
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({
+    push: (href: string, options?: { scroll?: boolean }) => {
+      navigationState.push(href, options)
+      const [, qs = ''] = href.split('?')
+      navigationState.search = qs
+    },
+  }),
+  useSearchParams: () => new URLSearchParams(navigationState.search),
 }))
 
 vi.mock('next/link', () => ({
@@ -28,21 +40,35 @@ vi.mock('next/link', () => ({
 }))
 
 describe('ToolsPage', () => {
-  it('renders All ahead of PDF, Image, and Office tabs with PDF selected by default', () => {
+  beforeEach(() => {
+    navigationState.search = ''
+    navigationState.push.mockReset()
+  })
+
+  it('renders All ahead of PDF, Image, and Office tabs with inline counts and All selected by default', () => {
     render(<ToolsPage />)
 
     const tabs = screen.getAllByRole('tab')
-    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(['All', 'PDF', 'Image', 'Office'])
-    expect(tabs[1]).toHaveAttribute('aria-selected', 'true')
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
+      `All ${TOOL_COUNT}`,
+      `PDF ${PDF_TOOLS.length}`,
+      `Image ${IMAGE_TOOLS.length}`,
+      `Office ${OFFICE_TOOLS.length}`,
+    ])
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByPlaceholderText(`Search all ${TOOL_COUNT} tools...`)).toBeInTheDocument()
+
+    const status = screen.getByRole('status')
+    expect(status).not.toHaveClass('sr-only')
+    expect(status).toHaveTextContent(`Showing ${TOOL_COUNT} tools across all suites`)
   })
 
-  it('groups PDF tools under Organize, Convert, and Security headings with accurate counts', () => {
+  it('groups all 32 standalone tools under Organize, Convert, and Security headings without Custom Workflows', () => {
     render(<ToolsPage />)
 
-    const organizeCount = PDF_TOOLS.filter((t) => t.tone === 'organize').length
-    const convertCount = PDF_TOOLS.filter((t) => t.tone === 'convert').length
-    const securityCount = PDF_TOOLS.filter((t) => t.tone === 'security').length
+    const organizeCount = TOOLS.filter((t) => t.tone === 'organize').length
+    const convertCount = TOOLS.filter((t) => t.tone === 'convert').length
+    const securityCount = TOOLS.filter((t) => t.tone === 'security').length
 
     const organizeSection = screen.getByRole('heading', { name: 'Organize', level: 2 }).closest('section')!
     const convertSection = screen.getByRole('heading', { name: 'Convert', level: 2 }).closest('section')!
@@ -56,6 +82,15 @@ describe('ToolsPage', () => {
 
     expect(within(securitySection).getByText(String(securityCount))).toBeInTheDocument()
     expect(within(securitySection).getAllByRole('link')).toHaveLength(securityCount)
+
+    expect(screen.getAllByRole('link')).toHaveLength(TOOL_COUNT)
+    expect(screen.queryByRole('link', { name: /Custom Workflows/i })).not.toBeInTheDocument()
+
+    // Suite badges appear on cards in the All tab
+    const pptCard = screen.getByRole('link', { name: /PPT to PDF/i })
+    expect(within(pptCard).getByText('Office')).toBeInTheDocument()
+    const resizeCard = screen.getByRole('link', { name: /Resize Image/i })
+    expect(within(resizeCard).getByText('Image')).toBeInTheDocument()
   })
 
   test('renders initial SSR markup without inline opacity:0', () => {
@@ -73,28 +108,13 @@ describe('ToolsPage', () => {
     }
   })
 
-  it('displays all 33 tools grouped by task section with suite badges when All tab is selected', () => {
+  it('switches the highlighted tab to All during global search and restores the suite tab on clear', () => {
+    navigationState.search = 'category=image'
     render(<ToolsPage />)
 
-    fireEvent.click(screen.getByRole('tab', { name: 'All' }))
+    expect(screen.getByRole('tab', { name: /^Image\b/i })).toHaveAttribute('aria-selected', 'true')
 
-    expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('heading', { name: 'Organize', level: 2 })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Convert', level: 2 })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Security', level: 2 })).toBeInTheDocument()
-    expect(screen.getAllByRole('link')).toHaveLength(TOOL_COUNT)
-
-    // Suite badges appear on cards in the All tab
-    const pptCard = screen.getByRole('link', { name: /PPT to PDF/i })
-    expect(within(pptCard).getByText('Office')).toBeInTheDocument()
-    const resizeCard = screen.getByRole('link', { name: /Resize Image/i })
-    expect(within(resizeCard).getByText('Image')).toBeInTheDocument()
-  })
-
-  it('searches across all suites from the PDF tab and announces global result counts', () => {
-    render(<ToolsPage />)
     const searchInput = screen.getByRole('searchbox', { name: 'Search tools' })
-
     for (const [query, expectedTool, expectedSuite] of [
       ['ppt', 'PPT to PDF', 'Office'],
       ['resize', 'Resize Image', 'Image'],
@@ -105,50 +125,66 @@ describe('ToolsPage', () => {
     ] as const) {
       fireEvent.change(searchInput, { target: { value: query } })
 
+      // Highlighted tab aligns with global search scope
+      expect(screen.getByRole('tab', { name: /^All\b/i })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('tab', { name: /^Image\b/i })).toHaveAttribute('aria-selected', 'false')
+
       expect(screen.queryByText('No tools found')).not.toBeInTheDocument()
       const card = screen.getByRole('link', { name: new RegExp(expectedTool, 'i') })
       expect(card).toBeInTheDocument()
       expect(within(card).getByText(expectedSuite)).toBeInTheDocument()
       expect(screen.getByRole('status')).toHaveTextContent(/across all suites/i)
     }
-  })
 
-  it('clears the search via inline clear button and returns to the previously selected suite tab', () => {
-    render(<ToolsPage />)
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Image' }))
-    expect(screen.getByRole('tab', { name: 'Image' })).toHaveAttribute('aria-selected', 'true')
-
-    const searchInput = screen.getByRole('searchbox', { name: 'Search tools' })
-    fireEvent.change(searchInput, { target: { value: 'ppt' } })
-
-    expect(screen.getByRole('link', { name: /PPT to PDF/i })).toBeInTheDocument()
     const clearBtn = screen.getByRole('button', { name: 'Clear search' })
     fireEvent.click(clearBtn)
 
     expect(searchInput).toHaveValue('')
-    expect(screen.getByRole('tab', { name: 'Image' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /^Image\b/i })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('link', { name: /Resize Image/i })).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: /PPT to PDF/i })).not.toBeInTheDocument()
   })
 
-  test('switches category tabs and filters tools via search', async () => {
-    render(<ToolsPage />)
+  it('clears the search query when a user selects a specific suite tab', () => {
+    const { rerender } = render(<ToolsPage />)
 
-    const pdfTab = screen.getByRole('tab', { name: /PDF/i })
-    const imageTab = screen.getByRole('tab', { name: /Image/i })
-    const officeTab = screen.getByRole('tab', { name: /Office/i })
+    const searchInput = screen.getByRole('searchbox', { name: 'Search tools' })
+    fireEvent.change(searchInput, { target: { value: 'ppt' } })
+    expect(searchInput).toHaveValue('ppt')
 
-    expect(pdfTab).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(screen.getByRole('tab', { name: /^Image\b/i }))
+    rerender(<ToolsPage />)
+
+    expect(searchInput).toHaveValue('')
+    expect(screen.getByRole('tab', { name: /^Image\b/i })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('status')).toHaveTextContent(
+      `Showing ${IMAGE_TOOLS.length} image tools`,
+    )
+  })
+
+  test('switches category tabs and filters tools via search', () => {
+    const { rerender } = render(<ToolsPage />)
+
+    const allTab = screen.getByRole('tab', { name: /^All\b/i })
+    const pdfTab = screen.getByRole('tab', { name: /^PDF\b/i })
+    const imageTab = screen.getByRole('tab', { name: /^Image\b/i })
+    const officeTab = screen.getByRole('tab', { name: /^Office\b/i })
+
+    expect(allTab).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText('Merge PDF')).toBeInTheDocument()
 
     fireEvent.click(imageTab)
+    rerender(<ToolsPage />)
     expect(imageTab).toHaveAttribute('aria-selected', 'true')
 
     fireEvent.click(officeTab)
+    rerender(<ToolsPage />)
     expect(officeTab).toHaveAttribute('aria-selected', 'true')
 
     fireEvent.click(pdfTab)
+    rerender(<ToolsPage />)
+    expect(pdfTab).toHaveAttribute('aria-selected', 'true')
+
     const searchInput = screen.getByRole('searchbox', { name: /Search tools/i })
     fireEvent.change(searchInput, { target: { value: 'zzzz-no-match' } })
     expect(screen.getByText('No tools found')).toBeInTheDocument()

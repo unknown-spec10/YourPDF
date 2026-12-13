@@ -1,8 +1,17 @@
 'use client'
 
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { ArrowRight, ChevronDown, LayoutGrid } from 'lucide-react'
-import { IMAGE_TOOLS, OFFICE_TOOLS, PDF_TOOLS, TOOLS } from '@/lib/tools'
+import { useRouter } from 'next/navigation'
+import { ArrowRight, ChevronDown, LayoutGrid, Search, X } from 'lucide-react'
+import {
+  IMAGE_TOOLS,
+  OFFICE_TOOLS,
+  PDF_TOOLS,
+  SUITE_LABELS,
+  TOOLS,
+  searchTools,
+} from '@/lib/tools'
 
 export type SuiteId = 'pdf' | 'image' | 'office'
 
@@ -18,13 +27,68 @@ interface DesktopToolsMenuProps {
 }
 
 export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsMenuProps) {
+  const router = useRouter()
+  const [query, setQuery] = useState('')
+  const searchInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    searchInputRef.current?.focus()
+  }, [])
+
+  const trimmedQuery = query.trim()
+  const isSearching = trimmedQuery.length > 0
+  const searchResults = useMemo(
+    () => (isSearching ? searchTools(trimmedQuery) : []),
+    [isSearching, trimmedQuery],
+  )
+
   return (
     <>
-      <div className="mb-3 flex items-center justify-between border-b border-border pb-3">
+      <div className="mb-3 flex items-center justify-between gap-3 border-b border-border pb-3">
+        <div className="relative flex-1">
+          <Search
+            className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+            aria-hidden="true"
+          />
+          <input
+            ref={searchInputRef}
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && isSearching && searchResults.length > 0) {
+                event.preventDefault()
+                router.push(searchResults[0].href)
+                onSelect()
+              } else if (event.key === 'Escape') {
+                // Prevent native search-input clear from consuming Escape so
+                // Navbar's document Escape handler closes the menu and restores focus.
+                event.preventDefault()
+              }
+            }}
+            placeholder={`Search ${TOOLS.length} tools...`}
+            aria-label="Search tools"
+            className="h-9 w-full rounded-full border border-input-border bg-background pr-8 pl-8.5 text-[13px] text-foreground placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none focus-visible:outline-none [&::-webkit-search-cancel-button]:appearance-none"
+          />
+          {query.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('')
+                searchInputRef.current?.focus()
+              }}
+              aria-label="Clear tools menu search"
+              className="absolute top-1/2 right-2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
+            >
+              <X className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
         <Link
           href="/tools"
           onClick={onSelect}
-          className="inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm font-semibold text-foreground transition-colors duration-150 hover:bg-surface-2"
+          className="inline-flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm font-semibold text-foreground transition-colors duration-150 hover:bg-surface-2"
         >
           <LayoutGrid className="h-4 w-4 text-accent" aria-hidden="true" />
           <span>All tools</span>
@@ -35,50 +99,61 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
         </Link>
       </div>
 
-      <div className="grid max-h-[calc(100dvh-10rem)] grid-cols-3 gap-5 overflow-y-auto pr-1">
-        {/* PDF Suite (2 columns) */}
-        <div className="col-span-2">
-          <p className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
-            PDF
+      {isSearching ? (
+        <div className="max-h-[calc(100dvh-10rem)] overflow-y-auto pr-1">
+          <p className="mb-2 px-2 text-[11px] text-muted" role="status" aria-live="polite">
+            {searchResults.length} {searchResults.length === 1 ? 'tool' : 'tools'} matching “{trimmedQuery}”
           </p>
-          <ul className="grid grid-cols-2 gap-x-2 gap-y-0.5">
-            {PDF_TOOLS.map((tool) => {
-              const Icon = tool.icon
-              const isCurrent = normalizedPathname === tool.href
-              return (
-                <li key={tool.href}>
-                  <Link
-                    href={tool.href}
-                    onClick={onSelect}
-                    aria-current={isCurrent ? 'page' : undefined}
-                    className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors duration-150 ${
-                      isCurrent
-                        ? 'bg-surface-2 font-semibold text-foreground'
-                        : 'text-muted hover:bg-surface-2 hover:text-foreground'
-                    }`}
-                  >
-                    <span
-                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}
-                      aria-hidden="true"
+          {searchResults.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-border bg-background/50 px-4 py-8 text-center">
+              <p className="text-[13px] font-semibold text-foreground">No tools found</p>
+              <p className="mt-1 text-xs text-muted">
+                No tools match “{trimmedQuery}”. Try another keyword.
+              </p>
+            </div>
+          ) : (
+            <ul className="grid grid-cols-2 gap-x-2 gap-y-1">
+              {searchResults.map((tool, index) => {
+                const Icon = tool.icon
+                const isCurrent = normalizedPathname === tool.href
+                return (
+                  <li key={tool.href}>
+                    <Link
+                      href={tool.href}
+                      onClick={onSelect}
+                      aria-current={isCurrent ? 'page' : undefined}
+                      className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors duration-150 ${
+                        isCurrent || index === 0
+                          ? 'bg-surface-2 font-semibold text-foreground'
+                          : 'text-muted hover:bg-surface-2 hover:text-foreground'
+                      }`}
                     >
-                      <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                    </span>
-                    <span className="truncate">{tool.name}</span>
-                  </Link>
-                </li>
-              )
-            })}
-          </ul>
+                      <span
+                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}
+                        aria-hidden="true"
+                      >
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">{tool.name}</span>
+                      <span className="shrink-0 rounded-full border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                        {SUITE_LABELS[tool.suite]}
+                      </span>
+                    </Link>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
         </div>
-
-        {/* Image & Office Suites (1 column) */}
-        <div className="col-span-1 flex flex-col gap-4 border-l border-border/70 pl-4">
-          <div>
+      ) : (
+        <div className="grid max-h-[calc(100dvh-10rem)] grid-cols-3 gap-5 overflow-y-auto pr-1">
+          {/* PDF Suite (2 columns) */}
+          <div className="col-span-2">
             <p className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
-              Image
+              PDF
             </p>
-            <ul className="flex flex-col gap-0.5">
-              {IMAGE_TOOLS.map((tool) => {
+            <ul className="grid grid-cols-2 gap-x-2 gap-y-0.5">
+              {PDF_TOOLS.map((tool) => {
                 const Icon = tool.icon
                 const isCurrent = normalizedPathname === tool.href
                 return (
@@ -107,41 +182,78 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
             </ul>
           </div>
 
-          <div>
-            <p className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
-              Office
-            </p>
-            <ul className="flex flex-col gap-0.5">
-              {OFFICE_TOOLS.map((tool) => {
-                const Icon = tool.icon
-                const isCurrent = normalizedPathname === tool.href
-                return (
-                  <li key={tool.href}>
-                    <Link
-                      href={tool.href}
-                      onClick={onSelect}
-                      aria-current={isCurrent ? 'page' : undefined}
-                      className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors duration-150 ${
-                        isCurrent
-                          ? 'bg-surface-2 font-semibold text-foreground'
-                          : 'text-muted hover:bg-surface-2 hover:text-foreground'
-                      }`}
-                    >
-                      <span
-                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}
-                        aria-hidden="true"
+          {/* Image & Office Suites (1 column) */}
+          <div className="col-span-1 flex flex-col gap-4 border-l border-border/70 pl-4">
+            <div>
+              <p className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
+                Image
+              </p>
+              <ul className="flex flex-col gap-0.5">
+                {IMAGE_TOOLS.map((tool) => {
+                  const Icon = tool.icon
+                  const isCurrent = normalizedPathname === tool.href
+                  return (
+                    <li key={tool.href}>
+                      <Link
+                        href={tool.href}
+                        onClick={onSelect}
+                        aria-current={isCurrent ? 'page' : undefined}
+                        className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors duration-150 ${
+                          isCurrent
+                            ? 'bg-surface-2 font-semibold text-foreground'
+                            : 'text-muted hover:bg-surface-2 hover:text-foreground'
+                        }`}
                       >
-                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                      </span>
-                      <span className="truncate">{tool.name}</span>
-                    </Link>
-                  </li>
-                )
-              })}
-            </ul>
+                        <span
+                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}
+                          aria-hidden="true"
+                        >
+                          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                        </span>
+                        <span className="truncate">{tool.name}</span>
+                      </Link>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+
+            <div>
+              <p className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
+                Office
+              </p>
+              <ul className="flex flex-col gap-0.5">
+                {OFFICE_TOOLS.map((tool) => {
+                  const Icon = tool.icon
+                  const isCurrent = normalizedPathname === tool.href
+                  return (
+                    <li key={tool.href}>
+                      <Link
+                        href={tool.href}
+                        onClick={onSelect}
+                        aria-current={isCurrent ? 'page' : undefined}
+                        className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors duration-150 ${
+                          isCurrent
+                            ? 'bg-surface-2 font-semibold text-foreground'
+                            : 'text-muted hover:bg-surface-2 hover:text-foreground'
+                        }`}
+                      >
+                        <span
+                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}
+                          aria-hidden="true"
+                        >
+                          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                        </span>
+                        <span className="truncate">{tool.name}</span>
+                      </Link>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </>
   )
 }

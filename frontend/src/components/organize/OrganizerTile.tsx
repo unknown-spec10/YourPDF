@@ -1,11 +1,13 @@
 'use client'
 
+import { useRef } from 'react'
 import type { DragEvent } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  FilePlus2,
   FileText,
   Move,
   Plus,
@@ -24,8 +26,10 @@ export interface OrganizerTileProps {
   doc: PDFDocumentProxy | null
   fileIndex: number
   fileLabel: string
+  isSelected: boolean
   isDragging: boolean
   isDragTarget: boolean
+  onToggleSelect: (uid: string, shiftKey: boolean) => void
   onDragStart: (index: number, event: DragEvent<HTMLElement>) => void
   onDragOver: (index: number, event: DragEvent<HTMLElement>) => void
   onDrop: (index: number, event: DragEvent<HTMLElement>) => void
@@ -47,8 +51,10 @@ export default function OrganizerTile({
   doc,
   fileIndex,
   fileLabel,
+  isSelected,
   isDragging,
   isDragTarget,
+  onToggleSelect,
   onDragStart,
   onDragOver,
   onDrop,
@@ -62,6 +68,7 @@ export default function OrganizerTile({
   onDelete,
   onInsertBlankAfter,
 }: OrganizerTileProps) {
+  const shiftKeyRef = useRef(false)
   const isBlank = item.kind === 'blank'
   const isSecondaryFile = !isBlank && fileIndex > 0
   const isHighlighted = isDragging || isDragTarget
@@ -77,22 +84,44 @@ export default function OrganizerTile({
         onDrop={(e) => onDrop(index, e)}
         onDragEnd={onDragEnd}
         data-testid={`organizer-tile-${index}`}
+        data-selected={isSelected ? 'true' : 'false'}
         className={`relative flex w-full min-w-0 flex-col gap-2 rounded-xl p-2.5 transition-colors select-none ${
           isHighlighted
             ? 'border-2 border-accent bg-surface shadow-md ring-2 ring-accent/20 cursor-grabbing'
-            : 'border border-card-border bg-background/90 hover:border-border cursor-grab'
+            : isSelected
+              ? 'border-2 border-accent bg-surface shadow-sm cursor-grab'
+              : 'border border-card-border bg-background/90 hover:border-border cursor-grab'
         }`}
       >
-        {/* Header: Position, drag indicator, rotation badge, source badge */}
+        {/* Header: Checkbox + Position, drag indicator, rotation badge, source badge */}
         <div className="flex items-center justify-between gap-1 min-w-0">
-          <div className="flex items-center gap-1 min-w-0">
-            <span
-              className={`text-[11px] font-semibold tabular-nums ${
-                isHighlighted ? 'text-accent' : 'text-foreground'
-              }`}
+          <div className="flex items-center gap-1.5 min-w-0">
+            <label
+              className="flex items-center gap-1.5 cursor-pointer select-none min-w-0"
+              onMouseDown={(e) => e.stopPropagation()}
             >
-              Pos {index + 1}
-            </span>
+              <input
+                type="checkbox"
+                checked={isSelected}
+                onClick={(e) => {
+                  shiftKeyRef.current = e.shiftKey
+                }}
+                onChange={() => {
+                  const shift = shiftKeyRef.current
+                  shiftKeyRef.current = false
+                  onToggleSelect(item.uid, shift)
+                }}
+                aria-label={`Select position ${index + 1}`}
+                className="h-4 w-4 shrink-0 cursor-pointer rounded border border-input-border bg-background accent-accent dark:[color-scheme:dark] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              />
+              <span
+                className={`text-[11px] font-semibold tabular-nums ${
+                  isHighlighted ? 'text-accent-text' : 'text-foreground'
+                }`}
+              >
+                Pos {index + 1}
+              </span>
+            </label>
             {isHighlighted && (
               <span
                 className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-accent-subtle text-accent-text"
@@ -110,7 +139,7 @@ export default function OrganizerTile({
 
           <span
             title={badgeText}
-            className={`max-w-[62%] truncate rounded px-1.5 py-0.5 text-[10px] font-medium ${
+            className={`max-w-[54%] truncate rounded px-1.5 py-0.5 text-[10px] font-medium ${
               isSecondaryFile
                 ? 'border border-success/35 bg-success-subtle font-semibold text-success'
                 : 'bg-surface-2 text-muted'
@@ -149,7 +178,7 @@ export default function OrganizerTile({
         )}
 
         {/* Inline Controls */}
-        <div className="flex items-center justify-between gap-0.5 pt-0.5 text-muted">
+        <div className="flex flex-wrap items-center justify-between gap-x-0.5 gap-y-1 pt-0.5 text-muted">
           <div className="flex items-center gap-0.5">
             <button
               type="button"
@@ -203,6 +232,17 @@ export default function OrganizerTile({
             <Copy className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
 
+          <button
+            type="button"
+            onClick={() => onInsertBlankAfter(index)}
+            aria-label={`Insert blank page after position ${index + 1}`}
+            title="Insert blank page after"
+            data-testid={`tile-insert-blank-inline-${index}`}
+            className="md:hidden rounded p-1 transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
+          >
+            <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+
           {!isBlank && (
             <button
               type="button"
@@ -227,12 +267,13 @@ export default function OrganizerTile({
         </div>
       </article>
 
-      {/* Insert-between blank page affordance */}
+      {/* Insert-between blank page affordance (desktop hover) */}
       <button
         type="button"
         onClick={() => onInsertBlankAfter(index)}
         aria-label={`Insert blank page after position ${index + 1}`}
         title="Insert blank page here"
+        data-testid={`tile-insert-blank-desktop-${index}`}
         className="hidden md:flex absolute -right-3 top-1/2 z-10 h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full bg-accent text-accent-foreground opacity-0 shadow-md ring-2 ring-surface transition-all hover:scale-110 hover:bg-accent-hover focus:opacity-100 group-hover/slot:opacity-100 cursor-pointer"
       >
         <Plus className="h-3.5 w-3.5" aria-hidden="true" />

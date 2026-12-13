@@ -717,6 +717,7 @@ def test_add_page_numbers_custom_style_and_position(client):
 def test_add_page_numbers_invalid_params_return_400(client):
     invalid_cases = [
         {"position": "middle-center"},
+        {"page_mode": "booklet"},
         {"skip_first": "-1"},
         {"start_number": "0"},
         {"font_name": "ComicSans"},
@@ -735,6 +736,64 @@ def test_add_page_numbers_invalid_params_return_400(client):
     for data in invalid_cases:
         response = client.post("/api/add-page-numbers", files=_pdf_file(pages=2), data=data)
         assert response.status_code == 400, f"Expected 400 for {data}, got {response.status_code}"
+
+
+def test_resolve_page_number_position_facing_and_single():
+    from app.tasks.pdf.annotate import resolve_page_number_position
+
+    assert resolve_page_number_position("bottom-right", 1, "single") == "bottom-right"
+    assert resolve_page_number_position("bottom-right", 2, "single") == "bottom-right"
+    assert resolve_page_number_position("bottom-right", 1, "facing") == "bottom-right"
+    assert resolve_page_number_position("bottom-right", 2, "facing") == "bottom-left"
+    assert resolve_page_number_position("bottom-left", 2, "facing") == "bottom-right"
+    assert resolve_page_number_position("top-right", 4, "facing") == "top-left"
+    assert resolve_page_number_position("top-left", 4, "facing") == "top-right"
+    assert resolve_page_number_position("bottom-center", 2, "facing") == "bottom-center"
+    assert resolve_page_number_position("top-center", 2, "facing") == "top-center"
+
+
+def test_add_page_numbers_facing_with_skip_cover_mirrors_even_document_pages(client):
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.add_blank_page(width=612, height=792)
+    buf = io.BytesIO()
+    writer.write(buf)
+
+    response = client.post(
+        "/api/add-page-numbers",
+        files={"file": ("report.pdf", buf.getvalue(), "application/pdf")},
+        data={
+            "position": "bottom-right",
+            "page_mode": "facing",
+            "skip_first": "1",
+            "margin": "36",
+            "format_template": "Page {n} of {total}",
+        },
+    )
+    assert response.status_code == 200
+
+    reader = PdfReader(io.BytesIO(response.content))
+    assert (reader.pages[0].extract_text() or "").strip() == ""
+
+    def _x_positions(page):
+        xs = []
+
+        def visit(text, cm, tm, font_dict, size):
+            if text.strip():
+                xs.append(tm[4] * cm[0] + tm[5] * cm[2] + cm[4])
+
+        page.extract_text(visitor_text=visit)
+        return xs
+
+    # Page 2 is an even document page (index 1 -> 1-based page 2): mirrored to bottom-left.
+    assert "Page 1 of 2" in (reader.pages[1].extract_text() or "")
+    p2_xs = _x_positions(reader.pages[1])
+    assert p2_xs and p2_xs[0] < 100.0
+
+    # Page 3 is an odd document page (index 2 -> 1-based page 3): stays on bottom-right.
+    assert "Page 2 of 2" in (reader.pages[2].extract_text() or "")
+    p3_xs = _x_positions(reader.pages[2])
+    assert p3_xs and p3_xs[0] > 450.0
 
 
 def test_add_page_numbers_encrypted_pdf_rejected(client):
@@ -1080,6 +1139,124 @@ def test_resize_image_roundtrip(client):
 def test_resize_image_missing_dims(client):
     response = client.post("/api/image/resize", files=_image_file(), data={})
     assert response.status_code == 400
+
+
+def test_resize_image_do_not_enlarge_returns_original_with_notice(client):
+    img = Image.new("RGB", (100, 80), "blue")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    original = buf.getvalue()
+
+    response = client.post(
+        "/api/v1/image/resize",
+        files={"file": ("small.png", original, "image/png")},
+        data={
+            "width": "400",
+            "height": "320",
+            "maintain_aspect": "true",
+            "do_not_enlarge": "true",
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers["x-job-code"] == "IMAGE_ALREADY_SMALLER"
+    assert "already smaller" in response.headers["x-job-notice"].lower()
+    assert response.content == original
+    assert Image.open(io.BytesIO(response.content)).size == (100, 80)
+
+
+def test_resize_image_do_not_enlarge_unlocked_clamps_and_skips_when_neither_shrinks(client):
+    img = Image.new("RGB", (100, 80), "green")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    original = buf.getvalue()
+
+    # Width exceeds original, height shrinks -> clamp width to 100, shrink height to 40, no notice.
+    clamped = client.post(
+        "/api/v1/image/resize",
+        files={"file": ("small.png", original, "image/png")},
+        data={
+            "width": "200",
+            "height": "40",
+            "maintain_aspect": "false",
+            "do_not_enlarge": "true",
+        },
+    )
+    assert clamped.status_code == 200
+    assert "x-job-code" not in clamped.headers
+    assert Image.open(io.BytesIO(clamped.content)).size == (100, 40)
+
+    # Both axes >= original -> neither axis shrinks -> return original with notice.
+    passthrough = client.post(
+        "/api/v1/image/resize",
+        files={"file": ("small.png", original, "image/png")},
+        data={
+            "width": "200",
+            "height": "160",
+            "maintain_aspect": "false",
+            "do_not_enlarge": "true",
+        },
+    )
+    assert passthrough.status_code == 200
+    assert passthrough.headers["x-job-code"] == "IMAGE_ALREADY_SMALLER"
+    assert passthrough.content == original
+
+
+def test_resize_image_do_not_enlarge_respects_exif_orientation(client):
+    # Stored as 120x60 landscape with EXIF orientation 6 (90° CW -> oriented 60x120 portrait).
+    img = Image.new("RGB", (120, 60), "red")
+    exif = img.getexif()
+    exif[274] = 6  # Orientation = Rotate 90 CW
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", exif=exif)
+    original = buf.getvalue()
+
+    # Target width 80 exceeds oriented width (60), so single-axis resize would enlarge -> passthrough.
+    response = client.post(
+        "/api/v1/image/resize",
+        files={"file": ("portrait.jpg", original, "image/jpeg")},
+        data={"width": "80", "maintain_aspect": "true", "do_not_enlarge": "true"},
+    )
+    assert response.status_code == 200
+    assert response.headers["x-job-code"] == "IMAGE_ALREADY_SMALLER"
+    assert response.content == original
+
+
+def test_resize_image_percentage_upscaling(client):
+    img = Image.new("RGB", (100, 50), "purple")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    original = buf.getvalue()
+
+    # Without the guard, percentage mode upscales freely.
+    response = client.post(
+        "/api/v1/image/resize",
+        files={"file": ("small.png", original, "image/png")},
+        data={"percentage": "200"},
+    )
+    assert response.status_code == 200
+    assert "x-job-code" not in response.headers
+    assert Image.open(io.BytesIO(response.content)).size == (200, 100)
+
+    # With do_not_enlarge, percentage > 100 returns the original with the notice instead of
+    # silently ignoring the guard (the pre-fix behavior enshrined here).
+    guarded = client.post(
+        "/api/v1/image/resize",
+        files={"file": ("small.png", original, "image/png")},
+        data={"percentage": "200", "do_not_enlarge": "true"},
+    )
+    assert guarded.status_code == 200
+    assert guarded.headers["x-job-code"] == "IMAGE_ALREADY_SMALLER"
+    assert guarded.content == original
+
+    # The guard does not block shrinking percentages.
+    shrunk = client.post(
+        "/api/v1/image/resize",
+        files={"file": ("small.png", original, "image/png")},
+        data={"percentage": "50", "do_not_enlarge": "true"},
+    )
+    assert shrunk.status_code == 200
+    assert "x-job-code" not in shrunk.headers
+    assert Image.open(io.BytesIO(shrunk.content)).size == (50, 25)
 
 
 def test_crop_image_roundtrip(client):

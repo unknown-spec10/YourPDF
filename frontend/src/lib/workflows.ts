@@ -48,6 +48,19 @@ export const TOOL_LABELS: Record<WorkflowTool, string> = {
   protect: 'Protect',
 }
 
+export const WATERMARK_COLOR_OPTIONS = [
+  { value: 'gray', label: 'Gray' },
+  { value: 'red', label: 'Red' },
+  { value: 'green', label: 'Green' },
+  { value: 'blue', label: 'Blue' },
+  { value: 'black', label: 'Black' },
+] as const
+
+export const WATERMARK_ROTATION_MIN = 0
+export const WATERMARK_ROTATION_MAX = 359
+export const WATERMARK_FONT_SIZE_MIN = 12
+export const WATERMARK_FONT_SIZE_MAX = 200
+
 const TOOLS = new Set<WorkflowTool>(Object.keys(TOOL_LABELS) as WorkflowTool[])
 
 export function makeId(): string {
@@ -70,7 +83,14 @@ export function defaultOptions(tool: WorkflowTool): WorkflowStep['options'] {
     case 'rotate':
       return { angle: 90 }
     case 'watermark':
-      return { text: 'CONFIDENTIAL', opacity: 0.3, pages: 'all' }
+      return {
+        text: 'CONFIDENTIAL',
+        color: 'gray',
+        opacity: 0.3,
+        rotation: 45,
+        font_size: 48,
+        pages: 'all',
+      }
     case 'page_numbers':
       return { position: 'bottom-center' }
     case 'ocr':
@@ -104,8 +124,47 @@ export function validateSteps(steps: WorkflowStep[]): string | null {
     if (step.tool === 'organize' && !String(step.options.page_order ?? '').trim()) {
       return 'Organize Pages needs a page order (e.g. 2, 1, 3-).'
     }
-    if (step.tool === 'watermark' && !String(step.options.text ?? '').trim()) {
-      return 'Watermark needs some text.'
+    if (step.tool === 'watermark') {
+      if (!String(step.options.text ?? '').trim()) {
+        return 'Watermark needs some text.'
+      }
+      if (step.options.color !== undefined) {
+        const color = String(step.options.color).trim()
+        if (!color || color.length > 20) {
+          return 'Watermark color must be 1 to 20 characters.'
+        }
+      }
+      if (step.options.opacity !== undefined) {
+        const raw = String(step.options.opacity).trim()
+        const opacity = Number(step.options.opacity)
+        if (!raw || !Number.isFinite(opacity) || opacity < 0 || opacity > 1) {
+          return 'Watermark opacity must be between 0 and 1.'
+        }
+      }
+      if (step.options.rotation !== undefined) {
+        const raw = String(step.options.rotation).trim()
+        const rotation = Number(step.options.rotation)
+        if (
+          !raw ||
+          !Number.isInteger(rotation) ||
+          rotation < WATERMARK_ROTATION_MIN ||
+          rotation > WATERMARK_ROTATION_MAX
+        ) {
+          return `Watermark rotation must be a whole number between ${WATERMARK_ROTATION_MIN} and ${WATERMARK_ROTATION_MAX}.`
+        }
+      }
+      if (step.options.font_size !== undefined) {
+        const raw = String(step.options.font_size).trim()
+        const fontSize = Number(step.options.font_size)
+        if (
+          !raw ||
+          !Number.isInteger(fontSize) ||
+          fontSize < WATERMARK_FONT_SIZE_MIN ||
+          fontSize > WATERMARK_FONT_SIZE_MAX
+        ) {
+          return `Watermark font size must be a whole number between ${WATERMARK_FONT_SIZE_MIN} and ${WATERMARK_FONT_SIZE_MAX}.`
+        }
+      }
     }
     if (step.tool === 'compress' && step.options.target_kb !== undefined) {
       const target = Number(step.options.target_kb)
@@ -139,6 +198,163 @@ export function stripSecrets(steps: WorkflowStep[]): WorkflowStep[] {
     }
     return { ...step, options }
   })
+}
+
+/**
+ * Every workflow chain runs in the backend heavy lane (1 active slot, 2 queued, 60s queue
+ * timeout), so client batch concurrency is 1 for all chains: a second concurrent request only
+ * queues server-side and can 503 on queue timeout under load, buying nothing.
+ */
+export function workflowBatchConcurrency(_steps: WorkflowStep[]): number {
+  void _steps
+  return 1
+}
+
+/**
+ * Reorder a workflow step from `fromIndex` to `toIndex`, rejecting moves that
+ * place Merge after step 1 or Protect before the final step.
+ */
+export function reorderSteps(
+  steps: WorkflowStep[],
+  fromIndex: number,
+  toIndex: number,
+): { steps: WorkflowStep[]; error: null } | { steps: null; error: string } {
+  if (
+    !Number.isInteger(fromIndex) ||
+    !Number.isInteger(toIndex) ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= steps.length ||
+    toIndex >= steps.length
+  ) {
+    return { steps, error: null }
+  }
+  if (fromIndex === toIndex) return { steps, error: null }
+  const next = [...steps]
+  const [moved] = next.splice(fromIndex, 1)
+  next.splice(toIndex, 0, moved)
+
+  const mergeIndex = next.findIndex((step) => step.tool === 'merge')
+  if (mergeIndex > 0) {
+    return { steps: null, error: 'Merge can only be the first workflow step.' }
+  }
+  const protectIndex = next.findIndex((step) => step.tool === 'protect')
+  if (protectIndex !== -1 && protectIndex !== next.length - 1) {
+    return { steps: null, error: 'Protect PDF must be the final workflow step.' }
+  }
+  return { steps: next, error: null }
+}
+
+/** Serialize a workflow recipe to portable JSON with all password fields stripped. */
+export function serializeRecipeJson(recipe: WorkflowRecipe): string {
+  const payload = {
+    version: 1,
+    name: recipe.name.trim() || 'Custom workflow',
+    // Watermark numerics are edited as raw strings; export them as numbers (when parseable)
+    // so the file matches the schema the run path sends. Unparseable values pass through for
+    // import validation to reject with a clear error.
+    steps: stripSecrets(recipe.steps).map((step) => {
+      if (step.tool !== 'watermark') return { tool: step.tool, options: step.options }
+      const options = { ...step.options }
+      for (const key of ['opacity', 'rotation', 'font_size']) {
+        if (key in options) {
+          const value = Number(options[key])
+          if (Number.isFinite(value)) options[key] = value
+        }
+      }
+      return { tool: step.tool, options }
+    }),
+  }
+  return JSON.stringify(payload, null, 2)
+}
+
+/** Parse and validate an imported JSON workflow recipe, stripping any password fields. */
+export function parseRecipeJson(
+  raw: string,
+): { recipe: WorkflowRecipe; error: null } | { recipe: null; error: string } {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return {
+      recipe: null,
+      error: 'Invalid JSON file. Choose a valid YourPDF workflow recipe.',
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      recipe: null,
+      error: 'Invalid workflow JSON: expected a recipe object with a steps array.',
+    }
+  }
+  const value = parsed as { name?: unknown; steps?: unknown }
+  if (!Array.isArray(value.steps)) {
+    return {
+      recipe: null,
+      error: 'Invalid workflow JSON: missing a steps array.',
+    }
+  }
+  if (value.name !== undefined && typeof value.name !== 'string') {
+    return {
+      recipe: null,
+      error: 'Invalid workflow JSON: name must be a string.',
+    }
+  }
+
+  const steps: WorkflowStep[] = []
+  for (let index = 0; index < value.steps.length; index += 1) {
+    const rawStep = value.steps[index]
+    if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) {
+      return {
+        recipe: null,
+        error: `Invalid workflow JSON: step ${index + 1} must be an object.`,
+      }
+    }
+    const step = rawStep as { tool?: unknown; options?: unknown }
+    if (typeof step.tool !== 'string' || !TOOLS.has(step.tool as WorkflowTool)) {
+      return {
+        recipe: null,
+        error: `Invalid workflow JSON: step ${index + 1} has an unknown tool.`,
+      }
+    }
+    if (
+      step.options !== undefined &&
+      (typeof step.options !== 'object' || step.options === null || Array.isArray(step.options))
+    ) {
+      return {
+        recipe: null,
+        error: `Invalid workflow JSON: step ${index + 1} options must be an object.`,
+      }
+    }
+    const rawOptions = (step.options ?? {}) as Record<string, unknown>
+    const options: Record<string, string | number | boolean> = {}
+    for (const [key, val] of Object.entries(rawOptions)) {
+      if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+        options[key] = val
+      }
+    }
+    steps.push({
+      id: makeId(),
+      tool: step.tool as WorkflowTool,
+      options,
+    })
+  }
+
+  const safeSteps = stripSecrets(steps)
+  const validationError = validateSteps(safeSteps)
+  if (validationError) {
+    return { recipe: null, error: validationError }
+  }
+
+  return {
+    recipe: {
+      id: makeId(),
+      name: (typeof value.name === 'string' ? value.name.trim() : '') || 'Imported workflow',
+      steps: safeSteps,
+      builtin: false,
+    },
+    error: null,
+  }
 }
 
 function base64UrlEncode(value: string): string {

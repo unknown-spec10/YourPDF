@@ -49,9 +49,6 @@ class TableBlock:
     markdown: str | None = None
 
 
-Block = TextBlock | TableBlock
-
-
 @dataclass
 class ImageLink:
     arcname: str

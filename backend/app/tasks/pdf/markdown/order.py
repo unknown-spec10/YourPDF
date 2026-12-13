@@ -149,13 +149,3 @@ def order_layout(items: list[LayoutItem]) -> list[LayoutItem]:
     if len(ordered) != len(items) or {item.id for item in ordered} != {item.id for item in items}:
         return _sorted(items)
     return ordered
-
-
-def order_items[T](items: list[tuple[BBox, T]], page_width: float) -> list[T]:
-    """Backward-compatible wrapper used by callers that only have ``(bbox, object)``."""
-    del page_width  # content bounds are derived from the items themselves
-    layout = [
-        LayoutItem(id=str(index), bbox=bbox, payload=payload)
-        for index, (bbox, payload) in enumerate(items)
-    ]
-    return [item.payload for item in order_layout(layout)]  # type: ignore[list-item]

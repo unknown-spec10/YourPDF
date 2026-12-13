@@ -692,15 +692,26 @@ def pdf_to_markdown(
 def pdf_to_docx(
     file: UploadFile = File(...),
     preprocess: str | None = Form(None),
+    language: str = Form("eng"),
+    ocr_mode: str | None = Form(None),
 ):
     validate_pdf_upload(file)
     preprocess_scans = parse_bool(preprocess, "preprocess", True)
+    resolved_language = validate_ocr_language(language)
+    resolved_ocr_mode = (ocr_mode or "").strip().lower() or "auto"
+    validate_choice(
+        resolved_ocr_mode,
+        {"auto", "always", "off"},
+        "Invalid OCR mode. Choose auto, always, or off.",
+    )
 
     relative_path = save_upload_file(file, ".pdf")
     result = pdf_to_docx_task(
         relative_path,
         original_filename=file.filename,
         preprocess=preprocess_scans,
+        language=resolved_language,
+        ocr_mode=resolved_ocr_mode,
     )
     headers = {"X-OCR-Applied": "1" if result.ocr_applied else "0"}
     if result.cleanup_applied:

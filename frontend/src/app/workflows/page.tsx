@@ -1,7 +1,7 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent } from 'react'
 import {
   AlertTriangle,
   ArrowDown,
@@ -9,29 +9,38 @@ import {
   Download,
   Eye,
   FileText,
+  GripVertical,
   Link2,
   Loader2,
   Play,
+  Plus,
   RotateCcw,
   Save,
   Trash2,
+  Upload,
   Workflow as WorkflowIcon,
   X,
 } from 'lucide-react'
 
 import DropZone from '@/components/DropZone'
+import FilePickerButton from '@/components/FilePickerButton'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
+import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
 import ChainBar from '@/components/tool/ChainBar'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import FormField from '@/components/tool/FormField'
+import { useBatchJob, type BatchItem } from '@/hooks/useBatchJob'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useJobFocus } from '@/hooks/useJobFocus'
 import { submitJob } from '@/lib/api'
 import { handoffResultFile } from '@/lib/chainHandoff'
+import { buildEditedFileName, sanitizeFileStem } from '@/lib/filenames'
 import { takeFile } from '@/lib/handoff'
 import {
+  MAX_BATCH_FILES,
+  MAX_FILE_SIZE_MB,
   MAX_TOTAL_UPLOAD_BYTES,
   MAX_TOTAL_UPLOAD_MB,
   TARGET_KB_MAX,
@@ -52,15 +61,24 @@ import {
   BUILTIN_RECIPES,
   MAX_WORKFLOW_STEPS,
   TOOL_LABELS,
+  WATERMARK_COLOR_OPTIONS,
+  WATERMARK_FONT_SIZE_MAX,
+  WATERMARK_FONT_SIZE_MIN,
+  WATERMARK_ROTATION_MAX,
+  WATERMARK_ROTATION_MIN,
   cloneRecipe,
   decodeWorkflowHash,
   encodeWorkflowHash,
   loadCustomRecipes,
   makeId,
   makeStep,
+  parseRecipeJson,
   persistCustomRecipes,
+  reorderSteps,
+  serializeRecipeJson,
   stripSecrets,
   validateSteps,
+  workflowBatchConcurrency,
   workflowShareUrl,
   type WorkflowRecipe,
   type WorkflowStep,
@@ -103,7 +121,7 @@ interface RunArgs {
   steps: WorkflowStep[]
 }
 
-const submitter = ({ files, steps }: RunArgs) => {
+function buildWorkflowFormData(files: File[], steps: WorkflowStep[]): FormData {
   const form = new FormData()
   for (const file of files) form.append('files', file)
   form.append(
@@ -115,12 +133,26 @@ const submitter = ({ files, steps }: RunArgs) => {
           // The input keeps raw text while editing; the API contract expects a number.
           normalized.target_kb = Number(normalized.target_kb)
         }
+        if (tool === 'watermark') {
+          if (normalized.opacity !== undefined) {
+            normalized.opacity = Number(normalized.opacity)
+          }
+          if (normalized.rotation !== undefined) {
+            normalized.rotation = Number(normalized.rotation)
+          }
+          if (normalized.font_size !== undefined) {
+            normalized.font_size = Number(normalized.font_size)
+          }
+        }
         return { tool, options: normalized }
       }),
     ),
   )
-  return submitJob('/api/v1/workflow/run', form)
+  return form
 }
+
+const submitter = ({ files, steps }: RunArgs) =>
+  submitJob('/api/v1/workflow/run', buildWorkflowFormData(files, steps))
 
 function StepOptions({
   step,
@@ -275,9 +307,9 @@ function StepOptions({
                 min={0.05}
                 max={1}
                 step={0.05}
-                value={Number(step.options.opacity ?? 0.3)}
-                onChange={(event) => onChange('opacity', Number(event.target.value))}
-                className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs"
+                value={step.options.opacity === undefined ? '0.3' : String(step.options.opacity)}
+                onChange={(event) => onChange('opacity', event.target.value)}
+                className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
               />
             )}
           </FormField>
@@ -297,6 +329,64 @@ function StepOptions({
             )}
           </FormField>
         </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <FormField
+            label="Color"
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+          >
+            {(fieldProps) => (
+              <select
+                {...fieldProps}
+                value={String(step.options.color ?? 'gray')}
+                onChange={(event) => onChange('color', event.target.value)}
+                className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground"
+              >
+                {WATERMARK_COLOR_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+          <FormField
+            label="Rotation (°)"
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+          >
+            {(fieldProps) => (
+              <input
+                {...fieldProps}
+                type="number"
+                min={WATERMARK_ROTATION_MIN}
+                max={WATERMARK_ROTATION_MAX}
+                step={1}
+                value={step.options.rotation === undefined ? '45' : String(step.options.rotation)}
+                onChange={(event) => onChange('rotation', event.target.value)}
+                className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
+              />
+            )}
+          </FormField>
+        </div>
+        <FormField
+          label="Font size (pt)"
+          className="flex flex-col gap-1 min-w-0"
+          labelClassName="text-[10px] text-muted"
+        >
+          {(fieldProps) => (
+            <input
+              {...fieldProps}
+              type="number"
+              min={WATERMARK_FONT_SIZE_MIN}
+              max={WATERMARK_FONT_SIZE_MAX}
+              step={1}
+              value={step.options.font_size === undefined ? '48' : String(step.options.font_size)}
+              onChange={(event) => onChange('font_size', event.target.value)}
+              className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
+            />
+          )}
+        </FormField>
       </div>
     )
   }
@@ -423,17 +513,36 @@ export default function WorkflowsPage() {
   const [shareMessage, setShareMessage] = useState<string | null>(null)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [chainBusy, setChainBusy] = useState<string | null>(null)
+  const [batchChainBusy, setBatchChainBusy] = useState<string | null>(null)
+  const [customZipStem, setCustomZipStem] = useState<{ key: string; value: string } | null>(null)
+  const [stepDragIndex, setStepDragIndex] = useState<number | null>(null)
+  const [stepDragOverIndex, setStepDragOverIndex] = useState<number | null>(null)
+  const [focusedStepInputId, setFocusedStepInputId] = useState<string | null>(null)
 
   const job = useFileJob<RunArgs>(submitter)
+  const buildBatchFormData = useCallback(
+    (file: File) => buildWorkflowFormData([file], steps),
+    [steps],
+  )
+  const batchConcurrency = useMemo(() => workflowBatchConcurrency(steps), [steps])
+  const batchJob = useBatchJob({
+    endpoint: '/api/v1/workflow/run',
+    buildFormData: buildBatchFormData,
+    concurrency: batchConcurrency,
+    operation: 'workflow',
+  })
   const sectionRef = useRef<HTMLElement>(null)
   const doneHeadingRef = useRef<HTMLHeadingElement>(null)
   const errorRef = useRef<HTMLParagraphElement>(null)
   const workspaceRef = useRef<HTMLDivElement>(null)
 
+  const mergeFirst = steps[0]?.tool === 'merge'
+  const isBatchMode = !mergeFirst && batchJob.items.length > 0
+
   useJobFocus({
-    isSubmitting: job.isSubmitting,
-    isDone: job.isDone && Boolean(job.downloadUrl),
-    isError: job.isError,
+    isSubmitting: !isBatchMode && job.isSubmitting,
+    isDone: !isBatchMode && job.isDone && Boolean(job.downloadUrl),
+    isError: !isBatchMode && job.isError,
     containerRef: sectionRef,
     targets: {
       done: doneHeadingRef,
@@ -442,10 +551,11 @@ export default function WorkflowsPage() {
     },
   })
 
-  const mergeFirst = steps[0]?.tool === 'merge'
-  const activeFiles = useMemo(() => (mergeFirst ? files : files.slice(0, 1)), [mergeFirst, files])
-  const pausedFiles = useMemo(() => (mergeFirst ? [] : files.slice(1)), [mergeFirst, files])
-  const totalSize = totalBytes(activeFiles)
+  const totalSize = totalBytes(files)
+  const batchTotalSize = useMemo(
+    () => totalBytes(batchJob.items.map((item) => item.file)),
+    [batchJob.items],
+  )
   const overBudget = totalSize > MAX_TOTAL_UPLOAD_BYTES
 
   const structuralError = validateSteps(steps)
@@ -454,22 +564,32 @@ export default function WorkflowsPage() {
       (step.tool === 'unlock' || step.tool === 'protect') &&
       !String(step.options.password ?? '').trim(),
   )
+  const batchRunError =
+    structuralError ??
+    (missingPassword ? `${TOOL_LABELS[missingPassword.tool]} needs a password.` : null)
   const fileError = steps.length
     ? mergeFirst
-      ? activeFiles.length < 2
+      ? files.length < 2
         ? 'Merge needs at least 2 PDFs.'
         : null
-      : activeFiles.length !== 1
-        ? 'This workflow starts with a single-PDF step, so upload exactly one PDF.'
+      : files.length === 0
+        ? 'Upload at least one PDF to run this workflow.'
         : null
     : null
   const runError =
-    structuralError ??
-    (missingPassword ? `${TOOL_LABELS[missingPassword.tool]} needs a password.` : null) ??
+    batchRunError ??
     fileError ??
     (overBudget
       ? `These files total ${formatBytes(totalSize)}, over the ${MAX_TOTAL_UPLOAD_MB} MB limit.`
       : null)
+
+  const defaultZipStem = useMemo(
+    () => sanitizeFileStem(name.trim() || 'workflow_batch', 'workflow_batch'),
+    [name],
+  )
+  const currentZipStem =
+    customZipStem && customZipStem.key === defaultZipStem ? customZipStem.value : defaultZipStem
+  const resolvedZipName = buildEditedFileName(currentZipStem, '.zip', defaultZipStem)
 
   const recipes = useMemo(
     () => [...BUILTIN_RECIPES, ...customRecipes],
@@ -499,11 +619,56 @@ export default function WorkflowsPage() {
     }
   }, [])
 
+  const syncFilesForSteps = useCallback(
+    (nextSteps: WorkflowStep[], requeueExistingBatch = false) => {
+      const wasMergeFirst = steps[0]?.tool === 'merge'
+      const willMergeFirst = nextSteps[0]?.tool === 'merge'
+
+      if (wasMergeFirst && !willMergeFirst) {
+        if (files.length > 1) {
+          const toTransfer = [...files]
+          setFiles([])
+          batchJob.reset()
+          batchJob.addFiles(toTransfer)
+        }
+        return
+      }
+
+      if (!wasMergeFirst && willMergeFirst) {
+        if (batchJob.items.length > 0) {
+          const toTransfer = batchJob.items.map((item) => item.file)
+          batchJob.reset()
+          setFiles(toTransfer)
+        }
+        return
+      }
+
+      if (!wasMergeFirst && !willMergeFirst && requeueExistingBatch && batchJob.items.length > 0) {
+        const existing = batchJob.items.map((item) => item.file)
+        batchJob.reset()
+        batchJob.addFiles(existing)
+      }
+    },
+    [batchJob, files, steps],
+  )
+
   const addFiles = useCallback(
     (incoming: File[]) => {
       if (!incoming.length) return
       if (!mergeFirst) {
-        setFiles((current) => [incoming[0], ...current.slice(1)])
+        if (batchJob.items.length > 0) {
+          batchJob.addFiles(incoming)
+          setMessage(null)
+          return
+        }
+        if (files.length === 0 && incoming.length === 1) {
+          setFiles([incoming[0]])
+          setMessage(null)
+          return
+        }
+        const combined = [...files, ...incoming]
+        setFiles([])
+        batchJob.addFiles(combined)
         setMessage(null)
         return
       }
@@ -515,7 +680,7 @@ export default function WorkflowsPage() {
           : null,
       )
     },
-    [files, mergeFirst],
+    [batchJob, files, mergeFirst],
   )
 
   const moveFile = (index: number, direction: -1 | 1) => {
@@ -528,12 +693,9 @@ export default function WorkflowsPage() {
     })
   }
 
-  const removeExtraFiles = () => {
-    setFiles((current) => current.slice(0, 1))
-  }
-
   const selectRecipe = (recipe: WorkflowRecipe) => {
     const clone = cloneRecipe(recipe)
+    syncFilesForSteps(clone.steps, true)
     setSteps(clone.steps)
     setName(recipe.name)
     setEditingId(recipe.builtin ? null : recipe.id)
@@ -564,25 +726,82 @@ export default function WorkflowsPage() {
       setMessage('Protect PDF must remain the final step.')
       return
     }
-    setSteps((current) => [...current, makeStep(tool)])
+    const nextSteps = [...steps, makeStep(tool)]
+    syncFilesForSteps(nextSteps)
+    setSteps(nextSteps)
     setMessage(null)
     setShareMessage(null)
     job.reset()
   }
 
+  const applyStepReorder = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      const result = reorderSteps(steps, fromIndex, toIndex)
+      if (result.error || !result.steps) {
+        setMessage(result.error)
+        return
+      }
+      // Same files sync as add/remove: a reorder that flips Merge-first (possible from a
+      // crafted shared-hash state) must not strand batch items invisibly.
+      syncFilesForSteps(result.steps)
+      setSteps(result.steps)
+      setMessage(null)
+      job.reset()
+    },
+    [job, steps, syncFilesForSteps],
+  )
+
   const moveStep = (index: number, direction: -1 | 1) => {
     const target = index + direction
     if (target < 0 || target >= steps.length) return
-    setSteps((current) => {
-      const next = [...current]
-      ;[next[index], next[target]] = [next[target], next[index]]
-      return next
-    })
-    job.reset()
+    applyStepReorder(index, target)
   }
 
+  const handleStepDragStart = useCallback(
+    (index: number, stepId: string, event: DragEvent<HTMLElement>) => {
+      if (
+        focusedStepInputId === stepId ||
+        (event.target instanceof HTMLElement && event.target.closest('input, textarea, select'))
+      ) {
+        event.preventDefault()
+        return
+      }
+      setStepDragIndex(index)
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('text/plain', String(index))
+    },
+    [focusedStepInputId],
+  )
+
+  const handleStepDragOver = useCallback((index: number, event: DragEvent<HTMLElement>) => {
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    setStepDragOverIndex(index)
+  }, [])
+
+  const handleStepDrop = useCallback(
+    (targetIndex: number, event: DragEvent<HTMLElement>) => {
+      event.preventDefault()
+      const raw = event.dataTransfer?.getData('text/plain')
+      const from = stepDragIndex ?? (raw !== undefined && raw.trim() !== '' ? Number(raw) : NaN)
+      setStepDragIndex(null)
+      setStepDragOverIndex(null)
+      if (Number.isInteger(from) && from !== targetIndex) {
+        applyStepReorder(from, targetIndex)
+      }
+    },
+    [applyStepReorder, stepDragIndex],
+  )
+
+  const handleStepDragEnd = useCallback(() => {
+    setStepDragIndex(null)
+    setStepDragOverIndex(null)
+  }, [])
+
   const removeStep = (index: number) => {
-    setSteps((current) => current.filter((_, item) => item !== index))
+    const nextSteps = steps.filter((_, item) => item !== index)
+    syncFilesForSteps(nextSteps)
+    setSteps(nextSteps)
     job.reset()
   }
 
@@ -708,13 +927,112 @@ export default function WorkflowsPage() {
     window.history.replaceState(null, '', window.location.pathname)
   }
 
+  const exportRecipeJson = () => {
+    const problem = validateSteps(steps)
+    if (problem) {
+      setMessage(problem)
+      return
+    }
+    const recipe: WorkflowRecipe = {
+      id: editingId ?? 'draft',
+      name: name.trim() || 'Custom workflow',
+      steps,
+    }
+    const json = serializeRecipeJson(recipe)
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = buildEditedFileName(recipe.name, '.json', 'workflow')
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 0)
+    setMessage(null)
+    setShareMessage('Workflow exported as JSON. Passwords are not included.')
+  }
+
+  const handleImportJsonFiles = async (selected: File[]) => {
+    const file = selected[0]
+    if (!file) return
+    if (file.size > 100 * 1024) {
+      setMessage('This JSON file is too large to be a workflow recipe.')
+      return
+    }
+    let raw: string
+    try {
+      raw =
+        typeof file.text === 'function'
+          ? await file.text()
+          : await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader()
+              reader.onload = () => resolve(String(reader.result ?? ''))
+              reader.onerror = () => reject(reader.error ?? new Error('Read failed'))
+              reader.readAsText(file)
+            })
+    } catch {
+      setMessage('Could not read the selected JSON file.')
+      return
+    }
+    const { recipe, error } = parseRecipeJson(raw)
+    if (error || !recipe) {
+      setMessage(error ?? 'Invalid workflow JSON file.')
+      return
+    }
+    const next = [...customRecipes, recipe]
+    if (!persistCustomRecipes(next)) {
+      setMessage('Could not save the imported workflow — browser storage is unavailable.')
+      return
+    }
+    syncFilesForSteps(recipe.steps, true)
+    setCustomRecipes(next)
+    setSteps(recipe.steps)
+    setName(recipe.name)
+    setEditingId(recipe.id)
+    setSelectedId(recipe.id)
+    setShared(null)
+    setMessage(null)
+    setShareMessage(`Imported "${recipe.name}". Passwords are not included.`)
+    job.reset()
+    if (window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname)
+    }
+  }
+
   const handleRun = () => {
     if (runError) {
       setMessage(runError)
       return
     }
     setMessage(null)
-    void job.submit({ files: activeFiles, steps })
+    void job.submit({ files, steps })
+  }
+
+  const handleBatchChain = async (item: BatchItem, target: string) => {
+    const key = `${item.id}:${target}`
+    setBatchChainBusy(key)
+    setMessage(null)
+    try {
+      const handed = await handoffResultFile(
+        target,
+        item.resultBlob ?? null,
+        item.downloadName ?? item.file.name,
+        (href) => router.push(href),
+        'workflow.pdf',
+      )
+      if (!handed) {
+        setMessage(
+          'This result is too large for another tool (30 MB limit). Download it and open it there manually.',
+        )
+      }
+    } catch {
+      setMessage(
+        'Could not prepare this result for the next tool. Download it and open it there manually.',
+      )
+    } finally {
+      setBatchChainBusy(null)
+    }
   }
 
   const chainTo = async (target: string) => {
@@ -747,6 +1065,7 @@ export default function WorkflowsPage() {
     setFiles([])
     setPreviewOpen(false)
     job.reset()
+    batchJob.reset()
   }
 
   const newWorkflow = () => {
@@ -760,6 +1079,7 @@ export default function WorkflowsPage() {
     setShareMessage(null)
     setPreviewOpen(false)
     job.reset()
+    batchJob.reset()
     window.history.replaceState(null, '', window.location.pathname)
   }
 
@@ -768,9 +1088,33 @@ export default function WorkflowsPage() {
 
   const recipesPanel = (
     <div className="rounded-xl border border-card-border bg-surface p-3 shadow-sm">
-      <div className="flex items-center justify-between">
-        <p className="text-[13px] font-semibold">My Workflows &amp; Presets</p>
-        <span className="font-mono text-[10px] text-muted">{recipes.length}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <p className="text-[13px] font-semibold">My Workflows &amp; Presets</p>
+          <span className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-muted tabular-nums">
+            {recipes.length}
+          </span>
+        </div>
+        <div className="flex items-center gap-1">
+          <FilePickerButton
+            accept="application/json,.json"
+            ariaLabel="Import JSON"
+            onFilesSelected={(selected) => void handleImportJsonFiles(selected)}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2 text-[10px] font-semibold text-muted transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
+          >
+            <Upload className="h-3 w-3" aria-hidden="true" />
+            <span>Import JSON</span>
+          </FilePickerButton>
+          <button
+            type="button"
+            onClick={exportRecipeJson}
+            disabled={Boolean(structuralError)}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2 text-[10px] font-semibold text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+          >
+            <Download className="h-3 w-3" aria-hidden="true" />
+            <span>Export JSON</span>
+          </button>
+        </div>
       </div>
       <div className="mt-2 flex max-h-72 flex-col gap-1.5 overflow-y-auto pr-1">
         {recipes.map((recipe) => (
@@ -817,52 +1161,96 @@ export default function WorkflowsPage() {
       </div>
 
       <div className="mt-2 flex flex-col gap-2">
-        {steps.map((step, index) => (
-          <div key={step.id} className="rounded-lg border border-border bg-background p-2">
-            <div className="flex items-center gap-1">
-              <span
-                data-testid="workflow-step-tool"
-                className="min-w-0 flex-1 truncate text-[11px] font-semibold"
-              >
-                {index + 1}. {TOOL_LABELS[step.tool]}
-              </span>
-              <button
-                type="button"
-                aria-label={`Move step ${index + 1} up`}
-                disabled={index === 0}
-                onClick={() => moveStep(index, -1)}
-                className="flex h-6 w-6 items-center justify-center rounded border border-border text-muted disabled:opacity-30"
-              >
-                <ArrowUp className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                aria-label={`Move step ${index + 1} down`}
-                disabled={index === steps.length - 1}
-                onClick={() => moveStep(index, 1)}
-                className="flex h-6 w-6 items-center justify-center rounded border border-border text-muted disabled:opacity-30"
-              >
-                <ArrowDown className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                aria-label={`Remove step ${index + 1}`}
-                onClick={() => removeStep(index)}
-                className="flex h-6 w-6 items-center justify-center rounded border border-border text-muted hover:border-danger/40 hover:text-danger"
-              >
-                <X className="h-3 w-3" />
-              </button>
+        {steps.map((step, index) => {
+          const isDragging = stepDragIndex === index
+          const isDragTarget = stepDragOverIndex === index
+          const isEditingInput = focusedStepInputId === step.id
+          return (
+            <div
+              key={step.id}
+              data-testid={`workflow-step-card-${index}`}
+              draggable={!isEditingInput}
+              onDragStart={(event) => handleStepDragStart(index, step.id, event)}
+              onDragOver={(event) => handleStepDragOver(index, event)}
+              onDrop={(event) => handleStepDrop(index, event)}
+              onDragEnd={handleStepDragEnd}
+              onFocusCapture={(event) => {
+                if (
+                  event.target instanceof HTMLElement &&
+                  event.target.closest('input, textarea, select')
+                ) {
+                  setFocusedStepInputId(step.id)
+                }
+              }}
+              onBlurCapture={(event) => {
+                const nextTarget = event.relatedTarget
+                if (
+                  !(nextTarget instanceof HTMLElement) ||
+                  !event.currentTarget.contains(nextTarget) ||
+                  !nextTarget.closest('input, textarea, select')
+                ) {
+                  setFocusedStepInputId((current) => (current === step.id ? null : current))
+                }
+              }}
+              className={`rounded-lg border bg-background p-2 transition-colors ${
+                isDragTarget ? 'border-accent ring-2 ring-accent/25' : 'border-border'
+              } ${isDragging ? 'opacity-60 cursor-grabbing' : isEditingInput ? '' : 'cursor-grab'}`}
+            >
+              <div className="flex items-center gap-1">
+                <span
+                  aria-hidden="true"
+                  className={`shrink-0 transition-colors ${
+                    isDragTarget || isDragging
+                      ? 'text-accent cursor-grabbing'
+                      : 'text-muted/70 cursor-grab'
+                  }`}
+                >
+                  <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
+                </span>
+                <span
+                  data-testid="workflow-step-tool"
+                  className="min-w-0 flex-1 truncate text-[11px] font-semibold"
+                >
+                  {index + 1}. {TOOL_LABELS[step.tool]}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Move step ${index + 1} up`}
+                  disabled={index === 0}
+                  onClick={() => moveStep(index, -1)}
+                  className="flex h-6 w-6 items-center justify-center rounded border border-border text-muted disabled:opacity-30 cursor-pointer"
+                >
+                  <ArrowUp className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Move step ${index + 1} down`}
+                  disabled={index === steps.length - 1}
+                  onClick={() => moveStep(index, 1)}
+                  className="flex h-6 w-6 items-center justify-center rounded border border-border text-muted disabled:opacity-30 cursor-pointer"
+                >
+                  <ArrowDown className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Remove step ${index + 1}`}
+                  onClick={() => removeStep(index)}
+                  className="flex h-6 w-6 items-center justify-center rounded border border-border text-muted hover:border-danger/40 hover:text-danger cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+              <div className="mt-1.5">
+                <StepOptions
+                  step={step}
+                  onChange={(key, value) => updateOption(index, key, value)}
+                  ocrLanguages={ocrLanguages}
+                  maxOcrLanguages={maxOcrLanguages}
+                />
+              </div>
             </div>
-            <div className="mt-1.5">
-              <StepOptions
-                step={step}
-                onChange={(key, value) => updateOption(index, key, value)}
-                ocrLanguages={ocrLanguages}
-                maxOcrLanguages={maxOcrLanguages}
-              />
-            </div>
-          </div>
-        ))}
+          )
+        })}
       </div>
 
       <select
@@ -941,7 +1329,114 @@ export default function WorkflowsPage() {
     </div>
   )
 
-  const inputPanel = job.isDone && job.downloadUrl ? (
+  const batchNoticeCount = batchJob.items.filter((item) => Boolean(item.notice)).length
+
+  const inputPanel = isBatchMode ? (
+    <div
+      ref={workspaceRef}
+      tabIndex={-1}
+      role="region"
+      aria-label="Workflow batch workspace"
+      className="flex flex-col gap-3 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+    >
+      <div className="rounded-xl border border-card-border bg-surface px-3.5 py-2.5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-semibold text-muted">Pipeline</span>
+            <Pipeline steps={steps} />
+          </div>
+          <span className="font-mono text-[10px] text-muted">
+            {batchJob.isRunning
+              ? 'Running'
+              : batchJob.summary.done === batchJob.summary.total && batchJob.summary.total > 0
+                ? 'Done'
+                : 'Ready'}
+          </span>
+        </div>
+      </div>
+
+      <BatchToolbar
+        summary={batchJob.summary}
+        noticeCount={batchNoticeCount}
+        isRunning={batchJob.isRunning}
+        isZipping={batchJob.isZipping}
+        canStart={!batchRunError}
+        disabledReason={batchRunError}
+        zipStem={currentZipStem}
+        onZipStemChange={(value) => setCustomZipStem({ key: defaultZipStem, value })}
+        onStart={() => void batchJob.start()}
+        onCancel={batchJob.cancel}
+        onRetryFailed={() => void batchJob.retryFailed()}
+        onRerunAll={() => void batchJob.rerunAll()}
+        onDownloadAll={() => void batchJob.downloadAllZip(resolvedZipName)}
+        onClear={() => {
+          batchJob.reset()
+          setMessage(null)
+        }}
+      />
+
+      <LiveStatusRegion politeness="polite" visuallyHidden={!batchJob.addMessage}>
+        {batchJob.addMessage ? (
+          <p className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-[11px] text-warning">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{batchJob.addMessage}</span>
+          </p>
+        ) : null}
+      </LiveStatusRegion>
+
+      <div className="overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
+          <div className="flex items-center gap-2">
+            <p className="text-[13px] font-semibold">Batch queue</p>
+            <span className="font-mono text-[10px] text-muted tabular-nums">
+              {formatBytes(batchTotalSize)} total
+            </span>
+          </div>
+          <span className="font-mono text-[10px] text-muted">
+            Up to {MAX_FILE_SIZE_MB} MB per file · {MAX_BATCH_FILES} files max
+          </span>
+        </div>
+        <ul data-testid="batch-queue" className="flex max-h-[60vh] flex-col gap-2 overflow-y-auto p-3">
+          {batchJob.items.map((item) => {
+            const prefix = `${item.id}:`
+            const busyTarget =
+              batchChainBusy && batchChainBusy.startsWith(prefix)
+                ? batchChainBusy.slice(prefix.length)
+                : null
+            return (
+              <BatchItemRow
+                key={item.id}
+                item={item}
+                route="/workflows"
+                busyChainTarget={busyTarget}
+                onRemove={batchJob.removeFile}
+                onChain={(batchItem, href) => void handleBatchChain(batchItem, href)}
+              />
+            )
+          })}
+        </ul>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-background/50 px-3.5 py-2.5">
+          <FilePickerButton
+            accept="application/pdf,.pdf"
+            multiple
+            disabled={batchJob.isRunning}
+            onFilesSelected={(incoming) => batchJob.addFiles(incoming)}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold transition-colors ${
+              batchJob.isRunning
+                ? 'cursor-not-allowed opacity-50'
+                : 'cursor-pointer hover:bg-surface-2'
+            }`}
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Add more PDFs</span>
+          </FilePickerButton>
+          <span className="text-[10px] text-muted">
+            One request per file. Concurrency: {batchConcurrency}.
+          </span>
+        </div>
+      </div>
+    </div>
+  ) : job.isDone && job.downloadUrl ? (
     <div className="flex flex-col items-center rounded-xl border border-card-border bg-surface px-5 py-10 text-center shadow-sm">
       <div className="flex h-14 w-14 items-center justify-center rounded-full bg-success-subtle text-success">
         <Download className="h-7 w-7" />
@@ -1007,114 +1502,83 @@ export default function WorkflowsPage() {
     >
       <div className="rounded-xl border border-card-border bg-surface p-3 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-[13px] font-semibold">
-            {mergeFirst ? 'Input PDFs' : 'Input PDF'}
-          </p>
+          <p className="text-[13px] font-semibold">Input PDFs</p>
           <span className="font-mono text-[10px] text-muted">
-            {formatBytes(totalSize)} / {MAX_TOTAL_UPLOAD_MB} MB
+            {mergeFirst
+              ? `${formatBytes(totalSize)} / ${MAX_TOTAL_UPLOAD_MB} MB`
+              : `Up to ${MAX_FILE_SIZE_MB} MB per file · ${MAX_BATCH_FILES} files max`}
           </span>
         </div>
         <div className="mt-2">
           <DropZone
             onFileAccepted={(file) => addFiles([file])}
             onFilesAccepted={addFiles}
-            multiple={mergeFirst}
+            multiple
             accept={{ 'application/pdf': ['.pdf'] }}
             placeholderText={
-              mergeFirst ? 'Drop 2 or more PDFs for Merge' : 'Drop one PDF here'
+              mergeFirst ? 'Drop 2 or more PDFs for Merge' : 'Drop one or more PDFs here'
             }
           />
         </div>
         <p className="mt-2 text-[11px] text-muted">
           {mergeFirst
-            ? 'Merge is the first step, so this workflow accepts 2 or more PDFs. Switching to a single-PDF preset pauses extra files instead of deleting them.'
-            : 'This workflow starts with a single-PDF step, so it accepts exactly one PDF.'}{' '}
-          {MAX_TOTAL_UPLOAD_MB} MB combined limit.
+            ? `Merge is the first step, so this workflow accepts 2 or more PDFs. ${MAX_TOTAL_UPLOAD_MB} MB combined limit.`
+            : `Drop 1 PDF for a single run, or 2–${MAX_BATCH_FILES} PDFs to run a batch queue (${MAX_FILE_SIZE_MB} MB per file).`}
         </p>
-        {!mergeFirst && pausedFiles.length > 0 && (
-          <div
-            role="status"
-            className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-2.5 py-2 text-[11px] text-warning"
-          >
-            <span>
-              {pausedFiles.length} extra file{pausedFiles.length === 1 ? '' : 's'} paused for
-              this single-PDF workflow. Only <strong>{activeFiles[0]?.name}</strong> will run;
-              switch back to Merge to re-enable all {files.length} files.
-            </span>
-            <button
-              type="button"
-              onClick={removeExtraFiles}
-              className="inline-flex h-7 shrink-0 items-center rounded-md border border-warning/40 bg-background px-2.5 text-[11px] font-semibold text-foreground transition-colors hover:bg-surface-2 cursor-pointer"
-            >
-              Remove extra files
-            </button>
-          </div>
-        )}
         {files.length > 0 && (
           <ul className="mt-2 flex flex-col gap-1">
-            {files.map((file, index) => {
-              const isPaused = !mergeFirst && index > 0
-              return (
-                <li
-                  key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
-                  data-paused={isPaused ? 'true' : undefined}
-                  className={`flex items-center gap-2 rounded-lg border border-border bg-background px-2 py-1.5 text-[11px] ${
-                    isPaused ? 'opacity-60' : ''
-                  }`}
-                >
-                  {mergeFirst ? (
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-surface-2 font-mono text-[10px] font-semibold text-muted">
-                      {index + 1}
-                    </span>
-                  ) : (
-                    <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
-                  )}
-                  <span className="min-w-0 flex-1 truncate">{file.name}</span>
-                  {isPaused && (
-                    <span className="shrink-0 rounded-full border border-warning/40 bg-warning-subtle px-2 py-0.5 text-[10px] font-semibold text-warning">
-                      Paused
-                    </span>
-                  )}
-                  <span className="shrink-0 font-mono text-[10px] text-muted">
-                    {formatBytes(file.size)}
+            {files.map((file, index) => (
+              <li
+                key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
+                className="flex items-center gap-2 rounded-lg border border-border bg-background px-2 py-1.5 text-[11px]"
+              >
+                {mergeFirst ? (
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-surface-2 font-mono text-[10px] font-semibold text-muted">
+                    {index + 1}
                   </span>
-                  {mergeFirst && (
-                    <>
-                      <button
-                        type="button"
-                        aria-label={`Move ${file.name} up`}
-                        title="Move up"
-                        disabled={index === 0}
-                        onClick={() => moveFile(index, -1)}
-                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 cursor-pointer"
-                      >
-                        <ArrowUp className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Move ${file.name} down`}
-                        title="Move down"
-                        disabled={index === files.length - 1}
-                        onClick={() => moveFile(index, 1)}
-                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 cursor-pointer"
-                      >
-                        <ArrowDown className="h-3 w-3" />
-                      </button>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    aria-label={`Remove ${file.name}`}
-                    onClick={() =>
-                      setFiles((current) => current.filter((_, item) => item !== index))
-                    }
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted hover:text-danger cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </li>
-              )
-            })}
+                ) : (
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
+                )}
+                <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                <span className="shrink-0 font-mono text-[10px] text-muted">
+                  {formatBytes(file.size)}
+                </span>
+                {mergeFirst && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label={`Move ${file.name} up`}
+                      title="Move up"
+                      disabled={index === 0}
+                      onClick={() => moveFile(index, -1)}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 cursor-pointer"
+                    >
+                      <ArrowUp className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Move ${file.name} down`}
+                      title="Move down"
+                      disabled={index === files.length - 1}
+                      onClick={() => moveFile(index, 1)}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 cursor-pointer"
+                    >
+                      <ArrowDown className="h-3 w-3" />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  aria-label={`Remove ${file.name}`}
+                  onClick={() =>
+                    setFiles((current) => current.filter((_, item) => item !== index))
+                  }
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted hover:text-danger cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
           </ul>
         )}
       </div>
@@ -1175,7 +1639,7 @@ export default function WorkflowsPage() {
       <ToolPageLayout
         icon={<WorkflowIcon className="h-5 w-5" />}
         title="Custom Workflows"
-        subtitle="Chain PDF tools once, then upload a file and get the final PDF back."
+        subtitle="Chain PDF tools once, then run them across one or many PDFs."
         active
       >
         <LiveStatusRegion

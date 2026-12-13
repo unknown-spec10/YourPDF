@@ -88,7 +88,8 @@ export default function PdfToDocxPage() {
             <ScrollableRegion variant="pdf" aria-label="Source document preview">
               <PdfFirstPage url={fileUrl} />
               <p className="mt-2.5 text-center text-xs text-muted">
-                Result is a Word file — download only, no in-browser preview.
+                Source first page shown for confirmation. An editable Word text preview appears
+                after conversion.
               </p>
             </ScrollableRegion>
           ),

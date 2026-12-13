@@ -13,9 +13,9 @@ from app.tasks import (
 )
 from app.uploads import save_multi_upload, save_upload_file
 from app.validation import (
-    validate_dpi,
     validate_extension,
     validate_file_size,
+    validate_image_output_options,
     validate_office_content,
 )
 
@@ -25,14 +25,6 @@ router = APIRouter()
 def _validate_single_office_upload(file: UploadFile, extension: str, format_label: str) -> None:
     validate_file_size(file)
     validate_extension(file.filename, (extension,), f"Only {format_label} files are supported.")
-
-
-def _validate_image_options(img_format: str, dpi: int) -> None:
-    if img_format.lower() not in ("png", "jpg", "jpeg"):
-        raise HTTPException(
-            status_code=400, detail="Invalid format preference. Choose PNG, JPG, or JPEG."
-        )
-    validate_dpi(dpi)
 
 
 def _validate_merge_counts_and_sizes(files: list, label: str) -> None:
@@ -72,16 +64,22 @@ def docx_to_images(
     format: str = Form("png"),
     dpi: int = Form(150),
     pages: str = Form("all"),
+    quality: int = Form(85),
 ):
     _validate_single_office_upload(file, ".docx", "DOCX")
     validate_office_content(file, "docx")
-    _validate_image_options(format, dpi)
+    fmt_norm = validate_image_output_options(format, quality, dpi=dpi)
 
     relative_path = save_upload_file(file, ".docx")
 
     return file_response(
         docx_to_images_task(
-            relative_path, format, dpi, original_filename=file.filename, pages=pages
+            relative_path,
+            fmt_norm,
+            dpi,
+            original_filename=file.filename,
+            pages=pages,
+            quality=quality,
         )
     )
 
@@ -102,16 +100,22 @@ def pptx_to_images(
     format: str = Form("png"),
     dpi: int = Form(150),
     pages: str = Form("all"),
+    quality: int = Form(85),
 ):
     _validate_single_office_upload(file, ".pptx", "PPTX")
     validate_office_content(file, "pptx")
-    _validate_image_options(format, dpi)
+    fmt_norm = validate_image_output_options(format, quality, dpi=dpi)
 
     relative_path = save_upload_file(file, ".pptx")
 
     return file_response(
         pptx_to_images_task(
-            relative_path, format, dpi, original_filename=file.filename, pages=pages
+            relative_path,
+            fmt_norm,
+            dpi,
+            original_filename=file.filename,
+            pages=pages,
+            quality=quality,
         )
     )
 

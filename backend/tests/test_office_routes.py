@@ -113,9 +113,11 @@ def test_invalid_office_package_is_refused(client, path):
 @pytest.mark.parametrize(
     "data, detail",
     [
-        ({"format": "webp"}, "Invalid format"),
+        ({"format": "bmp"}, "Invalid format"),
         ({"dpi": "1"}, "dpi"),
         ({"dpi": "900"}, "dpi"),
+        ({"quality": "0"}, "quality"),
+        ({"quality": "101"}, "quality"),
     ],
 )
 def test_image_option_validation(client, path, data, detail):
@@ -127,3 +129,96 @@ def test_image_option_validation(client, path, data, detail):
     response = client.post(path, files={"file": file}, data=data)
     assert response.status_code == 400
     assert detail.lower() in response.json()["detail"].lower()
+
+
+@pytest.mark.parametrize(
+    "path, task_attr, filename, payload_fn, ctype",
+    [
+        ("/api/v1/office/docx-to-images", "docx_to_images_task", "a.docx", _docx_bytes, DOCX),
+        ("/api/v1/office/pptx-to-images", "pptx_to_images_task", "a.pptx", _pptx_bytes, PPTX),
+    ],
+)
+@pytest.mark.parametrize(
+    "submitted_format, expected_format, submitted_quality, expected_quality",
+    [
+        ("webp", "webp", "75", 75),
+        ("jpeg", "jpg", "90", 90),
+        ("PNG", "png", None, 85),
+    ],
+)
+def test_office_image_routes_normalize_format_and_forward_quality(
+    client,
+    monkeypatch,
+    tmp_path,
+    path,
+    task_attr,
+    filename,
+    payload_fn,
+    ctype,
+    submitted_format,
+    expected_format,
+    submitted_quality,
+    expected_quality,
+):
+    """Office image routes accept WebP, normalize JPEG -> jpg, and forward quality."""
+    from app.routers import office as office_router
+    from app.tasks.common import FileArtifact
+
+    captured: dict[str, object] = {}
+    out_file = tmp_path / f"out.{expected_format}"
+    out_file.write_bytes(b"img-bytes")
+
+    def fake_task(
+        relative_path, img_format, dpi, *, original_filename=None, pages="all", quality=85
+    ):
+        captured["format"] = img_format
+        captured["dpi"] = dpi
+        captured["pages"] = pages
+        captured["quality"] = quality
+        return FileArtifact(path=str(out_file), download_name=out_file.name, cleanup_paths=())
+
+    monkeypatch.setattr(office_router, task_attr, fake_task)
+
+    data = {"format": submitted_format, "dpi": "150", "pages": "1"}
+    if submitted_quality is not None:
+        data["quality"] = submitted_quality
+
+    response = client.post(path, files={"file": (filename, payload_fn(), ctype)}, data=data)
+    assert response.status_code == 200
+    assert captured["format"] == expected_format
+    assert captured["quality"] == expected_quality
+    assert captured["dpi"] == 150
+    assert captured["pages"] == "1"
+
+
+@pytest.mark.parametrize("task_name", ["docx_to_images_task", "pptx_to_images_task"])
+def test_office_image_tasks_forward_quality_to_rasterise(monkeypatch, tmp_path, task_name):
+    """docx_to_images_task and pptx_to_images_task pass quality through to rasterise_pdf_to_images."""
+    from app.tasks import office_tasks
+    from app.tasks.common import FileArtifact
+
+    src = tmp_path / "sample.bin"
+    src.write_bytes(b"office")
+    fake_pdf = tmp_path / "converted.pdf"
+    fake_pdf.write_bytes(b"%PDF-1.4\n")
+    out_img = tmp_path / "out.webp"
+    out_img.write_bytes(b"RIFF")
+
+    captured: dict[str, object] = {}
+
+    monkeypatch.setattr(office_tasks, "_convert_docx_or_pptx_to_pdf", lambda _p, _d: str(fake_pdf))
+
+    def fake_rasterise(pdf_path, img_format, dpi, **kwargs):
+        captured["img_format"] = img_format
+        captured["dpi"] = dpi
+        captured["quality"] = kwargs.get("quality")
+        return FileArtifact(path=str(out_img), download_name="out.webp", cleanup_paths=())
+
+    monkeypatch.setattr(office_tasks, "rasterise_pdf_to_images", fake_rasterise)
+
+    task_fn = getattr(office_tasks, task_name)
+    artifact = task_fn(
+        str(src), "webp", 200, original_filename="sample.docx", pages="1", quality=72
+    )
+    assert artifact.download_name == "out.webp"
+    assert captured == {"img_format": "webp", "dpi": 200, "quality": 72}

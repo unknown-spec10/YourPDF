@@ -46,6 +46,7 @@ __all__ = [
     "validate_pdf_pair",
     "validate_pdf_upload",
     "validate_dpi",
+    "validate_image_output_options",
     "UploadTooLarge",
 ]
 
@@ -65,6 +66,33 @@ def validate_dpi(dpi: int) -> int:
     if not (MIN_DPI <= dpi <= MAX_DPI):
         raise InvalidRequest(f"Resolution must be between {MIN_DPI} and {MAX_DPI} DPI.")
     return dpi
+
+
+def validate_image_output_options(
+    img_format: str,
+    quality: int,
+    dpi: int | None = None,
+) -> str:
+    """Validate and normalize image export options shared by PDF and Office routes.
+
+    Accepts PNG, JPG, JPEG (normalized to ``jpg``), and WebP, enforces quality 1–100,
+    and validates ``dpi`` when provided. Returns the normalized format string.
+    """
+    fmt_raw = img_format.strip().lower()
+    validate_choice(
+        fmt_raw,
+        {"png", "jpg", "jpeg", "webp"},
+        "Invalid format preference. Choose PNG, JPG, or WebP.",
+    )
+    fmt_norm = "jpg" if fmt_raw == "jpeg" else fmt_raw
+
+    if not (1 <= quality <= 100):
+        raise InvalidRequest("Quality must be between 1 and 100.")
+
+    if dpi is not None:
+        validate_dpi(dpi)
+
+    return fmt_norm
 
 
 def validate_extension(filename: str, allowed_extensions, detail: str) -> str:

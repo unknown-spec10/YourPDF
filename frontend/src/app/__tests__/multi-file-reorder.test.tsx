@@ -465,4 +465,107 @@ describe('Multi-file reorder controls and reset behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: /start over|process another|another file/i }))
     expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
   })
+
+  it('supports drag-and-drop and Sort A-Z/Z-A on /images-to-pdf without revoking object URLs', async () => {
+    render(<ImagesToPdfPage />)
+    dropFiles([
+      new File(['img-c'], 'photo_10.png', { type: 'image/png' }),
+      new File(['img-a'], 'cover.png', { type: 'image/png' }),
+      new File(['img-b'], 'photo_2.png', { type: 'image/png' }),
+    ])
+
+    await screen.findByAltText('Page 1 — photo_10.png')
+
+    // Sort A-Z (natural case-insensitive order: cover.png, photo_2.png, photo_10.png)
+    fireEvent.click(screen.getByRole('button', { name: 'Sort A-Z' }))
+    expect(screen.getByAltText('Page 1 — cover.png')).toBeInTheDocument()
+    expect(screen.getByAltText('Page 2 — photo_2.png')).toBeInTheDocument()
+    expect(screen.getByAltText('Page 3 — photo_10.png')).toBeInTheDocument()
+    expect(revokeObjectURL).not.toHaveBeenCalled()
+
+    // Sort Z-A
+    fireEvent.click(screen.getByRole('button', { name: 'Sort Z-A' }))
+    expect(screen.getByAltText('Page 1 — photo_10.png')).toBeInTheDocument()
+    expect(screen.getByAltText('Page 3 — cover.png')).toBeInTheDocument()
+    expect(revokeObjectURL).not.toHaveBeenCalled()
+
+    // Drag card #3 (cover.png) onto card #1 (photo_10.png)
+    const card2 = screen.getByTestId('image-order-card-2')
+    const card0 = screen.getByTestId('image-order-card-0')
+    const dataTransfer = {
+      effectAllowed: '',
+      dropEffect: '',
+      setData: vi.fn(),
+      getData: vi.fn(() => '2'),
+    }
+    fireEvent.dragStart(card2, { dataTransfer })
+    fireEvent.dragOver(card0, { dataTransfer })
+    expect(card0.className).toContain('border-accent')
+    fireEvent.drop(card0, { dataTransfer })
+    fireEvent.dragEnd(card2)
+
+    expect(screen.getByAltText('Page 1 — cover.png')).toBeInTheDocument()
+    expect(revokeObjectURL).not.toHaveBeenCalled()
+  })
+
+  it('supports drag-and-drop and Sort A-Z/Z-A on /merge-docx and /merge-pptx', async () => {
+    const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    const { unmount } = render(<MergeDocxPage />)
+    dropFiles([
+      new File(['docx-10'], 'Chapter_10.docx', { type: docxMime }),
+      new File(['docx-a'], 'appendix.docx', { type: docxMime }),
+      new File(['docx-2'], 'Chapter_2.docx', { type: docxMime }),
+    ])
+
+    await screen.findByRole('button', { name: 'Move Chapter_10.docx down' })
+    fireEvent.click(screen.getByRole('button', { name: 'Sort A-Z' }))
+    expect(screen.getByRole('button', { name: 'Move appendix.docx up' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Move Chapter_10.docx down' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sort Z-A' }))
+    expect(screen.getByRole('button', { name: 'Move Chapter_10.docx up' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Move appendix.docx down' })).toBeDisabled()
+
+    const docxRow2 = screen.getByTestId('office-merge-row-2')
+    const docxRow0 = screen.getByTestId('office-merge-row-0')
+    const docxDt = {
+      effectAllowed: '',
+      dropEffect: '',
+      setData: vi.fn(),
+      getData: vi.fn(() => '2'),
+    }
+    fireEvent.dragStart(docxRow2, { dataTransfer: docxDt })
+    fireEvent.dragOver(docxRow0, { dataTransfer: docxDt })
+    expect(docxRow0.className).toContain('border-accent')
+    fireEvent.drop(docxRow0, { dataTransfer: docxDt })
+    fireEvent.dragEnd(docxRow2)
+    expect(screen.getByRole('button', { name: 'Move appendix.docx up' })).toBeDisabled()
+    unmount()
+
+    const pptxMime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    render(<MergePptxPage />)
+    dropFiles([
+      new File(['pptx-b'], 'Deck_10.pptx', { type: pptxMime }),
+      new File(['pptx-a'], 'Deck_2.pptx', { type: pptxMime }),
+    ])
+
+    await screen.findByRole('button', { name: 'Move Deck_10.pptx down' })
+    fireEvent.click(screen.getByRole('button', { name: 'Sort A-Z' }))
+    expect(screen.getByRole('button', { name: 'Move Deck_2.pptx up' })).toBeDisabled()
+
+    const pptxRow1 = screen.getByTestId('office-merge-row-1')
+    const pptxRow0 = screen.getByTestId('office-merge-row-0')
+    const pptxDt = {
+      effectAllowed: '',
+      dropEffect: '',
+      setData: vi.fn(),
+      getData: vi.fn(() => '1'),
+    }
+    fireEvent.dragStart(pptxRow1, { dataTransfer: pptxDt })
+    fireEvent.dragOver(pptxRow0, { dataTransfer: pptxDt })
+    expect(pptxRow0.className).toContain('border-accent')
+    fireEvent.drop(pptxRow0, { dataTransfer: pptxDt })
+    fireEvent.dragEnd(pptxRow1)
+    expect(screen.getByRole('button', { name: 'Move Deck_10.pptx up' })).toBeDisabled()
+  })
 })

@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { zipSync } from 'fflate'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
@@ -39,7 +40,24 @@ import { MAX_RENDER_PAGES } from '@/lib/limits'
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 
-function binaryResponse(filename: string, contentType: string) {
+beforeAll(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+    configurable: true,
+    value: function showModal(this: HTMLDialogElement) {
+      this.open = true
+    },
+  })
+  Object.defineProperty(HTMLDialogElement.prototype, 'close', {
+    configurable: true,
+    value: function close(this: HTMLDialogElement) {
+      if (!this.open) return
+      this.open = false
+      this.dispatchEvent(new Event('close'))
+    },
+  })
+})
+
+function binaryResponse(filename: string, contentType: string, payload: BlobPart = 'bytes') {
   return {
     ok: true,
     status: 200,
@@ -52,8 +70,15 @@ function binaryResponse(filename: string, contentType: string) {
       },
     },
     json: async () => ({}),
-    blob: async () => new Blob(['bytes'], { type: contentType }),
+    blob: async () => new Blob([payload], { type: contentType }),
   }
+}
+
+function zipResponse(filename: string, entries: Record<string, Uint8Array>) {
+  const zipBytes = zipSync(entries)
+  const copy = new Uint8Array(zipBytes.byteLength)
+  copy.set(zipBytes)
+  return binaryResponse(filename, 'application/zip', copy)
 }
 
 function dropFile(file: File) {
@@ -62,16 +87,24 @@ function dropFile(file: File) {
 }
 
 describe('OfficeToImagesPage routes', () => {
+  let urlSeq = 0
+
   beforeEach(() => {
     vi.clearAllMocks()
+    urlSeq = 0
     mocks.pathname = '/docx-to-images'
     mocks.takeFile.mockResolvedValue(null)
-    URL.createObjectURL = vi.fn(() => 'blob:office-images')
+    URL.createObjectURL = vi.fn(() => `blob:office-images-${++urlSeq}`)
     URL.revokeObjectURL = vi.fn()
   })
 
-  it('renders Word page copy, submits to docx-to-images with pages FormData, and resets cleanly', async () => {
-    mocks.submitJob.mockResolvedValue(binaryResponse('images_report.zip', 'application/zip'))
+  it('renders PNG/JPG/WebP without JPEG or Extract Images, submits WebP + quality FormData, renders ImageResultGallery, and resets cleanly', async () => {
+    mocks.submitJob.mockResolvedValue(
+      zipResponse('images_report.zip', {
+        'page_1.webp': new Uint8Array([82, 73, 70, 70, 1, 2, 3]),
+        'page_2.webp': new Uint8Array([82, 73, 70, 70, 4, 5, 6]),
+      }),
+    )
     const file = new File(['docx-bytes'], 'report.docx', { type: DOCX_MIME })
 
     render(<DocxToImagesPage />)
@@ -85,13 +118,28 @@ describe('OfficeToImagesPage routes', () => {
       screen.getByText(new RegExp(`Renders up to ${MAX_RENDER_PAGES} pages per job\\.`)),
     ).toBeInTheDocument()
     expect(
-      screen.getByText('Medium: balanced size and quality. Recommended for documents.'),
+      screen.getByText('Medium: Balanced size and quality. Recommended for documents.'),
     ).toBeInTheDocument()
     expect(screen.getByTestId('docx-preview')).toHaveTextContent(
-      'Output is a ZIP of PNG images at 150 DPI.',
+      'Converted pages open in an in-browser gallery and ZIP archive (PNG at 150 DPI).',
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'JPG' }))
+    // PNG/JPG/WebP present, no duplicate JPEG, no Extract Images mode on Office routes
+    expect(screen.getByRole('button', { name: 'PNG' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'JPG' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'WebP' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'JPEG' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Extract Images' })).not.toBeInTheDocument()
+
+    // Quality slider hidden for PNG, shown for WebP with presets
+    expect(screen.queryByLabelText('Image quality')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'WebP' }))
+    expect(screen.getByLabelText('Image quality')).toHaveValue('85')
+    fireEvent.click(screen.getByRole('button', { name: 'Normal (75)' }))
+    expect(screen.getByLabelText('Image quality')).toHaveValue('75')
+    fireEvent.click(screen.getByRole('button', { name: 'High (90)' }))
+    expect(screen.getByLabelText('Image quality')).toHaveValue('90')
+
     fireEvent.click(screen.getByRole('button', { name: '200' }))
     fireEvent.change(pagesInput, { target: { value: ' 1-2, 4 ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Convert to Images' }))
@@ -100,12 +148,19 @@ describe('OfficeToImagesPage routes', () => {
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
     expect(endpoint).toBe('/api/v1/office/docx-to-images')
     expect((form as FormData).get('file')).toBe(file)
-    expect((form as FormData).get('format')).toBe('jpg')
+    expect((form as FormData).get('format')).toBe('webp')
+    expect((form as FormData).get('quality')).toBe('90')
     expect((form as FormData).get('dpi')).toBe('200')
     expect((form as FormData).get('pages')).toBe('1-2, 4')
 
+    expect(await screen.findByTestId('image-result-gallery')).toBeInTheDocument()
+    expect(screen.getByText('Converted pages (2 pages)')).toBeInTheDocument()
+    expect(screen.getByText('page_1.webp')).toBeInTheDocument()
+    expect(screen.getByText('page_2.webp')).toBeInTheDocument()
     expect(
-      await screen.findByText('Your ZIP archive containing page images is ready.'),
+      screen.getByText(
+        'Preview and download individual page images above, or download the full ZIP archive.',
+      ),
     ).toBeInTheDocument()
     expect(screen.getByText('Download ZIP')).toBeInTheDocument()
 
@@ -117,7 +172,7 @@ describe('OfficeToImagesPage routes', () => {
     expect(await screen.findByLabelText('Pages to render')).toHaveValue('all')
   })
 
-  it('renders PowerPoint slide copy, falls back blank pages to all, and handles single-image downloads', async () => {
+  it('renders PowerPoint slide copy, supports JPG quality, falls back blank pages to all, and handles single-image downloads', async () => {
     mocks.pathname = '/pptx-to-images'
     mocks.submitJob.mockResolvedValue(binaryResponse('slide_1.png', 'image/png'))
     const file = new File(['pptx-bytes'], 'deck.pptx', { type: PPTX_MIME })
@@ -134,11 +189,11 @@ describe('OfficeToImagesPage routes', () => {
       screen.getByText(new RegExp(`Renders up to ${MAX_RENDER_PAGES} slides per job\\.`)),
     ).toBeInTheDocument()
     expect(
-      screen.getByText('Medium: balanced size and quality. Recommended for slides.'),
+      screen.getByText('Medium: Balanced size and quality. Recommended for slides.'),
     ).toBeInTheDocument()
     expect(
       screen.getByText(
-        'Slide decks cannot be previewed in the browser. Output is a ZIP of PNG images at 150 DPI.',
+        'Slide decks cannot be previewed before conversion. Output is PNG · 150 DPI in an in-browser gallery and ZIP archive.',
       ),
     ).toBeInTheDocument()
 
@@ -151,6 +206,7 @@ describe('OfficeToImagesPage routes', () => {
     expect(endpoint).toBe('/api/v1/office/pptx-to-images')
     expect((form as FormData).get('file')).toBe(file)
     expect((form as FormData).get('format')).toBe('png')
+    expect((form as FormData).get('quality')).toBe('85')
     expect((form as FormData).get('dpi')).toBe('150')
     expect((form as FormData).get('pages')).toBe('all')
 

@@ -20,12 +20,12 @@ export default function MergeDocxPage() {
       submitItemLabel="Word Document"
       submitHint="Add at least one more file to enable merging."
       dropzoneText="Drop your Word files here (DOCX)"
-      dropzoneHint="Add two or more .docx files. Arrange the order, then merge."
+      dropzoneHint="Add two or more .docx files. Drag to reorder, sort A–Z, or use arrows, then merge."
       busyMessage="Merging documents..."
       doneTitle="Word Documents Merged!"
       doneBody="Your combined DOCX file is ready. Click below to download."
       downloadLabel="Download DOCX"
-      settingsText="Top entry merges first. Use the arrows to reorder before merging."
+      settingsText="Top entry merges first. Drag rows, use Sort A-Z / Z-A, or use the arrows to reorder before merging."
       renderItemPreview={(file) => (
         <DocxPreview
           source={file}

@@ -2,8 +2,11 @@
 
 import type { ReactNode } from 'react'
 import { useCallback, useMemo, useState } from 'react'
+import { GripVertical } from 'lucide-react'
+import OrderedListToolbar, { compareFileNames } from '@/components/tool/OrderedListToolbar'
 import ReorderControls from '@/components/tool/ReorderControls'
 import ToolShell from '@/components/tool/ToolShell'
+import { useDragReorder } from '@/hooks/useDragReorder'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useOrderedList } from '@/hooks/useOrderedList'
 import { buildMultiFileFormData, submitJob } from '@/lib/api'
@@ -55,12 +58,15 @@ export default function OfficeMergePage({
     entries: fileEntries,
     items: files,
     append: appendFiles,
+    move: moveFile,
     moveUp: moveFileUp,
     moveDown: moveFileDown,
+    sortBy: sortFilesBy,
     remove: removeFile,
     reset: resetFiles,
   } = useOrderedList<File>()
   const [formError, setFormError] = useState<string | null>(null)
+  const { dragIndex, dragOverIndex, getItemProps } = useDragReorder(moveFile)
 
   const accept = useMemo(() => ({ [mimeType]: [extension] }), [mimeType, extension])
 
@@ -68,6 +74,14 @@ export default function OfficeMergePage({
     (selectedFiles: File[]) => submitJob(endpoint, buildMultiFileFormData(selectedFiles)),
     [endpoint],
   )
+
+  const handleSortAsc = useCallback(() => {
+    sortFilesBy((a, b) => compareFileNames(a.name, b.name))
+  }, [sortFilesBy])
+
+  const handleSortDesc = useCallback(() => {
+    sortFilesBy((a, b) => compareFileNames(b.name, a.name))
+  }, [sortFilesBy])
 
   const job = useFileJob<File[]>(submitter)
   const canMerge = files.length >= 2
@@ -118,9 +132,32 @@ export default function OfficeMergePage({
         aside: `${files.length} file${files.length === 1 ? '' : 's'}`,
         children: (
           <div className="flex flex-col gap-2 min-w-0">
+            <OrderedListToolbar
+              count={fileEntries.length}
+              onSortAsc={handleSortAsc}
+              onSortDesc={handleSortDesc}
+            />
             {fileEntries.map(({ key, item: file }, index) => {
+              const isDragging = dragIndex === index
+              const isDragTarget = dragOverIndex === index
+              const dragClasses = `${
+                isDragTarget
+                  ? 'border-accent ring-2 ring-accent/25'
+                  : 'border-border hover:bg-surface-2/40'
+              } ${isDragging ? 'opacity-60 cursor-grabbing' : 'cursor-grab'}`
+
               const rowContent = (
                 <>
+                  <span
+                    aria-hidden="true"
+                    className={`shrink-0 transition-colors ${
+                      isDragTarget || isDragging
+                        ? 'text-accent cursor-grabbing'
+                        : 'text-muted/70 cursor-grab'
+                    }`}
+                  >
+                    <GripVertical className="h-4 w-4" aria-hidden="true" />
+                  </span>
                   <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-accent/10 text-accent-text text-xs font-bold tabular-nums">
                     {index + 1}
                   </span>
@@ -151,7 +188,9 @@ export default function OfficeMergePage({
                 return (
                   <div
                     key={key}
-                    className="flex flex-col gap-2.5 min-w-0 rounded-lg border border-border bg-background p-2.5"
+                    {...getItemProps(index)}
+                    data-testid={`office-merge-row-${index}`}
+                    className={`flex flex-col gap-2.5 min-w-0 rounded-lg border bg-background p-2.5 transition-colors select-none ${dragClasses}`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">{rowContent}</div>
                     {renderItemPreview(file)}
@@ -162,7 +201,9 @@ export default function OfficeMergePage({
               return (
                 <div
                   key={key}
-                  className="flex items-center gap-2.5 min-w-0 rounded-lg border border-border bg-background p-2.5"
+                  {...getItemProps(index)}
+                  data-testid={`office-merge-row-${index}`}
+                  className={`flex items-center gap-2.5 min-w-0 rounded-lg border bg-background p-2.5 transition-colors select-none ${dragClasses}`}
                 >
                   {rowContent}
                 </div>

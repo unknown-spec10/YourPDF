@@ -13,17 +13,17 @@ export default function PptxToImagesPage() {
       extension=".pptx"
       icon={<Presentation className="h-5 w-5" />}
       title="PPT to Images"
-      subtitle="Convert PowerPoint slides (.pptx) into individual PNG or JPG images."
+      subtitle="Convert PowerPoint slides (.pptx) into individual PNG, JPG, or WebP images."
       dropzoneText="Drop your PowerPoint presentation (.pptx) here"
-      dropzoneHint="Each slide renders to an image and downloads as a ZIP archive."
+      dropzoneHint="Each slide renders to PNG, JPG, or WebP with an in-browser thumbnail gallery and ZIP download."
       busyMessage="Rasterizing PowerPoint slides..."
-      zipDoneBody="Your ZIP archive containing slide images is ready."
-      previewTitle="Selected presentation"
+      zipDoneBody="Preview and download individual slide images above, or download the full ZIP archive."
+      previewTitle="02 — Source preview"
       fileTypeLabel="Presentation"
       unitLabel="Slides"
       unitPluralLower="slides"
       mediumDpiTarget="slides"
-      fallbackPreviewCaption="Slide decks cannot be previewed in the browser."
+      fallbackPreviewCaption="Slide decks cannot be previewed before conversion."
     />
   )
 }

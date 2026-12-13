@@ -78,6 +78,12 @@ describe('PDF to Word scan cleanup', () => {
     ).not.toBeInTheDocument()
 
     await screen.findByText('scan.pdf')
+    expect(
+      screen.queryByText(/no in-browser preview/i),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/editable Word text preview appears after conversion/i),
+    ).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Convert to Word' }))
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())

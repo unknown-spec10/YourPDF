@@ -88,6 +88,7 @@ def _office_to_images_task(
     *,
     original_filename: str | None,
     pages: str,
+    quality: int = 85,
     budget_unit: str,
     single_prefix: str,
     archive_prefix: str,
@@ -117,6 +118,7 @@ def _office_to_images_task(
             single_prefix=single_prefix,
             archive_prefix=archive_prefix,
             entry_prefix=entry_prefix,
+            quality=quality,
         )
     except DomainError:
         raise
@@ -133,6 +135,7 @@ def docx_to_images_task(
     dpi: int,
     original_filename: str | None = None,
     pages: str = "all",
+    quality: int = 85,
 ) -> FileArtifact:
     """Convert DOCX to PDF first, rasterize pages, return single image or ZIP FileArtifact."""
     return _office_to_images_task(
@@ -141,11 +144,15 @@ def docx_to_images_task(
         dpi,
         original_filename=original_filename,
         pages=pages,
+        quality=quality,
         budget_unit="pages",
         single_prefix="image",
         archive_prefix="images",
         entry_prefix="page",
-        start_log=f"Starting DOCX to image task. Format: {img_format}, DPI: {dpi}, Pages: {pages}",
+        start_log=(
+            f"Starting DOCX to image task. Format: {img_format}, DPI: {dpi}, "
+            f"Pages: {pages}, Quality: {quality}"
+        ),
         failure_label="DOCX to Image",
     )
 
@@ -192,6 +199,7 @@ def pptx_to_images_task(
     dpi: int,
     original_filename: str | None = None,
     pages: str = "all",
+    quality: int = 85,
 ) -> FileArtifact:
     """Convert PPTX to PDF first, rasterize slides, return single image or ZIP FileArtifact."""
     return _office_to_images_task(
@@ -200,11 +208,15 @@ def pptx_to_images_task(
         dpi,
         original_filename=original_filename,
         pages=pages,
+        quality=quality,
         budget_unit="slides",
         single_prefix="slide",
         archive_prefix="slides",
         entry_prefix="slide",
-        start_log=f"Starting PPTX to images task for {file_path}. Pages: {pages}",
+        start_log=(
+            f"Starting PPTX to images task for {file_path}. Format: {img_format}, "
+            f"Pages: {pages}, Quality: {quality}"
+        ),
         failure_label="PPTX to images",
     )
 

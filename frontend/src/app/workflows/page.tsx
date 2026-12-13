@@ -35,6 +35,7 @@ import { useBatchJob, type BatchItem } from '@/hooks/useBatchJob'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useJobFocus } from '@/hooks/useJobFocus'
 import { submitJob } from '@/lib/api'
+import { COMPRESSION_PRESETS } from '@/lib/compressionPresets'
 import { handoffResultFile } from '@/lib/chainHandoff'
 import { buildEditedFileName, sanitizeFileStem } from '@/lib/filenames'
 import { takeFile } from '@/lib/handoff'
@@ -217,7 +218,7 @@ function StepOptions({
             onChange={(event) => onChange('__compress_mode', event.target.value)}
             className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
           >
-            <option value="level">Quality preset</option>
+            <option value="level">Preset</option>
             <option value="target">Target size</option>
           </select>
         </label>
@@ -242,9 +243,11 @@ function StepOptions({
               onChange={(event) => onChange('level', event.target.value)}
               className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
             >
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
+              {COMPRESSION_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.pdfLevel}>
+                  {preset.workflowLabel}
+                </option>
+              ))}
             </select>
           </label>
         )}

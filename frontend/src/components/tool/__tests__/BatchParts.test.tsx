@@ -94,4 +94,52 @@ describe('BatchItemRow unlock handoff', () => {
     )
     expect(screen.queryByRole('button', { name: /Unlock PDF/i })).toBeNull()
   })
+
+  it('shows an inline confirmation strip when undownloaded finished items remain', () => {
+    const onUnlock = vi.fn()
+    render(
+      <ul>
+        <BatchItemRow
+          item={baseErrorItem}
+          route="/compress"
+          undownloadedDoneCount={2}
+          onRemove={vi.fn()}
+          onUnlock={onUnlock}
+        />
+      </ul>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Unlock PDF/i }))
+    expect(onUnlock).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(/2 finished files have not been downloaded yet\. Leave this queue to unlock\?/i),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
+    expect(screen.queryByRole('button', { name: 'Open Unlock PDF' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Unlock PDF/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open Unlock PDF' }))
+    expect(onUnlock).toHaveBeenCalledWith(baseErrorItem)
+  })
+
+  it('notifies onDownload when clicking an individual done item download link', () => {
+    const onDownload = vi.fn()
+    const doneItem: BatchItem = {
+      id: 'done-1',
+      file: lockedFile,
+      status: 'done',
+      downloadUrl: 'blob:done-1',
+      downloadName: 'compressed_locked.pdf',
+      resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+    }
+    render(
+      <ul>
+        <BatchItemRow item={doneItem} route="/compress" onDownload={onDownload} onRemove={vi.fn()} />
+      </ul>,
+    )
+
+    fireEvent.click(screen.getByRole('link', { name: /Download compressed_locked\.pdf/i }))
+    expect(onDownload).toHaveBeenCalledWith('done-1')
+  })
 })

@@ -100,8 +100,8 @@ export default function RootLayout({
         <RefreshOnHistoryNavigation />
         {/* Floating Ambient Mesh */}
         <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden opacity-60 select-none dark:opacity-40">
-          <div className="absolute top-[-10%] left-[8%] h-[42rem] w-[42rem] rounded-full bg-accent/[0.07] blur-[140px] animate-orb-1" />
-          <div className="absolute right-[-8%] bottom-[-15%] h-[46rem] w-[46rem] rounded-full bg-accent/[0.05] blur-[150px] animate-orb-2" />
+          <div className="absolute top-[calc(-10%_-_10rem)] left-[calc(8%_-_10rem)] h-[62rem] w-[62rem] rounded-full animate-orb-1" />
+          <div className="absolute right-[calc(-8%_-_11rem)] bottom-[calc(-15%_-_11rem)] h-[68rem] w-[68rem] rounded-full animate-orb-2" />
         </div>
         <Navbar />
         {/* Swap the SSR'd (dark) lockup to the saved light asset before first paint;

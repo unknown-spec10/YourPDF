@@ -22,17 +22,42 @@ from app.validation import (
 router = APIRouter()
 
 
-@router.post("/office/merge-docx")
-def merge_docx(files: list[UploadFile] = File(...)):
+def _validate_single_office_upload(file: UploadFile, extension: str, format_label: str) -> None:
+    validate_file_size(file)
+    validate_extension(file.filename, (extension,), f"Only {format_label} files are supported.")
+
+
+def _validate_image_options(img_format: str, dpi: int) -> None:
+    if img_format.lower() not in ("png", "jpg", "jpeg"):
+        raise HTTPException(
+            status_code=400, detail="Invalid format preference. Choose PNG, JPG, or JPEG."
+        )
+    validate_dpi(dpi)
+
+
+def _validate_merge_counts_and_sizes(files: list, label: str) -> None:
     if len(files) < 2:
-        raise HTTPException(status_code=400, detail="At least 2 Word files are required to merge.")
+        raise HTTPException(
+            status_code=400, detail=f"At least 2 {label} files are required to merge."
+        )
     for file in files:
         validate_file_size(file)
-    validate_total_size(files)
+
+
+def _validate_merge_extensions(files: list, extension: str, format_label: str) -> None:
     for file in files:
         validate_extension(
-            file.filename, (".docx",), f"File {file.filename} is not a valid DOCX document."
+            file.filename,
+            (extension,),
+            f"File {file.filename} is not a valid {format_label} document.",
         )
+
+
+@router.post("/office/merge-docx")
+def merge_docx(files: list[UploadFile] = File(...)):
+    _validate_merge_counts_and_sizes(files, "Word")
+    validate_total_size(files)
+    _validate_merge_extensions(files, ".docx", "DOCX")
     for file in files:
         validate_office_content(file, "docx")
 
@@ -48,15 +73,10 @@ def docx_to_images(
     dpi: int = Form(150),
     pages: str = Form("all"),
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".docx",), "Only DOCX files are supported.")
+    _validate_single_office_upload(file, ".docx", "DOCX")
     validate_office_content(file, "docx")
-    if format.lower() not in ["png", "jpg", "jpeg"]:
-        raise HTTPException(
-            status_code=400, detail="Invalid format preference. Choose PNG, JPG, or JPEG."
-        )
+    _validate_image_options(format, dpi)
 
-    validate_dpi(dpi)
     relative_path = save_upload_file(file, ".docx")
 
     return file_response(
@@ -68,8 +88,7 @@ def docx_to_images(
 
 @router.post("/office/pptx-to-pdf")
 def pptx_to_pdf(file: UploadFile = File(...)):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pptx",), "Only PPTX files are supported.")
+    _validate_single_office_upload(file, ".pptx", "PPTX")
     validate_office_content(file, "pptx")
 
     relative_path = save_upload_file(file, ".pptx")
@@ -84,15 +103,10 @@ def pptx_to_images(
     dpi: int = Form(150),
     pages: str = Form("all"),
 ):
-    validate_file_size(file)
-    validate_extension(file.filename, (".pptx",), "Only PPTX files are supported.")
+    _validate_single_office_upload(file, ".pptx", "PPTX")
     validate_office_content(file, "pptx")
-    if format.lower() not in ["png", "jpg", "jpeg"]:
-        raise HTTPException(
-            status_code=400, detail="Invalid format preference. Choose PNG, JPG, or JPEG."
-        )
+    _validate_image_options(format, dpi)
 
-    validate_dpi(dpi)
     relative_path = save_upload_file(file, ".pptx")
 
     return file_response(
@@ -104,17 +118,9 @@ def pptx_to_images(
 
 @router.post("/office/merge-pptx")
 def merge_pptx(files: list[UploadFile] = File(...)):
-    if len(files) < 2:
-        raise HTTPException(
-            status_code=400, detail="At least 2 PowerPoint files are required to merge."
-        )
-    for file in files:
-        validate_file_size(file)
+    _validate_merge_counts_and_sizes(files, "PowerPoint")
     validate_total_size(files)
-    for file in files:
-        validate_extension(
-            file.filename, (".pptx",), f"File {file.filename} is not a valid PPTX document."
-        )
+    _validate_merge_extensions(files, ".pptx", "PPTX")
     for file in files:
         validate_office_content(file, "pptx")
 

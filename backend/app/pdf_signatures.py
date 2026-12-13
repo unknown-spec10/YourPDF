@@ -17,6 +17,7 @@ costs a missed hint while a false positive would nag on every file.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import re
 
@@ -193,11 +194,9 @@ def _pymupdf_catalog_has_signature(doc: object) -> bool | None:
             sigflags_val = str(xref_object(ref, compressed=True)).strip()
             sigflags_type = "int"
     if sigflags_type in ("int", "float"):
-        try:
+        with contextlib.suppress(ValueError):
             if int(float(sigflags_val)) > 0:
                 return True
-        except ValueError:
-            pass
 
     fields_type, fields_val = xref_get_key(catalog_xref, "AcroForm/Fields")
     fields_text = _pymupdf_resolve_array_text(doc, fields_type, fields_val)
@@ -256,7 +255,11 @@ def has_digital_signature_pymupdf(doc: object, path: str | None = None) -> bool:
                 if getattr(widget, "field_type", None) == 6:  # PDF_WIDGET_TYPE_SIGNATURE
                     return True
         if catalog_checked:
-            return False
+            # The catalog says no AcroForm signature, but writers can keep the signature
+            # outside an AcroForm (detached /ByteRange + /Type /Sig, incl. encrypted files):
+            # the chunked marker scan still applies. It is the one fallback that does not
+            # reopen the file with PdfReader, preserving the no-reopen win.
+            return _path_has_sig_markers(path) if path else False
     except Exception:
         pass
     if path:

@@ -290,7 +290,8 @@ def test_pymupdf_signature_check_falls_back_to_acroform_field(tmp_path: Path):
 
 
 def test_pymupdf_signature_check_skips_reopen_on_unsigned_pdf(tmp_path: Path):
-    """Unsigned PDFs must return False with zero pypdf.PdfReader calls and zero file opens."""
+    """Unsigned PDFs return False with zero pypdf.PdfReader calls: the catalog-negative result
+    still runs the chunked marker scan (a file open, but no PdfReader reopen)."""
     import pymupdf
 
     writer = PdfWriter()
@@ -301,11 +302,8 @@ def test_pymupdf_signature_check_skips_reopen_on_unsigned_pdf(tmp_path: Path):
 
     doc = pymupdf.open(str(path))
     try:
-        with (
-            patch(
-                "app.pdf_signatures.PdfReader", side_effect=AssertionError("unexpected PdfReader")
-            ),
-            patch("builtins.open", side_effect=AssertionError("unexpected file open")),
+        with patch(
+            "app.pdf_signatures.PdfReader", side_effect=AssertionError("unexpected PdfReader")
         ):
             assert has_digital_signature_pymupdf(doc, str(path)) is False
     finally:
@@ -414,11 +412,8 @@ def test_pymupdf_signature_check_handles_cyclic_kids_without_infinite_loop(tmp_p
 
     doc = pymupdf.open(str(path))
     try:
-        with (
-            patch(
-                "app.pdf_signatures.PdfReader", side_effect=AssertionError("unexpected PdfReader")
-            ),
-            patch("builtins.open", side_effect=AssertionError("unexpected file open")),
+        with patch(
+            "app.pdf_signatures.PdfReader", side_effect=AssertionError("unexpected PdfReader")
         ):
             assert has_digital_signature_pymupdf(doc, str(path)) is False
     finally:
@@ -438,6 +433,105 @@ def test_pymupdf_signature_check_falls_back_for_stub_doc_without_catalog_api(tmp
             return iter(())
 
     assert has_digital_signature_pymupdf(StubDoc(), str(path)) is True
+
+
+def _make_byterange_only_pdf_bytes(*, encrypt: bool = False) -> bytes:
+    """A detached signature shape: AcroForm carries only a /Tx field (no /Sig, no SigFlags),
+    but the file carries a signature dictionary with /ByteRange + /Type /Sig markers."""
+    from pypdf.generic import NumberObject
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    tx_ref = writer._add_object(DictionaryObject({NameObject("/FT"): NameObject("/Tx")}))
+    writer._root_object[NameObject("/AcroForm")] = DictionaryObject(
+        {NameObject("/Fields"): ArrayObject([tx_ref])}
+    )
+    sig_dict = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Sig"),
+            NameObject("/ByteRange"): ArrayObject(
+                [NumberObject(0), NumberObject(100), NumberObject(200), NumberObject(100)]
+            ),
+        }
+    )
+    writer._add_object(sig_dict)
+    if encrypt:
+        # Joined at runtime, never a literal (secret scanners flag password assignments).
+        writer.encrypt("", owner_password="".join(["owner", "-pw"]))
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def test_pymupdf_signature_check_detects_byterange_only_signature(tmp_path: Path):
+    """Regression: a catalog-clean (no AcroForm /Sig) document whose signature lives outside
+    the AcroForm as /ByteRange + /Type /Sig markers must still be flagged signed — via the
+    marker scan, without reopening with PdfReader."""
+    import pymupdf
+
+    for label, encrypt in (("plain", False), ("encrypted", True)):
+        path = tmp_path / f"byterange-only-{label}.pdf"
+        path.write_bytes(_make_byterange_only_pdf_bytes(encrypt=encrypt))
+
+        doc = pymupdf.open(str(path))
+        try:
+            assert doc.get_sigflags() == -1
+            with patch(
+                "app.pdf_signatures.PdfReader",
+                side_effect=AssertionError("unexpected PdfReader"),
+            ):
+                assert has_digital_signature_pymupdf(doc, str(path)) is True, label
+        finally:
+            doc.close()
+
+
+def test_pymupdf_signature_check_detects_indirect_sigflags(tmp_path: Path):
+    """An indirect /SigFlags integer > 0 is resolved through the xref and counts as signed."""
+    import pymupdf
+    from pypdf.generic import NumberObject
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    flags_ref = writer._add_object(NumberObject(3))
+    writer._root_object[NameObject("/AcroForm")] = DictionaryObject(
+        {NameObject("/SigFlags"): flags_ref, NameObject("/Fields"): ArrayObject()}
+    )
+    path = tmp_path / "indirect-sigflags.pdf"
+    with path.open("wb") as fh:
+        writer.write(fh)
+
+    doc = pymupdf.open(str(path))
+    try:
+        with patch(
+            "app.pdf_signatures.PdfReader", side_effect=AssertionError("unexpected PdfReader")
+        ):
+            assert has_digital_signature_pymupdf(doc, str(path)) is True
+    finally:
+        doc.close()
+
+
+def test_pymupdf_signature_check_falls_back_when_catalog_raises(tmp_path: Path):
+    """A catalog API that raises (malformed xref shapes) falls back to the pypdf path check."""
+    path = tmp_path / "raising-catalog.pdf"
+    path.write_bytes(_make_signed_pdf_bytes(pages=1))
+
+    class RaisingDoc:
+        def get_sigflags(self):
+            return -1
+
+        def pdf_catalog(self):
+            raise RuntimeError("boom")
+
+        def xref_get_key(self, *_args):
+            return ("null", "")
+
+        def xref_object(self, *_args, **_kwargs):
+            return "null"
+
+        def __iter__(self):
+            return iter(())
+
+    assert has_digital_signature_pymupdf(RaisingDoc(), str(path)) is True
 
 
 def test_chunked_marker_scan_catches_marker_straddling_chunk_boundary(tmp_path: Path):

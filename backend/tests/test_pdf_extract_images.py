@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import zipfile
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -422,6 +423,124 @@ def test_extract_engine_rejects_oversized_image_dimension_before_decode(
             }
         )
     assert str(MAX_IMAGE_DIMENSION) in str(exc_info.value)
+
+
+def _build_flatedecode_image_pdf(
+    path: Path,
+    *,
+    width: int,
+    height: int,
+    indirect_dims: bool = False,
+) -> Path:
+    """Create a 1-page PDF with selectable text and a compressed /DeviceGray Image XObject."""
+    compressed = zlib.compress(bytes(width * height), level=9)
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=400)
+    page.insert_text((50, 100), "Hello world")
+
+    if indirect_dims:
+        w_xref = doc.get_new_xref()
+        doc.update_object(w_xref, str(width))
+        h_xref = doc.get_new_xref()
+        doc.update_object(h_xref, str(height))
+        width_entry = f"{w_xref} 0 R"
+        height_entry = f"{h_xref} 0 R"
+    else:
+        width_entry = str(width)
+        height_entry = str(height)
+
+    img_xref = doc.get_new_xref()
+    doc.update_object(
+        img_xref,
+        f"<< /Type /XObject /Subtype /Image /Width {width_entry} /Height {height_entry} "
+        "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode >>",
+    )
+    doc.update_stream(img_xref, compressed, compress=False)
+
+    res_type, res_val = doc.xref_get_key(page.xref, "Resources")
+    if res_type == "xref":
+        res_xref = int(res_val.split()[0])
+        doc.xref_set_key(res_xref, "XObject/Im0", f"{img_xref} 0 R")
+    else:
+        doc.xref_set_key(page.xref, "Resources/XObject/Im0", f"{img_xref} 0 R")
+    content_xref = doc.get_new_xref()
+    doc.update_object(content_xref, "<< >>")
+    doc.update_stream(content_xref, b"q 100 0 0 100 50 150 cm /Im0 Do Q\n")
+    existing_contents = page.get_contents()
+    refs = " ".join(f"{xref} 0 R" for xref in [*existing_contents, content_xref])
+    doc.xref_set_key(page.xref, "Contents", f"[{refs}]")
+
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def test_extract_engine_rejects_oversized_flatedecode_before_extract_image(
+    tmp_path: Path, monkeypatch
+):
+    pdf_path = _build_flatedecode_image_pdf(
+        tmp_path / "bomb.pdf", width=9000, height=9000, indirect_dims=False
+    )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    extract_calls = 0
+
+    def fail_if_called(self, xref):
+        nonlocal extract_calls
+        extract_calls += 1
+        raise AssertionError("doc.extract_image must not run for oversized XObjects")
+
+    monkeypatch.setattr(pymupdf.Document, "extract_image", fail_if_called)
+
+    with pytest.raises(InvalidRequest) as exc_info:
+        extract_engine(
+            {
+                "input_path": str(pdf_path),
+                "output_dir": str(out_dir),
+                "format": "png",
+                "quality": 85,
+                "pages": "all",
+                "max_pages": 300,
+                "max_images": 200,
+            }
+        )
+    assert str(MAX_IMAGE_DIMENSION) in str(exc_info.value)
+    assert extract_calls == 0
+
+
+def test_extract_engine_rejects_indirect_oversized_dimensions_before_extract_image(
+    tmp_path: Path, monkeypatch
+):
+    pdf_path = _build_flatedecode_image_pdf(
+        tmp_path / "indirect_bomb.pdf", width=9000, height=100, indirect_dims=True
+    )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    extract_calls = 0
+
+    def fail_if_called(self, xref):
+        nonlocal extract_calls
+        extract_calls += 1
+        raise AssertionError("doc.extract_image must not run for indirect oversized XObjects")
+
+    monkeypatch.setattr(pymupdf.Document, "extract_image", fail_if_called)
+
+    with pytest.raises(InvalidRequest) as exc_info:
+        extract_engine(
+            {
+                "input_path": str(pdf_path),
+                "output_dir": str(out_dir),
+                "format": "png",
+                "quality": 85,
+                "pages": "all",
+                "max_pages": 300,
+                "max_images": 200,
+            }
+        )
+    assert str(MAX_IMAGE_DIMENSION) in str(exc_info.value)
+    assert extract_calls == 0
 
 
 def test_extract_engine_rejects_encrypted_pdf(tmp_path: Path):

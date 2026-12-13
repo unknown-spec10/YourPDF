@@ -9,11 +9,11 @@ from pathlib import Path
 import pymupdf
 
 from app.errors import InvalidRequest
-from app.limits import validate_source_pages
+from app.limits import MAX_EXTRACTED_BYTES, MAX_EXTRACTED_IMAGES, validate_source_pages
 from app.tasks.pdf.encrypted import EncryptedPdf
 from app.tasks.pdf.legacy_fonts import has_legacy_indic_font
 from app.tasks.pdf.markdown import emit, margins, warnings
-from app.tasks.pdf.markdown.images import extract_page_images
+from app.tasks.pdf.markdown.images import ImageExtractionBudget, extract_page_images
 from app.tasks.pdf.markdown.model import (
     BBox,
     Conversion,
@@ -203,6 +203,7 @@ def _page_markdown(
     images_dir: Path,
     seen_xrefs: set[int],
     max_images: int,
+    image_budget: ImageExtractionBudget | None = None,
 ) -> tuple[str, list[str], bool]:
     warnings_for_page: list[str] = []
     image_links = []
@@ -216,6 +217,7 @@ def _page_markdown(
             images_dir,
             seen_xrefs,
             max_images,
+            budget=image_budget,
         )
         warnings_for_page.extend(image_warnings)
 
@@ -266,7 +268,8 @@ def convert(request: dict) -> Conversion:
     include_images = bool(request.get("include_images"))
     page_separators = bool(request.get("page_separators", True))
     max_pages = int(request.get("max_pages", 0) or 0)
-    max_images = int(request.get("max_images", 200) or 0)
+    max_images = int(request.get("max_images", MAX_EXTRACTED_IMAGES) or 0)
+    max_bytes = int(request.get("max_bytes", MAX_EXTRACTED_BYTES) or 0)
     raw_pages = str(request.get("pages", "all"))
 
     try:
@@ -285,7 +288,9 @@ def convert(request: dict) -> Conversion:
         pages = _parse_watermark_pages(raw_pages, doc.page_count)
         validate_source_pages(len(pages), limit=max_pages)
         if max_images <= 0:
-            max_images = 200
+            max_images = MAX_EXTRACTED_IMAGES
+        if max_bytes <= 0:
+            max_bytes = MAX_EXTRACTED_BYTES
 
         models: list[PageModel] = []
         emitted_warnings: list[str] = []
@@ -338,6 +343,7 @@ def convert(request: dict) -> Conversion:
 
         images_dir = output_dir / "images"
         seen_xrefs: set[int] = set()
+        image_budget = ImageExtractionBudget(max_bytes=max_bytes)
         images_truncated = False
         page_texts: list[str] = []
         plain_parts: list[str] = []
@@ -348,10 +354,13 @@ def convert(request: dict) -> Conversion:
                 page,
                 model,
                 median,
-                include_images=include_images,
+                include_images=include_images
+                and not images_truncated
+                and not image_budget.size_truncated,
                 images_dir=images_dir,
                 seen_xrefs=seen_xrefs,
                 max_images=max_images,
+                image_budget=image_budget,
             )
             page_texts.append(text)
             images_truncated = images_truncated or truncated
@@ -373,6 +382,8 @@ def convert(request: dict) -> Conversion:
             warnings.add(emitted_warnings, warnings.LEGACY_INDIC_FONT)
         if images_truncated:
             warnings.add(emitted_warnings, warnings.IMAGE_LIMIT)
+        if image_budget.size_truncated:
+            warnings.add(emitted_warnings, warnings.IMAGE_SIZE_LIMIT)
         if not markdown:
             warnings.add(emitted_warnings, warnings.NO_TEXT)
 
@@ -388,7 +399,7 @@ def convert(request: dict) -> Conversion:
             word_count=emit.word_count(plain_parts),
             scanned_pages=scanned_pages,
             warnings=emitted_warnings,
-            images_truncated=images_truncated,
+            images_truncated=images_truncated or image_budget.size_truncated,
             image_files=image_files,
         )
     finally:

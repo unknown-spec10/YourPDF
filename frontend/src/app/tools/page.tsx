@@ -1,7 +1,7 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
-import { useRouter } from 'next/navigation'
+import { Suspense, useMemo, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { stashFile } from '@/lib/handoff'
 import {
@@ -18,39 +18,49 @@ import {
   type ToolSuite,
 } from '@/lib/tools'
 import { Tab, TabList, TabPanel, Tabs } from '@/components/ui/Tabs'
-import { ArrowRight, File, Image as ImageIcon, Presentation, Search, X } from 'lucide-react'
+import { ArrowRight, File, FileUp, Image as ImageIcon, Presentation, Search, X } from 'lucide-react'
 
 type Category = 'all' | ToolSuite
 
 const CATEGORY_LABEL: Record<ToolCategory, string> = { pdf: 'PDF', image: 'image', office: 'Office' }
 
-function parseCategoryParam(value: string | null): ToolCategory | null {
+function parseCategoryParam(value: string | null): Category {
   const normalized = value?.trim().toLowerCase()
   if (normalized === 'pdf' || normalized === 'image' || normalized === 'office') {
     return normalized
   }
-  return null
+  return 'all'
 }
 
 const CATEGORIES: {
   id: Category
   label: string
+  count: number
   icon?: React.ComponentType<{ className?: string }>
 }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'pdf', label: 'PDF', icon: File },
-  { id: 'image', label: 'Image', icon: ImageIcon },
-  { id: 'office', label: 'Office', icon: Presentation },
+  { id: 'all', label: 'All', count: TOOLS.length },
+  { id: 'pdf', label: 'PDF', count: PDF_TOOLS.length, icon: File },
+  { id: 'image', label: 'Image', count: IMAGE_TOOLS.length, icon: ImageIcon },
+  { id: 'office', label: 'Office', count: OFFICE_TOOLS.length, icon: Presentation },
 ]
 
-export default function ToolsPage() {
-  const [activeCategory, setActiveCategory] = useState<Category>('pdf')
+interface ToolsCatalogContentProps {
+  activeCategory: Category
+  onCategoryChange: (next: Category) => void
+  onDropNavigate?: (href: string) => void
+}
+
+function ToolsCatalogContent({
+  activeCategory,
+  onCategoryChange,
+  onDropNavigate,
+}: ToolsCatalogContentProps) {
   const [query, setQuery] = useState('')
   const [dropTarget, setDropTarget] = useState<string | null>(null)
-  const router = useRouter()
 
   const trimmedQuery = query.trim()
   const isSearching = trimmedQuery.length > 0
+  const effectiveCategory: Category = isSearching ? 'all' : activeCategory
   const showSuiteBadge = isSearching || activeCategory === 'all'
 
   const activeSuiteTools = useMemo(() => {
@@ -71,33 +81,23 @@ export default function ToolsPage() {
     [isSearching, trimmedQuery, activeSuiteTools],
   )
 
-  // Homepage suite cards deep-link here (?category=image etc.): honor the
-  // param on mount and on back/forward navigation.
-  useEffect(() => {
-    const syncCategoryFromUrl = () => {
-      const category = parseCategoryParam(new URLSearchParams(window.location.search).get('category'))
-      if (category) {
-        setActiveCategory(category)
-      }
-    }
-    syncCategoryFromUrl()
-    window.addEventListener('popstate', syncCategoryFromUrl)
-    return () => window.removeEventListener('popstate', syncCategoryFromUrl)
-  }, [])
+  // Small suites (Image/Office ≤ 6 tools) render one flat grid; tone subheaders only
+  // earn their keep on the larger PDF/All listings.
+  const useFlatGrid = isSearching || displayedTools.length <= 6
 
   const groupedSections = useMemo(
-    () => (isSearching ? [] : groupToolsByTone(displayedTools)),
-    [isSearching, displayedTools],
+    () => (useFlatGrid ? [] : groupToolsByTone(displayedTools)),
+    [useFlatGrid, displayedTools],
   )
 
   const handleCategoryChange = (next: Category) => {
-    setActiveCategory(next)
     if (query) setQuery('')
+    onCategoryChange(next)
   }
 
   const renderToolCard = (tool: Tool) => {
     const Icon = tool.icon
-    const CardHeading = isSearching ? 'h2' : 'h3'
+    const CardHeading = useFlatGrid ? 'h2' : 'h3'
     return (
       <div key={tool.href}>
         <Link
@@ -119,11 +119,11 @@ export default function ToolsPage() {
             event.preventDefault()
             setDropTarget(null)
             await stashFile(tool.href, dropped)
-            router.push(tool.href)
+            onDropNavigate?.(tool.href)
           }}
           className={`group flex h-full flex-col rounded-2xl border bg-surface p-4 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--accent-signal)] hover:shadow-lg ${
             dropTarget === tool.href
-              ? 'border-[var(--accent-signal)] ring-2 ring-ring'
+              ? 'border-[var(--accent-signal)] bg-surface-2 ring-2 ring-ring'
               : 'border-border'
           }`}
         >
@@ -155,20 +155,32 @@ export default function ToolsPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-6 md:py-6">
-      {/* The page name lives in the navbar; keep one h1 for the document outline. */}
-      <h1 className="sr-only">Tools</h1>
+    <div className="mx-auto w-full max-w-6xl px-5 py-6 sm:px-6 md:py-6">
+      {/* Compact visible header with drag-and-drop file handoff tip */}
+      <div className="mb-5 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-baseline gap-2.5">
+          <h1 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">Tools</h1>
+          <span className="rounded-full border border-border bg-surface px-2.5 py-0.5 text-[11px] font-medium text-muted">
+            {TOOL_COUNT} tools
+          </span>
+        </div>
+
+        <p className="inline-flex w-fit items-center gap-2 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted">
+          <FileUp className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+          <span>Tip: Drop a file onto any tool card to jump straight in</span>
+        </p>
+      </div>
 
       {/* Filters, left-aligned: tabs + search share one row from md up */}
-      <Tabs value={activeCategory} onValueChange={handleCategoryChange}>
-        <div className="mb-7 flex flex-col gap-3 md:flex-row md:items-center">
+      <Tabs value={effectiveCategory} onValueChange={handleCategoryChange}>
+        <div className="mb-3.5 flex flex-col gap-3 md:flex-row md:items-center">
           <TabList
             className="flex flex-wrap gap-1 rounded-2xl border border-border bg-surface p-1 sm:w-fit sm:rounded-full"
             aria-label="Tool categories"
           >
             {CATEGORIES.map((cat) => {
               const Icon = cat.icon
-              const isActive = activeCategory === cat.id
+              const isActive = effectiveCategory === cat.id
               return (
                 <Tab
                   key={cat.id}
@@ -185,7 +197,10 @@ export default function ToolsPage() {
                   )}
                   <span className="relative flex items-center gap-1.5">
                     {Icon && <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
-                    {cat.label}
+                    <span>{cat.label}</span>{' '}
+                    <span className="text-[11px] font-normal text-muted">
+                      {cat.count}
+                    </span>
                   </span>
                 </Tab>
               )
@@ -216,63 +231,111 @@ export default function ToolsPage() {
         </div>
 
         {/* Catalog Grid or Grouped Task Sections */}
-        <TabPanel value={activeCategory} className="focus:outline-none">
-          {/* Live count announcement for screen readers. */}
-          <p className="sr-only" role="status" aria-live="polite">
+        <TabPanel value={effectiveCategory} className="focus:outline-none">
+          <p className="mb-5 text-[12px] text-muted" role="status" aria-live="polite">
             {isSearching
-              ? `${displayedTools.length} ${displayedTools.length === 1 ? 'tool' : 'tools'} matching “${trimmedQuery}” across all suites`
+              ? `Showing ${displayedTools.length} ${displayedTools.length === 1 ? 'tool' : 'tools'} matching “${trimmedQuery}” across all suites`
               : activeCategory === 'all'
-                ? `${displayedTools.length} tools across all suites`
-                : `${displayedTools.length} ${CATEGORY_LABEL[activeCategory]} ${displayedTools.length === 1 ? 'tool' : 'tools'}`}
+                ? `Showing ${displayedTools.length} tools across all suites`
+                : `Showing ${displayedTools.length} ${CATEGORY_LABEL[activeCategory]} ${displayedTools.length === 1 ? 'tool' : 'tools'}`}
           </p>
 
           <div key={isSearching ? 'search' : activeCategory} className="animate-panel-fade">
-              {displayedTools.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-border bg-surface px-6 py-16 text-center">
-                  <p className="text-[15px] font-semibold text-foreground">No tools found</p>
-                  <p className="mx-auto mt-1 max-w-sm text-sm text-muted">
-                    No tools match “{trimmedQuery}”. Try a different keyword or clear search to browse suites.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setQuery('')}
-                    className="mt-5 inline-flex h-10 items-center rounded-lg border border-border bg-background px-4 text-sm font-semibold text-foreground transition-colors hover:bg-surface-2 cursor-pointer"
+            {displayedTools.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-border bg-surface px-6 py-16 text-center">
+                <p className="text-[15px] font-semibold text-foreground">No tools found</p>
+                <p className="mx-auto mt-1 max-w-sm text-sm text-muted">
+                  No tools match “{trimmedQuery}”. Try a different keyword or clear search to browse suites.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  className="mt-5 inline-flex h-10 items-center rounded-lg border border-border bg-background px-4 text-sm font-semibold text-foreground transition-colors hover:bg-surface-2 cursor-pointer"
+                >
+                  Clear search
+                </button>
+              </div>
+            ) : useFlatGrid ? (
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {displayedTools.map((tool) => renderToolCard(tool))}
+              </div>
+            ) : (
+              <div className="space-y-7">
+                {groupedSections.map((section) => (
+                  <section
+                    key={section.tone}
+                    aria-labelledby={`tools-section-${section.tone}`}
                   >
-                    Clear search
-                  </button>
-                </div>
-              ) : isSearching ? (
-                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {displayedTools.map((tool) => renderToolCard(tool))}
-                </div>
-              ) : (
-                <div className="space-y-7">
-                  {groupedSections.map((section) => (
-                    <section
-                      key={section.tone}
-                      aria-labelledby={`tools-section-${section.tone}`}
-                    >
-                      <div className="mb-3 flex items-baseline gap-2">
-                        <h2
-                          id={`tools-section-${section.tone}`}
-                          className="text-[14px] font-semibold tracking-tight text-foreground"
-                        >
-                          {section.label}
-                        </h2>
-                        <span className="text-[12px] font-medium text-muted">
-                          {section.tools.length}
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                        {section.tools.map((tool) => renderToolCard(tool))}
-                      </div>
-                    </section>
-                  ))}
-                </div>
-              )}
+                    <div className="mb-3 flex items-baseline gap-2">
+                      <h2
+                        id={`tools-section-${section.tone}`}
+                        className="text-[14px] font-semibold tracking-tight text-foreground"
+                      >
+                        {section.label}
+                      </h2>
+                      <span className="text-[12px] font-medium text-muted">
+                        {section.tools.length}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                      {section.tools.map((tool) => renderToolCard(tool))}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            )}
           </div>
         </TabPanel>
       </Tabs>
     </div>
+  )
+}
+
+function ToolsCatalog() {
+  const router = useRouter()
+  const searchParams = useSearchParams()
+  const rawCategory = searchParams.get('category')
+  const activeCategory = parseCategoryParam(rawCategory)
+
+  const handleCategoryChange = (next: Category) => {
+    const nextHref = next === 'all' ? '/tools' : `/tools?category=${next}`
+    if (next !== activeCategory || (next === 'all' && rawCategory !== null)) {
+      router.push(nextHref, { scroll: false })
+    }
+  }
+
+  return (
+    <ToolsCatalogContent
+      activeCategory={activeCategory}
+      onCategoryChange={handleCategoryChange}
+      onDropNavigate={(href) => router.push(href)}
+    />
+  )
+}
+
+export default function ToolsPage() {
+  return (
+    <Suspense
+      fallback={
+        <>
+          <p className="sr-only" role="status">
+            Loading tools…
+          </p>
+          <div aria-hidden="true" className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-6 md:py-6">
+            <div className="h-10 w-full animate-pulse rounded-full bg-surface-2 motion-reduce:animate-none" />
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {Array.from({ length: 6 }).map((_, index) => (
+                <div
+                  key={index}
+                  className="h-24 animate-pulse rounded-2xl border border-border bg-surface motion-reduce:animate-none"
+                />
+              ))}
+            </div>
+          </div>
+        </>
+      }
+    >
+      <ToolsCatalog />
+    </Suspense>
   )
 }

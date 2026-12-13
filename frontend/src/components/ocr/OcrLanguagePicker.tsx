@@ -18,6 +18,7 @@ export interface OcrLanguagePickerProps {
   ariaLabel?: string
   compact?: boolean
   showServerCount?: boolean
+  disabled?: boolean
 }
 
 export default function OcrLanguagePicker({
@@ -29,6 +30,7 @@ export default function OcrLanguagePicker({
   ariaLabel = 'Add OCR language',
   compact = false,
   showServerCount = false,
+  disabled = false,
 }: OcrLanguagePickerProps) {
   const [query, setQuery] = useState('')
   const [isOpen, setIsOpen] = useState(false)
@@ -56,8 +58,8 @@ export default function OcrLanguagePicker({
     })
   }, [languages, selectedSet, query])
 
-  const showListbox = isOpen && !atLimit && filtered.length > 0
-  const showEmptyState = isOpen && !atLimit && filtered.length === 0
+  const showListbox = !disabled && isOpen && !atLimit && filtered.length > 0
+  const showEmptyState = !disabled && isOpen && !atLimit && filtered.length === 0
 
   const safeActiveIndex =
     filtered.length > 0 ? Math.min(Math.max(activeIndex, 0), filtered.length - 1) : -1
@@ -75,7 +77,7 @@ export default function OcrLanguagePicker({
   }, [isOpen, atLimit, safeActiveIndex])
 
   const addLanguage = (code: string) => {
-    if (selectedSet.has(code) || selected.length >= maxLanguages) return
+    if (disabled || selectedSet.has(code) || selected.length >= maxLanguages) return
     onChange([...selected, code])
     setQuery('')
     setActiveIndex(0)
@@ -85,6 +87,7 @@ export default function OcrLanguagePicker({
   }
 
   const removeLanguage = (code: string) => {
+    if (disabled) return
     onChange(selected.filter((item) => item !== code))
   }
 
@@ -101,7 +104,7 @@ export default function OcrLanguagePicker({
       <div
         className={`rounded-lg border border-border bg-surface transition-colors focus-within:border-accent ${
           compact ? 'p-1.5' : 'p-2.5'
-        }`}
+        } ${disabled ? 'cursor-not-allowed opacity-50' : ''}`}
       >
         {selected.length > 0 && (
           <div className={`flex flex-wrap items-center gap-1.5 ${compact ? 'mb-1' : 'mb-2'}`}>
@@ -115,9 +118,10 @@ export default function OcrLanguagePicker({
                   <span>{label}</span>
                   <button
                     type="button"
+                    disabled={disabled}
                     aria-label={`Remove ${label}`}
                     onClick={() => removeLanguage(code)}
-                    className="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-accent-text hover:bg-accent/15 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    className="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-accent-text hover:bg-accent/15 hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <X className="h-3 w-3" aria-hidden="true" />
                   </button>
@@ -137,19 +141,20 @@ export default function OcrLanguagePicker({
           aria-autocomplete="list"
           aria-activedescendant={activeOptionId}
           value={query}
-          disabled={atLimit}
+          disabled={disabled || atLimit}
           placeholder={
             atLimit
               ? `Maximum ${maxLanguages} languages selected`
               : `Add language (up to ${maxLanguages})...`
           }
           onFocus={() => {
-            if (!atLimit) {
+            if (!disabled && !atLimit) {
               setIsOpen(true)
               setActiveIndex(0)
             }
           }}
           onChange={(event) => {
+            if (disabled) return
             setQuery(event.target.value)
             setActiveIndex(0)
             if (!atLimit) setIsOpen(true)

@@ -7,21 +7,34 @@ them against `page.rect`.
 
 from __future__ import annotations
 
+import bisect
 import ipaddress
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-
-try:  # Python 3.12 still ships the sre_* modules; 3.13+ moved them under re.
-    import sre_constants
-    import sre_parse
-except ImportError:  # pragma: no cover - depends on interpreter version
-    from re import (
-        _constants as sre_constants,  # type: ignore[attr-defined]
-        _parser as sre_parse,  # type: ignore[attr-defined]
-    )
+from typing import Any
 
 from app.limits import MAX_PII_MATCHES
+
+# RE2 is imported lazily (first regex-mode compile) so the parent process — which imports this
+# module via spec.py for every redact request, literal-only included — never loads the native
+# extension at startup, and a broken wheel cannot kill app boot. `_RE2_MODULE` is set only
+# after a successful import, which is also how format_regex_error recognizes RE2 errors.
+_RE2_MODULE = None
+
+
+def _load_re2():
+    global _RE2_MODULE
+    if _RE2_MODULE is None:
+        import re2 as re2_module
+
+        _RE2_MODULE = re2_module
+    return _RE2_MODULE
+
+
+class RegexCompileError(ValueError):
+    """A user regex RE2 refused to compile. Wraps re2.error so callers never import re2."""
+
 
 CATEGORIES = ("email", "phone", "credit_card", "ssn", "aadhaar", "pan", "ip")
 SEARCH_ORDER = ("custom", "email", "credit_card", "ssn", "aadhaar", "pan", "ip", "phone")
@@ -159,7 +172,12 @@ def _ip_valid(value: str) -> bool:
 
 
 def _overlaps(start: int, end: int, occupied: list[tuple[int, int]]) -> bool:
-    return any(start < other_end and end > other_start for other_start, other_end in occupied)
+    idx = bisect.bisect_right(occupied, (start, end))
+    if idx > 0 and occupied[idx - 1][1] > start:
+        return True
+    if idx < len(occupied) and occupied[idx][0] < end:
+        return True
+    return False
 
 
 def _trim_at_line_break(text: str, start: int, end: int, drop: set[str], validate) -> int:
@@ -186,8 +204,11 @@ def _find_normalized(
     drop: set[str],
     validate,
     limit: int = 0,
+    precomputed: tuple[str, list[int]] | None = None,
 ) -> list[tuple[int, int]]:
-    normalized, index_map = normalize_with_map(text, drop)
+    normalized, index_map = (
+        precomputed if precomputed is not None else normalize_with_map(text, drop)
+    )
     found: list[tuple[int, int]] = []
     for match in pattern.finditer(normalized):
         value = normalized[match.start() : match.end()]
@@ -215,57 +236,35 @@ def _take(iterable, limit: int) -> list:
     return result
 
 
-_REPEAT_OPS = frozenset({sre_constants.MAX_REPEAT, sre_constants.MIN_REPEAT})
+def format_regex_error(exc: Exception) -> str:
+    """Return a clean human-readable message for ``re.error`` or RE2 compile errors.
+
+    RE2 errors arrive wrapped as :class:`RegexCompileError` (or, from direct callers, as the
+    native error type itself). The unsupported-feature note is appended only for the two
+    shapes it actually describes — perl operators (lookarounds/atomic groups) and numbered
+    backreferences — not for every invalid escape (``\\Z``, ``\\q`` …)."""
+    raw = exc.args[0] if exc.args else exc
+    detail = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(exc)
+    is_re2_error = isinstance(exc, RegexCompileError) or (
+        _RE2_MODULE is not None and isinstance(exc, _RE2_MODULE.error)
+    )
+    if is_re2_error and "invalid perl operator" in detail:
+        return f"{detail} (lookarounds and atomic groups are not supported)"
+    if is_re2_error and re.search(r"invalid escape sequence: \\[1-9]", detail):
+        return f"{detail} (backreferences are not supported)"
+    return detail
 
 
-def _subtree_has_repeat(parsed) -> bool:
-    """True when any repeat operator appears anywhere inside a parsed subpattern."""
-    for op, arg in parsed:
-        if op in _REPEAT_OPS:
-            return True
-        if op is sre_constants.SUBPATTERN and _subtree_has_repeat(arg[-1]):
-            return True
-        if op is sre_constants.BRANCH and any(_subtree_has_repeat(b) for b in arg[1]):
-            return True
-        if op is sre_constants.ATOMIC_GROUP and _subtree_has_repeat(arg):
-            return True
-    return False
+def _is_word_char(char: str) -> bool:
+    return char.isalnum() or char == "_"
 
 
-def _has_nested_repeat(parsed) -> bool:
-    """True when a repeat with ``hi != 1`` wraps a body containing another repeat.
-
-    ``(a+)+``, ``(x+x+)+y`` and friends backtrack catastrophically inside a single
-    ``finditer`` call, where no between-patterns budget check can interrupt them.
-    Python's ``re`` has no per-call timeout, so such shapes are refused up front.
-    """
-    for op, arg in parsed:
-        if op in _REPEAT_OPS:
-            _lo, hi, sub = arg
-            if hi != 1 and _subtree_has_repeat(sub):
-                return True
-            if _has_nested_repeat(sub):
-                return True
-        elif op is sre_constants.SUBPATTERN:
-            if _has_nested_repeat(arg[-1]):
-                return True
-        elif op is sre_constants.BRANCH:
-            if any(_has_nested_repeat(branch) for branch in arg[1]):
-                return True
-        elif op is sre_constants.ATOMIC_GROUP:
-            if _has_nested_repeat(arg):
-                return True
-    return False
-
-
-def reject_nested_quantifiers(term: str, flags: int) -> None:
-    """Raise ``ValueError`` for user regexes with catastrophic-backtracking shapes."""
-    parsed = sre_parse.parse(term, flags)
-    if _has_nested_repeat(parsed):
-        raise ValueError(
-            "nested quantifiers (a quantified group containing another quantifier) "
-            "can hang the matcher; simplify the pattern"
-        )
+def _has_whole_word_boundaries(text: str, start: int, end: int) -> bool:
+    if start > 0 and _is_word_char(text[start - 1]):
+        return False
+    if end < len(text) and _is_word_char(text[end]):
+        return False
+    return True
 
 
 def compile_custom_pattern(
@@ -274,12 +273,34 @@ def compile_custom_pattern(
     whole_word: bool = False,
     case_sensitive: bool = False,
     use_regex: bool = False,
-) -> re.Pattern[str]:
-    """Compile a custom search term into a regex with optional match-mode flags."""
-    body = term if use_regex else re.escape(term)
-    flags = 0 if case_sensitive else re.IGNORECASE
+) -> Any:
+    """Compile a custom search term into a regex with optional match-mode flags.
+
+    Untrusted user regexes (``use_regex=True``) are compiled with RE2 so matching
+    runs in guaranteed linear time without catastrophic backtracking. Whole-word
+    boundaries for regexes are enforced post-match in ``find_matches`` because RE2
+    does not support lookarounds. RE2 semantics differ from Python ``re`` in ways users
+    must not trip over silently: ``\\d``/``\\w``/``\\s``/``\\b`` are ASCII classes (Python
+    ``re`` on str is Unicode) and ``$`` matches only at end of text, not before a trailing
+    newline. Patterns RE2 rejects (lookarounds, backreferences, ``\\Z`` …) raise
+    :class:`RegexCompileError` for the caller to map to a 400.
+    """
     if use_regex:
-        reject_nested_quantifiers(term, flags)
+        re2_module = _load_re2()
+        options = re2_module.Options()
+        options.case_sensitive = case_sensitive
+        options.log_errors = False
+        # Leftmost-first (Perl-like) semantics, stated explicitly: never longest-match POSIX.
+        options.longest_match = False
+        try:
+            return re2_module.compile(term, options=options)
+        except re2_module.error as exc:
+            raw = exc.args[0] if exc.args else exc
+            detail = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(exc)
+            raise RegexCompileError(detail) from exc
+
+    body = re.escape(term)
+    flags = 0 if case_sensitive else re.IGNORECASE
     if whole_word:
         body = rf"(?<!\w)(?:{body})(?!\w)"
     return re.compile(body, flags)
@@ -293,7 +314,7 @@ def find_matches(
     whole_word: bool = False,
     case_sensitive: bool = False,
     use_regex: bool = False,
-    compiled_custom_patterns: list[re.Pattern[str]] | None = None,
+    compiled_custom_patterns: list[Any] | None = None,
     should_stop: Callable[[], bool] | None = None,
     max_matches: int = MAX_PII_MATCHES,
     max_candidates: int = 2000,
@@ -305,6 +326,7 @@ def find_matches(
     matches: list[RawMatch] = []
     truncated = False
     candidate_cap = max_candidates if max_candidates > 0 else 0
+    normalized_number: tuple[str, list[int]] | None = None
     custom_patterns = (
         compiled_custom_patterns
         if compiled_custom_patterns is not None
@@ -332,10 +354,22 @@ def find_matches(
                     stopped_early = True
                     truncated = True
                     break
-                candidates.extend(
-                    (match.start(), match.end())
-                    for match in _take(pattern.finditer(page.text), candidate_cap)
-                )
+
+                def _valid_spans():
+                    # Boundary-filter BEFORE the candidate cap: on main the lookaround wrapper
+                    # filtered during finditer, so the cap counted only valid matches. Counting
+                    # raw matches here would let boundary-rejected hits crowd out later valid ones.
+                    for match in pattern.finditer(page.text):
+                        start, end = match.start(), match.end()
+                        if (
+                            whole_word
+                            and use_regex
+                            and not _has_whole_word_boundaries(page.text, start, end)
+                        ):
+                            continue
+                        yield (start, end)
+
+                candidates.extend(_take(_valid_spans(), candidate_cap))
             if stopped_early and not candidates:
                 break
         elif category not in requested:
@@ -353,8 +387,15 @@ def find_matches(
                 ((m.start(), m.end()) for m in _PAN.finditer(page.text)), candidate_cap
             )
         elif category == "credit_card":
+            if normalized_number is None:
+                normalized_number = normalize_with_map(page.text, _DROP_FOR_NUMBER)
             candidates = _find_normalized(
-                page.text, _CARD, _DROP_FOR_NUMBER, _luhn, limit=candidate_cap
+                page.text,
+                _CARD,
+                _DROP_FOR_NUMBER,
+                _luhn,
+                limit=candidate_cap,
+                precomputed=normalized_number,
             )
         elif category == "aadhaar":
             candidates = _take(
@@ -367,12 +408,15 @@ def find_matches(
                 candidate_cap,
             )
         elif category == "phone":
+            if normalized_number is None:
+                normalized_number = normalize_with_map(page.text, _DROP_FOR_NUMBER)
             candidates = _find_normalized(
                 page.text,
                 _PHONE,
                 _DROP_FOR_NUMBER,
                 lambda value: 7 <= len(value.lstrip("+")) <= 15,
                 limit=candidate_cap,
+                precomputed=normalized_number,
             )
         elif category == "ip":
             candidates = _take(
@@ -393,7 +437,7 @@ def find_matches(
                 truncated = True
                 break
             matches.append(RawMatch(category, start, end))
-            occupied.append((start, end))
+            bisect.insort(occupied, (start, end))
         if truncated:
             break
 

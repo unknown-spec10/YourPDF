@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
@@ -53,37 +53,152 @@ function docxResponse() {
   }
 }
 
-function selectFile() {
-  const file = new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' })
-  const dropzone = screen.getByRole('button', { name: /drop/i })
-  fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
-  return file
+function mockFetch(
+  languages = [
+    { code: 'eng', label: 'English' },
+    { code: 'deu', label: 'German' },
+    { code: 'fra', label: 'French' },
+  ],
+) {
+  const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/api/v1/ocr/languages')) {
+      return {
+        ok: true,
+        json: async () => ({ languages, max_languages: 3 }),
+      }
+    }
+    return docxResponse()
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  return fetchMock
 }
 
-describe('PDF to Word scan cleanup', () => {
+function selectFiles(names: string[] = ['scan.pdf']) {
+  const files = names.map((name) => new File(['%PDF-1.4'], name, { type: 'application/pdf' }))
+  const dropzone = screen.getByRole('button', { name: /drop/i })
+  fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
+  return files
+}
+
+describe('PDF to Word OCR controls', () => {
+  let fetchMock: ReturnType<typeof mockFetch>
+
   beforeEach(() => {
     vi.clearAllMocks()
+    fetchMock = mockFetch()
     mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockResolvedValue(docxResponse())
     URL.createObjectURL = vi.fn(() => 'blob:scan')
     URL.revokeObjectURL = vi.fn()
   })
 
-  it('cleans scans automatically without a checkbox', async () => {
-    render(<PdfToDocxPage />)
-    selectFile()
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
 
-    expect(
-      screen.queryByLabelText('Clean up scans before PDF to Word'),
-    ).not.toBeInTheDocument()
+  it('defaults to Auto OCR, English, clean scans, and shows the updated preview caption', async () => {
+    render(<PdfToDocxPage />)
+    selectFiles(['scan.pdf'])
 
     await screen.findByText('scan.pdf')
+    expect(screen.getByText('3 languages installed on server')).toBeInTheDocument()
+    expect(
+      screen.getByText('Text preview appears after conversion alongside your Word download.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/download only, no in-browser preview/i),
+    ).not.toBeInTheDocument()
+
+    const cleanupCheckbox = screen.getByLabelText('Clean up scans before OCR')
+    expect(cleanupCheckbox).toBeChecked()
+
     fireEvent.click(screen.getByRole('button', { name: 'Convert to Word' }))
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
     const [endpoint, form] = mocks.submitJob.mock.calls[0]
     expect(endpoint).toBe('/api/v1/pdf-to-docx')
+    expect((form as FormData).get('language')).toBe('eng')
+    expect((form as FormData).get('ocr_mode')).toBe('auto')
     expect((form as FormData).get('preprocess')).toBe('true')
     expect(await screen.findByText('Download Word File')).toBeInTheDocument()
+  })
+
+  it('submits multi-language selection, Always OCR mode, and disabled scan cleanup', async () => {
+    render(<PdfToDocxPage />)
+    selectFiles(['scan.pdf'])
+
+    const search = await screen.findByLabelText('Document language')
+    fireEvent.focus(search)
+    fireEvent.change(search, { target: { value: 'ger' } })
+    fireEvent.click(await screen.findByRole('option', { name: /German/ }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Always OCR' }))
+    fireEvent.click(screen.getByLabelText('Clean up scans before OCR'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Convert to Word' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
+    const [, form] = mocks.submitJob.mock.calls[0]
+    expect((form as FormData).get('language')).toBe('eng+deu')
+    expect((form as FormData).get('ocr_mode')).toBe('always')
+    expect((form as FormData).get('preprocess')).toBe('false')
+  })
+
+  it('disables language and cleanup controls in No OCR mode and allows submission', async () => {
+    render(<PdfToDocxPage />)
+    selectFiles(['scan.pdf'])
+
+    await screen.findByText('scan.pdf')
+    // Clear English first so we verify No OCR still allows submitting with zero languages
+    fireEvent.click(screen.getByRole('button', { name: 'Remove English' }))
+    expect(screen.getByRole('button', { name: 'Convert to Word' })).toBeDisabled()
+    expect(screen.getByText('Select at least one document language.')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'No OCR' }))
+
+    expect(screen.getByLabelText('Document language')).toBeDisabled()
+    expect(screen.getByLabelText('Clean up scans before OCR')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Convert to Word' })).not.toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Convert to Word' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
+    const [, form] = mocks.submitJob.mock.calls[0]
+    expect((form as FormData).get('ocr_mode')).toBe('off')
+    expect((form as FormData).get('preprocess')).toBe('false')
+    expect((form as FormData).get('language')).toBe('eng')
+  })
+
+  it('forwards language, ocr_mode, and preprocess in batch mode', async () => {
+    render(<PdfToDocxPage />)
+    selectFiles(['one.pdf', 'two.pdf'])
+
+    const search = await screen.findByLabelText('Document language')
+    fireEvent.focus(search)
+    fireEvent.change(search, { target: { value: 'ger' } })
+    fireEvent.click(await screen.findByRole('option', { name: /German/ }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Always OCR' }))
+    fireEvent.click(screen.getByLabelText('Clean up scans before OCR'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+
+    await waitFor(() => {
+      const batchCalls = fetchMock.mock.calls.filter(([url]) =>
+        String(url).includes('/api/v1/pdf-to-docx'),
+      )
+      expect(batchCalls).toHaveLength(2)
+    })
+
+    const batchCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).includes('/api/v1/pdf-to-docx'),
+    )
+    for (const [, init] of batchCalls) {
+      const form = (init as RequestInit).body as FormData
+      expect(form.get('language')).toBe('eng+deu')
+      expect(form.get('ocr_mode')).toBe('always')
+      expect(form.get('preprocess')).toBe('false')
+    }
   })
 })

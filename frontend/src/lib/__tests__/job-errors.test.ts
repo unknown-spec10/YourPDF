@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import { detailToMessage, messageForStatus } from '@/hooks/useFileJob'
-import { errorCodeFrom, errorMessageFor, parseJobError } from '@/lib/job-errors'
+import {
+  NETWORK_ERROR_MESSAGE,
+  errorCodeFrom,
+  errorMessageFor,
+  networkErrorMessage,
+  parseJobError,
+} from '@/lib/job-errors'
 import { buildUnlockHandoffHref, resolveReturnTool } from '@/lib/tools'
 import {
   MAX_TOTAL_UPLOAD_BYTES,
@@ -159,6 +165,13 @@ describe('parseJobError and errorCodeFrom', () => {
     } as unknown as Response
 
     await expect(errorMessageFor(response)).resolves.toBe('Password required')
+  })
+
+  it('maps unexpected network exceptions to plain recovery copy', () => {
+    expect(networkErrorMessage(new TypeError('Failed to fetch'))).toBe(NETWORK_ERROR_MESSAGE)
+    expect(networkErrorMessage(new TypeError('Load failed'))).toBe(NETWORK_ERROR_MESSAGE)
+    expect(networkErrorMessage()).toBe(NETWORK_ERROR_MESSAGE)
+    expect(NETWORK_ERROR_MESSAGE).toMatch(/could not reach the server/i)
   })
 })
 

@@ -24,6 +24,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return { ...actual, submitJob: mocks.submitJob }
 })
 
+import { loadCustomRecipes } from '@/lib/workflows'
 import WorkflowsPage from '../workflows/page'
 
 function pdfResponse() {
@@ -521,5 +522,119 @@ describe('Custom Workflows page', () => {
         auto_rotate: true,
       },
     })
+  })
+
+  it('confirms before switching recipes when the current workflow has unsaved step edits', async () => {
+    render(<WorkflowsPage />)
+
+    // Load a preset and add an unsaved step
+    fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'rotate' } })
+    expect(stepLabels()).toEqual(['1. OCR', '2. Compress', '3. Rotate'])
+
+    // Clicking another preset opens ConfirmDialog instead of overwriting steps
+    fireEvent.click(screen.getByRole('button', { name: /Compress & Protect/ }))
+    expect(screen.getByText('Discard unsaved workflow changes?')).toBeInTheDocument()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Keep editing' }))
+
+    // Keeping edits preserves the modified steps
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(stepLabels()).toEqual(['1. OCR', '2. Compress', '3. Rotate'])
+
+    // Confirming switches to the target preset
+    fireEvent.click(screen.getByRole('button', { name: /Compress & Protect/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and switch' }))
+    expect(stepLabels()).toEqual(['1. Compress', '2. Protect'])
+  })
+
+  it('confirms before New workflow discards unsaved step edits', async () => {
+    render(<WorkflowsPage />)
+
+    // Run a preset to completion (the New workflow button lives on the done screen),
+    // then dirty the steps so the guard has something to protect.
+    fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+    expect(await screen.findByText('Workflow complete')).toBeTruthy()
+
+    // Dirty the workflow by renaming it (adding a step would reset the done screen).
+    fireEvent.change(screen.getByLabelText('Workflow name'), { target: { value: 'My edits' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    expect(screen.getByText('Discard unsaved workflow changes?')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByLabelText('Workflow name')).toHaveValue('My edits')
+
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and start new' }))
+    expect(screen.queryAllByTestId('workflow-step-tool')).toHaveLength(0)
+    expect(screen.getByLabelText('Workflow name')).toHaveValue('')
+  })
+
+  it('confirms before deleting a saved workflow from browser storage', async () => {
+    render(<WorkflowsPage />)
+
+    // Build and save a custom workflow
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'compress' } })
+    fireEvent.change(screen.getByLabelText('Workflow name'), {
+      target: { value: 'Quick Shrink' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Save/i }))
+
+    const deleteBtn = await screen.findByRole('button', { name: 'Delete Quick Shrink' })
+    fireEvent.click(deleteBtn)
+
+    // Dialog opens and safe button has focus; recipe is still saved until confirmed
+    expect(screen.getByText('Delete saved workflow?')).toBeInTheDocument()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Keep workflow' }))
+    expect(screen.getByText('Quick Shrink')).toBeInTheDocument()
+
+    // Cancelling preserves the saved recipe
+    fireEvent.click(screen.getByRole('button', { name: 'Keep workflow' }))
+    expect(screen.getByText('Quick Shrink')).toBeInTheDocument()
+
+    // Confirming deletes the recipe from state and storage
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Quick Shrink' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete workflow' }))
+    expect(screen.queryByRole('button', { name: 'Delete Quick Shrink' })).toBeNull()
+    expect(loadCustomRecipes()).toEqual([])
+  })
+
+  it('displays explicit outcome preset labels for Compress steps while preserving high/medium/low wire values', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'compress' } })
+
+    const modeSelect = screen.getByLabelText('Step compression mode') as HTMLSelectElement
+    expect(Array.from(modeSelect.options).map((option) => [option.value, option.text])).toEqual([
+      ['level', 'Preset'],
+      ['target', 'Target size'],
+    ])
+
+    const levelSelect = screen.getByLabelText('Step compression level') as HTMLSelectElement
+    expect(Array.from(levelSelect.options).map((option) => [option.value, option.text])).toEqual([
+      ['high', 'Max compression (Smallest file)'],
+      ['medium', 'Balanced (Recommended)'],
+      ['low', 'Max quality (Print quality)'],
+    ])
+    expect(levelSelect.value).toBe('medium')
+
+    fireEvent.change(levelSelect, { target: { value: 'high' } })
+    expect(levelSelect.value).toBe('high')
+
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    expect(JSON.parse(form.get('steps') as string)).toEqual([
+      { tool: 'compress', options: { level: 'high' } },
+    ])
   })
 })

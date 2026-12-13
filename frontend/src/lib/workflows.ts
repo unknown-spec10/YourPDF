@@ -137,8 +137,8 @@ export function validateSteps(steps: WorkflowStep[]): string | null {
       if (step.options.opacity !== undefined) {
         const raw = String(step.options.opacity).trim()
         const opacity = Number(step.options.opacity)
-        if (!raw || !Number.isFinite(opacity) || opacity < 0.05 || opacity > 1) {
-          return 'Watermark opacity must be between 5% and 100%.'
+        if (!raw || !Number.isFinite(opacity) || opacity < 0 || opacity > 1) {
+          return 'Watermark opacity must be between 0 and 1.'
         }
       }
       if (step.options.rotation !== undefined) {

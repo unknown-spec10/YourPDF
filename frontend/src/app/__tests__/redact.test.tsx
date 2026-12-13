@@ -1,3 +1,4 @@
+import React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,6 +8,19 @@ const mocks = vi.hoisted(() => ({
   stashFile: vi.fn(),
   takeFile: vi.fn(),
   clearHandoff: vi.fn(),
+  pageRenderCounts: new Map<number, number>(),
+  capturedViewerProps: null as {
+    onDrawBox?: unknown
+    onTextSelection?: unknown
+    onDocumentLoaded?: unknown
+    pageOverlayData?: ReadonlyMap<number, unknown>
+    renderPageOverlay?: (
+      pageIndex: number,
+      width: number,
+      height: number,
+      data: unknown,
+    ) => React.ReactNode
+  } | null,
 }))
 
 vi.mock('next/navigation', () => ({
@@ -25,20 +39,62 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return { ...actual, submitJob: mocks.submitJob }
 })
 
+const MockMemoPage = React.memo(function MockMemoPage({
+  pageIndex,
+  overlayData,
+  renderPageOverlay,
+  renderOverlay,
+}: {
+  pageIndex: number
+  overlayData?: unknown
+  renderPageOverlay?: (
+    pageIndex: number,
+    width: number,
+    height: number,
+    data: unknown,
+  ) => React.ReactNode
+  renderOverlay?: (pageIndex: number, width: number, height: number) => React.ReactNode
+}) {
+  mocks.pageRenderCounts.set(pageIndex, (mocks.pageRenderCounts.get(pageIndex) ?? 0) + 1)
+  return (
+    <div data-testid={`mock-page-${pageIndex}`}>
+      {renderPageOverlay
+        ? renderPageOverlay(pageIndex, 595, 842, overlayData)
+        : renderOverlay?.(pageIndex, 595, 842)}
+    </div>
+  )
+})
+
 vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
   default: ({
     renderOverlay,
+    pageOverlayData,
+    renderPageOverlay,
     onDrawBox,
     onTextSelection,
     onDocumentLoaded,
     registerCommitTextSelection,
   }: {
     renderOverlay?: (pageIndex: number, width: number, height: number) => React.ReactNode
+    pageOverlayData?: ReadonlyMap<number, unknown>
+    renderPageOverlay?: (
+      pageIndex: number,
+      width: number,
+      height: number,
+      data: unknown,
+    ) => React.ReactNode
     onDrawBox?: (page: number, rect: { x0: number; y0: number; x1: number; y1: number }) => void
     onTextSelection?: (page: number, rects: { x0: number; y0: number; x1: number; y1: number }[]) => void
     onDocumentLoaded?: (pageCount: number) => void
     registerCommitTextSelection?: (commit: (() => boolean) | null) => void
   }) => {
+    mocks.capturedViewerProps = {
+      onDrawBox,
+      onTextSelection,
+      onDocumentLoaded,
+      pageOverlayData,
+      renderPageOverlay,
+    }
     registerCommitTextSelection?.(() => {
       onTextSelection?.(0, [{ x0: 0.2, y0: 0.2, x1: 0.4, y1: 0.3 }])
       return true
@@ -63,7 +119,15 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
         >
           mock text selection
         </button>
-        <div>{renderOverlay?.(0, 595, 842)}</div>
+        {[0, 1, 2].map((pageIndex) => (
+          <MockMemoPage
+            key={pageIndex}
+            pageIndex={pageIndex}
+            overlayData={pageOverlayData?.get(pageIndex)}
+            renderPageOverlay={renderPageOverlay}
+            renderOverlay={renderPageOverlay ? undefined : renderOverlay}
+          />
+        ))}
       </div>
     )
   },
@@ -362,5 +426,77 @@ describe('Redact page', () => {
     expect(
       await screen.findByText(/Invalid regular expression '\[unclosed'/),
     ).toBeInTheDocument()
+  })
+
+  it('keeps viewer callback identities stable across box additions and skips re-rendering unaffected pages on edits', async () => {
+    mocks.submitJob.mockResolvedValueOnce(
+      jsonResponse({
+        page_count: 3,
+        scanned_pages: [],
+        truncated: false,
+        matches: [
+          {
+            id: 'm_0',
+            category: 'email',
+            preview: 'a@example.com',
+            page: 0,
+            rects: [[0.1, 0.1, 0.3, 0.2]],
+            bbox: [0.1, 0.1, 0.3, 0.2],
+          },
+          {
+            id: 'm_1',
+            category: 'email',
+            preview: 'b@example.com',
+            page: 1,
+            rects: [[0.2, 0.2, 0.4, 0.3]],
+            bbox: [0.2, 0.2, 0.4, 0.3],
+          },
+          {
+            id: 'm_2',
+            category: 'email',
+            preview: 'c@example.com',
+            page: 2,
+            rects: [[0.3, 0.3, 0.5, 0.4]],
+            bbox: [0.3, 0.3, 0.5, 0.4],
+          },
+        ],
+      }),
+    )
+
+    render(<RedactPage />)
+    selectFile()
+    await screen.findByRole('button', { name: /Scan for sensitive info/ })
+
+    const initialDraw = mocks.capturedViewerProps?.onDrawBox
+    const initialTextSel = mocks.capturedViewerProps?.onTextSelection
+    const initialDocLoaded = mocks.capturedViewerProps?.onDocumentLoaded
+    const initialRenderPageOverlay = mocks.capturedViewerProps?.renderPageOverlay
+
+    fireEvent.click(screen.getByRole('button', { name: /Scan for sensitive info/ }))
+    await waitFor(() => expect(screen.getByText(/3\/500 boxes/)).toBeInTheDocument())
+
+    // Callback identities stay stable after adding boxes
+    fireEvent.click(screen.getByRole('button', { name: 'mock draw' }))
+    expect(screen.getByText(/4\/500 boxes/)).toBeInTheDocument()
+    expect(mocks.capturedViewerProps?.onDrawBox).toBe(initialDraw)
+    expect(mocks.capturedViewerProps?.onTextSelection).toBe(initialTextSel)
+    expect(mocks.capturedViewerProps?.onDocumentLoaded).toBe(initialDocLoaded)
+    expect(mocks.capturedViewerProps?.renderPageOverlay).toBe(initialRenderPageOverlay)
+
+    // Preserve unaffected page overlay object references and skip re-rendering pages 1 & 2
+    const page1OverlayBefore = mocks.capturedViewerProps?.pageOverlayData?.get(1)
+    const page2OverlayBefore = mocks.capturedViewerProps?.pageOverlayData?.get(2)
+    mocks.pageRenderCounts.clear()
+
+    const page1Box = screen.getAllByRole('group', { name: /Redaction box on page 1/ })[0]
+    fireEvent.click(page1Box)
+    fireEvent.keyDown(page1Box, { key: 'ArrowRight' })
+    fireEvent.keyDown(page1Box, { key: 'ArrowRight', altKey: true })
+
+    expect(mocks.capturedViewerProps?.pageOverlayData?.get(1)).toBe(page1OverlayBefore)
+    expect(mocks.capturedViewerProps?.pageOverlayData?.get(2)).toBe(page2OverlayBefore)
+    expect(mocks.pageRenderCounts.get(0)).toBeGreaterThan(0)
+    expect(mocks.pageRenderCounts.get(1) ?? 0).toBe(0)
+    expect(mocks.pageRenderCounts.get(2) ?? 0).toBe(0)
   })
 })

@@ -3,11 +3,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
-  pdfPageCount: vi.fn(),
+  fetchServerPdfPageCount: vi.fn(),
+  getDocument: vi.fn(),
   takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   push: vi.fn(),
+}))
+
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  getDocument: mocks.getDocument,
 }))
 
 vi.mock('next/navigation', () => ({
@@ -26,7 +32,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return {
     ...actual,
     submitJob: mocks.submitJob,
-    pdfPageCount: mocks.pdfPageCount,
+    fetchServerPdfPageCount: mocks.fetchServerPdfPageCount,
   }
 })
 
@@ -83,6 +89,13 @@ function assertReorderButtonsAccessible(names: string[]) {
   }
 }
 
+function mockDocPages(numPages: number) {
+  mocks.getDocument.mockImplementation(() => ({
+    promise: Promise.resolve({ numPages, getPage: vi.fn() }),
+    destroy: vi.fn(),
+  }))
+}
+
 describe('Multi-file reorder controls and reset behavior', () => {
   let urlCounter: number
   let revokeObjectURL: ReturnType<typeof vi.fn>
@@ -91,7 +104,8 @@ describe('Multi-file reorder controls and reset behavior', () => {
     vi.clearAllMocks()
     window.localStorage.clear()
     mocks.takeFile.mockResolvedValue(null)
-    mocks.pdfPageCount.mockResolvedValue(4)
+    mocks.fetchServerPdfPageCount.mockResolvedValue(null)
+    mockDocPages(4)
     urlCounter = 0
     URL.createObjectURL = vi.fn(() => `blob:item-${urlCounter++}`)
     revokeObjectURL = vi.fn()
@@ -180,7 +194,11 @@ describe('Multi-file reorder controls and reset behavior', () => {
 
   it('clears formError on Reset in /merge and aborts page-count requests when removing a file or its last block', async () => {
     const signals: AbortSignal[] = []
-    mocks.pdfPageCount.mockImplementation(
+    mocks.getDocument.mockImplementation(() => ({
+      promise: Promise.reject(new Error('Invalid PDF structure')),
+      destroy: vi.fn(),
+    }))
+    mocks.fetchServerPdfPageCount.mockImplementation(
       (_file: File, signal?: AbortSignal) =>
         new Promise<number | null>(() => {
           if (signal) signals.push(signal)
@@ -194,7 +212,7 @@ describe('Multi-file reorder controls and reset behavior', () => {
     ])
 
     await screen.findByRole('button', { name: 'Move alpha.pdf down' })
-    expect(signals).toHaveLength(2)
+    await waitFor(() => expect(signals).toHaveLength(2))
 
     // Removing beta.pdf aborts its in-flight page-count request
     fireEvent.click(screen.getByRole('button', { name: 'Remove beta.pdf' }))
@@ -208,7 +226,7 @@ describe('Multi-file reorder controls and reset behavior', () => {
   })
 
   it('resets the workspace cleanly via Remove all files on /merge', async () => {
-    mocks.pdfPageCount.mockResolvedValue(3)
+    mockDocPages(3)
     render(<MergePage />)
     dropFiles([
       new File(['%PDF-1.4'], 'alpha.pdf', { type: 'application/pdf' }),
@@ -222,7 +240,7 @@ describe('Multi-file reorder controls and reset behavior', () => {
   })
 
   it('supports drag-and-drop and Sort A-Z/Z-A in Simple Merge without revoking object URLs or refetching page counts', async () => {
-    mocks.pdfPageCount.mockResolvedValue(2)
+    mockDocPages(2)
     render(<MergePage />)
     dropFiles([
       new File(['%PDF-1.4'], 'Report_10.pdf', { type: 'application/pdf' }),
@@ -231,21 +249,21 @@ describe('Multi-file reorder controls and reset behavior', () => {
     ])
 
     await screen.findByRole('button', { name: 'Move Report_10.pdf down' })
-    expect(mocks.pdfPageCount).toHaveBeenCalledTimes(3)
+    await waitFor(() => expect(mocks.getDocument).toHaveBeenCalledTimes(3))
 
     // Sort A-Z (case-insensitive natural order: appendix.pdf, Report_2.pdf, Report_10.pdf)
     fireEvent.click(screen.getByRole('button', { name: 'Sort A-Z' }))
     expect(screen.getByRole('button', { name: 'Move appendix.pdf up' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Move Report_10.pdf down' })).toBeDisabled()
     expect(revokeObjectURL).not.toHaveBeenCalled()
-    expect(mocks.pdfPageCount).toHaveBeenCalledTimes(3)
+    expect(mocks.getDocument).toHaveBeenCalledTimes(3)
 
     // Sort Z-A
     fireEvent.click(screen.getByRole('button', { name: 'Sort Z-A' }))
     expect(screen.getByRole('button', { name: 'Move Report_10.pdf up' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Move appendix.pdf down' })).toBeDisabled()
     expect(revokeObjectURL).not.toHaveBeenCalled()
-    expect(mocks.pdfPageCount).toHaveBeenCalledTimes(3)
+    expect(mocks.getDocument).toHaveBeenCalledTimes(3)
 
     // Drag last card (#3, appendix.pdf) onto first card (#1, Report_10.pdf)
     const row2 = screen.getByTestId('merge-file-row-2')
@@ -264,11 +282,11 @@ describe('Multi-file reorder controls and reset behavior', () => {
 
     expect(screen.getByRole('button', { name: 'Move appendix.pdf up' })).toBeDisabled()
     expect(revokeObjectURL).not.toHaveBeenCalled()
-    expect(mocks.pdfPageCount).toHaveBeenCalledTimes(3)
+    expect(mocks.getDocument).toHaveBeenCalledTimes(3)
   })
 
   it('supports drag-and-drop, Sort A-Z/Z-A, and input drag guard in Custom Sequence', async () => {
-    mocks.pdfPageCount.mockResolvedValue(4)
+    mockDocPages(4)
     render(<MergePage />)
     dropFiles([
       new File(['%PDF-1.4'], 'charlie.pdf', { type: 'application/pdf' }),
@@ -312,7 +330,7 @@ describe('Multi-file reorder controls and reset behavior', () => {
   })
 
   it('blocks over-cap Interleave plans in the UI instead of after upload', async () => {
-    mocks.pdfPageCount.mockResolvedValue(150)
+    mockDocPages(150)
     render(<MergePage />)
     dropFiles([
       new File(['%PDF-1.4'], 'alpha.pdf', { type: 'application/pdf' }),
@@ -334,7 +352,7 @@ describe('Multi-file reorder controls and reset behavior', () => {
   }, 20000)
 
   it('sends add_bookmarks=true only when Generate table of contents bookmarks is checked', async () => {
-    mocks.pdfPageCount.mockResolvedValue(2)
+    mockDocPages(2)
     mocks.submitJob.mockResolvedValue({
       blob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
       fileName: 'merged_alpha.pdf',

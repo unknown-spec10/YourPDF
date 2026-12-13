@@ -12,7 +12,12 @@ import math
 import re
 
 from app.errors import InvalidRequest
-from app.tasks.pdf.redact.pii import CATEGORIES, compile_custom_pattern
+from app.tasks.pdf.redact.pii import (
+    CATEGORIES,
+    RegexCompileError,
+    compile_custom_pattern,
+    format_regex_error,
+)
 
 MAX_REDACTIONS = 500
 MAX_CUSTOM_TERMS = 20
@@ -70,8 +75,10 @@ def parse_categories(
                     case_sensitive=case_sensitive,
                     use_regex=True,
                 )
-            except re.error as exc:
-                raise InvalidRequest(f"Invalid regular expression {term!r}: {exc}") from exc
+            except (re.error, RegexCompileError) as exc:
+                raise InvalidRequest(
+                    f"Invalid regular expression {term!r}: {format_regex_error(exc)}"
+                ) from exc
             except ValueError as exc:
                 raise InvalidRequest(f"Regular expression {term!r} is not allowed: {exc}") from exc
 

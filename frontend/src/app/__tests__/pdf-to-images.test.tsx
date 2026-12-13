@@ -3,8 +3,13 @@ import { zipSync } from 'fflate'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
-  pdfPageCount: vi.fn<() => Promise<number | null>>(async () => 4),
+  getDocument: vi.fn(),
   routerPush: vi.fn(),
+}))
+
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  getDocument: mocks.getDocument,
 }))
 
 vi.mock('next/navigation', () => ({
@@ -15,14 +20,6 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/components/pdf/PdfFirstPage', () => ({
   default: () => <div data-testid="pdf-first-page" />,
 }))
-
-vi.mock('@/lib/api', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/api')>()
-  return {
-    ...actual,
-    pdfPageCount: (...args: unknown[]) => mocks.pdfPageCount(...(args as [])),
-  }
-})
 
 import PdfToImagesPage from '../pdf-to-images/page'
 
@@ -50,12 +47,20 @@ function uploadPdf(name = 'report.pdf') {
   return file
 }
 
+function mockDocPages(numPages: number) {
+  mocks.getDocument.mockImplementation(() => ({
+    promise: Promise.resolve({ numPages, getPage: vi.fn() }),
+    destroy: vi.fn(),
+  }))
+}
+
 describe('PdfToImagesPage', () => {
   let urlSeq = 0
 
   beforeEach(() => {
     urlSeq = 0
-    mocks.pdfPageCount.mockResolvedValue(4)
+    mocks.getDocument.mockReset()
+    mockDocPages(4)
     vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:test-${++urlSeq}`)
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
   })
@@ -94,7 +99,7 @@ describe('PdfToImagesPage', () => {
   })
 
   it('disables submit when overBudget in pages mode and re-enables when switching to extract or narrowing pages', async () => {
-    mocks.pdfPageCount.mockResolvedValue(150)
+    mockDocPages(150)
     render(<PdfToImagesPage />)
     uploadPdf('long.pdf')
 

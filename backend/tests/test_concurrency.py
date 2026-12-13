@@ -1184,3 +1184,485 @@ def test_concurrent_heavy_light_and_streaming_downloads_stay_within_memory_budge
         assert wrapped._light_gate is not None and wrapped._light_gate.active == 0
 
     asyncio.run(scenario())
+
+
+def test_slow_heavy_upload_does_not_block_fast_heavy_request(tmp_path, monkeypatch):
+    """A fast /api/v1/compress completes with 200 while a slow chunked /api/v1/ocr is still uploading."""
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+
+    async def scenario() -> None:
+        first_chunk_sent = asyncio.Event()
+        allow_final_chunk = asyncio.Event()
+        ocr_handler_entered = asyncio.Event()
+        active_heavy = 0
+        peak_heavy = 0
+
+        async def ocr(request):
+            nonlocal active_heavy, peak_heavy
+            active_heavy += 1
+            peak_heavy = max(peak_heavy, active_heavy)
+            ocr_handler_entered.set()
+            try:
+                body = await request.body()
+                await asyncio.sleep(0.02)
+                return PlainTextResponse(f"ocr:{len(body)}")
+            finally:
+                active_heavy -= 1
+
+        async def compress(request):
+            nonlocal active_heavy, peak_heavy
+            active_heavy += 1
+            peak_heavy = max(peak_heavy, active_heavy)
+            try:
+                body = await request.body()
+                await asyncio.sleep(0.02)
+                return PlainTextResponse(f"compress:{len(body)}")
+            finally:
+                active_heavy -= 1
+
+        inner = Starlette(
+            routes=[
+                Route("/api/v1/ocr", ocr, methods=["POST"]),
+                Route("/api/v1/compress", compress, methods=["POST"]),
+            ]
+        )
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=1,
+            heavy_acquire_timeout_sec=5.0,
+            heavy_spool_max_size=1024,
+        )
+
+        slow_status: int | None = None
+        slow_body_parts: list[bytes] = []
+
+        async def run_slow_ocr() -> None:
+            nonlocal slow_status
+            stage = 0
+
+            async def receive():
+                nonlocal stage
+                if stage == 0:
+                    stage = 1
+                    return {"type": "http.request", "body": b"A" * 4096, "more_body": True}
+                if stage == 1:
+                    first_chunk_sent.set()
+                    await allow_final_chunk.wait()
+                    stage = 2
+                    return {"type": "http.request", "body": b"B" * 4096, "more_body": False}
+                await asyncio.sleep(10)
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                nonlocal slow_status
+                if message["type"] == "http.response.start":
+                    slow_status = int(message["status"])
+                elif message["type"] == "http.response.body" and message.get("body"):
+                    slow_body_parts.append(message["body"])
+
+            scope = _http_scope("/api/v1/ocr", "POST")
+            scope["headers"] = [(b"transfer-encoding", b"chunked")]
+            await wrapped(scope, receive, send)
+
+        slow_task = asyncio.create_task(run_slow_ocr())
+        await asyncio.wait_for(first_chunk_sent.wait(), timeout=2.0)
+
+        # Slow /api/v1/ocr is still uploading and MUST NOT hold the heavy compute slot.
+        assert not ocr_handler_entered.is_set()
+        assert wrapped._heavy_gate is not None
+        assert wrapped._heavy_gate.active == 0
+        assert wrapped._heavy_ingress == 1
+
+        # Send a fast 200 KB /api/v1/compress request while /api/v1/ocr is still transferring bytes.
+        fast_payload = b"P" * (200 * 1024)
+        transport = httpx.ASGITransport(app=wrapped)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            fast_resp = await asyncio.wait_for(
+                client.post("/api/v1/compress", content=fast_payload),
+                timeout=1.0,
+            )
+
+        assert fast_resp.status_code == 200
+        assert fast_resp.text == f"compress:{len(fast_payload)}"
+        # Fast request finished BEFORE the slow upload finished sending its body.
+        assert not slow_task.done()
+        assert not ocr_handler_entered.is_set()
+
+        # Now let the slow upload finish and verify it runs and completes cleanly.
+        allow_final_chunk.set()
+        await asyncio.wait_for(slow_task, timeout=2.0)
+        assert slow_status == 200
+        assert b"".join(slow_body_parts) == b"ocr:8192"
+        assert peak_heavy == 1
+        assert wrapped._heavy_gate.active == 0
+        assert wrapped._heavy_ingress == 0
+        assert list(tmp_path.rglob("*")) == []
+
+    asyncio.run(scenario())
+
+
+def test_benchmark_fast_heavy_latency_during_slow_upload():
+    """Compare baseline (gate-before-read) vs post-fix latency for a fast heavy job during a 2s slow upload."""
+    from app.middleware import _AdmissionGate
+
+    class _BaselineGateBeforeReadMiddleware:
+        """Minimal reproduction of pre-fix behavior: acquires heavy gate before reading upload."""
+
+        def __init__(self, app):
+            self.app = app
+            self._gate = _AdmissionGate(max_concurrent=1, max_queued=1)
+
+        async def __call__(self, scope, receive, send):
+            rejection = await self._gate.acquire(5.0)
+            assert rejection is None
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                self._gate.release()
+
+    async def measure(wrapper_factory) -> float:
+        first_chunk_sent = asyncio.Event()
+
+        async def heavy_handler(request):
+            body = await request.body()
+            return PlainTextResponse(f"ok:{len(body)}")
+
+        inner = Starlette(
+            routes=[
+                Route("/api/v1/ocr", heavy_handler, methods=["POST"]),
+                Route("/api/v1/compress", heavy_handler, methods=["POST"]),
+            ]
+        )
+        wrapped = wrapper_factory(inner)
+
+        slow_status: int | None = None
+
+        async def run_2s_slow_upload() -> None:
+            nonlocal slow_status
+            chunks_left = 4
+
+            async def receive():
+                nonlocal chunks_left
+                if chunks_left == 4:
+                    chunks_left -= 1
+                    first_chunk_sent.set()
+                    return {"type": "http.request", "body": b"S" * 4096, "more_body": True}
+                if chunks_left > 0:
+                    await asyncio.sleep(0.5)
+                    chunks_left -= 1
+                    return {
+                        "type": "http.request",
+                        "body": b"S" * 4096,
+                        "more_body": chunks_left > 0,
+                    }
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                nonlocal slow_status
+                if message["type"] == "http.response.start":
+                    slow_status = int(message["status"])
+
+            scope = _http_scope("/api/v1/ocr", "POST")
+            scope["headers"] = [(b"transfer-encoding", b"chunked")]
+            await wrapped(scope, receive, send)
+
+        slow_task = asyncio.create_task(run_2s_slow_upload())
+        await asyncio.wait_for(first_chunk_sent.wait(), timeout=2.0)
+        # Let the slow request enter middleware/handler before firing the fast request.
+        await asyncio.sleep(0.02)
+
+        t0 = time.monotonic()
+        transport = httpx.ASGITransport(app=wrapped)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            fast_resp = await asyncio.wait_for(
+                client.post("/api/v1/compress", content=b"F" * (200 * 1024)),
+                timeout=5.0,
+            )
+        fast_latency = time.monotonic() - t0
+        assert fast_resp.status_code == 200
+
+        await asyncio.wait_for(slow_task, timeout=5.0)
+        assert slow_status == 200
+        return fast_latency
+
+    async def scenario() -> None:
+        baseline_latency = await measure(_BaselineGateBeforeReadMiddleware)
+        post_fix_latency = await measure(
+            lambda inner: ApiConcurrencyMiddleware(
+                inner,
+                max_concurrent_heavy=1,
+                max_queued_heavy=1,
+                heavy_acquire_timeout_sec=5.0,
+            )
+        )
+        # Baseline stalls behind the ~2s slow upload; post-fix completes immediately.
+        assert baseline_latency >= 1.3, f"Expected baseline >= 1.3s, got {baseline_latency:.3f}s"
+        assert post_fix_latency < 0.5, f"Expected post-fix < 0.5s, got {post_fix_latency:.3f}s"
+        assert post_fix_latency < baseline_latency / 3
+
+    asyncio.run(scenario())
+
+
+def test_excess_heavy_requests_rejected_with_503_without_reading_body():
+    """Heavy requests beyond max_concurrent_heavy + max_queued_heavy fail fast with 503 and zero receive() calls."""
+
+    async def scenario() -> None:
+        first_entered = asyncio.Event()
+        release_first = asyncio.Event()
+        staging_started = [asyncio.Event(), asyncio.Event()]
+        release_staging = asyncio.Event()
+
+        async def heavy(request):
+            body = await request.body()
+            if body == b"req-1":
+                first_entered.set()
+                await release_first.wait()
+            return PlainTextResponse(f"ok:{len(body)}")
+
+        inner = Starlette(routes=[Route("/api/v1/ocr", heavy, methods=["POST"])])
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=2,
+            heavy_acquire_timeout_sec=5.0,
+            retry_after_sec=7,
+        )
+
+        async def run_blocking_first() -> int:
+            status = 0
+
+            async def receive():
+                return {"type": "http.request", "body": b"req-1", "more_body": False}
+
+            async def send(message):
+                nonlocal status
+                if message["type"] == "http.response.start":
+                    status = int(message["status"])
+
+            scope = _http_scope("/api/v1/ocr", "POST")
+            scope["headers"] = [(b"content-length", b"5")]
+            await wrapped(scope, receive, send)
+            return status
+
+        async def run_staging(idx: int) -> int:
+            status = 0
+            step = 0
+
+            async def receive():
+                nonlocal step
+                if step == 0:
+                    step = 1
+                    staging_started[idx].set()
+                    await release_staging.wait()
+                    return {"type": "http.request", "body": b"staged", "more_body": False}
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                nonlocal status
+                if message["type"] == "http.response.start":
+                    status = int(message["status"])
+
+            scope = _http_scope("/api/v1/ocr", "POST")
+            scope["headers"] = [(b"transfer-encoding", b"chunked")]
+            await wrapped(scope, receive, send)
+            return status
+
+        # Fill all 3 heavy ingress slots: 1 active compute + 2 currently staging uploads.
+        t1 = asyncio.create_task(run_blocking_first())
+        await asyncio.wait_for(first_entered.wait(), timeout=2.0)
+        t2 = asyncio.create_task(run_staging(0))
+        t3 = asyncio.create_task(run_staging(1))
+        await asyncio.wait_for(
+            asyncio.gather(staging_started[0].wait(), staging_started[1].wait()),
+            timeout=2.0,
+        )
+        assert wrapped._heavy_ingress == 3
+
+        # 4th heavy request exceeds ingress cap (3) -> immediate 503 + Retry-After, zero receive() calls.
+        fourth_read = False
+        fourth_status: int | None = None
+        fourth_headers: dict[bytes, bytes] = {}
+
+        async def fourth_receive():
+            nonlocal fourth_read
+            fourth_read = True
+            return {"type": "http.request", "body": b"should-never-read", "more_body": False}
+
+        async def fourth_send(message):
+            nonlocal fourth_status
+            if message["type"] == "http.response.start":
+                fourth_status = int(message["status"])
+                for k, v in message.get("headers") or []:
+                    fourth_headers[k.lower()] = v
+
+        fourth_scope = _http_scope("/api/v1/ocr", "POST")
+        fourth_scope["headers"] = [(b"content-length", b"17")]
+        t0 = time.monotonic()
+        await asyncio.wait_for(wrapped(fourth_scope, fourth_receive, fourth_send), timeout=1.0)
+        assert time.monotonic() - t0 < 0.5
+        assert fourth_status == 503
+        assert fourth_headers.get(b"retry-after") == b"7"
+        assert fourth_read is False
+
+        # Release all 3 admitted requests and confirm clean recovery.
+        release_staging.set()
+        release_first.set()
+        statuses = await asyncio.wait_for(asyncio.gather(t1, t2, t3), timeout=2.0)
+        assert statuses == [200, 200, 200]
+        assert wrapped._heavy_gate is not None and wrapped._heavy_gate.active == 0
+        assert wrapped._heavy_ingress == 0
+
+    asyncio.run(scenario())
+
+
+def test_heavy_staging_cleanup_on_disconnect_oversized_stalled_and_queue_timeout(
+    tmp_path, monkeypatch
+):
+    """Disconnects, oversized bodies, stalled uploads, and queue timeouts leak zero files or slots."""
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+
+    async def scenario() -> None:
+        handler_calls = 0
+        first_entered = asyncio.Event()
+        release_first = asyncio.Event()
+
+        async def heavy(request):
+            nonlocal handler_calls
+            handler_calls += 1
+            body = await request.body()
+            if body == b"hold":
+                first_entered.set()
+                await release_first.wait()
+            return PlainTextResponse("ok")
+
+        inner = Starlette(routes=[Route("/api/v1/pdf-to-docx", heavy, methods=["POST"])])
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=1,
+            heavy_acquire_timeout_sec=0.1,
+            heavy_upload_chunk_timeout_sec=0.1,
+            heavy_max_body_bytes=4096,
+            heavy_spool_max_size=512,
+            retry_after_sec=5,
+        )
+
+        # 1. Client disconnects mid-upload after spool rolls over into tmp_root().
+        disc_step = 0
+
+        async def disc_receive():
+            nonlocal disc_step
+            if disc_step == 0:
+                disc_step = 1
+                return {"type": "http.request", "body": b"X" * 1024, "more_body": True}
+            return {"type": "http.disconnect"}
+
+        async def noop_send(message):
+            pass
+
+        disc_scope = _http_scope("/api/v1/pdf-to-docx", "POST")
+        disc_scope["headers"] = [(b"transfer-encoding", b"chunked")]
+        await wrapped(disc_scope, disc_receive, noop_send)
+        assert handler_calls == 0
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._heavy_gate is not None and wrapped._heavy_gate.active == 0
+        assert wrapped._heavy_ingress == 0
+
+        # 2. Oversized body rejected via Content-Length pre-check (413, zero receive() calls).
+        cl_read = False
+        cl_status: int | None = None
+
+        async def cl_receive():
+            nonlocal cl_read
+            cl_read = True
+            return {"type": "http.request", "body": b"Z" * 8192, "more_body": False}
+
+        async def cl_send(message):
+            nonlocal cl_status
+            if message["type"] == "http.response.start":
+                cl_status = int(message["status"])
+
+        cl_scope = _http_scope("/api/v1/pdf-to-docx", "POST")
+        cl_scope["headers"] = [(b"content-length", b"8192")]
+        await wrapped(cl_scope, cl_receive, cl_send)
+        assert cl_status == 413
+        assert cl_read is False
+        assert handler_calls == 0
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._heavy_gate.active == 0
+        assert wrapped._heavy_ingress == 0
+
+        # 3. Oversized chunked body rejected mid-stream (413, staged file deleted).
+        chunk_idx = 0
+        chunked_status: int | None = None
+
+        async def big_chunked_receive():
+            nonlocal chunk_idx
+            chunk_idx += 1
+            return {"type": "http.request", "body": b"Y" * 2048, "more_body": chunk_idx < 3}
+
+        async def chunked_send(message):
+            nonlocal chunked_status
+            if message["type"] == "http.response.start":
+                chunked_status = int(message["status"])
+
+        big_scope = _http_scope("/api/v1/pdf-to-docx", "POST")
+        big_scope["headers"] = [(b"transfer-encoding", b"chunked")]
+        await wrapped(big_scope, big_chunked_receive, chunked_send)
+        assert chunked_status == 413
+        assert handler_calls == 0
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._heavy_gate.active == 0
+        assert wrapped._heavy_ingress == 0
+
+        # 4. Stalled upload exceeds per-chunk read timeout (408, staged file deleted).
+        stall_step = 0
+        stall_status: int | None = None
+
+        async def stall_receive():
+            nonlocal stall_step
+            if stall_step == 0:
+                stall_step = 1
+                return {"type": "http.request", "body": b"W" * 1024, "more_body": True}
+            await asyncio.sleep(0.5)
+            return {"type": "http.request", "body": b"late", "more_body": False}
+
+        async def stall_send(message):
+            nonlocal stall_status
+            if message["type"] == "http.response.start":
+                stall_status = int(message["status"])
+
+        stall_scope = _http_scope("/api/v1/pdf-to-docx", "POST")
+        stall_scope["headers"] = [(b"transfer-encoding", b"chunked")]
+        await wrapped(stall_scope, stall_receive, stall_send)
+        assert stall_status == 408
+        assert handler_calls == 0
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._heavy_gate.active == 0
+        assert wrapped._heavy_ingress == 0
+
+        # 5. Queue timeout after staging cleans up staged file and releases ingress slot (503).
+        transport = httpx.ASGITransport(app=wrapped)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            hold_task = asyncio.create_task(client.post("/api/v1/pdf-to-docx", content=b"hold"))
+            await asyncio.wait_for(first_entered.wait(), timeout=2.0)
+
+            timeout_resp = await asyncio.wait_for(
+                client.post("/api/v1/pdf-to-docx", content=b"Q" * 1024),
+                timeout=1.0,
+            )
+            assert timeout_resp.status_code == 503
+            assert timeout_resp.headers["retry-after"] == "5"
+            # Only the active hold_task still occupies ingress.
+            assert wrapped._heavy_ingress == 1
+
+            release_first.set()
+            hold_resp = await asyncio.wait_for(hold_task, timeout=2.0)
+            assert hold_resp.status_code == 200
+
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._heavy_gate.active == 0
+        assert wrapped._heavy_ingress == 0
+
+    asyncio.run(scenario())

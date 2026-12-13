@@ -16,6 +16,7 @@ interface BatchWorkspaceProps {
   /** The tool's own controls, shared by every file in the queue. */
   settings: React.ReactNode
   validationError?: string | null
+  fileNotice?: string | null
   submitDisabled: boolean
   submitHint?: string
   accept?: string
@@ -23,6 +24,8 @@ interface BatchWorkspaceProps {
   route?: string
   busyChainKey?: string | null
   busyUnlockItemId?: string | null
+  chainError?: string | null
+  onDismissChainError?: () => void
   unlockError?: string | null
   onChainItem?: (item: BatchItem, href: string) => void
   onUnlockItem?: (item: BatchItem) => void
@@ -39,6 +42,7 @@ export default function BatchWorkspace({
   batchJob,
   settings,
   validationError,
+  fileNotice = null,
   submitDisabled,
   submitHint,
   accept,
@@ -46,6 +50,8 @@ export default function BatchWorkspace({
   route = '',
   busyChainKey = null,
   busyUnlockItemId = null,
+  chainError = null,
+  onDismissChainError,
   unlockError = null,
   onChainItem,
   onUnlockItem,
@@ -54,9 +60,50 @@ export default function BatchWorkspace({
   const noticeCount = batchJob.items.filter((item) => Boolean(item.notice)).length
   const { stem: defaultZipStem } = splitFileName(zipName, 'batch_files', '.zip')
   const [customZipStem, setCustomZipStem] = useState<{ key: string; value: string } | null>(null)
+  const [zipError, setZipError] = useState<string | null>(null)
+  const [downloadedIds, setDownloadedIds] = useState<Set<string>>(() => new Set())
   const currentZipStem =
     customZipStem && customZipStem.key === zipName ? customZipStem.value : defaultZipStem
   const resolvedZipName = buildEditedFileName(currentZipStem, '.zip', defaultZipStem)
+
+  const markItemsDownloaded = (ids: string[]) => {
+    if (ids.length === 0) return
+    setDownloadedIds((prev) => {
+      const next = new Set(prev)
+      for (const id of ids) next.add(id)
+      return next
+    })
+  }
+
+  const handleDownloadAll = async () => {
+    if (batchJob.isZipping) return
+    setZipError(null)
+    const doneIds = batchJob.items
+      .filter((item) => item.status === 'done' && Boolean(item.resultBlob))
+      .map((item) => item.id)
+    const ok = await batchJob.downloadAllZip(resolvedZipName)
+    if (ok) {
+      markItemsDownloaded(doneIds)
+    } else {
+      setZipError(
+        'Could not create the ZIP archive in your browser. Download each finished file below instead.',
+      )
+    }
+  }
+
+  const handleRemoveFile = (id: string) => {
+    setDownloadedIds((prev) => {
+      if (!prev.has(id)) return prev
+      const next = new Set(prev)
+      next.delete(id)
+      return next
+    })
+    batchJob.removeFile(id)
+  }
+
+  const undownloadedDoneCount = batchJob.items.filter(
+    (item) => item.status === 'done' && !downloadedIds.has(item.id),
+  ).length
 
   return (
     <>
@@ -73,15 +120,36 @@ export default function BatchWorkspace({
         }
         zipStem={currentZipStem}
         onZipStemChange={(value) => setCustomZipStem({ key: zipName, value })}
-        onStart={() => void batchJob.start()}
+        onStart={() => {
+          setZipError(null)
+          void batchJob.start()
+        }}
         onCancel={batchJob.cancel}
-        onRetryFailed={() => void batchJob.retryFailed()}
-        onRerunAll={() => void batchJob.rerunAll()}
-        onDownloadAll={() => void batchJob.downloadAllZip(resolvedZipName)}
-        onClear={onClear}
+        onRetryFailed={() => {
+          setZipError(null)
+          void batchJob.retryFailed()
+        }}
+        onRerunAll={() => {
+          setZipError(null)
+          setDownloadedIds(new Set())
+          void batchJob.rerunAll()
+        }}
+        onDownloadAll={() => void handleDownloadAll()}
+        onClear={() => {
+          setZipError(null)
+          setDownloadedIds(new Set())
+          onClear()
+        }}
       />
 
       {validationError ? <AlertBanner>{validationError}</AlertBanner> : null}
+      {fileNotice ? <AlertBanner>{fileNotice}</AlertBanner> : null}
+      {zipError ? (
+        <AlertBanner onDismiss={() => setZipError(null)}>{zipError}</AlertBanner>
+      ) : null}
+      {chainError ? (
+        <AlertBanner onDismiss={onDismissChainError}>{chainError}</AlertBanner>
+      ) : null}
       {unlockError ? <AlertBanner>{unlockError}</AlertBanner> : null}
 
       <LiveStatusRegion politeness="polite" visuallyHidden={!batchJob.addMessage}>
@@ -136,8 +204,10 @@ export default function BatchWorkspace({
                   route={route}
                   busyChainTarget={busyTarget}
                   isUnlocking={busyUnlockItemId === item.id}
-                  unlockDisabled={batchJob.isRunning || batchJob.summary.done > 0}
-                  onRemove={batchJob.removeFile}
+                  unlockDisabled={batchJob.isRunning}
+                  undownloadedDoneCount={undownloadedDoneCount}
+                  onDownload={(id) => markItemsDownloaded([id])}
+                  onRemove={handleRemoveFile}
                   onChain={onChainItem}
                   onUnlock={onUnlockItem}
                 />

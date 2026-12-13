@@ -26,6 +26,7 @@ from importlib import import_module
 _LAZY = {
     "CompareTextResult": "app.tasks.pdf.compare",
     "CompareVisualResult": "app.tasks.pdf.compare",
+    "ExtractPdfImagesResult": "app.tasks.pdf.extract_images",
     "PdfToDocxResult": "app.tasks.pdf.text",
     "PdfToMarkdownResult": "app.tasks.pdf.markdown",
     "PiiDetectionResult": "app.tasks.pdf.redact",
@@ -48,6 +49,7 @@ _LAZY = {
     "create_watermark_pdf": "app.tasks.pdf.annotate",
     "detect_pii_task": "app.tasks.pdf.redact",
     "docx_to_pdf_task": "app.tasks.pdf.text",
+    "extract_pdf_images_task": "app.tasks.pdf.extract_images",
     "extract_text_task": "app.tasks.pdf.text",
     "html_to_pdf_task": "app.tasks.pdf.web_to_pdf",
     "images_to_pdf_task": "app.tasks.pdf.rasterise",
@@ -71,6 +73,7 @@ _LAZY = {
 __all__ = [
     "CompareTextResult",
     "CompareVisualResult",
+    "ExtractPdfImagesResult",
     "PdfToDocxResult",
     "PdfToMarkdownResult",
     "PiiDetectionResult",
@@ -93,6 +96,7 @@ __all__ = [
     "create_watermark_pdf",
     "detect_pii_task",
     "docx_to_pdf_task",
+    "extract_pdf_images_task",
     "extract_text_task",
     "html_to_pdf_task",
     "images_to_pdf_task",

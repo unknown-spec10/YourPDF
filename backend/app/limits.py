@@ -33,6 +33,10 @@ WEB_CONTENT_MAX_LINE_CHARS = 100_000
 # the cap and the sentence share one definition.
 MAX_PII_MATCHES = 500
 
+# Embedded image extraction stops after this many deduplicated images per job; the API notice
+# and worker share this constant so the cap and message cannot drift.
+MAX_EXTRACTED_IMAGES = 200
+
 # Image geometry is bounded on input and output. 8000 px matches /image/convert's long-standing
 # render_width ceiling; an unbounded resize can allocate tens of GB before Pillow raises.
 MAX_IMAGE_DIMENSION = 8000

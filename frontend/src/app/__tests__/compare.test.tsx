@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
+  usePdfDocument: vi.fn(),
 }))
 
 vi.mock('@/lib/handoff', () => ({
@@ -20,7 +21,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 })
 
 vi.mock('@/components/pdf/usePdfDocument', () => ({
-  usePdfDocument: () => ({ doc: {}, pageCount: 3, error: null, loading: false }),
+  usePdfDocument: (source: unknown) => mocks.usePdfDocument(source),
 }))
 
 vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
@@ -129,6 +130,7 @@ function selectFileAt(index: number, file: File) {
 describe('Compare page', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.usePdfDocument.mockReturnValue({ doc: {}, pageCount: 3, error: null, loading: false })
     mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockImplementation((endpoint: string) => {
       if (endpoint.includes('/compare/visual')) {
@@ -662,5 +664,338 @@ describe('Compare page', () => {
     } finally {
       clickSpy.mockRestore()
     }
+  })
+
+  it('renders 5 unvisited Visual Diff pages locally with zero /compare/visual requests and caches revisits', async () => {
+    const fivePageBody = {
+      ...textBody,
+      page_count_a: 5,
+      page_count_b: 5,
+      total_pairs: 5,
+      pairs: Array.from({ length: 5 }, (_, idx) => ({
+        page_a: idx,
+        page_b: idx,
+        status: 'changed',
+        diffs_a: [[0.1, 0.1, 0.2, 0.2]],
+        diffs_b: [[0.1, 0.1, 0.2, 0.2]],
+      })),
+    }
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint.includes('/compare/visual')) {
+        return Promise.resolve(imageResponse('99.99'))
+      }
+      return Promise.resolve(jsonResponse(fivePageBody))
+    })
+
+    const getPageA = vi.fn(async (pageNumber: number) => ({
+      pageNumber,
+      getViewport: () => ({ width: 4, height: 4 }),
+      render: vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() })),
+    }))
+    const getPageB = vi.fn(async (pageNumber: number) => ({
+      pageNumber,
+      getViewport: () => ({ width: 4, height: 4 }),
+      render: vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() })),
+    }))
+
+    const docA = { numPages: 5, getPage: getPageA }
+    const docB = { numPages: 5, getPage: getPageB }
+    const fileA = new File(['%PDF-1.4'], 'scan_a.pdf', { type: 'application/pdf' })
+    const fileB = new File(['%PDF-1.4'], 'scan_b.pdf', { type: 'application/pdf' })
+    mocks.usePdfDocument.mockImplementation((source: unknown) => {
+      if (source === fileA) return { doc: docA, pageCount: 5, error: null, loading: false }
+      if (source === fileB) return { doc: docB, pageCount: 5, error: null, loading: false }
+      return { doc: null, pageCount: 0, error: null, loading: false }
+    })
+
+    let canvasCallCount = 0
+    const origCreateElement = document.createElement.bind(document)
+    const createElementSpy = vi.spyOn(document, 'createElement').mockImplementation(((
+      tag: string,
+    ) => {
+      if (tag !== 'canvas') return origCreateElement(tag)
+      const callIdx = canvasCallCount++
+      const side = callIdx % 3 // 0 = pageA, 1 = pageB, 2 = output
+      const ctx = {
+        fillStyle: '',
+        fillRect: vi.fn(),
+        save: vi.fn(),
+        restore: vi.fn(),
+        beginPath: vi.fn(),
+        rect: vi.fn(),
+        clip: vi.fn(),
+        getImageData: vi.fn((_x: number, _y: number, w: number, h: number) => {
+          const data = new Uint8ClampedArray(w * h * 4).fill(255)
+          if (side === 0) {
+            // Make 1 pixel dark on side A so diff is 1/16 = 6.25%
+            data[0] = 0
+            data[1] = 0
+            data[2] = 0
+          }
+          return { data, width: w, height: h }
+        }),
+        createImageData: vi.fn((w: number, h: number) => ({
+          data: new Uint8ClampedArray(w * h * 4),
+          width: w,
+          height: h,
+        })),
+        putImageData: vi.fn(),
+      }
+      return {
+        width: 0,
+        height: 0,
+        getContext: () => ctx,
+        toBlob: (cb: (b: Blob | null) => void) => cb(new Blob(['local-png'], { type: 'image/png' })),
+      } as unknown as HTMLCanvasElement
+    }) as typeof document.createElement)
+
+    let blobCounter = 0
+    URL.createObjectURL = vi.fn(() => `blob:local-${++blobCounter}`)
+
+    try {
+      render(<ComparePage />)
+      selectFileAt(0, fileA)
+      selectFileAt(1, fileB)
+      fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+      await screen.findByText('+2 added')
+
+      fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
+
+      for (let page = 1; page <= 5; page++) {
+        expect(
+          await screen.findByRole('img', {
+            name: new RegExp(`Visual diff of page ${page} and page ${page}: 6\\.25% changed`, 'i'),
+          }),
+        ).toBeInTheDocument()
+        expect(screen.getByText('6.25% changed')).toBeInTheDocument()
+        if (page < 5) {
+          fireEvent.click(screen.getByRole('button', { name: 'Next change' }))
+        }
+      }
+
+      // Zero network requests to /api/v1/compare/visual across all 5 pages.
+      const visualNetworkCalls = mocks.submitJob.mock.calls.filter((call) =>
+        String(call[0]).includes('/compare/visual'),
+      )
+      expect(visualNetworkCalls).toHaveLength(0)
+      expect(getPageA).toHaveBeenCalledTimes(5)
+      expect(getPageB).toHaveBeenCalledTimes(5)
+
+      // Stepping back to page 4 serves the cached PNG without re-rendering or revoking.
+      fireEvent.click(screen.getByRole('button', { name: 'Previous change' }))
+      expect(
+        await screen.findByRole('img', { name: /Visual diff of page 4 and page 4/i }),
+      ).toHaveAttribute('src', 'blob:local-4')
+      expect(getPageA).toHaveBeenCalledTimes(5)
+      expect(URL.revokeObjectURL).not.toHaveBeenCalledWith(
+        expect.stringMatching(/^blob:local-/),
+      )
+    } finally {
+      createElementSpy.mockRestore()
+    }
+  })
+
+  it('preserves cached Visual Diff PNG across mode toggles without revoking or re-uploading', async () => {
+    let blobCounter = 0
+    URL.createObjectURL = vi.fn(() => `blob:visual-${++blobCounter}`)
+
+    render(<ComparePage />)
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+
+    fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
+    const firstImg = await screen.findByRole('img', { name: /Visual diff of page 1 and page 1/i })
+    expect(firstImg).toHaveAttribute('src', 'blob:visual-1')
+
+    const visualCallsBefore = mocks.submitJob.mock.calls.filter((call) =>
+      String(call[0]).includes('/compare/visual'),
+    ).length
+    expect(visualCallsBefore).toBe(1)
+
+    // Toggle to Text Diff, then Slider, then back to Visual Diff.
+    fireEvent.click(screen.getByRole('button', { name: /Text Diff/ }))
+    await screen.findAllByTestId('page-0')
+    fireEvent.click(screen.getByRole('button', { name: /Slider/ }))
+    expect(screen.getByTestId('pdf-slider')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
+
+    const restoredImg = await screen.findByRole('img', {
+      name: /Visual diff of page 1 and page 1/i,
+    })
+    expect(restoredImg).toHaveAttribute('src', 'blob:visual-1')
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('blob:visual-1')
+
+    const visualCallsAfter = mocks.submitJob.mock.calls.filter((call) =>
+      String(call[0]).includes('/compare/visual'),
+    ).length
+    expect(visualCallsAfter).toBe(1)
+  })
+
+  it('caches 50-pair Text Diff windows and notices when stepping forward and back', async () => {
+    const window0 = {
+      ...textBody,
+      page_count_a: 60,
+      page_count_b: 60,
+      total_pairs: 60,
+      page_offset: 0,
+      page_limit: 50,
+      has_more: true,
+      pairs: Array.from({ length: 50 }, (_, idx) => ({
+        page_a: idx,
+        page_b: idx,
+        status: idx === 49 ? 'changed' : 'same',
+        diffs_a: idx === 49 ? [[0.1, 0.1, 0.2, 0.2]] : [],
+        diffs_b: [],
+      })),
+    }
+    const window50 = {
+      ...textBody,
+      page_count_a: 60,
+      page_count_b: 60,
+      total_pairs: 60,
+      page_offset: 50,
+      page_limit: 50,
+      has_more: false,
+      pairs: Array.from({ length: 10 }, (_, idx) => ({
+        page_a: 50 + idx,
+        page_b: 50 + idx,
+        status: idx === 0 ? 'changed' : 'same',
+        diffs_a: idx === 0 ? [[0.1, 0.1, 0.2, 0.2]] : [],
+        diffs_b: [],
+      })),
+    }
+
+    mocks.submitJob.mockImplementation((endpoint: string, form: FormData) => {
+      if (endpoint.includes('/compare/text')) {
+        const offset = Number(form.get('page_offset'))
+        if (offset === 0) {
+          return Promise.resolve(jsonResponse(window0, { 'x-job-notice': 'Window 0 notice' }))
+        }
+        return Promise.resolve(jsonResponse(window50, { 'x-job-notice': 'Window 50 notice' }))
+      }
+      return Promise.resolve(imageResponse())
+    })
+
+    render(<ComparePage />)
+    selectFileAt(0, new File(['%PDF-1.4'], 'long_a.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'long_b.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    expect(await screen.findByText('Pairs 1–50 of 60')).toBeInTheDocument()
+    expect(screen.getByText('Window 0 notice')).toBeInTheDocument()
+
+    // First Next change jumps to pair 50 (index 49); second crosses the 50-pair boundary to offset 50.
+    fireEvent.click(screen.getByRole('button', { name: 'Next change' }))
+    expect(screen.getByText('50 / 50')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next change' }))
+    expect(await screen.findByText('Pairs 51–60 of 60')).toBeInTheDocument()
+    expect(screen.getByText('Window 50 notice')).toBeInTheDocument()
+
+    const textCallsAfterForward = mocks.submitJob.mock.calls.filter((call) =>
+      String(call[0]).includes('/compare/text'),
+    )
+    expect(textCallsAfterForward).toHaveLength(2)
+
+    // Stepping back across the boundary restores offset 0 from cache with zero new requests.
+    fireEvent.click(screen.getByRole('button', { name: 'Previous change' }))
+    expect(await screen.findByText('Pairs 1–50 of 60')).toBeInTheDocument()
+    expect(screen.getByText('Window 0 notice')).toBeInTheDocument()
+
+    const textCallsAfterBack = mocks.submitJob.mock.calls.filter((call) =>
+      String(call[0]).includes('/compare/text'),
+    )
+    expect(textCallsAfterBack).toHaveLength(2)
+  })
+
+  it('falls back to /api/v1/compare/visual on usePdfDocument error and caches the server PNG', async () => {
+    mocks.usePdfDocument.mockReturnValue({
+      doc: null,
+      pageCount: 0,
+      error: 'Unsupported font stream',
+      loading: false,
+    })
+
+    let blobCounter = 0
+    URL.createObjectURL = vi.fn(() => `blob:server-${++blobCounter}`)
+
+    render(<ComparePage />)
+    selectFileAt(0, new File(['%PDF-1.4'], 'broken.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'good.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+
+    fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
+    expect(await screen.findByText('4.12% changed')).toBeInTheDocument()
+    expect(
+      screen.getByRole('img', { name: /Visual diff of page 1 and page 1/i }),
+    ).toHaveAttribute('src', 'blob:server-1')
+
+    // Toggle away and back: cached server PNG is reused with zero extra /compare/visual calls.
+    fireEvent.click(screen.getByRole('button', { name: /Text Diff/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
+    expect(
+      await screen.findByRole('img', { name: /Visual diff of page 1 and page 1/i }),
+    ).toHaveAttribute('src', 'blob:server-1')
+
+    const visualCalls = mocks.submitJob.mock.calls.filter((call) =>
+      String(call[0]).includes('/compare/visual'),
+    )
+    expect(visualCalls).toHaveLength(1)
+  })
+
+  it('clears caches and revokes every Visual Diff URL on Swap files, Start over, file replace, and unmount', async () => {
+    let blobCounter = 0
+    URL.createObjectURL = vi.fn(() => `blob:entry-${++blobCounter}`)
+
+    const { unmount } = render(<ComparePage />)
+    selectFileAt(0, new File(['%PDF-1.4'], 'a.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'b.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+
+    // Populate 2 cached Visual Diff entries (pair 0 and pair 1).
+    fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
+    await screen.findByRole('img', { name: /Visual diff of page 1 and page 1/i })
+    fireEvent.click(screen.getByRole('button', { name: 'Next change' }))
+    await screen.findByRole('img', { name: /Visual diff of page 2 and page 2/i })
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+
+    // 1. Swap files revokes all cached entries and clears Text Diff cache.
+    fireEvent.click(screen.getByRole('button', { name: 'Swap files' }))
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:entry-1')
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:entry-2')
+    ;(URL.revokeObjectURL as ReturnType<typeof vi.fn>).mockClear()
+
+    // Re-compare must call /compare/text again (text cache was cleared).
+    const textCallsBefore = mocks.submitJob.mock.calls.filter((call) =>
+      String(call[0]).includes('/compare/text'),
+    ).length
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+    const textCallsAfter = mocks.submitJob.mock.calls.filter((call) =>
+      String(call[0]).includes('/compare/text'),
+    ).length
+    expect(textCallsAfter).toBe(textCallsBefore + 1)
+
+    // Populate entry-3, then click Start over.
+    fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
+    await screen.findByRole('img', { name: /Visual diff of page 1 and page 1/i })
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:entry-3')
+    ;(URL.revokeObjectURL as ReturnType<typeof vi.fn>).mockClear()
+
+    // Select files again, compare, populate entry-4, then unmount ComparePage.
+    selectFileAt(0, new File(['%PDF-1.4'], 'c.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'd.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+    fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
+    await screen.findByRole('img', { name: /Visual diff of page 1 and page 1/i })
+
+    unmount()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:entry-4')
   })
 })

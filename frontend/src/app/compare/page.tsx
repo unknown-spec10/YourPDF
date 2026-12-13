@@ -46,10 +46,21 @@ import { outputFileName } from '@/lib/filenames'
 import { clearHandoff, takeFile } from '@/lib/handoff'
 import { MAX_SOURCE_PAGES, MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_MB } from '@/lib/limits'
 import { formatBytes } from '@/lib/format'
+import {
+  DEFAULT_VISUAL_CACHE_LIMIT,
+  renderClientVisualDiff,
+  VisualDiffCache,
+  type VisualDiffEntry,
+} from '@/lib/visualDiff'
 
 type ViewMode = 'text' | 'visual' | 'slider'
 type WindowSelect = 'first' | 'first-change' | 'last-change'
 type ChangeFilter = 'all' | 'added' | 'removed'
+
+interface CachedTextWindow {
+  response: CompareResponse
+  notice: string | null
+}
 
 interface IndexedChange {
   id: string
@@ -291,7 +302,7 @@ export default function ComparePage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [visual, setVisual] = useState<{ url: string; percent: number } | null>(null)
+  const [visual, setVisual] = useState<VisualDiffEntry | null>(null)
   const [visualLoading, setVisualLoading] = useState(false)
   const [visualError, setVisualError] = useState<string | null>(null)
   const [changesOpen, setChangesOpen] = useState(true)
@@ -300,8 +311,15 @@ export default function ComparePage() {
   const [activeChange, setActiveChange] = useState<IndexedChange | null>(null)
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
   const scrollerRef = useRef<HTMLDivElement>(null)
-  const visualUrlRef = useRef<string | null>(null)
+  const visualCacheRef = useRef<VisualDiffCache | null>(null)
+  const textCacheRef = useRef<Map<number, CachedTextWindow>>(new Map())
+  const sessionIdRef = useRef(0)
   const exportMenuRef = useRef<HTMLDivElement>(null)
+
+  const getVisualCache = useCallback(() => {
+    visualCacheRef.current ??= new VisualDiffCache(DEFAULT_VISUAL_CACHE_LIMIT)
+    return visualCacheRef.current
+  }, [])
 
   const documentA = usePdfDocument(fileA)
   const documentB = usePdfDocument(fileB)
@@ -417,6 +435,9 @@ export default function ComparePage() {
   )
 
   const resetComparison = useCallback(() => {
+    sessionIdRef.current += 1
+    visualCacheRef.current?.clear()
+    textCacheRef.current.clear()
     setResult(null)
     setActivePair(0)
     setMode('text')
@@ -424,6 +445,7 @@ export default function ComparePage() {
     setError(null)
     setNotice(null)
     setVisual(null)
+    setVisualLoading(false)
     setVisualError(null)
     setActiveChange(null)
     setChangeQuery('')
@@ -507,6 +529,22 @@ export default function ComparePage() {
       applyRecommendation = false,
     ): Promise<CompareResponse | null> => {
       if (!fileA || !fileB) return null
+
+      const cached = textCacheRef.current.get(offset)
+      if (cached) {
+        setError(null)
+        setResult(cached.response)
+        setActivePair(selectedIndex(cached.response.pairs, select))
+        setActiveChange(null)
+        setRecommendedVisual(cached.response.recommended_mode === 'visual')
+        setNotice(cached.notice)
+        if (applyRecommendation) {
+          setMode(cached.response.recommended_mode === 'visual' ? 'visual' : 'text')
+        }
+        return cached.response
+      }
+
+      const requestSessionId = sessionIdRef.current
       setLoading(true)
       setError(null)
       setNotice(null)
@@ -515,25 +553,33 @@ export default function ComparePage() {
           '/api/v1/compare/text',
           buildTextForm(fileA, fileB, offset),
         )
+        if (sessionIdRef.current !== requestSessionId) return null
         if (!response.ok) {
           setError(await errorMessageFor(response))
           return null
         }
         const body = (await response.json()) as CompareResponse
+        if (sessionIdRef.current !== requestSessionId) return null
+        const headerNotice = response.headers.get('x-job-notice')
+        textCacheRef.current.set(offset, { response: body, notice: headerNotice })
         setResult(body)
         setActivePair(selectedIndex(body.pairs, select))
         setActiveChange(null)
         setRecommendedVisual(body.recommended_mode === 'visual')
-        setNotice(response.headers.get('x-job-notice'))
+        setNotice(headerNotice)
         if (applyRecommendation) {
           setMode(body.recommended_mode === 'visual' ? 'visual' : 'text')
         }
         return body
       } catch {
-        setError('Could not reach the server. Check your connection and try again.')
+        if (sessionIdRef.current === requestSessionId) {
+          setError('Could not reach the server. Check your connection and try again.')
+        }
         return null
       } finally {
-        setLoading(false)
+        if (sessionIdRef.current === requestSessionId) {
+          setLoading(false)
+        }
       }
     },
     [fileA, fileB],
@@ -551,7 +597,9 @@ export default function ComparePage() {
         setActivePair(found)
         return
       }
-      if (!result.has_more || result.timed_out || !result.pairs.length) return
+      if (result.timed_out || !result.pairs.length) return
+      if (direction > 0 && !result.has_more) return
+      if (direction < 0 && result.page_offset <= 0) return
       const nextOffset =
         direction > 0
           ? result.page_offset + result.pairs.length
@@ -618,55 +666,109 @@ export default function ComparePage() {
     }
   }, [exportMenuOpen])
 
-  // Visual mode compares one page pair at a time. Revoke the previous object URL so the
-  // browser does not retain every diff image for the life of the page.
+  // Revoke every cached Visual Diff object URL and clear both caches on unmount.
   useEffect(() => {
-    if (visualUrlRef.current) {
-      URL.revokeObjectURL(visualUrlRef.current)
-      visualUrlRef.current = null
+    const textCache = textCacheRef.current
+    return () => {
+      sessionIdRef.current += 1
+      visualCacheRef.current?.clear()
+      textCache.clear()
     }
-    setVisual(null)
-    setVisualError(null)
+  }, [])
 
+  // Visual mode compares one page pair at a time. Results are cached in a bounded LRU cache
+  // owned by this session so mode toggles and page revisits do not re-render or re-upload.
+  useEffect(() => {
     const pageA = activePageA
     const pageB = activePageB
     if (mode !== 'visual' || !fileA || !fileB || pageA == null || pageB == null) {
       setVisualLoading(false)
+      setVisualError(null)
+      return
+    }
+
+    const cache = getVisualCache()
+    const cacheKey = `${pageA}:${pageB}`
+    const cached = cache.get(cacheKey)
+    if (cached) {
+      setVisual(cached)
+      setVisualError(null)
+      setVisualLoading(false)
+      return
+    }
+
+    setVisual(null)
+    setVisualError(null)
+    setVisualLoading(true)
+
+    const hasDocumentError = Boolean(documentA.error || documentB.error)
+    const waitingForDocuments =
+      !hasDocumentError && (documentA.loading || documentB.loading)
+    if (waitingForDocuments) {
       return
     }
 
     let cancelled = false
+    const requestSessionId = sessionIdRef.current
     // This effect supersedes its own previous request; it must never abort a job another part
     // of the page (or another page) started, which the module-level `cancelActiveJob` did.
     const controller = new AbortController()
-    setVisualLoading(true)
-    const form = new FormData()
-    form.append('file_a', fileA)
-    form.append('file_b', fileB)
-    form.append('page_a', String(pageA))
-    form.append('page_b', String(pageB))
 
-    void submitJob('/api/v1/compare/visual', form, controller.signal)
-      .then(async (response) => {
-        if (!response.ok) throw new Error(await errorMessageFor(response))
-        const blob = await response.blob()
-        if (cancelled) return
+    const fetchServerVisualDiff = async (): Promise<{ blob: Blob; percent: number }> => {
+      const form = new FormData()
+      form.append('file_a', fileA)
+      form.append('file_b', fileB)
+      form.append('page_a', String(pageA))
+      form.append('page_b', String(pageB))
+
+      const response = await submitJob('/api/v1/compare/visual', form, controller.signal)
+      if (!response.ok) throw new Error(await errorMessageFor(response))
+      const blob = await response.blob()
+      return {
+        blob,
+        percent: Number(response.headers.get('x-changed-percent') ?? '0'),
+      }
+    }
+
+    const computeVisualDiff = async (): Promise<{ blob: Blob; percent: number }> => {
+      if (!hasDocumentError && documentA.doc && documentB.doc) {
+        try {
+          return await renderClientVisualDiff(
+            documentA.doc,
+            documentB.doc,
+            pageA,
+            pageB,
+            controller.signal,
+          )
+        } catch (clientError) {
+          if (cancelled || controller.signal.aborted) {
+            throw clientError
+          }
+          // Fall back automatically to the backend if PDF.js rendering fails or exceeds canvas limits.
+        }
+      }
+      return fetchServerVisualDiff()
+    }
+
+    void computeVisualDiff()
+      .then(({ blob, percent }) => {
+        if (cancelled || sessionIdRef.current !== requestSessionId) return
         const url = URL.createObjectURL(blob)
-        visualUrlRef.current = url
-        setVisual({
-          url,
-          percent: Number(response.headers.get('x-changed-percent') ?? '0'),
-        })
+        const entry: VisualDiffEntry = { url, percent }
+        cache.set(cacheKey, entry)
+        setVisual(entry)
       })
       .catch((reason: unknown) => {
-        if (!cancelled) {
+        if (!cancelled && sessionIdRef.current === requestSessionId) {
           setVisualError(
             reason instanceof Error ? reason.message : 'Could not render the visual diff.',
           )
         }
       })
       .finally(() => {
-        if (!cancelled) setVisualLoading(false)
+        if (!cancelled && sessionIdRef.current === requestSessionId) {
+          setVisualLoading(false)
+        }
       })
 
     return () => {
@@ -675,12 +777,21 @@ export default function ComparePage() {
       // backend is single-request, so a stale render must not be queued, but a different job
       // must not be cancelled by another component's cleanup.
       controller.abort()
-      if (visualUrlRef.current) {
-        URL.revokeObjectURL(visualUrlRef.current)
-        visualUrlRef.current = null
-      }
     }
-  }, [mode, fileA, fileB, activePageA, activePageB])
+  }, [
+    mode,
+    fileA,
+    fileB,
+    activePageA,
+    activePageB,
+    documentA.doc,
+    documentA.error,
+    documentA.loading,
+    documentB.doc,
+    documentB.error,
+    documentB.loading,
+    getVisualCache,
+  ])
 
   // A visual diff needs a page on both sides. If the user lands on an inserted/deleted
   // page, move to the nearest comparable pair instead of showing an empty canvas.

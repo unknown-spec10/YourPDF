@@ -31,6 +31,7 @@ from app.tasks.common import (
 from app.tasks.libreoffice import convert_office_to_pdf
 from app.tasks.pdf import ocr as ocr_tasks
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
+from app.tasks.pdf.ocr_languages import validate_ocr_language
 from app.tasks.pdf.textlayer import page_is_scanned as _page_is_scanned, page_text_flags
 
 logger = logging.getLogger(__name__)
@@ -210,6 +211,11 @@ def pdf_to_docx_task(
     resolved_ocr_mode = (ocr_mode or "").strip().lower() or "auto"
     if resolved_ocr_mode not in _PDF_TO_DOCX_OCR_MODES:
         raise InvalidRequest("Invalid OCR mode. Choose auto, always, or off.")
+    if resolved_ocr_mode != "off":
+        # Closed-registry gate at the task boundary too (the router validates first, and
+        # _run_ocrmypdf re-validates before building argv): a direct task caller can never
+        # smuggle an unvalidated language into ocrmypdf. Off mode never reads the value.
+        language = validate_ocr_language(language)
 
     file_path = resolve_path(file_path)
 
@@ -341,13 +347,17 @@ def pdf_to_docx_task(
             cv.close()
 
         if not _docx_has_text(output_path):
-            raise InvalidRequest(
-                status_code=422,
-                detail=(
+            if ocr_applied:
+                detail = (
+                    "OCR ran on this PDF but produced no readable text. "
+                    "Try a clearer scan, or a different OCR language."
+                )
+            else:
+                detail = (
                     "This PDF looks like a scan and we could not read any text from it. "
                     "Try a clearer scan, or run it through the OCR tool first."
-                ),
-            )
+                )
+            raise InvalidRequest(status_code=422, detail=detail)
 
         download_name = output_name("converted", original_filename, extension=".docx")
         keep_output = True

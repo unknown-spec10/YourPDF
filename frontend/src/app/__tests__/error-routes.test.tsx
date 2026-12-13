@@ -133,7 +133,10 @@ describe('global-error token parity with globals.css', () => {
   ] as const
 
   function paletteBlocks(css: string): { light: Map<string, string>; dark: Map<string, string> } {
-    const [lightPart, darkPart = ''] = css.split(/\.dark\s*\{/)
+    const [lightPart, rest = ''] = css.split(/\.dark\s*\{/)
+    // Bound the dark palette at its closing brace: later @theme mappings redeclare
+    // some tokens (e.g. --shadow-lg: var(--shadow-lg)) and must not overwrite values.
+    const darkPart = rest.split(/\n\}/)[0] ?? ''
     const parse = (part: string) => {
       const map = new Map<string, string>()
       for (const match of part.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {

@@ -732,7 +732,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
     <div
       role="tablist"
       aria-label="HTML source mode"
-      className="inline-flex rounded-lg border border-border bg-background p-0.5 font-sans"
+      className="inline-flex flex-wrap rounded-lg border border-border bg-background p-0.5 font-sans"
     >
       {(
         [
@@ -888,6 +888,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         downloadLabel="Download PDF"
         doneActions={<PreviewAction onClick={() => setPreviewOpen(true)} />}
         errorTitle="Export failed"
+        mobileSettingsLabel="Layout"
         settings={settings}
         preview={{
           title: isMarkdown ? '03 - Editor & preview' : '02 — Source & preview',

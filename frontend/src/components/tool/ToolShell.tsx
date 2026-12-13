@@ -29,9 +29,11 @@ import BatchWorkspace from '@/components/tool/BatchWorkspace'
 import ChainBar from '@/components/tool/ChainBar'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
+import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
 import { useJobFocus } from '@/hooks/useJobFocus'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { formatBytes } from '@/lib/format'
 import { buildEditedFileName, outputFileName, splitFileName } from '@/lib/filenames'
 import { blobToFile, handoffResultFile } from '@/lib/chainHandoff'
@@ -119,6 +121,18 @@ export interface ToolShellProps {
   // Workspace
   settings?: ReactNode
   preview?: { title: string; aside?: ReactNode; children: ReactNode }
+  /**
+   * Optional compact control strip rendered above the preview on viewports below `lg`
+   * (for example, Sign PDF's horizontal field tool pills).
+   */
+  mobileQuickBar?: ReactNode
+  /** Label for the mobile sticky bottom bar settings button and sheet header. Defaults to "Settings". */
+  mobileSettingsLabel?: string
+  /**
+   * Omit the top selected-file bar when the workspace renders its own unified file summary bar
+   * (such as Organize PDF).
+   */
+  hideFileBar?: boolean
   /**
    * Full-width workspace that replaces the settings/preview grid, for a tool whose interaction
    * is not a settings column (the merge planner). The page then keeps its own submit button, so
@@ -255,6 +269,9 @@ export default function ToolShell({
   validationError,
   settings,
   preview,
+  mobileQuickBar,
+  mobileSettingsLabel = 'Settings',
+  hideFileBar = false,
   workspace,
   busyMessage,
   doneTitle,
@@ -279,6 +296,11 @@ export default function ToolShell({
   const [unlockError, setUnlockError] = useState<string | null>(null)
   const [batchChainError, setBatchChainError] = useState<string | null>(null)
   const [customStem, setCustomStem] = useState<{ key: string; value: string } | null>(null)
+  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
+  const mobileSettingsTriggerRef = useRef<HTMLButtonElement>(null)
+  const compactViewport = useMediaQuery('(max-width: 1023px)')
+  const mediaResolved = compactViewport !== null
+  const isCompactViewport = compactViewport ?? false
   const [confirmResetOpen, setConfirmResetOpen] = useState(false)
   const router = useRouter()
   const pathname = usePathname()
@@ -297,6 +319,16 @@ export default function ToolShell({
   const isActive = editorMode || hasFiles
   const overBudget = exceedsUploadBudget(selected)
   const isWorkspace = isActive && !batchMode && !isDone && !isError && !isSubmitting
+  const useMobilePreviewFirst =
+    mediaResolved && isCompactViewport && Boolean(preview) && !workspace
+  const closeMobileSettings = useCallback(() => setMobileSettingsOpen(false), [])
+
+  useEffect(() => {
+    if (!useMobilePreviewFirst || !isWorkspace) {
+      setMobileSettingsOpen(false)
+    }
+  }, [useMobilePreviewFirst, isWorkspace])
+
   const hasDoneView = isDone && Boolean(doneContent || downloadUrl)
   const shellRef = useRef<HTMLDivElement>(null)
   const dropzoneRef = useRef<HTMLDivElement>(null)
@@ -683,7 +715,8 @@ export default function ToolShell({
       if (
         event.defaultPrevented ||
         document.querySelector('dialog[open]') ||
-        document.querySelector('[data-chain-popover="open"]')
+        document.querySelector('[data-chain-popover="open"]') ||
+        document.querySelector('[data-tile-menu="open"]')
       ) {
         return
       }
@@ -840,10 +873,12 @@ export default function ToolShell({
             tabIndex={-1}
             role="region"
             aria-label={`${title} workspace`}
-            className={`${editorMode ? '' : 'animate-panel-enter '}flex flex-col gap-4 sm:gap-5 min-w-0 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent`}
+            className={`${editorMode ? '' : 'animate-panel-enter '}flex flex-col gap-3 sm:gap-5 min-w-0 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+              useMobilePreviewFirst ? 'pb-24 lg:pb-0' : ''
+            }`}
           >
             {/* Selected file(s) */}
-            {!editorMode && (
+            {!editorMode && !hideFileBar && (
             <div className="flex items-center gap-3 min-w-0 rounded-xl border border-card-border bg-surface px-3 py-2.5 shadow-sm">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent-text">
                 <FileText className="h-4 w-4" />
@@ -854,7 +889,7 @@ export default function ToolShell({
                     ? `${selected.length} file${selected.length === 1 ? '' : 's'}`
                     : selected[0]?.name}
                 </p>
-                <p className="mt-0.5 font-mono text-[11px] tabular-nums text-muted">
+                <span className="mt-0.5 block truncate font-mono text-[11px] tabular-nums text-muted">
                   {formatBytes(totalSize)}
                   {isMulti && (
                     <span className={overBudget ? ' text-danger' : ''}>
@@ -863,7 +898,7 @@ export default function ToolShell({
                     </span>
                   )}
                   {fileMeta ? <> · {fileMeta}</> : null}
-                </p>
+                </span>
               </div>
               {isMulti ? (
                 <FilePickerButton
@@ -939,60 +974,121 @@ export default function ToolShell({
               </div>
             ) : (
             /* Settings + preview */
-            <div
-              className={`grid grid-cols-1 gap-4 sm:gap-5 items-start min-w-0 ${
-                preview ? 'lg:grid-cols-[300px_minmax(0,1fr)]' : ''
-              }`}
-            >
-              {/* Sticky on desktop: a long preview must not scroll the controls out of reach.
-                  The column gets its own scrollport so a tall settings panel is still reachable.
-                  No `overscroll-contain`: when the panel reaches its end the wheel must carry on
-                  to the page, otherwise the page appears frozen while the cursor is over it. */}
-              <div className="flex flex-col gap-4 min-w-0 order-1 pb-16 [scroll-padding-block-end:4.5rem] lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1 lg:pb-14 lg:[scrollbar-gutter:stable]">
-                {settings}
-                <div className="sticky bottom-3 [@media(max-height:800px)]:static lg:bottom-0 lg:-mx-1 lg:px-1 lg:pb-1 lg:bg-background/90 lg:backdrop-blur-sm">
-                  <button
-                    onClick={onSubmit}
-                    disabled={isSubmitting || submitDisabled || overBudget}
-                    className="w-full h-11 flex items-center justify-center rounded-xl bg-accent text-accent-foreground text-sm font-semibold hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
-                  >
-                    {submitLabel}
-                  </button>
-                  {submitHint && (
-                    <p className="mt-1.5 text-center text-[11px] text-muted">{submitHint}</p>
-                  )}
-                </div>
-              </div>
-
-              {preview && (
-                <div className="min-w-0 order-2 rounded-xl border border-card-border bg-surface shadow-sm overflow-hidden">
-                  <div className="flex items-center justify-between gap-3 min-w-0 px-3.5 sm:px-4 py-3 border-b border-border">
-                    <span className="text-[13px] font-semibold truncate">{preview.title}</span>
-                    {preview.aside && (
-                      <span className="shrink-0 font-mono text-xs tabular-nums text-muted">
-                        {preview.aside}
-                      </span>
-                    )}
-                  </div>
-                  <div className="p-3 sm:p-4">
-                    <ErrorBoundary
-                      resetKeys={previewResetKeys}
-                      fallbackTitle="Preview could not render"
-                      fallbackDescription="This PDF could not be previewed in your browser, but your file is still ready to process."
-                      fallbackNote={
-                        submitLabel
-                          ? `Click ${submitLabel} on the left to continue without preview.`
-                          : 'Server processing still works without a browser preview.'
-                      }
-                    >
-                      {preview.children}
-                    </ErrorBoundary>
-                  </div>
-                </div>
+            <>
+              {useMobilePreviewFirst && mobileQuickBar && (
+                <div className="min-w-0 lg:hidden">{mobileQuickBar}</div>
               )}
-            </div>
+
+              <div
+                className={`grid grid-cols-1 gap-3 sm:gap-5 items-start min-w-0 ${
+                  preview ? 'lg:grid-cols-[300px_minmax(0,1fr)]' : ''
+                }`}
+              >
+                {/* Sticky on desktop: a long preview must not scroll the controls out of reach.
+                    The column gets its own scrollport so a tall settings panel is still reachable.
+                    No `overscroll-contain`: when the panel reaches its end the wheel must carry on
+                    to the page, otherwise the page appears frozen while the cursor is over it. */}
+                {!useMobilePreviewFirst && (
+                  <div
+                    className={`${
+                      preview && mediaResolved ? 'hidden lg:flex' : 'flex'
+                    } flex-col gap-4 min-w-0 order-2 lg:order-1 pb-16 [scroll-padding-block-end:4.5rem] lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1 lg:pb-14 lg:[scrollbar-gutter:stable]`}
+                  >
+                    {settings}
+                    <div className="sticky bottom-3 [@media(max-height:800px)]:static lg:bottom-0 lg:-mx-1 lg:px-1 lg:pb-1 lg:bg-background/90 lg:backdrop-blur-sm">
+                      <button
+                        onClick={onSubmit}
+                        disabled={isSubmitting || submitDisabled || overBudget}
+                        className="w-full h-11 flex items-center justify-center rounded-xl bg-accent text-accent-foreground text-sm font-semibold hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                      >
+                        {submitLabel}
+                      </button>
+                      {submitHint && (
+                        <p className="mt-1.5 text-center text-[11px] text-muted">{submitHint}</p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {preview && (
+                  <div className="min-w-0 order-1 lg:order-2 rounded-xl border border-card-border bg-surface shadow-sm overflow-hidden">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 min-w-0 px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-border">
+                      <span className="text-[13px] font-semibold sm:truncate">{preview.title}</span>
+                      {preview.aside && (
+                        <span className="shrink-0 max-w-full font-mono text-xs tabular-nums text-muted">
+                          {preview.aside}
+                        </span>
+                      )}
+                    </div>
+                    <div className="p-2.5 sm:p-4">
+                      <ErrorBoundary
+                        resetKeys={previewResetKeys}
+                        fallbackTitle="Preview could not render"
+                        fallbackDescription="This PDF could not be previewed in your browser, but your file is still ready to process."
+                        fallbackNote={
+                          submitLabel
+                            ? `Click ${submitLabel} on the left to continue without preview.`
+                            : 'Server processing still works without a browser preview.'
+                        }
+                      >
+                        {preview.children}
+                      </ErrorBoundary>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
             )}
           </div>
+        )}
+
+        {isWorkspace && useMobilePreviewFirst && (
+          <>
+            <div
+              role="region"
+              aria-label="Mobile workspace actions"
+              data-testid="mobile-bottom-bar"
+              className="fixed inset-x-0 bottom-0 z-30 flex items-center gap-3 border-t border-border bg-background/95 px-4 py-3 backdrop-blur-md lg:hidden"
+            >
+              {settings && (
+                <button
+                  ref={mobileSettingsTriggerRef}
+                  type="button"
+                  onClick={() => setMobileSettingsOpen(true)}
+                  aria-haspopup="dialog"
+                  aria-expanded={mobileSettingsOpen}
+                  className="inline-flex h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl border border-card-border bg-surface px-4 text-sm font-medium text-foreground transition-colors hover:bg-surface-2"
+                >
+                  <SlidersHorizontal className="h-4 w-4 text-muted" aria-hidden="true" />
+                  <span>{mobileSettingsLabel}</span>
+                </button>
+              )}
+              {submitLabel && (
+                <button
+                  type="button"
+                  onClick={onSubmit}
+                  disabled={isSubmitting || submitDisabled || overBudget}
+                  className="flex h-11 flex-1 cursor-pointer items-center justify-center rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {submitLabel}
+                </button>
+              )}
+            </div>
+
+            {settings && (
+              <MobileSettingsSheet
+                open={mobileSettingsOpen}
+                onClose={closeMobileSettings}
+                title={mobileSettingsLabel}
+                returnFocusRef={mobileSettingsTriggerRef}
+              >
+                {settings}
+                {submitHint && (
+                  <p className="text-center text-xs text-muted">{submitHint}</p>
+                )}
+              </MobileSettingsSheet>
+            )}
+          </>
         )}
 
         {!batchMode && (isSubmitting || (isDone && (doneContent || downloadUrl))) && (

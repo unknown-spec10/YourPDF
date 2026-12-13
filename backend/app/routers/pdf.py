@@ -17,7 +17,12 @@ from app.limits import (
     UploadTooLarge,
     validate_total_size,
 )
-from app.pdf_security import protect_pdf_bytes, unlock_pdf_bytes
+from app.pdf_security import (
+    permissions_flag_restricts,
+    protect_pdf_bytes,
+    unlock_pdf_bytes,
+    validate_permissions_flag,
+)
 from app.pdf_signatures import signature_headers_bytes, signature_headers_for
 from app.tasks import (
     MAX_SIGN_ASSETS,
@@ -643,16 +648,48 @@ def docx_to_pdf(file: UploadFile = File(...)):
 
 
 @router.post("/protect")
-def protect_pdf(file: UploadFile = File(...), password: str = Form(...)):
+def protect_pdf(
+    file: UploadFile = File(...),
+    password: str | None = Form(None),
+    owner_password: str | None = Form(None),
+    permissions_flag: str | None = Form(None),
+):
     validate_pdf_upload(file)
 
-    if not password:
-        raise InvalidRequest("Password is required.")
+    user_pw = password or ""
+    owner_pw = owner_password or None
+
+    parsed_flag: int | None = None
+    if permissions_flag is not None and permissions_flag != "":
+        try:
+            parsed_flag = int(permissions_flag.strip())
+        except ValueError as e:
+            raise InvalidRequest("Permissions flag must be a valid integer bitmask.") from e
+        try:
+            validate_permissions_flag(parsed_flag)
+        except ValueError as e:
+            raise InvalidRequest(str(e)) from e
+
+    if not user_pw and not owner_pw:
+        raise InvalidRequest("Enter an open password or a permissions password.")
+
+    if parsed_flag is not None and permissions_flag_restricts(parsed_flag) and not owner_pw:
+        raise InvalidRequest("A permissions password is required when restricting permissions.")
 
     data = file.file.read()
 
     try:
-        result = protect_pdf_bytes(data, password)
+        if owner_pw is not None or parsed_flag is not None:
+            result = protect_pdf_bytes(
+                data,
+                user_pw,
+                owner_password=owner_pw,
+                permissions_flag=parsed_flag,
+            )
+        else:
+            result = protect_pdf_bytes(data, user_pw)
+    except ValueError as e:
+        raise InvalidRequest(str(e)) from e
     except Exception:
         # The library message is a stack detail, not a user-facing reason; log it and answer
         # with something actionable. `main.py` reports the request id.

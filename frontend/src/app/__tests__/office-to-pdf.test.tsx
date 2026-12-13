@@ -1,0 +1,280 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  submitJob: vi.fn(),
+  push: vi.fn(),
+  takeFile: vi.fn(),
+  stashFile: vi.fn(),
+  clearHandoff: vi.fn(),
+  pathname: '/docx-to-pdf',
+}))
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mocks.push }),
+  usePathname: () => mocks.pathname,
+}))
+
+vi.mock('@/lib/handoff', () => ({
+  stashFile: mocks.stashFile,
+  takeFile: mocks.takeFile,
+  clearHandoff: mocks.clearHandoff,
+}))
+
+vi.mock('@/components/mammoth/DocxPreview', () => ({
+  default: ({ caption, unavailableText }: { caption?: string; unavailableText?: string }) => (
+    <div data-testid="docx-preview" data-unavailable={unavailableText}>
+      {caption}
+    </div>
+  ),
+}))
+
+vi.mock('@/components/PdfPreviewModal', () => ({
+  default: ({
+    isOpen,
+    onClose,
+    pdfUrl,
+    fileName,
+  }: {
+    isOpen: boolean
+    onClose: () => void
+    pdfUrl: string
+    fileName?: string
+  }) => (
+    <div
+      data-testid="pdf-preview-modal"
+      data-open={String(isOpen)}
+      data-url={pdfUrl}
+      data-filename={fileName}
+    >
+      <button type="button" onClick={onClose}>
+        Close modal
+      </button>
+    </div>
+  ),
+}))
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return { ...actual, submitJob: mocks.submitJob }
+})
+
+import DocxToPdfPage from '../docx-to-pdf/page'
+import PptxToPdfPage from '../pptx-to-pdf/page'
+import OfficeToPdfPage from '@/components/tool/OfficeToPdfPage'
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+
+function pdfResponse(filename: string) {
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) => {
+        const lower = name.toLowerCase()
+        if (lower === 'content-type') return 'application/pdf'
+        if (lower === 'content-disposition') return `attachment; filename="${filename}"`
+        return null
+      },
+    },
+    json: async () => ({}),
+    blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+  }
+}
+
+function dropFiles(files: File[]) {
+  const dropzone = screen.getByRole('button', { name: /drop/i })
+  fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
+}
+
+describe('OfficeToPdfPage routes', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.pathname = '/docx-to-pdf'
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.stashFile.mockResolvedValue(undefined)
+    mocks.clearHandoff.mockResolvedValue(undefined)
+    URL.createObjectURL = vi.fn(() => 'blob:office-pdf')
+    URL.revokeObjectURL = vi.fn()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('renders Word page copy, DocxPreview, submits to docx-to-pdf, toggles PdfPreviewModal, and resets cleanly', async () => {
+    mocks.submitJob.mockResolvedValue(pdfResponse('converted_report.pdf'))
+    const file = new File(['docx-bytes'], 'report.docx', { type: DOCX_MIME })
+
+    render(<DocxToPdfPage />)
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+
+    dropFiles([file])
+
+    expect(await screen.findByText('Selected document')).toBeInTheDocument()
+    expect(screen.getAllByText('report.docx').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText(/Word document/)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'No options to tune. Convert the document as-is into a high-quality PDF.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('docx-preview')).toHaveTextContent(
+      'Live preview rendered from the document text. Formatting may differ slightly from the converted PDF.',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Convert to PDF' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const [endpoint, form] = mocks.submitJob.mock.calls[0]
+    expect(endpoint).toBe('/api/v1/docx-to-pdf')
+    expect((form as FormData).get('file')).toBe(file)
+
+    expect(
+      await screen.findByText('Your PDF file is ready. Click the button below to download.'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Download PDF')).toBeInTheDocument()
+
+    const modal = screen.getByTestId('pdf-preview-modal')
+    expect(modal).toHaveAttribute('data-open', 'false')
+    expect(modal).toHaveAttribute('data-url', 'blob:office-pdf')
+    expect(modal).toHaveAttribute('data-filename', 'converted_report.pdf')
+
+    fireEvent.click(screen.getByRole('button', { name: /preview/i }))
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close modal' }))
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+
+    // Re-open modal before resetting to verify reset closes modal and clears job/file
+    fireEvent.click(screen.getByRole('button', { name: /preview/i }))
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: /start over|process another|another file/i }))
+    await screen.findByRole('button', { name: /drop/i })
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+  })
+
+  it('renders PowerPoint page copy, fallback preview caption, submits to pptx-to-pdf, toggles modal, and resets cleanly', async () => {
+    mocks.pathname = '/pptx-to-pdf'
+    mocks.submitJob.mockResolvedValue(pdfResponse('converted_deck.pdf'))
+    const file = new File(['pptx-bytes'], 'deck.pptx', { type: PPTX_MIME })
+
+    render(<PptxToPdfPage />)
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+
+    dropFiles([file])
+
+    expect(await screen.findByText('Selected presentation')).toBeInTheDocument()
+    expect(screen.getAllByText('deck.pptx').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText(/Presentation/)).toBeInTheDocument()
+    expect(
+      screen.getByText('No options to tune. Convert the deck as-is into a high-quality PDF.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Slide decks cannot be previewed in the browser. Verify the name and size above, then convert.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('docx-preview')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Convert to PDF' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const [endpoint, form] = mocks.submitJob.mock.calls[0]
+    expect(endpoint).toBe('/api/v1/office/pptx-to-pdf')
+    expect((form as FormData).get('file')).toBe(file)
+
+    expect(
+      await screen.findByText('Your presentation PDF is ready. Click the button below to download.'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Download PDF')).toBeInTheDocument()
+
+    const modal = screen.getByTestId('pdf-preview-modal')
+    expect(modal).toHaveAttribute('data-open', 'false')
+    expect(modal).toHaveAttribute('data-filename', 'converted_deck.pdf')
+
+    fireEvent.click(screen.getByRole('button', { name: /preview/i }))
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: /start over|process another|another file/i }))
+    await screen.findByRole('button', { name: /drop/i })
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+  })
+
+  it('activates batch mode when multiple files are dropped on Word and PowerPoint routes', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const file = (init?.body as FormData).get('file') as File
+      const stem = file.name.replace(/\.[^.]+$/, '')
+      return pdfResponse(`converted_${stem}.pdf`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { unmount } = render(<DocxToPdfPage />)
+    dropFiles([
+      new File(['a'], 'memo.docx', { type: DOCX_MIME }),
+      new File(['b'], 'notes.docx', { type: DOCX_MIME }),
+    ])
+
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+    expect(screen.getByLabelText('ZIP filename')).toHaveValue('converted_memo')
+    for (const [url] of fetchMock.mock.calls) {
+      expect(url).toContain('/api/v1/docx-to-pdf')
+    }
+    unmount()
+
+    fetchMock.mockClear()
+    mocks.pathname = '/pptx-to-pdf'
+    render(<PptxToPdfPage />)
+    dropFiles([
+      new File(['a'], 'slides.pptx', { type: PPTX_MIME }),
+      new File(['b'], 'pitch.pptx', { type: PPTX_MIME }),
+    ])
+
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+    expect(screen.getByLabelText('ZIP filename')).toHaveValue('converted_slides')
+    for (const [url] of fetchMock.mock.calls) {
+      expect(url).toContain('/api/v1/office/pptx-to-pdf')
+    }
+  })
+
+  it('does not activate batch mode when supportsBatch is not enabled', async () => {
+    render(
+      <OfficeToPdfPage
+        endpoint="/api/v1/office/pptx-to-pdf"
+        mimeType={PPTX_MIME}
+        extension=".pptx"
+        icon={<span>icon</span>}
+        title="Single-file PPT"
+        subtitle="Subtitle"
+        dropzoneText="Drop presentation here"
+        dropzoneHint="Hint"
+        busyMessage="Converting..."
+        doneBody="Done"
+        settingsNote="Settings note"
+        previewTitle="Selected presentation"
+        fileTypeLabel="Presentation"
+      />,
+    )
+
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    expect(input).not.toHaveAttribute('multiple')
+
+    dropFiles([
+      new File(['a'], 'first.pptx', { type: PPTX_MIME }),
+      new File(['b'], 'second.pptx', { type: PPTX_MIME }),
+    ])
+    expect(screen.queryByTestId('batch-queue')).not.toBeInTheDocument()
+
+    dropFiles([new File(['a'], 'first.pptx', { type: PPTX_MIME })])
+    expect(await screen.findByText('Selected presentation')).toBeInTheDocument()
+    expect(screen.queryByTestId('batch-queue')).not.toBeInTheDocument()
+  })
+})

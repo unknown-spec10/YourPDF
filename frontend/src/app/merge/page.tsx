@@ -906,7 +906,6 @@ export default function MergePage() {
                           return (
                             <PreviewTriggerButton
                               key={tile.key}
-                              layout
                               onClick={() => openTileZoom(tile)}
                               aria-label={`Zoom output page ${tile.resultIndex}, file ${(tile.fileIndex ?? 0) + 1} page ${tile.page}`}
                               className="relative aspect-[3/4] w-24 sm:w-auto shrink-0 p-2 rounded-lg border border-border bg-background hover:border-accent hover:shadow-md flex flex-col justify-between items-center transition-all"

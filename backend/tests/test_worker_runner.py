@@ -421,3 +421,109 @@ def test_pool_socket_control_channel_reuses_and_times_out(tmp_path, monkeypatch)
         assert not _pid_alive(r1.payload["pid"])
     finally:
         pool.shutdown()
+
+
+def test_pipe_control_channel_recv_json_retries_eintr_skips_blank_lines_and_handles_eof(
+    monkeypatch,
+):
+    if sys.platform == "win32":
+        pytest.skip("_PipeControlChannel uses POSIX select.select on pipe fds")
+
+    channel = runner_mod._PipeControlChannel()
+    try:
+        assert channel._ack_w is not None
+        os.write(channel._ack_w, b'\n   \n{"step": 1}\n\n{"step": 2}\n')
+
+        real_select = runner_mod.select.select
+        real_read = runner_mod.os.read
+        select_calls = 0
+        read_calls = 0
+
+        def flaky_select(rlist, wlist, xlist, timeout):
+            nonlocal select_calls
+            select_calls += 1
+            if select_calls == 1:
+                raise InterruptedError("interrupted select")
+            return real_select(rlist, wlist, xlist, timeout)
+
+        def flaky_read(fd, n):
+            nonlocal read_calls
+            read_calls += 1
+            if read_calls == 1:
+                raise InterruptedError("interrupted read")
+            return real_read(fd, n)
+
+        monkeypatch.setattr(runner_mod.select, "select", flaky_select)
+        monkeypatch.setattr(runner_mod.os, "read", flaky_read)
+
+        assert channel.recv_json(1.0) == {"step": 1}
+        assert select_calls >= 2
+        assert read_calls >= 2
+        # Second line is already buffered; blank line between messages is skipped.
+        assert channel.recv_json(1.0) == {"step": 2}
+
+        # Non-EINTR OSError on read returns None instead of propagating.
+        monkeypatch.setattr(
+            runner_mod.select, "select", lambda rlist, wlist, xlist, _t: (rlist, [], [])
+        )
+        monkeypatch.setattr(
+            runner_mod.os, "read", lambda _fd, _n: (_ for _ in ()).throw(OSError("broken pipe"))
+        )
+        assert channel.recv_json(1.0) is None
+
+        # EOF returns None.
+        monkeypatch.setattr(runner_mod.select, "select", real_select)
+        monkeypatch.setattr(runner_mod.os, "read", real_read)
+        os.close(channel._ack_w)
+        channel._ack_w = None
+        assert channel.recv_json(1.0) is None
+    finally:
+        channel.close()
+
+    # Closed channel returns None immediately.
+    assert channel.recv_json(1.0) is None
+
+
+def test_socket_control_channel_recv_json_skips_blank_lines_handles_eof_and_timeout():
+    import socket
+
+    class _FailingSocket:
+        def settimeout(self, _timeout: float) -> None:
+            return None
+
+        def recv(self, _size: int) -> bytes:
+            raise OSError("connection reset")
+
+    channel = runner_mod._SocketControlChannel()
+    client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        # Unconnected channel returns None immediately.
+        assert channel.recv_json(0.1) is None
+
+        client.connect(("127.0.0.1", channel._port))
+        channel.accept(1.0)
+
+        client.sendall(b'\n  \n{"part": ')
+        client.sendall(b'"ok"}\n\n{"second": true}\n')
+
+        assert channel.recv_json(1.0) == {"part": "ok"}
+        assert channel.recv_json(1.0) == {"second": True}
+
+        with pytest.raises(TimeoutError, match="Timed out waiting for worker control message"):
+            channel.recv_json(0.05)
+
+        # Non-timeout OSError returns None.
+        real_conn = channel._conn
+        assert real_conn is not None
+        channel._conn = _FailingSocket()  # type: ignore[assignment]
+        try:
+            assert channel.recv_json(1.0) is None
+        finally:
+            channel._conn = real_conn
+
+        # Peer EOF returns None.
+        client.close()
+        assert channel.recv_json(1.0) is None
+    finally:
+        client.close()
+        channel.close()

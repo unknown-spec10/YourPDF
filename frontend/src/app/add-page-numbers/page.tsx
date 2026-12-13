@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, Hash, ZoomIn } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
+import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import ResultCompare from '@/components/compare/ResultCompare'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
@@ -14,7 +15,7 @@ import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { outputFileName } from '@/lib/filenames'
 import { formatBytes, formatPages, pluralize } from '@/lib/format'
-import { buildSingleFileFormData, pdfPageCount, submitJob } from '@/lib/api'
+import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { parsePageSpec } from '@/lib/pageRanges'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
@@ -174,7 +175,6 @@ function resolvePageNumberPosition(position: string, pageNumber: number, pageMod
 
 export default function AddPageNumbersPage() {
   const [file, setFile] = useState<File | null>(null)
-  const [numPages, setNumPages] = useState<number | null>(null)
   const [pageMode, setPageMode] = useState<PageMode>('single')
   const [position, setPosition] = useState('bottom-center')
   const [skipFirst, setSkipFirst] = useState(0)
@@ -193,21 +193,11 @@ export default function AddPageNumbersPage() {
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [isZoomOpen, setIsZoomOpen] = useState(false)
   const fileUrl = useObjectUrl(file)
-
   // Page count is advisory: the server validates the real selection.
+  const { pageCount: numPages } = usePdfPageCount(fileUrl, file)
+
   useEffect(() => {
     setViewedPage(1)
-    if (!file) {
-      setNumPages(null)
-      return
-    }
-    let alive = true
-    void pdfPageCount(file).then((count) => {
-      if (alive && count !== null) setNumPages(count)
-    })
-    return () => {
-      alive = false
-    }
   }, [file])
 
   const effectiveTemplate = formatPreset === 'custom' ? customTemplate : formatPreset
@@ -373,7 +363,6 @@ export default function AddPageNumbersPage() {
 
   const handleReset = () => {
     setFile(null)
-    setNumPages(null)
     setPageMode('single')
     setPosition('bottom-center')
     setSkipFirst(0)

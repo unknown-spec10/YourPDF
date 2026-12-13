@@ -555,3 +555,391 @@ def test_fetch_http_garbage_origin_response_is_ssrf_error_not_500(monkeypatch):
             accept="text/html",
             max_bytes=1024,
         )
+
+
+# --- DNS cache, keep-alive pool, compression, and prefetching -------------------------
+
+
+def _start_local_http_server(handler_cls):
+    import http.server
+    import threading
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
+def _bind_fetcher_to_local_server(fetcher: SafeUrlFetcher, server_port: int, monkeypatch):
+    from app.tasks.pdf.web_to_pdf.ssrf import _PinnedHTTPConnection
+
+    def local_connection(parsed, pinned_ip):
+        return _PinnedHTTPConnection(
+            parsed.host,
+            server_port,
+            "127.0.0.1",
+            timeout=fetcher.timeout,
+        )
+
+    monkeypatch.setattr(fetcher, "_connection", local_connection)
+
+
+def test_dns_cache_resolves_once_per_host_port_and_revalidates_redirects(monkeypatch):
+    import concurrent.futures
+    import threading
+    import time
+
+    calls: list[tuple[str, int]] = []
+    calls_lock = threading.Lock()
+    mapping = {
+        "example.com": "93.184.216.34",
+        "cdn.example.com": "93.184.216.35",
+        "private.example": "127.0.0.1",
+    }
+
+    def counting_resolver(host, port, **kwargs):
+        time.sleep(0.01)
+        with calls_lock:
+            calls.append((host, port))
+        ip = mapping[host]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    fetcher = SafeUrlFetcher(allow_remote=True, resolver=counting_resolver)
+
+    def fake_fetch_http(parsed, addresses, *, accept, max_bytes):
+        if parsed.path == "/to-cdn":
+            return (302, {"location": "https://cdn.example.com/ok.html"}, b"")
+        if parsed.path == "/to-private":
+            return (302, {"location": "http://private.example/secret"}, b"")
+        return (200, {"content-type": "text/html"}, b"<h1>ok</h1>")
+
+    monkeypatch.setattr(fetcher, "_fetch_http", fake_fetch_http)
+
+    # Concurrent requests to the same (host, port) must invoke the resolver only once.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+        futures = [
+            executor.submit(fetcher.fetch_html_document, f"https://example.com/p{i}")
+            for i in range(6)
+        ]
+        for future in futures:
+            assert "<h1>ok</h1>" in future.result()[0]
+
+    assert calls == [("example.com", 443)]
+
+    # Different port on same host resolves separately once.
+    fetcher.fetch_html_document("http://example.com/plain")
+    assert calls == [("example.com", 443), ("example.com", 80)]
+
+    # Redirect to a new public host resolves and validates that new host.
+    html, final_url = fetcher.fetch_html_document("https://example.com/to-cdn")
+    assert "<h1>ok</h1>" in html
+    assert final_url == "https://cdn.example.com/ok.html"
+    assert calls == [("example.com", 443), ("example.com", 80), ("cdn.example.com", 443)]
+
+    # Redirect to a new private host still resolves and is blocked with SsrfError.
+    with pytest.raises(SsrfError):
+        fetcher.fetch_html_document("https://example.com/to-private")
+    assert ("private.example", 80) in calls
+
+
+def test_keep_alive_pool_reuses_sockets_retries_stale_and_closes_on_exit(monkeypatch):
+    import http.server
+    import threading
+
+    seen_sockets: set[tuple[str, int]] = set()
+    seen_lock = threading.Lock()
+    received_connection_headers: list[str] = []
+
+    class KeepAliveHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+
+        def do_GET(self):
+            with seen_lock:
+                seen_sockets.add(self.client_address)
+                received_connection_headers.append(self.headers.get("Connection", ""))
+            body = f"ok:{self.path}".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            return None
+
+    server, _thread = _start_local_http_server(KeepAliveHandler)
+    try:
+        fetcher = SafeUrlFetcher(
+            allow_remote=True,
+            resolver=_resolver({"example.com": "93.184.216.34"}),
+        )
+        _bind_fetcher_to_local_server(fetcher, server.server_port, monkeypatch)
+
+        with fetcher:
+            for i in range(4):
+                html, _ = fetcher.fetch_html_document(f"http://example.com/page-{i}")
+                assert html == f"ok:/page-{i}"
+
+            # All 4 same-origin requests reused one TCP socket.
+            assert len(seen_sockets) == 1
+            assert all(h.lower() == "keep-alive" for h in received_connection_headers)
+
+            # Simulate server closing the idle pooled socket; next request retries once cleanly.
+            pool_key = ("http", "example.com", 80, "93.184.216.34")
+            assert len(fetcher._pool[pool_key]) == 1
+            pooled_conn = fetcher._pool[pool_key][0]
+            pooled_conn.sock.close()
+
+            html, _ = fetcher.fetch_html_document("http://example.com/after-stale")
+            assert html == "ok:/after-stale"
+            assert len(seen_sockets) == 2
+
+            # Grab reference to the live pooled connection before exiting context manager.
+            live_conn = fetcher._pool[pool_key][0]
+            assert live_conn.sock is not None
+
+        # Context manager exit closed and cleared all pooled sockets.
+        assert fetcher._pool == {}
+        assert live_conn.sock is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_gzip_and_deflate_responses_decode_and_reduce_wire_bytes(monkeypatch):
+    import gzip
+    import http.server
+    import zlib
+
+    raw_html = (
+        "<html><body>" + ("<p>Hello compressed world!</p>\n" * 200) + "</body></html>"
+    ).encode()
+    raw_css = ("body { color: #112233; margin: 12px; }\n" * 200).encode()
+    png_bytes = base64.b64decode(PNG_1PX)
+
+    gzip_html = gzip.compress(raw_html)
+    zlib_css = zlib.compress(raw_css)
+    raw_deflate_comp = zlib.compressobj(level=6, wbits=-zlib.MAX_WBITS)
+    raw_deflate_css = raw_deflate_comp.compress(raw_css) + raw_deflate_comp.flush()
+
+    assert len(gzip_html) < len(raw_html)
+    assert len(zlib_css) < len(raw_css)
+    assert len(raw_deflate_css) < len(raw_css)
+
+    seen_accept_encoding: dict[str, str] = {}
+
+    class CompressionHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            seen_accept_encoding[self.path] = self.headers.get("Accept-Encoding", "")
+            if self.path == "/page.html":
+                payload, ctype, enc = gzip_html, "text/html; charset=utf-8", "gzip"
+            elif self.path == "/zlib.css":
+                payload, ctype, enc = zlib_css, "text/css", "deflate"
+            elif self.path == "/raw.css":
+                payload, ctype, enc = raw_deflate_css, "text/css", "deflate"
+            elif self.path == "/img.png":
+                payload, ctype, enc = png_bytes, "image/png", None
+            else:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            if enc:
+                self.send_header("Content-Encoding", enc)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            return None
+
+    server, _thread = _start_local_http_server(CompressionHandler)
+    try:
+        with SafeUrlFetcher(
+            allow_remote=True,
+            resolver=_resolver({"example.com": "93.184.216.34"}),
+        ) as fetcher:
+            _bind_fetcher_to_local_server(fetcher, server.server_port, monkeypatch)
+
+            html, _ = fetcher.fetch_html_document("http://example.com/page.html")
+            assert html == raw_html.decode("utf-8")
+            assert "gzip" in seen_accept_encoding["/page.html"]
+            assert "deflate" in seen_accept_encoding["/page.html"]
+
+            css1, _ = fetcher.fetch_stylesheet("http://example.com/zlib.css")
+            assert css1 == raw_css.decode("utf-8")
+            assert "gzip" in seen_accept_encoding["/zlib.css"]
+
+            css2, _ = fetcher.fetch_stylesheet("http://example.com/raw.css")
+            assert css2 == raw_css.decode("utf-8")
+
+            img = fetcher("http://example.com/img.png")
+            assert img["string"] == png_bytes
+            assert seen_accept_encoding["/img.png"] == "identity"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_gzip_bomb_raises_ssrf_error_without_exhausting_memory(monkeypatch):
+    import gzip
+    import http.server
+
+    # 8 MiB of zeros compresses to ~8 KiB on the wire, well under the 64 KiB cap.
+    bomb_payload = gzip.compress(b"\x00" * (8 * 1024 * 1024))
+    assert len(bomb_payload) < 32 * 1024
+
+    class BombHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            ctype = "text/css" if self.path.endswith(".css") else "text/html"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(bomb_payload)))
+            self.end_headers()
+            self.wfile.write(bomb_payload)
+
+        def log_message(self, format, *args):
+            return None
+
+    server, _thread = _start_local_http_server(BombHandler)
+    try:
+        with SafeUrlFetcher(
+            allow_remote=False,
+            max_html_bytes=64 * 1024,
+            max_stylesheet_bytes=64 * 1024,
+            resolver=_resolver({"example.com": "93.184.216.34"}),
+        ) as fetcher:
+            _bind_fetcher_to_local_server(fetcher, server.server_port, monkeypatch)
+
+            with pytest.raises(SsrfError, match="too large"):
+                fetcher.fetch_html_document("http://example.com/bomb.html")
+
+            with pytest.raises(SsrfError, match="too large"):
+                fetcher.fetch_stylesheet("http://example.com/bomb.css")
+
+            # Aborted connections must not be returned to the pool.
+            assert fetcher._pool == {}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_truncated_gzip_response_is_ssrf_error_not_500(monkeypatch):
+    import gzip
+    import http.server
+
+    full_payload = gzip.compress(b"<html><body>truncated</body></html>")
+    truncated_payload = full_payload[: len(full_payload) // 2]
+
+    class TruncatedHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(truncated_payload)))
+            self.end_headers()
+            self.wfile.write(truncated_payload)
+
+        def log_message(self, format, *args):
+            return None
+
+    server, _thread = _start_local_http_server(TruncatedHandler)
+    try:
+        with SafeUrlFetcher(
+            allow_remote=False,
+            resolver=_resolver({"example.com": "93.184.216.34"}),
+        ) as fetcher:
+            _bind_fetcher_to_local_server(fetcher, server.server_port, monkeypatch)
+            with pytest.raises(SsrfError, match="decompress"):
+                fetcher.fetch_html_document("http://example.com/truncated.html")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_prefetch_images_serves_hits_replays_errors_on_demand_and_enforces_limits(monkeypatch):
+    import threading
+
+    png_bytes = base64.b64decode(PNG_1PX)
+    fetch_counts: dict[str, int] = {}
+    counts_lock = threading.Lock()
+
+    fetcher = SafeUrlFetcher(
+        allow_remote=True,
+        max_bytes=128,
+        max_assets=5,
+        resolver=_resolver(
+            {
+                "example.com": "93.184.216.34",
+                "private.example": "127.0.0.1",
+            }
+        ),
+    )
+
+    def fake_fetch(parsed, addresses):
+        key = f"{parsed.host}{parsed.path}"
+        with counts_lock:
+            fetch_counts[key] = fetch_counts.get(key, 0) + 1
+        if parsed.path == "/ok.png":
+            return (200, {"content-type": "image/png"}, png_bytes)
+        if parsed.path == "/redir-private.png":
+            return (302, {"location": "http://private.example/secret.png"}, b"")
+        if parsed.path == "/wrong-mime.png":
+            return (200, {"content-type": "text/html"}, b"<html>not an image</html>")
+        if parsed.path == "/oversized.png":
+            return (200, {"content-type": "image/png"}, b"x" * 256)
+        return (404, {"content-type": "text/plain"}, b"missing")
+
+    monkeypatch.setattr(fetcher, "_fetch", fake_fetch)
+
+    urls = [
+        "http://example.com/ok.png",
+        "http://example.com/ok.png",  # duplicate
+        "http://private.example/direct.png",
+        "http://example.com/redir-private.png",
+        "http://example.com/wrong-mime.png",
+        "http://example.com/oversized.png",
+    ]
+    # Prefetch must not raise even though 4 URLs fail SSRF/MIME/size checks.
+    fetcher.prefetch_images(urls, max_workers=4)
+
+    assert fetch_counts["example.com/ok.png"] == 1
+    assert fetch_counts["example.com/redir-private.png"] == 1
+    assert fetch_counts["example.com/wrong-mime.png"] == 1
+    assert fetch_counts["example.com/oversized.png"] == 1
+
+    # Serving a prefetched image must not trigger a duplicate network fetch.
+    result = fetcher("http://example.com/ok.png")
+    assert result["string"] == png_bytes
+    assert result["mime_type"] == "image/png"
+    assert fetch_counts["example.com/ok.png"] == 1
+
+    # Stored SsrfError failures replay when requested (and do not re-fetch).
+    for bad_url in (
+        "http://private.example/direct.png",
+        "http://example.com/redir-private.png",
+        "http://example.com/wrong-mime.png",
+        "http://example.com/oversized.png",
+    ):
+        with pytest.raises(SsrfError):
+            fetcher(bad_url)
+
+    assert fetch_counts["example.com/redir-private.png"] == 1
+    assert fetch_counts["example.com/wrong-mime.png"] == 1
+    assert fetch_counts["example.com/oversized.png"] == 1
+
+    # 5 calls already consumed max_assets=5; 6th call hits the asset cap.
+    with pytest.raises(SsrfError, match="Too many remote images"):
+        fetcher("http://example.com/ok.png")

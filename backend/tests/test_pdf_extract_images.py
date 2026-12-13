@@ -683,6 +683,32 @@ def test_endpoint_validates_mode_format_and_quality(tmp_path: Path):
     assert bad_q_high.status_code == 400
 
 
+def test_endpoint_extract_mode_ignores_dpi_but_pages_mode_validates_it(tmp_path: Path):
+    """Shared image-option validation must preserve the pre-extraction branch: extract
+    mode never rasterizes pages, so an out-of-range dpi is accepted there and rejected
+    only in pages mode."""
+    pdf_path = _build_pdf_with_images(
+        tmp_path / "dpi.pdf",
+        images=[(0, _image_bytes("PNG", (24, 24), (10, 20, 30)))],
+        num_pages=1,
+    )
+    pdf_bytes = pdf_path.read_bytes()
+
+    extract_resp = client.post(
+        "/api/v1/pdf-to-images",
+        files={"file": ("dpi.pdf", pdf_bytes, "application/pdf")},
+        data={"mode": "extract", "format": "png", "dpi": "99999"},
+    )
+    assert extract_resp.status_code == 200
+
+    pages_resp = client.post(
+        "/api/v1/pdf-to-images",
+        files={"file": ("dpi.pdf", pdf_bytes, "application/pdf")},
+        data={"mode": "pages", "format": "png", "dpi": "99999"},
+    )
+    assert pages_resp.status_code == 400
+
+
 @pytest.mark.parametrize(
     ("req_fmt", "expected_ext", "expected_pillow_fmt", "expected_kwargs"),
     [

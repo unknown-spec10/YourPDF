@@ -234,12 +234,7 @@ def _target_attempt(
 
 
 def _compress_to_target(
-    file_path: str,
-    original_size: int,
-    target_bytes: int,
-    output_dir: str,
-    *,
-    single_pass: bool = False,
+    file_path: str, original_size: int, target_bytes: int, output_dir: str
 ) -> tuple[str, bool, str, str | None]:
     """Find a Ghostscript setting at or below ``target_bytes``, or the smallest it can make.
 
@@ -264,8 +259,7 @@ def _compress_to_target(
         return int(TARGET_SEARCH_TIMEOUT_SEC - (time.monotonic() - started))
 
     try:
-        ladder = _TARGET_LADDER[:1] if single_pass else _TARGET_LADDER
-        for dpi, preset in ladder:
+        for dpi, preset in _TARGET_LADDER:
             budget = remaining()
             if budget <= 2:
                 break
@@ -306,7 +300,7 @@ def _compress_to_target(
 
         # A coarse ladder can overshoot (e.g. 110 misses, 80 hits). Two refinement steps recover
         # sharpness without turning the request into a long binary search.
-        if not single_pass and hit_path and hit_dpi and miss_dpi:
+        if hit_path and hit_dpi and miss_dpi:
             lo, hi = hit_dpi, miss_dpi
             for _ in range(2):
                 budget = remaining()
@@ -604,7 +598,13 @@ def _inspect_resources_for_fonts(
 
 
 def _inspect_pdf_fonts(reader: object) -> bool:
-    """Detect un-subsetted embedded fonts across all pages, falling back to ``True`` on anomalies."""
+    """Detect un-subsetted embedded fonts across all pages, falling back to ``True`` on anomalies.
+
+    Known blind spots (mirroring ``_inspect_pdf_images``; a miss only loses the Ghostscript
+    compression opportunity — output stays valid and never larger): fonts reachable only via
+    AcroForm ``/DR``, annotation appearance streams, tiling patterns, or Type3 CharProcs are
+    not inspected.
+    """
     visited_xobjects: set[tuple[int, int] | tuple[str, int]] = set()
     visited_fonts: set[tuple[int, int] | tuple[str, int]] = set()
     try:
@@ -816,8 +816,8 @@ def compress_pdf_task(
                         returned_original=True,
                         signatures_invalidated=signatures_invalidated,
                     )
-                # Fall through to Ghostscript (single pass): lossless failed or the PDF
-                # embeds un-subsetted fonts that Ghostscript can subset. The ladder starts
+                # Fall through to Ghostscript: lossless failed or the PDF embeds
+                # un-subsetted fonts that Ghostscript can subset. The ladder starts
                 # from the untouched original; the smaller result is picked below.
                 logger.info(
                     "Lossless pass did not reach target (%s -> %s, target %s bytes); "
@@ -832,7 +832,6 @@ def compress_pdf_task(
                 original_size,
                 target_bytes,
                 output_dir,
-                single_pass=not profile.has_images,
             )
             result_size = os.path.getsize(result_path)
             if (

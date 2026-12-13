@@ -749,9 +749,7 @@ def test_font_inspection_detects_unsubsetted_embedded_fonts(tmp_path: Path, monk
     assert compress._inspect_pdf_fonts(broken_reader) is True
 
 
-def test_unsubsetted_font_and_lossless_failure_fall_back_to_single_gs_pass(
-    tmp_path: Path, monkeypatch
-):
+def test_unsubsetted_font_and_lossless_failure_fall_back_to_gs(tmp_path: Path, monkeypatch):
     import app.tasks.pdf.compress as compress
 
     gs_cmds: list[list[str]] = []
@@ -764,8 +762,10 @@ def test_unsubsetted_font_and_lossless_failure_fall_back_to_single_gs_pass(
     monkeypatch.setattr(compress, "_resolve_ghostscript_binary", lambda: "gs")
     monkeypatch.setattr(compress, "run_tool", fake_gs_copy)
 
-    # 1. Zero-image PDF with un-subsetted embedded font: preset mode falls back to 1 GS pass
-    #    when lossless cannot shrink, and target-size mode caps GS to 1 pass (150 DPI only).
+    # 1. Zero-image PDF with un-subsetted embedded font: preset mode falls back to the single
+    #    preset GS pass when lossless cannot shrink; target-size mode runs the full GS ladder
+    #    starting at 150 DPI (no single-pass restriction: a misclassified "zero-image" PDF with
+    #    an inline image must still be able to reach the target on lower rungs).
     unsub_bytes = _embedded_font_pdf("/DejaVuSans", payload_bytes=16_000)
     monkeypatch.setattr(
         compress,
@@ -789,15 +789,15 @@ def test_unsubsetted_font_and_lossless_failure_fall_back_to_single_gs_pass(
     res_target = compress_pdf_task(
         str(src_target), "medium", original_filename="font.pdf", target_kb=10
     )
-    assert len(gs_cmds) == 1
+    assert len(gs_cmds) > 1
     assert "-dColorImageResolution=150" in gs_cmds[0]
     assert res_target.target_reached is False
     assert res_target.notice_code == "TARGET_NOT_REACHED"
     assert res_target.returned_original is True
     assert not src_target.exists()
 
-    # 2. Zero-image PDF when _compress_lossless_pypdf returns None: falls back to 1 GS pass
-    #    in both preset and target-size modes.
+    # 2. Zero-image PDF when _compress_lossless_pypdf returns None: preset falls back to its
+    #    single GS pass; target-size mode runs the full ladder.
     dense_bytes = _uncompressed_text_pdf(400)
     monkeypatch.setattr(compress, "_compress_lossless_pypdf", lambda _in, _out: None)
 
@@ -818,7 +818,7 @@ def test_unsubsetted_font_and_lossless_failure_fall_back_to_single_gs_pass(
     res_fail_target = compress_pdf_task(
         str(src_fail_target), "medium", original_filename="dense.pdf", target_kb=10
     )
-    assert len(gs_cmds) == 1
+    assert len(gs_cmds) > 1
     assert "-dColorImageResolution=150" in gs_cmds[0]
     assert res_fail_target.target_reached is False
     assert res_fail_target.notice_code == "TARGET_NOT_REACHED"

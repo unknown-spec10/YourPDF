@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import io
 import json
+import time
 
 import pymupdf
 import pytest
+import re2
 from fastapi.testclient import TestClient
 from PIL import Image as PILImage
 from pypdf import PdfReader, PdfWriter
@@ -670,9 +672,20 @@ def test_regex_match_mode_with_comma_quantifiers_and_zero_length_safety():
         "ACCT-12345",
     ]
 
-    # Zero-length regex matches (e.g. lookahead/empty alternation) are safely skipped
-    zero_matches, _ = find_matches(page, [], [r"(?=IBAN)", r""], use_regex=True)
+    # Zero-length regex matches (e.g. anchors/boundaries) are safely skipped
+    zero_matches, _ = find_matches(page, [], [r"^", r"\b", r""], use_regex=True)
     assert zero_matches == []
+
+
+def test_regex_whole_word_boundaries():
+    page = _flat("John, john, Johnson, foo_John, John_bar, and John")
+    matches, _ = find_matches(page, [], [r"John"], whole_word=True, use_regex=True)
+    assert [page.text[m.start : m.end] for m in matches] == ["John", "john", "John"]
+
+    exact, _ = find_matches(
+        page, [], [r"John"], whole_word=True, case_sensitive=True, use_regex=True
+    )
+    assert [page.text[m.start : m.end] for m in exact] == ["John", "John"]
 
 
 def test_parse_categories_validates_regex_when_enabled():
@@ -697,14 +710,14 @@ def test_parse_categories_validates_regex_when_enabled():
     assert regex_terms == [r"DE\d{2}\s?\d{4,18}"]
 
 
-def test_parse_categories_rejects_catastrophic_regex_shapes():
-    # Nested quantifiers backtrack inside a single finditer call, where the
-    # between-patterns time budget cannot interrupt them: refuse up front (400).
-    for pattern in (r"(a+)+$", r"(x+x+)+y", r"(\w+\s?)*$"):
+def test_parse_categories_rejects_unsupported_pcre_regex_constructs():
+    # RE2 does not support lookarounds or backreferences; refuse up front with HTTP 400.
+    for pattern in (r"(?=(a+)+b)", r"(?<=foo)bar", r"(a)\1"):
         with pytest.raises(InvalidRequest) as excinfo:
             parse_categories("[]", json.dumps([pattern]), use_regex=True)
         assert excinfo.value.http_status == 400
-        assert "not allowed" in str(excinfo.value)
+        assert "Invalid regular expression" in str(excinfo.value)
+        assert "not supported" in str(excinfo.value)
 
     # Ordinary quantified patterns stay allowed.
     for pattern in (r"(ab)+", r"\d{4}-\d{2}", r"a+", r"(?:ab|cd)+", r"DE\d{2}\s?\d{4,18}"):
@@ -712,11 +725,69 @@ def test_parse_categories_rejects_catastrophic_regex_shapes():
         assert terms == [pattern]
 
 
-def test_compile_custom_pattern_rejects_nested_quantifiers_directly():
-    with pytest.raises(ValueError, match="nested quantifiers"):
-        compile_custom_pattern("(a+)+$", use_regex=True)
+def test_re2_executes_backtracking_shapes_in_linear_time():
+    # Patterns that cause catastrophic backtracking in Python's re engine run in
+    # guaranteed linear time under RE2.
+    page = _flat("a" * 30 + "!")
+    for pattern in (r"(a+)+$", r"(x+x+)+y", r"(\w+\s?)*$", r"(a|a)+b", r"a+a+a+a+a+b"):
+        started = time.monotonic()
+        matches, _ = find_matches(page, [], [pattern], use_regex=True)
+        elapsed = time.monotonic() - started
+        assert matches == []
+        assert elapsed < 1.0, f"Pattern {pattern!r} took {elapsed:.2f}s"
+
+
+def test_compile_custom_pattern_rejects_lookaround_directly():
+    with pytest.raises(re2.error):
+        compile_custom_pattern(r"(?=(a+)+b)", use_regex=True)
     # Literal mode never parses the term as a pattern.
-    compile_custom_pattern("(a+)+$", use_regex=False)
+    compile_custom_pattern(r"(?=(a+)+b)", use_regex=False)
+
+
+def test_detect_pii_engine_maps_re2_error_to_invalid_request(tmp_path):
+    import app.tasks.pdf.redact.engine as engine
+
+    source = _pdf(tmp_path / "re2-err.pdf", text="a" * 30 + "!")
+    for pattern in (r"(?=(a+)+b)", r"(a)\1"):
+        with pytest.raises(InvalidRequest) as excinfo:
+            engine.detect_pii(source, categories=[], custom_terms=[pattern], use_regex=True)
+        assert excinfo.value.http_status == 400
+        assert "Invalid regular expression" in str(excinfo.value)
+
+
+def test_detect_pii_endpoint_redos_regression(client: TestClient, tmp_path):
+    source = _pdf(tmp_path / "redos-probe.pdf", text="a" * 30 + "!")
+    pdf_bytes = open(source, "rb").read()
+
+    # Lookaround with nested quantifier is rejected up front with HTTP 400.
+    lookaround_resp = client.post(
+        "/api/v1/redact/detect-pii",
+        files={"file": ("probe.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "categories": "[]",
+            "custom_terms": json.dumps([r"(?=(a+)+b)"]),
+            "use_regex": "true",
+        },
+    )
+    assert lookaround_resp.status_code == 400
+    assert "Invalid regular expression" in lookaround_resp.json()["detail"]
+
+    # Overlapping alternation and sequential quantifiers execute in linear time.
+    for pattern in (r"(a|a)+b", r"a+a+a+a+a+b"):
+        started = time.monotonic()
+        resp = client.post(
+            "/api/v1/redact/detect-pii",
+            files={"file": ("probe.pdf", pdf_bytes, "application/pdf")},
+            data={
+                "categories": "[]",
+                "custom_terms": json.dumps([pattern]),
+                "use_regex": "true",
+            },
+        )
+        elapsed = time.monotonic() - started
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["matches"] == []
+        assert elapsed < 2.0, f"Pattern {pattern!r} took {elapsed:.2f}s"
 
 
 def test_detect_pii_endpoint_match_modes_and_invalid_regex_400(client: TestClient, tmp_path):

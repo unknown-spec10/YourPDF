@@ -74,13 +74,23 @@ export default function OrganizerTile({
   const menuContainerRef = useRef<HTMLDivElement>(null)
   const menuTriggerRef = useRef<HTMLButtonElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
-  const isMobileTile = useMediaQuery('(max-width: 767px)')
+  const isMobileTile = useMediaQuery('(max-width: 767px)') ?? false
   const isBlank = item.kind === 'blank'
   const isSecondaryFile = !isBlank && fileIndex > 0
   const isHighlighted = isDragging || isDragTarget
 
+  // Close the overflow menu when the viewport crosses to the desktop tile layout,
+  // so it cannot resurrect stale when returning to mobile.
+  useEffect(() => {
+    if (!isMobileTile) setMenuOpen(false)
+  }, [isMobileTile])
+
   useEffect(() => {
     if (!menuOpen) return
+    // Move focus into the menu on open (first enabled item) per the menu pattern.
+    menuContainerRef.current
+      ?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')
+      ?.focus()
     const handlePointerDown = (event: MouseEvent) => {
       if (menuContainerRef.current && !menuContainerRef.current.contains(event.target as Node)) {
         setMenuOpen(false)
@@ -92,7 +102,30 @@ export default function OrganizerTile({
         event.stopPropagation()
         setMenuOpen(false)
         menuTriggerRef.current?.focus()
+        return
       }
+      if (event.key === 'Tab') {
+        setMenuOpen(false)
+        return
+      }
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') {
+        return
+      }
+      const items = Array.from(
+        menuContainerRef.current?.querySelectorAll<HTMLElement>(
+          '[role="menuitem"]:not([disabled])',
+        ) ?? [],
+      )
+      if (items.length === 0) return
+      event.preventDefault()
+      const activeIndex = items.indexOf(document.activeElement as HTMLElement)
+      let nextIndex = activeIndex
+      if (event.key === 'ArrowDown') nextIndex = activeIndex < 0 ? 0 : (activeIndex + 1) % items.length
+      else if (event.key === 'ArrowUp')
+        nextIndex = activeIndex < 0 ? items.length - 1 : (activeIndex - 1 + items.length) % items.length
+      else if (event.key === 'Home') nextIndex = 0
+      else if (event.key === 'End') nextIndex = items.length - 1
+      items[nextIndex]?.focus()
     }
     document.addEventListener('mousedown', handlePointerDown)
     document.addEventListener('keydown', handleKeyDown, true)
@@ -247,10 +280,11 @@ export default function OrganizerTile({
               {menuOpen && (
                 <div
                   role="menu"
+                  data-tile-menu="open"
                   aria-label={`Position ${index + 1} actions`}
-                  className={`absolute bottom-full z-30 mb-1.5 flex w-44 flex-col gap-0.5 rounded-xl border border-card-border bg-surface p-1 shadow-lg ${
-                    index % 2 === 0 ? 'left-0' : 'right-0'
-                  }`}
+                  className={`absolute z-30 flex w-44 flex-col gap-0.5 rounded-xl border border-card-border bg-surface p-1 shadow-lg ${
+                    index < 2 ? 'top-full mt-1.5' : 'bottom-full mb-1.5'
+                  } ${index % 2 === 0 ? 'left-0' : 'right-0'}`}
                 >
                   <button
                     type="button"

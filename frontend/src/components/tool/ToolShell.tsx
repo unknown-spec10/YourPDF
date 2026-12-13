@@ -298,7 +298,9 @@ export default function ToolShell({
   const [customStem, setCustomStem] = useState<{ key: string; value: string } | null>(null)
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
   const mobileSettingsTriggerRef = useRef<HTMLButtonElement>(null)
-  const isCompactViewport = useMediaQuery('(max-width: 1023px)')
+  const compactViewport = useMediaQuery('(max-width: 1023px)')
+  const mediaResolved = compactViewport !== null
+  const isCompactViewport = compactViewport ?? false
   const [confirmResetOpen, setConfirmResetOpen] = useState(false)
   const router = useRouter()
   const pathname = usePathname()
@@ -317,7 +319,8 @@ export default function ToolShell({
   const isActive = editorMode || hasFiles
   const overBudget = exceedsUploadBudget(selected)
   const isWorkspace = isActive && !batchMode && !isDone && !isError && !isSubmitting
-  const useMobilePreviewFirst = isCompactViewport && Boolean(preview) && !workspace
+  const useMobilePreviewFirst =
+    mediaResolved && isCompactViewport && Boolean(preview) && !workspace
   const closeMobileSettings = useCallback(() => setMobileSettingsOpen(false), [])
 
   useEffect(() => {
@@ -712,7 +715,8 @@ export default function ToolShell({
       if (
         event.defaultPrevented ||
         document.querySelector('dialog[open]') ||
-        document.querySelector('[data-chain-popover="open"]')
+        document.querySelector('[data-chain-popover="open"]') ||
+        document.querySelector('[data-tile-menu="open"]')
       ) {
         return
       }
@@ -987,7 +991,7 @@ export default function ToolShell({
                 {!useMobilePreviewFirst && (
                   <div
                     className={`${
-                      preview ? 'hidden lg:flex' : 'flex'
+                      preview && mediaResolved ? 'hidden lg:flex' : 'flex'
                     } flex-col gap-4 min-w-0 order-2 lg:order-1 pb-16 [scroll-padding-block-end:4.5rem] lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1 lg:pb-14 lg:[scrollbar-gutter:stable]`}
                   >
                     {settings}

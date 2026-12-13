@@ -5,15 +5,18 @@ import { useEffect, useState } from 'react'
 /**
  * Subscribes to a CSS media query on the client.
  *
- * Defaults to `false` during SSR and when `window.matchMedia` is unavailable so
- * static exports hydrate cleanly without layout mismatches and desktop tests keep
- * their default behavior.
+ * Returns `null` until the first client measurement resolves (SSR, first paint, and
+ * environments without `window.matchMedia`, which resolve to `false` in the effect).
+ * Callers that hide/show UI based on the result must treat `null` as "not yet known"
+ * and render the safe default — never the mobile-only or desktop-only branch — so
+ * nothing is invisible before the effect runs.
  */
-export function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = useState(false)
+export function useMediaQuery(query: string): boolean | null {
+  const [matches, setMatches] = useState<boolean | null>(null)
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      setMatches(false)
       return
     }
     const mql = window.matchMedia(query)

@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -144,6 +145,40 @@ describe('ToolShell preview-first mobile workspace', () => {
     expect(onReset).not.toHaveBeenCalled()
     expect(document.body.style.overflow).toBe('')
     expect(document.activeElement).toBe(settingsBtn)
+  })
+
+  it('keeps settings visible in SSR/first-paint markup before the media query resolves', () => {
+    // No matchMedia stub: effects never run during static rendering, so the viewport is
+    // unresolved (null). The settings column must render in the stacked, visible branch —
+    // never `hidden lg:flex` (invisible on mobile) without the bottom bar below it.
+    const file = new File(['%PDF-1.4'], 'sample.pdf', { type: 'application/pdf' })
+    const html = renderToStaticMarkup(
+      <ToolShell
+        icon={<span />}
+        title="Sign PDF"
+        subtitle="Sign your document"
+        file={file}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Sign PDF"
+        settings={<div>First paint settings</div>}
+        preview={{
+          title: '02 — Source & preview',
+          children: <div>Preview content</div>,
+        }}
+        busyMessage="Signing..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+      />,
+    )
+
+    expect(html).toContain('First paint settings')
+    expect(html).not.toContain('hidden lg:flex')
+    expect(html).not.toContain('mobile-bottom-bar')
   })
 
   it('supports custom mobileSettingsLabel and hideFileBar', () => {

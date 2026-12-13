@@ -4,18 +4,19 @@ import { useState } from 'react'
 import { Image as ImageIcon } from 'lucide-react'
 import ImageResultCompare from '@/components/compare/ImageResultCompare'
 import ImageSourcePreview from '@/components/tool/ImageSourcePreview'
+import SegmentedControl from '@/components/tool/SegmentedControl'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
+import {
+  COMPRESSION_PRESETS,
+  DEFAULT_COMPRESSION_PRESET,
+  getCompressionPreset,
+  type CompressionPresetId,
+} from '@/lib/compressionPresets'
 import { formatBytes } from '@/lib/format'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
-
-const QUALITY_MAP = {
-  low: 40,
-  medium: 70,
-  high: 90,
-} as const
 
 type CompressImageArgs = { file: File; quality: number }
 
@@ -24,15 +25,15 @@ const compressImageSubmitter = ({ file, quality }: CompressImageArgs) =>
 
 export default function CompressImagePage() {
   const [file, setFile] = useState<File | null>(null)
-  const [qualityPreset, setQualityPreset] = useState<'low' | 'medium' | 'high'>('medium')
+  const [presetId, setPresetId] = useState<CompressionPresetId>(DEFAULT_COMPRESSION_PRESET)
 
   const job = useFileJob<CompressImageArgs>(compressImageSubmitter)
-
+  const preset = getCompressionPreset(presetId)
 
   const handleSubmit = async () => {
     if (!file) return
 
-    await job.submit({ file, quality: QUALITY_MAP[qualityPreset] })
+    await job.submit({ file, quality: preset.imageQuality })
   }
 
   const handleReset = () => {
@@ -55,7 +56,7 @@ export default function CompressImagePage() {
       batch={{
         endpoint: '/api/v1/image/compress',
         buildFormData: (forFile) =>
-          buildSingleFileFormData(forFile, { quality: QUALITY_MAP[qualityPreset] }),
+          buildSingleFileFormData(forFile, { quality: preset.imageQuality }),
         concurrency: LIGHT_BATCH_CONCURRENCY,
         operation: 'compressed',
       }}
@@ -78,41 +79,27 @@ export default function CompressImagePage() {
       errorTitle="Processing failed"
       settings={
         <div className="flex flex-col gap-2">
-          <span className="text-[13px] font-semibold">Compression level</span>
-          <div className="grid grid-cols-3 lg:grid-cols-1 gap-2">
-            {(['low', 'medium', 'high'] as const).map((lvl) => (
-              <button
-                key={lvl}
-                type="button"
-                onClick={() => setQualityPreset(lvl)}
-                aria-pressed={qualityPreset === lvl}
-                className={`rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
-                  qualityPreset === lvl
-                    ? 'border-accent bg-accent/10 text-foreground'
-                    : 'border-border hover:border-accent/50'
-                }`}
-              >
-                <span className="block text-[13px] font-semibold">
-                  {lvl === 'low' && 'Max compression'}
-                  {lvl === 'medium' && 'Balanced'}
-                  {lvl === 'high' && 'Max quality'}
-                </span>
-                <span className="block text-xs text-muted font-normal mt-0.5">
-                  {lvl === 'low' && 'Smallest file'}
-                  {lvl === 'medium' && 'Recommended'}
-                  {lvl === 'high' && 'Best fidelity'}
-                </span>
-              </button>
-            ))}
-          </div>
-          <p className="text-xs text-muted leading-relaxed">
-            {qualityPreset === 'low' &&
-              'Reduces file size aggressively. Ideal for email sharing or low-bandwidth pages.'}
-            {qualityPreset === 'medium' &&
-              'Optimizes file size with virtually no visible loss. Recommended.'}
-            {qualityPreset === 'high' &&
-              'Minimal compression. Best for high-res photography or archives.'}
-          </p>
+          <SegmentedControl
+            label="Compression level"
+            options={COMPRESSION_PRESETS.map((item) => ({
+              value: item.id,
+              label: item.label,
+              description: item.imageSubtitle,
+            }))}
+            value={presetId}
+            onChange={setPresetId}
+            groupClassName="grid grid-cols-3 lg:grid-cols-1 gap-2"
+            optionClassName={(selected) =>
+              `rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                selected
+                  ? 'border-accent bg-accent/10 text-foreground'
+                  : 'border-border hover:border-accent/50'
+              }`
+            }
+            optionLabelClassName="block text-[13px] font-semibold"
+            descriptionClassName="block text-xs text-muted font-normal mt-0.5"
+          />
+          <p className="text-xs text-muted leading-relaxed">{preset.imageDescription}</p>
         </div>
       }
       preview={{

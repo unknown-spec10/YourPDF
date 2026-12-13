@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from app.errors import DomainError, InvalidRequest
 from app.limits import MAX_IMAGE_DIMENSION
-from app.notices import IMAGE_ALREADY_OPTIMIZED
+from app.notices import IMAGE_ALREADY_OPTIMIZED, IMAGE_ALREADY_SMALLER
 from app.tasks.artifacts import ArtifactResultMixin
 from app.tasks.common import (
     FileArtifact,
@@ -198,15 +198,27 @@ def compress_image_task(
             cleanup_paths(output_path)
 
 
+@dataclass(frozen=True)
+class ImageResizeResult(ArtifactResultMixin):
+    """Resized file artifact plus an optional advisory notice code."""
+
+    _require_payload: ClassVar[bool] = True
+
+    artifact: FileArtifact | None = None
+    notice_code: str | None = None
+    _data: bytes | None = field(default=None, repr=False)
+
+
 def resize_image_task(
     file_path: str,
     width: int | None = None,
     height: int | None = None,
     percentage: int | None = None,
     maintain_aspect: bool = True,
+    do_not_enlarge: bool = False,
     original_filename: str | None = None,
-) -> FileArtifact:
-    """Resize an image by width/height pixels or percentage; return a FileArtifact."""
+) -> ImageResizeResult:
+    """Resize an image by width/height pixels or percentage; return an ImageResizeResult."""
     logger.info(f"Starting image resize task for {file_path}")
 
     file_path = resolve_path(file_path)
@@ -217,8 +229,10 @@ def resize_image_task(
     output_filename = f"resized_{uuid.uuid4()}{ext}"
     output_dir = os.path.dirname(file_path)
     output_path = os.path.join(output_dir, output_filename)
+    download_name = output_name("resized", original_filename, extension=ext)
 
     keep_output = False
+    skip_resize = False
     try:
         with Image.open(file_path) as img:
             img = _apply_exif_orientation(img)
@@ -245,20 +259,51 @@ def resize_image_task(
                 else:
                     new_w, new_h = orig_w, orig_h
 
-            if not (1 <= new_w <= MAX_IMAGE_DIMENSION and 1 <= new_h <= MAX_IMAGE_DIMENSION):
-                raise InvalidRequest(
-                    f"Resized dimensions must be between 1 and {MAX_IMAGE_DIMENSION} pixels on each side."
-                )
+            # The guard covers percentage mode too: percentage > 100 grows both axes, so it
+            # skips (and notices) instead of silently ignoring do_not_enlarge.
+            if do_not_enlarge:
+                if percentage is not None or maintain_aspect or not (width and height):
+                    if new_w >= orig_w and new_h >= orig_h:
+                        skip_resize = True
+                else:
+                    new_w = min(new_w, orig_w)
+                    new_h = min(new_h, orig_h)
+                    if new_w == orig_w and new_h == orig_h:
+                        skip_resize = True
 
-            resized_img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-            resized_img.save(output_path, save_all=True if ext == ".gif" else False)
+            if not skip_resize:
+                if not (1 <= new_w <= MAX_IMAGE_DIMENSION and 1 <= new_h <= MAX_IMAGE_DIMENSION):
+                    raise InvalidRequest(
+                        f"Resized dimensions must be between 1 and {MAX_IMAGE_DIMENSION} pixels on each side."
+                    )
 
-        download_name = output_name("resized", original_filename, extension=ext)
+                resized_img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                resized_img.save(output_path, save_all=True if ext == ".gif" else False)
+
+        if skip_resize:
+            logger.info(
+                "Image is already within target dimensions (%sx%s); returning original.",
+                orig_w,
+                orig_h,
+            )
+            os.replace(file_path, output_path)
+            keep_output = True
+            return ImageResizeResult(
+                artifact=FileArtifact(
+                    path=output_path,
+                    download_name=download_name,
+                    cleanup_paths=(output_path,),
+                ),
+                notice_code=IMAGE_ALREADY_SMALLER,
+            )
+
         keep_output = True
-        return FileArtifact(
-            path=output_path,
-            download_name=download_name,
-            cleanup_paths=(output_path,),
+        return ImageResizeResult(
+            artifact=FileArtifact(
+                path=output_path,
+                download_name=download_name,
+                cleanup_paths=(output_path,),
+            ),
         )
     except Exception as e:
         logger.error(f"Image resize failed: {e}")

@@ -18,7 +18,7 @@ import {
   type ToolSuite,
 } from '@/lib/tools'
 import { Tab, TabList, TabPanel, Tabs } from '@/components/ui/Tabs'
-import { ArrowRight, File, Image as ImageIcon, Presentation, Search, X } from 'lucide-react'
+import { ArrowRight, File, FileUp, Image as ImageIcon, Presentation, Search, X } from 'lucide-react'
 
 type Category = 'all' | ToolSuite
 
@@ -81,9 +81,13 @@ function ToolsCatalogContent({
     [isSearching, trimmedQuery, activeSuiteTools],
   )
 
+  // Small suites (Image/Office ≤ 6 tools) render one flat grid; tone subheaders only
+  // earn their keep on the larger PDF/All listings.
+  const useFlatGrid = isSearching || displayedTools.length <= 6
+
   const groupedSections = useMemo(
-    () => (isSearching ? [] : groupToolsByTone(displayedTools)),
-    [isSearching, displayedTools],
+    () => (useFlatGrid ? [] : groupToolsByTone(displayedTools)),
+    [useFlatGrid, displayedTools],
   )
 
   const handleCategoryChange = (next: Category) => {
@@ -93,7 +97,7 @@ function ToolsCatalogContent({
 
   const renderToolCard = (tool: Tool) => {
     const Icon = tool.icon
-    const CardHeading = isSearching ? 'h2' : 'h3'
+    const CardHeading = useFlatGrid ? 'h2' : 'h3'
     return (
       <div key={tool.href}>
         <Link
@@ -119,7 +123,7 @@ function ToolsCatalogContent({
           }}
           className={`group flex h-full flex-col rounded-2xl border bg-surface p-4 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--accent-signal)] hover:shadow-lg ${
             dropTarget === tool.href
-              ? 'border-[var(--accent-signal)] ring-2 ring-ring'
+              ? 'border-[var(--accent-signal)] bg-surface-2 ring-2 ring-ring'
               : 'border-border'
           }`}
         >
@@ -151,9 +155,21 @@ function ToolsCatalogContent({
   }
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-6 md:py-6">
-      {/* The page name lives in the navbar; keep one h1 for the document outline. */}
-      <h1 className="sr-only">Tools</h1>
+    <div className="mx-auto w-full max-w-6xl px-5 py-6 sm:px-6 md:py-6">
+      {/* Compact visible header with drag-and-drop file handoff tip */}
+      <div className="mb-5 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-baseline gap-2.5">
+          <h1 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">Tools</h1>
+          <span className="rounded-full border border-border bg-surface px-2.5 py-0.5 text-[11px] font-medium text-muted">
+            {TOOL_COUNT} tools
+          </span>
+        </div>
+
+        <p className="inline-flex w-fit items-center gap-2 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted">
+          <FileUp className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+          <span>Tip: Drop a file onto any tool card to jump straight in</span>
+        </p>
+      </div>
 
       {/* Filters, left-aligned: tabs + search share one row from md up */}
       <Tabs value={effectiveCategory} onValueChange={handleCategoryChange}>
@@ -239,7 +255,7 @@ function ToolsCatalogContent({
                   Clear search
                 </button>
               </div>
-            ) : isSearching ? (
+            ) : useFlatGrid ? (
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {displayedTools.map((tool) => renderToolCard(tool))}
               </div>

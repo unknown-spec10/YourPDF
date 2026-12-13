@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   CHAIN_TARGETS,
+  HOMEPAGE_QUICK_TOOLS,
   HOMEPAGE_SUITES,
   IMAGE_TOOLS,
   OFFICE_TOOLS,
@@ -165,13 +166,64 @@ describe('tool catalog', () => {
     expect(names('merge word')).not.toContain('Word to PDF')
   })
 
-  it('groups tools into Organize, Convert, and Security sections without empty groups', () => {
+  it('groups tools into Organize, Optimize, Convert, and Security sections without empty groups', () => {
     const allGrouped = groupToolsByTone(TOOLS)
-    expect(allGrouped.map((section) => section.label)).toEqual(['Organize', 'Convert', 'Security'])
+    expect(allGrouped.map((section) => section.label)).toEqual([
+      'Organize',
+      'Optimize',
+      'Convert',
+      'Security',
+    ])
     expect(allGrouped.reduce((sum, section) => sum + section.tools.length, 0)).toBe(TOOL_COUNT)
+
+    const pdfGrouped = groupToolsByTone(PDF_TOOLS)
+    expect(pdfGrouped.map((section) => section.label)).toEqual([
+      'Organize',
+      'Optimize',
+      'Convert',
+      'Security',
+    ])
+    expect(TOOLS.find((tool) => tool.href === '/compress')?.tone).toBe('optimize')
+    expect(TOOLS.find((tool) => tool.href === '/compress-image')?.tone).toBe('optimize')
+    expect(TOOLS.find((tool) => tool.href === '/resize-image')?.tone).toBe('optimize')
+    expect(TOOLS.find((tool) => tool.href === '/crop-image')?.tone).toBe('optimize')
+    expect(TOOLS.find((tool) => tool.href === '/compare')?.tone).toBe('organize')
 
     const officeGrouped = groupToolsByTone(OFFICE_TOOLS)
     expect(officeGrouped.map((section) => section.label)).toEqual(['Organize', 'Convert'])
+  })
+
+  it('assigns a distinct icon to every tool within each suite', () => {
+    for (const suiteTools of [PDF_TOOLS, IMAGE_TOOLS, OFFICE_TOOLS]) {
+      const icons = suiteTools.map((tool) => tool.icon)
+      expect(new Set(icons).size).toBe(suiteTools.length)
+    }
+  })
+
+  it('exposes the six quick-task hero tools and rebalanced homepage suites', () => {
+    expect(HOMEPAGE_QUICK_TOOLS.map((tool) => tool.href)).toEqual([
+      '/compress',
+      '/merge',
+      '/split',
+      '/pdf-to-docx',
+      '/docx-to-pdf',
+      '/compress-image',
+    ])
+
+    const pdfSuite = HOMEPAGE_SUITES.find((suite) => suite.id === 'pdf')
+    const officeSuite = HOMEPAGE_SUITES.find((suite) => suite.id === 'office')
+    expect(pdfSuite?.featuredTools.map((tool) => tool.href)).toEqual([
+      '/compress',
+      '/merge',
+      '/split',
+      '/pdf-to-docx',
+    ])
+    expect(officeSuite?.featuredTools.map((tool) => tool.href)).toEqual([
+      '/docx-to-pdf',
+      '/pptx-to-pdf',
+      '/merge-docx',
+      '/merge-pptx',
+    ])
   })
 
   it('homepage showcase links resolve to valid catalog entries and real App Router pages', () => {

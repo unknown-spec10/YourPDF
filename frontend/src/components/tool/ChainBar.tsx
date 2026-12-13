@@ -6,9 +6,9 @@ import { ChevronDown, Search } from 'lucide-react'
 import {
   CHAIN_TARGETS,
   QUICK_CHAIN_HREFS,
+  TONE_SECTIONS,
   getChainableTools,
   type ChainTarget,
-  type ToolTone,
 } from '@/lib/tools'
 
 interface ChainBarProps {
@@ -22,17 +22,11 @@ interface ChainBarProps {
   onChain: (href: string) => void
 }
 
-const TONE_GROUPS: ReadonlyArray<{ tone: ToolTone; label: string }> = [
-  { tone: 'organize', label: 'Organize' },
-  { tone: 'convert', label: 'Convert' },
-  { tone: 'security', label: 'Security' },
-]
-
 /**
  * "Continue with this file" — the usual next step on the result the user just made.
  *
  * Renders the top 4 quick-action buttons plus a searchable "More tools" popover listing every
- * other PDF-accepting tool grouped by Organize, Convert, and Security.
+ * other compatible tool grouped by Organize, Optimize, Convert, and Security.
  */
 export default function ChainBar({ route, mimeType, fileName, busyTarget, onChain }: ChainBarProps) {
   const [open, setOpen] = useState(false)
@@ -89,7 +83,7 @@ export default function ChainBar({ route, mimeType, fileName, busyTarget, onChai
         )
       : moreTargets
 
-    return TONE_GROUPS.map((group) => ({
+    return TONE_SECTIONS.map((group) => ({
       ...group,
       items: filtered.filter((item) => item.tone === group.tone),
     })).filter((group) => group.items.length > 0)

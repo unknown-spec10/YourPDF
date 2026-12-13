@@ -63,19 +63,26 @@ describe('ToolsPage', () => {
     expect(status).toHaveTextContent(`Showing ${TOOL_COUNT} tools across all suites`)
   })
 
-  it('groups all 32 standalone tools under Organize, Convert, and Security headings without Custom Workflows', () => {
+  it('groups all 32 standalone tools under Organize, Optimize, Convert, and Security headings without Custom Workflows', () => {
     render(<ToolsPage />)
 
     const organizeCount = TOOLS.filter((t) => t.tone === 'organize').length
+    const optimizeCount = TOOLS.filter((t) => t.tone === 'optimize').length
     const convertCount = TOOLS.filter((t) => t.tone === 'convert').length
     const securityCount = TOOLS.filter((t) => t.tone === 'security').length
 
     const organizeSection = screen.getByRole('heading', { name: 'Organize', level: 2 }).closest('section')!
+    const optimizeSection = screen.getByRole('heading', { name: 'Optimize', level: 2 }).closest('section')!
     const convertSection = screen.getByRole('heading', { name: 'Convert', level: 2 }).closest('section')!
     const securitySection = screen.getByRole('heading', { name: 'Security', level: 2 }).closest('section')!
 
     expect(within(organizeSection).getByText(String(organizeCount))).toBeInTheDocument()
     expect(within(organizeSection).getAllByRole('link')).toHaveLength(organizeCount)
+    expect(within(organizeSection).getByRole('link', { name: /Compare PDF/i })).toBeInTheDocument()
+
+    expect(within(optimizeSection).getByText(String(optimizeCount))).toBeInTheDocument()
+    expect(within(optimizeSection).getAllByRole('link')).toHaveLength(optimizeCount)
+    expect(within(optimizeSection).getByRole('link', { name: /Compress PDF/i })).toBeInTheDocument()
 
     expect(within(convertSection).getByText(String(convertCount))).toBeInTheDocument()
     expect(within(convertSection).getAllByRole('link')).toHaveLength(convertCount)
@@ -91,6 +98,41 @@ describe('ToolsPage', () => {
     expect(within(pptCard).getByText('Office')).toBeInTheDocument()
     const resizeCard = screen.getByRole('link', { name: /Resize Image/i })
     expect(within(resizeCard).getByText('Image')).toBeInTheDocument()
+  })
+
+  it('renders a flat grid without tone subheaders for Image and Office suites', () => {
+    const { rerender } = render(<ToolsPage />)
+
+    fireEvent.click(screen.getByRole('tab', { name: /^Image\b/i }))
+    rerender(<ToolsPage />)
+    expect(screen.getAllByRole('link')).toHaveLength(IMAGE_TOOLS.length)
+    expect(screen.queryByRole('heading', { name: 'Organize', level: 2 })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Optimize', level: 2 })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Convert', level: 2 })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Security', level: 2 })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: /^Office\b/i }))
+    rerender(<ToolsPage />)
+    expect(screen.getAllByRole('link')).toHaveLength(OFFICE_TOOLS.length)
+    expect(screen.queryByRole('heading', { name: 'Organize', level: 2 })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Convert', level: 2 })).not.toBeInTheDocument()
+  })
+
+  it('shows a visible heading and drag-and-drop tip and highlights cards on file drag-over', () => {
+    render(<ToolsPage />)
+
+    const heading = screen.getByRole('heading', { name: 'Tools', level: 1 })
+    expect(heading).not.toHaveClass('sr-only')
+    expect(screen.getByText(/Drop a file onto any tool card/i)).toBeInTheDocument()
+
+    const compressCard = screen.getByRole('link', { name: /Compress PDF/i })
+    expect(compressCard).not.toHaveClass('ring-2')
+
+    fireEvent.dragOver(compressCard, { dataTransfer: { types: ['Files'] } })
+    expect(compressCard).toHaveClass('ring-2')
+
+    fireEvent.dragLeave(compressCard)
+    expect(compressCard).not.toHaveClass('ring-2')
   })
 
   test('renders initial SSR markup without inline opacity:0', () => {

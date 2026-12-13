@@ -33,6 +33,7 @@ from app.tasks import (
     compress_pdf_task,
     detect_pii_task,
     docx_to_pdf_task,
+    extract_pdf_images_task,
     extract_text_task,
     html_to_pdf_task,
     images_to_pdf_task,
@@ -517,19 +518,60 @@ def split_pdf(
 @router.post("/pdf-to-images")
 def pdf_to_images(
     file: UploadFile = File(...),
+    mode: str = Form("pages"),
     format: str = Form("png"),
     dpi: int = Form(150),
     pages: str = Form("all"),
+    quality: int = Form(85),
 ):
     validate_pdf_upload(file)
 
-    if format.lower() not in ["png", "jpg", "jpeg"]:
-        raise InvalidRequest("Invalid format preference. Choose PNG, JPG, or JPEG.")
+    mode_norm = mode.strip().lower()
+    validate_choice(
+        mode_norm,
+        {"pages", "extract"},
+        "Invalid mode. Choose pages or extract.",
+    )
 
-    validate_dpi(dpi)
+    fmt_raw = format.strip().lower()
+    validate_choice(
+        fmt_raw,
+        {"png", "jpg", "jpeg", "webp"},
+        "Invalid format preference. Choose PNG, JPG, or WebP.",
+    )
+    fmt_norm = "jpg" if fmt_raw == "jpeg" else fmt_raw
+
+    if not (1 <= quality <= 100):
+        raise InvalidRequest("Quality must be between 1 and 100.")
+
+    if mode_norm == "pages":
+        validate_dpi(dpi)
+
     relative_path = save_upload_file(file, ".pdf")
+    if mode_norm == "extract":
+        result = extract_pdf_images_task(
+            relative_path,
+            fmt_norm,
+            pages=pages,
+            quality=quality,
+            original_filename=file.filename,
+        )
+        notice_headers = (
+            notices.headers(notices.IMAGES_SIZE_TRUNCATED)
+            if result.images_size_truncated
+            else notices.headers(notices.IMAGES_TRUNCATED)
+            if result.images_truncated
+            else None
+        )
+        return file_response(result.output, result.download_name, headers=notice_headers)
+
     artifact = pdf_to_images_task(
-        relative_path, format, dpi, original_filename=file.filename, pages=pages
+        relative_path,
+        fmt_norm,
+        dpi,
+        original_filename=file.filename,
+        pages=pages,
+        quality=quality,
     )
     return file_response(artifact)
 

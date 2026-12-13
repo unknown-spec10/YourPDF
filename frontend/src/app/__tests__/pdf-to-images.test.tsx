@@ -1,0 +1,160 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { zipSync } from 'fflate'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  pdfPageCount: vi.fn<() => Promise<number | null>>(async () => 4),
+  routerPush: vi.fn(),
+}))
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mocks.routerPush }),
+  usePathname: () => '/pdf-to-images',
+}))
+
+vi.mock('@/components/pdf/PdfFirstPage', () => ({
+  default: () => <div data-testid="pdf-first-page" />,
+}))
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return {
+    ...actual,
+    pdfPageCount: (...args: unknown[]) => mocks.pdfPageCount(...(args as [])),
+  }
+})
+
+import PdfToImagesPage from '../pdf-to-images/page'
+
+beforeAll(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+    configurable: true,
+    value: function showModal(this: HTMLDialogElement) {
+      this.open = true
+    },
+  })
+  Object.defineProperty(HTMLDialogElement.prototype, 'close', {
+    configurable: true,
+    value: function close(this: HTMLDialogElement) {
+      if (!this.open) return
+      this.open = false
+      this.dispatchEvent(new Event('close'))
+    },
+  })
+})
+
+function uploadPdf(name = 'report.pdf') {
+  const input = document.querySelector('input[type="file"]') as HTMLInputElement
+  const file = new File(['%PDF-1.4\n'], name, { type: 'application/pdf' })
+  fireEvent.change(input, { target: { files: [file] } })
+  return file
+}
+
+describe('PdfToImagesPage', () => {
+  let urlSeq = 0
+
+  beforeEach(() => {
+    urlSeq = 0
+    mocks.pdfPageCount.mockResolvedValue(4)
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:test-${++urlSeq}`)
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows mode toggle, PNG/JPG/WebP without JPEG, quality slider & presets, and hides DPI in extract mode', async () => {
+    render(<PdfToImagesPage />)
+    uploadPdf()
+
+    expect(await screen.findByRole('button', { name: 'Pages to Images' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Extract Images' })).toBeInTheDocument()
+
+    // Format buttons: PNG, JPG, WebP (no duplicate JPEG)
+    expect(screen.getByRole('button', { name: 'PNG' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'JPG' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'WebP' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'JPEG' })).not.toBeInTheDocument()
+
+    // Quality slider hidden for PNG, shown for JPG and WebP
+    expect(screen.queryByLabelText('Image quality')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'WebP' }))
+    expect(screen.getByLabelText('Image quality')).toHaveValue('85')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Normal (75)' }))
+    expect(screen.getByLabelText('Image quality')).toHaveValue('75')
+    fireEvent.click(screen.getByRole('button', { name: 'High (90)' }))
+    expect(screen.getByLabelText('Image quality')).toHaveValue('90')
+
+    // DPI visible in Pages to Images mode, hidden in Extract Images mode
+    expect(screen.getByText('Resolution (DPI)')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Extract Images' }))
+    expect(screen.queryByText('Resolution (DPI)')).not.toBeInTheDocument()
+  })
+
+  it('disables submit when overBudget in pages mode and re-enables when switching to extract or narrowing pages', async () => {
+    mocks.pdfPageCount.mockResolvedValue(150)
+    render(<PdfToImagesPage />)
+    uploadPdf('long.pdf')
+
+    const submitBtn = await screen.findByRole('button', { name: 'Convert to Images' })
+    await waitFor(() => expect(submitBtn).toBeDisabled())
+
+    // Switching to Extract Images mode does not apply the 100-page render cap
+    fireEvent.click(screen.getByRole('button', { name: 'Extract Images' }))
+    const extractBtns = screen.getAllByRole('button', { name: 'Extract Images' })
+    expect(extractBtns[extractBtns.length - 1]).not.toBeDisabled()
+
+    // Back to pages mode + narrow page range enables submit
+    fireEvent.click(screen.getByRole('button', { name: 'Pages to Images' }))
+    expect(screen.getByRole('button', { name: 'Convert to Images' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Pages to render'), { target: { value: '1-10' } })
+    expect(screen.getByRole('button', { name: 'Convert to Images' })).not.toBeDisabled()
+  })
+
+  it('submits extract mode with WebP & quality and renders the unpacked ZIP gallery on completion', async () => {
+    const zipBytes = zipSync({
+      'image_p1_1.webp': new Uint8Array([82, 73, 70, 70, 1, 2, 3]),
+      'image_p2_1.webp': new Uint8Array([82, 73, 70, 70, 4, 5, 6]),
+    })
+    const copy = new Uint8Array(zipBytes.byteLength)
+    copy.set(zipBytes)
+
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => {
+      void _url
+      void _init
+      return new Response(copy, {
+        status: 200,
+        headers: {
+          'content-type': 'application/zip',
+          'content-disposition': 'attachment; filename="images_report.zip"',
+        },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<PdfToImagesPage />)
+    uploadPdf('report.pdf')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Extract Images' }))
+    fireEvent.click(screen.getByRole('button', { name: 'WebP' }))
+    fireEvent.click(screen.getByRole('button', { name: 'High (90)' }))
+
+    const submitButtons = screen.getAllByRole('button', { name: 'Extract Images' })
+    fireEvent.click(submitButtons[submitButtons.length - 1])
+
+    expect(await screen.findByTestId('image-result-gallery')).toBeInTheDocument()
+    expect(screen.getByText('Extracted images (2 found)')).toBeInTheDocument()
+    expect(screen.getByText('image_p1_1.webp')).toBeInTheDocument()
+    expect(screen.getByText('image_p2_1.webp')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Download ZIP' })).toBeInTheDocument()
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    const sent = init.body as FormData
+    expect(sent.get('mode')).toBe('extract')
+    expect(sent.get('format')).toBe('webp')
+    expect(sent.get('quality')).toBe('90')
+    expect(sent.get('dpi')).toBeNull()
+  })
+})

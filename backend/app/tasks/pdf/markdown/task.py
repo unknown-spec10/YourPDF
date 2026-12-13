@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Literal
 
 from app.config import settings
+from app.limits import MAX_EXTRACTED_BYTES, MAX_EXTRACTED_IMAGES
 from app.tasks.artifacts import ArtifactResultBase, run_worker_session
 from app.tasks.common import (
     FileArtifact,
@@ -52,6 +53,7 @@ def pdf_to_markdown_task(
     include_images: bool = False,
     page_separators: bool = True,
     original_filename: str | None = None,
+    max_bytes: int = MAX_EXTRACTED_BYTES,
 ) -> PdfToMarkdownResult:
     resolved = resolve_path(file_path)
     try:
@@ -64,7 +66,8 @@ def pdf_to_markdown_task(
                 "include_images": include_images,
                 "page_separators": page_separators,
                 "max_pages": settings.max_source_pages,
-                "max_images": 200,
+                "max_images": MAX_EXTRACTED_IMAGES,
+                "max_bytes": max_bytes,
             },
             timeout_sec=settings.heavy_task_timeout_sec,
             worker=run_json_worker,

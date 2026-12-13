@@ -3,22 +3,74 @@
 import io
 
 from pypdf import PdfReader, PdfWriter
+from pypdf.constants import UserAccessPermissions
 from pypdf.errors import WrongPasswordError
 
+ALL_PERMISSION_BITS = int(
+    UserAccessPermissions.PRINT
+    | UserAccessPermissions.MODIFY
+    | UserAccessPermissions.EXTRACT
+    | UserAccessPermissions.ADD_OR_MODIFY
+    | UserAccessPermissions.FILL_FORM_FIELDS
+    | UserAccessPermissions.EXTRACT_TEXT_AND_GRAPHICS
+    | UserAccessPermissions.ASSEMBLE_DOC
+    | UserAccessPermissions.PRINT_TO_REPRESENTATION
+)
+_ALL_DOCUMENT_PERMISSIONS = int(UserAccessPermissions.all())
 
-def protect_pdf_bytes(data: bytes, password: str) -> bytes:
-    """Encrypt PDF bytes with a password. Returns encrypted PDF bytes.
+
+def validate_permissions_flag(permissions_flag: int) -> UserAccessPermissions:
+    """Validate an integer PDF permissions bitmask and return UserAccessPermissions."""
+    if isinstance(permissions_flag, bool) or not isinstance(permissions_flag, int):
+        raise ValueError("Permissions flag must be an integer bitmask.")
+    if permissions_flag < 0 or (
+        (permissions_flag & ~ALL_PERMISSION_BITS) != 0
+        and permissions_flag != _ALL_DOCUMENT_PERMISSIONS
+    ):
+        raise ValueError("Permissions flag contains invalid or unsupported bits.")
+    return UserAccessPermissions(permissions_flag)
+
+
+def permissions_flag_restricts(permissions_flag: int) -> bool:
+    """Return True when the bitmask clears at least one standard PDF permission."""
+    return (permissions_flag & ALL_PERMISSION_BITS) != ALL_PERMISSION_BITS
+
+
+def protect_pdf_bytes(
+    data: bytes,
+    password: str = "",
+    *,
+    owner_password: str | None = None,
+    permissions_flag: int | None = None,
+) -> bytes:
+    """Encrypt PDF bytes with AES-256, optional owner password, and permission flags.
 
     AES-256 explicitly: pypdf's default is RC4-128, which PDF 2.0 removed and commodity
     tooling cracks at network speed. The protect page advertises AES-256, so the algorithm
     is pinned rather than left to the library default.
     """
-    if not password:
+    user_password = password or ""
+    resolved_owner = owner_password if owner_password else None
+
+    if not user_password and not resolved_owner:
         raise ValueError("Password is required.")
+
+    if permissions_flag is not None:
+        validated_flag = validate_permissions_flag(permissions_flag)
+        if permissions_flag_restricts(permissions_flag) and not resolved_owner:
+            raise ValueError("A permissions password is required when restricting permissions.")
+    else:
+        validated_flag = UserAccessPermissions.all()
+
     reader = PdfReader(io.BytesIO(data))
     writer = PdfWriter()
     writer.append(reader)
-    writer.encrypt(password, algorithm="AES-256")
+    writer.encrypt(
+        user_password,
+        owner_password=resolved_owner,
+        permissions_flag=validated_flag,
+        algorithm="AES-256",
+    )
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()

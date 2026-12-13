@@ -518,6 +518,8 @@ export default function WorkflowsPage() {
   const [savedBaseline, setSavedBaseline] = useState<string>(() => recipeSignature('', []))
   const [pendingSwitchRecipe, setPendingSwitchRecipe] = useState<WorkflowRecipe | null>(null)
   const [pendingDeleteRecipe, setPendingDeleteRecipe] = useState<WorkflowRecipe | null>(null)
+  const [pendingNewWorkflow, setPendingNewWorkflow] = useState(false)
+  const [pendingImportShared, setPendingImportShared] = useState(false)
   const [files, setFiles] = useState<File[]>([])
   const [customRecipes, setCustomRecipes] = useState<WorkflowRecipe[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -935,6 +937,15 @@ export default function WorkflowsPage() {
 
   const importShared = () => {
     if (!shared) return
+    if (hasUnsavedSteps) {
+      setPendingImportShared(true)
+      return
+    }
+    applyImportShared()
+  }
+
+  const applyImportShared = () => {
+    if (!shared) return
     const recipe: WorkflowRecipe = {
       id: makeId(),
       name: shared.name || 'Shared workflow',
@@ -1100,6 +1111,14 @@ export default function WorkflowsPage() {
   }
 
   const newWorkflow = () => {
+    if (hasUnsavedSteps) {
+      setPendingNewWorkflow(true)
+      return
+    }
+    applyNewWorkflow()
+  }
+
+  const applyNewWorkflow = () => {
     setSteps([])
     setName('')
     setSavedBaseline(recipeSignature('', []))
@@ -1782,6 +1801,36 @@ export default function WorkflowsPage() {
           setPendingDeleteRecipe(null)
         }}
         onCancel={() => setPendingDeleteRecipe(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingNewWorkflow}
+        title="Discard unsaved workflow changes?"
+        description="Starting a new workflow will discard your unsaved workflow steps and files. You cannot undo this action."
+        confirmLabel="Discard and start new"
+        cancelLabel="Keep editing"
+        onConfirm={() => {
+          applyNewWorkflow()
+          setPendingNewWorkflow(false)
+        }}
+        onCancel={() => setPendingNewWorkflow(false)}
+      />
+
+      <ConfirmDialog
+        open={pendingImportShared}
+        title="Discard unsaved workflow changes?"
+        description={
+          shared
+            ? `Importing "${shared.name}" will replace your unsaved workflow steps. You cannot undo this action.`
+            : ''
+        }
+        confirmLabel="Discard and import"
+        cancelLabel="Keep editing"
+        onConfirm={() => {
+          applyImportShared()
+          setPendingImportShared(false)
+        }}
+        onCancel={() => setPendingImportShared(false)}
       />
     </>
   )

@@ -27,8 +27,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections import OrderedDict
-from collections.abc import Callable
+from collections import OrderedDict, deque
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -571,16 +571,24 @@ class WorkerPool:
         max_procs: int | None = None,
         max_jobs: int | None = None,
         max_rss_mb: int | None = None,
+        max_pending_closes: int = 1,
     ) -> None:
         self._max_procs_override = max_procs
         self._max_jobs_override = max_jobs
         self._max_rss_mb_override = max_rss_mb
+        self._max_pending_closes = max(0, int(max_pending_closes))
         self._lock = threading.Lock()
         self._idle: OrderedDict[int, _PooledWorker] = OrderedDict()
         self._active: set[_PooledWorker] = set()
         self._starting = 0
         self._generation = 0
         self._oneshot_modules: set[str] = set()
+        # Background reaper state: offloads graceful worker teardown from _acquire/_release.
+        self._reaper_cond = threading.Condition()
+        self._reap_queue: deque[_PooledWorker] = deque()
+        self._closing: OrderedDict[int, _PooledWorker] = OrderedDict()
+        self._reaper_thread: threading.Thread | None = None
+        self._reaper_stop = False
 
     @property
     def max_procs(self) -> int:
@@ -604,6 +612,95 @@ class WorkerPool:
         """Snapshot of ``(module, pid)`` in LRU→MRU order (for diagnostics and tests)."""
         with self._lock:
             return [(w.module, w.pid) for w in self._idle.values()]
+
+    def closing_workers(self) -> list[tuple[str, int]]:
+        """Snapshot of ``(module, pid)`` currently queued or in-flight for background closure."""
+        with self._reaper_cond:
+            return [(w.module, w.pid) for w in self._closing.values()]
+
+    def drain_closing(self, timeout: float = 10.0) -> bool:
+        """Wait up to ``timeout`` seconds for queued and in-flight worker closures to finish."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._reaper_cond:
+            while self._closing:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._reaper_cond.wait(timeout=remaining)
+            return True
+
+    def _ensure_reaper_started_locked(self) -> None:
+        if self._reaper_stop:
+            return
+        if self._reaper_thread is not None and self._reaper_thread.is_alive():
+            return
+        thread = threading.Thread(
+            target=self._reaper_loop,
+            name="worker-pool-reaper",
+            daemon=True,
+        )
+        self._reaper_thread = thread
+        thread.start()
+
+    def _enqueue_close(self, workers: Iterable[_PooledWorker]) -> None:
+        batch = [w for w in workers if w is not None]
+        if not batch:
+            return
+        with self._reaper_cond:
+            for worker in batch:
+                key = id(worker)
+                if key not in self._closing:
+                    self._closing[key] = worker
+                    self._reap_queue.append(worker)
+            self._ensure_reaper_started_locked()
+            self._reaper_cond.notify_all()
+
+    def _reaper_loop(self) -> None:
+        while True:
+            with self._reaper_cond:
+                while not self._reap_queue and not self._reaper_stop:
+                    self._reaper_cond.wait()
+                if not self._reap_queue and self._reaper_stop:
+                    return
+                worker = self._reap_queue.popleft()
+            try:
+                worker.close(graceful=True)
+            except Exception:
+                # Defensive: never let an unexpected error terminate the background reaper.
+                pass
+            finally:
+                with self._reaper_cond:
+                    self._closing.pop(id(worker), None)
+                    self._reaper_cond.notify_all()
+
+    def _enforce_pending_close_cap(self, timeout: float) -> None:
+        """Bound pending background closures before spawning a replacement worker.
+
+        Preserves the container memory envelope when rapid evictions/retirements outpace
+        graceful teardown: escalates the oldest queued closure with ``kill()`` (no 1.5s wait),
+        or waits briefly if all pending closures are already in-flight.
+        """
+        cap = self._max_pending_closes
+        deadline = time.monotonic() + min(max(0.05, timeout), 2.0)
+        while True:
+            escalate: _PooledWorker | None = None
+            with self._reaper_cond:
+                if len(self._closing) <= cap:
+                    return
+                if self._reap_queue:
+                    escalate = self._reap_queue.popleft()
+                else:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return
+                    self._reaper_cond.wait(timeout=remaining)
+                    continue
+            try:
+                escalate.kill()
+            finally:
+                with self._reaper_cond:
+                    self._closing.pop(id(escalate), None)
+                    self._reaper_cond.notify_all()
 
     def _evict_idle_locked(self, limit: int) -> list[_PooledWorker]:
         """Pop oldest idle workers while total occupancy meets or exceeds ``limit``."""
@@ -646,15 +743,20 @@ class WorkerPool:
                 else:
                     self._starting += 1
 
-        for stale in evicted:
-            stale.close(graceful=True)
+        if evicted:
+            self._enqueue_close(evicted)
 
         if worker is not None:
             return worker, generation
         if at_capacity:
+            # The oneshot fallback spawns a replacement process too, so bound pending
+            # closures here as well (not only on the pooled-spawn path below): closing
+            # workers are outside occupancy accounting, and alive = max_procs + _closing.
+            self._enforce_pending_close_cap(timeout)
             return None, generation
 
         try:
+            self._enforce_pending_close_cap(timeout)
             started = _PooledWorker.start(module, timeout)
         except Exception:
             with self._lock:
@@ -707,8 +809,8 @@ class WorkerPool:
                 else:
                     to_close.append(worker)
 
-        for target in to_close:
-            target.close(graceful=True)
+        if to_close:
+            self._enqueue_close(to_close)
 
     def _run_oneshot(
         self,
@@ -823,7 +925,7 @@ class WorkerPool:
                 shutil.rmtree(root, ignore_errors=True)
 
     def shutdown(self) -> None:
-        """Terminate all pooled worker process groups cleanly."""
+        """Terminate all pooled worker process groups cleanly and drain background closures."""
         with self._lock:
             self._generation += 1
             idle = list(self._idle.values())
@@ -834,6 +936,42 @@ class WorkerPool:
         for worker in idle:
             worker.close(graceful=True)
         for worker in active:
+            worker.kill()
+
+        with self._reaper_cond:
+            queued = list(self._reap_queue)
+            self._reap_queue.clear()
+            self._reaper_stop = True
+            self._reaper_cond.notify_all()
+            reaper = self._reaper_thread
+
+        for worker in queued:
+            try:
+                worker.kill()
+            finally:
+                with self._reaper_cond:
+                    self._closing.pop(id(worker), None)
+                    self._reaper_cond.notify_all()
+
+        if reaper is not None and reaper is not threading.current_thread():
+            reaper.join()
+
+        with self._reaper_cond:
+            late_queued = list(self._reap_queue)
+            self._reap_queue.clear()
+            remaining_closing = list(self._closing.values())
+            self._closing.clear()
+            if self._reaper_thread is reaper:
+                self._reaper_thread = None
+                self._reaper_stop = False
+            self._reaper_cond.notify_all()
+
+        seen: set[int] = set()
+        for worker in (*late_queued, *remaining_closing):
+            key = id(worker)
+            if key in seen:
+                continue
+            seen.add(key)
             worker.kill()
 
 

@@ -948,4 +948,43 @@ describe('useBatchJob', () => {
     expect(item.downloadName).toBe('extracted_report.txt')
     expect(item.resultBlob?.type).toBe('text/plain;charset=utf-8')
   })
+
+  it('normalizes fetch network rejections to plain recovery copy instead of raw TypeError text', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const file = (init?.body as FormData).get('file') as File
+        if (file.name === 'offline.pdf') {
+          throw new TypeError('Failed to fetch')
+        }
+        return errorResponse(422, 'Unlock this PDF before compressing it.')
+      }),
+    )
+
+    const { result } = renderHook(() => useBatchJob(config()))
+    act(() => {
+      result.current.addFiles([
+        new File(['%PDF-1.4'], 'offline.pdf', { type: 'application/pdf' }),
+        new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' }),
+      ])
+    })
+
+    await act(async () => {
+      await result.current.start()
+    })
+
+    const offlineItem = result.current.items.find((item) => item.file.name === 'offline.pdf')
+    const lockedItem = result.current.items.find((item) => item.file.name === 'locked.pdf')
+
+    expect(offlineItem?.status).toBe('error')
+    expect(offlineItem?.error).toBe(
+      'Could not reach the server. Check your connection and try again.',
+    )
+    expect(offlineItem?.error).not.toMatch(/failed to fetch/i)
+    expect(offlineItem?.errorCode).toBeNull()
+
+    expect(lockedItem?.status).toBe('error')
+    expect(lockedItem?.error).toBe('Unlock this PDF before compressing it.')
+    expect(lockedItem?.errorCode).toBe('ENCRYPTED_PDF')
+  })
 })

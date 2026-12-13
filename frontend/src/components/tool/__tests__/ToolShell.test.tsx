@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
+  failZip: false,
 }))
 
 vi.mock('next/navigation', () => ({
@@ -21,6 +22,27 @@ vi.mock('@/lib/handoff', () => ({
   clearHandoff: mocks.clearHandoff,
 }))
 
+vi.mock('fflate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fflate')>()
+  return {
+    ...actual,
+    zip: (...args: Parameters<typeof actual.zip>) => {
+      if (mocks.failZip) {
+        const cb = args[1] as (err: Error | null, data: Uint8Array) => void
+        cb(new Error('fflate async zip failure'), new Uint8Array())
+        return () => {}
+      }
+      return actual.zip(...args)
+    },
+    zipSync: (...args: Parameters<typeof actual.zipSync>) => {
+      if (mocks.failZip) {
+        throw new Error('fflate sync zip failure')
+      }
+      return actual.zipSync(...args)
+    },
+  }
+})
+
 import ToolShell from '../ToolShell'
 
 // Shared defaults for describes that don't set their own: takeFile must
@@ -30,6 +52,7 @@ beforeEach(() => {
   mocks.takeFile.mockResolvedValue(null)
   mocks.stashFile.mockResolvedValue(undefined)
   mocks.clearHandoff.mockResolvedValue(undefined)
+  mocks.failZip = false
 })
 
 function pdfResponse(name = 'compressed_doc.pdf') {
@@ -456,6 +479,50 @@ describe('ToolShell batch post-run actions', () => {
 
     vi.restoreAllMocks()
   })
+
+  it('shows an inline AlertBanner when fflate fails during downloadAllZip', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => pdfResponse('compressed_doc.pdf')))
+    mocks.failZip = true
+
+    renderShell()
+    dropFiles(makeFiles(2))
+    expect(await screen.findByText('doc-1.pdf')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download All (.zip)' }))
+
+    const banner = await screen.findByText(
+      /Could not create the ZIP archive in your browser\. Download each finished file below instead\./i,
+    )
+    expect(banner.closest('[role="alert"]')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss alert' }))
+    expect(screen.queryByText(/Could not create the ZIP archive/i)).toBeNull()
+  })
+
+  it('shows an inline AlertBanner when IndexedDB stash fails during chainBatchItem', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => pdfResponse('compressed_doc.pdf')))
+    mocks.stashFile.mockRejectedValueOnce(new Error('QuotaExceededError'))
+
+    renderShell()
+    dropFiles(makeFiles(2))
+    expect(await screen.findByText('doc-1.pdf')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+
+    const continueButtons = screen.getAllByRole('button', { name: /Continue .* with another tool/ })
+    fireEvent.click(continueButtons[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Protect PDF' }))
+
+    const banner = await screen.findByText(
+      /Could not prepare this file for the next tool — download it below and open the target tool manually\./i,
+    )
+    expect(banner.closest('[role="alert"]')).toBeInTheDocument()
+    expect(mocks.push).not.toHaveBeenCalled()
+  })
 })
 
 describe('ToolShell file picker', () => {
@@ -501,6 +568,98 @@ describe('ToolShell file picker', () => {
     const addFilesBtn = screen.getByRole('button', { name: 'Add files' })
     expect(addFilesBtn).toHaveAttribute('type', 'button')
     expect(addFilesBtn).toHaveAttribute('aria-label', 'Add files')
+  })
+
+  it('reports a 30 MB size-limit message (not invalid-type) for a mixed drop with an oversized PDF', async () => {
+    const validPdf = new File(['%PDF-1.4'], 'valid.pdf', { type: 'application/pdf' })
+    const oversizedPdf = new File(['%PDF-1.4'], 'huge.pdf', { type: 'application/pdf' })
+    Object.defineProperty(oversizedPdf, 'size', { value: 31 * 1024 * 1024 })
+
+    const onFileAccepted = vi.fn()
+    const { rerender } = renderShell({ onFileAccepted })
+
+    dropFiles([validPdf, oversizedPdf])
+
+    await waitFor(() => expect(onFileAccepted).toHaveBeenCalledWith(validPdf))
+    rerender(
+      <ToolShell
+        icon={<span />}
+        title="Compress PDF"
+        subtitle="Reduce size"
+        file={validPdf}
+        onFileAccepted={onFileAccepted}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        busyMessage="Compressing..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+        supportsBatch
+        batch={{
+          endpoint: '/api/v1/compress',
+          buildFormData: (file) => {
+            const form = new FormData()
+            form.append('file', file)
+            return form
+          },
+          concurrency: 2,
+          operation: 'compressed',
+        }}
+      />,
+    )
+
+    const banner = await screen.findByText(/1 file not added \(huge\.pdf\) — it exceeds the 30 MB limit\./i)
+    expect(banner.closest('[role="alert"]')).toBeInTheDocument()
+    expect(screen.queryByText(/only \.PDF files are supported/i)).toBeNull()
+  })
+
+  it('rejects invalid-type and oversized files selected via Replace and keeps the workspace intact', async () => {
+    const existingFile = new File(['%PDF-1.4'], 'existing.pdf', { type: 'application/pdf' })
+    const onFileAccepted = vi.fn()
+    renderShell({
+      file: existingFile,
+      onFileAccepted,
+      supportsBatch: false,
+      batch: undefined,
+    })
+
+    const input = [...document.querySelectorAll('input[type="file"]')].at(-1) as HTMLInputElement
+
+    // 1. Invalid file type
+    fireEvent.change(input, {
+      target: { files: [new File(['notes'], 'notes.txt', { type: 'text/plain' })] },
+    })
+    expect(await screen.findByText(/only \.PDF files are supported/i)).toBeInTheDocument()
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.getByText('existing.pdf')).toBeInTheDocument()
+
+    // 2. Oversized PDF (> 30 MB)
+    const oversizedPdf = new File(['%PDF-1.4'], 'huge.pdf', { type: 'application/pdf' })
+    Object.defineProperty(oversizedPdf, 'size', { value: 31 * 1024 * 1024 })
+    fireEvent.change(input, {
+      target: { files: [oversizedPdf] },
+    })
+    expect(await screen.findByText(/30 MB limit/i)).toBeInTheDocument()
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.getByText('existing.pdf')).toBeInTheDocument()
+  })
+
+  it('opens the batch queue when pasting two valid PDFs on a batch-enabled tool', async () => {
+    const onFileAccepted = vi.fn()
+    renderShell({ onFileAccepted })
+
+    const pastedFiles = makeFiles(2)
+    fireEvent.paste(window, {
+      clipboardData: { files: pastedFiles },
+    })
+
+    expect(await screen.findByText('doc-1.pdf')).toBeInTheDocument()
+    expect(screen.getByText('doc-2.pdf')).toBeInTheDocument()
+    expect(screen.getByTestId('batch-queue').children).toHaveLength(2)
+    expect(onFileAccepted).not.toHaveBeenCalled()
   })
 })
 
@@ -628,6 +787,28 @@ describe('ToolShell keyboard shortcuts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
     fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
     expect(onReset).toHaveBeenCalledTimes(1)
+  })
+
+  it('guards tab close/reload via beforeunload only while hasUnsavedChanges is true', () => {
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      hasUnsavedChanges: true,
+    })
+
+    const dirtyEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(dirtyEvent)
+    expect(dirtyEvent.defaultPrevented).toBe(true)
+  })
+
+  it('does not guard tab close/reload when hasUnsavedChanges is false', () => {
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      hasUnsavedChanges: false,
+    })
+
+    const cleanEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(cleanEvent)
+    expect(cleanEvent.defaultPrevented).toBe(false)
   })
 
   it('does not intercept Enter on links', () => {
@@ -1055,14 +1236,24 @@ describe('ToolShell encrypted PDF unlock handoff', () => {
 
     await waitFor(() => expect(screen.getByText('Done')).toBeInTheDocument())
     const unlockButton = await screen.findByRole('button', { name: /Unlock PDF/i })
-    // Guard: unlocking navigates away and would discard the completed result, so
-    // the handoff stays disabled while a sibling file is done. Removing the
-    // completed item (after downloading it) re-enables it.
-    expect(unlockButton).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: 'Remove normal.pdf' }))
-    await waitFor(() => expect(unlockButton).not.toBeDisabled())
+    // With undownloaded finished items, Unlock PDF is clickable and asks for inline confirmation.
+    expect(unlockButton).not.toBeDisabled()
     fireEvent.click(unlockButton)
+    expect(
+      screen.getByText(/1 finished file has not been downloaded yet\. Leave this queue to unlock\?/i),
+    ).toBeInTheDocument()
+    expect(mocks.stashFile).not.toHaveBeenCalled()
 
+    // Dismissing confirmation keeps the user in the queue.
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
+    expect(screen.queryByRole('button', { name: 'Open Unlock PDF' })).toBeNull()
+
+    // Downloading the finished item marks it downloaded without removing the row,
+    // so Unlock PDF proceeds directly on click.
+    fireEvent.click(screen.getByRole('link', { name: /Download compressed_normal\.pdf/i }))
+    expect(screen.getByText('normal.pdf')).toBeInTheDocument()
+
+    fireEvent.click(unlockButton)
     await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', lockedFile))
     expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fcompress')
   })

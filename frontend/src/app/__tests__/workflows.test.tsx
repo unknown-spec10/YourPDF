@@ -536,6 +536,32 @@ describe('Custom Workflows page', () => {
     expect(stepLabels()).toEqual(['1. Compress', '2. Protect'])
   })
 
+  it('confirms before New workflow discards unsaved step edits', async () => {
+    render(<WorkflowsPage />)
+
+    // Run a preset to completion (the New workflow button lives on the done screen),
+    // then dirty the steps so the guard has something to protect.
+    fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+    expect(await screen.findByText('Workflow complete')).toBeTruthy()
+
+    // Dirty the workflow by renaming it (adding a step would reset the done screen).
+    fireEvent.change(screen.getByLabelText('Workflow name'), { target: { value: 'My edits' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    expect(screen.getByText('Discard unsaved workflow changes?')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByLabelText('Workflow name')).toHaveValue('My edits')
+
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and start new' }))
+    expect(screen.queryAllByTestId('workflow-step-tool')).toHaveLength(0)
+    expect(screen.getByLabelText('Workflow name')).toHaveValue('')
+  })
+
   it('confirms before deleting a saved workflow from browser storage', async () => {
     render(<WorkflowsPage />)
 

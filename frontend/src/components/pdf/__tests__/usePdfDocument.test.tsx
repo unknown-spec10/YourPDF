@@ -14,7 +14,13 @@ vi.mock('pdfjs-dist', () => ({
 }))
 
 import PdfPagePreview from '../PdfPagePreview'
-import { usePdfDocument, type PdfSource } from '../usePdfDocument'
+import {
+  usePdfDocument,
+  usePdfPageCount,
+  usePdfPageCounts,
+  type PdfPageCountEntry,
+  type PdfSource,
+} from '../usePdfDocument'
 
 function createDeferred<T>() {
   let resolve!: (value: T) => void
@@ -369,5 +375,269 @@ describe('usePdfDocument cache', () => {
     unmount()
     await flushMicrotasks()
     expect(destroyB).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('usePdfPageCount and usePdfPageCounts', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private readonly callback: IntersectionObserverCallback) {}
+        observe(target: Element) {
+          this.callback(
+            [{ isIntersecting: true, target } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver,
+          )
+        }
+        disconnect() {}
+      },
+    )
+  })
+
+  afterEach(async () => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    await flushMicrotasks()
+  })
+
+  it('invokes getDocument only once across usePdfPageCount and PdfPagePreview for the same URL', async () => {
+    const deferred = createDeferred<PDFDocumentProxy>()
+    const destroy = vi.fn()
+    pdf.getDocument.mockReturnValue({ promise: deferred.promise, destroy })
+
+    const url = 'blob:shared-page-count-and-preview'
+    const file = new File(['%PDF-1.4'], 'sample.pdf', { type: 'application/pdf' })
+
+    function CombinedConsumer() {
+      const { pageCount, loading } = usePdfPageCount(url, file)
+      return (
+        <div>
+          <span data-testid="count">{loading ? 'loading' : String(pageCount)}</span>
+          <PdfPagePreview source={url} page={1} />
+          <PdfPagePreview source={url} page={2} />
+        </div>
+      )
+    }
+
+    const { unmount } = render(<CombinedConsumer />)
+
+    await waitFor(() => {
+      expect(pdf.getDocument).toHaveBeenCalledTimes(1)
+    })
+    expect(pdf.getDocument).toHaveBeenCalledWith({ url })
+
+    const fakeDoc = makeFakeDoc(14)
+    await act(async () => {
+      deferred.resolve(fakeDoc)
+      await deferred.promise
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('count')).toHaveTextContent('14')
+    })
+    expect(pdf.getDocument).toHaveBeenCalledTimes(1)
+    expect(destroy).not.toHaveBeenCalled()
+
+    unmount()
+    await flushMicrotasks()
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back once to /api/v1/pdf-info when local pdfjs-dist fails in usePdfPageCount', async () => {
+    pdf.getDocument.mockReturnValue({
+      promise: Promise.reject(new Error('Password required')),
+      destroy: vi.fn(),
+    })
+
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => {
+      void _url
+      void _init
+      return {
+        ok: true,
+        json: async () => ({ num_pages: 9 }),
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const file = new File(['encrypted'], 'locked.pdf', { type: 'application/pdf' })
+    const { result, unmount } = renderHook(() => usePdfPageCount('blob:locked-single', file))
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false)
+      expect(result.current.pageCount).toBe(9)
+    })
+    expect(result.current.error).toBeNull()
+    expect(pdf.getDocument).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/api/v1/pdf-info')
+
+    unmount()
+    await flushMicrotasks()
+  })
+
+  it('aborts in-flight /api/v1/pdf-info fallback in usePdfPageCount on unmount and on file replacement', async () => {
+    const signals: AbortSignal[] = []
+    pdf.getDocument.mockImplementation(() => ({
+      promise: Promise.reject(new Error('Malformed PDF')),
+      destroy: vi.fn(),
+    }))
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      const signal = init?.signal as AbortSignal | undefined
+      if (signal) signals.push(signal)
+      return new Promise<Response>((_, reject) => {
+        signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('aborted', 'AbortError')),
+          { once: true },
+        )
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const fileA = new File(['bad-a'], 'a.pdf', { type: 'application/pdf' })
+    const fileB = new File(['bad-b'], 'b.pdf', { type: 'application/pdf' })
+
+    const { rerender, unmount } = renderHook(
+      ({ url, file }: { url: PdfSource; file: File }) => usePdfPageCount(url, file),
+      { initialProps: { url: 'blob:corrupt-a' as PdfSource, file: fileA } },
+    )
+
+    await waitFor(() => expect(signals).toHaveLength(1))
+    expect(signals[0].aborted).toBe(false)
+
+    // Replacing the file aborts the first fallback request and starts a new one
+    rerender({ url: 'blob:corrupt-b', file: fileB })
+    expect(signals[0].aborted).toBe(true)
+    await waitFor(() => expect(signals).toHaveLength(2))
+    expect(signals[1].aborted).toBe(false)
+
+    // Unmounting aborts the second fallback request
+    unmount()
+    expect(signals[1].aborted).toBe(true)
+    await flushMicrotasks()
+  })
+
+  it('deduplicates getDocument across N files shared with PdfPagePreview and preserves entries on reorder', async () => {
+    const destroys: Array<ReturnType<typeof vi.fn>> = []
+    pdf.getDocument.mockImplementation(({ url }: { url: string }) => {
+      const destroy = vi.fn()
+      destroys.push(destroy)
+      const pages = url.endsWith('a') ? 3 : url.endsWith('b') ? 5 : 7
+      return { promise: Promise.resolve(makeFakeDoc(pages)), destroy }
+    })
+
+    const entryA: PdfPageCountEntry = {
+      key: 'k1',
+      url: 'blob:multi-a',
+      file: new File(['a'], 'a.pdf', { type: 'application/pdf' }),
+    }
+    const entryB: PdfPageCountEntry = {
+      key: 'k2',
+      url: 'blob:multi-b',
+      file: new File(['b'], 'b.pdf', { type: 'application/pdf' }),
+    }
+    const entryC: PdfPageCountEntry = {
+      key: 'k3',
+      url: 'blob:multi-c',
+      file: new File(['c'], 'c.pdf', { type: 'application/pdf' }),
+    }
+
+    function MultiConsumer({ entries }: { entries: PdfPageCountEntry[] }) {
+      const counts = usePdfPageCounts(entries)
+      return (
+        <div>
+          <span data-testid="counts">{JSON.stringify(counts)}</span>
+          {entries.map((entry) => (
+            <PdfPagePreview key={entry.key} source={entry.url ?? null} page={1} />
+          ))}
+        </div>
+      )
+    }
+
+    const { rerender, unmount } = render(<MultiConsumer entries={[entryA, entryB, entryC]} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('counts')).toHaveTextContent(
+        JSON.stringify({ k1: 3, k2: 5, k3: 7 }),
+      )
+    })
+    // N = 3 files -> exactly 3 getDocument calls across usePdfPageCounts + PdfPagePreview
+    expect(pdf.getDocument).toHaveBeenCalledTimes(3)
+
+    // Reorder entries -> zero extra getDocument or destroy calls
+    rerender(<MultiConsumer entries={[entryC, entryA, entryB]} />)
+    await flushMicrotasks()
+    expect(pdf.getDocument).toHaveBeenCalledTimes(3)
+    for (const d of destroys) {
+      expect(d).not.toHaveBeenCalled()
+    }
+
+    // Remove entryB -> only entryB's loadingTask is destroyed
+    rerender(<MultiConsumer entries={[entryC, entryA]} />)
+    await waitFor(() => {
+      expect(screen.getByTestId('counts')).toHaveTextContent(JSON.stringify({ k1: 3, k3: 7 }))
+    })
+    await flushMicrotasks()
+    expect(destroys[1]).toHaveBeenCalledTimes(1)
+    expect(destroys[0]).not.toHaveBeenCalled()
+    expect(destroys[2]).not.toHaveBeenCalled()
+
+    unmount()
+    await flushMicrotasks()
+    expect(destroys[0]).toHaveBeenCalledTimes(1)
+    expect(destroys[2]).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back once to /api/v1/pdf-info in usePdfPageCounts and aborts on entry removal or unmount', async () => {
+    const signals: AbortSignal[] = []
+    pdf.getDocument.mockImplementation(() => ({
+      promise: Promise.reject(new Error('Encrypted PDF')),
+      destroy: vi.fn(),
+    }))
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      const signal = init?.signal as AbortSignal | undefined
+      if (signal) signals.push(signal)
+      return new Promise<Response>((_, reject) => {
+        signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('aborted', 'AbortError')),
+          { once: true },
+        )
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const entryA: PdfPageCountEntry = {
+      key: 'k1',
+      url: 'blob:multi-corrupt-a',
+      file: new File(['a'], 'a.pdf', { type: 'application/pdf' }),
+    }
+    const entryB: PdfPageCountEntry = {
+      key: 'k2',
+      url: 'blob:multi-corrupt-b',
+      file: new File(['b'], 'b.pdf', { type: 'application/pdf' }),
+    }
+
+    const { rerender, unmount } = renderHook(
+      ({ entries }: { entries: PdfPageCountEntry[] }) => usePdfPageCounts(entries),
+      { initialProps: { entries: [entryA, entryB] } },
+    )
+
+    await waitFor(() => expect(signals).toHaveLength(2))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(signals[0].aborted).toBe(false)
+    expect(signals[1].aborted).toBe(false)
+
+    // Remove entryB -> aborts only entryB's fallback request
+    rerender({ entries: [entryA] })
+    expect(signals[1].aborted).toBe(true)
+    expect(signals[0].aborted).toBe(false)
+
+    // Unmount -> aborts entryA's fallback request
+    unmount()
+    expect(signals[0].aborted).toBe(true)
+    await flushMicrotasks()
   })
 })

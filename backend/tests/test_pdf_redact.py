@@ -6,7 +6,6 @@ import time
 
 import pymupdf
 import pytest
-import re2
 from fastapi.testclient import TestClient
 from PIL import Image as PILImage
 from pypdf import PdfReader, PdfWriter
@@ -16,9 +15,10 @@ from reportlab.pdfgen import canvas
 
 from app.config import settings
 from app.errors import InvalidRequest
-from app.tasks.pdf.redact import apply_redaction_task, detect_pii_task
+from app.tasks.pdf.redact import apply_redaction_task, detect_pii_task, pii as pii_module
 from app.tasks.pdf.redact.pii import (
     FlatPage,
+    RegexCompileError,
     compile_custom_pattern,
     find_matches,
     flatten_dict,
@@ -738,10 +738,57 @@ def test_re2_executes_backtracking_shapes_in_linear_time():
 
 
 def test_compile_custom_pattern_rejects_lookaround_directly():
-    with pytest.raises(re2.error):
+    with pytest.raises(RegexCompileError):
         compile_custom_pattern(r"(?=(a+)+b)", use_regex=True)
     # Literal mode never parses the term as a pattern.
     compile_custom_pattern(r"(?=(a+)+b)", use_regex=False)
+
+
+def test_re2_ascii_semantics_are_explicit():
+    # Accepted RE2 patterns differ from Python re on str: \w/\d are ASCII classes and $
+    # is end-of-text only. These pins document the accepted semantics (also in the UI copy).
+    page = _flat("café ١٢٣45")
+    matches, _ = find_matches(page, [], [r"\w+"], use_regex=True)
+    assert [page.text[m.start : m.end] for m in matches] == ["caf", "45"]
+
+    page_nl = _flat("abc\n")
+    matches_nl, _ = find_matches(page_nl, [], [r"abc$"], use_regex=True)
+    assert matches_nl == []
+    matches_end, _ = find_matches(_flat("abc"), [], [r"abc$"], use_regex=True)
+    assert len(matches_end) == 1
+
+
+def test_re2_whole_word_candidate_cap_counts_only_valid_matches():
+    # 2100 boundary-invalid raw matches precede one valid match; with the default 2000
+    # candidate cap the valid match must still be found (filter before cap).
+    text = "xabc " * 2100 + "abc"
+    page = _flat(text)
+    matches, _ = find_matches(page, [], ["abc"], whole_word=True, use_regex=True)
+    assert matches
+    last = matches[-1]
+    assert page.text[last.start : last.end] == "abc"
+    assert last.start == len(text) - 3
+
+
+def test_format_regex_error_notes_only_for_unsupported_constructs():
+    with pytest.raises(InvalidRequest) as lookaround:
+        parse_categories("[]", json.dumps([r"(?=x)a"]), use_regex=True)
+    assert "lookarounds and atomic groups are not supported" in str(lookaround.value)
+
+    with pytest.raises(InvalidRequest) as backref:
+        parse_categories("[]", json.dumps([r"(a)\1"]), use_regex=True)
+    assert "backreferences are not supported" in str(backref.value)
+
+    # Other invalid escapes get no misleading suffix, still a 400.
+    with pytest.raises(InvalidRequest) as bad_escape:
+        parse_categories("[]", json.dumps([r"abc\Z"]), use_regex=True)
+    assert "not supported" not in str(bad_escape.value)
+
+
+def test_pii_module_does_not_import_re2_at_top_level():
+    # The parent process imports pii via spec.py on every redact request; re2 must load
+    # lazily on first regex compile, never at module import.
+    assert not hasattr(pii_module, "re2")
 
 
 def test_detect_pii_engine_maps_re2_error_to_invalid_request(tmp_path):
@@ -969,12 +1016,14 @@ def test_bisect_overlaps_boundaries_and_search_order():
     assert _overlaps(19, 31, occupied) is True
 
     # Adjacent custom terms (prev_end == start) are both kept; overlapping lower-priority
-    # categories lose to higher-priority categories per SEARCH_ORDER.
+    # categories lose to higher-priority categories per SEARCH_ORDER. (The third term
+    # duplicates AA's span and adds zero-width matches the overlap guard skips — the role a
+    # lookahead term played before RE2, which rejects lookarounds.)
     page = _flat("AABB card 4111 1111 1111 1111 ssn 123-45-6789")
     matches, _ = find_matches(
         page,
         ["credit_card", "ssn", "phone"],
-        ["AA", "BB", r"(?=AA)"],
+        ["AA", "BB", "AA|"],
         use_regex=True,
     )
     by_text = {(page.text[m.start : m.end], m.category) for m in matches}

@@ -10,7 +10,6 @@ import time
 from typing import Any
 
 import pymupdf
-import re2
 
 from app.errors import DomainError, InvalidRequest
 from app.limits import validate_source_pages
@@ -53,7 +52,7 @@ def detect_pii(
                     use_regex=use_regex,
                 )
             )
-        except (re.error, re2.error) as exc:
+        except (re.error, pii.RegexCompileError) as exc:
             raise InvalidRequest(
                 f"Invalid regular expression {term!r}: {pii.format_regex_error(exc)}"
             ) from exc

@@ -11,10 +11,13 @@ import json
 import math
 import re
 
-import re2
-
 from app.errors import InvalidRequest
-from app.tasks.pdf.redact.pii import CATEGORIES, compile_custom_pattern, format_regex_error
+from app.tasks.pdf.redact.pii import (
+    CATEGORIES,
+    RegexCompileError,
+    compile_custom_pattern,
+    format_regex_error,
+)
 
 MAX_REDACTIONS = 500
 MAX_CUSTOM_TERMS = 20
@@ -72,7 +75,7 @@ def parse_categories(
                     case_sensitive=case_sensitive,
                     use_regex=True,
                 )
-            except (re.error, re2.error) as exc:
+            except (re.error, RegexCompileError) as exc:
                 raise InvalidRequest(
                     f"Invalid regular expression {term!r}: {format_regex_error(exc)}"
                 ) from exc

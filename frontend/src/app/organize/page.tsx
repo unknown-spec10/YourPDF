@@ -18,6 +18,7 @@ import {
   RotateCw,
   Trash2,
   Undo2,
+  X,
 } from 'lucide-react'
 import FilePickerButton from '@/components/FilePickerButton'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
@@ -788,36 +789,59 @@ export default function OrganizePage() {
   }, [submitDisabled, sourceFiles, items, sourceIndexById, job])
 
   const workspace = (
-    <div className="flex min-w-0 flex-col gap-3.5">
-      {/* Top Document Action Bar */}
+    <div className="flex min-w-0 flex-col gap-2.5 sm:gap-3.5">
+      {/* Unified Document Summary & Action Bar */}
       <section
         aria-label="Document controls"
-        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-card-border bg-surface px-3.5 py-2.5 shadow-sm"
+        className="flex flex-col gap-2 rounded-xl border border-card-border bg-surface px-3 py-2.5 shadow-sm sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3 sm:px-3.5"
       >
-        {/* Left: File & Output Summary */}
-        <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-muted">
-          <span className="h-2 w-2 rounded-full bg-accent" aria-hidden="true" />
-          <span className="text-foreground">
-            {sources.length} {sources.length === 1 ? 'file' : 'files'}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className={overBudget ? 'font-mono text-danger' : 'font-mono tabular-nums'}>
-            {formatBytes(totalSize)} of {MAX_TOTAL_UPLOAD_MB} MB
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="font-semibold text-foreground">
-            {formatPages(items.length)} in output
-          </span>
+        {/* Top Row (Mobile): File & Output Summary + Primary CTA + Clear */}
+        <div className="flex items-center justify-between gap-2 sm:contents">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-medium text-muted sm:order-1 sm:gap-2">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+            <span className="text-foreground">
+              {sources.length} {sources.length === 1 ? 'file' : 'files'}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className={overBudget ? 'font-mono text-danger' : 'font-mono tabular-nums'}>
+              {formatBytes(totalSize)} of {MAX_TOTAL_UPLOAD_MB} MB
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="font-semibold text-foreground">
+              {formatPages(items.length)} in output
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 sm:order-3">
+            <button
+              type="button"
+              onClick={() => void handleSubmit()}
+              disabled={submitDisabled}
+              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground shadow-sm transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 sm:gap-2 sm:px-4 sm:text-sm"
+            >
+              <span>Organize PDF</span>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={handleResetAll}
+              aria-label="Remove all files"
+              title="Remove all files"
+              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-danger-subtle hover:text-danger"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
-        {/* Middle: Workspace Actions */}
-        <div className="flex flex-wrap items-center gap-1.5">
+        {/* Workspace Actions: single scrollable row on mobile, wrapping on desktop */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:order-2 sm:flex-wrap sm:overflow-visible">
           <FilePickerButton
             accept="application/pdf,.pdf"
             multiple
             ariaLabel="Add PDF"
             onFilesSelected={handleFilesAccepted}
-            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-background"
+            className="inline-flex h-9 sm:h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-background"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Add PDF</span>
@@ -826,7 +850,7 @@ export default function OrganizePage() {
           <button
             type="button"
             onClick={handleAddBlankPage}
-            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-background"
+            className="inline-flex h-9 sm:h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-background"
           >
             <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>+ Blank page</span>
@@ -839,7 +863,7 @@ export default function OrganizePage() {
             onClick={handleUndo}
             disabled={undoStack.length === 0}
             title="Undo (Ctrl+Z)"
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-9 sm:h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Undo</span>
@@ -850,7 +874,7 @@ export default function OrganizePage() {
             onClick={handleRedo}
             disabled={redoStack.length === 0}
             title="Redo (Ctrl+Shift+Z)"
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-9 sm:h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Redo</span>
@@ -862,7 +886,7 @@ export default function OrganizePage() {
             disabled={items.length < 2}
             aria-label="Reverse order"
             title={selectedCount >= 2 ? 'Reverse selected pages' : 'Reverse all pages'}
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-9 sm:h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
           >
             <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Reverse</span>
@@ -872,7 +896,7 @@ export default function OrganizePage() {
             type="button"
             onClick={handleResetOrder}
             disabled={sources.length === 0}
-            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-9 sm:h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Reset</span>
@@ -882,7 +906,7 @@ export default function OrganizePage() {
             type="button"
             aria-pressed={showRangeBar}
             onClick={() => setShowRangeBar((open) => !open)}
-            className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+            className={`inline-flex h-9 sm:h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
               showRangeBar
                 ? 'border-accent bg-accent-subtle text-accent-text'
                 : 'border-border bg-background/60 text-muted hover:text-foreground'
@@ -892,17 +916,6 @@ export default function OrganizePage() {
             <span>Range spec</span>
           </button>
         </div>
-
-        {/* Right: Primary CTA */}
-        <button
-          type="button"
-          onClick={() => void handleSubmit()}
-          disabled={submitDisabled}
-          className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg bg-accent px-4 text-xs font-semibold text-accent-foreground shadow-sm transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
-        >
-          <span>Organize PDF</span>
-          <ArrowRight className="h-4 w-4" aria-hidden="true" />
-        </button>
       </section>
 
       {/* Selection Presets (when 0 tiles selected) or Contextual Bulk Action Bar (when 1+ tiles selected) */}
@@ -1151,7 +1164,7 @@ export default function OrganizePage() {
         <ScrollableRegion
           variant="custom"
           aria-label="Reorganized page preview"
-          className="max-h-[62vh] overflow-y-auto p-4 sm:p-5"
+          className="max-h-[62vh] overflow-y-auto p-3 sm:p-5"
         >
           {items.length > 0 ? (
             <>
@@ -1305,6 +1318,7 @@ export default function OrganizePage() {
         onReset={handleResetAll}
         onRetry={job.reset}
         escapeClears={selectedCount === 0}
+        hideFileBar
         fileMeta={items.length > 0 ? `${formatPages(items.length)} in output` : undefined}
         job={job}
         onSubmit={handleSubmit}

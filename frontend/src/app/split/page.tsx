@@ -652,9 +652,9 @@ export default function SplitPage() {
             e.stopPropagation()
             setZoomPage(pageNum)
           }}
-          className="absolute top-2.5 right-2.5 z-10 p-1 rounded-md bg-surface/90 border border-border text-muted opacity-85 group-hover:opacity-100 hover:text-foreground hover:border-accent/60 transition-all cursor-pointer"
+          className="absolute top-2 right-2 z-10 flex h-9 w-9 items-center justify-center rounded-lg bg-surface/95 border border-border text-muted opacity-90 group-hover:opacity-100 hover:text-foreground hover:border-accent/60 transition-all cursor-pointer"
         >
-          <ZoomIn className="h-3.5 w-3.5" />
+          <ZoomIn className="h-4 w-4" aria-hidden="true" />
         </button>
 
         {/* Page thumbnail */}
@@ -669,7 +669,7 @@ export default function SplitPage() {
         </div>
 
         {/* Footer row: page label + optional inline scissor split button */}
-        <div className="flex items-center justify-between gap-1 px-0.5">
+        <div className="flex items-center justify-between gap-1.5 px-0.5">
           <span className="text-[11px] font-mono tabular-nums text-foreground/90 truncate">
             Page {pageNum}
           </span>
@@ -682,10 +682,10 @@ export default function SplitPage() {
                 e.stopPropagation()
                 onSplitAfter()
               }}
-              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium text-muted hover:text-accent-text hover:bg-accent/10 border border-transparent hover:border-accent/40 transition-colors cursor-pointer shrink-0"
+              className="inline-flex min-h-9 min-w-9 items-center justify-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-muted hover:text-accent-text hover:bg-accent/10 border border-border/70 sm:border-transparent hover:border-accent/40 transition-colors cursor-pointer shrink-0"
             >
-              <Scissors className="h-2.5 w-2.5" />
-              <span className="sr-only sm:not-sr-only">Split</span>
+              <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Split</span>
             </button>
           )}
         </div>
@@ -1088,9 +1088,9 @@ export default function SplitPage() {
                                 aria-label={`Remove Range ${index + 1}`}
                                 disabled={customRanges.length <= 1}
                                 onClick={() => handleRemoveRange(range.id)}
-                                className="p-0.5 rounded text-muted hover:text-danger disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-danger-subtle hover:text-danger disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
                               >
-                                <X className="h-3.5 w-3.5" />
+                                <X className="h-4 w-4" aria-hidden="true" />
                               </button>
                             </div>
                             <div className="grid grid-cols-2 gap-2.5">

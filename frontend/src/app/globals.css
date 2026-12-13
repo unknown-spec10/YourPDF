@@ -638,3 +638,13 @@ dialog iframe {
 body:has([data-active-workspace="true"]) footer {
   display: none;
 }
+
+/* Hide scrollbars on compact horizontal mobile strips while keeping touch scrolling. */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+

@@ -626,6 +626,9 @@ def _fetch_url_document(url: str, fetcher: SafeUrlFetcher) -> tuple[str, str, st
             return stylesheet_url, fetcher.fetch_stylesheet(stylesheet_url)
         except SsrfError as exc:
             return stylesheet_url, exc
+        except Exception:
+            # Worker-thread failures surface as a skipped stylesheet, not an unmapped 500.
+            return stylesheet_url, SsrfError("Could not fetch the stylesheet.")
 
     if len(stylesheet_urls) == 1:
         fetched_stylesheets = [_fetch_one(stylesheet_urls[0])]

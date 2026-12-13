@@ -303,6 +303,9 @@ class SafeUrlFetcher:
 
         Failures are stored as ``SsrfError`` instances and replayed only if WeasyPrint actually
         requests the URL, so unused CSS ``url(...)`` references never cause false failures.
+        Accounting note: prefetches are validated fetches bounded by ``max_assets``; a replayed
+        success is counted again by ``_remote``'s asset counter, so total validated fetches per
+        document stay within 2x ``max_assets`` and every byte still passes the same caps.
         """
         if not self.allow_remote:
             return
@@ -328,6 +331,9 @@ class SafeUrlFetcher:
                 return target_url, self._fetch_remote_image(target_url)
             except SsrfError as exc:
                 return target_url, exc
+            except Exception:
+                # Worker-thread failures must replay as SsrfError (400), never propagate raw.
+                return target_url, SsrfError("Could not fetch the remote image.")
 
         worker_count = max(1, min(max_workers, len(to_fetch)))
         if worker_count == 1:
@@ -629,11 +635,19 @@ class SafeUrlFetcher:
                         break
                     data = next_data
 
-            tail = decompressor.flush()
-            decompressed_total += len(tail)
-            if decompressed_total > max_bytes:
-                raise SsrfError("Remote resource is too large.")
-            output.extend(tail)
+            # Flush with a bounds-checked length: an unbounded flush() can transiently
+            # expand a pending tail far past max_bytes before the size check runs.
+            while True:
+                room = max_bytes - decompressed_total + 1
+                tail = decompressor.flush(room)
+                if not tail:
+                    break
+                decompressed_total += len(tail)
+                if decompressed_total > max_bytes:
+                    raise SsrfError("Remote resource is too large.")
+                output.extend(tail)
+                if len(tail) < room:
+                    break
             if not decompressor.eof:
                 raise SsrfError("Could not decompress remote resource.")
         except zlib.error as exc:

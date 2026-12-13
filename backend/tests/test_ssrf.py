@@ -834,6 +834,41 @@ def test_gzip_bomb_raises_ssrf_error_without_exhausting_memory(monkeypatch):
         server.server_close()
 
 
+def test_truncated_gzip_response_is_ssrf_error_not_500(monkeypatch):
+    import gzip
+    import http.server
+
+    full_payload = gzip.compress(b"<html><body>truncated</body></html>")
+    truncated_payload = full_payload[: len(full_payload) // 2]
+
+    class TruncatedHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(truncated_payload)))
+            self.end_headers()
+            self.wfile.write(truncated_payload)
+
+        def log_message(self, format, *args):
+            return None
+
+    server, _thread = _start_local_http_server(TruncatedHandler)
+    try:
+        with SafeUrlFetcher(
+            allow_remote=False,
+            resolver=_resolver({"example.com": "93.184.216.34"}),
+        ) as fetcher:
+            _bind_fetcher_to_local_server(fetcher, server.server_port, monkeypatch)
+            with pytest.raises(SsrfError, match="decompress"):
+                fetcher.fetch_html_document("http://example.com/truncated.html")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_prefetch_images_serves_hits_replays_errors_on_demand_and_enforces_limits(monkeypatch):
     import threading
 

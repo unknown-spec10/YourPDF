@@ -84,6 +84,11 @@ export default function MergePage() {
   const fileUrls = useObjectUrlMap(files, (_, index) => fileEntries[index]?.key ?? String(index))
   const [pageCounts, setPageCounts] = useState<Record<string, number>>({})
   const [blocks, setBlocks] = useState<SequenceBlock[]>([])
+  // "Interleave pages" emits one block per page of every file, and the API refuses a plan above
+  // MAX_MERGE_PLAN_BLOCKS blocks, so the preset says why instead of building one it cannot send.
+  const countsKnown = fileKeys.every((key) => pageCounts[key] !== undefined)
+  const interleaveSections = fileKeys.reduce((sum, key) => sum + (pageCounts[key] ?? 1), 0)
+  const interleaveTooLarge = countsKnown && interleaveSections > MAX_MERGE_PLAN_BLOCKS
   const [addFileKey, setAddFileKey] = useState<string>('')
   const [zoom, setZoom] = useState<ZoomTarget | null>(null)
   const blockCounter = useRef(0)
@@ -329,7 +334,7 @@ export default function MergePage() {
   }
 
   const handlePresetInterleave = () => {
-    if (fileKeys.length === 0) return
+    if (fileKeys.length === 0 || interleaveTooLarge) return
     const totals = fileKeys.map((key) => pageCounts[key] ?? 1)
     const maxPages = Math.max(...totals, 0)
     if (maxPages <= 0) {
@@ -352,7 +357,8 @@ export default function MergePage() {
     const fileIndex = fileIndexByKey(block.fileKey)
     const file = fileIndex >= 0 ? files[fileIndex] : undefined
     const total = pageCounts[block.fileKey]
-    const parsed = parsePageSpec(block.pages, total)
+    // The merge endpoint parses this spec with open-start ranges allowed (-3).
+    const parsed = parsePageSpec(block.pages, total, { allowOpenStart: true })
     return { block, fileIndex, file, total, parsed }
   })
 
@@ -861,11 +867,23 @@ export default function MergePage() {
                           <button
                             type="button"
                             onClick={handlePresetInterleave}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors cursor-pointer"
+                            disabled={interleaveTooLarge}
+                            title={
+                              interleaveTooLarge
+                                ? `Interleaving these files needs ${interleaveSections} sections; the limit is ${MAX_MERGE_PLAN_BLOCKS}.`
+                                : undefined
+                            }
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             <ArrowLeftRight className="h-3.5 w-3.5 text-accent" />
                             <span>Interleave pages</span>
                           </button>
+                          {interleaveTooLarge && (
+                            <p className="text-xs text-warning leading-relaxed">
+                              Interleaving these files would need {interleaveSections} sections; the limit is{' '}
+                              {MAX_MERGE_PLAN_BLOCKS}. Merge fewer files, or use “Append files in order”.
+                            </p>
+                          )}
                           <button
                             type="button"
                             onClick={handlePresetReverse}

@@ -25,8 +25,14 @@ describe('parsePageSpec', () => {
   it('expands closed and open-ended ranges', () => {
     expect(parsePageSpec('2-4', 5).pages).toEqual([2, 3, 4])
     expect(parsePageSpec('3-', 5).pages).toEqual([3, 4, 5])
-    expect(parsePageSpec('-2', 5).pages).toEqual([1, 2])
     expect(parsePageSpec('1-2, 4', 5).pages).toEqual([1, 2, 4])
+  })
+
+  it('takes an open start only where the endpoint does', () => {
+    // `parse_page_selection` (split's pages tab, organize) rejects `-2`; merge, watermark and
+    // page numbers accept it. The preview must match the request it will send.
+    expect(parsePageSpec('-2', 5).valid).toBe(false)
+    expect(parsePageSpec('-2', 5, { allowOpenStart: true }).pages).toEqual([1, 2])
   })
 
   it('reports "unknown" rather than "invalid" while the count loads', () => {
@@ -43,7 +49,8 @@ describe('parsePageSpec', () => {
     ['4-2', /exceeds end/],
     ['1-9', /out of range/],
     ['1--2', /Could not parse range/],
-    ['-', /Could not parse range/],
+    ['-', /Could not parse/],
+    ['-2', /Could not parse/],
     ['abc', /Could not parse/],
     // Python-style integers are accepted by the backend's old bare int() but not by this
     // parser any more; keep both layers strict and in sync.

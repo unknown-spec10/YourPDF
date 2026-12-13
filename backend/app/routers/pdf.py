@@ -973,6 +973,7 @@ def add_page_numbers(
     font_size: int = Form(10),
     color: str = Form("gray"),
     margin: float = Form(36.0),
+    page_mode: str = Form("single"),
 ):
     validate_pdf_upload(file)
     color_key, template = validate_page_number_options(
@@ -984,6 +985,7 @@ def add_page_numbers(
         font_size=font_size,
         color=color,
         margin=margin,
+        page_mode=page_mode,
     )
 
     relative_path = save_upload_file(file, ".pdf")
@@ -1000,6 +1002,7 @@ def add_page_numbers(
         color=color_key,
         margin=margin,
         original_filename=file.filename,
+        page_mode=page_mode,
     )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 

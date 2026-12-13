@@ -2,7 +2,9 @@
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
+from app.errors import InvalidRequest
 from app.http_io import file_response
+from app.limits import validate_total_size
 from app.notices import headers as notice_headers
 from app.tasks import (
     compress_image_task,
@@ -56,6 +58,7 @@ def resize_image(
     height: int = Form(None),
     percentage: int = Form(None),
     maintain_aspect: bool = Form(True),
+    do_not_enlarge: bool = Form(False),
 ):
     validate_image_file(file)
     validate_image_content(file)
@@ -69,15 +72,18 @@ def resize_image(
     # task, where the source size is known.
     validate_dimension(percentage, "Percentage", maximum=1000)
     _, relative_path = save_uploaded_image(file, "resize")
+    result = resize_image_task(
+        relative_path,
+        width,
+        height,
+        percentage,
+        maintain_aspect,
+        do_not_enlarge=do_not_enlarge,
+        original_filename=file.filename,
+    )
     return file_response(
-        resize_image_task(
-            relative_path,
-            width,
-            height,
-            percentage,
-            maintain_aspect,
-            original_filename=file.filename,
-        )
+        result.output,
+        headers=notice_headers(result.notice_code),
     )
 
 
@@ -144,32 +150,98 @@ def rotate_image(file: UploadFile = File(...), angle: int = Form(...)):
     return file_response(rotate_image_task(relative_path, angle, original_filename=file.filename))
 
 
+WATERMARK_IMAGE_POSITIONS = {
+    "top-left",
+    "top-center",
+    "top-right",
+    "middle-left",
+    "center",
+    "middle-right",
+    "bottom-left",
+    "bottom-center",
+    "bottom-right",
+}
+
+
 @router.post("/image/watermark")
 def watermark_image(
     file: UploadFile = File(...),
-    text: str = Form(...),
+    text: str | None = Form(None),
+    image: UploadFile | None = File(None),
     color: str = Form("gray"),
     opacity: float = Form(0.3),
+    rotation: int = Form(0),
+    font_size: int = Form(48),
+    image_scale: float = Form(0.25),
     position: str = Form("center"),
+    tile: bool = Form(False),
 ):
+    """Apply a text or image watermark to an image.
+
+    Either ``text`` or ``image`` must be provided. When both are supplied,
+    ``image`` takes precedence over ``text``. Legacy callers sending
+    ``position="tile"`` are mapped to ``tile=True`` and ``position="center"``.
+    """
     validate_image_file(file)
     validate_image_content(file)
-    if not text:
-        raise HTTPException(status_code=400, detail="Watermark text cannot be empty.")
+
+    clean_text = (text or "").strip()
+    has_image = image is not None and bool(image.filename)
+    if has_image:
+        validate_file_size(image, 5)
+        validate_extension(
+            image.filename,
+            (".png", ".jpg", ".jpeg", ".webp"),
+            "Only PNG, JPG, JPEG, and WEBP watermark images are supported.",
+        )
+        validate_image_content(image)
+        validate_total_size([file, image])
+    elif not clean_text:
+        raise InvalidRequest("Provide either watermark text or a watermark image.")
+    elif len(clean_text) > 200:
+        raise InvalidRequest("Watermark text must be at most 200 characters.")
+
     validate_opacity(opacity)
-    validate_choice(
-        color.lower(),
-        {"red", "green", "blue", "gray", "black", "white"},
-        "Invalid color. Choose red, green, blue, gray, black or white.",
-    )
+    if rotation < -360 or rotation > 360:
+        raise InvalidRequest("Invalid rotation angle. Must be between -360 and 360 degrees.")
+    if font_size < 12 or font_size > 200:
+        raise InvalidRequest("Invalid font size. Must be between 12 and 200.")
+    if not (0.05 <= image_scale <= 1.0):
+        raise InvalidRequest("Invalid image scale. Must be between 0.05 and 1.0.")
+
+    if not has_image:
+        validate_choice(
+            color.lower(),
+            {"red", "green", "blue", "gray", "black", "white"},
+            "Invalid color. Choose red, green, blue, gray, black or white.",
+        )
+
+    if position == "tile":
+        tile = True
+        position = "center"
     validate_choice(
         position,
-        {"center", "top-left", "top-right", "bottom-left", "bottom-right", "tile"},
+        WATERMARK_IMAGE_POSITIONS,
         "Invalid position specification.",
     )
+
     _, relative_path = save_uploaded_image(file, "watermark")
+    image_relative_path = None
+    if has_image:
+        _, image_relative_path = save_uploaded_image(image, "watermark")
+
     return file_response(
         watermark_image_task(
-            relative_path, text, color, opacity, position, original_filename=file.filename
+            relative_path,
+            clean_text,
+            color,
+            opacity,
+            position,
+            original_filename=file.filename,
+            image_path=image_relative_path,
+            rotation=rotation,
+            font_size=font_size,
+            image_scale=image_scale,
+            tile=tile,
         )
     )

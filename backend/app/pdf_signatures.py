@@ -17,7 +17,9 @@ costs a missed hint while a false positive would nag on every file.
 
 from __future__ import annotations
 
+import contextlib
 import io
+import re
 
 from pypdf import PdfReader
 from pypdf.generic import IndirectObject
@@ -137,25 +139,130 @@ def has_digital_signature_reader(reader: PdfReader | None, path: str | None = No
     return False
 
 
+_XREF_REF_RE = re.compile(r"\b(\d+)\s+\d+\s+R\b")
+_INLINE_FT_SIG_RE = re.compile(r"/FT\s*/Sig(?=[\s/<>\[\]()%]|$)")
+
+
+def _parse_xref_number(value: str) -> int | None:
+    match = _XREF_REF_RE.search(value)
+    return int(match.group(1)) if match else None
+
+
+def _pymupdf_resolve_array_text(doc: object, key_type: str, value: str) -> str | None:
+    if key_type == "array":
+        return value
+    if key_type == "xref":
+        ref = _parse_xref_number(value)
+        if ref is not None and ref > 0:
+            return str(doc.xref_object(ref, compressed=True))  # type: ignore[attr-defined]
+    return None
+
+
+def _pymupdf_catalog_has_signature(doc: object) -> bool | None:
+    """Inspect PyMuPDF catalog /AcroForm and /Perms xrefs directly.
+
+    Returns ``True``/``False`` when the document supports PyMuPDF xref inspection,
+    or ``None`` when ``doc`` lacks catalog/xref methods (e.g. a stub document).
+    """
+    pdf_catalog = getattr(doc, "pdf_catalog", None)
+    xref_get_key = getattr(doc, "xref_get_key", None)
+    xref_object = getattr(doc, "xref_object", None)
+    if not (callable(pdf_catalog) and callable(xref_get_key) and callable(xref_object)):
+        return None
+
+    catalog_xref = pdf_catalog()
+    if not isinstance(catalog_xref, int) or catalog_xref <= 0:
+        return False
+
+    for perm_key in ("Perms/DocMDP", "Perms/UR3"):
+        perm_type, perm_val = xref_get_key(catalog_xref, perm_key)
+        if perm_type == "null":
+            continue
+        if perm_type == "xref":
+            ref = _parse_xref_number(perm_val)
+            if ref is not None and ref > 0:
+                resolved = str(xref_object(ref, compressed=True)).strip()
+                if resolved and resolved != "null":
+                    return True
+        else:
+            return True
+
+    sigflags_type, sigflags_val = xref_get_key(catalog_xref, "AcroForm/SigFlags")
+    if sigflags_type == "xref":
+        ref = _parse_xref_number(sigflags_val)
+        if ref is not None and ref > 0:
+            sigflags_val = str(xref_object(ref, compressed=True)).strip()
+            sigflags_type = "int"
+    if sigflags_type in ("int", "float"):
+        with contextlib.suppress(ValueError):
+            if int(float(sigflags_val)) > 0:
+                return True
+
+    fields_type, fields_val = xref_get_key(catalog_xref, "AcroForm/Fields")
+    fields_text = _pymupdf_resolve_array_text(doc, fields_type, fields_val)
+    if not fields_text:
+        return False
+    if _INLINE_FT_SIG_RE.search(fields_text):
+        return True
+
+    visited: set[int] = set()
+    pending: list[int] = [int(m.group(1)) for m in _XREF_REF_RE.finditer(fields_text)]
+
+    while pending:
+        field_xref = pending.pop()
+        if field_xref <= 0 or field_xref in visited:
+            continue
+        visited.add(field_xref)
+
+        ft_type, ft_val = xref_get_key(field_xref, "FT")
+        if ft_type == "xref":
+            ref = _parse_xref_number(ft_val)
+            if ref is not None and ref > 0:
+                ft_val = str(xref_object(ref, compressed=True)).strip()
+                ft_type = "name"
+        if ft_type == "name" and ft_val.strip() == "/Sig":
+            return True
+
+        kids_type, kids_val = xref_get_key(field_xref, "Kids")
+        kids_text = _pymupdf_resolve_array_text(doc, kids_type, kids_val)
+        if not kids_text:
+            continue
+        if _INLINE_FT_SIG_RE.search(kids_text):
+            return True
+        for match in _XREF_REF_RE.finditer(kids_text):
+            kid_xref = int(match.group(1))
+            if kid_xref > 0 and kid_xref not in visited:
+                pending.append(kid_xref)
+
+    return False
+
+
 def has_digital_signature_pymupdf(doc: object, path: str | None = None) -> bool:
-    """Detect a signature using an already-open PyMuPDF document, falling back to chunked scan."""
+    """Detect a signature using an already-open PyMuPDF document."""
+    catalog_checked = False
     try:
         get_sigflags = getattr(doc, "get_sigflags", None)
         if callable(get_sigflags) and int(get_sigflags() or 0) > 0:
             return True
+        catalog_result = _pymupdf_catalog_has_signature(doc)
+        if catalog_result is True:
+            return True
+        catalog_checked = catalog_result is False
         for page in doc:  # type: ignore[union-attr]
             for widget in page.widgets() or ():
                 if getattr(widget, "field_type_string", "") == "Signature":
                     return True
                 if getattr(widget, "field_type", None) == 6:  # PDF_WIDGET_TYPE_SIGNATURE
                     return True
+        if catalog_checked:
+            # The catalog says no AcroForm signature, but writers can keep the signature
+            # outside an AcroForm (detached /ByteRange + /Type /Sig, incl. encrypted files):
+            # the chunked marker scan still applies. It is the one fallback that does not
+            # reopen the file with PdfReader, preserving the no-reopen win.
+            return _path_has_sig_markers(path) if path else False
     except Exception:
         pass
     if path:
-        # Fall back to the pypdf AcroForm check: a /FT /Sig field with no widget
-        # on any page, SigFlags unset, and no /ByteRange-/Type /Sig markers is
-        # invisible to the PyMuPDF checks above (sigflags -1, no widgets) but was
-        # flagged by has_digital_signature before the streaming refactor.
         return has_digital_signature(path)
     return False
 

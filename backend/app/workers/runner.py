@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -121,6 +122,35 @@ def _worker_env() -> dict[str, str]:
     return env
 
 
+def _recv_json_line(
+    buf: bytearray,
+    timeout: float,
+    read_chunk: Callable[[float], bytes | None],
+) -> dict | None:
+    """Read one newline-delimited JSON object from ``buf`` using ``read_chunk``."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        newline = buf.find(b"\n")
+        if newline != -1:
+            line = bytes(buf[:newline]).decode("utf-8", errors="replace").strip()
+            del buf[: newline + 1]
+            if not line:
+                continue
+            return json.loads(line)
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Timed out waiting for worker control message.")
+
+        try:
+            chunk = read_chunk(remaining)
+        except InterruptedError:
+            continue
+        if not chunk:
+            return None
+        buf.extend(chunk)
+
+
 class _PipeControlChannel:
     """POSIX dedicated bidirectional OS pipe pair separate from child stdout/stderr."""
 
@@ -179,38 +209,22 @@ class _PipeControlChannel:
             sent += written
 
     def recv_json(self, timeout: float) -> dict | None:
-        if self._ack_r is None:
+        ack_r = self._ack_r
+        if ack_r is None:
             return None
-        deadline = time.monotonic() + max(0.0, timeout)
-        while True:
-            newline = self._buf.find(b"\n")
-            if newline != -1:
-                line = bytes(self._buf[:newline]).decode("utf-8", errors="replace").strip()
-                del self._buf[: newline + 1]
-                if not line:
-                    continue
-                return json.loads(line)
 
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Timed out waiting for worker control message.")
-
-            try:
-                ready, _, _ = select.select([self._ack_r], [], [], remaining)
-            except InterruptedError:
-                continue
+        def _read_pipe(remaining: float) -> bytes | None:
+            ready, _, _ = select.select([ack_r], [], [], remaining)
             if not ready:
                 raise TimeoutError("Timed out waiting for worker control message.")
-
             try:
-                chunk = os.read(self._ack_r, 4096)
+                return os.read(ack_r, 4096)
             except InterruptedError:
-                continue
+                raise
             except OSError:
                 return None
-            if not chunk:
-                return None
-            self._buf.extend(chunk)
+
+        return _recv_json_line(self._buf, timeout, _read_pipe)
 
     def close(self) -> None:
         for attr in ("_req_r", "_req_w", "_ack_r", "_ack_w"):
@@ -286,32 +300,20 @@ class _SocketControlChannel:
         self._conn.sendall(data)
 
     def recv_json(self, timeout: float) -> dict | None:
-        if self._conn is None:
+        conn = self._conn
+        if conn is None:
             return None
-        deadline = time.monotonic() + max(0.0, timeout)
-        while True:
-            newline = self._buf.find(b"\n")
-            if newline != -1:
-                line = bytes(self._buf[:newline]).decode("utf-8", errors="replace").strip()
-                del self._buf[: newline + 1]
-                if not line:
-                    continue
-                return json.loads(line)
 
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Timed out waiting for worker control message.")
-
-            self._conn.settimeout(remaining)
+        def _read_socket(remaining: float) -> bytes | None:
+            conn.settimeout(remaining)
             try:
-                chunk = self._conn.recv(4096)
+                return conn.recv(4096)
             except socket.timeout as exc:
                 raise TimeoutError("Timed out waiting for worker control message.") from exc
             except OSError:
                 return None
-            if not chunk:
-                return None
-            self._buf.extend(chunk)
+
+        return _recv_json_line(self._buf, timeout, _read_socket)
 
     def close(self) -> None:
         for attr in ("_conn", "_listener"):
@@ -618,6 +620,14 @@ class WorkerPool:
         with self._lock:
             return [(w.module, w.pid) for w in self._idle.values()]
 
+    def _evict_idle_locked(self, limit: int) -> list[_PooledWorker]:
+        """Pop oldest idle workers while total occupancy meets or exceeds ``limit``."""
+        evicted: list[_PooledWorker] = []
+        while self._idle and (len(self._idle) + len(self._active) + self._starting) >= limit:
+            _, oldest = self._idle.popitem(last=False)
+            evicted.append(oldest)
+        return evicted
+
     def _acquire(self, module: str, timeout: float) -> tuple[_PooledWorker | None, int]:
         """Return a pooled worker, or ``(None, generation)`` when the pool is at capacity.
 
@@ -645,11 +655,7 @@ class WorkerPool:
 
             if worker is None:
                 limit = max(0, self.max_procs)
-                while (
-                    self._idle and (len(self._idle) + len(self._active) + self._starting) >= limit
-                ):
-                    _, oldest = self._idle.popitem(last=False)
-                    evicted.append(oldest)
+                evicted.extend(self._evict_idle_locked(limit))
                 if (len(self._idle) + len(self._active) + self._starting) >= limit:
                     at_capacity = True
                 else:
@@ -710,11 +716,7 @@ class WorkerPool:
                 to_close.append(worker)
             else:
                 limit = max(0, self.max_procs)
-                while (
-                    self._idle and (len(self._idle) + len(self._active) + self._starting) >= limit
-                ):
-                    _, oldest = self._idle.popitem(last=False)
-                    to_close.append(oldest)
+                to_close.extend(self._evict_idle_locked(limit))
                 if limit > 0:
                     self._idle[id(worker)] = worker
                 else:
@@ -722,6 +724,20 @@ class WorkerPool:
 
         for target in to_close:
             target.close(graceful=True)
+
+    def _run_oneshot(
+        self,
+        module: str,
+        root: Path,
+        request_path: Path,
+        result_path: Path,
+        log_path: Path,
+        timeout: float,
+    ) -> WorkerRun:
+        _run_oneshot_process(module, request_path, result_path, log_path, timeout)
+        result, _ = _read_worker_result(root, result_path, log_path)
+        assert result is not None
+        return result
 
     def run(
         self,
@@ -750,9 +766,9 @@ class WorkerPool:
                     use_oneshot = module in self._oneshot_modules
 
             if use_oneshot:
-                _run_oneshot_process(module, request_path, result_path, log_path, timeout)
-                result, _ = _read_worker_result(root, result_path, log_path)
-                assert result is not None
+                result = self._run_oneshot(
+                    module, root, request_path, result_path, log_path, timeout
+                )
                 keep_root = bool(result.file_paths)
                 return result
 
@@ -761,10 +777,14 @@ class WorkerPool:
             except _LoopUnsupportedError:
                 with self._lock:
                     self._oneshot_modules.add(module)
-                remaining = max(0.05, deadline - time.monotonic())
-                _run_oneshot_process(module, request_path, result_path, log_path, remaining)
-                result, _ = _read_worker_result(root, result_path, log_path)
-                assert result is not None
+                result = self._run_oneshot(
+                    module,
+                    root,
+                    request_path,
+                    result_path,
+                    log_path,
+                    max(0.05, deadline - time.monotonic()),
+                )
                 keep_root = bool(result.file_paths)
                 return result
 
@@ -773,10 +793,14 @@ class WorkerPool:
                 # The one-shot process is bounded by the same shared deadline and
                 # dies with the request, so the pool bound holds under concurrency
                 # (at the cost of a cold start for this job only).
-                remaining = max(0.05, deadline - time.monotonic())
-                _run_oneshot_process(module, request_path, result_path, log_path, remaining)
-                result, _ = _read_worker_result(root, result_path, log_path)
-                assert result is not None
+                result = self._run_oneshot(
+                    module,
+                    root,
+                    request_path,
+                    result_path,
+                    log_path,
+                    max(0.05, deadline - time.monotonic()),
+                )
                 keep_root = bool(result.file_paths)
                 return result
 

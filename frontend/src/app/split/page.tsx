@@ -119,20 +119,38 @@ export default function SplitPage() {
   const fileUrl = useObjectUrl(file)
   const { pageCount: numPages, loading: hookPageCountLoading } = usePdfPageCount(fileUrl, file)
   const pageCountLoading = Boolean(file) && (!fileUrl || hookPageCountLoading)
-  const customRanges = useMemo<SplitRangeItem[]>(() => {
-    if (customRangesOverride && customRangesOverride.file === file) {
-      return customRangesOverride.ranges
+  // An override captured before the page count resolved seeds its initial range with the
+  // placeholder `to: '1'`. Once the count lands, that untouched placeholder re-seeds to the
+  // full range (the pre-unification behavior) instead of silently submitting page 1 only;
+  // any real edit made before the count arrived is not placeholder-shaped and is kept.
+  const resolveCustomRanges = (
+    override: { file: File | null; ranges: SplitRangeItem[] } | null,
+  ): SplitRangeItem[] => {
+    if (override && override.file === file) {
+      const ranges = override.ranges
+      const onlyInitialPlaceholder =
+        ranges.length === 1 &&
+        ranges[0].id === 'range-initial' &&
+        ranges[0].from === '1' &&
+        ranges[0].to === '1'
+      if (onlyInitialPlaceholder && numPages && numPages > 1) {
+        return [{ id: 'range-initial', from: '1', to: String(numPages) }]
+      }
+      return ranges
     }
     return [{ id: 'range-initial', from: '1', to: String(numPages ?? 1) }]
-  }, [customRangesOverride, file, numPages])
+  }
+  const customRanges = useMemo<SplitRangeItem[]>(
+    () => resolveCustomRanges(customRangesOverride),
+    // resolveCustomRanges reads customRangesOverride/file/numPages from the render scope.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [customRangesOverride, file, numPages],
+  )
   const setCustomRanges = (
     updater: SplitRangeItem[] | ((prev: SplitRangeItem[]) => SplitRangeItem[]),
   ) => {
     setCustomRangesOverride((prev) => {
-      const base =
-        prev && prev.file === file
-          ? prev.ranges
-          : [{ id: 'range-initial', from: '1', to: String(numPages ?? 1) }]
+      const base = resolveCustomRanges(prev)
       const next = typeof updater === 'function' ? updater(base) : updater
       return { file, ranges: next }
     })

@@ -241,6 +241,34 @@ describe('Split PDF workspace', () => {
     ])
   })
 
+  it('re-seeds the untouched initial range to the full document when the count lands late', async () => {
+    // Deferred document: the count hook stays unresolved while the user touches the range.
+    // One shared promise for every getDocument call (count hook + previews load separately).
+    let resolveDoc: (doc: { numPages: number; getPage: ReturnType<typeof vi.fn> }) => void = () => {}
+    const docPromise = new Promise((resolve) => {
+      resolveDoc = resolve
+    })
+    mocks.getDocument.mockImplementation(() => ({
+      promise: docPromise,
+      destroy: vi.fn(),
+    }))
+
+    render(<SplitPage />)
+    upload()
+
+    // Touching the To field captures an override seeded with the placeholder to=1.
+    const toInput = await screen.findByLabelText('To', { selector: '#range-1-to' })
+    fireEvent.change(toInput, { target: { value: '1' } })
+    expect(toInput).toHaveValue(1)
+
+    resolveDoc({ numPages: 6, getPage: vi.fn() })
+
+    // The untouched placeholder re-seeds to the full range instead of submitting 1..1 only.
+    await waitFor(() =>
+      expect(screen.getByLabelText('To', { selector: '#range-1-to' })).toHaveValue(6),
+    )
+  }, 20000)
+
   it('merges adjacent ranges when the scissor Cut divider is clicked', async () => {
     render(<SplitPage />)
     upload()

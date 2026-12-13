@@ -6,9 +6,10 @@ import ZoomDialog from '@/components/tool/ZoomDialog'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
-import { buildSingleFileFormData, pdfPageCount, submitJob } from '@/lib/api'
+import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
+import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import { PREVIEW_TILE_LIMIT, ScrollableRegion } from '@/components/tool/PreviewPane'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { formatPages, pluralize } from '@/lib/format'
@@ -96,9 +97,10 @@ export default function SplitPage() {
   const [rangeSubMode, setRangeSubMode] = useState<RangeSubMode>('custom')
 
   // Ranges -> Custom
-  const [customRanges, setCustomRanges] = useState<SplitRangeItem[]>([
-    { id: 'range-initial', from: '1', to: '1' },
-  ])
+  const [customRangesOverride, setCustomRangesOverride] = useState<{
+    file: File | null
+    ranges: SplitRangeItem[]
+  } | null>(null)
   const [mergeRanges, setMergeRanges] = useState(false)
 
   // Ranges -> Fixed
@@ -115,8 +117,44 @@ export default function SplitPage() {
   // Shared preview & modal state
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const fileUrl = useObjectUrl(file)
-  const [numPages, setNumPages] = useState<number | null>(null)
-  const [pageCountLoading, setPageCountLoading] = useState(false)
+  const { pageCount: numPages, loading: hookPageCountLoading } = usePdfPageCount(fileUrl, file)
+  const pageCountLoading = Boolean(file) && (!fileUrl || hookPageCountLoading)
+  // An override captured before the page count resolved seeds its initial range with the
+  // placeholder `to: '1'`. Once the count lands, that untouched placeholder re-seeds to the
+  // full range (the pre-unification behavior) instead of silently submitting page 1 only;
+  // any real edit made before the count arrived is not placeholder-shaped and is kept.
+  const resolveCustomRanges = (
+    override: { file: File | null; ranges: SplitRangeItem[] } | null,
+  ): SplitRangeItem[] => {
+    if (override && override.file === file) {
+      const ranges = override.ranges
+      const onlyInitialPlaceholder =
+        ranges.length === 1 &&
+        ranges[0].id === 'range-initial' &&
+        ranges[0].from === '1' &&
+        ranges[0].to === '1'
+      if (onlyInitialPlaceholder && numPages && numPages > 1) {
+        return [{ id: 'range-initial', from: '1', to: String(numPages) }]
+      }
+      return ranges
+    }
+    return [{ id: 'range-initial', from: '1', to: String(numPages ?? 1) }]
+  }
+  const customRanges = useMemo<SplitRangeItem[]>(
+    () => resolveCustomRanges(customRangesOverride),
+    // resolveCustomRanges reads customRangesOverride/file/numPages from the render scope.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [customRangesOverride, file, numPages],
+  )
+  const setCustomRanges = (
+    updater: SplitRangeItem[] | ((prev: SplitRangeItem[]) => SplitRangeItem[]),
+  ) => {
+    setCustomRangesOverride((prev) => {
+      const base = resolveCustomRanges(prev)
+      const next = typeof updater === 'function' ? updater(base) : updater
+      return { file, ranges: next }
+    })
+  }
   const [windowIndex, setWindowIndex] = useState(0)
   const [zoomPage, setZoomPage] = useState<number | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
@@ -124,29 +162,6 @@ export default function SplitPage() {
 
   const job = useFileJob<SplitArgs>(splitSubmitter)
   const { isDone, submit, reset, downloadUrl, fileName, resultBlob } = job
-
-  // Detect page count on upload and initialize default range to cover the whole document.
-  useEffect(() => {
-    if (!file) {
-      setNumPages(null)
-      setPageCountLoading(false)
-      return
-    }
-    const controller = new AbortController()
-    setPageCountLoading(true)
-    setNumPages(null)
-    void pdfPageCount(file, controller.signal).then((count) => {
-      if (controller.signal.aborted) return
-      setPageCountLoading(false)
-      if (count !== null) {
-        setNumPages(count)
-        setCustomRanges([{ id: 'range-initial', from: '1', to: String(count) }])
-      }
-    })
-    return () => {
-      controller.abort()
-    }
-  }, [file])
 
   // Clear stale submit errors when the user changes tabs or inputs.
   useEffect(() => {
@@ -493,10 +508,8 @@ export default function SplitPage() {
   const handleReset = () => {
     setFile(null)
     reset()
-    setNumPages(null)
-    setPageCountLoading(false)
     setWindowIndex(0)
-    setCustomRanges([{ id: 'range-initial', from: '1', to: '1' }])
+    setCustomRangesOverride(null)
     setMergeRanges(false)
     setFixedInterval('2')
     setPagesSpec('')

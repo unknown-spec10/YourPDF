@@ -188,25 +188,15 @@ async function readLocalPdfPageCount(
 }
 
 /**
- * Page count of an uploaded PDF, or `null` when it cannot be read.
+ * Server-only fallback page count lookup via `/api/v1/pdf-info`.
  *
- * Parses locally with `pdfjs-dist` so valid PDFs never leave the browser before submit.
- * Only when client parsing fails or is unavailable does it fall back once to `/api/v1/pdf-info`
- * with an isolated per-request AbortController (never touching `activeController`).
- * `null` rather than a throw: every caller uses the count only to validate a page range, and
- * "unknown" is a legitimate answer that must not block the UI.
+ * Uses an isolated per-request AbortController (never touching `activeController`) and returns
+ * `null` rather than throwing so callers can treat "unknown" as a non-blocking answer.
  */
-export async function pdfPageCount(
+export async function fetchServerPdfPageCount(
   file: File | Blob,
   signal?: AbortSignal,
 ): Promise<number | null> {
-  if (signal?.aborted) return null
-  try {
-    const localCount = await readLocalPdfPageCount(file, signal)
-    if (localCount !== null) return localCount
-  } catch {
-    // Fall back to server metadata lookup for encrypted/malformed PDFs or unavailable pdfjs-dist.
-  }
   if (signal?.aborted) return null
 
   const controller = new AbortController()
@@ -234,6 +224,30 @@ export async function pdfPageCount(
   } finally {
     signal?.removeEventListener('abort', onAbort)
   }
+}
+
+/**
+ * Page count of an uploaded PDF, or `null` when it cannot be read.
+ *
+ * Parses locally with `pdfjs-dist` so valid PDFs never leave the browser before submit.
+ * Only when client parsing fails or is unavailable does it fall back once to `/api/v1/pdf-info`
+ * with an isolated per-request AbortController (never touching `activeController`).
+ * `null` rather than a throw: every caller uses the count only to validate a page range, and
+ * "unknown" is a legitimate answer that must not block the UI.
+ */
+export async function pdfPageCount(
+  file: File | Blob,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  if (signal?.aborted) return null
+  try {
+    const localCount = await readLocalPdfPageCount(file, signal)
+    if (localCount !== null) return localCount
+  } catch {
+    // Fall back to server metadata lookup for encrypted/malformed PDFs or unavailable pdfjs-dist.
+  }
+  if (signal?.aborted) return null
+  return fetchServerPdfPageCount(file, signal)
 }
 
 type ParamValue = string | number | boolean

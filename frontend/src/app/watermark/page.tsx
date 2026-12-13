@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useRef } from 'react'
 import { Type, ZoomIn, ImagePlus, Upload } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import ResultCompare from '@/components/compare/ResultCompare'
@@ -11,12 +11,13 @@ import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { formatBytes, formatPages, pluralize } from '@/lib/format'
-import { pdfPageCount, submitJob } from '@/lib/api'
+import { submitJob } from '@/lib/api'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { parsePageSpec } from '@/lib/pageRanges'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
+import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { PREVIEW_ZOOM_OVERLAY_CLASS } from '@/components/tool/PreviewTriggerButton'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
@@ -270,27 +271,13 @@ export default function WatermarkPage() {
   const [tile, setTile] = useState(false)
   const [layer, setLayer] = useState<WatermarkLayer>('over')
   const [pages, setPages] = useState('all')
-  const [numPages, setNumPages] = useState<number | null>(null)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const fileUrl = useObjectUrl(file)
+  // Page count is advisory: the server validates the real selection.
+  const { pageCount: numPages } = usePdfPageCount(fileUrl, file)
   const imageUrl = useObjectUrl(imageFile)
   const [isZoomOpen, setIsZoomOpen] = useState(false)
   const imageInputRef = useRef<HTMLInputElement>(null)
-
-  // Page count is advisory: the server validates the real selection.
-  useEffect(() => {
-    if (!file) {
-      setNumPages(null)
-      return
-    }
-    const controller = new AbortController()
-    void pdfPageCount(file, controller.signal).then((count) => {
-      if (!controller.signal.aborted && count !== null) setNumPages(count)
-    })
-    return () => {
-      controller.abort()
-    }
-  }, [file])
 
   // One parser drives the preview, the submit gate and the error copy. The previous local
   // parser swapped min/max, so a reversed range like 5-3 previewed as valid and then 400'd.
@@ -384,7 +371,6 @@ export default function WatermarkPage() {
     setTile(false)
     setLayer('over')
     setPages('all')
-    setNumPages(null)
     setIsZoomOpen(false)
     setIsPreviewOpen(false)
     reset()

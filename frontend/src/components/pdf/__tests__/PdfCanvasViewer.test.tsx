@@ -1,16 +1,26 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
+
+const pdfMocks = vi.hoisted(() => ({
+  textLayerCtor: vi.fn(),
+  textLayerRender: vi.fn().mockResolvedValue(undefined),
+  textLayerCancel: vi.fn(),
+}))
 
 vi.mock('pdfjs-dist', () => ({
   GlobalWorkerOptions: { workerSrc: '' },
   getDocument: vi.fn(),
-  TextLayer: vi.fn().mockImplementation(() => ({
-    render: vi.fn().mockResolvedValue(undefined),
-    cancel: vi.fn(),
-  })),
+  TextLayer: class MockTextLayer {
+    constructor(...args: unknown[]) {
+      pdfMocks.textLayerCtor(...args)
+    }
+    render = pdfMocks.textLayerRender
+    cancel = pdfMocks.textLayerCancel
+  },
 }))
 
+import * as pdfjsModule from '@/lib/pdfjs'
 import { PdfPageCanvas } from '../PdfCanvasViewer'
 
 function createMockDoc(): PDFDocumentProxy {
@@ -166,5 +176,135 @@ describe('PdfPageCanvas accessibility and single-pointer interactions', () => {
     expect(registeredCommit.current).not.toBeNull()
     expect(registeredCommit.current?.()).toBe(true)
     expect(onTextSelection).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('PdfPageCanvas lazy TextLayer, HiDPI pixel caps, and memoization', () => {
+  const originalIO = globalThis.IntersectionObserver
+  const originalDpr = window.devicePixelRatio
+
+  beforeEach(() => {
+    pdfMocks.textLayerCtor.mockClear()
+    pdfMocks.textLayerRender.mockClear()
+    pdfMocks.textLayerCancel.mockClear()
+
+    class ImmediateIntersectionObserver {
+      private cb: IntersectionObserverCallback
+      constructor(cb: IntersectionObserverCallback) {
+        this.cb = cb
+      }
+      observe(target: Element) {
+        this.cb(
+          [{ isIntersecting: true, target } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        )
+      }
+      unobserve() {}
+      disconnect() {}
+      takeRecords() {
+        return []
+      }
+    }
+    globalThis.IntersectionObserver =
+      ImmediateIntersectionObserver as unknown as typeof IntersectionObserver
+  })
+
+  afterEach(() => {
+    globalThis.IntersectionObserver = originalIO
+    Object.defineProperty(window, 'devicePixelRatio', {
+      value: originalDpr,
+      configurable: true,
+    })
+    vi.restoreAllMocks()
+  })
+
+  it('skips getTextContent and TextLayer in idle and draw modes, builds once in select-text without repainting canvas, and clears on exit', async () => {
+    const pageRender = vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() }))
+    const getTextContent = vi.fn().mockResolvedValue({ items: [{ str: 'Hello' }] })
+    const doc = {
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 595 * scale,
+          height: 842 * scale,
+          scale,
+        }),
+        render: pageRender,
+        getTextContent,
+      }),
+    } as unknown as PDFDocumentProxy
+
+    const { container, rerender } = render(
+      <PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="idle" />,
+    )
+
+    await waitFor(() => expect(pageRender).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(getTextContent).not.toHaveBeenCalled()
+    expect(pdfMocks.textLayerCtor).not.toHaveBeenCalled()
+
+    // Switching to draw mode still skips TextLayer and does not repaint the canvas
+    rerender(<PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="draw" />)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(getTextContent).not.toHaveBeenCalled()
+    expect(pdfMocks.textLayerCtor).not.toHaveBeenCalled()
+    expect(pageRender).toHaveBeenCalledTimes(1)
+
+    // Switching to select-text builds TextLayer once without re-invoking page.render
+    rerender(<PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="select-text" />)
+    await waitFor(() => expect(pdfMocks.textLayerCtor).toHaveBeenCalledTimes(1))
+    expect(getTextContent).toHaveBeenCalledTimes(1)
+    expect(pdfMocks.textLayerRender).toHaveBeenCalledTimes(1)
+    expect(pageRender).toHaveBeenCalledTimes(1)
+
+    const textContainer = container.querySelector('.textLayer') as HTMLDivElement
+    textContainer.appendChild(document.createElement('span'))
+    expect(textContainer.childNodes.length).toBeGreaterThan(0)
+
+    // Leaving select-text cancels and clears TextLayer without repainting the canvas
+    rerender(<PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="draw" />)
+    await waitFor(() => expect(pdfMocks.textLayerCancel).toHaveBeenCalledTimes(1))
+    expect(textContainer.childNodes.length).toBe(0)
+    expect(pageRender).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes HiDPI pixel cap options to renderPdfPageToCanvas and keeps A4 at 3x DPR and 2.5x zoom within 2400px', async () => {
+    Object.defineProperty(window, 'devicePixelRatio', { value: 3, configurable: true })
+    const renderSpy = vi.spyOn(pdfjsModule, 'renderPdfPageToCanvas')
+    const pageRender = vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() }))
+    const doc = {
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 595 * scale,
+          height: 842 * scale,
+          scale,
+        }),
+        render: pageRender,
+        getTextContent: vi.fn().mockResolvedValue({ items: [] }),
+      }),
+    } as unknown as PDFDocumentProxy
+
+    const { container } = render(
+      <PdfPageCanvas doc={doc} pageIndex={0} scale={2.5} mode="draw" />,
+    )
+
+    await waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(1))
+    expect(renderSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(HTMLCanvasElement),
+      expect.objectContaining({ width: 595 * 2.5, height: 842 * 2.5, scale: 2.5 }),
+      { maxDpr: 2, maxPixels: 2400, pixelCapAxis: 'both' },
+    )
+
+    const canvas = container.querySelector('canvas') as HTMLCanvasElement
+    expect(canvas.width).toBeLessThanOrEqual(2400)
+    expect(canvas.height).toBeLessThanOrEqual(2400)
+    expect(Math.max(canvas.width, canvas.height)).toBe(2400)
+    expect(canvas.width * canvas.height * 4).toBeLessThan(17_000_000)
+  })
+
+  it('exports PdfPageCanvas wrapped in React.memo', () => {
+    expect((PdfPageCanvas as unknown as { $$typeof?: symbol }).$$typeof).toBe(
+      Symbol.for('react.memo'),
+    )
   })
 })

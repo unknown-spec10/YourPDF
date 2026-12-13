@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
 import {
@@ -70,8 +70,17 @@ interface PiiMatch {
   bbox: [number, number, number, number]
 }
 
+interface PageOverlayData {
+  boxes: RedactionBox[]
+  selectedId: string | null
+  tabbableId: string | null
+}
+
 type BoxState = {
   present: RedactionBox[]
+  byPage: Map<number, RedactionBox[]>
+  selectedBoxId: string | null
+  pageOverlays: Map<number, PageOverlayData>
   past: RedactionBox[][]
   future: RedactionBox[][]
   /** Gesture key of the last update (e.g. `move:<id>`); consecutive updates with
@@ -82,25 +91,116 @@ type BoxState = {
 type BoxUpdatePatch = Partial<Pick<RedactionBox, 'page' | 'x0' | 'y0' | 'x1' | 'y1'>>
 
 type BoxAction =
-  | { type: 'add'; boxes: RedactionBox[] }
+  | { type: 'add'; boxes: RedactionBox[]; selectLast?: boolean }
   | { type: 'update'; id: string; patch: BoxUpdatePatch; coalesceKey?: string }
   | { type: 'remove'; id: string }
   | { type: 'remove-match'; matchId: string }
   | { type: 'replace-pii'; boxes: RedactionBox[] }
+  | { type: 'select'; id: string | null }
   | { type: 'clear' }
   | { type: 'undo' }
   | { type: 'redo' }
 
+const EMPTY_BOXES: RedactionBox[] = []
+const EMPTY_BY_PAGE = new Map<number, RedactionBox[]>()
+const EMPTY_PAGE_OVERLAYS = new Map<number, PageOverlayData>()
+
+function reuseUnchangedPageArrays(
+  prevByPage: Map<number, RedactionBox[]>,
+  present: RedactionBox[],
+): Map<number, RedactionBox[]> {
+  if (!present.length) return EMPTY_BY_PAGE
+  const grouped = new Map<number, RedactionBox[]>()
+  for (const box of present) {
+    const list = grouped.get(box.page)
+    if (list) {
+      list.push(box)
+    } else {
+      grouped.set(box.page, [box])
+    }
+  }
+  const nextByPage = new Map<number, RedactionBox[]>()
+  for (const [page, list] of grouped) {
+    const prev = prevByPage.get(page)
+    if (prev && prev.length === list.length && prev.every((item, idx) => item === list[idx])) {
+      nextByPage.set(page, prev)
+    } else {
+      nextByPage.set(page, list)
+    }
+  }
+  return nextByPage
+}
+
+function buildPageOverlays(
+  prevOverlays: Map<number, PageOverlayData>,
+  byPage: Map<number, RedactionBox[]>,
+  present: RedactionBox[],
+  selectedBoxId: string | null,
+): Map<number, PageOverlayData> {
+  if (!byPage.size) return EMPTY_PAGE_OVERLAYS
+  const fallbackBox = selectedBoxId === null ? present[0] ?? null : null
+  const nextOverlays = new Map<number, PageOverlayData>()
+  for (const [page, pageBoxes] of byPage) {
+    const selectedId =
+      selectedBoxId !== null && pageBoxes.some((box) => box.id === selectedBoxId)
+        ? selectedBoxId
+        : null
+    const tabbableId =
+      selectedId ?? (fallbackBox && fallbackBox.page === page ? fallbackBox.id : null)
+    const prev = prevOverlays.get(page)
+    if (
+      prev &&
+      prev.boxes === pageBoxes &&
+      prev.selectedId === selectedId &&
+      prev.tabbableId === tabbableId
+    ) {
+      nextOverlays.set(page, prev)
+    } else {
+      nextOverlays.set(page, { boxes: pageBoxes, selectedId, tabbableId })
+    }
+  }
+  return nextOverlays
+}
+
 function reducer(state: BoxState, action: BoxAction): BoxState {
-  const commit = (present: RedactionBox[], coalesceKey: string | null = null): BoxState => ({
-    present,
-    past: [...state.past, state.present],
-    future: [],
-    coalesceKey,
-  })
+  const withDerived = (
+    present: RedactionBox[],
+    past: RedactionBox[][],
+    future: RedactionBox[][],
+    coalesceKey: string | null,
+    selectedBoxId: string | null,
+  ): BoxState => {
+    const byPage =
+      present === state.present
+        ? state.byPage
+        : reuseUnchangedPageArrays(state.byPage, present)
+    const pageOverlays = buildPageOverlays(state.pageOverlays, byPage, present, selectedBoxId)
+    return {
+      present,
+      byPage,
+      selectedBoxId,
+      pageOverlays,
+      past,
+      future,
+      coalesceKey,
+    }
+  }
+
+  const commit = (
+    present: RedactionBox[],
+    coalesceKey: string | null = null,
+    selectedBoxId: string | null = state.selectedBoxId,
+  ): BoxState =>
+    withDerived(present, [...state.past, state.present], [], coalesceKey, selectedBoxId)
+
   switch (action.type) {
-    case 'add':
-      return action.boxes.length ? commit([...state.present, ...action.boxes]) : state
+    case 'add': {
+      if (!action.boxes.length) return state
+      const nextSelected = action.selectLast
+        ? action.boxes[action.boxes.length - 1]?.id ?? state.selectedBoxId
+        : state.selectedBoxId
+      return commit([...state.present, ...action.boxes], null, nextSelected)
+    }
     case 'update': {
       let changed = false
       const next = state.present.map((box) => {
@@ -133,12 +233,18 @@ function reducer(state: BoxState, action: BoxAction): BoxState {
         // Same gesture (key-repeat arrows, typing in a numeric field, repeated
         // nudges): fold into the previous history entry instead of pushing a
         // new past snapshot per keystroke.
-        return { present: next, past: state.past, future: [], coalesceKey }
+        return withDerived(next, state.past, [], coalesceKey, state.selectedBoxId)
       }
       return commit(next, coalesceKey)
     }
-    case 'remove':
-      return commit(state.present.filter((box) => box.id !== action.id))
+    case 'remove': {
+      const nextSelected = state.selectedBoxId === action.id ? null : state.selectedBoxId
+      return commit(
+        state.present.filter((box) => box.id !== action.id),
+        null,
+        nextSelected,
+      )
+    }
     case 'remove-match':
       return commit(state.present.filter((box) => box.matchId !== action.matchId))
     case 'replace-pii':
@@ -146,33 +252,49 @@ function reducer(state: BoxState, action: BoxAction): BoxState {
         ...state.present.filter((box) => box.source !== 'pii'),
         ...action.boxes,
       ])
+    case 'select':
+      if (action.id === state.selectedBoxId) return state
+      return withDerived(state.present, state.past, state.future, state.coalesceKey, action.id)
     case 'clear':
-      return state.present.length ? commit([]) : state
+      if (!state.present.length) {
+        if (state.selectedBoxId === null) return state
+        return withDerived(state.present, state.past, state.future, state.coalesceKey, null)
+      }
+      return commit([], null, null)
     case 'undo': {
       if (!state.past.length) return state
       const previous = state.past[state.past.length - 1]
-      return {
-        present: previous,
-        past: state.past.slice(0, -1),
-        future: [state.present, ...state.future],
-        coalesceKey: null,
-      }
+      return withDerived(
+        previous,
+        state.past.slice(0, -1),
+        [state.present, ...state.future],
+        null,
+        state.selectedBoxId,
+      )
     }
     case 'redo': {
       if (!state.future.length) return state
       const next = state.future[0]
-      return {
-        present: next,
-        past: [...state.past, state.present],
-        future: state.future.slice(1),
-        coalesceKey: null,
-      }
+      return withDerived(
+        next,
+        [...state.past, state.present],
+        state.future.slice(1),
+        null,
+        state.selectedBoxId,
+      )
     }
   }
 }
 
-const EMPTY_BOXES: RedactionBox[] = []
-const INITIAL: BoxState = { present: EMPTY_BOXES, past: [], future: [], coalesceKey: null }
+const INITIAL: BoxState = {
+  present: EMPTY_BOXES,
+  byPage: EMPTY_BY_PAGE,
+  selectedBoxId: null,
+  pageOverlays: EMPTY_PAGE_OVERLAYS,
+  past: [],
+  future: [],
+  coalesceKey: null,
+}
 
 const MAX_CUSTOM_TERMS = 20
 
@@ -231,7 +353,7 @@ interface RedactionBoxOverlayItemProps {
   onRemove: (id: string) => void
 }
 
-function RedactionBoxOverlayItem({
+const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
   box,
   selected,
   tabbable,
@@ -298,7 +420,7 @@ function RedactionBoxOverlayItem({
       </button>
     </div>
   )
-}
+})
 
 export default function RedactPage() {
   const router = useRouter()
@@ -306,7 +428,6 @@ export default function RedactPage() {
   const [mode, setMode] = useState<PdfViewerMode>('draw')
   const [zoom, setZoom] = useState(1)
   const [boxes, dispatch] = useReducer(reducer, INITIAL)
-  const [selectedBoxId, setSelectedBoxId] = useState<string | null>(null)
   const [pageCount, setPageCount] = useState(1)
   const [matches, setMatches] = useState<PiiMatch[]>([])
   const [scannedPages, setScannedPages] = useState<number[]>([])
@@ -325,6 +446,7 @@ export default function RedactPage() {
   const [fillColor, setFillColor] = useState('#000000')
   const [previewOpen, setPreviewOpen] = useState(false)
   const boxCounter = useRef(0)
+  const boxCountRef = useRef(boxes.present.length)
   const boxElementRefs = useRef(new Map<string, HTMLDivElement>())
   const pendingFocusBoxIdRef = useRef<string | null>(null)
   const commitTextSelectionRef = useRef<(() => boolean) | null>(null)
@@ -334,8 +456,17 @@ export default function RedactPage() {
   const hasDetectCriteria =
     categories.length > 0 || customTerms.length > 0 || customTermInput.trim().length > 0
 
+  const selectedBoxId = boxes.selectedBoxId
   const matchIds = new Set(boxes.present.map((box) => box.matchId).filter(Boolean))
   const selectedBox = boxes.present.find((box) => box.id === selectedBoxId) ?? null
+
+  useEffect(() => {
+    boxCountRef.current = boxes.present.length
+  }, [boxes.present.length])
+
+  const handleSelectBox = useCallback((id: string | null) => {
+    dispatch({ type: 'select', id })
+  }, [])
 
   const registerBoxRef = useCallback((id: string, node: HTMLDivElement | null) => {
     if (node) {
@@ -369,7 +500,7 @@ export default function RedactPage() {
   const addBoxes = useCallback(
     (incoming: NormalizedRect[], page: number, source: RedactionBox['source']) => {
       if (!incoming.length) return
-      const available = Math.max(0, 500 - boxes.present.length)
+      const available = Math.max(0, 500 - boxCountRef.current)
       if (!available) {
         setDetectError('You can add at most 500 redaction boxes per job.')
         return
@@ -383,18 +514,36 @@ export default function RedactPage() {
           source,
         }
       })
-      dispatch({ type: 'add', boxes: created })
+      boxCountRef.current += created.length
+      dispatch({ type: 'add', boxes: created, selectLast: true })
       const last = created[created.length - 1]
       if (last) {
-        setSelectedBoxId(last.id)
         announceBox('Added redaction box', last)
       }
     },
-    [announceBox, boxes.present.length],
+    [announceBox],
   )
 
+  const handleDrawBox = useCallback(
+    (page: number, rect: NormalizedRect) => {
+      addBoxes([rect], page, 'manual')
+    },
+    [addBoxes],
+  )
+
+  const handleTextSelection = useCallback(
+    (page: number, rects: NormalizedRect[]) => {
+      addBoxes(rects, page, 'text')
+    },
+    [addBoxes],
+  )
+
+  const handleDocumentLoaded = useCallback((count: number) => {
+    setPageCount(Math.max(1, count))
+  }, [])
+
   const handleAddManualBox = useCallback(() => {
-    const available = Math.max(0, 500 - boxes.present.length)
+    const available = Math.max(0, 500 - boxCountRef.current)
     if (!available) {
       setDetectError('You can add at most 500 redaction boxes per job.')
       return
@@ -407,11 +556,11 @@ export default function RedactPage() {
       page: targetPage,
       source: 'manual',
     }
-    dispatch({ type: 'add', boxes: [created] })
-    setSelectedBoxId(created.id)
+    boxCountRef.current += 1
+    dispatch({ type: 'add', boxes: [created], selectLast: true })
     pendingFocusBoxIdRef.current = created.id
     announceBox('Added redaction box', created)
-  }, [announceBox, boxes.present.length, selectedBox])
+  }, [announceBox, selectedBox])
 
   const updateBox = useCallback(
     (
@@ -459,7 +608,6 @@ export default function RedactPage() {
   const handleRemoveBox = useCallback(
     (id: string) => {
       dispatch({ type: 'remove', id })
-      setSelectedBoxId((current) => (current === id ? null : current))
       announce('Removed redaction box')
     },
     [announce],
@@ -586,7 +734,6 @@ export default function RedactPage() {
 
   const handleReset = () => {
     setFile(null)
-    setSelectedBoxId(null)
     setPageCount(1)
     setMatches([])
     setScannedPages([])
@@ -630,30 +777,35 @@ export default function RedactPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  const renderOverlay = useCallback(
-    (pageIndex: number) => (
-      <>
-        {boxes.present
-          .filter((box) => box.page === pageIndex)
-          .map((box) => (
+  const renderPageOverlay = useCallback(
+    (_pageIndex: number, _width: number, _height: number, data: unknown) => {
+      const overlay = data as PageOverlayData | undefined
+      if (!overlay || !overlay.boxes.length) return null
+      return (
+        <>
+          {overlay.boxes.map((box) => (
             <RedactionBoxOverlayItem
               key={box.id}
               box={box}
-              selected={box.id === selectedBoxId}
-              tabbable={
-                box.id === selectedBoxId ||
-                (selectedBoxId === null && boxes.present[0]?.id === box.id)
-              }
+              selected={box.id === overlay.selectedId}
+              tabbable={box.id === overlay.tabbableId}
               registerRef={registerBoxRef}
-              onSelect={setSelectedBoxId}
+              onSelect={handleSelectBox}
               onMove={handleMoveBox}
               onResize={handleResizeBox}
               onRemove={handleRemoveBox}
             />
           ))}
-      </>
-    ),
-    [boxes.present, handleMoveBox, handleRemoveBox, handleResizeBox, registerBoxRef, selectedBoxId],
+        </>
+      )
+    },
+    [handleMoveBox, handleRemoveBox, handleResizeBox, handleSelectBox, registerBoxRef],
+  )
+
+  const renderOverlay = useCallback(
+    (pageIndex: number, width: number, height: number) =>
+      renderPageOverlay(pageIndex, width, height, boxes.pageOverlays.get(pageIndex)),
+    [boxes.pageOverlays, renderPageOverlay],
   )
 
   return (
@@ -666,7 +818,6 @@ export default function RedactPage() {
         file={file}
         onFileAccepted={(next) => {
           setFile(next)
-          setSelectedBoxId(null)
           setPageCount(1)
           setMatches([])
           setScannedPages([])
@@ -1092,9 +1243,11 @@ export default function RedactPage() {
                 zoom={zoom}
                 onZoomChange={setZoom}
                 renderOverlay={renderOverlay}
-                onDrawBox={(page, rect) => addBoxes([rect], page, 'manual')}
-                onTextSelection={(page, rects) => addBoxes(rects, page, 'text')}
-                onDocumentLoaded={(count) => setPageCount(Math.max(1, count))}
+                pageOverlayData={boxes.pageOverlays}
+                renderPageOverlay={renderPageOverlay}
+                onDrawBox={handleDrawBox}
+                onTextSelection={handleTextSelection}
+                onDocumentLoaded={handleDocumentLoaded}
                 registerCommitTextSelection={handleRegisterCommitTextSelection}
               />
               <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">

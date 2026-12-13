@@ -63,6 +63,9 @@ interface IndexedChange {
 
 const PAGE_WINDOW = 50
 const EMPTY_PAIRS: ComparePair[] = []
+// Render cap: the backend can return thousands of changes; mounting them all
+// as DOM buttons stalls typing in the search box over live PDF canvases.
+const CHANGE_RENDER_LIMIT = 200
 
 // PDF.js and its viewer CSS stay out of the route's first paint: the canvas only mounts once a
 // comparison result exists, so the whole viewer chunk loads then.
@@ -280,6 +283,205 @@ function UploadSlot({
   )
 }
 
+function CompareChangesSidebar({
+  allChanges,
+  activeChangeId,
+  onSelectChange,
+  onClose,
+}: {
+  allChanges: IndexedChange[]
+  activeChangeId: string | null
+  onSelectChange: (item: IndexedChange) => void
+  onClose: () => void
+}) {
+  const [changeFilter, setChangeFilter] = useState<ChangeFilter>('all')
+  const [changeQuery, setChangeQuery] = useState('')
+
+  const addedChangeCount = useMemo(
+    () => allChanges.filter((item) => item.kind === 'added').length,
+    [allChanges],
+  )
+
+  const removedChangeCount = useMemo(
+    () => allChanges.filter((item) => item.kind === 'removed').length,
+    [allChanges],
+  )
+
+  const filteredChanges = useMemo(() => {
+    const query = changeQuery.trim().toLowerCase()
+    return allChanges.filter((item) => {
+      if (changeFilter !== 'all' && item.kind !== changeFilter) return false
+      if (query && !item.text.toLowerCase().includes(query)) return false
+      return true
+    })
+  }, [allChanges, changeFilter, changeQuery])
+
+  return (
+    <aside
+      aria-label="Changes panel"
+      className="flex max-h-[340px] w-full shrink-0 flex-col rounded-xl border border-card-border bg-surface shadow-sm lg:max-h-none lg:w-[320px] xl:w-[350px]"
+    >
+      <div className="border-b border-border px-3.5 pt-3 pb-2.5">
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-foreground">Changes</h2>
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-[11px] tabular-nums text-muted">
+              {allChanges.length} total
+            </span>
+            <button
+              type="button"
+              aria-label="Hide changes panel"
+              onClick={onClose}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        <div className="relative mb-2.5">
+          <Search
+            className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={changeQuery}
+            onChange={(event) => setChangeQuery(event.target.value)}
+            aria-label="Search changes"
+            placeholder="Search changes..."
+            className="h-8 w-full rounded-lg border border-input-border bg-background pr-3 pl-8 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+          />
+        </div>
+
+        <div
+          role="group"
+          aria-label="Filter changes by type"
+          className="grid grid-cols-3 gap-0.5 rounded-lg border border-border bg-background p-0.5"
+        >
+          <button
+            type="button"
+            aria-pressed={changeFilter === 'all'}
+            onClick={() => setChangeFilter('all')}
+            className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+              changeFilter === 'all'
+                ? 'bg-surface-2 text-foreground'
+                : 'text-muted hover:text-foreground'
+            }`}
+          >
+            All {allChanges.length}
+          </button>
+          <button
+            type="button"
+            aria-pressed={changeFilter === 'added'}
+            onClick={() => setChangeFilter('added')}
+            className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+              changeFilter === 'added'
+                ? 'bg-surface-2 text-foreground'
+                : 'text-muted hover:text-foreground'
+            }`}
+          >
+            Additions {addedChangeCount}
+          </button>
+          <button
+            type="button"
+            aria-pressed={changeFilter === 'removed'}
+            onClick={() => setChangeFilter('removed')}
+            className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+              changeFilter === 'removed'
+                ? 'bg-surface-2 text-foreground'
+                : 'text-muted hover:text-foreground'
+            }`}
+          >
+            Deletions {removedChangeCount}
+          </button>
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
+        {allChanges.length === 0 ? (
+          <p className="px-2 py-6 text-center text-xs text-muted">
+            No text changes in this page window.
+          </p>
+        ) : filteredChanges.length === 0 ? (
+          <div className="flex flex-col items-center gap-2 px-2 py-6 text-center">
+            <p className="text-xs text-muted">No matching changes.</p>
+            <button
+              type="button"
+              onClick={() => {
+                setChangeQuery('')
+                setChangeFilter('all')
+              }}
+              className="rounded-lg border border-border px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-surface-2"
+            >
+              Clear filter
+            </button>
+          </div>
+        ) : (
+          <>
+            {filteredChanges.slice(0, CHANGE_RENDER_LIMIT).map((item) => {
+              const isSelected = activeChangeId === item.id
+              const pageNum =
+                item.kind === 'removed'
+                  ? item.page_a ?? item.page_b
+                  : item.page_b ?? item.page_a
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => onSelectChange(item)}
+                  className={`relative w-full overflow-hidden rounded-lg border p-2.5 pl-3.5 text-left transition-colors ${
+                    isSelected
+                      ? 'border-accent bg-surface-2 ring-1 ring-accent/50'
+                      : 'border-border bg-background/60 hover:bg-surface-2'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`absolute top-0 bottom-0 left-0 w-[3px] ${
+                      item.kind === 'added' ? 'bg-success' : 'bg-danger'
+                    }`}
+                  />
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span
+                      className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                        item.kind === 'added'
+                          ? 'bg-success-subtle text-success'
+                          : 'bg-danger-subtle text-danger'
+                      }`}
+                    >
+                      {item.kind === 'added' ? '+ Added' : '- Removed'}
+                    </span>
+                    {pageNum != null && (
+                      <span
+                        className={`font-mono text-[10px] tabular-nums ${
+                          isSelected ? 'font-semibold text-accent-text' : 'text-muted'
+                        }`}
+                      >
+                        p{pageNum + 1}
+                      </span>
+                    )}
+                  </div>
+                  <p className="line-clamp-2 text-xs text-foreground">
+                    {item.text || '(formatting change)'}
+                  </p>
+                </button>
+              )
+            })}
+            {filteredChanges.length > CHANGE_RENDER_LIMIT ? (
+              <p className="px-2 py-3 text-center text-[11px] text-muted">
+                Showing first {CHANGE_RENDER_LIMIT} of {filteredChanges.length} changes —
+                refine your search to narrow the list.
+              </p>
+            ) : null}
+          </>
+        )}
+      </div>
+    </aside>
+  )
+}
+
 export default function ComparePage() {
   const [fileA, setFileA] = useState<File | null>(null)
   const [fileB, setFileB] = useState<File | null>(null)
@@ -295,8 +497,6 @@ export default function ComparePage() {
   const [visualLoading, setVisualLoading] = useState(false)
   const [visualError, setVisualError] = useState<string | null>(null)
   const [changesOpen, setChangesOpen] = useState(true)
-  const [changeFilter, setChangeFilter] = useState<ChangeFilter>('all')
-  const [changeQuery, setChangeQuery] = useState('')
   const [activeChange, setActiveChange] = useState<IndexedChange | null>(null)
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
   const scrollerRef = useRef<HTMLDivElement>(null)
@@ -331,28 +531,6 @@ export default function ComparePage() {
     })
     return items
   }, [pairs])
-
-  const addedChangeCount = useMemo(
-    () => allChanges.filter((item) => item.kind === 'added').length,
-    [allChanges],
-  )
-
-  const removedChangeCount = useMemo(
-    () => allChanges.filter((item) => item.kind === 'removed').length,
-    [allChanges],
-  )
-
-  // Render cap: the backend can return thousands of changes; mounting them all
-  // as DOM buttons stalls typing in the search box over live PDF canvases.
-  const CHANGE_RENDER_LIMIT = 200
-  const filteredChanges = useMemo(() => {
-    const query = changeQuery.trim().toLowerCase()
-    return allChanges.filter((item) => {
-      if (changeFilter !== 'all' && item.kind !== changeFilter) return false
-      if (query && !item.text.toLowerCase().includes(query)) return false
-      return true
-    })
-  }, [allChanges, changeFilter, changeQuery])
 
   const diffsA = useMemo(() => {
     const map = new Map<number, number[][]>()
@@ -426,9 +604,11 @@ export default function ComparePage() {
     setVisual(null)
     setVisualError(null)
     setActiveChange(null)
-    setChangeQuery('')
-    setChangeFilter('all')
     setExportMenuOpen(false)
+  }, [])
+
+  const handleCloseChanges = useCallback(() => {
+    setChangesOpen(false)
   }, [])
 
   const handleSwapFiles = useCallback(() => {
@@ -1273,168 +1453,12 @@ export default function ComparePage() {
             </div>
 
             {changesOpen && (
-              <aside
-                aria-label="Changes panel"
-                className="flex max-h-[340px] w-full shrink-0 flex-col rounded-xl border border-card-border bg-surface shadow-sm lg:max-h-none lg:w-[320px] xl:w-[350px]"
-              >
-                <div className="border-b border-border px-3.5 pt-3 pb-2.5">
-                  <div className="mb-2.5 flex items-center justify-between gap-2">
-                    <h2 className="text-sm font-semibold text-foreground">Changes</h2>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[11px] tabular-nums text-muted">
-                        {allChanges.length} total
-                      </span>
-                      <button
-                        type="button"
-                        aria-label="Hide changes panel"
-                        onClick={() => setChangesOpen(false)}
-                        className="flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
-                      >
-                        <X className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="relative mb-2.5">
-                    <Search
-                      className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="search"
-                      value={changeQuery}
-                      onChange={(event) => setChangeQuery(event.target.value)}
-                      aria-label="Search changes"
-                      placeholder="Search changes..."
-                      className="h-8 w-full rounded-lg border border-input-border bg-background pr-3 pl-8 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
-                    />
-                  </div>
-
-                  <div
-                    role="group"
-                    aria-label="Filter changes by type"
-                    className="grid grid-cols-3 gap-0.5 rounded-lg border border-border bg-background p-0.5"
-                  >
-                    <button
-                      type="button"
-                      aria-pressed={changeFilter === 'all'}
-                      onClick={() => setChangeFilter('all')}
-                      className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
-                        changeFilter === 'all'
-                          ? 'bg-surface-2 text-foreground'
-                          : 'text-muted hover:text-foreground'
-                      }`}
-                    >
-                      All {allChanges.length}
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={changeFilter === 'added'}
-                      onClick={() => setChangeFilter('added')}
-                      className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
-                        changeFilter === 'added'
-                          ? 'bg-surface-2 text-foreground'
-                          : 'text-muted hover:text-foreground'
-                      }`}
-                    >
-                      Additions {addedChangeCount}
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={changeFilter === 'removed'}
-                      onClick={() => setChangeFilter('removed')}
-                      className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
-                        changeFilter === 'removed'
-                          ? 'bg-surface-2 text-foreground'
-                          : 'text-muted hover:text-foreground'
-                      }`}
-                    >
-                      Deletions {removedChangeCount}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
-                  {allChanges.length === 0 ? (
-                    <p className="px-2 py-6 text-center text-xs text-muted">
-                      No text changes in this page window.
-                    </p>
-                  ) : filteredChanges.length === 0 ? (
-                    <div className="flex flex-col items-center gap-2 px-2 py-6 text-center">
-                      <p className="text-xs text-muted">No matching changes.</p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setChangeQuery('')
-                          setChangeFilter('all')
-                        }}
-                        className="rounded-lg border border-border px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-surface-2"
-                      >
-                        Clear filter
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      {filteredChanges.slice(0, CHANGE_RENDER_LIMIT).map((item) => {
-                      const isSelected = activeChange?.id === item.id
-                      const pageNum =
-                        item.kind === 'removed'
-                          ? item.page_a ?? item.page_b
-                          : item.page_b ?? item.page_a
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          aria-pressed={isSelected}
-                          onClick={() => handleSelectChange(item)}
-                          className={`relative w-full overflow-hidden rounded-lg border p-2.5 pl-3.5 text-left transition-colors ${
-                            isSelected
-                              ? 'border-accent bg-surface-2 ring-1 ring-accent/50'
-                              : 'border-border bg-background/60 hover:bg-surface-2'
-                          }`}
-                        >
-                          <span
-                            aria-hidden="true"
-                            className={`absolute top-0 bottom-0 left-0 w-[3px] ${
-                              item.kind === 'added' ? 'bg-success' : 'bg-danger'
-                            }`}
-                          />
-                          <div className="mb-1 flex items-center justify-between gap-2">
-                            <span
-                              className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                item.kind === 'added'
-                                  ? 'bg-success-subtle text-success'
-                                  : 'bg-danger-subtle text-danger'
-                              }`}
-                            >
-                              {item.kind === 'added' ? '+ Added' : '- Removed'}
-                            </span>
-                            {pageNum != null && (
-                              <span
-                                className={`font-mono text-[10px] tabular-nums ${
-                                  isSelected ? 'font-semibold text-accent-text' : 'text-muted'
-                                }`}
-                              >
-                                p{pageNum + 1}
-                              </span>
-                            )}
-                          </div>
-                          <p className="line-clamp-2 text-xs text-foreground">
-                            {item.text || '(formatting change)'}
-                          </p>
-                        </button>
-                      )
-                      })}
-                      {filteredChanges.length > CHANGE_RENDER_LIMIT ? (
-                        <p className="px-2 py-3 text-center text-[11px] text-muted">
-                          Showing first {CHANGE_RENDER_LIMIT} of {filteredChanges.length} changes —
-                          refine your search to narrow the list.
-                        </p>
-                      ) : null}
-                    </>
-                  )}
-                </div>
-              </aside>
+              <CompareChangesSidebar
+                allChanges={allChanges}
+                activeChangeId={activeChange?.id ?? null}
+                onSelectChange={handleSelectChange}
+                onClose={handleCloseChanges}
+              />
             )}
           </div>
         </div>

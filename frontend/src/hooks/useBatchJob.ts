@@ -9,7 +9,7 @@ import {
   parseFilenameFromDisposition,
   withBusyRetry,
 } from '@/lib/api'
-import { parseJobError } from '@/lib/job-errors'
+import { networkErrorMessage, parseJobError } from '@/lib/job-errors'
 import { outputFileName } from '@/lib/filenames'
 import {
   BATCH_CONCURRENCY,
@@ -417,9 +417,9 @@ export function useBatchJob({
           markCancelled()
         } else if (token === runTokenRef.current) {
           const message =
-            error instanceof Error && error.message
-              ? error.message
-              : 'This file could not be processed.'
+            error instanceof BatchItemError
+              ? error.message || 'This file could not be processed.'
+              : networkErrorMessage(error)
           const errorCode = error instanceof BatchItemError ? error.code : null
           commit((current) =>
             current.map((candidate) =>

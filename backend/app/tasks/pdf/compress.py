@@ -7,6 +7,7 @@ the original bytes come back instead, with a notice code the UI can branch on.
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -15,7 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import ClassVar
 
-from pypdf.generic import IndirectObject
+from pypdf.generic import IndirectObject, NullObject
 
 from app.errors import DomainError, InvalidRequest
 from app.limits import TARGET_KB_MAX, TARGET_KB_MIN, validate_source_pages
@@ -117,6 +118,7 @@ class PdfProfile:
     signatures_invalidated: bool
     has_images: bool
     total_image_bytes: int
+    has_unsubsetted_fonts: bool = False
 
 
 @dataclass(frozen=True)
@@ -487,6 +489,146 @@ def _inspect_pdf_images(reader: object) -> tuple[bool, int]:
         return True, 0
 
 
+_SUBSET_FONT_PREFIX_RE = re.compile(r"^[A-Z]{6}\+.+")
+_EMBEDDED_FONT_STREAM_KEYS = ("/FontFile", "/FontFile2", "/FontFile3")
+
+
+def _has_subset_font_prefix(base_font: object) -> bool:
+    if base_font is None:
+        return False
+    name = str(base_font).lstrip("/")
+    return bool(_SUBSET_FONT_PREFIX_RE.match(name))
+
+
+def _inspect_font_for_unsubsetted(
+    font_ref: object,
+    visited_fonts: set[tuple[int, int] | tuple[str, int]],
+    parent_base_font: object = None,
+) -> bool:
+    key: tuple[int, int] | tuple[str, int] | None = (
+        (font_ref.idnum, font_ref.generation) if isinstance(font_ref, IndirectObject) else None
+    )
+    font = _deref(font_ref)
+    if key is None:
+        key = ("id", id(font))
+    if key in visited_fonts:
+        return False
+    visited_fonts.add(key)
+    if not isinstance(font, Mapping):
+        return False
+
+    base_font = _deref(font.get("/BaseFont"))
+    effective_base_font = base_font if base_font is not None else parent_base_font
+
+    descriptor = _deref(font.get("/FontDescriptor"))
+    if isinstance(descriptor, Mapping):
+        has_embedded_stream = any(
+            (stream := _deref(descriptor.get(stream_key))) is not None
+            and not isinstance(stream, NullObject)
+            for stream_key in _EMBEDDED_FONT_STREAM_KEYS
+        )
+        if has_embedded_stream:
+            font_name = (
+                effective_base_font
+                if effective_base_font is not None
+                else _deref(descriptor.get("/FontName"))
+            )
+            if not _has_subset_font_prefix(font_name):
+                return True
+
+    descendants = _deref(font.get("/DescendantFonts"))
+    if isinstance(descendants, (list, tuple)):
+        for desc_ref in descendants:
+            if _inspect_font_for_unsubsetted(
+                desc_ref, visited_fonts, parent_base_font=effective_base_font
+            ):
+                return True
+    return False
+
+
+def _inspect_resources_for_fonts(
+    resources_ref: object,
+    visited_xobjects: set[tuple[int, int] | tuple[str, int]],
+    visited_fonts: set[tuple[int, int] | tuple[str, int]],
+    depth: int,
+) -> bool | None:
+    """Return ``True`` if an un-subsetted embedded font is found, or ``None`` on depth overflow."""
+    if depth > _MAX_XOBJECT_DEPTH:
+        return None
+    resources = _deref(resources_ref)
+    if not isinstance(resources, Mapping):
+        return False
+
+    fonts = _deref(resources.get("/Font"))
+    if isinstance(fonts, Mapping):
+        for font_ref in fonts.values():
+            if _inspect_font_for_unsubsetted(font_ref, visited_fonts):
+                return True
+
+    xobjects = _deref(resources.get("/XObject"))
+    if not isinstance(xobjects, Mapping):
+        return False
+
+    for xobj_ref in xobjects.values():
+        key: tuple[int, int] | tuple[str, int] | None = (
+            (xobj_ref.idnum, xobj_ref.generation) if isinstance(xobj_ref, IndirectObject) else None
+        )
+        xobj = _deref(xobj_ref)
+        if key is None:
+            key = ("id", id(xobj))
+        if key in visited_xobjects:
+            continue
+        visited_xobjects.add(key)
+        if not isinstance(xobj, Mapping):
+            continue
+        subtype = _deref(xobj.get("/Subtype"))
+        if str(subtype) == "/Form":
+            nested_resources = xobj.get("/Resources")
+            nested = _inspect_resources_for_fonts(
+                nested_resources if nested_resources is not None else resources,
+                visited_xobjects,
+                visited_fonts,
+                depth + 1,
+            )
+            if nested is None:
+                return None
+            if nested:
+                return True
+    return False
+
+
+def _inspect_pdf_fonts(reader: object) -> bool:
+    """Detect un-subsetted embedded fonts across all pages, falling back to ``True`` on anomalies.
+
+    Known blind spots (mirroring ``_inspect_pdf_images``; a miss only loses the Ghostscript
+    compression opportunity — output stays valid and never larger): fonts reachable only via
+    AcroForm ``/DR``, annotation appearance streams, tiling patterns, or Type3 CharProcs are
+    not inspected.
+    """
+    visited_xobjects: set[tuple[int, int] | tuple[str, int]] = set()
+    visited_fonts: set[tuple[int, int] | tuple[str, int]] = set()
+    try:
+        for page in getattr(reader, "pages", ()):
+            resources = _page_resources(page)
+            if resources is None:
+                continue
+            result = _inspect_resources_for_fonts(
+                resources, visited_xobjects, visited_fonts, depth=0
+            )
+            if result is None:
+                logger.warning(
+                    "PDF font inspection exceeded XObject depth %s; falling back to Ghostscript",
+                    _MAX_XOBJECT_DEPTH,
+                )
+                return True
+            if result:
+                return True
+        return False
+    except Exception as exc:
+        logger.warning("PDF font preflight failed (%s); falling back to Ghostscript", exc)
+        return True
+
+
 def _compress_lossless_pypdf(file_path: str, output_path: str) -> int | None:
     """Run an in-process lossless optimization pass with ``pypdf`` for zero-image PDFs."""
     try:
@@ -527,10 +669,12 @@ def _require_readable_pdf(file_path: str) -> PdfProfile:
         validate_source_pages(len(reader.pages))
         signatures_invalidated = has_digital_signature_reader(reader, file_path)
         has_images, total_image_bytes = _inspect_pdf_images(reader)
+        has_unsubsetted_fonts = _inspect_pdf_fonts(reader)
         return PdfProfile(
             signatures_invalidated=signatures_invalidated,
             has_images=has_images,
             total_image_bytes=total_image_bytes,
+            has_unsubsetted_fonts=has_unsubsetted_fonts,
         )
     except DomainError:
         raise
@@ -633,20 +777,61 @@ def compress_pdf_task(
                         returned_original=False,
                         signatures_invalidated=signatures_invalidated,
                     )
-                # Fall through to the Ghostscript ladder: lossless failed, made no gain,
-                # or shrank without reaching the target (GS can still win on zero-image
-                # PDFs via font subsetting and stream recompression). The ladder starts
+                if lossless_size is not None and not profile.has_unsubsetted_fonts:
+                    if lossless_size < original_size:
+                        keep_output = True
+                        return CompressResult(
+                            artifact=FileArtifact(
+                                path=output_path,
+                                download_name=download_name,
+                                cleanup_paths=(output_path,),
+                            ),
+                            download_name=download_name,
+                            original_size=original_size,
+                            output_size=lossless_size,
+                            already_optimized=False,
+                            notice_code=TARGET_NOT_REACHED,
+                            target_bytes=target_bytes,
+                            target_reached=False,
+                            strategy=f"lossless_pypdf bytes={lossless_size}",
+                            returned_original=False,
+                            signatures_invalidated=signatures_invalidated,
+                        )
+                    os.replace(file_path, output_path)
+                    keep_output = True
+                    return CompressResult(
+                        artifact=FileArtifact(
+                            path=output_path,
+                            download_name=download_name,
+                            cleanup_paths=(output_path,),
+                        ),
+                        download_name=download_name,
+                        original_size=original_size,
+                        output_size=original_size,
+                        already_optimized=True,
+                        notice_code=TARGET_NOT_REACHED,
+                        target_bytes=target_bytes,
+                        target_reached=False,
+                        strategy="no_improvement",
+                        returned_original=True,
+                        signatures_invalidated=signatures_invalidated,
+                    )
+                # Fall through to Ghostscript: lossless failed or the PDF embeds
+                # un-subsetted fonts that Ghostscript can subset. The ladder starts
                 # from the untouched original; the smaller result is picked below.
                 logger.info(
                     "Lossless pass did not reach target (%s -> %s, target %s bytes); "
-                    "falling through to Ghostscript ladder.",
+                    "falling through to Ghostscript.",
                     original_size,
                     lossless_size,
                     target_bytes,
                 )
 
             result_path, reached, strategy, notice_code = _compress_to_target(
-                file_path, original_size, target_bytes, output_dir
+                file_path,
+                original_size,
+                target_bytes,
+                output_dir,
             )
             result_size = os.path.getsize(result_path)
             if (
@@ -684,6 +869,8 @@ def compress_pdf_task(
                 final_path = output_path
                 final_size = original_size
             else:
+                if result_path != output_path:
+                    cleanup_paths(output_path)
                 final_path = result_path
                 final_size = result_size
 
@@ -747,9 +934,38 @@ def compress_pdf_task(
                 )
             finally:
                 cleanup_paths(file_path)
-        # Lossless failed or made no gain: Ghostscript can still shrink zero-image
-        # PDFs (font subsetting, stream recompression), so fall through to it instead
-        # of claiming the file is already optimized. Its own finally owns cleanup.
+        if lossless_size is not None and not profile.has_unsubsetted_fonts:
+            logger.info(
+                "Lossless optimization made no improvement (%s -> %s bytes) on compact "
+                "zero-image PDF; returning original.",
+                original_size,
+                lossless_size,
+            )
+            try:
+                os.replace(file_path, output_path)
+                keep_output = True
+                return CompressResult(
+                    artifact=FileArtifact(
+                        path=output_path,
+                        download_name=download_name,
+                        cleanup_paths=(output_path,),
+                    ),
+                    download_name=download_name,
+                    original_size=original_size,
+                    output_size=original_size,
+                    already_optimized=True,
+                    notice_code=ALREADY_OPTIMIZED,
+                    strategy=None,
+                    returned_original=True,
+                    signatures_invalidated=signatures_invalidated,
+                )
+            finally:
+                cleanup_paths(file_path)
+                if not keep_output:
+                    cleanup_paths(output_path)
+        # Lossless failed or the PDF has un-subsetted embedded fonts: Ghostscript can
+        # still shrink via font subsetting or stream recompression, so fall through to
+        # it. Its own finally owns cleanup.
         logger.info(
             "Lossless optimization failed or made no improvement (%s -> %s bytes); "
             "falling through to Ghostscript.",

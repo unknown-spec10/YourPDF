@@ -7,6 +7,7 @@ them against `page.rect`.
 
 from __future__ import annotations
 
+import bisect
 import ipaddress
 import re
 from collections.abc import Callable
@@ -153,7 +154,12 @@ def _ip_valid(value: str) -> bool:
 
 
 def _overlaps(start: int, end: int, occupied: list[tuple[int, int]]) -> bool:
-    return any(start < other_end and end > other_start for other_start, other_end in occupied)
+    idx = bisect.bisect_right(occupied, (start, end))
+    if idx > 0 and occupied[idx - 1][1] > start:
+        return True
+    if idx < len(occupied) and occupied[idx][0] < end:
+        return True
+    return False
 
 
 def _trim_at_line_break(text: str, start: int, end: int, drop: set[str], validate) -> int:
@@ -180,8 +186,11 @@ def _find_normalized(
     drop: set[str],
     validate,
     limit: int = 0,
+    precomputed: tuple[str, list[int]] | None = None,
 ) -> list[tuple[int, int]]:
-    normalized, index_map = normalize_with_map(text, drop)
+    normalized, index_map = (
+        precomputed if precomputed is not None else normalize_with_map(text, drop)
+    )
     found: list[tuple[int, int]] = []
     for match in pattern.finditer(normalized):
         value = normalized[match.start() : match.end()]
@@ -279,6 +288,7 @@ def find_matches(
     matches: list[RawMatch] = []
     truncated = False
     candidate_cap = max_candidates if max_candidates > 0 else 0
+    normalized_number: tuple[str, list[int]] | None = None
     custom_patterns = (
         compiled_custom_patterns
         if compiled_custom_patterns is not None
@@ -332,8 +342,15 @@ def find_matches(
                 ((m.start(), m.end()) for m in _PAN.finditer(page.text)), candidate_cap
             )
         elif category == "credit_card":
+            if normalized_number is None:
+                normalized_number = normalize_with_map(page.text, _DROP_FOR_NUMBER)
             candidates = _find_normalized(
-                page.text, _CARD, _DROP_FOR_NUMBER, _luhn, limit=candidate_cap
+                page.text,
+                _CARD,
+                _DROP_FOR_NUMBER,
+                _luhn,
+                limit=candidate_cap,
+                precomputed=normalized_number,
             )
         elif category == "aadhaar":
             candidates = _take(
@@ -346,12 +363,15 @@ def find_matches(
                 candidate_cap,
             )
         elif category == "phone":
+            if normalized_number is None:
+                normalized_number = normalize_with_map(page.text, _DROP_FOR_NUMBER)
             candidates = _find_normalized(
                 page.text,
                 _PHONE,
                 _DROP_FOR_NUMBER,
                 lambda value: 7 <= len(value.lstrip("+")) <= 15,
                 limit=candidate_cap,
+                precomputed=normalized_number,
             )
         elif category == "ip":
             candidates = _take(
@@ -372,7 +392,7 @@ def find_matches(
                 truncated = True
                 break
             matches.append(RawMatch(category, start, end))
-            occupied.append((start, end))
+            bisect.insort(occupied, (start, end))
         if truncated:
             break
 

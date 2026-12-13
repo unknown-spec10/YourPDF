@@ -85,16 +85,16 @@ def detect_pii(
                 break
 
             page = doc[page_index]
-            if page_is_scanned(page):
+            # Cheap prefilter: plain text is much cheaper than texttrace/rawdict.
+            # Only inspect the text trace when plain text is empty, and only build the
+            # char->bbox map for pages that actually contain a candidate.
+            plain = page.get_text("text") or ""
+            if not plain.strip() and page_is_scanned(page):
                 scanned_pages.append(page_index)
                 continue
-
-            # Cheap prefilter: plain text is much cheaper than rawdict. Only build the
-            # char->bbox map for pages that actually contain a candidate.
-            plain = page.get_text("text")
             if not plain:
                 continue
-            probe = pii.FlatPage(plain, [None] * len(plain), [0] * len(plain))
+            probe = pii.FlatPage(plain, [], [])
             candidates, _ = pii.find_matches(
                 probe,
                 categories,
@@ -104,7 +104,7 @@ def detect_pii(
                 use_regex=use_regex,
                 compiled_custom_patterns=compiled_custom_patterns,
                 should_stop=budget_exhausted,
-                max_matches=max_matches - len(matches),
+                max_matches=1,
             )
             if budget_exhausted():
                 truncated = True

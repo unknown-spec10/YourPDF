@@ -18,10 +18,16 @@ def page_text_flags(page) -> tuple[bool, bool]:
     except Exception:
         # Malformed fonts can break span introspection; fall back to plain extraction.
         return bool(page.get_text().strip()), False
-    return (
-        any(span.get("type") != 3 for span in spans),
-        any(span.get("type") == 3 for span in spans),
-    )
+    displayed = False
+    hidden = False
+    for span in spans:
+        if span.get("type") == 3:
+            hidden = True
+        else:
+            displayed = True
+        if displayed and hidden:
+            return True, True
+    return displayed, hidden
 
 
 def page_is_scanned(page) -> bool:

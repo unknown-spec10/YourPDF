@@ -68,4 +68,22 @@ describe('self-hosted typography and reduced-motion guards', () => {
     }
     expect(block).toMatch(/animation:\s*none/)
   })
+
+  it('paints ambient orbs with radial gradients instead of expensive blur-[ filters', () => {
+    const layout = readFileSync(join(APP_DIR, 'layout.tsx'), 'utf8')
+    const css = readFileSync(join(APP_DIR, 'globals.css'), 'utf8')
+
+    for (const orbClass of ['animate-orb-1', 'animate-orb-2']) {
+      const orbElementMatch = layout.match(new RegExp(`<div[^>]*${orbClass}[^>]*>`))
+      expect(orbElementMatch, `missing ${orbClass} element in layout.tsx`).not.toBeNull()
+      expect(orbElementMatch![0]).not.toMatch(/blur-\[/)
+      expect(orbElementMatch![0]).not.toMatch(/bg-accent\//)
+
+      const ruleMatch = css.match(new RegExp(`\\.${orbClass}\\s*\\{([\\s\\S]*?)\\}`))
+      expect(ruleMatch, `missing .${orbClass} rule in globals.css`).not.toBeNull()
+      expect(ruleMatch![1]).toContain('radial-gradient(')
+      expect(ruleMatch![1]).toMatch(/var\(--accent(?:-rgb)?\)/)
+      expect(ruleMatch![1]).not.toMatch(/filter:\s*blur\(/)
+    }
+  })
 })

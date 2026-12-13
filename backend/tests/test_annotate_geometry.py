@@ -184,3 +184,72 @@ def test_add_page_numbers_positions(client, position: str, expected_x: float, ex
     cy = (r.y0 + r.y1) / 2.0
     assert abs(cx - expected_x) < 6.0
     assert abs(cy - expected_y) < 6.0
+
+
+@pytest.mark.parametrize("rotate", [0, 90])
+def test_add_page_numbers_facing_pages_mirrors_even_pages(client, rotate: int):
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(400, 600))
+    for _ in range(3):
+        c.showPage()
+    c.save()
+
+    reader = PdfReader(io.BytesIO(buf.getvalue()))
+    writer = PdfWriter()
+    for src_page in reader.pages:
+        out_page = writer.add_page(src_page)
+        if rotate:
+            out_page.rotate(rotate)
+    out = io.BytesIO()
+    writer.write(out)
+
+    response = client.post(
+        "/api/v1/add-page-numbers",
+        files={"file": ("facing.pdf", out.getvalue(), "application/pdf")},
+        data={"position": "bottom-right", "page_mode": "facing"},
+    )
+    assert response.status_code == 200
+
+    disp_w, disp_h = (600.0, 400.0) if rotate % 180 == 90 else (400.0, 600.0)
+    doc = fitz.open(stream=response.content, filetype="pdf")
+    try:
+        # Page 1 (odd): bottom-right in displayed coordinates
+        r1 = doc[0].search_for("Page 1 of 3")[0] * doc[0].rotation_matrix
+        assert (r1.x0 + r1.x1) / 2.0 > disp_w * 0.7
+        assert (r1.y0 + r1.y1) / 2.0 > disp_h * 0.85
+
+        # Page 2 (even): mirrored to bottom-left in displayed coordinates
+        r2 = doc[1].search_for("Page 2 of 3")[0] * doc[1].rotation_matrix
+        assert (r2.x0 + r2.x1) / 2.0 < disp_w * 0.3
+        assert (r2.y0 + r2.y1) / 2.0 > disp_h * 0.85
+
+        # Page 3 (odd): bottom-right in displayed coordinates
+        r3 = doc[2].search_for("Page 3 of 3")[0] * doc[2].rotation_matrix
+        assert (r3.x0 + r3.x1) / 2.0 > disp_w * 0.7
+        assert (r3.y0 + r3.y1) / 2.0 > disp_h * 0.85
+    finally:
+        doc.close()
+
+
+def test_add_page_numbers_facing_pages_keeps_center_unchanged(client):
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(400, 600))
+    for _ in range(2):
+        c.showPage()
+    c.save()
+
+    response = client.post(
+        "/api/v1/add-page-numbers",
+        files={"file": ("center.pdf", buf.getvalue(), "application/pdf")},
+        data={"position": "bottom-center", "page_mode": "facing"},
+    )
+    assert response.status_code == 200
+
+    doc = fitz.open(stream=response.content, filetype="pdf")
+    try:
+        for idx, label in enumerate(("Page 1 of 2", "Page 2 of 2")):
+            r = doc[idx].search_for(label)[0]
+            assert abs((r.x0 + r.x1) / 2.0 - 200.0) < 6.0
+            assert abs((r.y0 + r.y1) / 2.0 - 560.0) < 6.0
+    finally:
+        doc.close()

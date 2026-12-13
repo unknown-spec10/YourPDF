@@ -15,6 +15,7 @@ import {
   EyeOff,
   X,
 } from 'lucide-react'
+import { PRIVACY_COPY } from '@/lib/privacyCopy'
 import {
   HOMEPAGE_QUICK_TOOLS,
   HOMEPAGE_SUITES,
@@ -107,7 +108,7 @@ export default function Home() {
         </h1>
 
         <p className="mt-3 max-w-2xl text-sm leading-relaxed text-muted sm:text-[15px]">
-          No account. No subscription. No trackers. Files are processed on our servers and hard-deleted the moment your task finishes.
+          No account. No subscription. No trackers. Files are processed on our servers and deleted on a best-effort basis the moment your task finishes.
         </p>
 
         {/* Inline Hero Search Bar */}
@@ -395,11 +396,11 @@ export default function Home() {
             <div>
               <div className="mb-4 inline-flex items-center gap-1.5 rounded-full bg-accent-subtle px-3 py-1 text-xs font-semibold text-accent-text">
                 <Trash2 className="h-3.5 w-3.5" />
-                <span>Deleted immediately, never stored</span>
+                <span>{PRIVACY_COPY.immediateDeletionBadge}</span>
               </div>
-              <h3 className="text-[16px] font-semibold tracking-tight text-foreground">Nothing kept after your task</h3>
+              <h3 className="text-[16px] font-semibold tracking-tight text-foreground">{PRIVACY_COPY.immediateDeletionHeading}</h3>
               <p className="mb-6 mt-2 text-sm leading-relaxed text-muted">
-                No database, no output folder, no download links to expire. Temp files are hard-deleted the moment your task finishes (best-effort on every request).
+                {PRIVACY_COPY.immediateDeletionSummary}
               </p>
             </div>
 

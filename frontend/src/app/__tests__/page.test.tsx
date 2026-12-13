@@ -35,8 +35,9 @@ test('filters tools in the hero search bar and navigates on Enter', () => {
   const searchInput = screen.getByRole('searchbox', { name: `Search all ${TOOL_COUNT} tools` })
 
   fireEvent.change(searchInput, { target: { value: 'compress' } })
-  expect(screen.getByRole('link', { name: /Compress PDF/i })).toHaveAttribute('href', '/compress')
-  expect(screen.getByRole('link', { name: /Compress Image/i })).toHaveAttribute(
+  const results = within(document.getElementById('hero-search-results')!)
+  expect(results.getByRole('link', { name: /Compress PDF/i })).toHaveAttribute('href', '/compress')
+  expect(results.getByRole('link', { name: /Compress Image/i })).toHaveAttribute(
     'href',
     '/compress-image',
   )
@@ -45,10 +46,11 @@ test('filters tools in the hero search bar and navigates on Enter', () => {
   expect(mockPush).toHaveBeenCalledWith('/compress')
 
   fireEvent.change(searchInput, { target: { value: 'word' } })
-  expect(screen.getByRole('link', { name: /Word to PDF/i })).toHaveAttribute(
-    'href',
-    '/docx-to-pdf',
-  )
+  expect(
+    within(document.getElementById('hero-search-results')!).getByRole('link', {
+      name: /Word to PDF/i,
+    }),
+  ).toHaveAttribute('href', '/docx-to-pdf')
 })
 
 test('renders catalog-driven suite cards with clickable tool links and suite deep links', () => {

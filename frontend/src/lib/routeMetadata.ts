@@ -18,7 +18,7 @@ const NON_TOOL_ROUTE_METADATA: Record<string, RouteMetaEntry> = {
   '/how-it-works': {
     title: 'How It Works',
     description:
-      'Learn how YourPDF validates, processes, streams, and immediately deletes your files in a single synchronous request.',
+      'Learn how YourPDF checks, processes, downloads, and immediately deletes your files with zero storage.',
   },
 }
 

@@ -129,7 +129,16 @@ describe('OCR page controls and language picker', () => {
     render(<OcrPage />)
     selectFile()
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Force OCR' }))
+    expect(
+      await screen.findByText('Only recognize pages that do not already have selectable text.'),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Force OCR' }))
+    expect(
+      screen.getByText(
+        'Run text recognition on every page, even if selectable text already exists.',
+      ),
+    ).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Plain text (.txt)' }))
     fireEvent.click(screen.getByRole('button', { name: /Scan & rotation options/ }))
 
@@ -137,8 +146,11 @@ describe('OCR page controls and language picker', () => {
       target: { value: 'bw_print' },
     })
     fireEvent.click(screen.getByLabelText('Auto-rotate pages'))
+    expect(screen.getByLabelText('Straighten crooked pages')).toBeInTheDocument()
     fireEvent.click(screen.getByLabelText('Remove shadows'))
-    fireEvent.click(screen.getByRole('button', { name: '200' }))
+    expect(screen.getByRole('button', { name: '150 DPI' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '300 DPI' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '200 DPI' }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Extract Text' }))
 
@@ -163,7 +175,7 @@ describe('OCR page controls and language picker', () => {
     )) as HTMLInputElement
     expect(cleanup.checked).toBe(true)
     expect(
-      screen.getByLabelText(/Scan cleanup deskews crooked pages/),
+      screen.getByLabelText(/Scan cleanup straightens crooked pages/),
     ).toBeInTheDocument()
 
     fireEvent.click(cleanup)

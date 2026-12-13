@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -42,8 +42,13 @@ vi.mock('@/components/PdfPreviewModal', () => ({
   default: () => <div />,
 }))
 
+vi.mock('@/components/tool/ImageSourcePreview', () => ({
+  default: () => <div data-testid="mock-image-source-preview" />,
+}))
+
 import WatermarkPage from '../watermark/page'
 import CompressPage from '../compress/page'
+import CompressImagePage from '../compress-image/page'
 import MergePage from '../merge/page'
 import WorkflowsPage from '../workflows/page'
 
@@ -51,6 +56,29 @@ function dropPdfs(names: string[]) {
   const files = names.map((name) => new File(['%PDF-1.4'], name, { type: 'application/pdf' }))
   const dropzone = screen.getByRole('button', { name: /drop/i })
   fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
+}
+
+function dropImage(name = 'photo.jpg') {
+  const files = [new File(['img'], name, { type: 'image/jpeg' })]
+  const dropzone = screen.getByRole('button', { name: /drop/i })
+  fireEvent.drop(dropzone, { dataTransfer: { files, types: ['Files'] } })
+}
+
+function okBinaryResponse(contentType: string, filename: string) {
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) => {
+        const lower = name.toLowerCase()
+        if (lower === 'content-type') return contentType
+        if (lower === 'content-disposition') return `attachment; filename="${filename}"`
+        return null
+      },
+    },
+    json: async () => ({}),
+    blob: async () => new Blob(['result'], { type: contentType }),
+  }
 }
 
 describe('Tool page accessibility primitives', () => {
@@ -91,29 +119,87 @@ describe('Tool page accessibility primitives', () => {
     expect(screen.getByLabelText(/Image Size/).id).toBeTruthy()
   })
 
-  it('wires disclosure and compression level toggle states on /compress', async () => {
-    render(<CompressPage />)
+  it('renders visible outcome-based compression preset cards and submits wire levels on /compress', async () => {
+    mocks.submitJob.mockResolvedValue(okBinaryResponse('application/pdf', 'compressed_doc.pdf'))
+    const first = render(<CompressPage />)
     dropPdfs(['doc.pdf'])
 
-    const disclosure = await screen.findByRole('button', { name: 'Advanced options' })
-    expect(disclosure).toHaveAttribute('aria-expanded', 'false')
-    // Closed: panel unmounted, so no dangling aria-controls reference.
-    expect(disclosure).not.toHaveAttribute('aria-controls')
+    // No Advanced options disclosure wrapper around presets.
+    const modeGroup = await screen.findByRole('group', { name: '01 — Compression' })
+    expect(screen.queryByRole('button', { name: 'Advanced options' })).not.toBeInTheDocument()
+    expect(within(modeGroup).getByRole('button', { name: 'Preset' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(modeGroup).getByRole('button', { name: 'Target size' })).toHaveAttribute('aria-pressed', 'false')
 
-    fireEvent.click(disclosure)
-    expect(disclosure).toHaveAttribute('aria-expanded', 'true')
-    const panelId = disclosure.getAttribute('aria-controls')
-    expect(panelId).toBeTruthy()
-    expect(document.getElementById(panelId!)).toBeInTheDocument()
+    const group = screen.getByRole('group', { name: 'Compression level' })
+    const buttons = within(group).getAllByRole('button')
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      'Max compressionSmallest file · ~80% smaller',
+      'BalancedRecommended · ~60% smaller',
+      'Max qualityPrint quality · ~20% smaller',
+    ])
 
-    const group = screen.getByRole('group', { name: 'Compression Level' })
-    expect(group).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Medium' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'High' })).toHaveAttribute('aria-pressed', 'false')
+    expect(buttons[0]).toHaveAttribute('aria-pressed', 'false')
+    expect(buttons[1]).toHaveAttribute('aria-pressed', 'true')
+    expect(buttons[2]).toHaveAttribute('aria-pressed', 'false')
 
-    fireEvent.click(screen.getByRole('button', { name: 'High' }))
-    expect(screen.getByRole('button', { name: 'High' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'Medium' })).toHaveAttribute('aria-pressed', 'false')
+    // Max compression -> quality=high and ~80% estimate
+    fireEvent.click(buttons[0])
+    expect(buttons[0]).toHaveAttribute('aria-pressed', 'true')
+    expect(buttons[1]).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByText(/Estimated size:.*~80% smaller/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compress PDF' }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    expect(mocks.submitJob.mock.calls[0][0]).toBe('/api/v1/compress')
+    expect((mocks.submitJob.mock.calls[0][1] as FormData).get('quality')).toBe('high')
+    first.unmount()
+
+    // Re-render to verify Max quality -> quality=low and ~20% estimate
+    mocks.submitJob.mockClear()
+    render(<CompressPage />)
+    dropPdfs(['doc2.pdf'])
+    const secondGroup = await screen.findByRole('group', { name: 'Compression level' })
+    const secondButtons = within(secondGroup).getAllByRole('button')
+    fireEvent.click(secondButtons[2])
+    expect(secondButtons[2]).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText(/Estimated size:.*~20% smaller/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compress PDF' }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    expect(mocks.submitJob.mock.calls[0][0]).toBe('/api/v1/compress')
+    expect((mocks.submitJob.mock.calls[0][1] as FormData).get('quality')).toBe('low')
+  })
+
+  it('renders matching outcome-based presets and submits numeric quality values on /compress-image', async () => {
+    mocks.submitJob.mockResolvedValue(okBinaryResponse('image/jpeg', 'compressed_photo.jpg'))
+
+    for (const [index, expectedQuality] of [
+      [0, '40'],
+      [1, '70'],
+      [2, '90'],
+    ] as const) {
+      mocks.submitJob.mockClear()
+      const { unmount } = render(<CompressImagePage />)
+      dropImage('photo.jpg')
+
+      const group = await screen.findByRole('group', { name: 'Compression level' })
+      const buttons = within(group).getAllByRole('button')
+      expect(buttons.map((button) => button.textContent)).toEqual([
+        'Max compressionSmallest file',
+        'BalancedRecommended',
+        'Max qualityBest fidelity',
+      ])
+      expect(buttons[1]).toHaveAttribute('aria-pressed', 'true')
+
+      fireEvent.click(buttons[index])
+      expect(buttons[index]).toHaveAttribute('aria-pressed', 'true')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Compress image' }))
+      await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+      expect(mocks.submitJob.mock.calls[0][0]).toBe('/api/v1/image/compress')
+      expect((mocks.submitJob.mock.calls[0][1] as FormData).get('quality')).toBe(expectedQuality)
+      unmount()
+    }
   })
 
   it('wires mode toggles, inputs, selects, and contextual icon buttons on /merge', async () => {

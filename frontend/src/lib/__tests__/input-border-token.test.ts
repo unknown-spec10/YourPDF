@@ -34,6 +34,11 @@ describe('input-border token', () => {
     expect(css).toContain('--color-input-border: var(--input-border)')
   })
 
+  it('declares light and dark color-scheme on :root and .dark', () => {
+    expect(css).toMatch(/:root\s*\{[^}]*color-scheme:\s*light;/)
+    expect(css).toMatch(/\.dark\s*\{[^}]*color-scheme:\s*dark;/)
+  })
+
   it('has no bare placeholder-muted no-op classes in app pages', () => {
     const offenders = collectTsxFiles(join(SRC_DIR, 'app')).filter((file) =>
       readFileSync(file, 'utf8').includes('placeholder-muted'),

@@ -14,6 +14,7 @@
  */
 
 :root {
+  color-scheme: light;
   /* Chrome heights, named once. Four files used to hard-code `4rem`, `6rem`, `13.5rem`
      and `5rem` for the same frame, so a header tweak silently clipped a preview. */
   --navbar-h: 4rem;
@@ -96,6 +97,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --background: #161614;
   --foreground: #f3f0e8;
   --surface: #1f1e1c;

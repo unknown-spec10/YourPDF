@@ -9,9 +9,13 @@ import {
   encodeWorkflowHash,
   loadCustomRecipes,
   makeStep,
+  parseRecipeJson,
   persistCustomRecipes,
+  reorderSteps,
+  serializeRecipeJson,
   stripSecrets,
   validateSteps,
+  workflowBatchConcurrency,
   workflowShareUrl,
   type WorkflowRecipe,
 } from '../workflows'
@@ -130,5 +134,97 @@ describe('workflow sharing and persistence', () => {
     expect(clone.name).toBe(preset.name)
     expect(clone.steps[0].id).not.toBe(preset.steps[0].id)
     expect(preset.steps[0].id).toBe('b1-merge')
+  })
+
+  it('validates watermark color, opacity, rotation, and font_size bounds', () => {
+    const valid = makeStep('watermark')
+    expect(valid.options).toMatchObject({
+      text: 'CONFIDENTIAL',
+      color: 'gray',
+      opacity: 0.3,
+      rotation: 45,
+      font_size: 48,
+      pages: 'all',
+    })
+    expect(validateSteps([valid])).toBeNull()
+    expect(
+      validateSteps([{ ...valid, options: { ...valid.options, rotation: 360 } }]),
+    ).toMatch(/rotation/i)
+    expect(
+      validateSteps([{ ...valid, options: { ...valid.options, font_size: 8 } }]),
+    ).toMatch(/font size/i)
+    expect(
+      validateSteps([{ ...valid, options: { ...valid.options, opacity: 1.5 } }]),
+    ).toMatch(/opacity/i)
+    expect(
+      validateSteps([{ ...valid, options: { ...valid.options, color: '  ' } }]),
+    ).toMatch(/color/i)
+  })
+
+  it('serializes and parses recipe JSON without passwords', () => {
+    const source = recipe([
+      {
+        ...makeStep('watermark'),
+        // Numerics arrive as edited strings; export must normalize them to numbers.
+        options: { text: 'DRAFT', color: 'red', opacity: '0.4', rotation: '30', font_size: '64', pages: '1-3' },
+      },
+      { ...makeStep('protect'), options: { password: 'top-secret' } },
+    ])
+    const json = serializeRecipeJson(source)
+    expect(json).not.toContain('top-secret')
+
+    const parsed = parseRecipeJson(json)
+    expect(parsed.error).toBeNull()
+    expect(parsed.recipe?.name).toBe('My recipe')
+    expect(parsed.recipe?.steps.map((step) => step.tool)).toEqual(['watermark', 'protect'])
+    expect(parsed.recipe?.steps[0].options).toEqual({
+      text: 'DRAFT',
+      color: 'red',
+      opacity: 0.4,
+      rotation: 30,
+      font_size: 64,
+      pages: '1-3',
+    })
+    expect(parsed.recipe?.steps[1].options).toEqual({})
+  })
+
+  it('rejects malformed or invalid workflow JSON with clear errors', () => {
+    expect(parseRecipeJson('{not json').error).toMatch(/Invalid JSON/i)
+    expect(parseRecipeJson('[]').error).toMatch(/expected a recipe object/i)
+    expect(parseRecipeJson(JSON.stringify({ name: 'bad', steps: [] })).error).toMatch(/at least one/i)
+    expect(
+      parseRecipeJson(JSON.stringify({ name: 'bad', steps: [{ tool: 'nope', options: {} }] })).error,
+    ).toMatch(/unknown tool/i)
+    expect(
+      parseRecipeJson(
+        JSON.stringify({
+          name: 'bad-order',
+          steps: [
+            { tool: 'compress', options: { level: 'medium' } },
+            { tool: 'merge', options: {} },
+          ],
+        }),
+      ).error,
+    ).toMatch(/Merge can only be the first/i)
+  })
+
+  it('sets batch concurrency to 1 for every chain (all run in the 1-slot heavy lane)', () => {
+    expect(workflowBatchConcurrency([makeStep('ocr')])).toBe(1)
+    expect(workflowBatchConcurrency([makeStep('watermark'), makeStep('compress')])).toBe(1)
+    expect(workflowBatchConcurrency([makeStep('watermark'), makeStep('rotate')])).toBe(1)
+  })
+
+  it('reorders steps while rejecting invalid Merge or Protect placements', () => {
+    const a = makeStep('watermark')
+    const b = makeStep('rotate')
+    const reordered = reorderSteps([a, b], 0, 1)
+    expect(reordered.error).toBeNull()
+    expect(reordered.steps?.map((s) => s.tool)).toEqual(['rotate', 'watermark'])
+
+    const mergeChain = [makeStep('merge'), makeStep('compress')]
+    expect(reorderSteps(mergeChain, 0, 1).error).toMatch(/Merge can only be the first/i)
+
+    const protectChain = [makeStep('compress'), makeStep('protect')]
+    expect(reorderSteps(protectChain, 1, 0).error).toMatch(/Protect PDF must be the final/i)
   })
 })

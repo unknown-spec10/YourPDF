@@ -238,6 +238,7 @@ def create_watermark_pdf(
 PAGE_NUMBER_POSITIONS = frozenset(
     {"bottom-left", "bottom-center", "bottom-right", "top-left", "top-center", "top-right"}
 )
+PAGE_NUMBER_MODES = frozenset({"single", "facing"})
 PAGE_NUMBER_FONTS = frozenset(
     {"Helvetica", "Helvetica-Bold", "Times-Roman", "Times-Bold", "Courier", "Courier-Bold"}
 )
@@ -250,6 +251,24 @@ PAGE_NUMBER_COLORS = {
 }
 
 
+def resolve_page_number_position(
+    position: str,
+    page_number: int,
+    page_mode: str = "single",
+) -> str:
+    """Return the effective page-number position for a 1-based document page.
+
+    In ``facing`` mode, even document pages mirror ``left`` and ``right`` while
+    ``center`` positions remain unchanged.
+    """
+    if (page_mode or "single").strip().lower() == "facing" and page_number % 2 == 0:
+        if position.endswith("-left"):
+            return f"{position[:-5]}-right"
+        if position.endswith("-right"):
+            return f"{position[:-6]}-left"
+    return position
+
+
 def validate_page_number_options(
     position: str = "bottom-center",
     skip_first: int = 0,
@@ -259,10 +278,16 @@ def validate_page_number_options(
     font_size: int = 10,
     color: str = "gray",
     margin: float = 36.0,
+    page_mode: str = "single",
 ) -> tuple[str, str]:
     """Validate page-number options and return normalized ``(color_key, template)``."""
     if position not in PAGE_NUMBER_POSITIONS:
         raise InvalidRequest("Invalid page number position.")
+    mode_key = (page_mode or "").strip().lower()
+    if mode_key not in PAGE_NUMBER_MODES:
+        raise InvalidRequest(
+            f"Invalid page mode '{page_mode}'. Choose one of: {', '.join(sorted(PAGE_NUMBER_MODES))}."
+        )
     if skip_first < 0:
         raise InvalidRequest("skip_first must be 0 or greater.")
     if start_number < 1 or start_number > 1_000_000:
@@ -1082,9 +1107,12 @@ def add_page_numbers_task(
     color: str = "gray",
     margin: float = 36.0,
     original_filename: str | None = None,
+    page_mode: str = "single",
 ) -> FileArtifact:
     """Stamp configurable page numbers onto selected PDF pages and return a FileArtifact."""
-    logger.info(f"Starting page numbering task for {file_path}. Position: {position}")
+    logger.info(
+        f"Starting page numbering task for {file_path}. Position: {position}, mode: {page_mode}"
+    )
 
     color_key, template = validate_page_number_options(
         position=position,
@@ -1095,6 +1123,7 @@ def add_page_numbers_task(
         font_size=font_size,
         color=color,
         margin=margin,
+        page_mode=page_mode,
     )
 
     file_path = resolve_path(file_path)
@@ -1149,13 +1178,14 @@ def add_page_numbers_task(
             _, disp_w, disp_h = _display_size(page)
             c.setPageSize((disp_w, disp_h))
             if idx in number_by_index:
+                effective_position = resolve_page_number_position(position, idx + 1, page_mode)
                 _draw_page_number(
                     c,
                     disp_w,
                     disp_h,
                     number_by_index[idx],
                     numbered_total,
-                    position,
+                    effective_position,
                     format_template=template,
                     font_name=font_name,
                     font_size=font_size,

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ImageSourcePreview from '../ImageSourcePreview'
 import { IMAGE_PREVIEW_PANE_CLASS } from '../PreviewPane'
@@ -101,5 +101,32 @@ describe('ImageSourcePreview', () => {
     const region = screen.getByRole('region', { name: 'Source image preview' })
     const img = screen.getByAltText('Source image preview')
     expect(img.parentElement).toBe(region)
+  })
+
+  it('calls onDimensionsLoad with naturalWidth and naturalHeight when both are positive', () => {
+    const file = new File(['image-bytes'], 'photo.png', { type: 'image/png' })
+    const onDimensionsLoad = vi.fn()
+    render(<ImageSourcePreview file={file} onDimensionsLoad={onDimensionsLoad} />)
+
+    const img = screen.getByAltText('Source image preview') as HTMLImageElement
+    Object.defineProperty(img, 'naturalWidth', { configurable: true, value: 1200 })
+    Object.defineProperty(img, 'naturalHeight', { configurable: true, value: 800 })
+    fireEvent.load(img)
+
+    expect(onDimensionsLoad).toHaveBeenCalledTimes(1)
+    expect(onDimensionsLoad).toHaveBeenCalledWith({ width: 1200, height: 800 })
+  })
+
+  it('does not call onDimensionsLoad when natural dimensions are zero', () => {
+    const file = new File(['image-bytes'], 'photo.png', { type: 'image/png' })
+    const onDimensionsLoad = vi.fn()
+    render(<ImageSourcePreview file={file} onDimensionsLoad={onDimensionsLoad} />)
+
+    const img = screen.getByAltText('Source image preview') as HTMLImageElement
+    Object.defineProperty(img, 'naturalWidth', { configurable: true, value: 0 })
+    Object.defineProperty(img, 'naturalHeight', { configurable: true, value: 0 })
+    fireEvent.load(img)
+
+    expect(onDimensionsLoad).not.toHaveBeenCalled()
   })
 })

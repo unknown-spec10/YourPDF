@@ -201,7 +201,8 @@ export function repeatFieldOnPages(
   spec: string,
   numPages: number | null,
 ): RepeatResult {
-  const parsed = parsePageSpec(spec, numPages ?? undefined)
+  // Client-only expansion (never sent to a backend parser): keep accepting `-3` as before.
+  const parsed = parsePageSpec(spec, numPages ?? undefined, { allowOpenStart: true })
   if (!parsed.valid) {
     return {
       fields,

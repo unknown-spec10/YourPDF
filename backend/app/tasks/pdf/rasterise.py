@@ -55,6 +55,7 @@ def rasterise_pdf_to_images(
     archive_prefix: str = "images",
     entry_prefix: str = "page",
     chunk_size: int = DEFAULT_RASTER_CHUNK_SIZE,
+    quality: int = 85,
 ) -> FileArtifact:
     """Rasterize selected pages of a PDF in bounded chunks; return single image or ZIP artifact.
 
@@ -102,8 +103,14 @@ def rasterise_pdf_to_images(
             else:
                 runs.append([idx])
 
-        ext = img_format.lower()
-        fmt = img_format.upper()
+        raw_ext = img_format.strip().lower()
+        ext = "jpg" if raw_ext in {"jpg", "jpeg"} else raw_ext
+        fmt = "JPEG" if ext == "jpg" else ext.upper()
+        save_kwargs: dict[str, object] = {}
+        if fmt == "JPEG":
+            save_kwargs = {"quality": quality, "optimize": True}
+        elif fmt == "WEBP":
+            save_kwargs = {"quality": quality}
         deadline = time.monotonic() + SUBPROCESS_TIMEOUT
         single = len(selected) == 1
         if single:
@@ -154,14 +161,14 @@ def rasterise_pdf_to_images(
                                 if page_index not in chunk_set:
                                     continue
                                 if single:
-                                    img.save(output_path, format=fmt)
+                                    img.save(output_path, format=fmt, **save_kwargs)
                                 else:
                                     img_name = f"{entry_prefix}_{page_index + 1}.{ext}"
                                     temp_img_path = os.path.join(
                                         tmp_dir, f"tmpimg_{uuid.uuid4()}_{page_index}.{ext}"
                                     )
                                     try:
-                                        img.save(temp_img_path, format=fmt)
+                                        img.save(temp_img_path, format=fmt, **save_kwargs)
                                         zipf.write(temp_img_path, img_name)
                                     finally:
                                         if os.path.exists(temp_img_path):
@@ -202,6 +209,7 @@ def pdf_to_images_task(
     dpi: int,
     original_filename: str | None = None,
     pages: str = "all",
+    quality: int = 85,
 ) -> FileArtifact:
     """Rasterize PDF pages; single page returns an image, otherwise a ZIP.
 
@@ -233,6 +241,7 @@ def pdf_to_images_task(
             single_prefix="image",
             archive_prefix="images",
             entry_prefix="page",
+            quality=quality,
         )
     except DomainError:
         raise

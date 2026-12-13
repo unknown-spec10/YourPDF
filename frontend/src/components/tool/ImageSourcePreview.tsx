@@ -12,6 +12,7 @@ export interface ImageSourcePreviewProps {
   imgStyle?: CSSProperties
   imgClassName?: string
   overlay?: ReactNode
+  onDimensionsLoad?: (dims: { width: number; height: number }) => void
 }
 
 const CANONICAL_IMG_CLASS =
@@ -31,13 +32,25 @@ export function ImageSourcePreview({
   imgStyle,
   imgClassName,
   overlay,
+  onDimensionsLoad,
 }: ImageSourcePreviewProps) {
   const imgSrc = useObjectUrl(file)
   const mergedImgClassName = [CANONICAL_IMG_CLASS, imgClassName].filter(Boolean).join(' ')
 
   const imageElement = imgSrc ? (
     // eslint-disable-next-line @next/next/no-img-element
-    <img src={imgSrc} alt={alt} style={imgStyle} className={mergedImgClassName} />
+    <img
+      src={imgSrc}
+      alt={alt}
+      style={imgStyle}
+      className={mergedImgClassName}
+      onLoad={(e) => {
+        const { naturalWidth, naturalHeight } = e.currentTarget
+        if (naturalWidth > 0 && naturalHeight > 0) {
+          onDimensionsLoad?.({ width: naturalWidth, height: naturalHeight })
+        }
+      }}
+    />
   ) : null
 
   return (
@@ -50,7 +63,12 @@ export function ImageSourcePreview({
         overlay != null && overlay !== false ? (
           <div className="relative inline-block max-w-full min-w-0">
             {imageElement}
-            {overlay}
+            <div
+              className="pointer-events-none absolute inset-0 overflow-hidden"
+              style={{ containerType: 'inline-size' }}
+            >
+              {overlay}
+            </div>
           </div>
         ) : (
           imageElement

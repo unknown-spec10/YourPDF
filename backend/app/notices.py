@@ -12,7 +12,7 @@ Before this, the same header was authored in a task, in the router and in a mapp
 
 from __future__ import annotations
 
-from app.limits import MAX_PII_MATCHES
+from app.limits import MAX_EXTRACTED_BYTES, MAX_EXTRACTED_IMAGES, MAX_PII_MATCHES
 
 NOTICE_HEADER = "X-Job-Notice"
 CODE_HEADER = "X-Job-Code"
@@ -20,6 +20,7 @@ CODE_HEADER = "X-Job-Code"
 # Compress ---------------------------------------------------------------------------------
 ALREADY_OPTIMIZED = "ALREADY_OPTIMIZED"
 IMAGE_ALREADY_OPTIMIZED = "IMAGE_ALREADY_OPTIMIZED"
+IMAGE_ALREADY_SMALLER = "IMAGE_ALREADY_SMALLER"
 TARGET_ALREADY_MET = "TARGET_ALREADY_MET"
 TARGET_NOT_REACHED = "TARGET_NOT_REACHED"
 
@@ -38,9 +39,14 @@ OCR_APPLIED = "OCR_APPLIED"
 SIGNATURES_INVALIDATED = "SIGNATURES_INVALIDATED"
 CLEANUP_SKIPPED = "CLEANUP_SKIPPED"
 
+# Image extraction -------------------------------------------------------------------------
+IMAGES_TRUNCATED = "IMAGES_TRUNCATED"
+IMAGES_SIZE_TRUNCATED = "IMAGES_SIZE_TRUNCATED"
+
 _MESSAGES: dict[str, str] = {
     ALREADY_OPTIMIZED: "This PDF is already optimized; original file returned.",
     IMAGE_ALREADY_OPTIMIZED: "This image is already optimized at this level; the original file was returned.",
+    IMAGE_ALREADY_SMALLER: "This image is already smaller than the target dimensions; the original file was returned.",
     TARGET_ALREADY_MET: "The file is already at or below the target size; original returned.",
     TARGET_NOT_REACHED: "The target size could not be reached; the closest result is returned.",
     COMPARE_TIMED_OUT: "Comparison stopped early; showing partial results.",
@@ -50,6 +56,11 @@ _MESSAGES: dict[str, str] = {
     OCR_APPLIED: "This PDF had no text layer, so it was OCR'd automatically.",
     SIGNATURES_INVALIDATED: "This PDF was digitally signed. Rewriting it invalidated the signature - keep the original if you need the signed version.",
     CLEANUP_SKIPPED: "Scan cleanup was skipped because the document was too large or took too long. OCR ran on the original pages.",
+    IMAGES_TRUNCATED: f"Only the first {MAX_EXTRACTED_IMAGES} embedded images were extracted.",
+    IMAGES_SIZE_TRUNCATED: (
+        f"Extraction stopped at the {MAX_EXTRACTED_BYTES // (1024 * 1024)} MB "
+        "embedded-image size limit; only the first images were extracted."
+    ),
 }
 
 

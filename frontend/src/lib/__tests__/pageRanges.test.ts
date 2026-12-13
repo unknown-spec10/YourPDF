@@ -25,8 +25,14 @@ describe('parsePageSpec', () => {
   it('expands closed and open-ended ranges', () => {
     expect(parsePageSpec('2-4', 5).pages).toEqual([2, 3, 4])
     expect(parsePageSpec('3-', 5).pages).toEqual([3, 4, 5])
-    expect(parsePageSpec('-2', 5).pages).toEqual([1, 2])
     expect(parsePageSpec('1-2, 4', 5).pages).toEqual([1, 2, 4])
+  })
+
+  it('takes an open start only where the endpoint does', () => {
+    // `parse_page_selection` (split's pages tab, organize) rejects `-2`; merge, watermark and
+    // page numbers accept it. The preview must match the request it will send.
+    expect(parsePageSpec('-2', 5).valid).toBe(false)
+    expect(parsePageSpec('-2', 5, { allowOpenStart: true }).pages).toEqual([1, 2])
   })
 
   it('reports "unknown" rather than "invalid" while the count loads', () => {
@@ -43,7 +49,8 @@ describe('parsePageSpec', () => {
     ['4-2', /exceeds end/],
     ['1-9', /out of range/],
     ['1--2', /Could not parse range/],
-    ['-', /Could not parse range/],
+    ['-', /Could not parse/],
+    ['-2', /Could not parse/],
     ['abc', /Could not parse/],
     // Python-style integers are accepted by the backend's old bare int() but not by this
     // parser any more; keep both layers strict and in sync.
@@ -58,5 +65,33 @@ describe('parsePageSpec', () => {
     expect(result.valid).toBe(false)
     expect(result.pages).toEqual([])
     expect(result.error).toMatch(message)
+  })
+
+  it('supports descending ranges only when allowDescending is true', () => {
+    expect(parsePageSpec('10-1', 10)).toEqual({
+      pages: [],
+      valid: false,
+      error: "Start page exceeds end page in '10-1'.",
+    })
+
+    expect(parsePageSpec('10-1', 10, { allowDescending: true })).toEqual({
+      pages: [10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
+      valid: true,
+      error: null,
+    })
+
+    expect(parsePageSpec('5-3, 1, 2-3', 5, { allowDescending: true })).toEqual({
+      pages: [5, 4, 3, 1, 2, 3],
+      valid: true,
+      error: null,
+    })
+
+    const outOfRange = parsePageSpec('12-1', 10, { allowDescending: true })
+    expect(outOfRange.valid).toBe(false)
+    expect(outOfRange.error).toMatch(/out of range/)
+
+    const openOutOfRange = parsePageSpec('9-', 5, { allowDescending: true })
+    expect(openOutOfRange.valid).toBe(false)
+    expect(openOutOfRange.error).toMatch(/out of range/)
   })
 })

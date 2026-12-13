@@ -4,14 +4,19 @@ import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
 import {
+  ArrowLeftRight,
   ArrowRight,
   ChevronDown,
   ChevronUp,
+  Copy,
   FilePlus2,
   LayoutGrid,
   ListFilter,
   Plus,
+  Redo2,
   RotateCcw,
+  RotateCw,
+  Trash2,
   Undo2,
 } from 'lucide-react'
 import FilePickerButton from '@/components/FilePickerButton'
@@ -44,10 +49,36 @@ import {
 import { parsePageSpec } from '@/lib/pageRanges'
 
 const MAX_OUTPUT_PAGES = 3000
+const MAX_HISTORY = 30
 /** Tiles mounted per load-more batch (ported from #53): at the 300-page source
  * cap (or 3000 via duplication) rendering every tile up front means thousands
  * of DOM articles/buttons/tab stops; canvases lazy-load but DOM cost does not. */
 const TILE_BATCH_STEP = 24
+
+interface HistoryState {
+  past: OrganizerItem[][]
+  present: OrganizerItem[]
+  future: OrganizerItem[][]
+}
+
+const INITIAL_HISTORY: HistoryState = {
+  past: [],
+  present: [],
+  future: [],
+}
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.closest('dialog[open]')) return true
+  if (target.isContentEditable || target.closest('[contenteditable="true"]')) return true
+  const tag = target.tagName
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true
+  if (tag === 'INPUT') {
+    const input = target as HTMLInputElement
+    return input.type !== 'checkbox' && input.type !== 'radio'
+  }
+  return false
+}
 
 type OrganizePlanEntry =
   | { file: number; page: number; rotation: QuarterTurn }
@@ -67,8 +98,9 @@ interface ZoomTarget {
 
 export default function OrganizePage() {
   const [sources, setSources] = useState<SourcePdf[]>([])
-  const [items, setItems] = useState<OrganizerItem[]>([])
-  const [undoStack, setUndoStack] = useState<OrganizerItem[][]>([])
+  const [history, setHistory] = useState<HistoryState>(INITIAL_HISTORY)
+  const [selectedUids, setSelectedUids] = useState<Set<string>>(() => new Set())
+  const [lastSelectedUid, setLastSelectedUid] = useState<string | null>(null)
   const [dragIndex, setDragIndex] = useState<number | null>(null)
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null)
   const [showRangeBar, setShowRangeBar] = useState(false)
@@ -79,6 +111,39 @@ export default function OrganizePage() {
   const [visibleCount, setVisibleCount] = useState(TILE_BATCH_STEP)
   const [zoomTarget, setZoomTarget] = useState<ZoomTarget | null>(null)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
+
+  const items = history.present
+  const undoStack = history.past
+  const redoStack = history.future
+
+  const itemUidSet = useMemo(() => new Set(items.map((item) => item.uid)), [items])
+  const activeSelectedUids = useMemo(() => {
+    if (selectedUids.size === 0) return selectedUids
+    const next = new Set<string>()
+    for (const uid of selectedUids) {
+      if (itemUidSet.has(uid)) next.add(uid)
+    }
+    return next.size === selectedUids.size ? selectedUids : next
+  }, [selectedUids, itemUidSet])
+  const selectedCount = activeSelectedUids.size
+
+  // Prune stale UIDs from selection state whenever items change (delete, reset, undo, redo).
+  useEffect(() => {
+    setSelectedUids((prev) => {
+      if (prev.size === 0) return prev
+      let changed = false
+      const next = new Set<string>()
+      for (const uid of prev) {
+        if (itemUidSet.has(uid)) {
+          next.add(uid)
+        } else {
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+    setLastSelectedUid((prev) => (prev && !itemUidSet.has(prev) ? null : prev))
+  }, [itemUidSet])
 
   const fileCounterRef = useRef(0)
   const tileCounterRef = useRef(0)
@@ -127,7 +192,13 @@ export default function OrganizePage() {
       }
     }
     if (additions.length > 0) {
-      setItems((previous) => [...previous, ...additions])
+      // Hydration is a new timeline branch, like commitItems: keeping `future` would let Redo
+      // restore the pre-addition snapshot and silently drop the just-added file's pages.
+      setHistory((previous) => ({
+        ...previous,
+        present: [...previous.present, ...additions],
+        future: [],
+      }))
     }
   }, [sources, docCache, nextUid])
 
@@ -141,11 +212,14 @@ export default function OrganizePage() {
   }, [sources, rangeTargetFileId])
 
   const commitItems = useCallback((updater: (previous: OrganizerItem[]) => OrganizerItem[]) => {
-    setItems((previous) => {
-      const next = updater(previous)
-      if (next === previous) return previous
-      setUndoStack((stack) => [...stack.slice(-29), previous])
-      return next
+    setHistory((previous) => {
+      const next = updater(previous.present)
+      if (next === previous.present) return previous
+      return {
+        past: [...previous.past.slice(-(MAX_HISTORY - 1)), previous.present],
+        present: next,
+        future: [],
+      }
     })
   }, [])
 
@@ -184,8 +258,9 @@ export default function OrganizePage() {
 
   const handleResetAll = useCallback(() => {
     setSources([])
-    setItems([])
-    setUndoStack([])
+    setHistory(INITIAL_HISTORY)
+    setSelectedUids(new Set())
+    setLastSelectedUid(null)
     setDragIndex(null)
     setDragOverIndex(null)
     setShowRangeBar(false)
@@ -212,17 +287,259 @@ export default function OrganizePage() {
         })
       }
     }
+    setSelectedUids(new Set())
+    setLastSelectedUid(null)
     commitItems(() => baseline)
   }, [sources, docCache, nextUid, commitItems])
 
   const handleUndo = useCallback(() => {
-    setUndoStack((stack) => {
-      if (stack.length === 0) return stack
-      const previous = stack[stack.length - 1]
-      setItems(previous)
-      return stack.slice(0, -1)
+    setHistory((previous) => {
+      if (previous.past.length === 0) return previous
+      const restored = previous.past[previous.past.length - 1]
+      return {
+        past: previous.past.slice(0, -1),
+        present: restored,
+        future: [...previous.future.slice(-(MAX_HISTORY - 1)), previous.present],
+      }
     })
   }, [])
+
+  const handleRedo = useCallback(() => {
+    setHistory((previous) => {
+      if (previous.future.length === 0) return previous
+      const restored = previous.future[previous.future.length - 1]
+      return {
+        past: [...previous.past.slice(-(MAX_HISTORY - 1)), previous.present],
+        present: restored,
+        future: previous.future.slice(0, -1),
+      }
+    })
+  }, [])
+
+  const handleToggleSelect = useCallback(
+    (uid: string, shiftKey: boolean) => {
+      if (shiftKey && lastSelectedUid) {
+        const anchorIndex = items.findIndex((item) => item.uid === lastSelectedUid)
+        const targetIndex = items.findIndex((item) => item.uid === uid)
+        if (anchorIndex !== -1 && targetIndex !== -1) {
+          const start = Math.min(anchorIndex, targetIndex)
+          const end = Math.max(anchorIndex, targetIndex)
+          setSelectedUids((previous) => {
+            const next = new Set(previous)
+            for (let idx = start; idx <= end; idx += 1) {
+              next.add(items[idx].uid)
+            }
+            return next
+          })
+          setLastSelectedUid(uid)
+          return
+        }
+      }
+      setSelectedUids((previous) => {
+        const next = new Set(previous)
+        if (next.has(uid)) {
+          next.delete(uid)
+        } else {
+          next.add(uid)
+        }
+        return next
+      })
+      setLastSelectedUid(uid)
+    },
+    [items, lastSelectedUid],
+  )
+
+  const handleSelectAll = useCallback(() => {
+    setSelectedUids(new Set(items.map((item) => item.uid)))
+    setLastSelectedUid(items.length > 0 ? items[items.length - 1].uid : null)
+  }, [items])
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedUids(new Set())
+    setLastSelectedUid(null)
+  }, [])
+
+  const handleSelectOdd = useCallback(() => {
+    const oddUids = items.filter((_, idx) => idx % 2 === 0).map((item) => item.uid)
+    setSelectedUids(new Set(oddUids))
+    setLastSelectedUid(oddUids.length > 0 ? oddUids[oddUids.length - 1] : null)
+  }, [items])
+
+  const handleSelectEven = useCallback(() => {
+    const evenUids = items.filter((_, idx) => idx % 2 === 1).map((item) => item.uid)
+    setSelectedUids(new Set(evenUids))
+    setLastSelectedUid(evenUids.length > 0 ? evenUids[evenUids.length - 1] : null)
+  }, [items])
+
+  const handleInvertSelection = useCallback(() => {
+    setSelectedUids((previous) => {
+      const next = new Set<string>()
+      for (const item of items) {
+        if (!previous.has(item.uid)) next.add(item.uid)
+      }
+      return next
+    })
+    setLastSelectedUid(null)
+  }, [items])
+
+  const handleBulkRotate = useCallback(
+    (delta: 90 | -90) => {
+      if (activeSelectedUids.size === 0) return
+      const selected = new Set(activeSelectedUids)
+      commitItems((previous) => {
+        let changed = false
+        const next = previous.map((item) => {
+          if (!selected.has(item.uid)) return item
+          changed = true
+          return { ...item, rotation: rotateTurn(item.rotation, delta) }
+        })
+        return changed ? next : previous
+      })
+    },
+    [activeSelectedUids, commitItems],
+  )
+
+  const handleBulkDuplicate = useCallback(() => {
+    if (activeSelectedUids.size === 0) return
+    const selected = new Set(activeSelectedUids)
+    commitItems((previous) => {
+      const next: OrganizerItem[] = []
+      let changed = false
+      for (const item of previous) {
+        next.push(item)
+        if (selected.has(item.uid)) {
+          changed = true
+          next.push({ ...item, uid: nextUid() })
+        }
+      }
+      return changed ? next : previous
+    })
+  }, [activeSelectedUids, commitItems, nextUid])
+
+  const handleBulkInsertBlankAfter = useCallback(() => {
+    if (activeSelectedUids.size === 0) return
+    const selected = new Set(activeSelectedUids)
+    commitItems((previous) => {
+      const next: OrganizerItem[] = []
+      let changed = false
+      for (const item of previous) {
+        next.push(item)
+        if (selected.has(item.uid)) {
+          changed = true
+          next.push({ uid: nextUid(), kind: 'blank', rotation: 0 })
+        }
+      }
+      return changed ? next : previous
+    })
+  }, [activeSelectedUids, commitItems, nextUid])
+
+  const handleReverseSelected = useCallback(() => {
+    if (activeSelectedUids.size < 2) return
+    const selected = new Set(activeSelectedUids)
+    commitItems((previous) => {
+      const indices: number[] = []
+      for (let i = 0; i < previous.length; i += 1) {
+        if (selected.has(previous[i].uid)) indices.push(i)
+      }
+      if (indices.length < 2) return previous
+      const next = [...previous]
+      for (let i = 0; i < indices.length; i += 1) {
+        next[indices[i]] = previous[indices[indices.length - 1 - i]]
+      }
+      return next
+    })
+  }, [activeSelectedUids, commitItems])
+
+  const handleReverseOrder = useCallback(() => {
+    if (activeSelectedUids.size >= 2) {
+      handleReverseSelected()
+      return
+    }
+    commitItems((previous) => {
+      if (previous.length < 2) return previous
+      return [...previous].reverse()
+    })
+  }, [activeSelectedUids.size, handleReverseSelected, commitItems])
+
+  const handleDeleteSelected = useCallback(() => {
+    if (activeSelectedUids.size === 0) return
+    const selected = new Set(activeSelectedUids)
+    commitItems((previous) => {
+      const next = previous.filter((item) => !selected.has(item.uid))
+      return next.length === previous.length ? previous : next
+    })
+    setSelectedUids(new Set())
+    setLastSelectedUid(null)
+  }, [activeSelectedUids, commitItems])
+
+  // Keyboard shortcuts: Undo, Redo, Select all, Delete selected, Clear selection.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (zoomTarget !== null || isPreviewOpen || job.isDone || job.isSubmitting) return
+      if (isEditableKeyboardTarget(event.target) || isEditableKeyboardTarget(document.activeElement)) {
+        return
+      }
+      if (event.altKey) return
+
+      const mod = event.ctrlKey || event.metaKey
+      const key = event.key.toLowerCase()
+
+      if (mod && key === 'z') {
+        event.preventDefault()
+        if (event.shiftKey) {
+          handleRedo()
+        } else {
+          handleUndo()
+        }
+        return
+      }
+
+      if (mod && !event.shiftKey && key === 'y') {
+        event.preventDefault()
+        handleRedo()
+        return
+      }
+
+      if (mod && !event.shiftKey && key === 'a') {
+        if (items.length > 0) {
+          event.preventDefault()
+          handleSelectAll()
+        }
+        return
+      }
+
+      // Delete only: Backspace with a tile focused is too easy an accidental page loss.
+      if (!mod && event.key === 'Delete') {
+        if (selectedCount > 0) {
+          event.preventDefault()
+          handleDeleteSelected()
+        }
+        return
+      }
+
+      if (!mod && event.key === 'Escape') {
+        if (selectedCount > 0) {
+          event.preventDefault()
+          handleClearSelection()
+        }
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    zoomTarget,
+    isPreviewOpen,
+    job.isDone,
+    job.isSubmitting,
+    items.length,
+    selectedCount,
+    handleUndo,
+    handleRedo,
+    handleSelectAll,
+    handleDeleteSelected,
+    handleClearSelection,
+  ])
 
   const handleAddBlankPage = useCallback(() => {
     commitItems((previous) => [
@@ -371,7 +688,10 @@ export default function OrganizePage() {
   const targetTotalPages =
     targetDoc && !targetDoc.loading && targetDoc.pageCount > 0 ? targetDoc.pageCount : undefined
   const parsedRange = useMemo(
-    () => (rangeInput.trim() ? parsePageSpec(rangeInput, targetTotalPages) : null),
+    () =>
+      rangeInput.trim()
+        ? parsePageSpec(rangeInput, targetTotalPages, { allowDescending: true })
+        : null,
     [rangeInput, targetTotalPages],
   )
 
@@ -518,10 +838,34 @@ export default function OrganizePage() {
             type="button"
             onClick={handleUndo}
             disabled={undoStack.length === 0}
+            title="Undo (Ctrl+Z)"
             className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Undo</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={redoStack.length === 0}
+            title="Redo (Ctrl+Shift+Z)"
+            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Redo</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleReverseOrder}
+            disabled={items.length < 2}
+            aria-label="Reverse order"
+            title={selectedCount >= 2 ? 'Reverse selected pages' : 'Reverse all pages'}
+            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Reverse</span>
           </button>
 
           <button
@@ -561,6 +905,158 @@ export default function OrganizePage() {
         </button>
       </section>
 
+      {/* Selection Presets (when 0 tiles selected) or Contextual Bulk Action Bar (when 1+ tiles selected) */}
+      {items.length > 0 && selectedCount === 0 && (
+        <div
+          aria-label="Selection presets"
+          className="flex flex-wrap items-center gap-1.5 px-1 text-xs text-muted"
+        >
+          <span className="mr-1 font-medium">Select:</span>
+          <button
+            type="button"
+            onClick={handleSelectAll}
+            className="cursor-pointer rounded-md px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+          >
+            All
+          </button>
+          <button
+            type="button"
+            onClick={handleSelectOdd}
+            className="cursor-pointer rounded-md px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+          >
+            Odd
+          </button>
+          <button
+            type="button"
+            onClick={handleSelectEven}
+            disabled={items.length < 2}
+            className="cursor-pointer rounded-md px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Even
+          </button>
+          <button
+            type="button"
+            onClick={handleInvertSelection}
+            className="cursor-pointer rounded-md px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+          >
+            Invert
+          </button>
+        </div>
+      )}
+
+      {selectedCount > 0 && (
+        <section
+          aria-label="Bulk page actions"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-accent/45 bg-surface px-3.5 py-2 shadow-sm"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              data-testid="selection-count-badge"
+              className="rounded-full border border-accent/40 bg-accent-subtle px-2.5 py-0.5 text-xs font-semibold tabular-nums text-accent-text"
+            >
+              {selectedCount} selected
+            </span>
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={handleSelectAll}
+                className="cursor-pointer rounded-lg px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+              >
+                All
+              </button>
+              <button
+                type="button"
+                onClick={handleSelectOdd}
+                className="cursor-pointer rounded-lg px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+              >
+                Odd
+              </button>
+              <button
+                type="button"
+                onClick={handleSelectEven}
+                disabled={items.length < 2}
+                className="cursor-pointer rounded-lg px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Even
+              </button>
+              <button
+                type="button"
+                onClick={handleInvertSelection}
+                className="cursor-pointer rounded-lg px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+              >
+                Invert
+              </button>
+              <button
+                type="button"
+                onClick={handleClearSelection}
+                aria-label="Clear selection"
+                className="cursor-pointer rounded-lg px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleBulkRotate(-90)}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-background"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Rotate left</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBulkRotate(90)}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-background"
+            >
+              <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Rotate right</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleBulkDuplicate}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-background"
+            >
+              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Duplicate</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleBulkInsertBlankAfter}
+              aria-label="Insert blank after selected"
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-background"
+            >
+              <span>+ Blank after</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleReverseSelected}
+              disabled={selectedCount < 2}
+              aria-label="Reverse selected"
+              title={
+                selectedCount < 2
+                  ? 'Select at least 2 pages to reverse'
+                  : 'Reverse order of selected pages'
+              }
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-border bg-surface-2 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-background disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <span>Reverse</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteSelected}
+              aria-label="Delete selected"
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-danger/35 bg-danger-subtle px-2.5 text-xs font-medium text-danger transition-colors hover:bg-danger/20"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Delete</span>
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Collapsible Range Spec Bar */}
       {showRangeBar && (
         <section
@@ -598,7 +1094,7 @@ export default function OrganizePage() {
                   handleApplyRange()
                 }
               }}
-              placeholder="Enter page range (e.g. 1-10, 15-20 or all)"
+              placeholder="Enter page range (e.g. 1-10, 10-1, 15-20 or all)"
               className="h-9 flex-1 rounded-lg border border-input-border bg-background px-3 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
             />
             <button
@@ -674,8 +1170,10 @@ export default function OrganizePage() {
                     doc={doc}
                     fileIndex={fileIndex}
                     fileLabel={source?.label ?? 'Document'}
+                    isSelected={activeSelectedUids.has(item.uid)}
                     isDragging={dragIndex === index}
                     isDragTarget={dragOverIndex === index && dragIndex !== index}
+                    onToggleSelect={handleToggleSelect}
                     onDragStart={handleDragStart}
                     onDragOver={handleDragOver}
                     onDrop={handleDrop}
@@ -806,6 +1304,7 @@ export default function OrganizePage() {
         onFilesAccepted={handleFilesAccepted}
         onReset={handleResetAll}
         onRetry={job.reset}
+        escapeClears={selectedCount === 0}
         fileMeta={items.length > 0 ? `${formatPages(items.length)} in output` : undefined}
         job={job}
         onSubmit={handleSubmit}

@@ -301,6 +301,15 @@ WORKER_BOUNDARIES = [
         [r"^\s*(from|import)\s+(pymupdf|fitz)\b", r"markdown\.engine", r"markdown import engine"],
     ),
     (
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/extract_images/task.py",
+        [
+            r"^\s*(from|import)\s+(pymupdf|fitz)\b",
+            r"extract_images\.engine",
+            r"extract_images import engine",
+        ],
+    ),
+    (
         # OCR scan cleanup: the parent task spawns the enhancement worker and must not load the
         # PyMuPDF/OpenCV engine itself.
         "backend/app/routers/pdf.py",

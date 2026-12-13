@@ -1666,3 +1666,214 @@ def test_heavy_staging_cleanup_on_disconnect_oversized_stalled_and_queue_timeout
         assert wrapped._heavy_ingress == 0
 
     asyncio.run(scenario())
+
+
+def test_heavy_staging_total_deadline_bounds_trickling_uploads(tmp_path, monkeypatch):
+    """Chunks arriving inside the per-chunk timeout still fail at the overall staging deadline."""
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+
+    async def scenario() -> None:
+        handler_calls = 0
+
+        async def heavy(request):
+            nonlocal handler_calls
+            handler_calls += 1
+            return PlainTextResponse("ok")
+
+        inner = Starlette(routes=[Route("/api/v1/pdf-to-docx", heavy, methods=["POST"])])
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=1,
+            heavy_upload_chunk_timeout_sec=5.0,
+            heavy_upload_total_timeout_sec=0.25,
+            heavy_max_body_bytes=8192,
+            heavy_spool_max_size=128,
+        )
+
+        async def trickle_receive():
+            await asyncio.sleep(0.08)
+            return {"type": "http.request", "body": b"T" * 256, "more_body": True}
+
+        status: int | None = None
+
+        async def send(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = int(message["status"])
+
+        scope = _http_scope("/api/v1/pdf-to-docx", "POST")
+        scope["headers"] = [(b"transfer-encoding", b"chunked")]
+        await wrapped(scope, trickle_receive, send)
+
+        assert status == 408
+        assert handler_calls == 0
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._heavy_gate.active == 0
+        assert wrapped._heavy_ingress == 0
+
+    asyncio.run(scenario())
+
+
+def test_heavy_staging_cancellation_releases_ingress_and_spool(tmp_path, monkeypatch):
+    """Cancelling the outer ASGI task mid-staging closes the spool and frees the ingress slot."""
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+
+    async def scenario() -> None:
+        async def heavy(request):
+            return PlainTextResponse("ok")
+
+        inner = Starlette(routes=[Route("/api/v1/pdf-to-docx", heavy, methods=["POST"])])
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=1,
+            heavy_upload_chunk_timeout_sec=30.0,
+            heavy_upload_total_timeout_sec=30.0,
+            heavy_max_body_bytes=8192,
+            heavy_spool_max_size=128,
+        )
+
+        step = 0
+
+        async def hanging_receive():
+            nonlocal step
+            if step == 0:
+                step = 1
+                return {"type": "http.request", "body": b"H" * 1024, "more_body": True}
+            await asyncio.sleep(30)
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            pass
+
+        scope = _http_scope("/api/v1/pdf-to-docx", "POST")
+        scope["headers"] = [(b"transfer-encoding", b"chunked")]
+        task = asyncio.create_task(wrapped(scope, hanging_receive, send))
+        await asyncio.sleep(0.15)
+        assert wrapped._heavy_ingress == 1
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._heavy_gate.active == 0
+        assert wrapped._heavy_ingress == 0
+
+    asyncio.run(scenario())
+
+
+def test_heavy_staging_empty_chunked_body_replays_as_empty(tmp_path, monkeypatch):
+    """A zero-byte staged body replays as one empty http.request (EOF on first read)."""
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+
+    async def scenario() -> None:
+        seen: list[bytes] = []
+
+        async def heavy(request):
+            seen.append(await request.body())
+            return PlainTextResponse("ok")
+
+        inner = Starlette(routes=[Route("/api/v1/pdf-to-docx", heavy, methods=["POST"])])
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=1,
+            heavy_max_body_bytes=8192,
+            heavy_spool_max_size=128,
+        )
+
+        async def empty_receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        status: int | None = None
+
+        async def send(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = int(message["status"])
+
+        scope = _http_scope("/api/v1/pdf-to-docx", "POST")
+        scope["headers"] = [(b"transfer-encoding", b"chunked")]
+        await wrapped(scope, empty_receive, send)
+
+        assert status == 200
+        assert seen == [b""]
+        assert wrapped._heavy_ingress == 0
+
+    asyncio.run(scenario())
+
+
+def test_light_lane_completes_while_heavy_ingress_slots_are_staging(tmp_path, monkeypatch):
+    """Staging holds heavy ingress only; light-lane requests are never blocked by it."""
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+
+    async def scenario() -> None:
+        async def heavy(request):
+            return PlainTextResponse("heavy")
+
+        async def light(request):
+            return PlainTextResponse("light")
+
+        inner = Starlette(
+            routes=[
+                Route("/api/v1/pdf-to-docx", heavy, methods=["POST"]),
+                Route("/api/v1/rotate", light, methods=["POST"]),
+            ]
+        )
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=1,
+            heavy_upload_chunk_timeout_sec=30.0,
+            heavy_upload_total_timeout_sec=30.0,
+            heavy_spool_max_size=128,
+        )
+
+        def hanging_receive():
+            state = {"step": 0}
+
+            async def receive():
+                if state["step"] == 0:
+                    state["step"] = 1
+                    return {"type": "http.request", "body": b"H" * 256, "more_body": True}
+                await asyncio.sleep(30)
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            return receive
+
+        async def send(message):
+            pass
+
+        tasks = []
+        for _ in range(2):
+            scope = _http_scope("/api/v1/pdf-to-docx", "POST")
+            scope["headers"] = [(b"transfer-encoding", b"chunked")]
+            tasks.append(asyncio.create_task(wrapped(scope, hanging_receive(), send)))
+        await asyncio.sleep(0.15)
+        assert wrapped._heavy_ingress == 2
+
+        bodies: dict[str, bytes] = {}
+
+        async def light_send(message):
+            if message["type"] == "http.response.body":
+                bodies["body"] = message.get("body", b"")
+
+        async def light_receive():
+            return {"type": "http.request", "body": b"data", "more_body": False}
+
+        await asyncio.wait_for(
+            wrapped(_http_scope("/api/v1/rotate", "POST"), light_receive, light_send),
+            timeout=2.0,
+        )
+        assert bodies["body"] == b"light"
+
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._heavy_ingress == 0
+
+    asyncio.run(scenario())

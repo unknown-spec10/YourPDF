@@ -340,6 +340,7 @@ _PAYLOAD_TOO_LARGE_BODY = b'{"detail":"Request body exceeds the maximum upload s
 _UPLOAD_TIMEOUT_BODY = b'{"detail":"Upload timed out while receiving request body."}'
 _HEAVY_STAGING_HEADROOM_MB = 2
 _DEFAULT_HEAVY_UPLOAD_CHUNK_TIMEOUT_SEC = 30.0
+_DEFAULT_HEAVY_UPLOAD_TOTAL_TIMEOUT_SEC = 120.0
 _DEFAULT_HEAVY_SPOOL_MAX_SIZE = 1024 * 1024
 _REPLAY_CHUNK_SIZE = 64 * 1024
 
@@ -546,7 +547,12 @@ class ApiConcurrencyMiddleware:
       compute slot, so slow uploads never stall fast heavy jobs. Excess heavy requests fail fast
       with HTTP ``503`` without reading ``receive()``; oversized or stalled uploads fail with
       ``413`` / ``408`` and release their staged file immediately. The staged file is closed at
-      ``replay_receive`` EOF before heavy worker subprocesses start.
+      ``replay_receive`` EOF before heavy worker subprocesses start. Staging is bounded by both a
+      per-chunk timeout and an overall deadline, so a trickling client cannot hold an ingress
+      slot indefinitely. On Cloud Run ``ensure_tmp_dir()`` is tmpfs (RAM): worst case is
+      ``max_heavy_ingress`` staged bodies (32 MiB ceiling each at defaults, mostly on disk backed
+      by page cache after the 1 MiB in-RAM spool rollover) plus one duplicate while the active
+      job's handler consumes its replay — sized to fit the instance memory alongside one worker.
     - **Early slot release on streaming start**: a request's lane slot is released once when
       ``guarded_send`` observes ``http.response.start`` (after compute completes), so slow
       client downloads do not pin compute slots. ``finally`` remains an idempotent fallback.
@@ -575,6 +581,7 @@ class ApiConcurrencyMiddleware:
         max_queued_light: int | None = None,
         light_acquire_timeout_sec: float | None = None,
         heavy_upload_chunk_timeout_sec: float | None = None,
+        heavy_upload_total_timeout_sec: float | None = None,
         heavy_max_body_bytes: int | None = None,
         heavy_spool_max_size: int = _DEFAULT_HEAVY_SPOOL_MAX_SIZE,
     ) -> None:
@@ -628,6 +635,14 @@ class ApiConcurrencyMiddleware:
                 _DEFAULT_HEAVY_UPLOAD_CHUNK_TIMEOUT_SEC
                 if heavy_upload_chunk_timeout_sec is None
                 else heavy_upload_chunk_timeout_sec
+            ),
+        )
+        self.heavy_upload_total_timeout_sec = max(
+            0.001,
+            float(
+                _DEFAULT_HEAVY_UPLOAD_TOTAL_TIMEOUT_SEC
+                if heavy_upload_total_timeout_sec is None
+                else heavy_upload_total_timeout_sec
             ),
         )
         self.heavy_max_body_bytes = (
@@ -692,11 +707,17 @@ class ApiConcurrencyMiddleware:
             dir=ensure_tmp_dir(),
         )
         total_bytes = 0
+        deadline = asyncio.get_running_loop().time() + self.heavy_upload_total_timeout_sec
         try:
             while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    spool.close()
+                    return None, total_bytes, "upload_timeout"
                 try:
                     message = await asyncio.wait_for(
-                        receive(), timeout=self.heavy_upload_chunk_timeout_sec
+                        receive(),
+                        timeout=min(self.heavy_upload_chunk_timeout_sec, remaining),
                     )
                 except TimeoutError:
                     spool.close()

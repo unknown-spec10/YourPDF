@@ -17,12 +17,16 @@ Everything here is pure Python and unit-testable without WeasyPrint.
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import contextlib
 import http.client
 import ipaddress
 import re
 import socket
 import ssl
+import threading
+import zlib
+from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
 
@@ -45,6 +49,9 @@ _CHARSET_RE = re.compile(r"charset\s*=\s*['\"]?([A-Za-z0-9._-]+)", re.IGNORECASE
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _HTML_MIME_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 _CSS_MIME_TYPES = frozenset({"text/css"})
+_READ_CHUNK_BYTES = 16 * 1024
+_REDIRECT_DRAIN_BYTES = 4 * 1024
+_MAX_IDLE_CONNS_PER_KEY = 8
 
 
 class SsrfError(ValueError):
@@ -171,9 +178,12 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
         self._pinned_ip = pinned_ip
 
     def connect(self) -> None:
-        self.sock = socket.create_connection(
+        sock = socket.create_connection(
             (self._pinned_ip, self.port), self.timeout, self.source_address
         )
+        with contextlib.suppress(OSError):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.sock = sock
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -185,6 +195,8 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         sock = socket.create_connection(
             (self._pinned_ip, self.port), self.timeout, self.source_address
         )
+        with contextlib.suppress(OSError):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         if self._tunnel_host:
             self.sock = sock
             self._tunnel()
@@ -216,9 +228,38 @@ class SafeUrlFetcher:
         self._resolver = resolver or socket.getaddrinfo
         self._remote_assets = 0
         self._remote_stylesheets = 0
+        self._counter_lock = threading.Lock()
         # Built on the first HTTPS fetch and reused: create_default_context() re-reads and
         # re-parses the CA bundle, and a document may fetch up to 20 remote images.
         self._ssl_context: ssl.SSLContext | None = None
+        self._ssl_lock = threading.Lock()
+        # Per-document DNS cache with single-flight deduplication across worker threads.
+        self._dns_lock = threading.Lock()
+        self._dns_cache: dict[tuple[str, int], tuple[tuple[int, str], ...]] = {}
+        self._dns_inflight: dict[tuple[str, int], threading.Event] = {}
+        # Per-document keep-alive connection pool keyed by (scheme, host, port, pinned_ip).
+        self._pool_lock = threading.Lock()
+        self._pool: dict[tuple[str, str, int, str], list[http.client.HTTPConnection]] = {}
+        self._closed = False
+        # Per-document prefetched remote image results (dict or SsrfError).
+        self._prefetch_lock = threading.Lock()
+        self._prefetched: dict[str, dict | SsrfError] = {}
+
+    def __enter__(self) -> SafeUrlFetcher:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close all pooled keep-alive sockets for this document fetcher."""
+        with self._pool_lock:
+            self._closed = True
+            pooled_connections = [conn for conns in self._pool.values() for conn in conns]
+            self._pool.clear()
+        for connection in pooled_connections:
+            with contextlib.suppress(Exception):
+                connection.close()
 
     def __call__(self, url: str, **kwargs) -> dict:
         if url.startswith("data:"):
@@ -240,8 +281,10 @@ class SafeUrlFetcher:
 
     def fetch_stylesheet(self, url: str) -> tuple[str, str]:
         """Fetch a linked external CSS stylesheet safely and return ``(css_text, final_url)``."""
-        self._remote_stylesheets += 1
-        if self._remote_stylesheets > self.max_stylesheets:
+        with self._counter_lock:
+            self._remote_stylesheets += 1
+            count = self._remote_stylesheets
+        if count > self.max_stylesheets:
             raise SsrfError("Too many external stylesheets in one document.")
 
         body, raw_content_type, final_url = self._fetch_with_redirects(
@@ -254,6 +297,48 @@ class SafeUrlFetcher:
             use_image_fetch=False,
         )
         return _decode_text(body, raw_content_type), final_url
+
+    def prefetch_images(self, urls: Iterable[str], *, max_workers: int = 4) -> None:
+        """Concurrently prefetch up to ``max_assets`` remote image URLs into the document map.
+
+        Failures are stored as ``SsrfError`` instances and replayed only if WeasyPrint actually
+        requests the URL, so unused CSS ``url(...)`` references never cause false failures.
+        """
+        if not self.allow_remote:
+            return
+
+        unique_urls: list[str] = []
+        seen: set[str] = set()
+        for raw_url in urls:
+            if not raw_url or raw_url in seen:
+                continue
+            seen.add(raw_url)
+            unique_urls.append(raw_url)
+            if len(unique_urls) >= self.max_assets:
+                break
+
+        with self._prefetch_lock:
+            to_fetch = [u for u in unique_urls if u not in self._prefetched]
+
+        if not to_fetch:
+            return
+
+        def _fetch_one(target_url: str) -> tuple[str, dict | SsrfError]:
+            try:
+                return target_url, self._fetch_remote_image(target_url)
+            except SsrfError as exc:
+                return target_url, exc
+
+        worker_count = max(1, min(max_workers, len(to_fetch)))
+        if worker_count == 1:
+            results = [_fetch_one(u) for u in to_fetch]
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as executor:
+                results = list(executor.map(_fetch_one, to_fetch))
+
+        with self._prefetch_lock:
+            for target_url, outcome in results:
+                self._prefetched.setdefault(target_url, outcome)
 
     # --- data: -----------------------------------------------------------------------
 
@@ -280,10 +365,23 @@ class SafeUrlFetcher:
     def _remote(self, url: str) -> dict:
         parse_http_url(url, allow_remote=self.allow_remote)
 
-        self._remote_assets += 1
-        if self._remote_assets > self.max_assets:
+        with self._counter_lock:
+            self._remote_assets += 1
+            count = self._remote_assets
+        if count > self.max_assets:
             raise SsrfError("Too many remote images in one document.")
 
+        with self._prefetch_lock:
+            cached = self._prefetched.get(url)
+        if cached is not None:
+            if isinstance(cached, SsrfError):
+                raise cached
+            return dict(cached)
+
+        return self._fetch_remote_image(url)
+
+    def _fetch_remote_image(self, url: str) -> dict:
+        parse_http_url(url, allow_remote=self.allow_remote)
         body, raw_content_type, _final_url = self._fetch_with_redirects(
             url,
             allow_remote=self.allow_remote,
@@ -366,22 +464,50 @@ class SafeUrlFetcher:
         raise SsrfError(f"Too many redirects while fetching {resource_label}.")
 
     def _resolve(self, parsed: HttpUrl) -> list[tuple[int, str]]:
-        try:
-            infos = self._resolver(parsed.host, parsed.port, type=socket.SOCK_STREAM)
-        except OSError as exc:
-            raise SsrfError("Could not resolve the target host.") from exc
+        key = (parsed.host, parsed.port)
+        while True:
+            with self._dns_lock:
+                cached = self._dns_cache.get(key)
+                if cached is not None:
+                    return list(cached)
+                inflight = self._dns_inflight.get(key)
+                if inflight is None:
+                    inflight = threading.Event()
+                    self._dns_inflight[key] = inflight
+                    owner = True
+                else:
+                    owner = False
 
-        addresses: list[tuple[int, str]] = []
-        for family, _type, _proto, _canonname, sockaddr in infos:
-            ip = str(sockaddr[0])
-            if not is_public_ip(ip):
-                raise SsrfError("Target host resolves to a private or special-purpose address.")
-            pair = (family, ip)
-            if pair not in addresses:
-                addresses.append(pair)
-        if not addresses:
-            raise SsrfError("Target host did not resolve to an address.")
-        return addresses
+            if not owner:
+                inflight.wait()
+                continue
+
+            try:
+                try:
+                    infos = self._resolver(parsed.host, parsed.port, type=socket.SOCK_STREAM)
+                except OSError as exc:
+                    raise SsrfError("Could not resolve the target host.") from exc
+
+                addresses: list[tuple[int, str]] = []
+                for family, _type, _proto, _canonname, sockaddr in infos:
+                    ip = str(sockaddr[0])
+                    if not is_public_ip(ip):
+                        raise SsrfError(
+                            "Target host resolves to a private or special-purpose address."
+                        )
+                    pair = (family, ip)
+                    if pair not in addresses:
+                        addresses.append(pair)
+                if not addresses:
+                    raise SsrfError("Target host did not resolve to an address.")
+
+                with self._dns_lock:
+                    self._dns_cache[key] = tuple(addresses)
+                return addresses
+            finally:
+                with self._dns_lock:
+                    self._dns_inflight.pop(key, None)
+                    inflight.set()
 
     def _fetch(
         self,
@@ -395,6 +521,126 @@ class SafeUrlFetcher:
             max_bytes=self.max_bytes,
         )
 
+    def _acquire_connection(
+        self, parsed: HttpUrl, pinned_ip: str
+    ) -> tuple[http.client.HTTPConnection, bool]:
+        key = (parsed.scheme, parsed.host, parsed.port, pinned_ip)
+        with self._pool_lock:
+            if not self._closed:
+                bucket = self._pool.get(key)
+                if bucket:
+                    return bucket.pop(), True
+        return self._connection(parsed, pinned_ip), False
+
+    def _release_connection(
+        self,
+        key: tuple[str, str, int, str],
+        connection: http.client.HTTPConnection,
+        *,
+        reusable: bool,
+    ) -> None:
+        if reusable and getattr(connection, "sock", None) is not None:
+            with self._pool_lock:
+                if not self._closed:
+                    bucket = self._pool.setdefault(key, [])
+                    if len(bucket) < _MAX_IDLE_CONNS_PER_KEY:
+                        bucket.append(connection)
+                        return
+        with contextlib.suppress(Exception):
+            connection.close()
+
+    @staticmethod
+    def _parse_content_length(headers: dict[str, str]) -> int | None:
+        declared = headers.get("content-length")
+        if not declared:
+            return None
+        try:
+            return int(declared)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _read_response_body(
+        response: http.client.HTTPResponse,
+        headers: dict[str, str],
+        max_bytes: int,
+    ) -> bytes:
+        content_encoding = (headers.get("content-encoding") or "").strip().lower()
+        if content_encoding in ("", "identity"):
+            output = bytearray()
+            while len(output) <= max_bytes:
+                to_read = min(_READ_CHUNK_BYTES, max_bytes - len(output) + 1)
+                chunk = response.read(to_read)
+                if not chunk:
+                    break
+                output.extend(chunk)
+            return bytes(output)
+
+        if content_encoding in ("gzip", "x-gzip"):
+            decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            allow_raw_deflate_fallback = False
+        elif content_encoding == "deflate":
+            decompressor = zlib.decompressobj(zlib.MAX_WBITS)
+            allow_raw_deflate_fallback = True
+        else:
+            raise SsrfError(f"Unsupported content encoding: {content_encoding}.")
+
+        compressed_total = 0
+        decompressed_total = 0
+        output = bytearray()
+        first_chunk = True
+
+        try:
+            while True:
+                to_read = min(_READ_CHUNK_BYTES, max_bytes - compressed_total + 1)
+                chunk = response.read(to_read)
+                if not chunk:
+                    break
+                compressed_total += len(chunk)
+                if compressed_total > max_bytes:
+                    raise SsrfError("Remote resource is too large.")
+
+                data = chunk
+                if first_chunk and allow_raw_deflate_fallback:
+                    first_chunk = False
+                    remaining = max_bytes - decompressed_total
+                    try:
+                        out = decompressor.decompress(data, remaining + 1)
+                    except zlib.error:
+                        decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+                        out = decompressor.decompress(data, remaining + 1)
+                    decompressed_total += len(out)
+                    if decompressed_total > max_bytes:
+                        raise SsrfError("Remote resource is too large.")
+                    output.extend(out)
+                    data = decompressor.unconsumed_tail
+                else:
+                    first_chunk = False
+
+                while data:
+                    remaining = max_bytes - decompressed_total
+                    out = decompressor.decompress(data, remaining + 1)
+                    decompressed_total += len(out)
+                    if decompressed_total > max_bytes:
+                        raise SsrfError("Remote resource is too large.")
+                    output.extend(out)
+                    next_data = decompressor.unconsumed_tail
+                    if not next_data or (not out and len(next_data) == len(data)):
+                        break
+                    data = next_data
+
+            tail = decompressor.flush()
+            decompressed_total += len(tail)
+            if decompressed_total > max_bytes:
+                raise SsrfError("Remote resource is too large.")
+            output.extend(tail)
+            if not decompressor.eof:
+                raise SsrfError("Could not decompress remote resource.")
+        except zlib.error as exc:
+            raise SsrfError("Could not decompress remote resource.") from exc
+
+        return bytes(output)
+
     def _fetch_http(
         self,
         parsed: HttpUrl,
@@ -403,34 +649,71 @@ class SafeUrlFetcher:
         accept: str,
         max_bytes: int,
     ) -> tuple[int, dict[str, str], bytes]:
+        accept_encoding = "identity" if accept.startswith("image/") else "gzip, deflate"
+        request_headers = {
+            "Host": parsed.host_header,
+            "User-Agent": "YourPDF/1.0",
+            "Accept": accept,
+            "Accept-Encoding": accept_encoding,
+            "Connection": "keep-alive",
+        }
         last_error: Exception | None = None
         for _family, ip in addresses:
-            connection = self._connection(parsed, ip)
-            try:
-                connection.request(
-                    "GET",
-                    parsed.path,
-                    headers={
-                        "Host": parsed.host_header,
-                        "User-Agent": "YourPDF/1.0",
-                        "Accept": accept,
-                        "Accept-Encoding": "identity",
-                        "Connection": "close",
-                    },
-                )
-                response = connection.getresponse()
-                headers = {str(name).lower(): str(value) for name, value in response.getheaders()}
-                if response.status in _REDIRECT_STATUSES:
-                    return response.status, headers, b""
-                body = response.read(max_bytes + 1)
-                return response.status, headers, body
-            except (OSError, http.client.HTTPException) as exc:
-                # A garbage origin response surfaces as HTTPException, not OSError; in URL mode
-                # the origin is attacker-controlled, so it must map to SsrfError (400), not 500.
-                last_error = exc
-            finally:
-                with contextlib.suppress(Exception):
-                    connection.close()
+            pool_key = (parsed.scheme, parsed.host, parsed.port, ip)
+            connection, reused = self._acquire_connection(parsed, ip)
+            while True:
+                reusable = False
+                retry_fresh = False
+                try:
+                    try:
+                        connection.request("GET", parsed.path, headers=request_headers)
+                        response = connection.getresponse()
+                    except (OSError, http.client.HTTPException) as exc:
+                        if reused:
+                            # Idle keep-alive socket was closed by the server; retry once fresh.
+                            retry_fresh = True
+                        else:
+                            last_error = exc
+                    else:
+                        headers = {
+                            str(name).lower(): str(value) for name, value in response.getheaders()
+                        }
+                        conn_header = headers.get("connection", "").lower()
+                        server_keeps_alive = (
+                            not getattr(response, "will_close", True) and "close" not in conn_header
+                        )
+
+                        if response.status in _REDIRECT_STATUSES:
+                            if server_keeps_alive and not response.isclosed():
+                                with contextlib.suppress(OSError, http.client.HTTPException):
+                                    response.read(_REDIRECT_DRAIN_BYTES)
+                            reusable = server_keeps_alive and response.isclosed()
+                            return response.status, headers, b""
+
+                        if response.status != 200:
+                            return response.status, headers, b""
+
+                        declared_size = self._parse_content_length(headers)
+                        if declared_size is not None and declared_size > max_bytes:
+                            return response.status, headers, b""
+
+                        body = self._read_response_body(response, headers, max_bytes)
+                        reusable = (
+                            server_keeps_alive and response.isclosed() and len(body) <= max_bytes
+                        )
+                        return response.status, headers, body
+                except (OSError, http.client.HTTPException) as exc:
+                    # A garbage origin response surfaces as HTTPException, not OSError; in URL mode
+                    # the origin is attacker-controlled, so it must map to SsrfError (400), not 500.
+                    last_error = exc
+                finally:
+                    self._release_connection(pool_key, connection, reusable=reusable)
+
+                if retry_fresh:
+                    connection = self._connection(parsed, ip)
+                    reused = False
+                    continue
+                break
 
         raise SsrfError("Could not connect to the target host.") from last_error
 
@@ -458,7 +741,9 @@ class SafeUrlFetcher:
         per-connection. Building one still verifies the chain exactly as before.
         """
         if self._ssl_context is None:
-            self._ssl_context = ssl.create_default_context()
+            with self._ssl_lock:
+                if self._ssl_context is None:
+                    self._ssl_context = ssl.create_default_context()
         return self._ssl_context
 
 

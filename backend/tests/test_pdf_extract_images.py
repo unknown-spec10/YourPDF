@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -112,6 +113,150 @@ def test_extract_engine_deduplicates_xref_and_returns_webp(tmp_path: Path):
     for _, img_path in result.image_files:
         with Image.open(img_path) as parsed:
             assert parsed.format == "WEBP"
+
+
+def _noise_png_bytes(size: tuple[int, int] = (40, 30)) -> bytes:
+    img = Image.frombytes("RGB", size, os.urandom(size[0] * size[1] * 3))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    img.close()
+    return buf.getvalue()
+
+
+def test_extract_engine_truncates_at_cumulative_byte_budget(tmp_path: Path):
+    pdf_path = _build_pdf_with_images(
+        tmp_path / "noise.pdf",
+        images=[(0, _noise_png_bytes()), (0, _noise_png_bytes()), (0, _noise_png_bytes())],
+        num_pages=1,
+    )
+    base = {
+        "input_path": str(pdf_path),
+        "format": "png",
+        "quality": 85,
+        "pages": "all",
+        "max_pages": 300,
+        "max_images": 200,
+    }
+
+    measure_dir = tmp_path / "measure"
+    measure_dir.mkdir()
+    measured = extract_engine({**base, "output_dir": str(measure_dir)})
+    assert len(measured.image_files) == 3
+    first_size = measured.image_files[0][1].stat().st_size
+
+    budgeted_dir = tmp_path / "budgeted"
+    budgeted_dir.mkdir()
+    result = extract_engine({**base, "output_dir": str(budgeted_dir), "max_bytes": first_size})
+
+    # Exactly the first image fits; the rest are refused over budget (size truncation,
+    # distinct from the count cap), with the kept file intact.
+    assert len(result.image_files) == 1
+    assert result.size_truncated is True
+    assert result.images_truncated is False
+    assert result.image_files[0][1].stat().st_size == first_size
+
+
+def test_extract_engine_first_image_over_byte_budget_is_400(tmp_path: Path):
+    pdf_path = _build_pdf_with_images(
+        tmp_path / "noise.pdf",
+        images=[(0, _noise_png_bytes())],
+        num_pages=1,
+    )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    with pytest.raises(InvalidRequest, match="size limit"):
+        extract_engine(
+            {
+                "input_path": str(pdf_path),
+                "output_dir": str(out_dir),
+                "format": "png",
+                "quality": 85,
+                "pages": "all",
+                "max_pages": 300,
+                "max_images": 200,
+                "max_bytes": 1,
+            }
+        )
+
+
+def test_extract_engine_corrupt_embedded_image_is_400_not_500(tmp_path: Path, monkeypatch):
+    """A decode failure on one embedded image answers 400, not a worker 500.
+
+    MuPDF sanitizes most corrupt streams itself (placeholder pixels), so the failure is
+    injected at the extract_image boundary the engine actually calls.
+    """
+
+    class _StubPage:
+        def get_images(self, full=True):
+            return [(7, 0, 4, 4, 8, "DeviceRGB", "", "Im1", "", 0)]
+
+    class _StubDoc:
+        needs_pass = False
+        page_count = 1
+
+        def __getitem__(self, _index):
+            return _StubPage()
+
+        def extract_image(self, _xref):
+            raise RuntimeError("corrupt image stream")
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(pymupdf, "open", lambda *_args, **_kwargs: _StubDoc())
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    with pytest.raises(InvalidRequest, match="could not be decoded"):
+        extract_engine(
+            {
+                "input_path": str(tmp_path / "anything.pdf"),
+                "output_dir": str(out_dir),
+                "format": "png",
+                "quality": 85,
+                "pages": "all",
+                "max_pages": 300,
+                "max_images": 200,
+            }
+        )
+
+
+def test_extract_engine_rejects_oversized_smask_dimensions(tmp_path: Path):
+    rgba_png = _image_bytes("PNG", (32, 32), (255, 0, 0, 128), mode="RGBA")
+    pdf_path = _build_pdf_with_images(
+        tmp_path / "smask.pdf",
+        images=[(0, rgba_png)],
+        num_pages=1,
+    )
+
+    # Lie about the smask's width in its dictionary: the pre-decode dimension check must
+    # refuse before allocating the mask Pixmap (and never silently produce output).
+    doc = pymupdf.open(pdf_path)
+    smask_xref = 0
+    for image in doc[0].get_images(full=True):
+        data = doc.extract_image(int(image[0]))
+        smask_xref = int(data.get("smask") or 0)
+        if smask_xref:
+            break
+    assert smask_xref, "expected the RGBA insert to create an smask"
+    doc.xref_set_key(smask_xref, "Width", str(MAX_IMAGE_DIMENSION + 1))
+    doc.saveIncr()
+    doc.close()
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    with pytest.raises(InvalidRequest):
+        extract_engine(
+            {
+                "input_path": str(pdf_path),
+                "output_dir": str(out_dir),
+                "format": "png",
+                "quality": 85,
+                "pages": "all",
+                "max_pages": 300,
+                "max_images": 200,
+            }
+        )
 
 
 def test_extract_engine_passes_through_native_jpeg_bytes(tmp_path: Path):

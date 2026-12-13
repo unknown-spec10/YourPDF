@@ -36,6 +36,11 @@ MAX_PII_MATCHES = 500
 # Embedded image extraction stops after this many deduplicated images per job; the API notice
 # and worker share this constant so the cap and message cannot drift.
 MAX_EXTRACTED_IMAGES = 200
+# Cumulative extracted-output budget per extraction job. The worker writes every extracted file
+# (then a ZIP copy) into tmp before streaming, and Cloud Run tmp is RAM — a 30 MB PDF of highly
+# compressible 8000px images could otherwise expand without bound. Over budget: truncate with
+# the IMAGES_SIZE_TRUNCATED notice, like the count cap.
+MAX_EXTRACTED_BYTES = 200 * 1024 * 1024
 
 # Image geometry is bounded on input and output. 8000 px matches /image/convert's long-standing
 # render_width ceiling; an unbounded resize can allocate tens of GB before Pillow raises.

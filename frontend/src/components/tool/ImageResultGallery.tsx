@@ -5,7 +5,11 @@ import { ChevronLeft, ChevronRight, Download, Loader2, ZoomIn } from 'lucide-rea
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import { formatBytes } from '@/lib/format'
 
-/** Client-side ZIP unpacking guard: skip in-browser decompression above 50 MB. */
+/**
+ * Client-side ZIP unpacking guard: skip in-browser decompression when the compressed blob
+ * OR the total uncompressed image size exceeds 50 MB (solid-color PNGs compress tiny but
+ * expand to hundreds of MB, so the compressed size alone is not a bound).
+ */
 export const MAX_CLIENT_UNZIP_BYTES = 50 * 1024 * 1024
 
 export interface ImageResultGalleryProps {
@@ -89,18 +93,45 @@ export default function ImageResultGallery({
         const fflate = await import('fflate')
         if (cancelled) return
 
+        // Bound the *uncompressed* total before decompressing: fflate's filter sees each
+        // entry's originalSize and can skip entries once the budget is exceeded.
+        let unpackedBytes = 0
+        let unpackedOverLimit = false
+        const unzipOptions = {
+          filter: (file: { name: string; originalSize: number }) => {
+            if (mimeForEntry(file.name) === null) return false
+            unpackedBytes += file.originalSize
+            if (unpackedBytes > MAX_CLIENT_UNZIP_BYTES) unpackedOverLimit = true
+            return !unpackedOverLimit
+          },
+        }
+
         let unzipped: Record<string, Uint8Array>
         try {
           unzipped = await new Promise<Record<string, Uint8Array>>((resolve, reject) => {
-            fflate.unzip(bytes, (err, data) => {
+            fflate.unzip(bytes, unzipOptions, (err, data) => {
               if (err) reject(err)
               else resolve(data)
             })
           })
         } catch {
           unzipped = fflate.unzipSync(bytes)
+          // Sync fallback has no filter: total what actually expanded before materializing blobs.
+          unpackedOverLimit =
+            unpackedOverLimit ||
+            Object.entries(unzipped).reduce(
+              (sum, [name, data]) => sum + (mimeForEntry(name) === null ? 0 : data.byteLength),
+              0,
+            ) > MAX_CLIENT_UNZIP_BYTES
         }
         if (cancelled) return
+        if (unpackedOverLimit) {
+          setItems([])
+          setUnpackError(
+            'This ZIP archive expands to more than 50 MB of images, which exceeds the in-browser gallery limit. Use Download ZIP below to inspect the images.',
+          )
+          return
+        }
 
         const entryNames = Object.keys(unzipped)
           .filter((name) => mimeForEntry(name) !== null)

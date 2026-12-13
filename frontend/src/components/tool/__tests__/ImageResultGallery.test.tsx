@@ -98,6 +98,27 @@ describe('ImageResultGallery', () => {
     expect(createObjectUrlSpy).not.toHaveBeenCalled()
   })
 
+  it('refuses gallery unpacking when the expanded size exceeds the limit even if compressed size is tiny', async () => {
+    // One solid entry just over the cap: compresses to almost nothing (zeros), expands huge.
+    const zipBlob = makeZipBlob({
+      'big.png': new Uint8Array(MAX_CLIENT_UNZIP_BYTES + 1),
+    })
+    expect(zipBlob.size).toBeLessThan(MAX_CLIENT_UNZIP_BYTES)
+
+    render(
+      <ImageResultGallery
+        blob={zipBlob}
+        fileName="images_expanded.zip"
+        downloadUrl="blob:zip-url"
+        mode="extract"
+      />,
+    )
+
+    expect(await screen.findByText(/expands to more than 50 MB/i)).toBeInTheDocument()
+    expect(screen.queryByTestId('image-result-gallery')).not.toBeInTheDocument()
+    expect(createObjectUrlSpy).not.toHaveBeenCalled()
+  }, 30000)
+
   it('renders a single image card without unpacking when result is a direct image', () => {
     const imgBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })
 

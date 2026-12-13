@@ -122,6 +122,8 @@ describe('PdfToImagesPage', () => {
     copy.set(zipBytes)
 
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => {
+      void _url
+      void _init
       return new Response(copy, {
         status: 200,
         headers: {

@@ -31,6 +31,7 @@ def _handler(request: dict, output_dir: Path) -> dict:
         "ext": result.ext,
         "image_count": len(result.image_files),
         "images_truncated": result.images_truncated,
+        "images_size_truncated": result.size_truncated,
     }
 
 

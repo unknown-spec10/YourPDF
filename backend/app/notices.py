@@ -12,7 +12,7 @@ Before this, the same header was authored in a task, in the router and in a mapp
 
 from __future__ import annotations
 
-from app.limits import MAX_EXTRACTED_IMAGES, MAX_PII_MATCHES
+from app.limits import MAX_EXTRACTED_BYTES, MAX_EXTRACTED_IMAGES, MAX_PII_MATCHES
 
 NOTICE_HEADER = "X-Job-Notice"
 CODE_HEADER = "X-Job-Code"
@@ -41,6 +41,7 @@ CLEANUP_SKIPPED = "CLEANUP_SKIPPED"
 
 # Image extraction -------------------------------------------------------------------------
 IMAGES_TRUNCATED = "IMAGES_TRUNCATED"
+IMAGES_SIZE_TRUNCATED = "IMAGES_SIZE_TRUNCATED"
 
 _MESSAGES: dict[str, str] = {
     ALREADY_OPTIMIZED: "This PDF is already optimized; original file returned.",
@@ -56,6 +57,10 @@ _MESSAGES: dict[str, str] = {
     SIGNATURES_INVALIDATED: "This PDF was digitally signed. Rewriting it invalidated the signature - keep the original if you need the signed version.",
     CLEANUP_SKIPPED: "Scan cleanup was skipped because the document was too large or took too long. OCR ran on the original pages.",
     IMAGES_TRUNCATED: f"Only the first {MAX_EXTRACTED_IMAGES} embedded images were extracted.",
+    IMAGES_SIZE_TRUNCATED: (
+        f"Extraction stopped at the {MAX_EXTRACTED_BYTES // (1024 * 1024)} MB "
+        "embedded-image size limit; only the first images were extracted."
+    ),
 }
 
 

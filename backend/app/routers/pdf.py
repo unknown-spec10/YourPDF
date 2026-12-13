@@ -557,7 +557,11 @@ def pdf_to_images(
             original_filename=file.filename,
         )
         notice_headers = (
-            notices.headers(notices.IMAGES_TRUNCATED) if result.images_truncated else None
+            notices.headers(notices.IMAGES_SIZE_TRUNCATED)
+            if result.images_size_truncated
+            else notices.headers(notices.IMAGES_TRUNCATED)
+            if result.images_truncated
+            else None
         )
         return file_response(result.output, result.download_name, headers=notice_headers)
 

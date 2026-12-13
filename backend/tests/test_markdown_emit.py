@@ -11,7 +11,7 @@ from app.tasks.pdf.markdown.emit import (
     word_count,
 )
 from app.tasks.pdf.markdown.model import Line, Span, TextBlock
-from app.tasks.pdf.markdown.order import order_items
+from app.tasks.pdf.markdown.order import LayoutItem, order_layout
 from app.tasks.pdf.markdown.tables import escape_table_cell, table_to_gfm
 
 
@@ -249,13 +249,13 @@ def test_legacy_font_notice_is_ascii_and_actionable():
 
 
 def test_order_two_columns_when_nothing_crosses_the_midline():
-    left = ((10, 20, 100, 40), "left")
-    right = ((320, 10, 400, 30), "right")
-    assert order_items([right, left], page_width=600) == ["left", "right"]
+    left = LayoutItem(id="left", bbox=(10, 20, 100, 40))
+    right = LayoutItem(id="right", bbox=(320, 10, 400, 30))
+    assert [item.id for item in order_layout([right, left])] == ["left", "right"]
 
 
 def test_order_falls_back_when_a_block_crosses_the_midline():
-    full = ((10, 10, 590, 30), "full")
-    left = ((10, 40, 100, 60), "left")
-    right = ((320, 70, 400, 90), "right")
-    assert order_items([right, full, left], page_width=600) == ["full", "left", "right"]
+    full = LayoutItem(id="full", bbox=(10, 10, 590, 30))
+    left = LayoutItem(id="left", bbox=(10, 40, 100, 60))
+    right = LayoutItem(id="right", bbox=(320, 70, 400, 90))
+    assert [item.id for item in order_layout([right, full, left])] == ["full", "left", "right"]

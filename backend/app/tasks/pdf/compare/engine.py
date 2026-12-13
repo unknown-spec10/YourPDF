@@ -188,6 +188,19 @@ def compare_text(
                 )
                 continue
 
+            if pair.status == align.STATUS_SAME:
+                processed.append(
+                    {
+                        "page_a": pair.page_a,
+                        "page_b": pair.page_b,
+                        "status": align.STATUS_SAME,
+                        "diffs_a": [],
+                        "diffs_b": [],
+                        "changes": [],
+                    }
+                )
+                continue
+
             words_a, width_a, height_a = _page_words(doc_a[pair.page_a])
             words_b, width_b, height_b = _page_words(doc_b[pair.page_b])
             diff = align.diff_words(

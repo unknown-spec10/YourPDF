@@ -135,6 +135,24 @@ describe('VisualDiffCache', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1')
   })
 
+  it('evicts least-recently-used entries to stay within the retained byte budget', () => {
+    const cache = new VisualDiffCache(20, 100)
+    cache.set('0:0', { url: 'blob:a', percent: 0, size: 60 })
+    cache.set('1:1', { url: 'blob:b', percent: 1, size: 60 })
+
+    // 60 + 60 > 100-byte budget: the older entry is evicted and revoked.
+    expect(cache.size).toBe(1)
+    expect(cache.get('0:0')).toBeUndefined()
+    expect(cache.get('1:1')).toBeDefined()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:a')
+
+    // A single entry larger than the whole budget is kept (its URL is being displayed).
+    cache.set('2:2', { url: 'blob:c', percent: 2, size: 500 })
+    expect(cache.size).toBe(1)
+    expect(cache.get('2:2')).toBeDefined()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:b')
+  })
+
   it('revokes every cached URL on clear()', () => {
     const cache = new VisualDiffCache(5)
     cache.set('0:0', { url: 'blob:a', percent: 0 })

@@ -8,6 +8,11 @@ import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist'
  * 150 DPI rendering, white padding for mismatched page dimensions, max RGB
  * channel delta > 25, dimmed grayscale composite, terracotta highlight fill,
  * 1 px 4-connected dark charcoal contour, and rounded changed-pixel percentage.
+ *
+ * Parity tolerance: semantics match, but PDF.js rasterization (anti-aliasing,
+ * rounding) differs from MuPDF's, so the same page pair can report a slightly
+ * different percent here than via the server fallback. Results are
+ * self-consistent within the client path.
  */
 
 export const VISUAL_DIFF_DPI = 150
@@ -18,6 +23,8 @@ export const CONTOUR_COLOR = [31, 33, 31] as const // --foreground (1 px dark ch
 export const MAX_VISUAL_PIXELS = 25_000_000
 export const MAX_VISUAL_DIMENSION = 16_384
 export const DEFAULT_VISUAL_CACHE_LIMIT = 20
+/** Retained-PNG budget for the session cache, on top of the entry-count limit. */
+export const DEFAULT_VISUAL_CACHE_MAX_BYTES = 100 * 1024 * 1024
 
 const CHUNK_ROWS = 64
 const TIME_SLICE_MS = 8
@@ -39,6 +46,8 @@ export class VisualDiffCanvasLimitError extends Error {
 export interface VisualDiffEntry {
   url: string
   percent: number
+  /** PNG blob size in bytes, when known; feeds the cache byte budget. */
+  size?: number
 }
 
 export interface VisualDiffPixelResult {
@@ -54,15 +63,23 @@ export interface VisualDiffRenderResult {
 /**
  * Bounded in-memory LRU cache for Visual Diff object URLs.
  *
- * Evicts the least-recently-used entry when capacity is exceeded and revokes
- * its object URL immediately so browser memory stays bounded.
+ * Evicts the least-recently-used entry when either the entry count or the retained
+ * byte budget is exceeded (a single entry larger than the whole budget is kept —
+ * evicting it would revoke the URL the page is displaying) and revokes its object
+ * URL immediately so browser memory stays bounded.
  */
 export class VisualDiffCache {
   private readonly maxEntries: number
+  private readonly maxBytes: number
   private readonly entries = new Map<string, VisualDiffEntry>()
+  private totalBytes = 0
 
-  constructor(maxEntries = DEFAULT_VISUAL_CACHE_LIMIT) {
+  constructor(
+    maxEntries = DEFAULT_VISUAL_CACHE_LIMIT,
+    maxBytes = DEFAULT_VISUAL_CACHE_MAX_BYTES,
+  ) {
     this.maxEntries = Math.max(1, maxEntries)
+    this.maxBytes = Math.max(0, maxBytes)
   }
 
   get size(): number {
@@ -84,16 +101,22 @@ export class VisualDiffCache {
       if (existing.url !== entry.url) {
         URL.revokeObjectURL(existing.url)
       }
+      this.totalBytes -= existing.size ?? 0
       this.entries.delete(key)
     }
     this.entries.set(key, entry)
+    this.totalBytes += entry.size ?? 0
 
-    while (this.entries.size > this.maxEntries) {
+    while (
+      this.entries.size > 1 &&
+      (this.entries.size > this.maxEntries || this.totalBytes > this.maxBytes)
+    ) {
       const oldestKey = this.entries.keys().next().value
       if (oldestKey === undefined) break
       const evicted = this.entries.get(oldestKey)
       this.entries.delete(oldestKey)
       if (evicted) {
+        this.totalBytes -= evicted.size ?? 0
         URL.revokeObjectURL(evicted.url)
       }
     }
@@ -104,6 +127,7 @@ export class VisualDiffCache {
       URL.revokeObjectURL(entry.url)
     }
     this.entries.clear()
+    this.totalBytes = 0
   }
 }
 

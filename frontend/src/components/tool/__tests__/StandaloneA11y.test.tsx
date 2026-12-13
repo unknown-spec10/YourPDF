@@ -3,10 +3,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
-  pdfPageCount: vi.fn(),
+  getDocument: vi.fn(),
   takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
+}))
+
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  getDocument: mocks.getDocument,
 }))
 
 vi.mock('next/navigation', () => ({
@@ -25,7 +30,6 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return {
     ...actual,
     submitJob: mocks.submitJob,
-    pdfPageCount: mocks.pdfPageCount,
   }
 })
 
@@ -56,12 +60,18 @@ function getLiveRegionsContaining(container: HTMLElement, text: string): HTMLEle
 }
 
 describe('Standalone pages accessibility', () => {
+  let urlSeq = 0
+
   beforeEach(() => {
     vi.clearAllMocks()
+    urlSeq = 0
     window.localStorage.clear()
     mocks.takeFile.mockResolvedValue(null)
-    mocks.pdfPageCount.mockResolvedValue(5)
-    URL.createObjectURL = vi.fn(() => 'blob:test')
+    mocks.getDocument.mockImplementation(() => ({
+      promise: Promise.resolve({ numPages: 5, getPage: vi.fn() }),
+      destroy: vi.fn(),
+    }))
+    URL.createObjectURL = vi.fn(() => `blob:test-${++urlSeq}`)
     URL.revokeObjectURL = vi.fn()
   })
 

@@ -374,6 +374,171 @@ def test_compare_text_rotated_page_boxes_stay_normalized(tmp_path):
     assert all(0.0 <= value <= 1.0 for rect in rects for value in rect)
 
 
+def test_compare_text_skips_word_diff_for_unchanged_pages(tmp_path, monkeypatch):
+    source_a = _pdf(
+        tmp_path / "a.pdf",
+        [
+            ["Unchanged page zero"],
+            ["The quick fox"],
+            ["Unchanged page two"],
+            ["Unchanged page three"],
+        ],
+    )
+    source_b = _pdf(
+        tmp_path / "b.pdf",
+        [
+            ["Unchanged page zero"],
+            ["The quick brown fox"],
+            ["Unchanged page two"],
+            ["Unchanged page three"],
+        ],
+    )
+
+    real_page_words = engine._page_words
+    real_diff_words = engine.align.diff_words
+    word_pages: list[int] = []
+    diff_pairs: list[tuple[int | None, int | None]] = []
+
+    def spy_page_words(page):
+        word_pages.append(page.number)
+        return real_page_words(page)
+
+    def spy_diff_words(*args, **kwargs):
+        diff_pairs.append((kwargs.get("page_a"), kwargs.get("page_b")))
+        return real_diff_words(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "_page_words", spy_page_words)
+    monkeypatch.setattr(engine.align, "diff_words", spy_diff_words)
+
+    body = engine.compare_text(source_a, source_b)
+
+    assert word_pages == [1, 1]
+    assert diff_pairs == [(1, 1)]
+    assert [pair["status"] for pair in body["pairs"]] == [
+        "same",
+        "changed",
+        "same",
+        "same",
+    ]
+    for index in (0, 2, 3):
+        pair = body["pairs"][index]
+        assert pair["page_a"] == index
+        assert pair["page_b"] == index
+        assert pair["diffs_a"] == []
+        assert pair["diffs_b"] == []
+        assert pair["changes"] == []
+    assert body["summary"] == {
+        "added": 1,
+        "removed": 0,
+        "inserted_pages": 0,
+        "deleted_pages": 0,
+    }
+    assert body["pairs"][1]["diffs_a"] == []
+    assert len(body["pairs"][1]["diffs_b"]) == 1
+    assert body["pairs"][1]["changes"] == [
+        {
+            "kind": "added",
+            "text": "brown",
+            "page_a": 1,
+            "page_b": 1,
+            "rect_index": 0,
+        }
+    ]
+
+
+def test_compare_text_mixed_page_statuses_payload_and_summary(tmp_path):
+    source_a = _pdf(
+        tmp_path / "a.pdf",
+        [
+            ["Unchanged intro"],
+            ["Alpha  beta", "gamma"],
+            ["Deleted middle page"],
+            ["Anchor before edit"],
+            ["Pay within 30 days"],
+            ["Anchor after edit"],
+            [],
+        ],
+    )
+    source_b = _pdf(
+        tmp_path / "b.pdf",
+        [
+            ["Unchanged intro"],
+            ["Alpha beta gamma"],
+            ["Anchor before edit"],
+            ["Pay within 45 days"],
+            ["Anchor after edit"],
+            ["Inserted appendix page"],
+            [],
+        ],
+    )
+
+    body = engine.compare_text(source_a, source_b)
+
+    assert body["page_count_a"] == 7
+    assert body["page_count_b"] == 7
+    assert body["total_pairs"] == 8
+    assert body["page_offset"] == 0
+    assert body["page_limit"] == 50
+    assert body["has_more"] is False
+    assert body["timed_out"] is False
+    assert body["truncated"] is False
+    assert body["recommended_mode"] == "text"
+    assert [(p["page_a"], p["page_b"], p["status"]) for p in body["pairs"]] == [
+        (0, 0, "same"),
+        (1, 1, "same"),
+        (2, None, "deleted"),
+        (3, 2, "same"),
+        (4, 3, "changed"),
+        (5, 4, "same"),
+        (None, 5, "inserted"),
+        (6, 6, "same"),
+    ]
+    for pair in body["pairs"]:
+        if pair["status"] != "changed":
+            assert pair["diffs_a"] == []
+            assert pair["diffs_b"] == []
+            assert pair["changes"] == []
+    changed_pair = body["pairs"][4]
+    assert len(changed_pair["diffs_a"]) == 1
+    assert len(changed_pair["diffs_b"]) == 1
+    assert [(c["kind"], c["text"]) for c in changed_pair["changes"]] == [
+        ("removed", "30"),
+        ("added", "45"),
+    ]
+    assert body["summary"] == {
+        "added": 1,
+        "removed": 1,
+        "inserted_pages": 1,
+        "deleted_pages": 1,
+    }
+
+
+def test_compare_text_window_timeout_before_same_page_breaks(tmp_path, monkeypatch):
+    source_a = _pdf(tmp_path / "a.pdf", [["one"], ["two"], ["three"]])
+    source_b = _pdf(tmp_path / "b.pdf", [["one"], ["two"], ["three"]])
+    # 1 started + 3 pages in doc_a + 3 pages in doc_b + 1st window pair = 8 ticks under budget;
+    # 2nd window pair hits the deadline before appending the second STATUS_SAME pair.
+    ticks = iter([0.0] * 8 + [10.0])
+    monkeypatch.setattr(engine.time, "monotonic", lambda: next(ticks, 10.0))
+
+    body = engine.compare_text(source_a, source_b, time_budget_sec=1)
+
+    assert body["timed_out"] is True
+    assert body["total_pairs"] == 3
+    assert body["page_limit"] == 1
+    assert body["has_more"] is True
+    assert body["pairs"] == [
+        {
+            "page_a": 0,
+            "page_b": 0,
+            "status": "same",
+            "diffs_a": [],
+            "diffs_b": [],
+            "changes": [],
+        }
+    ]
+
+
 def test_compare_text_encrypted_is_422(tmp_path):
     source = _encrypted(tmp_path / "locked.pdf")
     other = _pdf(tmp_path / "other.pdf", [["page"]])

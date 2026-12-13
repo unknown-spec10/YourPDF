@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import io
+import os
 import zipfile
+import zlib
 
 import pymupdf
 import pytest
@@ -384,3 +386,155 @@ def test_legacy_indic_font_endpoint_notice_is_ascii(client, tmp_path):
     notice = response.headers["x-job-notice"]
     assert "Legacy non-Unicode Indic font" in notice
     assert notice.isascii()
+
+
+def _oversized_flatedecode_pdf(path, *, width: int = 9000, height: int = 9000):
+    compressed = zlib.compress(bytes(width * height), level=9)
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=400)
+    page.insert_text((50, 100), "Hello world")
+
+    img_xref = doc.get_new_xref()
+    doc.update_object(
+        img_xref,
+        f"<< /Type /XObject /Subtype /Image /Width {width} /Height {height} "
+        "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode >>",
+    )
+    doc.update_stream(img_xref, compressed, compress=False)
+    res_type, res_val = doc.xref_get_key(page.xref, "Resources")
+    if res_type == "xref":
+        res_xref = int(res_val.split()[0])
+        doc.xref_set_key(res_xref, "XObject/Im0", f"{img_xref} 0 R")
+    else:
+        doc.xref_set_key(page.xref, "Resources/XObject/Im0", f"{img_xref} 0 R")
+    content_xref = doc.get_new_xref()
+    doc.update_object(content_xref, "<< >>")
+    doc.update_stream(content_xref, b"q 100 0 0 100 50 150 cm /Im0 Do Q\n")
+    refs = " ".join(f"{xref} 0 R" for xref in [*page.get_contents(), content_xref])
+    doc.xref_set_key(page.xref, "Contents", f"[{refs}]")
+
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def test_markdown_skips_oversized_image_before_extract_image(client, tmp_path, monkeypatch):
+    from app.tasks.pdf.markdown.engine import convert as convert_markdown
+
+    pdf_path = _oversized_flatedecode_pdf(tmp_path / "bomb.pdf")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    extract_calls = 0
+
+    def fail_if_called(self, xref):
+        nonlocal extract_calls
+        extract_calls += 1
+        raise AssertionError("doc.extract_image must not run for oversized XObjects")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pymupdf.Document, "extract_image", fail_if_called)
+        conversion = convert_markdown(
+            {
+                "input_path": str(pdf_path),
+                "output_dir": str(out_dir),
+                "include_images": True,
+                "page_separators": True,
+                "pages": "all",
+                "max_pages": 300,
+                "max_images": 200,
+            }
+        )
+
+    assert extract_calls == 0
+    assert "Hello world" in conversion.markdown
+    assert conversion.image_files == []
+    assert warnings.IMAGE_PARSE_FAILED in conversion.warnings
+
+    response = client.post(
+        "/api/v1/pdf-to-markdown",
+        files={"file": ("bomb.pdf", pdf_path.read_bytes(), "application/pdf")},
+        data={"pages": "all", "include_images": "true", "page_separators": "true"},
+    )
+    assert response.status_code == 200, response.text
+    assert "application/zip" in response.headers["content-type"]
+    archive = zipfile.ZipFile(io.BytesIO(response.content))
+    assert archive.namelist() == ["output.md"]
+    assert "Hello world" in archive.read("output.md").decode("utf-8")
+    assert "Some images could not be extracted." in response.headers.get("x-job-notice", "")
+
+
+def _noise_png_bytes(size: tuple[int, int] = (40, 30)) -> bytes:
+    img = PILImage.frombytes("RGB", size, os.urandom(size[0] * size[1] * 3))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    img.close()
+    return buf.getvalue()
+
+
+def test_markdown_enforces_cumulative_max_bytes_budget(tmp_path):
+    from app.tasks.pdf.markdown.engine import convert as convert_markdown
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=400)
+    page.insert_text((50, 50), "Budget check text")
+    for idx in range(3):
+        rect = pymupdf.Rect(50 + idx * 100, 100, 130 + idx * 100, 180)
+        page.insert_image(rect, stream=_noise_png_bytes())
+    pdf_path = tmp_path / "three_images.pdf"
+    doc.save(pdf_path)
+    doc.close()
+
+    measure_dir = tmp_path / "measure"
+    measure_dir.mkdir()
+    measured = convert_markdown(
+        {
+            "input_path": str(pdf_path),
+            "output_dir": str(measure_dir),
+            "include_images": True,
+            "page_separators": True,
+            "pages": "all",
+            "max_pages": 300,
+            "max_images": 200,
+        }
+    )
+    assert len(measured.image_files) == 3
+    first_size = measured.image_files[0][1].stat().st_size
+
+    budgeted_dir = tmp_path / "budgeted"
+    budgeted_dir.mkdir()
+    result = convert_markdown(
+        {
+            "input_path": str(pdf_path),
+            "output_dir": str(budgeted_dir),
+            "include_images": True,
+            "page_separators": True,
+            "pages": "all",
+            "max_pages": 300,
+            "max_images": 200,
+            "max_bytes": first_size,
+        }
+    )
+    assert len(result.image_files) == 1
+    assert result.images_truncated is True
+    assert warnings.IMAGE_SIZE_LIMIT in result.warnings
+    assert "Budget check text" in result.markdown
+
+    # Also verify through the subprocess worker path via pdf_to_markdown_task.
+    copy_path = tmp_path / "three_images_task.pdf"
+    copy_path.write_bytes(pdf_path.read_bytes())
+    task_result = pdf_to_markdown_task(
+        str(copy_path),
+        include_images=True,
+        original_filename="three_images.pdf",
+        max_bytes=first_size,
+    )
+    try:
+        assert task_result.content_type == "application/zip"
+        assert task_result.images_truncated is True
+        assert warnings.IMAGE_SIZE_LIMIT in task_result.warnings
+        with zipfile.ZipFile(io.BytesIO(task_result.data)) as zf:
+            img_entries = [n for n in zf.namelist() if n.startswith("images/")]
+            assert len(img_entries) == 1
+    finally:
+        task_result.cleanup()

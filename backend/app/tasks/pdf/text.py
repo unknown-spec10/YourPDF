@@ -31,6 +31,7 @@ from app.tasks.common import (
 from app.tasks.libreoffice import convert_office_to_pdf
 from app.tasks.pdf import ocr as ocr_tasks
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
+from app.tasks.pdf.ocr_languages import validate_ocr_language
 from app.tasks.pdf.textlayer import page_is_scanned as _page_is_scanned, page_text_flags
 
 logger = logging.getLogger(__name__)
@@ -187,18 +188,34 @@ def _docx_has_text(file_path: str) -> bool:
     return any(t.text.strip() for t in body.iter(qn("w:t")) if t.text)
 
 
+_PDF_TO_DOCX_OCR_MODES = frozenset({"auto", "always", "off"})
+
+
 def pdf_to_docx_task(
     file_path: str,
     original_filename: str | None = None,
     *,
     preprocess: bool = True,
+    language: str = "eng",
+    ocr_mode: str = "auto",
 ) -> PdfToDocxResult:
-    """Convert a PDF to DOCX, OCR-ing scans and honouring an existing OCR layer.
+    """Convert a PDF to DOCX with configurable OCR mode, language, and scan cleanup.
 
-    ``preprocess`` applies scan cleanup only to the full-scan branch, immediately before the
-    automatic OCR pass. Digital, OCR-layer and mixed PDFs keep their existing conversion path.
+    ``ocr_mode`` controls when OCR runs:
+    - ``"auto"``: OCRs full scans and mixed PDFs (with ``--skip-text`` so digital pages stay intact).
+    - ``"always"``: Forces OCR on all pages regardless of existing text.
+    - ``"off"``: Skips scan cleanup and OCR; mixed pages stay as images and unreadable scans fail 422.
     """
     logger.info(f"Starting PDF to DOCX task for {file_path}")
+
+    resolved_ocr_mode = (ocr_mode or "").strip().lower() or "auto"
+    if resolved_ocr_mode not in _PDF_TO_DOCX_OCR_MODES:
+        raise InvalidRequest("Invalid OCR mode. Choose auto, always, or off.")
+    if resolved_ocr_mode != "off":
+        # Closed-registry gate at the task boundary too (the router validates first, and
+        # _run_ocrmypdf re-validates before building argv): a direct task caller can never
+        # smuggle an unvalidated language into ocrmypdf. Off mode never reads the value.
+        language = validate_ocr_language(language)
 
     file_path = resolve_path(file_path)
 
@@ -234,12 +251,13 @@ def pdf_to_docx_task(
         ocr_applied = False
         notice = None
         source_path = file_path
-        ocr_mode = 0
+        converter_ocr = 0
 
-        if layout == "ocr":
-            # The text is already there, just invisible: extract it instead of the image.
-            ocr_mode = 2
-        elif layout == "scan":
+        should_run_ocr = resolved_ocr_mode == "always" or (
+            resolved_ocr_mode == "auto" and layout in ("scan", "mixed")
+        )
+
+        if should_run_ocr:
             ocr_path = os.path.join(output_dir, f"ocr_{uuid.uuid4()}.pdf")
             ocr_source = file_path
             if preprocess:
@@ -272,11 +290,14 @@ def pdf_to_docx_task(
                     pages_skipped_digital = cleaned.pages_skipped_digital
                     max_deskew_deg = cleaned.max_deskew_deg
                     signatures_invalidated = cleaned.signatures_invalidated
+            ocrmypdf_mode = "force" if resolved_ocr_mode == "always" else "skip"
             try:
                 ocr_tasks._run_ocrmypdf(
                     ocr_source,
                     ocr_path,
+                    language=language,
                     lossless=cleanup_applied,
+                    ocr_mode=ocrmypdf_mode,
                 )
             except FileNotFoundError as e:
                 logger.error(f"OCR could not run for {file_path}: {e!r}")
@@ -297,12 +318,23 @@ def pdf_to_docx_task(
                     ),
                 ) from e
             source_path = ocr_path
-            ocr_mode = 2
+            converter_ocr = 2
             ocr_applied = True
-            notice = (
-                "This PDF had no text layer, so we ran OCR automatically. The Word file "
-                "contains the recognized text only; the scanned page images are not included."
-            )
+            if resolved_ocr_mode == "always":
+                notice = "OCR was forced on all pages before converting to Word."
+            elif layout == "mixed":
+                notice = (
+                    "Some pages had no text layer, so we ran OCR on them automatically "
+                    "while keeping digital pages intact."
+                )
+            else:
+                notice = (
+                    "This PDF had no text layer, so we ran OCR automatically. The Word file "
+                    "contains the recognized text only; the scanned page images are not included."
+                )
+        elif layout == "ocr":
+            # The text is already there, just invisible: extract it instead of the image.
+            converter_ocr = 2
         elif layout == "mixed":
             notice = (
                 "Some pages had no readable text, so they are kept as page images in the Word file."
@@ -310,18 +342,22 @@ def pdf_to_docx_task(
 
         cv = Converter(source_path)
         try:
-            cv.convert(output_path, start=0, end=None, ocr=ocr_mode)
+            cv.convert(output_path, start=0, end=None, ocr=converter_ocr)
         finally:
             cv.close()
 
         if not _docx_has_text(output_path):
-            raise InvalidRequest(
-                status_code=422,
-                detail=(
+            if ocr_applied:
+                detail = (
+                    "OCR ran on this PDF but produced no readable text. "
+                    "Try a clearer scan, or a different OCR language."
+                )
+            else:
+                detail = (
                     "This PDF looks like a scan and we could not read any text from it. "
                     "Try a clearer scan, or run it through the OCR tool first."
-                ),
-            )
+                )
+            raise InvalidRequest(status_code=422, detail=detail)
 
         download_name = output_name("converted", original_filename, extension=".docx")
         keep_output = True

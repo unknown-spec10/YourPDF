@@ -3,11 +3,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
-  pdfPageCount: vi.fn(),
+  getDocument: vi.fn(),
   takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   push: vi.fn(),
+}))
+
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  getDocument: mocks.getDocument,
 }))
 
 vi.mock('next/navigation', () => ({
@@ -26,7 +31,6 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return {
     ...actual,
     submitJob: mocks.submitJob,
-    pdfPageCount: mocks.pdfPageCount,
   }
 })
 
@@ -84,17 +88,23 @@ function dropPdf(name = 'report.pdf') {
 }
 
 describe('/add-page-numbers workspace', () => {
+  let urlSeq = 0
+
   beforeEach(() => {
     vi.clearAllMocks()
+    urlSeq = 0
     window.localStorage.clear()
     mocks.takeFile.mockResolvedValue(null)
-    mocks.pdfPageCount.mockResolvedValue(4)
+    mocks.getDocument.mockImplementation(() => ({
+      promise: Promise.resolve({ numPages: 4, getPage: vi.fn() }),
+      destroy: vi.fn(),
+    }))
     mocks.submitJob.mockResolvedValue({
       ok: true,
       blob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
       headers: new Headers({ 'content-type': 'application/pdf' }),
     })
-    URL.createObjectURL = vi.fn(() => 'blob:mock-pdf')
+    URL.createObjectURL = vi.fn(() => `blob:mock-pdf-${++urlSeq}`)
     URL.revokeObjectURL = vi.fn()
   })
 

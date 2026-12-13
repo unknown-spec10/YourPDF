@@ -278,6 +278,17 @@ export default function CropImagePage() {
     setEmptyFields({})
   }
 
+  const initialPixelRect = hasDimensions ? getPresetPixelRect('center80', naturalDimensions) : null
+  const hasUnsavedChanges =
+    hasDimensions &&
+    initialPixelRect !== null &&
+    (activePreset !== 'center80' ||
+      hasEmptyField ||
+      pixelRect.x !== initialPixelRect.x ||
+      pixelRect.y !== initialPixelRect.y ||
+      pixelRect.width !== initialPixelRect.width ||
+      pixelRect.height !== initialPixelRect.height)
+
   return (
     <ToolShell
       icon={<CropIcon className="h-5 w-5" />}
@@ -291,6 +302,7 @@ export default function CropImagePage() {
       onFileAccepted={handleFileAccepted}
       onReset={handleReset}
       onRetry={job.reset}
+      hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={
         hasDimensions
           ? `${naturalDimensions.width} × ${naturalDimensions.height} px`

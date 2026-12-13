@@ -2,6 +2,7 @@ import Link from 'next/link'
 import {
   ArrowLeft,
   ArrowRight,
+  ChevronDown,
   Cpu,
   ShieldCheck,
   UploadCloud,
@@ -10,32 +11,39 @@ import {
   Lock,
   EyeOff,
 } from 'lucide-react'
+import { PRIVACY_COPY } from '@/lib/privacyCopy'
+
+const PRIVACY_CARD_ICONS = {
+  'direct-downloads': { Icon: Lock, className: 'text-accent' },
+  'zero-storage': { Icon: EyeOff, className: 'text-accent' },
+  'deleted-immediately': { Icon: Trash2, className: 'text-danger' },
+} as const
 
 export default function HowItWorksPage() {
   const guardrails = [
     {
       value: '30 MB',
       label: 'per request',
-      detail: 'All files together in one request. The API refuses first, with a message you can act on.',
+      detail: 'All files together in one upload. We check the size first and show a clear message if it is over the limit.',
     },
     {
       value: '100 pages',
-      label: 'per rasterising job',
-      detail: 'PDF-to-images and Office-to-images stop at 100 slides or pages, so one request stays manageable.',
+      label: 'per image conversion',
+      detail: 'PDF-to-images and Office-to-images stop at 100 slides or pages so each conversion stays fast and reliable.',
     },
     {
       value: '5 MB',
       label: 'of editor text',
-      detail: 'Markdown and HTML content is a form field, not a file, so it has its own cap.',
+      detail: 'Markdown and HTML text pasted into the editor has its own 5 MB limit separate from uploaded files.',
     },
   ]
 
   const lifecycle = [
-    { icon: UploadCloud, title: 'Upload', detail: 'One multipart POST; the file lands in a per-request temp directory.' },
-    { icon: ShieldCheck, title: 'Validate', detail: 'Type, size and page budget are checked before any work starts.' },
-    { icon: Cpu, title: 'Process', detail: 'The task runs inline; heavy PDF jobs use an isolated worker with a timeout.' },
-    { icon: ArrowRight, title: 'Stream', detail: 'Bytes return in the same response — no job id, no polling, no expiring link.' },
-    { icon: Trash2, title: 'Delete', detail: 'Upload and output are removed in a finally block, on success or failure.' },
+    { icon: UploadCloud, title: 'Upload', detail: 'Choose your file and start any tool; it is held only in temporary space for this task.' },
+    { icon: ShieldCheck, title: 'Check', detail: 'File type, size, and page limits are checked before any work begins.' },
+    { icon: Cpu, title: 'Process', detail: 'Your file is processed right away; heavy PDF jobs run in an isolated space with a safety time limit.' },
+    { icon: ArrowRight, title: 'Download', detail: 'Your finished file streams straight back to your browser — no waiting queue or expiring link.' },
+    { icon: Trash2, title: 'Delete', detail: 'Your original file and finished result are deleted immediately when the task ends, whether it succeeds or fails.' },
   ]
 
   return (
@@ -50,7 +58,7 @@ export default function HowItWorksPage() {
           How it works
         </h1>
         <p className="mt-2 max-w-2xl text-[15px] leading-relaxed text-muted md:text-base">
-          One request, one job. Your file is validated, processed in a single synchronous request, streamed back, and deleted. There is no database, queue or result store behind any tool.
+          {PRIVACY_COPY.howItWorksIntro}
         </p>
       </div>
 
@@ -62,9 +70,9 @@ export default function HowItWorksPage() {
               <UploadCloud className="h-5 w-5" strokeWidth={1.8} />
             </div>
             <div className="mt-4">
-              <h2 className="text-[16px] font-semibold tracking-tight text-foreground">1. Upload and validate</h2>
+              <h2 className="text-[16px] font-semibold tracking-tight text-foreground">1. Upload and check</h2>
               <p className="mt-2 text-sm leading-relaxed text-muted">
-                Each tool is one multipart request. Before anything runs, the API checks the file type, the total size and — for rasterising jobs — the page budget. Invalid input is refused with a specific 400 or 413 message, never a silent failure.
+                Choose your file and start any tool. We check the file type and size before work begins and show a clear message if something is too large or unsupported.
               </p>
             </div>
           </div>
@@ -74,56 +82,59 @@ export default function HowItWorksPage() {
               <Server className="h-5 w-5" strokeWidth={1.8} />
             </div>
             <div className="mt-4">
-              <h2 className="text-[16px] font-semibold tracking-tight text-foreground">2. Process in the request</h2>
+              <h2 className="text-[16px] font-semibold tracking-tight text-foreground">2. Process and download</h2>
               <p className="mt-2 text-sm leading-relaxed text-muted">
-                The task runs synchronously and returns the bytes. A few heavy PDF operations — Markdown, redaction, comparison, web capture and the workflow chain — run in an isolated worker process with a deadline, so a hang or crash cannot take the API down.
+                Your file is processed right away and sent straight back as a download. Heavy jobs run in an isolated space with a safety time limit so the service stays reliable.
               </p>
             </div>
           </div>
         </section>
 
-        {/* Deep dive — the footer's "Privacy" link lands here: this section is the
-            privacy story (no storage layer, upload deleted in `finally`). */}
+        {/* Deep dive — the footer's "Privacy" link lands here */}
         <section id="privacy" className="rounded-2xl border border-border bg-surface p-6 shadow-sm md:p-8">
           <h2 className="flex items-center gap-2.5 text-lg font-semibold tracking-tight text-foreground md:text-xl">
             <ShieldCheck className="h-5 w-5 text-accent" />
-            <span>No job queue, no storage layer</span>
+            <span>{PRIVACY_COPY.privacySectionHeading}</span>
           </h2>
 
-          <div className="mt-5 flex flex-col gap-5 text-sm leading-relaxed text-muted">
-            <p>
-              There is no <code className="rounded bg-surface-2 px-1.5 py-0.5 text-[13px] text-foreground">202 Accepted</code>, no status endpoint and no download URL to expire. The response to the upload <em>is</em> the result: the router streams the finished file back with an attachment filename while the request is still open.
-            </p>
+          <div className="mt-4 flex flex-col gap-5 text-sm leading-relaxed text-muted">
+            <p>{PRIVACY_COPY.privacySectionIntro}</p>
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <div className="rounded-xl border border-border bg-background p-4">
-                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
-                  <Lock className="h-4 w-4 text-accent" />
-                  <span>Streamed responses</span>
-                </div>
-                <span className="mt-2 block text-[13px] leading-relaxed">File bytes are chunked back in the same request. Large archives are not capped by the host&apos;s non-streamed response limit.</span>
-              </div>
-
-              <div className="rounded-xl border border-border bg-background p-4">
-                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
-                  <EyeOff className="h-4 w-4 text-accent" />
-                  <span>No storage layer</span>
-                </div>
-                <span className="mt-2 block text-[13px] leading-relaxed">No database, no job queue, no object bucket and no result history — there is nothing to query, leak or back up.</span>
-              </div>
-
-              <div className="rounded-xl border border-border bg-background p-4">
-                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
-                  <Trash2 className="h-4 w-4 text-danger" />
-                  <span>Delete in <code className="text-[12px]">finally</code></span>
-                </div>
-                <span className="mt-2 block text-[13px] leading-relaxed">The upload and any temp output are removed as the request unwinds — on success and on failure, not on a background timer.</span>
-              </div>
+              {PRIVACY_COPY.privacyCards.map((card) => {
+                const { Icon, className } = PRIVACY_CARD_ICONS[card.id]
+                return (
+                  <div key={card.id} className="rounded-xl border border-border bg-background p-4">
+                    <div className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
+                      <Icon className={`h-4 w-4 ${className}`} aria-hidden="true" />
+                      <span>{card.title}</span>
+                    </div>
+                    <span className="mt-2 block text-[13px] leading-relaxed">{card.description}</span>
+                  </div>
+                )
+              })}
             </div>
 
-            <p>
-              Processing happens in a single container that serves both the UI and the API. The same <code className="rounded bg-surface-2 px-1.5 py-0.5 text-[13px] text-foreground">web/Dockerfile</code> used in production is in the repository, so the whole service can be run locally.
-            </p>
+            <details className="group rounded-xl border border-border bg-background">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-4 py-3 text-[13px] font-medium text-muted transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+                <span>Technical architecture details</span>
+                <ChevronDown
+                  className="h-4 w-4 shrink-0 text-muted transition-transform duration-200 group-open:rotate-180 motion-reduce:transition-none"
+                  aria-hidden="true"
+                />
+              </summary>
+              <div className="flex flex-col gap-3 border-t border-border px-4 py-4 text-[13px] leading-relaxed text-muted">
+                <p>
+                  Each tool runs as a single synchronous <code className="rounded bg-surface-2 px-1.5 py-0.5 text-[12px] text-foreground">multipart</code> POST request. There is no <code className="rounded bg-surface-2 px-1.5 py-0.5 text-[12px] text-foreground">202 Accepted</code>, no status endpoint, and no download URL to expire: the router streams the finished file back with an attachment filename while the request is still open, avoiding non-streamed host response size limits.
+                </p>
+                <p>
+                  Before processing starts, the API validates file type, aggregate upload size, and render page budgets, refusing invalid requests with specific <code className="rounded bg-surface-2 px-1.5 py-0.5 text-[12px] text-foreground">400</code> or <code className="rounded bg-surface-2 px-1.5 py-0.5 text-[12px] text-foreground">413</code> errors. Heavy PDF operations (Markdown, redaction, comparison, web capture, and workflow chains) run in an isolated worker process with a deadline so a hang or crash cannot take the API down.
+                </p>
+                <p>
+                  Uploads and temporary outputs are removed in a <code className="rounded bg-surface-2 px-1.5 py-0.5 text-[12px] text-foreground">finally</code> block as the request unwinds — on success and on failure, not on a background timer. Both the UI and API run in a single container built from the same <code className="rounded bg-surface-2 px-1.5 py-0.5 text-[12px] text-foreground">web/Dockerfile</code> in the repository, so you can audit or self-host the whole service locally.
+                </p>
+              </div>
+            </details>
           </div>
         </section>
 

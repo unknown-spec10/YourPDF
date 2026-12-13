@@ -1,16 +1,33 @@
 'use client'
 
 import { useCallback, useId, useState } from 'react'
-import { useDropzone, Accept } from 'react-dropzone'
+import { useDropzone, type Accept, type FileRejection } from 'react-dropzone'
 import { UploadCloud, AlertCircle } from 'lucide-react'
 import { MAX_TOTAL_UPLOAD_BYTES } from '@/lib/limits'
+
+export type FileRejectionReason = 'too-large' | 'invalid-type' | 'other'
+
+export interface RejectedFile {
+  file: File
+  reason: FileRejectionReason
+}
+
+function classifyRejection(rejection: FileRejection): FileRejectionReason {
+  if (rejection.errors.some((error) => error.code === 'file-invalid-type')) {
+    return 'invalid-type'
+  }
+  if (rejection.errors.some((error) => error.code === 'file-too-large')) {
+    return 'too-large'
+  }
+  return 'other'
+}
 
 interface DropZoneProps {
   onFileAccepted: (file: File) => void
   /** Multi-file tools add every accepted file instead of only the first. */
   onFilesAccepted?: (files: File[]) => void
   /** Files refused by `accept`/`maxSize`, even when other files in the same drop were accepted. */
-  onFilesRejected?: (files: File[]) => void
+  onFilesRejected?: (rejections: RejectedFile[]) => void
   multiple?: boolean
   accept?: Accept
   maxSize?: number // In bytes
@@ -44,7 +61,7 @@ export default function DropZone({
   const limitLabel = sizeLimitLabel ?? `${maxSize / 1024 / 1024} MB per request`
 
   const onDrop = useCallback(
-    (acceptedFiles: File[], rejectedFiles: any[]) => {
+    (acceptedFiles: File[], rejectedFiles: FileRejection[]) => {
       if (disabled) return
 
       if (acceptedFiles.length > 0) {
@@ -57,9 +74,9 @@ export default function DropZone({
       // queued, and the user is told exactly what was left out.
       if (rejectedFiles.length > 0) {
         const rejection = rejectedFiles[0].errors[0]
-        if (rejection.code === 'file-too-large') {
+        if (rejection?.code === 'file-too-large') {
           setLocalError(`File is too large. The limit is ${limitLabel}.`)
-        } else if (rejection.code === 'file-invalid-type') {
+        } else if (rejection?.code === 'file-invalid-type') {
           const extensions = Object.values(accept)
             .flat()
             .filter((value) => value.startsWith('.'))
@@ -67,9 +84,13 @@ export default function DropZone({
             .toUpperCase()
           setLocalError(`Invalid file type. Only ${extensions} files are supported.`)
         } else {
-          setLocalError(rejection.message || 'Error uploading file.')
+          setLocalError(rejection?.message || 'Error uploading file.')
         }
-        onFilesRejected?.(rejectedFiles.map((item: any) => item.file).filter(Boolean))
+        onFilesRejected?.(
+          rejectedFiles
+            .filter((item) => Boolean(item.file))
+            .map((item) => ({ file: item.file, reason: classifyRejection(item) })),
+        )
       } else if (acceptedFiles.length === 0) {
         setLocalError(null)
       }

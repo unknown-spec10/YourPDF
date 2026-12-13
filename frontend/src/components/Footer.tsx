@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import { PRIVACY_COPY } from '@/lib/privacyCopy'
 
 export default function Footer() {
   const currentYear = new Date().getFullYear()
@@ -65,7 +66,7 @@ export default function Footer() {
 
         <div className="mt-10 flex flex-col gap-2 border-t border-border/70 pt-6 text-xs text-muted sm:flex-row sm:items-center sm:justify-between">
           <span>YourPDF &copy; {currentYear} · Open source</span>
-          <span>No data stored · Files auto-expire</span>
+          <span>{PRIVACY_COPY.footerStatus}</span>
         </div>
       </div>
     </footer>

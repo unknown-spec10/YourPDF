@@ -739,3 +739,276 @@ def test_html_to_pdf_endpoint_accepts_url_and_print_layout_options(
     assert captured["footer_text"] == "Confidential"
     assert captured["show_page_numbers"] is True
     assert captured["allow_remote_images"] is True
+
+
+# --- concurrent stylesheet fetching, image prefetching, and benchmark -----------------
+
+
+def test_concurrent_stylesheet_fetching_preserves_dom_order_and_skips_failures(monkeypatch, caplog):
+    import logging
+    import socket
+
+    from app.tasks.pdf.web_to_pdf.render import _fetch_url_document
+    from app.tasks.pdf.web_to_pdf.ssrf import SafeUrlFetcher, SsrfError
+
+    def resolve(host, port, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    fetcher = SafeUrlFetcher(allow_remote=False, resolver=resolve)
+    html_body = (
+        "<!doctype html><html><head>"
+        '<link rel="stylesheet" href="/s1.css">'
+        '<link rel="stylesheet" href="/bad.css">'
+        '<link rel="stylesheet" href="/s2.css">'
+        '<link rel="stylesheet" href="/s3.css">'
+        "</head><body><h1>Order</h1></body></html>"
+    ).encode("utf-8")
+
+    # Deliberately invert sleep times so s3 finishes before s2 and s2 before s1.
+    delays = {"/s1.css": 0.08, "/bad.css": 0.02, "/s2.css": 0.04, "/s3.css": 0.005}
+
+    def fake_fetch_http(parsed, addresses, *, accept, max_bytes):
+        if parsed.path in delays:
+            time.sleep(delays[parsed.path])
+        if parsed.path == "/page":
+            return (200, {"content-type": "text/html; charset=utf-8"}, html_body)
+        if parsed.path == "/bad.css":
+            raise SsrfError("Stylesheet blocked")
+        return (200, {"content-type": "text/css"}, f"/* {parsed.path} */".encode())
+
+    monkeypatch.setattr(fetcher, "_fetch_http", fake_fetch_http)
+
+    with caplog.at_level(logging.WARNING):
+        _rewritten_html, combined_css, _final_url = _fetch_url_document(
+            "https://example.com/page", fetcher
+        )
+
+    idx1 = combined_css.index("/* /s1.css */")
+    idx2 = combined_css.index("/* /s2.css */")
+    idx3 = combined_css.index("/* /s3.css */")
+    assert idx1 < idx2 < idx3
+    assert "bad.css" not in combined_css
+    assert any("Skipping external stylesheet" in rec.message for rec in caplog.records)
+
+
+def test_render_to_pdf_prefetches_remote_images_for_html_and_markdown(tmp_path, monkeypatch):
+    import base64
+    import socket
+    import threading
+
+    from app.tasks.pdf.web_to_pdf.ssrf import SafeUrlFetcher
+
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+    )
+
+    def run_case(mode: str, content: str, out_name: str):
+        fetch_counts: dict[str, int] = {}
+        lock = threading.Lock()
+
+        def resolve(host, port, **kwargs):
+            ip = "127.0.0.1" if host == "private.example" else "93.184.216.34"
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+        fetcher = SafeUrlFetcher(allow_remote=True, resolver=resolve)
+
+        def fake_fetch(parsed, addresses):
+            with lock:
+                fetch_counts[parsed.path] = fetch_counts.get(parsed.path, 0) + 1
+            return (200, {"content-type": "image/png"}, png_bytes)
+
+        monkeypatch.setattr(fetcher, "_fetch", fake_fetch)
+
+        out_path = tmp_path / out_name
+        render_to_pdf(
+            mode,
+            content,
+            page_size="A4",
+            orientation="portrait",
+            margins="normal",
+            allow_remote_images=True,
+            output_path=str(out_path),
+            fetcher=fetcher,
+        )
+        assert out_path.read_bytes().startswith(b"%PDF-")
+        assert fetcher._closed is True
+        return fetch_counts
+
+    html_content = (
+        "<style>.unused { background: url(http://private.example/blocked.png); }</style>"
+        "<h1>Prefetched</h1>"
+        '<img src="https://example.com/a.png" alt="a">'
+        '<img src="https://example.com/b.png" alt="b">'
+        '<img src="https://example.com/a.png" alt="a-dup">'
+    )
+    html_counts = run_case("html", html_content, "prefetch_html.pdf")
+    assert html_counts == {"/a.png": 1, "/b.png": 1}
+
+    md_content = (
+        "# Markdown Images\n\n"
+        "![one](https://example.com/m1.png)\n\n"
+        "![two](https://example.com/m2.png)\n"
+    )
+    md_counts = run_case("markdown", md_content, "prefetch_md.pdf")
+    assert md_counts == {"/m1.png": 1, "/m2.png": 1}
+
+
+def test_benchmark_concurrent_prefetch_with_keepalive_and_gzip_vs_serial(tmp_path, monkeypatch):
+    import base64
+    import gzip
+    import http.client
+    import http.server
+    import socket
+    import threading
+
+    from app.tasks.pdf.web_to_pdf.render import _extract_remote_image_urls, _fetch_url_document
+    from app.tasks.pdf.web_to_pdf.ssrf import (
+        MAX_REMOTE_ASSETS,
+        MAX_STYLESHEETS,
+        SafeUrlFetcher,
+        _PinnedHTTPConnection,
+    )
+
+    per_request_delay_sec = 0.03
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+    )
+
+    links = "".join(f'<link rel="stylesheet" href="/css/s{i}.css">' for i in range(MAX_STYLESHEETS))
+    imgs = "".join(f'<img src="/img/i{i}.png" alt="img-{i}">' for i in range(MAX_REMOTE_ASSETS))
+    raw_html = (
+        f"<!doctype html><html><head>{links}</head><body><h1>Benchmark</h1>"
+        + ("<p>Repeated documentation paragraph for gzip testing.</p>\n" * 80)
+        + f"{imgs}</body></html>"
+    ).encode("utf-8")
+    raw_css = ("body { color: #222; line-height: 1.5; }\n" * 120).encode("utf-8")
+    gzip_html = gzip.compress(raw_html)
+    gzip_css = gzip.compress(raw_css)
+
+    stats_lock = threading.Lock()
+    stats = {"sockets": set(), "wire_bytes": 0, "uncompressed_bytes": 0}
+
+    class BenchHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+
+        def do_GET(self):
+            time.sleep(per_request_delay_sec)
+            accept_enc = (self.headers.get("Accept-Encoding") or "").lower()
+            use_gzip = "gzip" in accept_enc
+            if self.path == "/doc":
+                payload = gzip_html if use_gzip else raw_html
+                uncompressed = len(raw_html)
+                ctype = "text/html; charset=utf-8"
+                enc = "gzip" if use_gzip else None
+            elif self.path.startswith("/css/"):
+                payload = gzip_css if use_gzip else raw_css
+                uncompressed = len(raw_css)
+                ctype = "text/css"
+                enc = "gzip" if use_gzip else None
+            elif self.path.startswith("/img/"):
+                payload = png_bytes
+                uncompressed = len(png_bytes)
+                ctype = "image/png"
+                enc = None
+            else:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            with stats_lock:
+                stats["sockets"].add(self.client_address)
+                stats["wire_bytes"] += len(payload)
+                stats["uncompressed_bytes"] += uncompressed
+
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            if enc:
+                self.send_header("Content-Encoding", enc)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header(
+                "Connection",
+                "close"
+                if "close" in (self.headers.get("Connection") or "").lower()
+                else "keep-alive",
+            )
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            return None
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), BenchHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # 1) Serial baseline: Connection: close, Accept-Encoding: identity, 1 HTML + 10 CSS + 20 IMG.
+        serial_paths = (
+            ["/doc"]
+            + [f"/css/s{i}.css" for i in range(MAX_STYLESHEETS)]
+            + [f"/img/i{i}.png" for i in range(MAX_REMOTE_ASSETS)]
+        )
+        t0 = time.perf_counter()
+        for path in serial_paths:
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5.0)
+            try:
+                conn.request(
+                    "GET",
+                    path,
+                    headers={"Accept-Encoding": "identity", "Connection": "close"},
+                )
+                resp = conn.getresponse()
+                assert resp.status == 200
+                resp.read()
+            finally:
+                conn.close()
+        serial_elapsed = time.perf_counter() - t0
+
+        # Reset stats for optimized concurrent run.
+        stats["sockets"].clear()
+        stats["wire_bytes"] = 0
+        stats["uncompressed_bytes"] = 0
+
+        dns_calls = 0
+
+        def counting_resolver(host, port, **kwargs):
+            nonlocal dns_calls
+            dns_calls += 1
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+        fetcher = SafeUrlFetcher(allow_remote=True, resolver=counting_resolver)
+        monkeypatch.setattr(
+            fetcher,
+            "_connection",
+            lambda parsed, ip: _PinnedHTTPConnection(
+                parsed.host, server.server_port, "127.0.0.1", timeout=fetcher.timeout
+            ),
+        )
+
+        t1 = time.perf_counter()
+        with fetcher:
+            rewritten_html, combined_css, _final_url = _fetch_url_document(
+                "http://bench.example/doc", fetcher
+            )
+            image_urls = _extract_remote_image_urls(rewritten_html)
+            assert len(image_urls) == MAX_REMOTE_ASSETS
+            fetcher.prefetch_images(image_urls, max_workers=4)
+            # Serving prefetched images incurs no extra network latency.
+            for img_url in image_urls:
+                assert fetcher(img_url)["string"] == png_bytes
+        concurrent_elapsed = time.perf_counter() - t1
+
+        reduction = (serial_elapsed - concurrent_elapsed) / serial_elapsed
+        assert reduction >= 0.60, (
+            f"Expected >=60% latency reduction, got {reduction * 100:.1f}% "
+            f"(serial={serial_elapsed:.3f}s, concurrent={concurrent_elapsed:.3f}s)"
+        )
+        assert dns_calls == 1
+        assert len(stats["sockets"]) <= 4
+        assert stats["wire_bytes"] < stats["uncompressed_bytes"]
+        assert "Repeated documentation paragraph" in rewritten_html
+        assert "line-height: 1.5" in combined_css
+    finally:
+        server.shutdown()
+        server.server_close()

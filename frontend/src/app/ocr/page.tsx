@@ -92,6 +92,8 @@ export default function OcrPage() {
   const commaLanguageLabels = formatLanguageLabels(selectedLanguages, availableLanguages, ', ')
   const plusLanguageLabels = formatLanguageLabels(selectedLanguages, availableLanguages, ' + ')
   const isTextOutput = outputFormat === 'txt'
+  const activeOcrMode =
+    OCR_MODE_OPTIONS.find((option) => option.value === ocrMode) ?? OCR_MODE_OPTIONS[0]
 
   const handleSubmit = async () => {
     if (!file || selectedLanguages.length === 0) return
@@ -226,6 +228,9 @@ export default function OcrPage() {
                   )
                 })}
               </div>
+              <p className='text-[11px] leading-relaxed text-muted'>
+                {activeOcrMode.description}
+              </p>
             </div>
 
             <div className='flex flex-col gap-1.5'>
@@ -271,8 +276,8 @@ export default function OcrPage() {
                   Clean up scans before OCR
                   <span
                     role='img'
-                    aria-label='Scan cleanup deskews crooked pages, removes phone-camera shadows, and leaves digital pages untouched. It changes scanned pages to clean grayscale, so turn it off if you need the original scan appearance.'
-                    title='Deskews crooked pages, removes phone-camera shadows, and leaves digital pages untouched. It changes scanned pages to clean grayscale, so turn it off if you need the original scan appearance.'
+                    aria-label='Scan cleanup straightens crooked pages, removes phone-camera shadows, and leaves digital pages untouched. It changes scanned pages to clean grayscale, so turn it off if you need the original scan appearance.'
+                    title='Straightens crooked pages, removes phone-camera shadows, and leaves digital pages untouched. It changes scanned pages to clean grayscale, so turn it off if you need the original scan appearance.'
                     className='inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-border text-[10px] font-bold text-muted'
                   >
                     ?
@@ -342,13 +347,13 @@ export default function OcrPage() {
                       >
                         <input
                           type='checkbox'
-                          aria-label='Deskew crooked pages'
+                          aria-label='Straighten crooked pages'
                           checked={deskew}
                           disabled={!preprocess}
                           onChange={(event) => setDeskew(event.target.checked)}
                           className='h-3.5 w-3.5 rounded accent-accent'
                         />
-                        <span className='text-xs text-foreground'>Deskew crooked pages</span>
+                        <span className='text-xs text-foreground'>Straighten crooked pages</span>
                       </label>
 
                       <label
@@ -406,7 +411,7 @@ export default function OcrPage() {
                                   : 'border-border bg-surface-2 font-medium text-muted hover:text-foreground'
                               }`}
                             >
-                              {value === 300 ? '300 DPI' : String(value)}
+                              {`${value} DPI`}
                             </button>
                           )
                         })}

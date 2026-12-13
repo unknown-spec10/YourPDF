@@ -14,16 +14,18 @@ import asyncio
 import contextlib
 import hmac
 import logging
+import tempfile
 import time
 import uuid
 import zlib
 from collections import deque
 from collections.abc import Awaitable, Callable, MutableMapping
-from typing import Any, Literal
+from typing import IO, Any, Literal
 
 import anyio
 
 from app.config import settings
+from app.storage import ensure_tmp_dir
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -334,6 +336,13 @@ class ApiKeyAuthMiddleware:
 
 
 _BUSY_BODY = b'{"detail":"Server is busy processing another document. Please retry shortly."}'
+_PAYLOAD_TOO_LARGE_BODY = b'{"detail":"Request body exceeds the maximum upload size."}'
+_UPLOAD_TIMEOUT_BODY = b'{"detail":"Upload timed out while receiving request body."}'
+_HEAVY_STAGING_HEADROOM_MB = 2
+_DEFAULT_HEAVY_UPLOAD_CHUNK_TIMEOUT_SEC = 30.0
+_DEFAULT_HEAVY_UPLOAD_TOTAL_TIMEOUT_SEC = 120.0
+_DEFAULT_HEAVY_SPOOL_MAX_SIZE = 1024 * 1024
+_REPLAY_CHUNK_SIZE = 64 * 1024
 
 
 async def _send_busy_response(send: Send, retry_after_sec: int) -> None:
@@ -349,6 +358,53 @@ async def _send_busy_response(send: Send, retry_after_sec: int) -> None:
         }
     )
     await send({"type": "http.response.body", "body": _BUSY_BODY, "more_body": False})
+
+
+async def _send_payload_too_large_response(send: Send) -> None:
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 413,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(_PAYLOAD_TOO_LARGE_BODY)).encode("ascii")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": _PAYLOAD_TOO_LARGE_BODY, "more_body": False})
+
+
+async def _send_upload_timeout_response(send: Send) -> None:
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 408,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(_UPLOAD_TIMEOUT_BODY)).encode("ascii")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": _UPLOAD_TIMEOUT_BODY, "more_body": False})
+
+
+def _should_stage_heavy_body(scope: Scope) -> bool:
+    """Return True when the HTTP request may carry a body worth staging before compute admission.
+
+    Per RFC 9112 §6.3, HTTP/1.1 requests only carry a message body when ``Transfer-Encoding`` or
+    a non-zero ``Content-Length`` is present. HTTP/2 and HTTP/3 may stream request bodies without
+    ``Content-Length`` unless ``Content-Length: 0`` is explicitly declared.
+    """
+    if _header(scope, b"transfer-encoding") is not None:
+        return True
+    raw_cl = _header(scope, b"content-length")
+    if raw_cl is not None:
+        try:
+            return int(raw_cl.strip()) > 0
+        except ValueError:
+            return True
+    http_version = str(scope.get("http_version") or "1.1")
+    return http_version.startswith(("2", "3"))
 
 
 class _AdmissionGate:
@@ -477,16 +533,26 @@ def classify_api_lane(path: str) -> ApiLane:
 class ApiConcurrencyMiddleware:
     """Gate ``/api/`` requests per container across separate heavy and light FIFO lanes.
 
-    Pure ASGI so multipart uploads and chunked downloads are never buffered, and queued or
-    rejected requests never read multipart bodies before admission. ``/health``, ``OPTIONS``
-    preflight requests, read-only ``GET``/``HEAD`` routes (e.g. ``/api/v1/ocr/languages``), and
-    all non-``/api/`` static routes mounted at ``/`` bypass the gate and stream concurrently on
-    the asyncio event loop.
+    Pure ASGI. ``/health``, ``OPTIONS`` preflight requests, read-only ``GET``/``HEAD`` routes
+    (e.g. ``/api/v1/ocr/languages``), and all non-``/api/`` static routes mounted at ``/`` bypass
+    the gate and stream concurrently on the asyncio event loop.
 
     Design properties:
     - **Two-lane isolation**: heavy subprocess/worker routes stay serialized (default 1 active,
       2 queued, 60 s timeout) while lightweight in-process routes utilize both vCPUs (default
       2 active, 4 queued, 15 s timeout). Unclassified ``POST /api/*`` routes default to heavy.
+    - **Bounded heavy upload staging**: admitted ``LANE_HEAVY`` requests (capped at
+      ``max_concurrent_heavy + max_queued_heavy`` before reading any bytes) stage their request
+      body into a ``SpooledTemporaryFile`` in ``ensure_tmp_dir()`` before acquiring the heavy
+      compute slot, so slow uploads never stall fast heavy jobs. Excess heavy requests fail fast
+      with HTTP ``503`` without reading ``receive()``; oversized or stalled uploads fail with
+      ``413`` / ``408`` and release their staged file immediately. The staged file is closed at
+      ``replay_receive`` EOF before heavy worker subprocesses start. Staging is bounded by both a
+      per-chunk timeout and an overall deadline, so a trickling client cannot hold an ingress
+      slot indefinitely. On Cloud Run ``ensure_tmp_dir()`` is tmpfs (RAM): worst case is
+      ``max_heavy_ingress`` staged bodies (32 MiB ceiling each at defaults, mostly on disk backed
+      by page cache after the 1 MiB in-RAM spool rollover) plus one duplicate while the active
+      job's handler consumes its replay — sized to fit the instance memory alongside one worker.
     - **Early slot release on streaming start**: a request's lane slot is released once when
       ``guarded_send`` observes ``http.response.start`` (after compute completes), so slow
       client downloads do not pin compute slots. ``finally`` remains an idempotent fallback.
@@ -514,6 +580,10 @@ class ApiConcurrencyMiddleware:
         max_concurrent_light: int | None = None,
         max_queued_light: int | None = None,
         light_acquire_timeout_sec: float | None = None,
+        heavy_upload_chunk_timeout_sec: float | None = None,
+        heavy_upload_total_timeout_sec: float | None = None,
+        heavy_max_body_bytes: int | None = None,
+        heavy_spool_max_size: int = _DEFAULT_HEAVY_SPOOL_MAX_SIZE,
     ) -> None:
         self.app = app
         heavy_limit = (
@@ -559,6 +629,26 @@ class ApiConcurrencyMiddleware:
         self.max_queued_light = max(0, int(light_queued))
         self.light_acquire_timeout_sec = max(0.001, float(light_timeout))
         self.retry_after_sec = max(1, int(retry_after))
+        self.heavy_upload_chunk_timeout_sec = max(
+            0.001,
+            float(
+                _DEFAULT_HEAVY_UPLOAD_CHUNK_TIMEOUT_SEC
+                if heavy_upload_chunk_timeout_sec is None
+                else heavy_upload_chunk_timeout_sec
+            ),
+        )
+        self.heavy_upload_total_timeout_sec = max(
+            0.001,
+            float(
+                _DEFAULT_HEAVY_UPLOAD_TOTAL_TIMEOUT_SEC
+                if heavy_upload_total_timeout_sec is None
+                else heavy_upload_total_timeout_sec
+            ),
+        )
+        self.heavy_max_body_bytes = (
+            None if heavy_max_body_bytes is None else max(0, int(heavy_max_body_bytes))
+        )
+        self.heavy_spool_max_size = max(0, int(heavy_spool_max_size))
 
         # Legacy attribute aliases pointing to the heavy lane.
         self.max_concurrent = self.max_concurrent_heavy
@@ -568,6 +658,19 @@ class ApiConcurrencyMiddleware:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._heavy_gate: _AdmissionGate | None = None
         self._light_gate: _AdmissionGate | None = None
+        self._heavy_ingress: int = 0
+
+    @property
+    def max_heavy_ingress(self) -> int:
+        return self.max_concurrent_heavy + self.max_queued_heavy
+
+    def _effective_heavy_max_body_bytes(self) -> int:
+        if self.heavy_max_body_bytes is not None:
+            return self.heavy_max_body_bytes
+        limit_mb = int(settings.max_total_upload_mb)
+        if limit_mb <= 0:
+            return 0
+        return (limit_mb + _HEAVY_STAGING_HEADROOM_MB) * 1024 * 1024
 
     def _get_gate(self, lane: ApiLane) -> tuple[asyncio.AbstractEventLoop, _AdmissionGate, float]:
         loop = asyncio.get_running_loop()
@@ -575,9 +678,75 @@ class ApiConcurrencyMiddleware:
             self._loop = loop
             self._heavy_gate = _AdmissionGate(self.max_concurrent_heavy, self.max_queued_heavy)
             self._light_gate = _AdmissionGate(self.max_concurrent_light, self.max_queued_light)
+            self._heavy_ingress = 0
         if lane == LANE_LIGHT:
             return loop, self._light_gate, self.light_acquire_timeout_sec
         return loop, self._heavy_gate, self.heavy_acquire_timeout_sec
+
+    async def _stage_heavy_body(
+        self, scope: Scope, receive: Receive
+    ) -> tuple[IO[bytes] | None, int, str | None]:
+        """Read a ``LANE_HEAVY`` request body into a ``SpooledTemporaryFile`` before compute gating.
+
+        Returns ``(spool, total_bytes, error_reason)`` where ``error_reason`` is one of
+        ``None``, ``"payload_too_large"``, ``"upload_timeout"``, or ``"client_disconnect"``.
+        """
+        max_bytes = self._effective_heavy_max_body_bytes()
+        if max_bytes > 0 and _header(scope, b"transfer-encoding") is None:
+            raw_cl = _header(scope, b"content-length")
+            if raw_cl is not None:
+                try:
+                    if int(raw_cl.strip()) > max_bytes:
+                        return None, 0, "payload_too_large"
+                except ValueError:
+                    pass
+
+        spool: IO[bytes] = tempfile.SpooledTemporaryFile(
+            max_size=self.heavy_spool_max_size,
+            mode="w+b",
+            dir=ensure_tmp_dir(),
+        )
+        total_bytes = 0
+        deadline = asyncio.get_running_loop().time() + self.heavy_upload_total_timeout_sec
+        try:
+            while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    spool.close()
+                    return None, total_bytes, "upload_timeout"
+                try:
+                    message = await asyncio.wait_for(
+                        receive(),
+                        timeout=min(self.heavy_upload_chunk_timeout_sec, remaining),
+                    )
+                except TimeoutError:
+                    spool.close()
+                    return None, total_bytes, "upload_timeout"
+
+                msg_type = message.get("type")
+                if msg_type == "http.disconnect":
+                    spool.close()
+                    return None, total_bytes, "client_disconnect"
+                if msg_type != "http.request":
+                    continue
+
+                chunk = message.get("body") or b""
+                if chunk:
+                    total_bytes += len(chunk)
+                    if max_bytes > 0 and total_bytes > max_bytes:
+                        spool.close()
+                        return None, total_bytes, "payload_too_large"
+                    spool.write(chunk)
+
+                if not message.get("more_body", False):
+                    break
+
+            spool.seek(0)
+            return spool, total_bytes, None
+        except BaseException:
+            with contextlib.suppress(Exception):
+                spool.close()
+            raise
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") != "http":
@@ -592,68 +761,160 @@ class ApiConcurrencyMiddleware:
 
         lane = classify_api_lane(path)
         loop, gate, timeout_sec = self._get_gate(lane)
-        rejection = await gate.acquire(timeout_sec)
-        if rejection is not None:
-            concurrency_log.warning(
-                "api_concurrency_rejected lane=%s reason=%s path=%s active=%d queued=%d retry_after=%ds",
-                lane,
-                rejection,
-                path,
-                gate.active,
-                len(gate.waiters),
-                self.retry_after_sec,
-            )
-            await _send_busy_response(send, self.retry_after_sec)
-            return
 
-        detached = False
-        released = False
+        spool: IO[bytes] | None = None
+        staged_bytes = 0
+        ingress_acquired = False
+        ingress_released = False
 
-        def release_once() -> None:
-            nonlocal released
-            if not released:
-                released = True
-                gate.release()
+        def release_ingress_once() -> None:
+            nonlocal ingress_released
+            if ingress_acquired and not ingress_released:
+                ingress_released = True
+                self._heavy_ingress = max(0, self._heavy_ingress - 1)
 
-        async def guarded_receive() -> Message:
-            if detached:
-                return {"type": "http.disconnect"}
-            return await receive()
+        spool_closed = False
 
-        async def guarded_send(message: Message) -> None:
-            if (
-                message.get("type") == "http.response.start"
-                and int(message.get("status", 200)) >= 200
-            ):
-                release_once()
-            if detached:
+        def close_spool_once() -> None:
+            nonlocal spool_closed
+            if spool is not None and not spool_closed:
+                spool_closed = True
+                with contextlib.suppress(Exception):
+                    spool.close()
+
+        if lane == LANE_HEAVY:
+            if self._heavy_ingress >= self.max_heavy_ingress:
+                concurrency_log.warning(
+                    "api_concurrency_rejected lane=%s reason=%s path=%s active=%d queued=%d retry_after=%ds",
+                    lane,
+                    "queue_full",
+                    path,
+                    gate.active,
+                    len(gate.waiters),
+                    self.retry_after_sec,
+                )
+                await _send_busy_response(send, self.retry_after_sec)
                 return
-            await send(message)
+            self._heavy_ingress += 1
+            ingress_acquired = True
 
-        async def _run_inner() -> None:
-            try:
-                await self.app(scope, guarded_receive, guarded_send)
-            except BaseException:
-                if detached:
-                    # Outer ASGI task already cancelled/disconnected; swallow so Python does
-                    # not emit "Task exception was never retrieved" after the worker finishes.
-                    return
-                raise
-            finally:
-                release_once()
-
-        inner_task = loop.create_task(_run_inner())
-        gate.background_tasks.add(inner_task)
-        inner_task.add_done_callback(gate.background_tasks.discard)
+        handoff_to_inner = False
         try:
-            await asyncio.shield(inner_task)
-        except asyncio.CancelledError:
-            detached = True
-            if released and not inner_task.done():
-                # Compute is finished and the lane slot is already released; cancel streaming
-                # promptly so response cleanup runs without holding open file handles or /tmp.
-                inner_task.cancel()
-            raise
+            if lane == LANE_HEAVY and _should_stage_heavy_body(scope):
+                spool, staged_bytes, stage_error = await self._stage_heavy_body(scope, receive)
+                if stage_error is not None:
+                    close_spool_once()
+                    release_ingress_once()
+                    if stage_error == "payload_too_large":
+                        concurrency_log.warning(
+                            "api_heavy_upload_rejected reason=payload_too_large path=%s bytes=%d",
+                            path,
+                            staged_bytes,
+                        )
+                        await _send_payload_too_large_response(send)
+                    elif stage_error == "upload_timeout":
+                        concurrency_log.warning(
+                            "api_heavy_upload_rejected reason=upload_timeout path=%s bytes=%d timeout=%.2fs",
+                            path,
+                            staged_bytes,
+                            self.heavy_upload_chunk_timeout_sec,
+                        )
+                        await _send_upload_timeout_response(send)
+                    return
+
+            rejection = await gate.acquire(timeout_sec)
+            if rejection is not None:
+                close_spool_once()
+                release_ingress_once()
+                concurrency_log.warning(
+                    "api_concurrency_rejected lane=%s reason=%s path=%s active=%d queued=%d retry_after=%ds",
+                    lane,
+                    rejection,
+                    path,
+                    gate.active,
+                    len(gate.waiters),
+                    self.retry_after_sec,
+                )
+                await _send_busy_response(send, self.retry_after_sec)
+                return
+
+            detached = False
+            released = False
+
+            def release_once() -> None:
+                nonlocal released
+                if not released:
+                    released = True
+                    gate.release()
+                    release_ingress_once()
+
+            async def guarded_receive() -> Message:
+                if detached:
+                    return {"type": "http.disconnect"}
+                return await receive()
+
+            app_receive: Receive = guarded_receive
+            if spool is not None:
+                remaining = staged_bytes
+                replay_eof = False
+
+                async def replay_receive() -> Message:
+                    nonlocal remaining, replay_eof
+                    if detached:
+                        close_spool_once()
+                        return {"type": "http.disconnect"}
+                    if replay_eof:
+                        return await guarded_receive()
+                    chunk = spool.read(_REPLAY_CHUNK_SIZE)
+                    remaining -= len(chunk)
+                    if remaining <= 0 or not chunk:
+                        replay_eof = True
+                        close_spool_once()
+                        return {"type": "http.request", "body": chunk, "more_body": False}
+                    return {"type": "http.request", "body": chunk, "more_body": True}
+
+                app_receive = replay_receive
+
+            async def guarded_send(message: Message) -> None:
+                if (
+                    message.get("type") == "http.response.start"
+                    and int(message.get("status", 200)) >= 200
+                ):
+                    release_once()
+                if detached:
+                    return
+                await send(message)
+
+            async def _run_inner() -> None:
+                try:
+                    await self.app(scope, app_receive, guarded_send)
+                except BaseException:
+                    if detached:
+                        # Outer ASGI task already cancelled/disconnected; swallow so Python does
+                        # not emit "Task exception was never retrieved" after the worker finishes.
+                        return
+                    raise
+                finally:
+                    close_spool_once()
+                    release_once()
+
+            inner_task = loop.create_task(_run_inner())
+            handoff_to_inner = True
+            gate.background_tasks.add(inner_task)
+            inner_task.add_done_callback(gate.background_tasks.discard)
+            try:
+                await asyncio.shield(inner_task)
+            except asyncio.CancelledError:
+                detached = True
+                if released and not inner_task.done():
+                    # Compute is finished and the lane slot is already released; cancel streaming
+                    # promptly so response cleanup runs without holding open file handles or /tmp.
+                    inner_task.cancel()
+                raise
+        finally:
+            if not handoff_to_inner:
+                close_spool_once()
+                release_ingress_once()
 
 
 def _compress_gzip_buffer(data: bytes, compresslevel: int) -> bytes:

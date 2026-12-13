@@ -1,50 +1,92 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ToolsPage from '../tools/page'
 
+const navigationState = vi.hoisted(() => ({
+  search: '',
+  push: vi.fn(),
+}))
+
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({
+    push: (href: string, options?: { scroll?: boolean }) => {
+      navigationState.push(href, options)
+      const [, qs = ''] = href.split('?')
+      navigationState.search = qs
+    },
+  }),
+  useSearchParams: () => new URLSearchParams(navigationState.search),
 }))
 
 describe('ToolsPage category query parameter', () => {
+  beforeEach(() => {
+    navigationState.search = ''
+    navigationState.push.mockReset()
+  })
+
   afterEach(() => {
-    window.history.replaceState({}, '', '/tools')
+    navigationState.search = ''
   })
 
-  it('activates the Image tab when ?category=image is present', async () => {
-    window.history.replaceState({}, '', '/tools?category=image')
+  it('activates the Image tab when ?category=image is present', () => {
+    navigationState.search = 'category=image'
     render(<ToolsPage />)
 
-    await waitFor(() => {
-      expect(screen.getByRole('tab', { name: 'Image' })).toHaveAttribute('aria-selected', 'true')
-    })
-    expect(screen.getByRole('tab', { name: 'PDF' })).toHaveAttribute('aria-selected', 'false')
+    expect(screen.getByRole('tab', { name: /^Image\b/i })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /^All\b/i })).toHaveAttribute('aria-selected', 'false')
   })
 
-  it('activates the Office tab when ?category=office is present', async () => {
-    window.history.replaceState({}, '', '/tools?category=office')
+  it('activates the Office tab when ?category=office is present', () => {
+    navigationState.search = 'category=office'
     render(<ToolsPage />)
 
-    await waitFor(() => {
-      expect(screen.getByRole('tab', { name: 'Office' })).toHaveAttribute('aria-selected', 'true')
-    })
-    expect(screen.getByRole('tab', { name: 'PDF' })).toHaveAttribute('aria-selected', 'false')
+    expect(screen.getByRole('tab', { name: /^Office\b/i })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /^All\b/i })).toHaveAttribute('aria-selected', 'false')
   })
 
-  it('defaults to the PDF tab when category is missing or invalid', async () => {
-    window.history.replaceState({}, '', '/tools?category=unknown')
+  it('activates the PDF tab when ?category=pdf is present', () => {
+    navigationState.search = 'category=pdf'
     render(<ToolsPage />)
 
-    await waitFor(() => {
-      expect(screen.getByRole('tab', { name: 'PDF' })).toHaveAttribute('aria-selected', 'true')
-    })
+    expect(screen.getByRole('tab', { name: /^PDF\b/i })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /^All\b/i })).toHaveAttribute('aria-selected', 'false')
+  })
+
+  it('defaults to the All tab when category is missing, all, or invalid', () => {
+    for (const search of ['', 'category=all', 'category=unknown']) {
+      navigationState.search = search
+      const { unmount } = render(<ToolsPage />)
+      expect(screen.getByRole('tab', { name: /^All\b/i })).toHaveAttribute('aria-selected', 'true')
+      unmount()
+    }
+  })
+
+  it('syncs tab selection to the URL via router.push and reacts to query string changes', () => {
+    const { rerender } = render(<ToolsPage />)
+
+    const imageTab = screen.getByRole('tab', { name: /^Image\b/i })
+    fireEvent.click(imageTab)
+    expect(navigationState.push).toHaveBeenCalledWith('/tools?category=image', { scroll: false })
+
+    rerender(<ToolsPage />)
+    expect(screen.getByRole('tab', { name: /^Image\b/i })).toHaveAttribute('aria-selected', 'true')
+
+    // Simulate footer link or browser Back restoring another category
+    navigationState.search = 'category=office'
+    rerender(<ToolsPage />)
+    expect(screen.getByRole('tab', { name: /^Office\b/i })).toHaveAttribute('aria-selected', 'true')
+
+    // Clicking All returns to clean /tools URL
+    fireEvent.click(screen.getByRole('tab', { name: /^All\b/i }))
+    expect(navigationState.push).toHaveBeenCalledWith('/tools', { scroll: false })
   })
 })
 
 describe('ToolsPage category tabs reflow layout', () => {
-  afterEach(() => {
-    window.history.replaceState({}, '', '/tools')
+  beforeEach(() => {
+    navigationState.search = ''
+    navigationState.push.mockReset()
   })
 
   it('renders the Tool categories tablist with flex-wrap and responsive tab padding', () => {
@@ -65,17 +107,18 @@ describe('ToolsPage category tabs reflow layout', () => {
   })
 
   it('preserves aria-selected state when switching category tabs', () => {
-    render(<ToolsPage />)
+    const { rerender } = render(<ToolsPage />)
 
-    const pdfTab = screen.getByRole('tab', { name: 'PDF' })
-    const officeTab = screen.getByRole('tab', { name: 'Office' })
+    const allTab = screen.getByRole('tab', { name: /^All\b/i })
+    const officeTab = screen.getByRole('tab', { name: /^Office\b/i })
 
-    expect(pdfTab).toHaveAttribute('aria-selected', 'true')
+    expect(allTab).toHaveAttribute('aria-selected', 'true')
     expect(officeTab).toHaveAttribute('aria-selected', 'false')
 
     fireEvent.click(officeTab)
+    rerender(<ToolsPage />)
 
     expect(officeTab).toHaveAttribute('aria-selected', 'true')
-    expect(pdfTab).toHaveAttribute('aria-selected', 'false')
+    expect(allTab).toHaveAttribute('aria-selected', 'false')
   })
 })

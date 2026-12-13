@@ -406,61 +406,55 @@ def test_zero_image_pdf_skips_ghostscript_in_preset_and_target_modes(tmp_path: P
     assert res1.strategy == "lossless_pypdf"
     assert not src1.exists()
 
-    # From here on Ghostscript *should* run: when the lossless pass cannot shrink a
-    # zero-image PDF, GS may still win (font subsetting/stream recompression), so the
-    # task falls through instead of declaring the file already optimized. This fake
-    # copies input to output, i.e. GS also makes no improvement.
-    def fake_gs_copy(cmd, timeout):
-        nonlocal gs_calls
-        gs_calls += 1
-        output = next(a.split("=", 1)[1] for a in cmd if a.startswith("-sOutputFile="))
-        Path(output).write_bytes(Path(cmd[-1]).read_bytes())
-
-    monkeypatch.setattr(compress, "run_tool", fake_gs_copy)
-
-    # 2. Preset mode when lossless cannot shrink further falls through to GS, which
-    #    also cannot shrink here, so the original returns + ALREADY_OPTIMIZED.
+    # 2. Preset mode on a compact zero-image PDF without un-subsetted fonts skips GS
+    #    and returns the original + ALREADY_OPTIMIZED.
     already_small = res1.data
     src2 = tmp_path / "already_small.pdf"
     src2.write_bytes(already_small)
     res2 = compress_pdf_task(str(src2), "medium", original_filename="report.pdf")
-    assert gs_calls >= 1
+    assert gs_calls == 0
     assert res2.data == already_small
     assert res2.output_size == len(already_small)
     assert res2.already_optimized is True
     assert res2.returned_original is True
     assert res2.notice_code == "ALREADY_OPTIMIZED"
+    assert res2.strategy is None
+    assert not src2.exists()
 
     # 3. Target-size mode on a >10 KB zero-image PDF reaches the target losslessly
-    #    when it can (no GS), otherwise falls through to the ladder.
+    #    without calling GS.
     dense = _uncompressed_text_pdf(400)
     assert len(dense) > 10 * 1024
     src3 = tmp_path / "dense_target.pdf"
     src3.write_bytes(dense)
-    calls_before = gs_calls
     res3 = compress_pdf_task(str(src3), "medium", original_filename="report.pdf", target_kb=10)
-    if res3.strategy == "lossless_pypdf":
-        assert gs_calls == calls_before
+    assert gs_calls == 0
     assert res3.output_size <= len(dense)
     assert res3.target_bytes == 10 * 1024
     assert res3.target_reached is True or res3.notice_code == "TARGET_NOT_REACHED"
+    assert not src3.exists()
 
-    # 4. Target-size mode when lossless cannot beat original falls through to the
-    #    ladder; ladder also cannot beat it here -> original + TARGET_NOT_REACHED.
-    monkeypatch.setattr(compress, "_compress_lossless_pypdf", lambda _in, _out: len(dense) + 50)
+    # 4. Target-size mode when lossless cannot beat original skips GS and returns
+    #    the original + TARGET_NOT_REACHED.
+    def fake_lossless_no_gain(_in, out):
+        Path(out).write_bytes(b"x" * (len(dense) + 50))
+        return len(dense) + 50
+
+    monkeypatch.setattr(compress, "_compress_lossless_pypdf", fake_lossless_no_gain)
     src4 = tmp_path / "dense_no_gain.pdf"
     src4.write_bytes(dense)
-    calls_before = gs_calls
     res4 = compress_pdf_task(str(src4), "medium", original_filename="report.pdf", target_kb=10)
-    assert gs_calls > calls_before
+    assert gs_calls == 0
     assert res4.data == dense
     assert res4.returned_original is True
+    assert res4.already_optimized is True
     assert res4.target_reached is False
     assert res4.notice_code == "TARGET_NOT_REACHED"
     assert res4.strategy == "no_improvement"
+    assert not src4.exists()
 
-    # 5. Lossless shrinks but misses the target, and every GS rung is larger:
-    #    the lossless bytes win (still honestly TARGET_NOT_REACHED).
+    # 5. Lossless shrinks but misses the target: skips GS and returns the lossless bytes
+    #    with TARGET_NOT_REACHED.
     def fake_lossless_miss(_in, out):
         Path(out).write_bytes(b"x" * 15000)
         return 15000
@@ -469,12 +463,14 @@ def test_zero_image_pdf_skips_ghostscript_in_preset_and_target_modes(tmp_path: P
     src5 = tmp_path / "dense_lossless_wins.pdf"
     src5.write_bytes(dense)
     res5 = compress_pdf_task(str(src5), "medium", original_filename="report.pdf", target_kb=10)
+    assert gs_calls == 0
     assert res5.output_size == 15000
     assert len(res5.data) == 15000
-    assert res5.strategy.startswith("lossless_pypdf")
+    assert res5.strategy == "lossless_pypdf bytes=15000"
     assert res5.target_reached is False
     assert res5.notice_code == "TARGET_NOT_REACHED"
     assert res5.returned_original is False
+    assert not src5.exists()
 
 
 def test_nested_form_xobject_image_routes_to_ghostscript(tmp_path: Path, monkeypatch):
@@ -599,3 +595,231 @@ def test_zero_image_signed_pdf_preserves_signature_notice_precedence(
     assert already_resp.status_code == 200
     assert already_resp.headers["x-job-code"] == "ALREADY_OPTIMIZED"
     assert already_resp.content == shrunk_resp.content
+
+
+def _embedded_font_pdf(
+    base_font: str,
+    *,
+    stream_key: str = "/FontFile2",
+    type0: bool = False,
+    in_form_xobject: bool = False,
+    payload_bytes: int = 12_000,
+) -> bytes:
+    """Zero-image PDF with an embedded font stream for font-subsetting preflight tests."""
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        ArrayObject,
+        DecodedStreamObject,
+        DictionaryObject,
+        NameObject,
+        NumberObject,
+    )
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+
+    font_stream = DecodedStreamObject()
+    font_stream.set_data(b"\x00\x01\x02\x03" * (payload_bytes // 4))
+    font_stream_ref = writer._add_object(font_stream)
+
+    descriptor = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/FontDescriptor"),
+            NameObject("/FontName"): NameObject(base_font),
+            NameObject(stream_key): font_stream_ref,
+        }
+    )
+    descriptor_ref = writer._add_object(descriptor)
+
+    if type0:
+        cid_font = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/CIDFontType2"),
+                NameObject("/BaseFont"): NameObject(base_font),
+                NameObject("/FontDescriptor"): descriptor_ref,
+            }
+        )
+        cid_font_ref = writer._add_object(cid_font)
+        font_dict = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type0"),
+                NameObject("/BaseFont"): NameObject(base_font),
+                NameObject("/DescendantFonts"): ArrayObject([cid_font_ref]),
+            }
+        )
+    else:
+        font_dict = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/TrueType"),
+                NameObject("/BaseFont"): NameObject(base_font),
+                NameObject("/FontDescriptor"): descriptor_ref,
+            }
+        )
+    font_ref = writer._add_object(font_dict)
+
+    if in_form_xobject:
+        form = DecodedStreamObject()
+        form.update(
+            {
+                NameObject("/Type"): NameObject("/XObject"),
+                NameObject("/Subtype"): NameObject("/Form"),
+                NameObject("/BBox"): ArrayObject(
+                    [NumberObject(0), NumberObject(0), NumberObject(100), NumberObject(100)]
+                ),
+                NameObject("/Resources"): DictionaryObject(
+                    {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref})}
+                ),
+            }
+        )
+        form.set_data(b"BT /F1 12 Tf (Hello) Tj ET")
+        form_ref = writer._add_object(form)
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/XObject"): DictionaryObject({NameObject("/Fm1"): form_ref})}
+        )
+    else:
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref})}
+        )
+
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_font_inspection_detects_unsubsetted_embedded_fonts(tmp_path: Path, monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    # Standard non-embedded font -> False
+    std_path = tmp_path / "std.pdf"
+    std_path.write_bytes(_uncompressed_text_pdf(10))
+    assert compress._require_readable_pdf(str(std_path)).has_unsubsetted_fonts is False
+
+    # Subsetted embedded font (6 uppercase letters + '+') -> False
+    subset_path = tmp_path / "subset.pdf"
+    subset_path.write_bytes(_embedded_font_pdf("/ABCDEF+DejaVuSans"))
+    assert compress._require_readable_pdf(str(subset_path)).has_unsubsetted_fonts is False
+
+    # Un-subsetted embedded font across /FontFile, /FontFile2, /FontFile3 -> True
+    for idx, key in enumerate(("/FontFile", "/FontFile2", "/FontFile3")):
+        unsub_path = tmp_path / f"unsub_{idx}.pdf"
+        unsub_path.write_bytes(_embedded_font_pdf("/DejaVuSans", stream_key=key))
+        assert compress._require_readable_pdf(str(unsub_path)).has_unsubsetted_fonts is True
+
+    # Type0 /DescendantFonts: subsetted -> False, un-subsetted -> True
+    t0_sub = tmp_path / "t0_sub.pdf"
+    t0_sub.write_bytes(_embedded_font_pdf("/XYZABC+NotoSans", type0=True))
+    assert compress._require_readable_pdf(str(t0_sub)).has_unsubsetted_fonts is False
+
+    t0_unsub = tmp_path / "t0_unsub.pdf"
+    t0_unsub.write_bytes(_embedded_font_pdf("/NotoSans", type0=True))
+    assert compress._require_readable_pdf(str(t0_unsub)).has_unsubsetted_fonts is True
+
+    # Nested /Form XObject with un-subsetted embedded font -> True
+    form_unsub = tmp_path / "form_unsub.pdf"
+    form_unsub.write_bytes(_embedded_font_pdf("/LiberationSans", in_form_xobject=True))
+    assert compress._require_readable_pdf(str(form_unsub)).has_unsubsetted_fonts is True
+
+    # Cyclic /Form XObject terminates cleanly -> False
+    cyclic_form: dict[str, object] = {"/Subtype": "/Form"}
+    cyclic_form["/Resources"] = {"/XObject": {"/Self": cyclic_form}}
+    fake_reader_cycle = type(
+        "FakeReader", (), {"pages": [{"/Resources": {"/XObject": {"/F0": cyclic_form}}}]}
+    )()
+    assert compress._inspect_pdf_fonts(fake_reader_cycle) is False
+
+    # Exceeding _MAX_XOBJECT_DEPTH falls back safely to True
+    monkeypatch.setattr(compress, "_MAX_XOBJECT_DEPTH", 3)
+    node: dict[str, object] = {"/Subtype": "/Form"}
+    for _ in range(5):
+        node = {"/Subtype": "/Form", "/Resources": {"/XObject": {"/Next": node}}}
+    fake_reader_deep = type(
+        "FakeReader", (), {"pages": [{"/Resources": {"/XObject": {"/Root": node}}}]}
+    )()
+    assert compress._inspect_pdf_fonts(fake_reader_deep) is True
+
+    # Unexpected traversal error falls back safely to True
+    class BrokenPage(dict):
+        def get(self, key, default=None):
+            raise RuntimeError("corrupt font tree")
+
+    broken_reader = type("BrokenReader", (), {"pages": [BrokenPage()]})()
+    assert compress._inspect_pdf_fonts(broken_reader) is True
+
+
+def test_unsubsetted_font_and_lossless_failure_fall_back_to_gs(tmp_path: Path, monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    gs_cmds: list[list[str]] = []
+
+    def fake_gs_copy(cmd, timeout):
+        gs_cmds.append(cmd)
+        output = next(a.split("=", 1)[1] for a in cmd if a.startswith("-sOutputFile="))
+        Path(output).write_bytes(Path(cmd[-1]).read_bytes())
+
+    monkeypatch.setattr(compress, "_resolve_ghostscript_binary", lambda: "gs")
+    monkeypatch.setattr(compress, "run_tool", fake_gs_copy)
+
+    # 1. Zero-image PDF with un-subsetted embedded font: preset mode falls back to the single
+    #    preset GS pass when lossless cannot shrink; target-size mode runs the full GS ladder
+    #    starting at 150 DPI (no single-pass restriction: a misclassified "zero-image" PDF with
+    #    an inline image must still be able to reach the target on lower rungs).
+    unsub_bytes = _embedded_font_pdf("/DejaVuSans", payload_bytes=16_000)
+    monkeypatch.setattr(
+        compress,
+        "_compress_lossless_pypdf",
+        lambda _in, out: Path(out).write_bytes(unsub_bytes) or len(unsub_bytes),
+    )
+
+    src_preset = tmp_path / "unsub_preset.pdf"
+    src_preset.write_bytes(unsub_bytes)
+    gs_cmds.clear()
+    res_preset = compress_pdf_task(str(src_preset), "medium", original_filename="font.pdf")
+    assert len(gs_cmds) == 1
+    assert res_preset.already_optimized is True
+    assert res_preset.returned_original is True
+    assert res_preset.notice_code == "ALREADY_OPTIMIZED"
+    assert not src_preset.exists()
+
+    src_target = tmp_path / "unsub_target.pdf"
+    src_target.write_bytes(unsub_bytes)
+    gs_cmds.clear()
+    res_target = compress_pdf_task(
+        str(src_target), "medium", original_filename="font.pdf", target_kb=10
+    )
+    assert len(gs_cmds) > 1
+    assert "-dColorImageResolution=150" in gs_cmds[0]
+    assert res_target.target_reached is False
+    assert res_target.notice_code == "TARGET_NOT_REACHED"
+    assert res_target.returned_original is True
+    assert not src_target.exists()
+
+    # 2. Zero-image PDF when _compress_lossless_pypdf returns None: preset falls back to its
+    #    single GS pass; target-size mode runs the full ladder.
+    dense_bytes = _uncompressed_text_pdf(400)
+    monkeypatch.setattr(compress, "_compress_lossless_pypdf", lambda _in, _out: None)
+
+    src_fail_preset = tmp_path / "fail_preset.pdf"
+    src_fail_preset.write_bytes(dense_bytes)
+    gs_cmds.clear()
+    res_fail_preset = compress_pdf_task(
+        str(src_fail_preset), "medium", original_filename="dense.pdf"
+    )
+    assert len(gs_cmds) == 1
+    assert res_fail_preset.already_optimized is True
+    assert res_fail_preset.notice_code == "ALREADY_OPTIMIZED"
+    assert not src_fail_preset.exists()
+
+    src_fail_target = tmp_path / "fail_target.pdf"
+    src_fail_target.write_bytes(dense_bytes)
+    gs_cmds.clear()
+    res_fail_target = compress_pdf_task(
+        str(src_fail_target), "medium", original_filename="dense.pdf", target_kb=10
+    )
+    assert len(gs_cmds) > 1
+    assert "-dColorImageResolution=150" in gs_cmds[0]
+    assert res_fail_target.target_reached is False
+    assert res_fail_target.notice_code == "TARGET_NOT_REACHED"
+    assert not src_fail_target.exists()

@@ -73,6 +73,7 @@ export default function MergePage() {
   } = useOrderedList<File>()
   const [mode, setMode] = useState<MergeMode>('simple')
   const [addBookmarks, setAddBookmarks] = useState(false)
+  const [hasEditedPlan, setHasEditedPlan] = useState(false)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [fileDragIndex, setFileDragIndex] = useState<number | null>(null)
   const [fileDragOverIndex, setFileDragOverIndex] = useState<number | null>(null)
@@ -138,6 +139,7 @@ export default function MergePage() {
   const handleRemove = (index: number) => {
     const key = fileEntries[index]?.key
     removeFile(index)
+    setHasEditedPlan(true)
     if (key !== undefined) {
       setBlocks((prev) => prev.filter((b) => b.fileKey !== key))
     }
@@ -146,30 +148,37 @@ export default function MergePage() {
   const handleAddBlock = () => {
     const key = addFileKey || fileKeys[0]
     if (!key) return
+    setHasEditedPlan(true)
     setBlocks((prev) => [...prev, makeBlock(key, 'all')])
   }
 
   const handleBlockPagesChange = (id: string, pages: string) => {
+    setHasEditedPlan(true)
     setBlocks((prev) => prev.map((b) => (b.id === id ? { ...b, pages } : b)))
   }
 
   const handleBlockMoveUp = (index: number) => {
+    setHasEditedPlan(true)
     setBlocks((prev) => swapAt(prev, index, index - 1))
   }
 
   const handleBlockMoveDown = (index: number) => {
+    setHasEditedPlan(true)
     setBlocks((prev) => swapAt(prev, index, index + 1))
   }
 
   const handleBlockMove = useCallback((fromIndex: number, toIndex: number) => {
+    setHasEditedPlan(true)
     setBlocks((prev) => moveAt(prev, fromIndex, toIndex))
   }, [])
 
   const handleSortFilesAsc = useCallback(() => {
+    setHasEditedPlan(true)
     sortFilesBy((a, b) => compareFileNames(a.name, b.name))
   }, [sortFilesBy])
 
   const handleSortFilesDesc = useCallback(() => {
+    setHasEditedPlan(true)
     sortFilesBy((a, b) => compareFileNames(b.name, a.name))
   }, [sortFilesBy])
 
@@ -218,6 +227,7 @@ export default function MergePage() {
       const from = fileDragIndex ?? (raw !== undefined && raw.trim() !== '' ? Number(raw) : NaN)
       if (Number.isInteger(from) && from !== targetIndex) {
         moveFile(from, targetIndex)
+        setHasEditedPlan(true)
       }
       setFileDragIndex(null)
       setFileDragOverIndex(null)
@@ -272,6 +282,7 @@ export default function MergePage() {
   }, [])
 
   const handleBlockRemove = (id: string) => {
+    setHasEditedPlan(true)
     const target = blocks.find((b) => b.id === id)
     if (!target) {
       setBlocks((prev) => prev.filter((b) => b.id !== id))
@@ -406,6 +417,7 @@ export default function MergePage() {
     setBlocks([])
     setAddFileKey('')
     setAddBookmarks(false)
+    setHasEditedPlan(false)
     setFileDragIndex(null)
     setFileDragOverIndex(null)
     setBlockDragIndex(null)
@@ -488,6 +500,7 @@ export default function MergePage() {
         onFilesAccepted={handleFilesAccepted}
         onReset={handleReset}
         onRetry={reset}
+        hasUnsavedChanges={hasEditedPlan || mode === 'custom' || addBookmarks}
         fileMeta={`${files.length} PDF${files.length === 1 ? '' : 's'} · ${
           mode === 'custom' ? `${formatPages(totalOutputPages)} planned` : 'whole files'
         }`}
@@ -789,8 +802,14 @@ export default function MergePage() {
                               <ReorderControls
                                 index={index}
                                 count={fileEntries.length}
-                                onMoveUp={() => moveFileUp(index)}
-                                onMoveDown={() => moveFileDown(index)}
+                                onMoveUp={() => {
+                                  moveFileUp(index)
+                                  setHasEditedPlan(true)
+                                }}
+                                onMoveDown={() => {
+                                  moveFileDown(index)
+                                  setHasEditedPlan(true)
+                                }}
                                 onRemove={() => handleRemove(index)}
                                 moveUpLabel={`Move ${file.name} up`}
                                 moveDownLabel={`Move ${file.name} down`}

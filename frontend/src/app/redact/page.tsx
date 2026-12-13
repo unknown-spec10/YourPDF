@@ -829,6 +829,7 @@ export default function RedactPage() {
         }}
         onReset={handleReset}
         onRetry={job.reset}
+        hasUnsavedChanges={boxes.present.length > 0}
         replaceAccept="application/pdf,.pdf"
         fileMeta={
           file

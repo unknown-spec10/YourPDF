@@ -1,9 +1,8 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import type { RenderTask } from 'pdfjs-dist'
-import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
+import { useRef } from 'react'
 import { usePdfDocument, type PdfSource } from './usePdfDocument'
+import { usePdfPageCanvas, useViewportVisibility } from './usePdfPageCanvas'
 
 interface PdfPagePreviewProps {
   source: PdfSource
@@ -39,89 +38,10 @@ export default function PdfPagePreview({
 }: PdfPagePreviewProps) {
   const frameRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const [visible, setVisible] = useState(false)
-  const [frame, setFrame] = useState({ width: 0, height: 0 })
-  const [renderError, setRenderError] = useState(false)
+  const visible = useViewportVisibility(frameRef, { rootMargin: '600px 0px 600px 0px' })
 
   const { doc, pageCount, error, loading } = usePdfDocument(visible ? source : null)
-
-  useEffect(() => {
-    const node = frameRef.current
-    if (!node) return
-    if (typeof IntersectionObserver === 'undefined') {
-      setVisible(true)
-    } else {
-      const observer = new IntersectionObserver(
-        (entries) => {
-          if (entries.some((entry) => entry.isIntersecting)) {
-            setVisible(true)
-            observer.disconnect()
-          }
-        },
-        { rootMargin: '600px 0px 600px 0px' },
-      )
-      observer.observe(node)
-      return () => observer.disconnect()
-    }
-  }, [])
-
-  useEffect(() => {
-    const node = frameRef.current
-    if (!node) return
-    const apply = (width: number, height: number) => {
-      setFrame((previous) =>
-        Math.abs(previous.width - width) < 1 && Math.abs(previous.height - height) < 1
-          ? previous
-          : { width, height },
-      )
-    }
-    // `clientWidth`/`contentRect`, not `getBoundingClientRect`: a rotated preview stage
-    // transforms its descendants, and the bounding box would then report the rotated page and
-    // shrink the canvas twice.
-    apply(node.clientWidth, node.clientHeight)
-    if (typeof ResizeObserver === 'undefined') {
-      const measure = () => apply(node.clientWidth, node.clientHeight)
-      window.addEventListener('resize', measure)
-      return () => window.removeEventListener('resize', measure)
-    }
-    const observer = new ResizeObserver((entries) => {
-      const rect = entries[0]?.contentRect
-      if (rect) apply(rect.width, rect.height)
-    })
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [])
-
-  useEffect(() => {
-    if (!doc || pageCount <= 0 || frame.width < 1 || frame.height < 1) return
-    let cancelled = false
-    let task: RenderTask | null = null
-    setRenderError(false)
-
-    const render = async () => {
-      const pdfPage = await doc.getPage(Math.min(Math.max(page, 1), pageCount))
-      if (cancelled) return
-      const base = pdfPage.getViewport({ scale: 1 })
-      const scale = Math.min(frame.width / base.width, frame.height / base.height)
-      const viewport = pdfPage.getViewport({ scale })
-      const canvas = canvasRef.current
-      if (!canvas) return
-
-      task = renderPdfPageToCanvas(pdfPage, canvas, viewport, { maxDpr: 2 })
-      if (!task) return
-      await task.promise
-    }
-
-    render().catch((reason: unknown) => {
-      if (isRenderCancelledError(reason)) return
-      if (!cancelled) setRenderError(true)
-    })
-
-    return () => {
-      cancelled = true
-      task?.cancel()
-    }
-  }, [doc, page, pageCount, frame.width, frame.height])
+  const { renderError } = usePdfPageCanvas({ frameRef, canvasRef, doc, page, pageCount })
 
   const failed = Boolean(error) || renderError
   // A large file can parse for seconds; without this the pane is a blank canvas the

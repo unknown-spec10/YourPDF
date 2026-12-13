@@ -4,7 +4,18 @@ from __future__ import annotations
 
 from app.errors import InvalidRequest
 
-PAGE_SIZES = {"a4": "A4", "letter": "Letter"}
+PAGE_SIZES = {
+    "a3": "A3",
+    "a4": "A4",
+    "a5": "A5",
+    "letter": "Letter",
+    "legal": "Legal",
+    "singlepage": "SinglePage",
+    "single_page": "SinglePage",
+    "single-page": "SinglePage",
+    "single page": "SinglePage",
+}
+HEADER_FOOTER_MAX_CHARS = 120
 ORIENTATIONS = {"portrait": "portrait", "landscape": "landscape"}
 MARGINS = {
     "normal": "20mm",
@@ -114,7 +125,7 @@ def _choice(value: str, allowed: dict[str, str], field: str, options: str) -> st
 
 
 def page_size(value: str) -> str:
-    return _choice(value, PAGE_SIZES, "page_size", "A4, Letter")
+    return _choice(value, PAGE_SIZES, "page_size", "A3, A4, A5, Letter, Legal, SinglePage")
 
 
 def orientation(value: str) -> str:
@@ -132,8 +143,61 @@ def preset(value: str) -> str:
     return key
 
 
-def page_rule(size: str, direction: str, margin_value: str) -> str:
-    return f"@page {{ size: {size} {direction}; margin: {margin_value}; }}\n"
+def header_footer_text(value: str | None, field: str) -> str:
+    text = (value or "").strip()
+    if len(text) > HEADER_FOOTER_MAX_CHARS:
+        raise InvalidRequest(f"{field} must be at most {HEADER_FOOTER_MAX_CHARS} characters.")
+    return text
+
+
+def escape_css_string(value: str) -> str:
+    """Escape backslashes, quotes, and newlines for safe CSS ``content: "..."`` injection."""
+    escaped = value.replace("\\", "\\\\")
+    escaped = escaped.replace('"', '\\"').replace("'", "\\'")
+    escaped = escaped.replace("\r\n", "\\A ").replace("\r", "\\A ").replace("\n", "\\A ")
+    return escaped
+
+
+def page_rule(
+    size: str,
+    direction: str,
+    margin_value: str,
+    *,
+    header_text: str | None = None,
+    footer_text: str | None = None,
+    show_page_numbers: bool = False,
+    single_page_height_mm: int | None = None,
+) -> str:
+    if size == "SinglePage":
+        width_mm = 297 if direction == "landscape" else 210
+        height_mm = single_page_height_mm or 2970
+        size_decl = f"{width_mm}mm {height_mm}mm"
+    else:
+        size_decl = f"{size} {direction}"
+
+    clean_header = header_footer_text(header_text, "header_text") if header_text else ""
+    clean_footer = header_footer_text(footer_text, "footer_text") if footer_text else ""
+
+    boxes: list[str] = []
+    if clean_header:
+        boxes.append(
+            f'@top-center {{ content: "{escape_css_string(clean_header)}"; '
+            "font-size: 9pt; color: #57606a; }"
+        )
+    if clean_footer:
+        boxes.append(
+            f'@bottom-left {{ content: "{escape_css_string(clean_footer)}"; '
+            "font-size: 9pt; color: #57606a; }"
+        )
+    if show_page_numbers:
+        boxes.append(
+            '@bottom-right { content: "Page " counter(page) " of " counter(pages); '
+            "font-size: 9pt; color: #57606a; }"
+        )
+
+    if not boxes:
+        return f"@page {{ size: {size_decl}; margin: {margin_value}; }}\n"
+    return f"@page {{ size: {size_decl}; margin: {margin_value}; {' '.join(boxes)} }}\n"
 
 
 def markdown_css(
@@ -143,6 +207,9 @@ def markdown_css(
     margin_value: str,
     preset_name: str,
     user_css: str = "",
+    header_text: str | None = None,
+    footer_text: str | None = None,
+    show_page_numbers: bool = False,
 ) -> str:
     """Preset + defensive rules + page geometry, with user CSS last.
 
@@ -150,7 +217,16 @@ def markdown_css(
     in ``user_css`` and the default rule is omitted.
     """
     parts = [PRESET_CSS[preset_name], BASE_CSS]
-    parts.append(page_rule(size, direction, margin_value))
+    parts.append(
+        page_rule(
+            size,
+            direction,
+            margin_value,
+            header_text=header_text,
+            footer_text=footer_text,
+            show_page_numbers=show_page_numbers,
+        )
+    )
     if user_css:
         parts.append(user_css)
     return "\n".join(parts)
@@ -162,6 +238,9 @@ def html_css(
     direction: str,
     margin_value: str,
     user_css: str = "",
+    header_text: str | None = None,
+    footer_text: str | None = None,
+    show_page_numbers: bool = False,
 ) -> str:
     """Defensive rules + page geometry + the document's own CSS.
 
@@ -169,7 +248,17 @@ def html_css(
     own ``@page`` rule overrides the requested geometry, as it should, while a document
     without one gets the requested page size and margins.
     """
-    parts = [BASE_CSS, page_rule(size, direction, margin_value)]
+    parts = [
+        BASE_CSS,
+        page_rule(
+            size,
+            direction,
+            margin_value,
+            header_text=header_text,
+            footer_text=footer_text,
+            show_page_numbers=show_page_numbers,
+        ),
+    ]
     if user_css:
         parts.append(user_css)
     return "\n".join(parts)

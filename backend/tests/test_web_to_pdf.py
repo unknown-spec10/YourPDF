@@ -396,7 +396,7 @@ def test_content_over_five_megabytes_is_413(client: TestClient):
 @pytest.mark.parametrize(
     "data",
     [
-        {"content": "# x", "page_size": "A5"},
+        {"content": "# x", "page_size": "Tabloid"},
         {"content": "# x", "orientation": "diagonal"},
         {"content": "# x", "margins": "wide"},
         {"content": "# x", "preset": "fancy"},
@@ -420,3 +420,265 @@ def test_worker_timeout_is_504(client: TestClient, monkeypatch):
     response = _post(client, "/api/v1/markdown-to-pdf", {"content": "# x"})
     assert response.status_code == 504
     assert response.json()["code"] == "PROCESSING_TIMEOUT"
+
+
+# --- expanded page sizes, margin boxes, and URL conversion ----------------------------
+
+
+@pytest.mark.parametrize(
+    ("page_size_name", "expected_w", "expected_h"),
+    [
+        ("A3", 841.89, 1190.55),
+        ("A4", 595.28, 841.89),
+        ("A5", 419.53, 595.28),
+        ("Letter", 612.0, 792.0),
+        ("Legal", 612.0, 1008.0),
+    ],
+)
+def test_render_html_supports_all_standard_page_sizes(
+    tmp_path, page_size_name, expected_w, expected_h
+):
+    path = tmp_path / f"{page_size_name}.pdf"
+    render_to_pdf(
+        "html",
+        "<h1>Size test</h1><p>Content</p>",
+        page_size=page_size_name,
+        orientation="portrait",
+        margins="normal",
+        allow_remote_images=False,
+        output_path=str(path),
+    )
+    doc = pymupdf.open(str(path))
+    try:
+        assert abs(doc[0].rect.width - expected_w) < 2.5
+        assert abs(doc[0].rect.height - expected_h) < 2.5
+    finally:
+        doc.close()
+
+
+def test_render_html_supports_single_page_layout(tmp_path):
+    path = tmp_path / "single.pdf"
+    paragraphs = "".join(f"<p>Paragraph {i}: lorem ipsum dolor sit amet.</p>" for i in range(60))
+    render_to_pdf(
+        "html",
+        f"<h1>Long Page</h1>{paragraphs}",
+        page_size="SinglePage",
+        orientation="portrait",
+        margins="normal",
+        allow_remote_images=False,
+        output_path=str(path),
+    )
+    doc = pymupdf.open(str(path))
+    try:
+        assert doc.page_count == 1
+        assert abs(doc[0].rect.width - 595.28) < 2.5
+        assert doc[0].rect.height > 2000
+    finally:
+        doc.close()
+
+
+def test_header_footer_and_page_numbers_css_escaping_and_rendering(tmp_path):
+    from app.tasks.pdf.web_to_pdf import presets
+
+    html = render_html(
+        "<h1>Report</h1><p>Body text</p>",
+        page_size="A4",
+        orientation="portrait",
+        margins="normal",
+        header_text='Q4 "Alpha" \\ Beta\nLine2',
+        footer_text="Confidential 'Internal'",
+        show_page_numbers=True,
+    )
+
+    assert '@top-center { content: "Q4 \\"Alpha\\" \\\\ Beta\\A Line2";' in html
+    assert "@bottom-left { content: \"Confidential \\'Internal\\'\";" in html
+    assert '@bottom-right { content: "Page " counter(page) " of " counter(pages);' in html
+
+    with pytest.raises(presets.InvalidRequest):
+        presets.header_footer_text("x" * 121, "header_text")
+
+    path = tmp_path / "margin_boxes.pdf"
+    render_to_pdf(
+        "html",
+        "<h1>Report</h1><p>Body text</p>",
+        page_size="A4",
+        orientation="portrait",
+        margins="normal",
+        allow_remote_images=False,
+        header_text="Quarterly Report",
+        footer_text="Confidential",
+        show_page_numbers=True,
+        output_path=str(path),
+    )
+    doc = pymupdf.open(str(path))
+    try:
+        extracted = doc[0].get_text()
+        assert "Quarterly Report" in extracted
+        assert "Confidential" in extracted
+        assert "Page 1 of 1" in extracted
+    finally:
+        doc.close()
+
+
+def test_render_to_pdf_url_fetches_html_and_css_and_rewrites_relative_urls(tmp_path, monkeypatch):
+    import socket
+
+    from app.tasks.pdf.web_to_pdf.ssrf import SafeUrlFetcher
+
+    def resolve(host, port, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    fetcher = SafeUrlFetcher(allow_remote=False, resolver=resolve)
+    requests_made: list[tuple[str, str]] = []
+
+    def fake_fetch_http(parsed, addresses, *, accept, max_bytes):
+        requests_made.append((parsed.host, parsed.path))
+        if parsed.path == "/old":
+            return (302, {"location": "https://docs.example.com/guide/page.html"}, b"")
+        if parsed.path == "/guide/page.html":
+            body = (
+                "<!doctype html><html><head>"
+                '<link rel="stylesheet" href="/assets/print.css">'
+                "</head><body>"
+                "<h1>Fetched Guide</h1>"
+                '<script>alert("xss")</script>'
+                '<a href="next.html">Next</a>'
+                '<img src="/img/logo.png" alt="Logo">'
+                "</body></html>"
+            ).encode("utf-8")
+            return (200, {"content-type": "text/html; charset=utf-8"}, body)
+        if parsed.path == "/assets/print.css":
+            return (200, {"content-type": "text/css"}, b"h1 { color: #112233; }")
+        return (404, {"content-type": "text/plain"}, b"not found")
+
+    monkeypatch.setattr(fetcher, "_fetch_http", fake_fetch_http)
+
+    out_path = tmp_path / "fetched.pdf"
+    render_to_pdf(
+        "html",
+        "",
+        url="https://example.com/old",
+        page_size="A4",
+        orientation="portrait",
+        margins="normal",
+        allow_remote_images=False,
+        header_text="Docs Header",
+        footer_text="Docs Footer",
+        show_page_numbers=True,
+        output_path=str(out_path),
+        fetcher=fetcher,
+    )
+
+    assert ("example.com", "/old") in requests_made
+    assert ("docs.example.com", "/guide/page.html") in requests_made
+    assert ("docs.example.com", "/assets/print.css") in requests_made
+
+    doc = pymupdf.open(str(out_path))
+    try:
+        text = doc[0].get_text()
+        assert "Fetched Guide" in text
+        assert "Docs Header" in text
+        assert "Docs Footer" in text
+        assert "Page 1 of 1" in text
+        assert "alert" not in text
+    finally:
+        doc.close()
+
+
+def test_html_to_pdf_endpoint_rejects_url_combined_with_content_or_file(client: TestClient):
+    resp_content = _post(
+        client,
+        "/api/v1/html-to-pdf",
+        {"url": "https://example.com/page", "content": "<h1>hi</h1>"},
+    )
+    assert resp_content.status_code == 400
+    assert "only one" in resp_content.json()["detail"].lower()
+
+    resp_file = client.post(
+        "/api/v1/html-to-pdf",
+        data={"url": "https://example.com/page"},
+        files={"file": ("page.html", b"<h1>hi</h1>", "text/html")},
+    )
+    assert resp_file.status_code == 400
+    assert "only one" in resp_file.json()["detail"].lower()
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://127.0.0.1/",
+        "http://10.0.0.1/internal",
+        "http://192.168.1.10/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://example.com:8080/page",
+        "https://user:pass@example.com/page",
+        "file:///etc/passwd",
+    ],
+)
+def test_html_to_pdf_endpoint_rejects_ssrf_and_bad_urls_with_400(client: TestClient, bad_url):
+    response = _post(
+        client,
+        "/api/v1/html-to-pdf",
+        {"url": bad_url, "page_size": "A4", "orientation": "portrait", "margins": "normal"},
+    )
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    assert detail
+    assert "Traceback" not in detail
+
+
+def test_html_to_pdf_endpoint_header_over_120_chars_is_400(client: TestClient):
+    response = _post(
+        client,
+        "/api/v1/html-to-pdf",
+        {"content": "<h1>Hi</h1>", "header_text": "A" * 121},
+    )
+    assert response.status_code == 400
+    assert "120" in response.json()["detail"]
+
+
+def test_html_to_pdf_endpoint_accepts_url_and_print_layout_options(
+    client: TestClient, tmp_path, monkeypatch
+):
+    import app.routers.pdf as pdf_router
+    from app.tasks.artifacts import FileArtifact
+    from app.tasks.pdf.web_to_pdf.task import WebToPdfResult
+
+    captured: dict[str, object] = {}
+
+    def fake_html_to_pdf_task(content="", **kwargs):
+        captured["content"] = content
+        captured.update(kwargs)
+        pdf_file = tmp_path / "mock.pdf"
+        pdf_file.write_bytes(b"%PDF-1.4\n%%EOF\n")
+        return WebToPdfResult(
+            FileArtifact(str(pdf_file), "converted_docs.example.com.pdf"),
+            download_name="converted_docs.example.com.pdf",
+        )
+
+    monkeypatch.setattr(pdf_router, "html_to_pdf_task", fake_html_to_pdf_task)
+
+    response = _post(
+        client,
+        "/api/v1/html-to-pdf",
+        {
+            "url": "https://docs.example.com/guide",
+            "page_size": "A5",
+            "orientation": "landscape",
+            "margins": "narrow",
+            "header_text": "Quarterly Report",
+            "footer_text": "Confidential",
+            "show_page_numbers": "true",
+            "allow_remote_images": "true",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.content.startswith(b"%PDF-")
+    assert captured["url"] == "https://docs.example.com/guide"
+    assert captured["page_size"] == "A5"
+    assert captured["orientation"] == "landscape"
+    assert captured["margins"] == "10mm"
+    assert captured["header_text"] == "Quarterly Report"
+    assert captured["footer_text"] == "Confidential"
+    assert captured["show_page_numbers"] is True
+    assert captured["allow_remote_images"] is True

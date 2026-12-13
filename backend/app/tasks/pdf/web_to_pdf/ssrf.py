@@ -1,13 +1,15 @@
-"""SSRF-safe URL fetcher for WeasyPrint resources.
+"""SSRF-safe URL fetcher for WeasyPrint resources and public HTML/CSS pages.
 
 The fetcher is deliberately opinionated:
 
-* only inline base64 image data URLs, or HTTP(S) images when the caller opts in;
+* inline base64 image data URLs, HTTP(S) images when the caller opts in, and public
+  HTTP(S) HTML documents plus bounded linked CSS stylesheets for URL conversion;
 * HTTP(S) hostnames are resolved once, every address must be globally routable, and the
   connection is pinned to that address (no second DNS lookup / rebinding window);
 * redirects are followed manually, at most three hops, re-validating scheme, DNS and IP;
 * only ports 80 and 443 are reachable (any port made this a port-scanning oracle);
-* each asset is capped at 5 MB and each document at 20 remote assets.
+* each image/HTML document is capped at 5 MB, each document at 20 remote images, and
+  URL conversions at 10 linked stylesheets of 1 MB each.
 
 Everything here is pure Python and unit-testable without WeasyPrint.
 """
@@ -23,19 +25,45 @@ import ssl
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
 
+from app.errors import InvalidRequest
+from app.limits import WEB_CONTENT_MAX_MB
+
 MAX_ASSET_BYTES = 5 * 1024 * 1024
+MAX_HTML_BYTES = WEB_CONTENT_MAX_MB * 1024 * 1024
 MAX_REMOTE_ASSETS = 20
+MAX_STYLESHEETS = 10
+MAX_STYLESHEET_BYTES = 1 * 1024 * 1024
 MAX_REDIRECTS = 3
 TIMEOUT_SEC = 5.0
 
 _DATA_URL_RE = re.compile(
     r"^data:(image/(?:png|jpeg|webp|gif|svg\+xml));base64,", re.IGNORECASE | re.DOTALL
 )
+_CHARSET_RE = re.compile(r"charset\s*=\s*['\"]?([A-Za-z0-9._-]+)", re.IGNORECASE)
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+_HTML_MIME_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+_CSS_MIME_TYPES = frozenset({"text/css"})
 
 
 class SsrfError(ValueError):
     """A resource URL that the renderer must not fetch."""
+
+
+def validate_public_http_url(url: str) -> HttpUrl:
+    """Pure syntax/scheme/port validation for router-side URL checks (no DNS/network I/O)."""
+    try:
+        return parse_http_url(url, allow_remote=True)
+    except SsrfError as exc:
+        raise InvalidRequest(str(exc)) from exc
+
+
+def _decode_text(body: bytes, content_type_header: str) -> str:
+    match = _CHARSET_RE.search(content_type_header or "")
+    encoding = match.group(1).strip() if match else "utf-8"
+    try:
+        return body.decode(encoding, errors="replace")
+    except LookupError:
+        return body.decode("utf-8", errors="replace")
 
 
 def is_public_ip(value: str) -> bool:
@@ -160,14 +188,21 @@ class SafeUrlFetcher:
         timeout: float = TIMEOUT_SEC,
         max_bytes: int = MAX_ASSET_BYTES,
         max_assets: int = MAX_REMOTE_ASSETS,
+        max_html_bytes: int = MAX_HTML_BYTES,
+        max_stylesheets: int = MAX_STYLESHEETS,
+        max_stylesheet_bytes: int = MAX_STYLESHEET_BYTES,
         resolver=None,
     ):
         self.allow_remote = bool(allow_remote)
         self.timeout = timeout
         self.max_bytes = max_bytes
         self.max_assets = max_assets
+        self.max_html_bytes = max_html_bytes
+        self.max_stylesheets = max_stylesheets
+        self.max_stylesheet_bytes = max_stylesheet_bytes
         self._resolver = resolver or socket.getaddrinfo
         self._remote_assets = 0
+        self._remote_stylesheets = 0
         # Built on the first HTTPS fetch and reused: create_default_context() re-reads and
         # re-parses the CA bundle, and a document may fetch up to 20 remote images.
         self._ssl_context: ssl.SSLContext | None = None
@@ -176,6 +211,36 @@ class SafeUrlFetcher:
         if url.startswith("data:"):
             return self._data_url(url)
         return self._remote(url)
+
+    def fetch_html_document(self, url: str) -> tuple[str, str]:
+        """Fetch a public HTML/XHTML webpage safely and return ``(html_text, final_url)``."""
+        body, raw_content_type, final_url = self._fetch_with_redirects(
+            url,
+            allow_remote=True,
+            accept="text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+            max_bytes=self.max_html_bytes,
+            allowed_mime_types=_HTML_MIME_TYPES,
+            resource_label="the webpage",
+            use_image_fetch=False,
+        )
+        return _decode_text(body, raw_content_type), final_url
+
+    def fetch_stylesheet(self, url: str) -> tuple[str, str]:
+        """Fetch a linked external CSS stylesheet safely and return ``(css_text, final_url)``."""
+        self._remote_stylesheets += 1
+        if self._remote_stylesheets > self.max_stylesheets:
+            raise SsrfError("Too many external stylesheets in one document.")
+
+        body, raw_content_type, final_url = self._fetch_with_redirects(
+            url,
+            allow_remote=True,
+            accept="text/css,*/*;q=0.1",
+            max_bytes=self.max_stylesheet_bytes,
+            allowed_mime_types=_CSS_MIME_TYPES,
+            resource_label="a stylesheet",
+            use_image_fetch=False,
+        )
+        return _decode_text(body, raw_content_type), final_url
 
     # --- data: -----------------------------------------------------------------------
 
@@ -200,35 +265,72 @@ class SafeUrlFetcher:
     # --- http(s) ---------------------------------------------------------------------
 
     def _remote(self, url: str) -> dict:
-        current = url
-        parsed = parse_http_url(current, allow_remote=self.allow_remote)
+        parse_http_url(url, allow_remote=self.allow_remote)
 
         self._remote_assets += 1
         if self._remote_assets > self.max_assets:
             raise SsrfError("Too many remote images in one document.")
 
+        body, raw_content_type, _final_url = self._fetch_with_redirects(
+            url,
+            allow_remote=self.allow_remote,
+            accept="image/*,*/*;q=0.1",
+            max_bytes=self.max_bytes,
+            mime_prefix="image/",
+            resource_label="an image",
+            use_image_fetch=True,
+        )
+        content_type = raw_content_type.split(";")[0].strip().lower()
+        return {"string": body, "mime_type": content_type}
+
+    def _fetch_with_redirects(
+        self,
+        url: str,
+        *,
+        allow_remote: bool,
+        accept: str,
+        max_bytes: int,
+        allowed_mime_types: frozenset[str] | None = None,
+        mime_prefix: str | None = None,
+        resource_label: str,
+        use_image_fetch: bool = False,
+    ) -> tuple[bytes, str, str]:
+        current = url
+        parsed = parse_http_url(current, allow_remote=allow_remote)
+
         for hop in range(MAX_REDIRECTS + 1):
             addresses = self._resolve(parsed)
-            status, headers, body = self._fetch(parsed, addresses)
+            if use_image_fetch:
+                status, headers, body = self._fetch(parsed, addresses)
+            else:
+                status, headers, body = self._fetch_http(
+                    parsed, addresses, accept=accept, max_bytes=max_bytes
+                )
 
             if status in _REDIRECT_STATUSES:
                 if hop >= MAX_REDIRECTS:
-                    raise SsrfError("Too many redirects while fetching an image.")
+                    raise SsrfError(f"Too many redirects while fetching {resource_label}.")
                 location = headers.get("location")
                 if not location:
-                    raise SsrfError("Image redirect had no Location header.")
+                    raise SsrfError(f"Redirect while fetching {resource_label} had no Location.")
                 current = urljoin(current, location)
                 # Re-validate before the next hop; this is what stops a redirect to a
                 # private address or a non-http scheme.
-                parsed = parse_http_url(current, allow_remote=self.allow_remote)
+                parsed = parse_http_url(current, allow_remote=allow_remote)
                 continue
 
             if status != 200:
-                raise SsrfError(f"Image request returned HTTP {status}.")
+                raise SsrfError(f"Request for {resource_label} returned HTTP {status}.")
 
-            content_type = (headers.get("content-type") or "").split(";")[0].strip().lower()
-            if not content_type.startswith("image/"):
+            raw_content_type = headers.get("content-type") or ""
+            content_type = raw_content_type.split(";")[0].strip().lower()
+            if mime_prefix is not None and not content_type.startswith(mime_prefix):
                 raise SsrfError("Remote resource is not an image.")
+            if allowed_mime_types is not None and content_type not in allowed_mime_types:
+                allowed_list = ", ".join(sorted(allowed_mime_types))
+                raise SsrfError(
+                    f"Unsupported content type for {resource_label}: expected {allowed_list}."
+                )
 
             declared = headers.get("content-length")
             if declared:
@@ -236,37 +338,52 @@ class SafeUrlFetcher:
                     declared_size = int(declared)
                 except ValueError:
                     declared_size = None
-                if declared_size is not None and declared_size > self.max_bytes:
-                    raise SsrfError("Remote image is too large.")
-            if len(body) > self.max_bytes:
-                raise SsrfError("Remote image is too large.")
+                if declared_size is not None and declared_size > max_bytes:
+                    raise SsrfError(f"Remote resource ({resource_label}) is too large.")
+            if len(body) > max_bytes:
+                raise SsrfError(f"Remote resource ({resource_label}) is too large.")
 
-            return {"string": body, "mime_type": content_type}
+            return body, raw_content_type, current
 
-        raise SsrfError("Too many redirects while fetching an image.")
+        raise SsrfError(f"Too many redirects while fetching {resource_label}.")
 
     def _resolve(self, parsed: HttpUrl) -> list[tuple[int, str]]:
         try:
             infos = self._resolver(parsed.host, parsed.port, type=socket.SOCK_STREAM)
         except OSError as exc:
-            raise SsrfError("Could not resolve the image host.") from exc
+            raise SsrfError("Could not resolve the target host.") from exc
 
         addresses: list[tuple[int, str]] = []
         for family, _type, _proto, _canonname, sockaddr in infos:
             ip = str(sockaddr[0])
             if not is_public_ip(ip):
-                raise SsrfError("Image host resolves to a private or special-purpose address.")
+                raise SsrfError("Target host resolves to a private or special-purpose address.")
             pair = (family, ip)
             if pair not in addresses:
                 addresses.append(pair)
         if not addresses:
-            raise SsrfError("Image host did not resolve to an address.")
+            raise SsrfError("Target host did not resolve to an address.")
         return addresses
 
     def _fetch(
         self,
         parsed: HttpUrl,
         addresses: list[tuple[int, str]],
+    ) -> tuple[int, dict[str, str], bytes]:
+        return self._fetch_http(
+            parsed,
+            addresses,
+            accept="image/*,*/*;q=0.1",
+            max_bytes=self.max_bytes,
+        )
+
+    def _fetch_http(
+        self,
+        parsed: HttpUrl,
+        addresses: list[tuple[int, str]],
+        *,
+        accept: str,
+        max_bytes: int,
     ) -> tuple[int, dict[str, str], bytes]:
         last_error: OSError | None = None
         for _family, ip in addresses:
@@ -278,7 +395,8 @@ class SafeUrlFetcher:
                     headers={
                         "Host": parsed.host_header,
                         "User-Agent": "YourPDF/1.0",
-                        "Accept": "image/*,*/*;q=0.1",
+                        "Accept": accept,
+                        "Accept-Encoding": "identity",
                         "Connection": "close",
                     },
                 )
@@ -286,7 +404,7 @@ class SafeUrlFetcher:
                 headers = {str(name).lower(): str(value) for name, value in response.getheaders()}
                 if response.status in _REDIRECT_STATUSES:
                     return response.status, headers, b""
-                body = response.read(self.max_bytes + 1)
+                body = response.read(max_bytes + 1)
                 return response.status, headers, body
             except OSError as exc:
                 last_error = exc
@@ -296,7 +414,7 @@ class SafeUrlFetcher:
                 except Exception:
                     pass
 
-        raise SsrfError("Could not connect to the image host.") from last_error
+        raise SsrfError("Could not connect to the target host.") from last_error
 
     def _connection(self, parsed: HttpUrl, pinned_ip: str):
         if parsed.scheme == "https":

@@ -7,8 +7,10 @@ import logging
 import os
 import re
 import time
+from typing import Any
 
 import pymupdf
+import re2
 
 from app.errors import DomainError, InvalidRequest
 from app.limits import validate_source_pages
@@ -38,7 +40,7 @@ def detect_pii(
     max_matches: int = pii.MAX_PII_MATCHES,
     time_budget_sec: float = 50.0,
 ) -> dict:
-    compiled_custom_patterns: list[re.Pattern[str]] = []
+    compiled_custom_patterns: list[Any] = []
     for term in custom_terms:
         if not term:
             continue
@@ -51,8 +53,12 @@ def detect_pii(
                     use_regex=use_regex,
                 )
             )
-        except re.error as exc:
-            raise InvalidRequest(f"Invalid regular expression {term!r}: {exc}") from exc
+        except (re.error, re2.error) as exc:
+            raise InvalidRequest(
+                f"Invalid regular expression {term!r}: {pii.format_regex_error(exc)}"
+            ) from exc
+        except ValueError as exc:
+            raise InvalidRequest(f"Regular expression {term!r} is not allowed: {exc}") from exc
 
     doc = _open_unlocked(input_path)
     started = time.monotonic()

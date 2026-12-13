@@ -23,6 +23,25 @@ from app.workers.runner import (
 
 
 def _pid_alive(pid: int) -> bool:
+    if sys.platform.startswith("win"):
+        # os.kill(pid, 0) is unreliable on Windows: it does not raise for dead pids whose
+        # Popen handle is still referenced (e.g. held by the long-lived reaper thread's
+        # frame), which made inline-close tests pass by accident of handle closure timing.
+        # Ask the kernel for the exit code instead: a dead pid either won't open or
+        # reports a code other than STILL_ACTIVE (259).
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -30,8 +49,6 @@ def _pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     except (OSError, SystemError):
-        # Windows raises SystemError ("returned a result with an exception set")
-        # from os.kill(pid, 0) for a dead pid instead of OSError; treat as dead.
         return False
     if sys.platform.startswith("linux"):
         try:
@@ -738,4 +755,132 @@ def test_pool_socket_control_channel_background_reaping(tmp_path, monkeypatch):
         assert pool.closing_workers() == []
         assert not _pid_alive(pid1)
     finally:
+        pool.shutdown()
+
+
+def test_pool_is_reusable_after_shutdown(tmp_path, monkeypatch):
+    """shutdown() resets reaper state so the same pool instance can serve new jobs.
+
+    The module singleton relies on this: lifespan exit calls shutdown_worker_pool(),
+    and a later TestClient context reuses _DEFAULT_POOL.
+    """
+    mod = _write_persistent_worker(tmp_path, "reap_reuse_worker")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+
+    pool = WorkerPool(max_procs=1, max_jobs=50, max_rss_mb=0)
+    try:
+        first = pool.run(mod, {"mode": "ok", "text": "before"}, timeout_sec=10)
+        assert first.files["markdown"] == b"before"
+
+        pool.shutdown()
+        assert pool.closing_workers() == []
+
+        second = pool.run(mod, {"mode": "ok", "text": "after"}, timeout_sec=10)
+        assert second.files["markdown"] == b"after"
+        assert second.payload["pid"] != first.payload["pid"]
+    finally:
+        pool.shutdown()
+
+
+def test_reaper_survives_close_exception(tmp_path, monkeypatch):
+    """A close() that raises must not kill the reaper thread: the worker is still
+    untracked (finally pop) and the pool keeps serving jobs afterwards."""
+    mod = _write_persistent_worker(tmp_path, "reap_flaky_close_worker")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+
+    real_close = runner_mod._PooledWorker.close
+    state = {"raised": False}
+
+    def flaky_close(self, *, graceful: bool = True) -> None:
+        real_close(self, graceful=graceful)
+        if graceful and not state["raised"]:
+            state["raised"] = True
+            raise RuntimeError("close exploded after terminating the worker")
+
+    monkeypatch.setattr(runner_mod._PooledWorker, "close", flaky_close)
+
+    pool = WorkerPool(max_procs=1, max_jobs=1, max_rss_mb=0)
+    try:
+        pool.run(mod, {"mode": "ok", "text": "1"}, timeout_sec=10)
+        assert pool.drain_closing(timeout=5.0)
+        assert pool.closing_workers() == []
+
+        # Reaper thread survived: retirement of the next worker is still reaped in background.
+        pool.run(mod, {"mode": "ok", "text": "2"}, timeout_sec=10)
+        assert pool.drain_closing(timeout=5.0)
+        assert pool.closing_workers() == []
+    finally:
+        pool.shutdown()
+
+
+def test_oneshot_path_enforces_pending_close_cap(tmp_path, monkeypatch):
+    """At capacity, _acquire falls back to oneshot — the pending-close cap must be
+    enforced there too, or alive processes drift past max_procs + cap."""
+    mod = _write_persistent_worker(tmp_path, "reap_oneshot_cap_worker")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+
+    real_close = runner_mod._PooledWorker.close
+    first_close_started = threading.Event()
+    allow_graceful = threading.Event()
+    graceful_flags: list[bool] = []
+    flags_lock = threading.Lock()
+
+    def tracking_close(self, *, graceful: bool = True) -> None:
+        with flags_lock:
+            graceful_flags.append(graceful)
+        if graceful:
+            first_close_started.set()
+            allow_graceful.wait(timeout=5.0)
+        real_close(self, graceful=graceful)
+
+    monkeypatch.setattr(runner_mod._PooledWorker, "close", tracking_close)
+
+    pool = WorkerPool(max_procs=1, max_jobs=1, max_rss_mb=0, max_pending_closes=1)
+    entered = tmp_path / "entered.txt"
+    gate = tmp_path / "gate.txt"
+    holder: dict[str, object] = {}
+    try:
+        pid1 = pool.run(mod, {"mode": "ok", "text": "1"}, timeout_sec=10).payload["pid"]
+        assert first_close_started.wait(timeout=2.0)
+
+        # pid2 spawns (closing == cap), runs, retires -> queued behind gated pid1.
+        pid2 = pool.run(mod, {"mode": "ok", "text": "2"}, timeout_sec=10).payload["pid"]
+        assert len(pool.closing_workers()) == 2
+
+        def hold_job() -> None:
+            try:
+                holder["result"] = pool.run(
+                    mod,
+                    {"mode": "block", "entered": str(entered), "gate": str(gate)},
+                    timeout_sec=15,
+                )
+            except BaseException as exc:  # surfaced by the join assertions below
+                holder["error"] = exc
+
+        holder_thread = threading.Thread(target=hold_job)
+        holder_thread.start()
+        # Wait until the holder's pooled worker (pid3) is active and occupying the only slot.
+        deadline = time.monotonic() + 5.0
+        while not entered.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert entered.exists(), "holder job never started"
+
+        # Pool at capacity -> oneshot path: must escalate queued pid2 (kill) before spawning.
+        result = pool.run(mod, {"mode": "ok", "text": "oneshot"}, timeout_sec=10)
+        assert result.files["markdown"] == b"oneshot"
+        assert not _pid_alive(pid2)
+
+        gate.write_text("go", encoding="utf-8")
+        holder_thread.join(timeout=10)
+        assert not holder_thread.is_alive()
+        assert "error" not in holder, holder.get("error")
+
+        allow_graceful.set()
+        assert pool.drain_closing(timeout=5.0)
+        assert not _pid_alive(pid1)
+        with flags_lock:
+            assert False in graceful_flags, "expected oneshot path to escalate via kill()"
+    finally:
+        allow_graceful.set()
+        gate.write_text("go", encoding="utf-8")
         pool.shutdown()

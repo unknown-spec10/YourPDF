@@ -571,7 +571,7 @@ class WorkerPool:
         max_procs: int | None = None,
         max_jobs: int | None = None,
         max_rss_mb: int | None = None,
-        max_pending_closes: int = 2,
+        max_pending_closes: int = 1,
     ) -> None:
         self._max_procs_override = max_procs
         self._max_jobs_override = max_jobs
@@ -749,6 +749,10 @@ class WorkerPool:
         if worker is not None:
             return worker, generation
         if at_capacity:
+            # The oneshot fallback spawns a replacement process too, so bound pending
+            # closures here as well (not only on the pooled-spawn path below): closing
+            # workers are outside occupancy accounting, and alive = max_procs + _closing.
+            self._enforce_pending_close_cap(timeout)
             return None, generation
 
         try:

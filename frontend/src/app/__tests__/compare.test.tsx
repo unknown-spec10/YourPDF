@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
+  pdfPageCanvasRenders: 0,
 }))
 
 vi.mock('@/lib/handoff', () => ({
@@ -30,12 +31,15 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
   }: {
     pageIndex: number
     renderOverlay?: (pageIndex: number, width: number, height: number) => React.ReactNode
-  }) => (
-    <div data-testid={`page-${pageIndex}`}>
-      page {pageIndex + 1}
-      {renderOverlay?.(pageIndex, 595, 842)}
-    </div>
-  ),
+  }) => {
+    mocks.pdfPageCanvasRenders += 1
+    return (
+      <div data-testid={`page-${pageIndex}`}>
+        page {pageIndex + 1}
+        {renderOverlay?.(pageIndex, 595, 842)}
+      </div>
+    )
+  },
 }))
 
 vi.mock('@/components/compare/PdfBeforeAfter', () => ({
@@ -662,5 +666,53 @@ describe('Compare page', () => {
     } finally {
       clickSpy.mockRestore()
     }
+  })
+
+  it('triggers zero PdfPageCanvas re-renders when typing in Search changes... or filtering', async () => {
+    const richBody = {
+      ...textBody,
+      pairs: [
+        { page_a: 0, page_b: 0, status: 'same', diffs_a: [], diffs_b: [], changes: [] },
+        {
+          page_a: 1,
+          page_b: 1,
+          status: 'changed',
+          diffs_a: [[0.1, 0.1, 0.2, 0.2]],
+          diffs_b: [
+            [0.1, 0.1, 0.25, 0.2],
+            [0.1, 0.3, 0.3, 0.35],
+          ],
+          changes: [
+            { kind: 'removed', text: 'Net 30 days', page_a: 1, page_b: 1, rect_index: 0 },
+            { kind: 'added', text: 'Net 45 days payment term', page_a: 1, page_b: 1, rect_index: 0 },
+            { kind: 'added', text: 'five (5) years', page_a: 1, page_b: 1, rect_index: 1 },
+          ],
+        },
+        { page_a: null, page_b: 2, status: 'inserted', diffs_a: [], diffs_b: [], changes: [] },
+      ],
+    }
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint.includes('/compare/visual')) return Promise.resolve(imageResponse())
+      return Promise.resolve(jsonResponse(richBody))
+    })
+
+    render(<ComparePage />)
+    selectFileAt(0, new File(['%PDF-1.4'], 'contract_v1.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'contract_v2.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    await screen.findAllByTestId('page-1')
+    const searchInput = screen.getByRole('searchbox', { name: 'Search changes' })
+
+    mocks.pdfPageCanvasRenders = 0
+    for (const query of ['f', 'fi', 'fiv', 'five']) {
+      fireEvent.change(searchInput, { target: { value: query } })
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Additions 2' }))
+    fireEvent.click(screen.getByRole('button', { name: 'All 3' }))
+
+    expect(mocks.pdfPageCanvasRenders).toBe(0)
+    expect(screen.getByText('five (5) years')).toBeInTheDocument()
+    expect(screen.queryByText('Net 30 days')).not.toBeInTheDocument()
   })
 })

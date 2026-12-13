@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import {
   TextLayer,
@@ -23,12 +23,25 @@ export interface NormalizedRect {
 
 export type PdfViewerMode = 'idle' | 'draw' | 'select-text'
 
+const PAGE_CANVAS_RENDER_OPTIONS = {
+  maxDpr: 2,
+  maxPixels: 2400,
+  pixelCapAxis: 'both',
+} as const
+
 interface PdfCanvasViewerProps {
   file: File
   mode: PdfViewerMode
   zoom?: number
   onZoomChange?: (zoom: number) => void
   renderOverlay?: (pageIndex: number, width: number, height: number) => ReactNode
+  pageOverlayData?: ReadonlyMap<number, unknown>
+  renderPageOverlay?: (
+    pageIndex: number,
+    width: number,
+    height: number,
+    data: unknown,
+  ) => ReactNode
   onDrawBox?: (pageIndex: number, rect: NormalizedRect) => void
   onTextSelection?: (pageIndex: number, rects: NormalizedRect[]) => void
   onDocumentLoaded?: (pageCount: number) => void
@@ -43,6 +56,8 @@ export interface PdfPageCanvasProps {
   scale: number
   mode: PdfViewerMode
   renderOverlay?: PdfCanvasViewerProps['renderOverlay']
+  overlayData?: unknown
+  renderPageOverlay?: PdfCanvasViewerProps['renderPageOverlay']
   onDrawBox?: PdfCanvasViewerProps['onDrawBox']
   onTextSelection?: PdfCanvasViewerProps['onTextSelection']
   onRegisterCommitTextSelection?: (pageIndex: number, commit: (() => boolean) | null) => void
@@ -84,12 +99,14 @@ export function commitCurrentTextSelection(
   return true
 }
 
-export function PdfPageCanvas({
+export const PdfPageCanvas = memo(function PdfPageCanvas({
   doc,
   pageIndex,
   scale,
   mode,
   renderOverlay,
+  overlayData,
+  renderPageOverlay,
   onDrawBox,
   onTextSelection,
   onRegisterCommitTextSelection,
@@ -124,32 +141,18 @@ export function PdfPageCanvas({
     if (!visible) return
     let cancelled = false
     let renderTask: RenderTask | null = null
-    let textLayer: TextLayer | null = null
-    const container = textRef.current
 
     const render = async () => {
       const page: PDFPageProxy = await doc.getPage(pageIndex + 1)
       if (cancelled) return
       const viewport = page.getViewport({ scale })
       const canvas = canvasRef.current
-      if (!canvas || !container) return
+      if (!canvas) return
 
       setSize({ width: viewport.width, height: viewport.height })
-      renderTask = renderPdfPageToCanvas(page, canvas, viewport)
+      renderTask = renderPdfPageToCanvas(page, canvas, viewport, PAGE_CANVAS_RENDER_OPTIONS)
       if (!renderTask) return
       await renderTask.promise
-      if (cancelled) return
-
-      container.replaceChildren()
-      container.style.width = `${viewport.width}px`
-      container.style.height = `${viewport.height}px`
-      container.style.setProperty('--total-scale-factor', String(viewport.scale))
-      textLayer = new TextLayer({
-        textContentSource: await page.getTextContent(),
-        container,
-        viewport,
-      })
-      await textLayer.render()
     }
 
     render().catch((error) => {
@@ -161,10 +164,54 @@ export function PdfPageCanvas({
     return () => {
       cancelled = true
       renderTask?.cancel()
+    }
+  }, [doc, pageIndex, scale, visible])
+
+  // A11y decision (recorded): the TextLayer DOM exists only in select-text mode. In idle/draw
+  // the canvas is paint-only, so screen-reader text browsing of the page is unavailable there —
+  // accepted for the lazy-build perf win (no getTextContent/TextLayer per page). Consumers
+  // compensate in their primary mode: compare exposes the accessible changes list, and redact
+  // users who need the text layer switch to select-text, where it builds on entry.
+  useEffect(() => {
+    const container = textRef.current
+    if (!visible || mode !== 'select-text') {
+      container?.replaceChildren()
+      return
+    }
+    let cancelled = false
+    let textLayer: TextLayer | null = null
+
+    const buildTextLayer = async () => {
+      const page: PDFPageProxy = await doc.getPage(pageIndex + 1)
+      if (cancelled) return
+      const viewport = page.getViewport({ scale })
+      const textContent = await page.getTextContent()
+      if (cancelled || !container) return
+
+      container.replaceChildren()
+      container.style.width = `${viewport.width}px`
+      container.style.height = `${viewport.height}px`
+      container.style.setProperty('--total-scale-factor', String(viewport.scale))
+      textLayer = new TextLayer({
+        textContentSource: textContent,
+        container,
+        viewport,
+      })
+      await textLayer.render()
+    }
+
+    buildTextLayer().catch((error) => {
+      if (!isRenderCancelledError(error)) {
+        console.error('PDF text layer render failed', error)
+      }
+    })
+
+    return () => {
+      cancelled = true
       textLayer?.cancel()
       container?.replaceChildren()
     }
-  }, [doc, pageIndex, scale, visible])
+  }, [doc, pageIndex, scale, visible, mode])
 
   const normalizedPoint = (event: React.PointerEvent) => {
     const rect = rootRef.current?.getBoundingClientRect()
@@ -277,7 +324,9 @@ export function PdfPageCanvas({
         onPointerCancel={onPointerCancel}
       />
       <div className="pointer-events-none absolute inset-0 z-30">
-        {renderOverlay?.(pageIndex, size.width, size.height)}
+        {renderPageOverlay
+          ? renderPageOverlay(pageIndex, size.width, size.height, overlayData)
+          : renderOverlay?.(pageIndex, size.width, size.height)}
       </div>
       {draft && (
         <div
@@ -295,7 +344,7 @@ export function PdfPageCanvas({
       </span>
     </div>
   )
-}
+})
 
 export default function PdfCanvasViewer({
   file,
@@ -303,6 +352,8 @@ export default function PdfCanvasViewer({
   zoom = 1,
   onZoomChange,
   renderOverlay,
+  pageOverlayData,
+  renderPageOverlay,
   onDrawBox,
   onTextSelection,
   onDocumentLoaded,
@@ -392,7 +443,9 @@ export default function PdfCanvasViewer({
             pageIndex={index}
             scale={zoom}
             mode={mode}
-            renderOverlay={renderOverlay}
+            renderOverlay={renderPageOverlay ? undefined : renderOverlay}
+            overlayData={pageOverlayData?.get(index)}
+            renderPageOverlay={renderPageOverlay}
             onDrawBox={onDrawBox}
             onTextSelection={onTextSelection}
             onRegisterCommitTextSelection={handleRegisterPageCommit}

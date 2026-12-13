@@ -81,6 +81,52 @@ def merge_docx_task(file_paths: list[str], original_filename: str | None = None)
             cleanup_paths(output_path)
 
 
+def _office_to_images_task(
+    file_path: str,
+    img_format: str,
+    dpi: int,
+    *,
+    original_filename: str | None,
+    pages: str,
+    budget_unit: str,
+    single_prefix: str,
+    archive_prefix: str,
+    entry_prefix: str,
+    start_log: str,
+    failure_label: str,
+) -> FileArtifact:
+    """Convert an Office document to PDF, rasterize pages/slides, and clean up temp files."""
+    logger.info(start_log)
+
+    resolved_path = resolve_path(file_path)
+    if not os.path.exists(resolved_path):
+        raise FileNotFoundError(f"Input file not found: {resolved_path}")
+
+    tmp_dir = ensure_tmp_dir()
+    pdf_path = None
+    try:
+        pdf_path = _convert_docx_or_pptx_to_pdf(resolved_path, tmp_dir)
+        return rasterise_pdf_to_images(
+            pdf_path,
+            img_format,
+            dpi,
+            tmp_dir=tmp_dir,
+            pages=pages,
+            original_filename=original_filename,
+            budget_unit=budget_unit,
+            single_prefix=single_prefix,
+            archive_prefix=archive_prefix,
+            entry_prefix=entry_prefix,
+        )
+    except DomainError:
+        raise
+    except Exception as e:
+        logger.error(f"{failure_label} conversion failed: {e}")
+        raise e
+    finally:
+        cleanup_paths(resolved_path, pdf_path)
+
+
 def docx_to_images_task(
     file_path: str,
     img_format: str,
@@ -89,35 +135,19 @@ def docx_to_images_task(
     pages: str = "all",
 ) -> FileArtifact:
     """Convert DOCX to PDF first, rasterize pages, return single image or ZIP FileArtifact."""
-    logger.info(f"Starting DOCX to image task. Format: {img_format}, DPI: {dpi}, Pages: {pages}")
-
-    file_path = resolve_path(file_path)
-    if not os.path.exists(file_path):
-        raise FileNotFoundError(f"Input file not found: {file_path}")
-
-    tmp_dir = ensure_tmp_dir()
-    pdf_path = None
-    try:
-        pdf_path = _convert_docx_or_pptx_to_pdf(file_path, tmp_dir)
-        return rasterise_pdf_to_images(
-            pdf_path,
-            img_format,
-            dpi,
-            tmp_dir=tmp_dir,
-            pages=pages,
-            original_filename=original_filename,
-            budget_unit="pages",
-            single_prefix="image",
-            archive_prefix="images",
-            entry_prefix="page",
-        )
-    except DomainError:
-        raise
-    except Exception as e:
-        logger.error(f"DOCX to Image conversion failed: {e}")
-        raise e
-    finally:
-        cleanup_paths(file_path, pdf_path)
+    return _office_to_images_task(
+        file_path,
+        img_format,
+        dpi,
+        original_filename=original_filename,
+        pages=pages,
+        budget_unit="pages",
+        single_prefix="image",
+        archive_prefix="images",
+        entry_prefix="page",
+        start_log=f"Starting DOCX to image task. Format: {img_format}, DPI: {dpi}, Pages: {pages}",
+        failure_label="DOCX to Image",
+    )
 
 
 def pptx_to_pdf_task(file_path: str, original_filename: str | None = None) -> FileArtifact:
@@ -164,35 +194,19 @@ def pptx_to_images_task(
     pages: str = "all",
 ) -> FileArtifact:
     """Convert PPTX to PDF first, rasterize slides, return single image or ZIP FileArtifact."""
-    logger.info(f"Starting PPTX to images task for {file_path}. Pages: {pages}")
-
-    file_path = resolve_path(file_path)
-    if not os.path.exists(file_path):
-        raise FileNotFoundError(f"Input file not found: {file_path}")
-
-    tmp_dir = ensure_tmp_dir()
-    pdf_path = None
-    try:
-        pdf_path = _convert_docx_or_pptx_to_pdf(file_path, tmp_dir)
-        return rasterise_pdf_to_images(
-            pdf_path,
-            img_format,
-            dpi,
-            tmp_dir=tmp_dir,
-            pages=pages,
-            original_filename=original_filename,
-            budget_unit="slides",
-            single_prefix="slide",
-            archive_prefix="slides",
-            entry_prefix="slide",
-        )
-    except DomainError:
-        raise
-    except Exception as e:
-        logger.error(f"PPTX to images conversion failed: {e}")
-        raise e
-    finally:
-        cleanup_paths(file_path, pdf_path)
+    return _office_to_images_task(
+        file_path,
+        img_format,
+        dpi,
+        original_filename=original_filename,
+        pages=pages,
+        budget_unit="slides",
+        single_prefix="slide",
+        archive_prefix="slides",
+        entry_prefix="slide",
+        start_log=f"Starting PPTX to images task for {file_path}. Pages: {pages}",
+        failure_label="PPTX to images",
+    )
 
 
 def merge_pptx_task(file_paths: list[str], original_filename: str | None = None) -> FileArtifact:

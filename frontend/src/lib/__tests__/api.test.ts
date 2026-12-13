@@ -212,7 +212,7 @@ describe('submitJob', () => {
   it('falls back to the 1s delay when a 503 carries no retry-after header', async () => {
     vi.useFakeTimers()
     try {
-      const fetchMock = vi.fn((_url: string, _init?: RequestInit) =>
+      const fetchMock = vi.fn(() =>
         Promise.resolve(fetchMock.mock.calls.length === 1 ? fakeResponse(503) : fakeResponse(200)),
       )
       vi.stubGlobal('fetch', fetchMock)

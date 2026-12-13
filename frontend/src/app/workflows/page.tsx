@@ -123,6 +123,23 @@ interface RunArgs {
   steps: WorkflowStep[]
 }
 
+function opacityDecimalToPercent(value: string | number | boolean | undefined): string {
+  if (value === undefined) return '30'
+  const raw = String(value).trim()
+  if (raw === '') return ''
+  const numeric = Number(raw)
+  if (!Number.isFinite(numeric)) return raw
+  return String(Math.round(numeric * 10000) / 100)
+}
+
+function opacityPercentToDecimal(raw: string): string | number {
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  const numeric = Number(trimmed)
+  if (!Number.isFinite(numeric)) return trimmed
+  return Math.round(numeric * 100) / 10000
+}
+
 function buildWorkflowFormData(files: File[], steps: WorkflowStep[]): FormData {
   const form = new FormData()
   for (const file of files) form.append('files', file)
@@ -137,7 +154,9 @@ function buildWorkflowFormData(files: File[], steps: WorkflowStep[]): FormData {
         }
         if (tool === 'watermark') {
           if (normalized.opacity !== undefined) {
-            normalized.opacity = Number(normalized.opacity)
+            const rawOpacity = Number(normalized.opacity)
+            normalized.opacity =
+              rawOpacity > 1 ? Math.round(rawOpacity * 100) / 10000 : rawOpacity
           }
           if (normalized.rotation !== undefined) {
             normalized.rotation = Number(normalized.rotation)
@@ -168,6 +187,7 @@ function StepOptions({
   maxOcrLanguages: number
 }) {
   const preprocessId = useId()
+  const organizeHintId = useId()
 
   if (step.tool === 'merge') {
     return (
@@ -194,16 +214,22 @@ function StepOptions({
 
   if (step.tool === 'organize') {
     return (
-      <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
-        <span>Page order</span>
-        <input
-          aria-label="Organize page order"
-          value={String(step.options.page_order ?? '')}
-          onChange={(event) => onChange('page_order', event.target.value)}
-          placeholder="e.g. 2, 1, 3-"
-          className="h-8 w-28 rounded-md border border-input-border bg-background px-2 font-mono text-xs text-foreground"
-        />
-      </label>
+      <div className="flex flex-col gap-1">
+        <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
+          <span>Page order</span>
+          <input
+            aria-label="Organize page order"
+            aria-describedby={organizeHintId}
+            value={String(step.options.page_order ?? '')}
+            onChange={(event) => onChange('page_order', event.target.value)}
+            placeholder="e.g. 2, 1, 3-"
+            className="h-8 w-28 rounded-md border border-input-border bg-background px-2 font-mono text-xs text-foreground"
+          />
+        </label>
+        <p id={organizeHintId} className="text-[10px] leading-relaxed text-muted">
+          Use commas and ranges — e.g. <span className="font-mono">2, 1, 3-</span> puts page 2 first, then 1, then page 3 to the end (or <span className="font-mono">all</span>).
+        </p>
+      </div>
     )
   }
 
@@ -300,7 +326,7 @@ function StepOptions({
         </FormField>
         <div className="grid grid-cols-2 gap-1.5">
           <FormField
-            label="Opacity"
+            label="Opacity (%)"
             className="flex flex-col gap-1 min-w-0"
             labelClassName="text-[10px] text-muted"
           >
@@ -308,11 +334,13 @@ function StepOptions({
               <input
                 {...fieldProps}
                 type="number"
-                min={0.05}
-                max={1}
-                step={0.05}
-                value={step.options.opacity === undefined ? '0.3' : String(step.options.opacity)}
-                onChange={(event) => onChange('opacity', event.target.value)}
+                min={5}
+                max={100}
+                step={5}
+                value={opacityDecimalToPercent(step.options.opacity)}
+                onChange={(event) =>
+                  onChange('opacity', opacityPercentToDecimal(event.target.value))
+                }
                 className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
               />
             )}
@@ -417,6 +445,9 @@ function StepOptions({
 
   if (step.tool === 'ocr') {
     const selectedLangs = parseLanguageCodes(String(step.options.language ?? 'eng'))
+    const currentOcrMode = String(step.options.ocr_mode ?? 'skip')
+    const activeOcrMode =
+      OCR_MODE_OPTIONS.find((option) => option.value === currentOcrMode) ?? OCR_MODE_OPTIONS[0]
     return (
       <div className="flex flex-col gap-2">
         <div className="flex flex-col gap-1 text-[11px] text-muted">
@@ -431,21 +462,24 @@ function StepOptions({
             compact
           />
         </div>
-        <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
-          <span>OCR mode</span>
-          <select
-            aria-label="Workflow OCR mode"
-            value={String(step.options.ocr_mode ?? 'skip')}
-            onChange={(event) => onChange('ocr_mode', event.target.value)}
-            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
-          >
-            {OCR_MODE_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="flex flex-col gap-1">
+          <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
+            <span>OCR mode</span>
+            <select
+              aria-label="Workflow OCR mode"
+              value={currentOcrMode}
+              onChange={(event) => onChange('ocr_mode', event.target.value)}
+              className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
+            >
+              {OCR_MODE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="text-[10px] leading-relaxed text-muted">{activeOcrMode.description}</p>
+        </div>
         <label className="flex items-center gap-2 text-[11px] text-muted">
           <input
             type="checkbox"
@@ -464,7 +498,7 @@ function StepOptions({
             onChange={(event) => onChange('preprocess', event.target.checked)}
             className="h-3.5 w-3.5 accent-accent"
           />
-          <span>Deskew and remove shadows first</span>
+          <span>Straighten pages and remove shadows first</span>
         </label>
       </div>
     )

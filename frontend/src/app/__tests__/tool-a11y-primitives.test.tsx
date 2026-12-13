@@ -255,7 +255,7 @@ describe('Tool page accessibility primitives', () => {
     const watermarkPages = screen.getByLabelText('Pages')
     expect(watermarkPages).not.toHaveAttribute('aria-label')
 
-    const preprocessCheckbox = screen.getByLabelText('Deskew and remove shadows first')
+    const preprocessCheckbox = screen.getByLabelText('Straighten pages and remove shadows first')
     expect(preprocessCheckbox).not.toHaveAttribute('aria-label')
   })
 })

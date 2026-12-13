@@ -94,10 +94,8 @@ def _stream_has_sig_markers(stream: io.BufferedIOBase | io.RawIOBase | io.BytesI
         return False
     finally:
         if pos is not None:
-            try:
+            with contextlib.suppress(Exception):
                 stream.seek(pos)
-            except Exception:
-                pass
     return False
 
 

@@ -1,6 +1,7 @@
 """Synchronous image processing functions (in-request, no queue)."""
 
 import base64
+import contextlib
 import io
 import logging
 import os
@@ -682,10 +683,8 @@ def _build_logo_stamp(
     try:
         with Image.open(resolved_image_path) as logo_im:
             # Bound decode memory BEFORE full-size RGBA operations (matching PDF watermark).
-            try:
+            with contextlib.suppress(Exception):
                 logo_im.draft("RGB", (_MAX_LOGO_DECODE_SIDE, _MAX_LOGO_DECODE_SIDE))
-            except Exception:
-                pass
             logo_im.load()
             src_w, src_h = logo_im.size
             if src_w <= 0 or src_h <= 0:

@@ -31,6 +31,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import json
 import pathlib
@@ -1063,10 +1064,8 @@ def write_report(rows: list[Row], directory: pathlib.Path, base: str) -> None:
 
 
 def main() -> int:
-    try:
+    with contextlib.suppress(Exception):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dir", default="test-corpus", help="folder holding the documents")

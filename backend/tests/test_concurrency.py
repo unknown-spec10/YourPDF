@@ -21,6 +21,7 @@ Proves that:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import subprocess
 import sys
 import threading
@@ -527,10 +528,8 @@ def test_sync_handler_cancellation_holds_slot_until_subprocess_exits():
         # Cancel req1 while its subprocess is still running (simulates client disconnect / timeout).
         cancel_t0 = time.monotonic()
         req1_task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await req1_task
-        except asyncio.CancelledError:
-            pass
         cancel_elapsed = time.monotonic() - cancel_t0
 
         # Outer ASGI cancellation must return promptly without waiting for the subprocess,
@@ -572,10 +571,8 @@ def test_cancelling_queued_request_releases_queue_capacity_cleanly():
             t2 = asyncio.create_task(client.post("/api/v1/slow"))
             await asyncio.sleep(0.02)
             t2.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await t2
-            except asyncio.CancelledError:
-                pass
 
             # The cancelled waiter must have freed the single queue slot for t3.
             t3 = asyncio.create_task(client.post("/api/v1/slow"))
@@ -1040,10 +1037,8 @@ def test_disconnect_during_streaming_response_does_not_leak_slots_or_tmp_files(t
 
         # Simulate client disconnect mid-stream.
         req_task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await req_task
-        except asyncio.CancelledError:
-            pass
 
         # Allow inner task cancellation + background cleanup to settle.
         for _ in range(50):

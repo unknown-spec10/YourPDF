@@ -7,6 +7,7 @@ resolving relative files against the server's filesystem.
 
 from __future__ import annotations
 
+import contextlib
 import html as html_module
 import logging
 import os
@@ -50,10 +51,8 @@ def _configure_windows_libraries() -> None:
     for candidate in candidates:
         if not candidate or not os.path.isdir(candidate):
             continue
-        try:
+        with contextlib.suppress(AttributeError, OSError):
             _WINDOWS_DLL_HANDLES.append(os.add_dll_directory(candidate))
-        except (AttributeError, OSError):
-            pass
         os.environ["PATH"] = candidate + os.pathsep + os.environ.get("PATH", "")
 
 

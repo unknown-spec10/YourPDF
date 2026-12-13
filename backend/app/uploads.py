@@ -1,5 +1,6 @@
 """Persist uploads to the tmp dir and return backend-relative paths."""
 
+import contextlib
 import logging
 import os
 import shutil
@@ -19,10 +20,8 @@ def get_tmp_dir() -> str:
 
 def _close_upload(file: UploadFile) -> None:
     """Release the Starlette SpooledTemporaryFile immediately after copying to disk."""
-    try:
+    with contextlib.suppress(Exception):
         file.file.close()
-    except Exception:
-        pass
 
 
 def save_upload_file(file: UploadFile, extension: str, prefix: str = "upload") -> str:
@@ -72,10 +71,8 @@ def save_multi_upload(
         for saved in saved_paths:
             abs_path = os.path.join(tmp_dir, os.path.basename(saved))
             if os.path.exists(abs_path):
-                try:
+                with contextlib.suppress(OSError):
                     os.remove(abs_path)
-                except OSError:
-                    pass
         logger.exception(error_prefix)
         raise DomainError("Could not store the uploads. Try again.", status_code=500)
     return saved_paths

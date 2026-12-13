@@ -11,6 +11,7 @@ line, which is the difference between "it failed" and a diagnosable report.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import logging
 import time
@@ -382,19 +383,15 @@ class _AdmissionGate:
                 # Ownership was transferred on the exact tick the timeout fired; hand it back.
                 self.release()
             else:
-                try:
+                with contextlib.suppress(ValueError):
                     self.waiters.remove(waiter)
-                except ValueError:
-                    pass
             return "queue_timeout"
         except asyncio.CancelledError:
             if waiter.done() and not waiter.cancelled():
                 self.release()
             else:
-                try:
+                with contextlib.suppress(ValueError):
                     self.waiters.remove(waiter)
-                except ValueError:
-                    pass
             raise
 
     def release(self) -> None:

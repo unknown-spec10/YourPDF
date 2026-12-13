@@ -141,10 +141,8 @@ def _run_one(handler: Handler, request_path: Path, result_path: Path) -> int:
 def _flush_stdio() -> None:
     for stream in (sys.stdout, sys.stderr):
         if stream is not None:
-            try:
+            with contextlib.suppress(OSError):
                 stream.flush()
-            except OSError:
-                pass
 
 
 @contextlib.contextmanager
@@ -175,23 +173,15 @@ def _redirect_job_stdio(log_path: Path | None) -> Iterator[None]:
         yield
     finally:
         _flush_stdio()
-        try:
+        with contextlib.suppress(OSError):
             os.dup2(saved_out, 1)
-        except OSError:
-            pass
-        try:
+        with contextlib.suppress(OSError):
             os.dup2(saved_err, 2)
-        except OSError:
-            pass
         for fd in (saved_out, saved_err):
-            try:
+            with contextlib.suppress(OSError):
                 os.close(fd)
-            except OSError:
-                pass
-        try:
+        with contextlib.suppress(OSError):
             log_file.close()
-        except OSError:
-            pass
 
 
 def _open_control_channel(args: argparse.Namespace):
@@ -246,10 +236,8 @@ def _serve_loop(handler: Handler, args: argparse.Namespace) -> int:
     finally:
         for handle in (writer, reader, sock):
             if handle is not None:
-                try:
+                with contextlib.suppress(OSError):
                     handle.close()
-                except OSError:
-                    pass
     return 0
 
 

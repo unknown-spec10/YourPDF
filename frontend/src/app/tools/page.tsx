@@ -301,7 +301,22 @@ export default function ToolsPage() {
   return (
     <Suspense
       fallback={
-        <ToolsCatalogContent activeCategory="all" onCategoryChange={() => {}} />
+        <>
+          <p className="sr-only" role="status">
+            Loading tools…
+          </p>
+          <div aria-hidden="true" className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-6 md:py-6">
+            <div className="h-10 w-full animate-pulse rounded-full bg-surface-2 motion-reduce:animate-none" />
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {Array.from({ length: 6 }).map((_, index) => (
+                <div
+                  key={index}
+                  className="h-24 animate-pulse rounded-2xl border border-border bg-surface motion-reduce:animate-none"
+                />
+              ))}
+            </div>
+          </div>
+        </>
       }
     >
       <ToolsCatalog />

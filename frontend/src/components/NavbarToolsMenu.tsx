@@ -113,7 +113,7 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
             </div>
           ) : (
             <ul className="grid grid-cols-2 gap-x-2 gap-y-1">
-              {searchResults.map((tool, index) => {
+              {searchResults.map((tool) => {
                 const Icon = tool.icon
                 const isCurrent = normalizedPathname === tool.href
                 return (
@@ -123,7 +123,7 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
                       onClick={onSelect}
                       aria-current={isCurrent ? 'page' : undefined}
                       className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors duration-150 ${
-                        isCurrent || index === 0
+                        isCurrent
                           ? 'bg-surface-2 font-semibold text-foreground'
                           : 'text-muted hover:bg-surface-2 hover:text-foreground'
                       }`}

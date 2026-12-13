@@ -324,11 +324,12 @@ describe('Multi-file reorder controls and reset behavior', () => {
     // Interleave needs loaded page counts; the merge button enables once they land.
     const mergeButton = await screen.findByRole('button', { name: /Merge sequence/ })
     await waitFor(() => expect(mergeButton).not.toBeDisabled())
-    fireEvent.click(screen.getByRole('button', { name: /Interleave pages/ }))
 
-    // 2 × 150 interleaved pages = 300 blocks, over the 200-block server cap.
+    // 2 × 150 interleaved pages = 300 blocks, over the 200-block server cap: the preset is
+    // refused up front (disabled, with the reason inline) instead of building an unsendable plan.
+    const interleaveButton = screen.getByRole('button', { name: /Interleave pages/ })
+    await waitFor(() => expect(interleaveButton).toBeDisabled())
     expect(await screen.findByText(/limit is 200/)).toBeInTheDocument()
-    expect(mergeButton).toBeDisabled()
     expect(mocks.submitJob).not.toHaveBeenCalled()
   }, 20000)
 

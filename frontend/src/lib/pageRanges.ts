@@ -6,7 +6,17 @@
  * a tolerance change lands in one and not the other.
  *
  * One parse produces both answers, so the count and the expansion cannot disagree.
+ *
+ * The backend has two grammars, not one: `parse_page_selection` (split's pages tab, organize)
+ * rejects an open *start* (`-3`), while `_parse_merge_pages_spec` and `_parse_watermark_pages`
+ * accept it. `allowOpenStart` follows the caller's endpoint, so the preview and the request
+ * agree; it defaults to the stricter parser.
  */
+
+export interface PageSpecOptions {
+  /** Accept `-3` as "from page 1": only the endpoints that do (`parse_page_selection` does not). */
+  allowOpenStart?: boolean
+}
 
 export interface ParsedPageSpec {
   /** Pages in the order the user wrote them, duplicates included. */
@@ -31,7 +41,11 @@ function asciiNumber(text: string): number {
  * `total === undefined` means the count is still loading; the caller should treat that as
  * "unknown", not "invalid".
  */
-export function parsePageSpec(spec: string, total: number | undefined): ParsedPageSpec {
+export function parsePageSpec(
+  spec: string,
+  total: number | undefined,
+  options?: PageSpecOptions,
+): ParsedPageSpec {
   if (total === undefined) {
     return { pages: [], valid: false, error: 'Loading page count…' }
   }
@@ -53,7 +67,9 @@ export function parsePageSpec(spec: string, total: number | undefined): ParsedPa
     const part = rawPart.trim()
     if (!part) continue
 
-    if (part.includes('-')) {
+    // Same split as the backend's `is_range`: a leading `-` is an open start only where the
+    // endpoint's parser allows one, otherwise it is a (rejected) page number.
+    if (part.includes('-') && (options?.allowOpenStart || !part.startsWith('-'))) {
       if (part.split('-').length !== 2) {
         return fail(`Could not parse range '${part}'. Use 1-3, 5, 3- or all.`)
       }

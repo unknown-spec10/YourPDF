@@ -231,7 +231,8 @@ export default function AddPageNumbersPage() {
 
   const pagesTrimmed = pages.trim()
   const parsedPages = useMemo(
-    () => parsePageSpec(pagesTrimmed, numPages ?? undefined),
+    // Page numbers share the watermark parser, which accepts an open start (-3).
+    () => parsePageSpec(pagesTrimmed, numPages ?? undefined, { allowOpenStart: true }),
     [pagesTrimmed, numPages],
   )
   const pagesValid = numPages === null ? true : parsedPages.valid

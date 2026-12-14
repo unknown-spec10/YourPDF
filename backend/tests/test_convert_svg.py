@@ -259,6 +259,45 @@ def test_svg_to_svg_passthrough_rejects_external_href(client, tmp_path):
     assert resp.status_code == 400
 
 
+def test_svg_benign_public_doctype_and_anchor_href_allowed(client):
+    # Illustrator/Inkscape-style bare PUBLIC doctype (no internal subset) plus a
+    # hyperlink wrapper: both inert in resvg and must not be rejected.
+    svg = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" '
+        '"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+        '<a href="https://example.com/"><rect width="64" height="64" fill="green"/></a>'
+        "</svg>"
+    ).encode("utf-8")
+    resp = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("linked.svg", svg, "image/svg+xml")},
+        data={"target_format": "png"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert Image.open(io.BytesIO(resp.content)).size == (64, 64)
+
+
+def test_svg_internal_dtd_subset_rejected_with_dtd_detail(client):
+    # Internal entity declarations (XXE / billion-laughs surface) stay rejected,
+    # with the DTD-specific detail rather than the generic parse detail.
+    svg = (
+        '<?xml version="1.0"?>\n'
+        '<!DOCTYPE svg [<!ENTITY a "xxxxxxxxxx"><!ENTITY b "&a;&a;&a;&a;&a;">'
+        '<!ENTITY c "&b;&b;&b;&b;&b;">]>\n'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+        "<text>&c;</text></svg>"
+    ).encode("utf-8")
+    resp = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("payload.svg", svg, "image/svg+xml")},
+        data={"target_format": "png"},
+    )
+    assert resp.status_code == 400
+    assert "document type definition" in resp.json()["detail"]
+
+
 def test_svg_valid_self_contained_references_succeed(client):
     # Control SVG with blue rectangle
     control_svg = (

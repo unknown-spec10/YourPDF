@@ -14,6 +14,11 @@ from app.errors import InvalidRequest
 
 SVG_PARSE_DETAIL = "This SVG could not be parsed — upload a valid SVG file."
 SVG_EXTERNAL_REF_DETAIL = "This SVG contains external resource references, which are not allowed."
+SVG_DTD_DETAIL = "This SVG declares a document type definition (DTD), which is not allowed."
+
+# Elements whose href resvg actually resolves as a resource. Hyperlink <a href> and
+# animation references are inert in the renderer and remain allowed.
+_RESOURCE_HREF_ELEMENTS = frozenset({"image", "feimage", "use", "script", "link"})
 
 
 def _xml_localname(name: str) -> str:
@@ -31,12 +36,15 @@ def _is_safe_svg_href(value: str) -> bool:
 
 
 def validate_svg_security(svg_data: bytes | str) -> None:
-    """Parse SVG XML safely and reject DTDs, entities, and external href references.
+    """Parse SVG XML safely and reject internal DTD subsets and external href references.
 
-    Raises ``InvalidRequest`` (HTTP 400) if the SVG is malformed XML, declares a DTD/entity,
-    does not have an ``<svg>`` root element, or contains any ``href`` / ``xlink:href``
-    attribute whose value does not start with ``#`` or ``data:`` (case-insensitive after
-    stripping whitespace).
+    Raises ``InvalidRequest`` (HTTP 400) if the SVG is malformed XML, declares a DTD
+    internal subset (``<!ENTITY`` surface; a bare ``PUBLIC``/``SYSTEM`` doctype with no
+    subset — as Illustrator/Inkscape emit — is allowed), does not have an ``<svg>`` root
+    element, or a resource-loading element (``image``, ``feImage``, ``use``, ``script``,
+    ``link``) carries an ``href`` / ``xlink:href`` whose value does not start with ``#``
+    or ``data:`` (case-insensitive after stripping whitespace). Hyperlink ``<a href>``
+    is inert in the renderer and allowed.
     """
     raw = svg_data.encode("utf-8") if isinstance(svg_data, str) else svg_data
     parser = etree.XMLParser(
@@ -52,14 +60,19 @@ def validate_svg_security(svg_data: bytes | str) -> None:
         raise InvalidRequest(SVG_PARSE_DETAIL)
 
     docinfo = root.getroottree().docinfo
-    if docinfo.doctype:
-        raise InvalidRequest(SVG_PARSE_DETAIL)
+    # lxml's docinfo.doctype excludes any internal subset; declared entities live on
+    # internalDTD. A bare PUBLIC/SYSTEM doctype (no subset) has no entity declarations.
+    internal_dtd = docinfo.internalDTD
+    if internal_dtd is not None and internal_dtd.entities():
+        raise InvalidRequest(SVG_DTD_DETAIL)
 
     if not isinstance(root.tag, str) or _xml_localname(root.tag).lower() != "svg":
         raise InvalidRequest(SVG_PARSE_DETAIL)
 
     for elem in root.iter():
         if not isinstance(elem.tag, str):
+            continue
+        if _xml_localname(elem.tag).lower() not in _RESOURCE_HREF_ELEMENTS:
             continue
         for attr_name, attr_val in elem.attrib.items():
             if _xml_localname(attr_name).lower() == "href":

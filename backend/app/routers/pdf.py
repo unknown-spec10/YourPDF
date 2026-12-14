@@ -45,11 +45,13 @@ from app.tasks import (
     pdf_to_images_task,
     pdf_to_markdown_task,
     preprocess_ocr_task,
+    resolve_watermark_color,
     rotate_pdf_task,
     sign_pdf_task,
     split_pdf_task,
     validate_page_number_options,
     validate_sign_placements,
+    validate_watermark_font,
     watermark_pdf_task,
     workflow_task,
 )
@@ -948,6 +950,7 @@ def watermark_pdf(
     opacity: float = Form(0.3),
     rotation: int = Form(45),
     font_size: int = Form(48),
+    font_name: str = Form("Helvetica"),
     pages: str = Form("all"),
     position: str = Form("center"),
     tile: bool = Form(False),
@@ -957,8 +960,8 @@ def watermark_pdf(
     """Apply a text or image watermark to selected PDF pages.
 
     Either ``text`` or ``image`` must be provided. When both are supplied,
-    ``image`` takes precedence over ``text`` (``color`` and ``font_size`` apply
-    only in text mode; ``image_scale`` applies only in image mode).
+    ``image`` takes precedence over ``text`` (``color``, ``font_size``, and
+    ``font_name`` apply only in text mode; ``image_scale`` applies only in image mode).
     """
     validate_pdf_upload(file)
 
@@ -993,11 +996,8 @@ def watermark_pdf(
         if not (0.05 <= image_scale <= 1.0):
             raise InvalidRequest("Invalid image scale. Must be between 0.05 and 1.0.")
     else:
-        validate_choice(
-            color.lower(),
-            {"red", "green", "blue", "gray", "black"},
-            "Invalid color. Choose red, green, blue, gray or black.",
-        )
+        resolve_watermark_color(color)
+        validate_watermark_font(font_name)
         if font_size < 12 or font_size > 200:
             raise InvalidRequest("Invalid font size. Must be between 12 and 200.")
 
@@ -1015,6 +1015,7 @@ def watermark_pdf(
         font_size,
         pages,
         original_filename=file.filename,
+        font_name=font_name,
         image_path=image_relative_path,
         position=position,
         tile=tile,

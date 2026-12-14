@@ -179,6 +179,18 @@ def test_watermark_and_numbers_reach_the_final_pdf(client: TestClient):
     assert "Page 1 of 1" in text
 
 
+def test_workflow_watermark_rejects_unknown_color(client: TestClient):
+    # Tightened contract: preset names and #RGB/#RRGGBB only; anything else is a 400
+    # (previously an unknown color silently fell back to gray inside the task).
+    response = _post(
+        client,
+        _steps({"tool": "watermark", "options": {"text": "X", "color": "purple"}}),
+        _one(),
+    )
+
+    assert response.status_code == 400
+
+
 def test_split_range_and_organize_steps_execute_end_to_end(client: TestClient):
     response = _post(
         client,

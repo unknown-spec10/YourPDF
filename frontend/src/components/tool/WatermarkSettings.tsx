@@ -12,6 +12,7 @@ import {
   type WatermarkColorOption,
   type WatermarkMode,
 } from '@/lib/watermark'
+import { WATERMARK_FONT_FAMILIES, type WatermarkFontFamily } from '@/lib/watermarkTypography'
 
 export interface WatermarkControlIds {
   text?: string
@@ -19,6 +20,8 @@ export interface WatermarkControlIds {
   rotation?: string
   imageScale?: string
   fontSize?: string
+  fontFamily?: string
+  hexColor?: string
 }
 
 export interface WatermarkSettingsProps {
@@ -71,6 +74,16 @@ export default function WatermarkSettings({
     imageError,
     color,
     setColor,
+    fontFamily,
+    setFontFamily,
+    isBold,
+    setIsBold,
+    isItalic,
+    setIsItalic,
+    hexInput,
+    setHexInput,
+    isHexValid,
+    effectiveColor,
     opacity,
     setOpacity,
     rotation,
@@ -138,7 +151,7 @@ export default function WatermarkSettings({
           <div className="flex flex-col gap-1.5 min-w-0">
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium text-foreground">Text color</span>
-              <span className="text-muted capitalize">{color}</span>
+              <span className="text-muted capitalize">{effectiveColor}</span>
             </div>
             <div className={colorGroupClassName} role="group" aria-label="Text color">
               {colorOptions.map((opt) => {
@@ -163,6 +176,78 @@ export default function WatermarkSettings({
               })}
             </div>
           </div>
+
+          <FormField
+            id={controlIds?.fontFamily}
+            label="Font"
+            labelClassName="text-xs font-medium text-foreground"
+          >
+            {(fieldProps) => (
+              <div className="flex items-center gap-1.5">
+                <select
+                  {...fieldProps}
+                  value={fontFamily}
+                  onChange={(e) => setFontFamily(e.target.value as WatermarkFontFamily)}
+                  className="h-10 flex-1 min-w-0 px-3 rounded-lg border border-input-border bg-background text-foreground focus:outline-none focus:border-accent transition-colors text-sm"
+                >
+                  {WATERMARK_FONT_FAMILIES.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  aria-label="Bold"
+                  aria-pressed={isBold}
+                  onClick={() => setIsBold((v) => !v)}
+                  className={`h-10 w-10 shrink-0 rounded-lg border text-sm font-bold transition-colors cursor-pointer ${
+                    isBold
+                      ? 'bg-accent-subtle border-accent ring-1 ring-accent text-foreground'
+                      : 'bg-background border-border hover:border-accent-border text-muted'
+                  }`}
+                >
+                  B
+                </button>
+                <button
+                  type="button"
+                  aria-label="Italic"
+                  aria-pressed={isItalic}
+                  onClick={() => setIsItalic((v) => !v)}
+                  className={`h-10 w-10 shrink-0 rounded-lg border text-sm italic transition-colors cursor-pointer ${
+                    isItalic
+                      ? 'bg-accent-subtle border-accent ring-1 ring-accent text-foreground'
+                      : 'bg-background border-border hover:border-accent-border text-muted'
+                  }`}
+                >
+                  I
+                </button>
+              </div>
+            )}
+          </FormField>
+
+          <FormField
+            id={controlIds?.hexColor}
+            label="Hex color code"
+            labelClassName="text-xs font-medium text-foreground"
+          >
+            {(fieldProps) => (
+              <input
+                {...fieldProps}
+                type="text"
+                value={hexInput}
+                onChange={(e) => setHexInput(e.target.value)}
+                placeholder="#RRGGBB (optional)"
+                aria-invalid={!isHexValid}
+                className="w-full h-10 px-3 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm font-mono"
+              />
+            )}
+          </FormField>
+          {!isHexValid && (
+            <p role="alert" className="text-xs text-danger">
+              Enter a valid hex color like #1E3A8A, or clear the field to use a preset color.
+            </p>
+          )}
         </div>
       ) : (
         <div className="flex flex-col gap-1.5 min-w-0">

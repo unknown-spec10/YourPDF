@@ -22,6 +22,7 @@ export interface BaseWatermarkArgs {
   text: string
   image: File | null
   color: string
+  font_name: string
   opacity: number
   rotation: number
   font_size: number
@@ -101,6 +102,7 @@ export function appendBaseWatermarkFormData(
   } else {
     formData.append('text', args.text)
     formData.append('color', args.color)
+    formData.append('font_name', args.font_name)
     formData.append('font_size', String(args.font_size))
   }
   formData.append('opacity', String(args.opacity))

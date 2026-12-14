@@ -157,6 +157,33 @@ describe('WatermarkPage', () => {
     expect(form.get('image')).toBeNull()
   })
 
+  it('submits selected font family, italic style, and custom hex color in Text mode', async () => {
+    const fetchMock = vi.fn<
+      (url: string, init?: RequestInit) => Promise<ReturnType<typeof makePdfResponse>>
+    >(async () => makePdfResponse())
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<WatermarkPage />)
+    dropFiles([new File(['%PDF-1.4'], 'contract.pdf', { type: 'application/pdf' })])
+
+    const submitBtn = await screen.findByRole('button', { name: 'Add Watermark' })
+    fireEvent.change(screen.getByLabelText('Watermark text'), {
+      target: { value: 'CONFIDENTIAL' },
+    })
+    // PDF page defaults to non-bold, so Times + Italic resolves to Times-Italic.
+    fireEvent.change(screen.getByLabelText('Font'), { target: { value: 'times' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Italic' }))
+    fireEvent.change(screen.getByLabelText('Hex color code'), { target: { value: '#1e3a8a' } })
+
+    fireEvent.click(submitBtn)
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    const [, init] = fetchMock.mock.calls[0]
+    const form = init?.body as FormData
+    expect(form.get('font_name')).toBe('Times-Italic')
+    expect(form.get('color')).toBe('#1E3A8A')
+  })
+
   it('validates logo uploads and page ranges, and submits image mode FormData', async () => {
     const fetchMock = vi.fn<
       (url: string, init?: RequestInit) => Promise<ReturnType<typeof makePdfResponse>>

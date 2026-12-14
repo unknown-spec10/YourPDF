@@ -650,20 +650,145 @@ _WATERMARK_COLORS = {
     "white": (255, 255, 255),
 }
 
-
-def _load_watermark_font(px_size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    candidates = (
-        ("arialbd.ttf", "arial.ttf")
-        if sys.platform == "win32"
-        else (
+_WATERMARK_FONT_CANDIDATES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "Helvetica": (
+        ("arial.ttf",),
+        ("LiberationSans-Regular.ttf", "DejaVuSans.ttf", "NotoSans-Regular.ttf"),
+    ),
+    "Helvetica-Bold": (
+        ("arialbd.ttf", "arial.ttf"),
+        (
             "LiberationSans-Bold.ttf",
             "LiberationSans-Regular.ttf",
             "DejaVuSans-Bold.ttf",
             "DejaVuSans.ttf",
             "NotoSans-Bold.ttf",
             "NotoSans-Regular.ttf",
-        )
+        ),
+    ),
+    "Helvetica-Oblique": (
+        ("ariali.ttf", "arial.ttf"),
+        (
+            "LiberationSans-Italic.ttf",
+            "DejaVuSans-Oblique.ttf",
+            "DejaVuSans.ttf",
+            "NotoSans-Italic.ttf",
+            "LiberationSans-Regular.ttf",
+        ),
+    ),
+    "Helvetica-BoldOblique": (
+        ("arialbi.ttf", "arialbd.ttf", "arial.ttf"),
+        (
+            "LiberationSans-BoldItalic.ttf",
+            "DejaVuSans-BoldOblique.ttf",
+            "DejaVuSans-Bold.ttf",
+            "NotoSans-BoldItalic.ttf",
+            "LiberationSans-Bold.ttf",
+        ),
+    ),
+    "Times-Roman": (
+        ("times.ttf",),
+        ("LiberationSerif-Regular.ttf", "DejaVuSerif.ttf", "NotoSerif-Regular.ttf"),
+    ),
+    "Times-Bold": (
+        ("timesbd.ttf", "times.ttf"),
+        (
+            "LiberationSerif-Bold.ttf",
+            "DejaVuSerif-Bold.ttf",
+            "NotoSerif-Bold.ttf",
+            "LiberationSerif-Regular.ttf",
+        ),
+    ),
+    "Times-Italic": (
+        ("timesi.ttf", "times.ttf"),
+        (
+            "LiberationSerif-Italic.ttf",
+            "DejaVuSerif-Italic.ttf",
+            "NotoSerif-Italic.ttf",
+            "LiberationSerif-Regular.ttf",
+        ),
+    ),
+    "Times-BoldItalic": (
+        ("timesbi.ttf", "timesbd.ttf", "times.ttf"),
+        (
+            "LiberationSerif-BoldItalic.ttf",
+            "DejaVuSerif-BoldItalic.ttf",
+            "NotoSerif-BoldItalic.ttf",
+            "LiberationSerif-Bold.ttf",
+        ),
+    ),
+    "Courier": (
+        ("cour.ttf",),
+        ("LiberationMono-Regular.ttf", "DejaVuSansMono.ttf", "NotoSansMono-Regular.ttf"),
+    ),
+    "Courier-Bold": (
+        ("courbd.ttf", "cour.ttf"),
+        (
+            "LiberationMono-Bold.ttf",
+            "DejaVuSansMono-Bold.ttf",
+            "NotoSansMono-Bold.ttf",
+            "LiberationMono-Regular.ttf",
+        ),
+    ),
+    "Courier-Oblique": (
+        ("couri.ttf", "cour.ttf"),
+        (
+            "LiberationMono-Italic.ttf",
+            "DejaVuSansMono-Oblique.ttf",
+            "DejaVuSansMono.ttf",
+            "LiberationMono-Regular.ttf",
+        ),
+    ),
+    "Courier-BoldOblique": (
+        ("courbi.ttf", "courbd.ttf", "cour.ttf"),
+        (
+            "LiberationMono-BoldItalic.ttf",
+            "DejaVuSansMono-BoldOblique.ttf",
+            "DejaVuSansMono-Bold.ttf",
+            "LiberationMono-Bold.ttf",
+        ),
+    ),
+}
+
+IMAGE_WATERMARK_FONTS = frozenset(_WATERMARK_FONT_CANDIDATES)
+
+
+def resolve_image_watermark_color(color: str) -> tuple[int, int, int]:
+    """Resolve a preset image watermark color name or #RGB/#RRGGBB hex string to an RGB tuple."""
+    cleaned = (color or "").strip()
+    preset = _WATERMARK_COLORS.get(cleaned.lower())
+    if preset is not None:
+        return preset
+    if len(cleaned) == 4 and cleaned.startswith("#"):
+        hex_part = cleaned[1:]
+        if all(c in "0123456789abcdefABCDEF" for c in hex_part):
+            expanded = "".join(ch * 2 for ch in hex_part)
+            return (int(expanded[0:2], 16), int(expanded[2:4], 16), int(expanded[4:6], 16))
+    if len(cleaned) == 7 and cleaned.startswith("#"):
+        hex_part = cleaned[1:]
+        if all(c in "0123456789abcdefABCDEF" for c in hex_part):
+            return (int(hex_part[0:2], 16), int(hex_part[2:4], 16), int(hex_part[4:6], 16))
+    raise InvalidRequest(
+        "Invalid color. Choose red, green, blue, gray, black, white, or a #RGB/#RRGGBB hex color."
     )
+
+
+def validate_image_watermark_font(font_name: str) -> str:
+    """Validate that an image watermark font name is one of the 12 supported font keys."""
+    if font_name not in IMAGE_WATERMARK_FONTS:
+        raise InvalidRequest(
+            "Invalid font name. Choose one of: " + ", ".join(sorted(IMAGE_WATERMARK_FONTS)) + "."
+        )
+    return font_name
+
+
+def _load_watermark_font(
+    px_size: int, font_name: str = "Helvetica-Bold"
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    win_candidates, posix_candidates = _WATERMARK_FONT_CANDIDATES.get(
+        font_name, _WATERMARK_FONT_CANDIDATES["Helvetica-Bold"]
+    )
+    candidates = win_candidates if sys.platform == "win32" else posix_candidates
     for name in candidates:
         try:
             return ImageFont.truetype(name, px_size)
@@ -817,15 +942,17 @@ def _build_text_stamp(
     target_w: int,
     target_h: int,
     tile: bool,
+    font_name: str = "Helvetica-Bold",
 ) -> Image.Image:
     if len(text) > 200:
         raise InvalidRequest("Watermark text must be at most 200 characters.")
-    base_color = _WATERMARK_COLORS.get(color.lower(), (128, 128, 128))
+    resolved_font = validate_image_watermark_font(font_name)
+    base_color = resolve_image_watermark_color(color)
     rgba_color = base_color + (int(round(float(opacity) * 255)),)
 
     effective_pt = min(font_size, 32) if tile else font_size
     px_size = max(8, int(round(target_w * (effective_pt / _WATERMARK_REF_WIDTH))))
-    font = _load_watermark_font(px_size)
+    font = _load_watermark_font(px_size, resolved_font)
 
     probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     bbox = probe.textbbox((0, 0), text, font=font)
@@ -840,7 +967,7 @@ def _build_text_stamp(
     max_stamp_pixels = 8_388_608
     while (text_w + 2 * pad) * (text_h + 2 * pad) > max_stamp_pixels and px_size > 8:
         px_size = max(8, px_size // 2)
-        font = _load_watermark_font(px_size)
+        font = _load_watermark_font(px_size, resolved_font)
         bbox = probe.textbbox((0, 0), text, font=font)
         text_w = max(1, bbox[2] - bbox[0])
         text_h = max(1, bbox[3] - bbox[1])
@@ -879,6 +1006,7 @@ def watermark_image_task(
     image_path: str | None = None,
     rotation: int = 0,
     font_size: int = 48,
+    font_name: str = "Helvetica-Bold",
     image_scale: float = 0.25,
     tile: bool = False,
 ) -> FileArtifact:
@@ -925,7 +1053,15 @@ def watermark_image_task(
                 )
             else:
                 stamp = _build_text_stamp(
-                    clean_text, color, opacity, font_size, rotation, w, h, tile
+                    clean_text,
+                    color,
+                    opacity,
+                    font_size,
+                    rotation,
+                    w,
+                    h,
+                    tile,
+                    font_name=font_name,
                 )
 
             try:

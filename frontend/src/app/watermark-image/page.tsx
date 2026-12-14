@@ -20,6 +20,11 @@ import {
   type WatermarkMode,
   type WatermarkPosition,
 } from '@/lib/watermark'
+import {
+  WATERMARK_FONT_CSS,
+  resolvePreviewHex,
+  type WatermarkFontFamily,
+} from '@/lib/watermarkTypography'
 
 type WatermarkImageArgs = BaseWatermarkArgs & {
   file: File
@@ -62,6 +67,9 @@ interface WatermarkImageOverlayProps {
   text: string
   color: string
   fontSize: number
+  fontFamily: WatermarkFontFamily
+  isBold: boolean
+  isItalic: boolean
   imageUrl: string | null
   onImageError?: () => void
   imageScale: number
@@ -76,6 +84,9 @@ function WatermarkImageOverlay({
   text,
   color,
   fontSize,
+  fontFamily,
+  isBold,
+  isItalic,
   imageUrl,
   onImageError,
   imageScale,
@@ -87,7 +98,12 @@ function WatermarkImageOverlay({
   const hasStamp = mode === 'image' ? Boolean(imageUrl) : Boolean(text.trim())
   if (!hasStamp) return null
 
-  const hexColor = COLOR_HEX[color.toLowerCase()] ?? '#808080'
+  const hexColor = resolvePreviewHex(color, COLOR_HEX)
+  const typographyStyle = {
+    fontFamily: WATERMARK_FONT_CSS[fontFamily],
+    fontWeight: isBold ? 700 : 400,
+    fontStyle: isItalic ? ('italic' as const) : ('normal' as const),
+  }
   const stampTransform = {
     opacity,
     transform: `rotate(${rotation}deg)`,
@@ -110,8 +126,9 @@ function WatermarkImageOverlay({
         />
       ) : (
         <span
-          className="font-bold select-none text-center whitespace-nowrap leading-tight"
+          className="select-none text-center whitespace-nowrap leading-tight"
           style={{
+            ...typographyStyle,
             color: hexColor,
             fontSize: previewFontSize(tileFontPt),
             ...stampTransform,
@@ -151,8 +168,9 @@ function WatermarkImageOverlay({
         />
       ) : (
         <span
-          className="font-bold select-none whitespace-nowrap leading-tight"
+          className="select-none whitespace-nowrap leading-tight"
           style={{
+            ...typographyStyle,
             color: hexColor,
             fontSize: previewFontSize(fontSize),
             ...stampTransform,
@@ -175,7 +193,11 @@ const IMAGE_CONTROL_IDS = {
 
 export default function WatermarkImagePage() {
   const [file, setFile] = useState<File | null>(null)
-  const watermark = useWatermarkSettings({ defaultText: 'Your Watermark', defaultRotation: 0 })
+  const watermark = useWatermarkSettings({
+    defaultText: 'Your Watermark',
+    defaultRotation: 0,
+    defaultBold: true,
+  })
   const job = useFileJob<WatermarkImageArgs>(watermarkImageSubmitter)
 
   const handleSubmit = async () => {
@@ -220,7 +242,7 @@ export default function WatermarkImagePage() {
       job={job}
       onSubmit={handleSubmit}
       submitLabel="Apply watermark"
-      submitDisabled={!watermark.hasWatermarkContent}
+      submitDisabled={!watermark.hasWatermarkContent || !watermark.isHexValid}
       busyMessage="Stamping watermark on image..."
       doneTitle="Watermarking complete"
       doneBody="Your watermarked image is ready. Preview it below, then download."
@@ -256,8 +278,11 @@ export default function WatermarkImagePage() {
               <WatermarkImageOverlay
                 mode={watermark.mode}
                 text={watermark.text}
-                color={watermark.color}
+                color={watermark.effectiveColor}
                 fontSize={watermark.fontSize}
+                fontFamily={watermark.fontFamily}
+                isBold={watermark.isBold}
+                isItalic={watermark.isItalic}
                 imageUrl={watermark.imageUrl}
                 onImageError={watermark.handleImagePreviewError}
                 imageScale={watermark.imageScale}

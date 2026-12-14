@@ -76,6 +76,7 @@ describe('watermark helpers', () => {
       text: 'CONFIDENTIAL',
       image: null,
       color: 'red',
+      font_name: 'Helvetica',
       opacity: 0.4,
       rotation: 45,
       font_size: 64,

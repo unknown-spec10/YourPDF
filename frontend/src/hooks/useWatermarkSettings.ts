@@ -9,10 +9,17 @@ import {
   type WatermarkMode,
   type WatermarkPosition,
 } from '@/lib/watermark'
+import {
+  normalizeHexColor,
+  resolveWatermarkFontName,
+  type WatermarkFontFamily,
+} from '@/lib/watermarkTypography'
 
 export interface UseWatermarkSettingsOptions {
   defaultText?: string
   defaultRotation?: number
+  /** Initial bold state for text watermarks (PDF pages start regular, image pages bold). */
+  defaultBold?: boolean
 }
 
 export interface UseWatermarkSettingsReturn {
@@ -36,6 +43,21 @@ export interface UseWatermarkSettingsReturn {
   setPosition: Dispatch<SetStateAction<WatermarkPosition>>
   tile: boolean
   setTile: Dispatch<SetStateAction<boolean>>
+  fontFamily: WatermarkFontFamily
+  setFontFamily: Dispatch<SetStateAction<WatermarkFontFamily>>
+  isBold: boolean
+  setIsBold: Dispatch<SetStateAction<boolean>>
+  isItalic: boolean
+  setIsItalic: Dispatch<SetStateAction<boolean>>
+  hexInput: string
+  setHexInput: Dispatch<SetStateAction<string>>
+  /** Resolved backend font name for the current family/bold/italic selection. */
+  fontName: string
+  /** Normalized #RRGGBB when the hex input is non-empty and valid, else null. */
+  normalizedHex: string | null
+  isHexValid: boolean
+  /** Submit/preview color: normalized hex when entered, otherwise the preset name. */
+  effectiveColor: string
   imageUrl: string | null
   imageInputRef: RefObject<HTMLInputElement | null>
   hasWatermarkContent: boolean
@@ -52,6 +74,7 @@ export interface UseWatermarkSettingsReturn {
 export function useWatermarkSettings({
   defaultText = '',
   defaultRotation = 0,
+  defaultBold = false,
 }: UseWatermarkSettingsOptions = {}): UseWatermarkSettingsReturn {
   const [mode, setMode] = useState<WatermarkMode>('text')
   const [text, setText] = useState<string>(defaultText)
@@ -64,6 +87,10 @@ export function useWatermarkSettings({
   const [imageScale, setImageScale] = useState<number>(0.25)
   const [position, setPosition] = useState<WatermarkPosition>('center')
   const [tile, setTile] = useState<boolean>(false)
+  const [fontFamily, setFontFamily] = useState<WatermarkFontFamily>('helvetica')
+  const [isBold, setIsBold] = useState<boolean>(defaultBold)
+  const [isItalic, setIsItalic] = useState<boolean>(false)
+  const [hexInput, setHexInput] = useState<string>('')
 
   // Logo preview goes through useImagePreview so HEIC/HEIF/AVIF logos that the browser
   // cannot decode natively fall back to the server-rendered preview on <img> error.
@@ -72,6 +99,11 @@ export function useWatermarkSettings({
   const imageInputRef = useRef<HTMLInputElement>(null)
 
   const hasWatermarkContent = mode === 'image' ? Boolean(imageFile) : Boolean(text.trim())
+
+  const fontName = resolveWatermarkFontName(fontFamily, isBold, isItalic)
+  const normalizedHex = normalizeHexColor(hexInput)
+  const isHexValid = hexInput.trim() === '' || normalizedHex !== null
+  const effectiveColor = normalizedHex ?? color
 
   const isModified =
     imageFile !== null ||
@@ -82,13 +114,18 @@ export function useWatermarkSettings({
     fontSize !== 48 ||
     imageScale !== 0.25 ||
     position !== 'center' ||
-    tile
+    tile ||
+    fontFamily !== 'helvetica' ||
+    isBold !== defaultBold ||
+    isItalic ||
+    hexInput !== ''
 
   const baseArgs: BaseWatermarkArgs = {
     mode,
     text: text.trim(),
     image: imageFile,
-    color,
+    color: effectiveColor,
+    font_name: fontName,
     opacity,
     rotation,
     font_size: fontSize,
@@ -133,6 +170,10 @@ export function useWatermarkSettings({
     setImageScale(0.25)
     setPosition('center')
     setTile(false)
+    setFontFamily('helvetica')
+    setIsBold(defaultBold)
+    setIsItalic(false)
+    setHexInput('')
   }
 
   return {
@@ -156,6 +197,18 @@ export function useWatermarkSettings({
     setPosition,
     tile,
     setTile,
+    fontFamily,
+    setFontFamily,
+    isBold,
+    setIsBold,
+    isItalic,
+    setIsItalic,
+    hexInput,
+    setHexInput,
+    fontName,
+    normalizedHex,
+    isHexValid,
+    effectiveColor,
     imageUrl,
     imageInputRef,
     hasWatermarkContent,

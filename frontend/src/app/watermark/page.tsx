@@ -32,6 +32,11 @@ import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { PREVIEW_ZOOM_OVERLAY_CLASS } from '@/components/tool/PreviewTriggerButton'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
+import {
+  WATERMARK_FONT_CSS,
+  resolvePreviewHex,
+  type WatermarkFontFamily,
+} from '@/lib/watermarkTypography'
 
 type WatermarkLayer = 'over' | 'below'
 
@@ -80,6 +85,9 @@ interface WatermarkOverlayProps {
   text: string
   color: string
   fontSize: number
+  fontFamily: WatermarkFontFamily
+  isBold: boolean
+  isItalic: boolean
   imageUrl: string | null
   onImageError?: () => void
   imageScale: number
@@ -96,6 +104,9 @@ function WatermarkOverlay({
   text,
   color,
   fontSize,
+  fontFamily,
+  isBold,
+  isItalic,
   imageUrl,
   onImageError,
   imageScale,
@@ -114,7 +125,12 @@ function WatermarkOverlay({
   // reproduced in the DOM. `mix-blend-multiply` approximates the effect so dark page
   // ink remains legible over the stamp; exact layer ordering is applied in the PDF output.
   const blendClass = layer === 'below' ? 'mix-blend-multiply' : ''
-  const hexColor = COLOR_HEX[color.toLowerCase()] ?? '#808080'
+  const hexColor = resolvePreviewHex(color, COLOR_HEX)
+  const typographyStyle = {
+    fontFamily: WATERMARK_FONT_CSS[fontFamily],
+    fontWeight: isBold ? 700 : 400,
+    fontStyle: isItalic ? ('italic' as const) : ('normal' as const),
+  }
 
   if (tile) {
     const tileFontPt = Math.min(fontSize, 32)
@@ -141,8 +157,9 @@ function WatermarkOverlay({
               />
             ) : (
               <span
-                className="font-extrabold select-none text-center break-words max-w-[95%] leading-tight"
+                className="select-none text-center break-words max-w-[95%] leading-tight"
                 style={{
+                  ...typographyStyle,
                   color: hexColor,
                   opacity,
                   fontSize: previewFontSize(tileFontPt),
@@ -187,8 +204,9 @@ function WatermarkOverlay({
           />
         ) : (
           <span
-            className="font-extrabold select-none text-center whitespace-nowrap"
+            className="select-none text-center whitespace-nowrap"
             style={{
+              ...typographyStyle,
               color: hexColor,
               opacity,
               fontSize: previewFontSize(fontSize),
@@ -204,7 +222,11 @@ function WatermarkOverlay({
 
 export default function WatermarkPage() {
   const [file, setFile] = useState<File | null>(null)
-  const watermark = useWatermarkSettings({ defaultText: '', defaultRotation: 45 })
+  const watermark = useWatermarkSettings({
+    defaultText: '',
+    defaultRotation: 45,
+    defaultBold: false,
+  })
   const [layer, setLayer] = useState<WatermarkLayer>('over')
   const [pages, setPages] = useState('all')
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
@@ -277,8 +299,11 @@ export default function WatermarkPage() {
   const overlayProps = {
     mode: watermark.mode,
     text: watermark.text,
-    color: watermark.color,
+    color: watermark.effectiveColor,
     fontSize: watermark.fontSize,
+    fontFamily: watermark.fontFamily,
+    isBold: watermark.isBold,
+    isItalic: watermark.isItalic,
     imageUrl: watermark.imageUrl,
     onImageError: watermark.handleImagePreviewError,
     imageScale: watermark.imageScale,
@@ -318,7 +343,7 @@ export default function WatermarkPage() {
         validationError={formError}
         onSubmit={handleSubmit}
         submitLabel="Add Watermark"
-        submitDisabled={!watermark.hasWatermarkContent || !pagesValid}
+        submitDisabled={!watermark.hasWatermarkContent || !pagesValid || !watermark.isHexValid}
         dropzoneHint="Add text or a logo image, choose 9-point placement or mosaic tiling, and preview live."
         busyMessage="Adding watermark to PDF..."
         doneTitle="Watermark Added!"

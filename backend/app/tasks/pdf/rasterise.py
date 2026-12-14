@@ -22,6 +22,7 @@ from PIL import Image, ImageOps
 from pypdf import PdfReader
 
 from app.errors import DomainError, InvalidRequest
+from app.image_formats import register_image_formats
 from app.limits import MAX_IMAGE_DIMENSION, validate_pdf_page_pixels, validate_render_budget
 from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
@@ -35,6 +36,8 @@ from app.tasks.common import (
 )
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.pages_spec import _parse_watermark_pages
+
+register_image_formats()
 
 logger = logging.getLogger(__name__)
 

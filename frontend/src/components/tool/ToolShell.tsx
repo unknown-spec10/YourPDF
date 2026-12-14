@@ -1,8 +1,8 @@
 'use client'
 
 import { usePathname, useRouter } from 'next/navigation'
-import type { ReactNode } from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ButtonHTMLAttributes, ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { Accept } from 'react-dropzone'
 import {
   AlertTriangle,
@@ -32,6 +32,7 @@ import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
+import { useDirtyGuard, type DirtyGuardPrompt, type UseDirtyGuardResult } from '@/hooks/useDirtyGuard'
 import { useJobFocus } from '@/hooks/useJobFocus'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { formatBytes } from '@/lib/format'
@@ -203,6 +204,8 @@ const NO_BATCH: BatchConfig = {
   operation: 'batch',
 }
 
+const DEFAULT_PDF_ACCEPT: Accept = { 'application/pdf': ['.pdf'] }
+
 const BLOB_MIME_EXTENSIONS: Record<string, string> = {
   'application/pdf': '.pdf',
   'application/zip': '.zip',
@@ -243,6 +246,34 @@ const INTERACTIVE_SELECTOR = [
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(INTERACTIVE_SELECTOR))
+}
+
+interface ToolShellGuardContextValue {
+  requestReset: () => void
+  guardAction: UseDirtyGuardResult['guardAction']
+}
+
+const ToolShellGuardContext = createContext<ToolShellGuardContextValue | null>(null)
+
+/**
+ * Access `ToolShell`'s shared dirty-state guard (`requestReset` and `guardAction`) from
+ * custom `hideFileBar` or `editorMode` workspaces rendered inside `ToolShell`.
+ */
+export function useToolShellGuard(): ToolShellGuardContextValue | null {
+  return useContext(ToolShellGuardContext)
+}
+
+function buildReplacePrompt(
+  currentFile: File,
+  incomingFile: File,
+  toolTitle: string,
+): DirtyGuardPrompt {
+  return {
+    title: 'Discard unsaved edits?',
+    description: `Replacing ${currentFile.name} with ${incomingFile.name} will discard your unsaved changes in ${toolTitle}. You cannot undo this action.`,
+    confirmLabel: 'Discard and replace',
+    cancelLabel: 'Keep editing',
+  }
 }
 
 export default function ToolShell({
@@ -301,7 +332,6 @@ export default function ToolShell({
   const compactViewport = useMediaQuery('(max-width: 1023px)')
   const mediaResolved = compactViewport !== null
   const isCompactViewport = compactViewport ?? false
-  const [confirmResetOpen, setConfirmResetOpen] = useState(false)
   const router = useRouter()
   const pathname = usePathname()
   const isMulti = Array.isArray(files)
@@ -313,7 +343,17 @@ export default function ToolShell({
   }, [isMulti, files, file])
   const totalSize = totalBytes(selected)
   const batchEnabled = supportsBatch && Boolean(batch)
-  const batchJob = useBatchJob(batch ?? NO_BATCH)
+  const batchConfig = useMemo<BatchConfig>(
+    () =>
+      batch
+        ? {
+            ...batch,
+            accept: batch.accept ?? accept ?? DEFAULT_PDF_ACCEPT,
+          }
+        : NO_BATCH,
+    [batch, accept],
+  )
+  const batchJob = useBatchJob(batchConfig)
   const batchMode = batchEnabled && batchJob.items.length > 0
   const hasFiles = selected.length > 0 || batchMode
   const isActive = editorMode || hasFiles
@@ -394,8 +434,14 @@ export default function ToolShell({
     () => (isMulti ? [route, fileResetKey] : [route, file, fileResetKey]),
     [route, isMulti, file, fileResetKey],
   )
+  const isDirty = (hasUnsavedChanges && !isDone) || batchJob.hasUnprotectedResults
+  const {
+    guardAction,
+    dismiss: dismissDirtyGuard,
+    dialogProps: dirtyDialogProps,
+  } = useDirtyGuard({ isDirty })
   const reset = useCallback(() => {
-    setConfirmResetOpen(false)
+    dismissDirtyGuard()
     batchJob.reset()
     setShareStatus(null)
     setFileNotice(null)
@@ -404,23 +450,66 @@ export default function ToolShell({
     setCustomStem(null)
     void clearHandoff(route)
     onReset()
-  }, [batchJob, route, onReset])
+  }, [dismissDirtyGuard, batchJob, route, onReset])
   const requestReset = useCallback(() => {
-    if (hasUnsavedChanges || batchJob.isRunning) {
-      setConfirmResetOpen(true)
+    if (batchJob.isRunning) {
+      guardAction(
+        {
+          title: 'Stop batch and clear queue?',
+          description: `Files are still processing in ${title}. Clearing the queue will cancel remaining files.`,
+          confirmLabel: 'Stop and clear',
+          cancelLabel: 'Keep processing',
+        },
+        reset,
+        { force: true },
+      )
       return
     }
-    reset()
-  }, [hasUnsavedChanges, batchJob.isRunning, reset])
-  // Tab close / reload guard (in-app Next navigation cannot be intercepted generically).
-  useEffect(() => {
-    if (!hasUnsavedChanges) return
-    const handler = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-    }
-    window.addEventListener('beforeunload', handler)
-    return () => window.removeEventListener('beforeunload', handler)
-  }, [hasUnsavedChanges])
+    guardAction(
+      {
+        title:
+          batchJob.undownloadedDoneCount > 0
+            ? 'Discard undownloaded batch results?'
+            : 'Discard unsaved edits?',
+        description:
+          batchJob.undownloadedDoneCount > 0
+            ? `${batchJob.undownloadedDoneCount} finished ${
+                batchJob.undownloadedDoneCount === 1 ? 'file has' : 'files have'
+              } not been downloaded yet in ${title}. Clearing the queue will discard ${
+                batchJob.undownloadedDoneCount === 1 ? 'it' : 'them'
+              }.`
+            : !isMulti && !batchMode && selected[0]
+              ? `Removing ${selected[0].name} will discard your unsaved changes in ${title}. You cannot undo this action.`
+              : isMulti && selected.length > 0
+                ? `Removing all ${selected.length} files will discard your unsaved changes in ${title}. You cannot undo this action.`
+                : `Clearing this workspace will discard your unsaved changes in ${title}. You cannot undo this action.`,
+        confirmLabel:
+          batchJob.undownloadedDoneCount > 0
+            ? 'Discard and clear'
+            : isMulti
+              ? 'Discard and remove all'
+              : editorMode
+                ? 'Discard and clear'
+                : 'Discard and remove',
+        cancelLabel: batchJob.undownloadedDoneCount > 0 ? 'Keep results' : 'Keep editing',
+      },
+      reset,
+    )
+  }, [
+    batchJob.isRunning,
+    batchJob.undownloadedDoneCount,
+    guardAction,
+    title,
+    reset,
+    isMulti,
+    batchMode,
+    selected,
+    editorMode,
+  ])
+  const guardContextValue = useMemo<ToolShellGuardContextValue>(
+    () => ({ requestReset, guardAction }),
+    [requestReset, guardAction],
+  )
   const retry = useCallback(() => {
     setUnlockError(null)
     if (onRetry) onRetry()
@@ -757,6 +846,8 @@ export default function ToolShell({
         !event.shiftKey &&
         !typing &&
         isActive &&
+        !batchMode &&
+        !isError &&
         !isSubmitting &&
         !submitDisabled &&
         !isDone &&
@@ -771,7 +862,81 @@ export default function ToolShell({
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [isActive, isSubmitting, batchJob.isRunning, submitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
+  }, [isActive, batchMode, isError, isSubmitting, batchJob.isRunning, submitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
+
+  const handlePaste = useCallback(
+    (pasted: File[]) => {
+      if (isMulti) {
+        addFiles(pasted)
+        return
+      }
+      setFileNotice(null)
+      const incoming = validateIncoming(pasted)
+      if (incoming.length === 0) return
+      if (batchEnabled && batchMode) {
+        batchJob.addFiles(incoming)
+        return
+      }
+      if (batchEnabled && incoming.length > 1) {
+        const applyBatch = () => batchJob.addFiles(incoming)
+        if (selected[0]) {
+          guardAction(
+            {
+              title: 'Discard unsaved edits?',
+              description: `Replacing ${selected[0].name} with ${incoming.length} files will discard your unsaved changes in ${title}. You cannot undo this action.`,
+              confirmLabel: 'Discard and replace',
+              cancelLabel: 'Keep editing',
+            },
+            applyBatch,
+          )
+        } else {
+          applyBatch()
+        }
+        return
+      }
+      const candidate = incoming[0]
+      const applyCandidate = () => {
+        void clearHandoff(route)
+        if (onFileAccepted) onFileAccepted(candidate)
+        else if (onFilesAccepted) onFilesAccepted([candidate])
+      }
+      if (selected[0]) {
+        guardAction(buildReplacePrompt(selected[0], candidate, title), applyCandidate)
+      } else if (editorMode) {
+        guardAction(
+          {
+            title: 'Discard unsaved edits?',
+            description: `Loading ${candidate.name} will discard your unsaved changes in ${title}. You cannot undo this action.`,
+            confirmLabel: 'Discard and replace',
+            cancelLabel: 'Keep editing',
+          },
+          applyCandidate,
+        )
+      } else {
+        applyCandidate()
+      }
+    },
+    [
+      isMulti,
+      addFiles,
+      validateIncoming,
+      batchEnabled,
+      batchMode,
+      batchJob,
+      selected,
+      guardAction,
+      title,
+      route,
+      onFileAccepted,
+      onFilesAccepted,
+      editorMode,
+    ],
+  )
+
+  const handlePasteRef = useRef(handlePaste)
+  useEffect(() => {
+    handlePasteRef.current = handlePaste
+  }, [handlePaste])
 
   // Paste a screenshot or a copied file straight into the tool.
   useEffect(() => {
@@ -780,18 +945,15 @@ export default function ToolShell({
       const pasted = Array.from(event.clipboardData?.files ?? [])
       if (pasted.length === 0) return
       event.preventDefault()
-      if (batchEnabled) {
-        addIncomingRef.current(pasted)
-      } else {
-        addFilesRef.current(pasted)
-      }
+      handlePasteRef.current(pasted)
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [isDone, batchEnabled])
+  }, [isDone])
 
   return (
     <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={isActive}>
+      <ToolShellGuardContext.Provider value={guardContextValue}>
       <LiveStatusRegion politeness="polite" message={politeStatusMessage} />
       <div ref={shellRef} className="min-w-0">
         {!isActive && !isDone && !isError && !isSubmitting && (
@@ -927,9 +1089,16 @@ export default function ToolShell({
                       rejectFiles([{ file: candidate, reason: 'too-large' }])
                       return
                     }
-                    setFileNotice(null)
-                    void clearHandoff(route)
-                    onFileAccepted?.(candidate)
+                    const applyReplace = () => {
+                      setFileNotice(null)
+                      void clearHandoff(route)
+                      onFileAccepted?.(candidate)
+                    }
+                    if (selected[0]) {
+                      guardAction(buildReplacePrompt(selected[0], candidate, title), applyReplace)
+                    } else {
+                      applyReplace()
+                    }
                   }}
                 >
                   <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1362,30 +1531,40 @@ export default function ToolShell({
           )}
         </div>
       </div>
-      <ConfirmDialog
-        open={confirmResetOpen}
-        title={batchJob.isRunning ? 'Stop batch and clear queue?' : 'Discard unsaved edits?'}
-        description={
-          batchJob.isRunning
-            ? `Files are still processing in ${title}. Clearing the queue will cancel remaining files.`
-            : !isMulti && !batchMode && selected[0]
-              ? `Removing ${selected[0].name} will discard your unsaved changes in ${title}. You cannot undo this action.`
-              : isMulti && selected.length > 0
-                ? `Removing all ${selected.length} files will discard your unsaved changes in ${title}. You cannot undo this action.`
-                : `Clearing this workspace will discard your unsaved changes in ${title}. You cannot undo this action.`
-        }
-        confirmLabel={
-          batchJob.isRunning
-            ? 'Stop and clear'
-            : isMulti
-              ? 'Discard and remove all'
-              : 'Discard and remove'
-        }
-        cancelLabel={batchJob.isRunning ? 'Keep processing' : 'Keep editing'}
-        onConfirm={reset}
-        onCancel={() => setConfirmResetOpen(false)}
-      />
+      </ToolShellGuardContext.Provider>
+      <ConfirmDialog {...dirtyDialogProps} />
     </ToolPageLayout>
+  )
+}
+
+/**
+ * Button for custom `hideFileBar` / `editorMode` workspaces that invokes `ToolShell`'s
+ * guarded `requestReset` flow while preserving native focus restoration to the button.
+ *
+ * Contract: always `type="button"` (a spread `type` cannot override it into a submit).
+ * `onClick` fires immediately on click — inside a ToolShell the guarded reset may still be
+ * cancelled in the confirm dialog, so do not put confirm-dependent side effects in
+ * `onClick`. Outside a ToolShell (no guard context) this is a plain button running `onClick`.
+ */
+export function ToolShellResetButton({
+  children,
+  onClick,
+  ...buttonProps
+}: ButtonHTMLAttributes<HTMLButtonElement>) {
+  const guard = useToolShellGuard()
+  return (
+    <button
+      {...buttonProps}
+      type="button"
+      onClick={(event) => {
+        onClick?.(event)
+        if (!event.defaultPrevented) {
+          guard?.requestReset()
+        }
+      }}
+    >
+      {children}
+    </button>
   )
 }
 

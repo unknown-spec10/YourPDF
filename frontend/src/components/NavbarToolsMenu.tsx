@@ -11,15 +11,68 @@ import {
   SUITE_LABELS,
   TOOLS,
   searchTools,
+  type Tool,
 } from '@/lib/tools'
 
 export type SuiteId = 'pdf' | 'image' | 'office'
 
-const TOOL_SUITES: { id: SuiteId; label: string; tools: typeof PDF_TOOLS }[] = [
+interface ToolSuite {
+  id: SuiteId
+  label: string
+  tools: Tool[]
+}
+
+const TOOL_SUITES: readonly [ToolSuite, ...ToolSuite[]] = [
   { id: 'pdf', label: 'PDF', tools: PDF_TOOLS },
   { id: 'image', label: 'Image', tools: IMAGE_TOOLS },
   { id: 'office', label: 'Office', tools: OFFICE_TOOLS },
 ]
+
+interface DesktopToolLinkItemProps {
+  tool: Tool
+  normalizedPathname: string
+  onSelect: () => void
+  showSuiteBadge?: boolean
+}
+
+function DesktopToolLinkItem({
+  tool,
+  normalizedPathname,
+  onSelect,
+  showSuiteBadge = false,
+}: DesktopToolLinkItemProps) {
+  const Icon = tool.icon
+  const isCurrent = normalizedPathname === tool.href
+  return (
+    <li>
+      <Link
+        href={tool.href}
+        onClick={onSelect}
+        aria-current={isCurrent ? 'page' : undefined}
+        className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors duration-150 ${
+          isCurrent
+            ? 'bg-surface-2 font-semibold text-foreground'
+            : 'text-muted hover:bg-surface-2 hover:text-foreground'
+        }`}
+      >
+        <span
+          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}
+          aria-hidden="true"
+        >
+          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+        </span>
+        <span className={showSuiteBadge ? 'min-w-0 flex-1 truncate' : 'truncate'}>
+          {tool.name}
+        </span>
+        {showSuiteBadge && (
+          <span className="shrink-0 rounded-full border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted">
+            {SUITE_LABELS[tool.suite]}
+          </span>
+        )}
+      </Link>
+    </li>
+  )
+}
 
 interface DesktopToolsMenuProps {
   normalizedPathname: string
@@ -41,6 +94,7 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
     () => (isSearching ? searchTools(trimmedQuery) : []),
     [isSearching, trimmedQuery],
   )
+  const [pdfSuite, ...secondarySuites] = TOOL_SUITES
 
   return (
     <>
@@ -113,35 +167,15 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
             </div>
           ) : (
             <ul className="grid grid-cols-2 gap-x-2 gap-y-1">
-              {searchResults.map((tool) => {
-                const Icon = tool.icon
-                const isCurrent = normalizedPathname === tool.href
-                return (
-                  <li key={tool.href}>
-                    <Link
-                      href={tool.href}
-                      onClick={onSelect}
-                      aria-current={isCurrent ? 'page' : undefined}
-                      className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors duration-150 ${
-                        isCurrent
-                          ? 'bg-surface-2 font-semibold text-foreground'
-                          : 'text-muted hover:bg-surface-2 hover:text-foreground'
-                      }`}
-                    >
-                      <span
-                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}
-                        aria-hidden="true"
-                      >
-                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                      </span>
-                      <span className="min-w-0 flex-1 truncate">{tool.name}</span>
-                      <span className="shrink-0 rounded-full border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted">
-                        {SUITE_LABELS[tool.suite]}
-                      </span>
-                    </Link>
-                  </li>
-                )
-              })}
+              {searchResults.map((tool) => (
+                <DesktopToolLinkItem
+                  key={tool.href}
+                  tool={tool}
+                  normalizedPathname={normalizedPathname}
+                  onSelect={onSelect}
+                  showSuiteBadge
+                />
+              ))}
             </ul>
           )}
         </div>
@@ -150,107 +184,39 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
           {/* PDF Suite (2 columns) */}
           <div className="col-span-2">
             <p className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
-              PDF
+              {pdfSuite.label}
             </p>
             <ul className="grid grid-cols-2 gap-x-2 gap-y-0.5">
-              {PDF_TOOLS.map((tool) => {
-                const Icon = tool.icon
-                const isCurrent = normalizedPathname === tool.href
-                return (
-                  <li key={tool.href}>
-                    <Link
-                      href={tool.href}
-                      onClick={onSelect}
-                      aria-current={isCurrent ? 'page' : undefined}
-                      className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors duration-150 ${
-                        isCurrent
-                          ? 'bg-surface-2 font-semibold text-foreground'
-                          : 'text-muted hover:bg-surface-2 hover:text-foreground'
-                      }`}
-                    >
-                      <span
-                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}
-                        aria-hidden="true"
-                      >
-                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                      </span>
-                      <span className="truncate">{tool.name}</span>
-                    </Link>
-                  </li>
-                )
-              })}
+              {pdfSuite.tools.map((tool) => (
+                <DesktopToolLinkItem
+                  key={tool.href}
+                  tool={tool}
+                  normalizedPathname={normalizedPathname}
+                  onSelect={onSelect}
+                />
+              ))}
             </ul>
           </div>
 
           {/* Image & Office Suites (1 column) */}
           <div className="col-span-1 flex flex-col gap-4 border-l border-border/70 pl-4">
-            <div>
-              <p className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
-                Image
-              </p>
-              <ul className="flex flex-col gap-0.5">
-                {IMAGE_TOOLS.map((tool) => {
-                  const Icon = tool.icon
-                  const isCurrent = normalizedPathname === tool.href
-                  return (
-                    <li key={tool.href}>
-                      <Link
-                        href={tool.href}
-                        onClick={onSelect}
-                        aria-current={isCurrent ? 'page' : undefined}
-                        className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors duration-150 ${
-                          isCurrent
-                            ? 'bg-surface-2 font-semibold text-foreground'
-                            : 'text-muted hover:bg-surface-2 hover:text-foreground'
-                        }`}
-                      >
-                        <span
-                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}
-                          aria-hidden="true"
-                        >
-                          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                        </span>
-                        <span className="truncate">{tool.name}</span>
-                      </Link>
-                    </li>
-                  )
-                })}
-              </ul>
-            </div>
-
-            <div>
-              <p className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
-                Office
-              </p>
-              <ul className="flex flex-col gap-0.5">
-                {OFFICE_TOOLS.map((tool) => {
-                  const Icon = tool.icon
-                  const isCurrent = normalizedPathname === tool.href
-                  return (
-                    <li key={tool.href}>
-                      <Link
-                        href={tool.href}
-                        onClick={onSelect}
-                        aria-current={isCurrent ? 'page' : undefined}
-                        className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors duration-150 ${
-                          isCurrent
-                            ? 'bg-surface-2 font-semibold text-foreground'
-                            : 'text-muted hover:bg-surface-2 hover:text-foreground'
-                        }`}
-                      >
-                        <span
-                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border tone-${tool.tone}`}
-                          aria-hidden="true"
-                        >
-                          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                        </span>
-                        <span className="truncate">{tool.name}</span>
-                      </Link>
-                    </li>
-                  )
-                })}
-              </ul>
-            </div>
+            {secondarySuites.map((suite) => (
+              <div key={suite.id}>
+                <p className="mb-2 px-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
+                  {suite.label}
+                </p>
+                <ul className="flex flex-col gap-0.5">
+                  {suite.tools.map((tool) => (
+                    <DesktopToolLinkItem
+                      key={tool.href}
+                      tool={tool}
+                      normalizedPathname={normalizedPathname}
+                      onSelect={onSelect}
+                    />
+                  ))}
+                </ul>
+              </div>
+            ))}
           </div>
         </div>
       )}

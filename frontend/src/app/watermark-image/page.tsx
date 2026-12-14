@@ -312,6 +312,18 @@ export default function WatermarkImagePage() {
   }
 
   const positionLabel = tile ? 'Mosaic (Tile)' : POSITION_LABEL[position]
+  const hasUnsavedChanges =
+    Boolean(file) &&
+    !job.isDone &&
+    (imageFile !== null ||
+      text !== 'Your Watermark' ||
+      color !== 'gray' ||
+      opacity !== 0.3 ||
+      rotation !== 0 ||
+      fontSize !== 48 ||
+      imageScale !== 0.25 ||
+      position !== 'center' ||
+      tile)
 
   return (
     <ToolShell
@@ -345,6 +357,7 @@ export default function WatermarkImagePage() {
       }}
       onReset={handleReset}
       onRetry={job.reset}
+      hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={`${positionLabel} · ${Math.round(opacity * 100)}%`}
       job={job}
       onSubmit={handleSubmit}

@@ -43,7 +43,7 @@ vi.mock('fflate', async (importOriginal) => {
   }
 })
 
-import ToolShell from '../ToolShell'
+import ToolShell, { ToolShellResetButton } from '../ToolShell'
 
 // Shared defaults for describes that don't set their own: takeFile must
 // resolve (mount effect chains .then on it) and stash/clear must not throw.
@@ -809,6 +809,215 @@ describe('ToolShell keyboard shortcuts', () => {
     const cleanEvent = new Event('beforeunload', { cancelable: true })
     window.dispatchEvent(cleanEvent)
     expect(cleanEvent.defaultPrevented).toBe(false)
+  })
+
+  it('does not guard tab close/reload when job.isDone is true even if hasUnsavedChanges is true', () => {
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      hasUnsavedChanges: true,
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:done',
+        fileName: 'compressed_doc.pdf',
+      },
+    })
+
+    const doneEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(doneEvent)
+    expect(doneEvent.defaultPrevented).toBe(false)
+  })
+
+  it('gates single-file Replace with ConfirmDialog when dirty and replaces immediately when clean', () => {
+    const existing = new File(['%PDF-1.4'], 'hero-banner.pdf', { type: 'application/pdf' })
+    const incoming = new File(['%PDF-1.4'], 'product-shot.pdf', { type: 'application/pdf' })
+    const onFileAccepted = vi.fn()
+
+    const { rerender } = renderShell({
+      title: 'Redact PDF',
+      file: existing,
+      onFileAccepted,
+      hasUnsavedChanges: true,
+      supportsBatch: false,
+      batch: undefined,
+    })
+
+    const replaceInput = [...document.querySelectorAll('input[type="file"]')].at(-1) as HTMLInputElement
+    fireEvent.change(replaceInput, { target: { files: [incoming] } })
+
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /Replacing hero-banner\.pdf with product-shot\.pdf will discard your unsaved changes in Redact PDF\./,
+      ),
+    ).toBeInTheDocument()
+
+    const keepEditingBtn = screen.getByRole('button', { name: 'Keep editing' })
+    expect(document.activeElement).toBe(keepEditingBtn)
+
+    fireEvent.click(keepEditingBtn)
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+
+    fireEvent.change(replaceInput, { target: { files: [incoming] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and replace' }))
+    expect(onFileAccepted).toHaveBeenCalledWith(incoming)
+
+    // Clean state executes immediately without opening ConfirmDialog
+    onFileAccepted.mockClear()
+    rerender(
+      <ToolShell
+        icon={<span />}
+        title="Redact PDF"
+        subtitle="Redact"
+        file={existing}
+        onFileAccepted={onFileAccepted}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Redact"
+        busyMessage="Working..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+        hasUnsavedChanges={false}
+      />,
+    )
+    const cleanInput = [...document.querySelectorAll('input[type="file"]')].at(-1) as HTMLInputElement
+    fireEvent.change(cleanInput, { target: { files: [incoming] } })
+    expect(onFileAccepted).toHaveBeenCalledWith(incoming)
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+  })
+
+  it('never opens ConfirmDialog for invalid or oversized files on Replace or paste when dirty', async () => {
+    const existing = new File(['%PDF-1.4'], 'existing.pdf', { type: 'application/pdf' })
+    const invalid = new File(['notes'], 'notes.txt', { type: 'text/plain' })
+    const oversized = new File(['%PDF-1.4'], 'huge.pdf', { type: 'application/pdf' })
+    Object.defineProperty(oversized, 'size', { value: 31 * 1024 * 1024 })
+    const onFileAccepted = vi.fn()
+
+    renderShell({
+      file: existing,
+      onFileAccepted,
+      hasUnsavedChanges: true,
+      supportsBatch: false,
+      batch: undefined,
+    })
+
+    const replaceInput = [...document.querySelectorAll('input[type="file"]')].at(-1) as HTMLInputElement
+    fireEvent.change(replaceInput, { target: { files: [invalid] } })
+    expect(await screen.findByText(/only \.PDF files are supported/i)).toBeInTheDocument()
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+    expect(onFileAccepted).not.toHaveBeenCalled()
+
+    fireEvent.change(replaceInput, { target: { files: [oversized] } })
+    expect(await screen.findByText(/30 MB limit/i)).toBeInTheDocument()
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+
+    fireEvent.paste(window, { clipboardData: { files: [invalid] } })
+    expect(await screen.findByText(/only \.PDF files are supported/i)).toBeInTheDocument()
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+    expect(onFileAccepted).not.toHaveBeenCalled()
+  })
+
+  it('gates single-file paste when dirty, executes immediately when clean, and never prompts on multi-file paste', () => {
+    const existing = new File(['%PDF-1.4'], 'current.pdf', { type: 'application/pdf' })
+    const pasted = new File(['%PDF-1.4'], 'pasted.pdf', { type: 'application/pdf' })
+    const onFileAccepted = vi.fn()
+
+    const { unmount } = renderShell({
+      title: 'Sign PDF',
+      file: existing,
+      onFileAccepted,
+      hasUnsavedChanges: true,
+      supportsBatch: false,
+      batch: undefined,
+    })
+
+    fireEvent.paste(window, { clipboardData: { files: [pasted] } })
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    expect(
+      screen.getByText(/Replacing current\.pdf with pasted\.pdf will discard your unsaved changes in Sign PDF\./),
+    ).toBeInTheDocument()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Keep editing' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(onFileAccepted).not.toHaveBeenCalled()
+
+    fireEvent.paste(window, { clipboardData: { files: [pasted] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and replace' }))
+    expect(onFileAccepted).toHaveBeenCalledWith(pasted)
+    unmount()
+
+    // Clean single-file paste executes immediately
+    const onCleanAccepted = vi.fn()
+    const cleanRender = renderShell({
+      title: 'Sign PDF',
+      file: existing,
+      onFileAccepted: onCleanAccepted,
+      hasUnsavedChanges: false,
+      supportsBatch: false,
+      batch: undefined,
+    })
+    fireEvent.paste(window, { clipboardData: { files: [pasted] } })
+    expect(onCleanAccepted).toHaveBeenCalledWith(pasted)
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+    cleanRender.unmount()
+
+    // Multi-file paste appends without prompting even when hasUnsavedChanges is true
+    const onFilesAccepted = vi.fn()
+    renderShell({
+      title: 'Merge PDF',
+      file: undefined,
+      files: [existing],
+      onFilesAccepted,
+      hasUnsavedChanges: true,
+      supportsBatch: false,
+      batch: undefined,
+    })
+    fireEvent.paste(window, { clipboardData: { files: [pasted] } })
+    expect(onFilesAccepted).toHaveBeenCalledWith([pasted])
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+  })
+
+  it('routes ToolShellResetButton through the shared ConfirmDialog and restores focus on cancel', () => {
+    const onReset = vi.fn()
+    renderShell({
+      title: 'Organize PDF',
+      file: undefined,
+      files: [new File(['%PDF-1.4'], 'deck.pdf', { type: 'application/pdf' })],
+      onFilesAccepted: vi.fn(),
+      onReset,
+      hasUnsavedChanges: true,
+      hideFileBar: true,
+      supportsBatch: false,
+      batch: undefined,
+      workspace: (
+        <ToolShellResetButton aria-label="Custom clear">
+          Clear all
+        </ToolShellResetButton>
+      ),
+    })
+
+    const clearBtn = screen.getByRole('button', { name: 'Custom clear' })
+    clearBtn.focus()
+    fireEvent.click(clearBtn)
+
+    expect(onReset).not.toHaveBeenCalled()
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    const keepEditingBtn = screen.getByRole('button', { name: 'Keep editing' })
+    expect(document.activeElement).toBe(keepEditingBtn)
+
+    fireEvent.click(keepEditingBtn)
+    expect(onReset).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(clearBtn)
+
+    fireEvent.click(clearBtn)
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove all' }))
+    expect(onReset).toHaveBeenCalledTimes(1)
   })
 
   it('does not intercept Enter on links', () => {

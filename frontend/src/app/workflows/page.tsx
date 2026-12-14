@@ -33,6 +33,7 @@ import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import FormField from '@/components/tool/FormField'
 import { useBatchJob, type BatchItem } from '@/hooks/useBatchJob'
+import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useJobFocus } from '@/hooks/useJobFocus'
 import { submitJob } from '@/lib/api'
@@ -550,10 +551,6 @@ export default function WorkflowsPage() {
   const [steps, setSteps] = useState<WorkflowStep[]>([])
   const [name, setName] = useState('')
   const [savedBaseline, setSavedBaseline] = useState<string>(() => recipeSignature('', []))
-  const [pendingSwitchRecipe, setPendingSwitchRecipe] = useState<WorkflowRecipe | null>(null)
-  const [pendingDeleteRecipe, setPendingDeleteRecipe] = useState<WorkflowRecipe | null>(null)
-  const [pendingNewWorkflow, setPendingNewWorkflow] = useState(false)
-  const [pendingImportShared, setPendingImportShared] = useState(false)
   const [files, setFiles] = useState<File[]>([])
   const [customRecipes, setCustomRecipes] = useState<WorkflowRecipe[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -649,6 +646,9 @@ export default function WorkflowsPage() {
     () => recipeSignature(name, steps) !== savedBaseline,
     [name, steps, savedBaseline],
   )
+  const { guardAction, dialogProps: dirtyDialogProps } = useDirtyGuard({
+    isDirty: hasUnsavedSteps,
+  })
 
   useEffect(() => {
     setCustomRecipes(loadCustomRecipes())
@@ -766,11 +766,15 @@ export default function WorkflowsPage() {
   }
 
   const selectRecipe = (recipe: WorkflowRecipe) => {
-    if (hasUnsavedSteps) {
-      setPendingSwitchRecipe(recipe)
-      return
-    }
-    applySelectRecipe(recipe)
+    guardAction(
+      {
+        title: 'Discard unsaved workflow changes?',
+        description: `Switching to "${recipe.name}" will replace your unsaved workflow steps. You cannot undo this action.`,
+        confirmLabel: 'Discard and switch',
+        cancelLabel: 'Keep editing',
+      },
+      () => applySelectRecipe(recipe),
+    )
   }
 
   const addStep = (tool: WorkflowTool) => {
@@ -971,11 +975,15 @@ export default function WorkflowsPage() {
 
   const importShared = () => {
     if (!shared) return
-    if (hasUnsavedSteps) {
-      setPendingImportShared(true)
-      return
-    }
-    applyImportShared()
+    guardAction(
+      {
+        title: 'Discard unsaved workflow changes?',
+        description: `Importing "${shared.name}" will replace your unsaved workflow steps. You cannot undo this action.`,
+        confirmLabel: 'Discard and import',
+        cancelLabel: 'Keep editing',
+      },
+      applyImportShared,
+    )
   }
 
   const applyImportShared = () => {
@@ -1055,25 +1063,36 @@ export default function WorkflowsPage() {
       setMessage(error ?? 'Invalid workflow JSON file.')
       return
     }
-    const next = [...customRecipes, recipe]
-    if (!persistCustomRecipes(next)) {
-      setMessage('Could not save the imported workflow — browser storage is unavailable.')
-      return
+    const applyImportedRecipe = () => {
+      const next = [...customRecipes, recipe]
+      if (!persistCustomRecipes(next)) {
+        setMessage('Could not save the imported workflow — browser storage is unavailable.')
+        return
+      }
+      syncFilesForSteps(recipe.steps, true)
+      setCustomRecipes(next)
+      setSteps(recipe.steps)
+      setName(recipe.name)
+      setSavedBaseline(recipeSignature(recipe.name, recipe.steps))
+      setEditingId(recipe.id)
+      setSelectedId(recipe.id)
+      setShared(null)
+      setMessage(null)
+      setShareMessage(`Imported "${recipe.name}". Passwords are not included.`)
+      job.reset()
+      if (window.location.hash) {
+        window.history.replaceState(null, '', window.location.pathname)
+      }
     }
-    syncFilesForSteps(recipe.steps, true)
-    setCustomRecipes(next)
-    setSteps(recipe.steps)
-    setName(recipe.name)
-    setSavedBaseline(recipeSignature(recipe.name, recipe.steps))
-    setEditingId(recipe.id)
-    setSelectedId(recipe.id)
-    setShared(null)
-    setMessage(null)
-    setShareMessage(`Imported "${recipe.name}". Passwords are not included.`)
-    job.reset()
-    if (window.location.hash) {
-      window.history.replaceState(null, '', window.location.pathname)
-    }
+    guardAction(
+      {
+        title: 'Discard unsaved workflow changes?',
+        description: `Importing "${recipe.name}" will replace your unsaved workflow steps. You cannot undo this action.`,
+        confirmLabel: 'Discard and import',
+        cancelLabel: 'Keep editing',
+      },
+      applyImportedRecipe,
+    )
   }
 
   const handleRun = () => {
@@ -1145,11 +1164,16 @@ export default function WorkflowsPage() {
   }
 
   const newWorkflow = () => {
-    if (hasUnsavedSteps) {
-      setPendingNewWorkflow(true)
-      return
-    }
-    applyNewWorkflow()
+    guardAction(
+      {
+        title: 'Discard unsaved workflow changes?',
+        description:
+          'Starting a new workflow will discard your unsaved workflow steps and files. You cannot undo this action.',
+        confirmLabel: 'Discard and start new',
+        cancelLabel: 'Keep editing',
+      },
+      applyNewWorkflow,
+    )
   }
 
   const applyNewWorkflow = () => {
@@ -1224,7 +1248,18 @@ export default function WorkflowsPage() {
               <button
                 type="button"
                 aria-label={`Delete ${recipe.name}`}
-                onClick={() => setPendingDeleteRecipe(recipe)}
+                onClick={() =>
+                  guardAction(
+                    {
+                      title: 'Delete saved workflow?',
+                      description: `"${recipe.name}" will be permanently removed from this browser. You cannot undo this action.`,
+                      confirmLabel: 'Delete workflow',
+                      cancelLabel: 'Keep workflow',
+                    },
+                    () => deleteRecipe(recipe.id),
+                    { force: true },
+                  )
+                }
                 className="flex w-8 shrink-0 items-center justify-center rounded-lg border border-border text-muted hover:border-danger/40 hover:bg-danger-subtle hover:text-danger"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -1799,73 +1834,7 @@ export default function WorkflowsPage() {
         />
       )}
 
-      <ConfirmDialog
-        open={pendingSwitchRecipe !== null}
-        title="Discard unsaved workflow changes?"
-        description={
-          pendingSwitchRecipe
-            ? `Switching to "${pendingSwitchRecipe.name}" will replace your unsaved workflow steps. You cannot undo this action.`
-            : ''
-        }
-        confirmLabel="Discard and switch"
-        cancelLabel="Keep editing"
-        onConfirm={() => {
-          if (pendingSwitchRecipe) {
-            applySelectRecipe(pendingSwitchRecipe)
-          }
-          setPendingSwitchRecipe(null)
-        }}
-        onCancel={() => setPendingSwitchRecipe(null)}
-      />
-
-      <ConfirmDialog
-        open={pendingDeleteRecipe !== null}
-        title="Delete saved workflow?"
-        description={
-          pendingDeleteRecipe
-            ? `"${pendingDeleteRecipe.name}" will be permanently removed from this browser. You cannot undo this action.`
-            : ''
-        }
-        confirmLabel="Delete workflow"
-        cancelLabel="Keep workflow"
-        onConfirm={() => {
-          if (pendingDeleteRecipe) {
-            deleteRecipe(pendingDeleteRecipe.id)
-          }
-          setPendingDeleteRecipe(null)
-        }}
-        onCancel={() => setPendingDeleteRecipe(null)}
-      />
-
-      <ConfirmDialog
-        open={pendingNewWorkflow}
-        title="Discard unsaved workflow changes?"
-        description="Starting a new workflow will discard your unsaved workflow steps and files. You cannot undo this action."
-        confirmLabel="Discard and start new"
-        cancelLabel="Keep editing"
-        onConfirm={() => {
-          applyNewWorkflow()
-          setPendingNewWorkflow(false)
-        }}
-        onCancel={() => setPendingNewWorkflow(false)}
-      />
-
-      <ConfirmDialog
-        open={pendingImportShared}
-        title="Discard unsaved workflow changes?"
-        description={
-          shared
-            ? `Importing "${shared.name}" will replace your unsaved workflow steps. You cannot undo this action.`
-            : ''
-        }
-        confirmLabel="Discard and import"
-        cancelLabel="Keep editing"
-        onConfirm={() => {
-          applyImportShared()
-          setPendingImportShared(false)
-        }}
-        onCancel={() => setPendingImportShared(false)}
-      />
+      <ConfirmDialog {...dirtyDialogProps} />
     </>
   )
 }

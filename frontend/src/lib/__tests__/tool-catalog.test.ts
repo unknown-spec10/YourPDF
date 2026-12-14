@@ -164,6 +164,14 @@ describe('tool catalog', () => {
     expect(names('word merge')).toContain('Merge Word')
     expect(names('pdf word')).toContain('Word to PDF')
     expect(names('merge word')).not.toContain('Word to PDF')
+    expect(names('extract images')).toContain('PDF to Images')
+    expect(names('extract embedded images')).toContain('PDF to Images')
+    expect(names('extract photos')).toContain('PDF to Images')
+    expect(names('pdf to webp')).toContain('PDF to Images')
+    expect(names('webp')).toContain('PDF to Images')
+    expect(names('extract')).toEqual(
+      expect.arrayContaining(['PDF to Images', 'Extract Text', 'Split PDF']),
+    )
   })
 
   it('groups tools into Organize, Optimize, Convert, and Security sections without empty groups', () => {

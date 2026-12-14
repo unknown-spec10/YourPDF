@@ -405,90 +405,6 @@ def _page_resources(page: object) -> object:
     return None
 
 
-def _inspect_resources_for_images(
-    resources_ref: object,
-    visited: set[tuple[int, int] | tuple[str, int]],
-    depth: int,
-) -> tuple[bool, int] | None:
-    """Return ``(has_images, total_image_bytes)`` or ``None`` if depth exceeds the safe cap."""
-    if depth > _MAX_XOBJECT_DEPTH:
-        return None
-    resources = _deref(resources_ref)
-    if not isinstance(resources, Mapping):
-        return False, 0
-    xobjects = _deref(resources.get("/XObject"))
-    if not isinstance(xobjects, Mapping):
-        return False, 0
-
-    has_images = False
-    total_bytes = 0
-    for xobj_ref in xobjects.values():
-        key: tuple[int, int] | tuple[str, int] | None = (
-            (xobj_ref.idnum, xobj_ref.generation) if isinstance(xobj_ref, IndirectObject) else None
-        )
-        xobj = _deref(xobj_ref)
-        if key is None:
-            key = ("id", id(xobj))
-        if key in visited:
-            continue
-        visited.add(key)
-        if not isinstance(xobj, Mapping):
-            continue
-        subtype = _deref(xobj.get("/Subtype"))
-        subtype_name = str(subtype) if subtype is not None else ""
-        if subtype_name == "/Image":
-            has_images = True
-            total_bytes += _stream_byte_length(xobj)
-        elif subtype_name == "/Form":
-            # A Form XObject without its own /Resources inherits the resources of the
-            # page (or enclosing form) that invokes it; recursing with the containing
-            # dict covers that case. `visited` still bounds re-entry per XObject.
-            nested_resources = xobj.get("/Resources")
-            nested = _inspect_resources_for_images(
-                nested_resources if nested_resources is not None else resources,
-                visited,
-                depth + 1,
-            )
-            if nested is None:
-                return None
-            child_has_images, child_bytes = nested
-            has_images = has_images or child_has_images
-            total_bytes += child_bytes
-    return has_images, total_bytes
-
-
-def _inspect_pdf_images(reader: object) -> tuple[bool, int]:
-    """Detect embedded image XObjects across all pages, falling back to ``True`` on anomalies.
-
-    Known blind spots (misclassification only loses compression opportunity — the lossless
-    path clones every object, so output stays valid and never larger): inline images
-    (``BI … EI`` in content streams, no XObject exists), annotation appearance streams,
-    tiling patterns, and Type3 CharProcs are not inspected.
-    """
-    visited: set[tuple[int, int] | tuple[str, int]] = set()
-    has_images = False
-    total_bytes = 0
-    try:
-        for page in getattr(reader, "pages", ()):
-            resources = _page_resources(page)
-            if resources is None:
-                continue
-            result = _inspect_resources_for_images(resources, visited, depth=0)
-            if result is None:
-                logger.warning(
-                    "PDF XObject nesting exceeded depth %s; falling back to Ghostscript",
-                    _MAX_XOBJECT_DEPTH,
-                )
-                return True, 0
-            page_has_images, page_bytes = result
-            has_images = has_images or page_has_images
-            total_bytes += page_bytes
-        return has_images, total_bytes
-    except Exception as exc:
-        logger.warning("PDF image preflight failed (%s); falling back to Ghostscript", exc)
-        return True, 0
-
-
 _SUBSET_FONT_PREFIX_RE = re.compile(r"^[A-Z]{6}\+.+")
 _EMBEDDED_FONT_STREAM_KEYS = ("/FontFile", "/FontFile2", "/FontFile3")
 
@@ -546,29 +462,42 @@ def _inspect_font_for_unsubsetted(
     return False
 
 
-def _inspect_resources_for_fonts(
+def _inspect_resources(
     resources_ref: object,
     visited_xobjects: set[tuple[int, int] | tuple[str, int]],
     visited_fonts: set[tuple[int, int] | tuple[str, int]],
     depth: int,
-) -> bool | None:
-    """Return ``True`` if an un-subsetted embedded font is found, or ``None`` on depth overflow."""
+    *,
+    has_unsubsetted_fonts: bool = False,
+) -> tuple[bool, int, bool] | None:
+    """Return ``(has_images, total_image_bytes, has_unsubsetted_fonts)`` or ``None`` on depth overflow."""
     if depth > _MAX_XOBJECT_DEPTH:
         return None
     resources = _deref(resources_ref)
     if not isinstance(resources, Mapping):
-        return False
+        return False, 0, has_unsubsetted_fonts
 
-    fonts = _deref(resources.get("/Font"))
-    if isinstance(fonts, Mapping):
-        for font_ref in fonts.values():
-            if _inspect_font_for_unsubsetted(font_ref, visited_fonts):
-                return True
+    if not has_unsubsetted_fonts:
+        try:
+            fonts = _deref(resources.get("/Font"))
+            if isinstance(fonts, Mapping):
+                for font_ref in fonts.values():
+                    if _inspect_font_for_unsubsetted(font_ref, visited_fonts):
+                        has_unsubsetted_fonts = True
+                        break
+        except Exception as exc:
+            logger.warning(
+                "PDF font inspection failed (%s); falling back to Ghostscript for fonts",
+                exc,
+            )
+            has_unsubsetted_fonts = True
 
     xobjects = _deref(resources.get("/XObject"))
     if not isinstance(xobjects, Mapping):
-        return False
+        return False, 0, has_unsubsetted_fonts
 
+    has_images = False
+    total_bytes = 0
     for xobj_ref in xobjects.values():
         key: tuple[int, int] | tuple[str, int] | None = (
             (xobj_ref.idnum, xobj_ref.generation) if isinstance(xobj_ref, IndirectObject) else None
@@ -582,51 +511,74 @@ def _inspect_resources_for_fonts(
         if not isinstance(xobj, Mapping):
             continue
         subtype = _deref(xobj.get("/Subtype"))
-        if str(subtype) == "/Form":
+        subtype_name = str(subtype) if subtype is not None else ""
+        if subtype_name == "/Image":
+            has_images = True
+            total_bytes += _stream_byte_length(xobj)
+        elif subtype_name == "/Form":
+            # A Form XObject without its own /Resources inherits the resources of the
+            # page (or enclosing form) that invokes it; recursing with the containing
+            # dict covers that case. `visited_xobjects` still bounds re-entry per XObject.
             nested_resources = xobj.get("/Resources")
-            nested = _inspect_resources_for_fonts(
+            nested = _inspect_resources(
                 nested_resources if nested_resources is not None else resources,
                 visited_xobjects,
                 visited_fonts,
                 depth + 1,
+                has_unsubsetted_fonts=has_unsubsetted_fonts,
             )
             if nested is None:
                 return None
-            if nested:
-                return True
-    return False
+            child_has_images, child_bytes, child_has_unsubsetted_fonts = nested
+            has_images = has_images or child_has_images
+            total_bytes += child_bytes
+            has_unsubsetted_fonts = has_unsubsetted_fonts or child_has_unsubsetted_fonts
+    return has_images, total_bytes, has_unsubsetted_fonts
 
 
-def _inspect_pdf_fonts(reader: object) -> bool:
-    """Detect un-subsetted embedded fonts across all pages, falling back to ``True`` on anomalies.
+def _inspect_pdf_resources(reader: object) -> tuple[bool, int, bool]:
+    """Detect embedded image XObjects and un-subsetted embedded fonts across all pages.
 
-    Known blind spots (mirroring ``_inspect_pdf_images``; a miss only loses the Ghostscript
-    compression opportunity — output stays valid and never larger): fonts reachable only via
-    AcroForm ``/DR``, annotation appearance streams, tiling patterns, or Type3 CharProcs are
-    not inspected.
+    Returns ``(has_images, total_image_bytes, has_unsubsetted_fonts)``, falling back to
+    ``(True, 0, True)`` on depth overflow or unexpected reader errors.
+
+    Known blind spots (misclassification only loses compression opportunity — the lossless
+    path clones every object, so output stays valid and never larger): inline images
+    (``BI … EI`` in content streams, no XObject exists), fonts reachable only via AcroForm
+    ``/DR``, annotation appearance streams, tiling patterns, and Type3 CharProcs are not
+    inspected.
     """
     visited_xobjects: set[tuple[int, int] | tuple[str, int]] = set()
     visited_fonts: set[tuple[int, int] | tuple[str, int]] = set()
+    has_images = False
+    total_bytes = 0
+    has_unsubsetted_fonts = False
     try:
         for page in getattr(reader, "pages", ()):
             resources = _page_resources(page)
             if resources is None:
                 continue
-            result = _inspect_resources_for_fonts(
-                resources, visited_xobjects, visited_fonts, depth=0
+            result = _inspect_resources(
+                resources,
+                visited_xobjects,
+                visited_fonts,
+                depth=0,
+                has_unsubsetted_fonts=has_unsubsetted_fonts,
             )
             if result is None:
                 logger.warning(
-                    "PDF font inspection exceeded XObject depth %s; falling back to Ghostscript",
+                    "PDF XObject nesting exceeded depth %s; falling back to Ghostscript",
                     _MAX_XOBJECT_DEPTH,
                 )
-                return True
-            if result:
-                return True
-        return False
+                return True, 0, True
+            page_has_images, page_bytes, page_has_unsubsetted_fonts = result
+            has_images = has_images or page_has_images
+            total_bytes += page_bytes
+            has_unsubsetted_fonts = has_unsubsetted_fonts or page_has_unsubsetted_fonts
+        return has_images, total_bytes, has_unsubsetted_fonts
     except Exception as exc:
-        logger.warning("PDF font preflight failed (%s); falling back to Ghostscript", exc)
-        return True
+        logger.warning("PDF resource preflight failed (%s); falling back to Ghostscript", exc)
+        return True, 0, True
 
 
 def _compress_lossless_pypdf(file_path: str, output_path: str) -> int | None:
@@ -668,8 +620,7 @@ def _require_readable_pdf(file_path: str) -> PdfProfile:
             raise InvalidRequest("This PDF has no pages to compress.")
         validate_source_pages(len(reader.pages))
         signatures_invalidated = has_digital_signature_reader(reader, file_path)
-        has_images, total_image_bytes = _inspect_pdf_images(reader)
-        has_unsubsetted_fonts = _inspect_pdf_fonts(reader)
+        has_images, total_image_bytes, has_unsubsetted_fonts = _inspect_pdf_resources(reader)
         return PdfProfile(
             signatures_invalidated=signatures_invalidated,
             has_images=has_images,

@@ -38,6 +38,7 @@ __all__ = [
     "validate_extension",
     "validate_image_file",
     "validate_image_content",
+    "validate_office_batch",
     "validate_office_content",
     "validate_dimension",
     "validate_opacity",
@@ -401,7 +402,9 @@ def _verify_office_zip_entries(
     *,
     kind: str,
     detail: str,
-) -> None:
+    max_total_bytes: int | None = None,
+    max_entries: int | None = None,
+) -> tuple[int, int]:
     """Verify every ZIP entry by streaming its raw compressed data in bounded chunks.
 
     ``ZipFile.testzip()`` relies on ``ZipExtFile._read1()``, which in CPython 3.12 stops at
@@ -412,7 +415,12 @@ def _verify_office_zip_entries(
     O(chunk size) memory.
     """
     max_part_bytes = MAX_OFFICE_PART_MB * 1024 * 1024
-    max_total_bytes = MAX_OFFICE_TOTAL_MB * 1024 * 1024
+    effective_max_total_bytes = (
+        MAX_OFFICE_TOTAL_MB * 1024 * 1024 if max_total_bytes is None else max_total_bytes
+    )
+    effective_max_entries = MAX_OFFICE_ENTRIES if max_entries is None else max_entries
+    if len(infos) > effective_max_entries:
+        raise InvalidRequest(f"This {kind.upper()} has too many parts to process.")
     seen_names: set[str] = set()
     total_bytes = 0
 
@@ -501,7 +509,7 @@ def _verify_office_zip_entries(
                 total_bytes += len(chunk)
                 if entry_bytes > max_part_bytes:
                     raise InvalidRequest(part_too_large)
-                if total_bytes > max_total_bytes:
+                if total_bytes > effective_max_total_bytes:
                     raise InvalidRequest(total_too_large)
                 crc = zlib.crc32(chunk, crc)
         else:
@@ -522,7 +530,7 @@ def _verify_office_zip_entries(
                         total_bytes += len(out)
                         if entry_bytes > max_part_bytes:
                             raise InvalidRequest(part_too_large)
-                        if total_bytes > max_total_bytes:
+                        if total_bytes > effective_max_total_bytes:
                             raise InvalidRequest(total_too_large)
                         crc = zlib.crc32(out, crc)
                     if decompressor.eof:
@@ -542,8 +550,16 @@ def _verify_office_zip_entries(
         if (crc & 0xFFFFFFFF) != info.CRC:
             raise InvalidRequest(detail)
 
+    return total_bytes, len(infos)
 
-def validate_office_content(file: UploadFile, kind: str) -> None:
+
+def validate_office_content(
+    file: UploadFile,
+    kind: str,
+    *,
+    max_total_bytes: int | None = None,
+    max_entries: int | None = None,
+) -> tuple[int, int]:
     """Reject a file that merely has a .docx/.pptx extension before a native tool sees it.
 
     A plain-text file named ``.docx`` either crashes ``python-docx`` (merge) or is rendered as
@@ -554,7 +570,10 @@ def validate_office_content(file: UploadFile, kind: str) -> None:
     """
     detail = f"This file is not a valid {kind.upper()} document."
     max_part_bytes = MAX_OFFICE_PART_MB * 1024 * 1024
-    max_total_bytes = MAX_OFFICE_TOTAL_MB * 1024 * 1024
+    effective_max_total_bytes = (
+        MAX_OFFICE_TOTAL_MB * 1024 * 1024 if max_total_bytes is None else max_total_bytes
+    )
+    effective_max_entries = MAX_OFFICE_ENTRIES if max_entries is None else max_entries
     try:
         file.file.seek(0)
         if not zipfile.is_zipfile(file.file):
@@ -562,10 +581,10 @@ def validate_office_content(file: UploadFile, kind: str) -> None:
         file.file.seek(0)
         with zipfile.ZipFile(file.file) as archive:
             infos = archive.infolist()
-            if len(infos) > MAX_OFFICE_ENTRIES:
+            if len(infos) > effective_max_entries:
                 raise InvalidRequest(f"This {kind.upper()} has too many parts to process.")
             total_uncompressed = sum(info.file_size for info in infos)
-            if total_uncompressed > max_total_bytes:
+            if total_uncompressed > effective_max_total_bytes:
                 raise InvalidRequest(
                     f"This {kind.upper()} would unpack to more than "
                     f"{MAX_OFFICE_TOTAL_MB} MB and was refused."
@@ -580,10 +599,17 @@ def validate_office_content(file: UploadFile, kind: str) -> None:
             names = {info.filename for info in infos}
             if "[Content_Types].xml" not in names or main_part not in names:
                 raise InvalidRequest(detail)
-        _verify_office_zip_entries(file.file, infos, kind=kind, detail=detail)
+        verified_bytes, entry_count = _verify_office_zip_entries(
+            file.file,
+            infos,
+            kind=kind,
+            detail=detail,
+            max_total_bytes=effective_max_total_bytes,
+            max_entries=effective_max_entries,
+        )
         file.file.seek(0)
         with zipfile.ZipFile(file.file) as archive:
-            remaining_bytes = max_total_bytes
+            remaining_bytes = effective_max_total_bytes
             for info in archive.infolist():
                 if info.is_dir():
                     continue
@@ -609,12 +635,35 @@ def validate_office_content(file: UploadFile, kind: str) -> None:
                     _validate_ooxml_rels(raw, detail)
                 else:
                     _validate_ooxml_xml_part(raw, detail)
+        return verified_bytes, entry_count
     except InvalidRequest:
         raise
     except Exception:
         raise InvalidRequest(detail)
     finally:
         file.file.seek(0)
+
+
+def validate_office_batch(files: list[UploadFile], kind: str) -> tuple[int, int]:
+    """Validate multiple Office uploads against shared aggregate byte and entry budgets."""
+    remaining_bytes = MAX_OFFICE_TOTAL_MB * 1024 * 1024
+    remaining_entries = MAX_OFFICE_ENTRIES
+    total_bytes = 0
+    total_entries = 0
+
+    for file in files:
+        file_bytes, file_entries = validate_office_content(
+            file,
+            kind,
+            max_total_bytes=remaining_bytes,
+            max_entries=remaining_entries,
+        )
+        total_bytes += file_bytes
+        total_entries += file_entries
+        remaining_bytes -= file_bytes
+        remaining_entries -= file_entries
+
+    return total_bytes, total_entries
 
 
 def validate_dimension(

@@ -168,4 +168,31 @@ describe('Navbar tool switcher', () => {
     expect(toolsButton).toHaveClass('text-foreground')
     expect(toolsButton.parentElement?.querySelector('.bg-accent')).not.toBeNull()
   })
+
+  it('marks the active tool link with aria-current="page" and active styling in suite lists and search results', async () => {
+    navigationState.pathname = '/crop-image'
+    render(<Navbar />)
+
+    const toolsButton = screen.getByRole('button', { name: /^Tools$/i })
+    fireEvent.click(toolsButton)
+
+    const activeSuiteLink = await screen.findByRole('link', { name: 'Crop Image' })
+    expect(activeSuiteLink).toHaveAttribute('aria-current', 'page')
+    expect(activeSuiteLink).toHaveClass('bg-surface-2', 'font-semibold', 'text-foreground')
+
+    const inactiveSuiteLink = screen.getByRole('link', { name: 'Merge PDF' })
+    expect(inactiveSuiteLink).not.toHaveAttribute('aria-current')
+    expect(inactiveSuiteLink).toHaveClass('text-muted')
+
+    const searchInput = screen.getByRole('searchbox', { name: 'Search tools' })
+    fireEvent.change(searchInput, { target: { value: 'image' } })
+
+    const activeSearchLink = screen.getByRole('link', { name: /Crop Image\s*Image/i })
+    expect(activeSearchLink).toHaveAttribute('aria-current', 'page')
+    expect(activeSearchLink).toHaveClass('bg-surface-2', 'font-semibold', 'text-foreground')
+
+    const inactiveSearchLink = screen.getByRole('link', { name: /Resize Image\s*Image/i })
+    expect(inactiveSearchLink).not.toHaveAttribute('aria-current')
+    expect(inactiveSearchLink).toHaveClass('text-muted')
+  })
 })

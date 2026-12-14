@@ -508,6 +508,7 @@ API_ROUTE_LANES: dict[str, ApiLane] = {
     "/image/convert": LANE_LIGHT,
     "/image/rotate": LANE_LIGHT,
     "/image/watermark": LANE_LIGHT,
+    "/image/preview": LANE_LIGHT,
 }
 
 

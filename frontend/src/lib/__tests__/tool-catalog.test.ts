@@ -116,6 +116,24 @@ describe('tool catalog', () => {
       const chained = getChainableTools(sample).all
       expect(chained.map((t) => t.href)).toEqual(['/convert-image', '/images-to-pdf'])
     }
+
+    // HEIC, HEIF, and AVIF chain into all seven image and Images-to-PDF tools (even by extension)
+    for (const sample of [
+      { mimeType: 'image/heic', fileName: 'iphone.heic' },
+      { mimeType: '', fileName: 'iphone.heic' },
+      { mimeType: 'image/heif', fileName: 'photo.heif' },
+      { mimeType: 'image/avif', fileName: 'hero.avif' },
+    ]) {
+      const chained = getChainableTools(sample).all
+      const hrefs = chained.map((t) => t.href)
+      expect(hrefs).toContain('/convert-image')
+      expect(hrefs).toContain('/images-to-pdf')
+      expect(hrefs).toContain('/compress-image')
+      expect(hrefs).toContain('/resize-image')
+      expect(hrefs).toContain('/crop-image')
+      expect(hrefs).toContain('/rotate-image')
+      expect(hrefs).toContain('/watermark-image')
+    }
   })
 
   it('chain targets cover all 19 PDF-accepting tools and exclude non-PDF inputs', () => {
@@ -160,6 +178,9 @@ describe('tool catalog', () => {
     expect(names('docx')).toContain('Word to PDF')
     expect(names('resize')).toContain('Resize Image')
     expect(names('crop')).toContain('Crop Image')
+    expect(names('heic')).toContain('Convert Image')
+    expect(names('heic')).toContain('Images to PDF')
+    expect(names('avif')).toContain('Compress Image')
     expect(names('merge word')).toContain('Merge Word')
     // Tokenized AND semantics: token order does not matter, every token must match.
     expect(names('word merge')).toContain('Merge Word')

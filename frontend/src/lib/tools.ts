@@ -73,11 +73,21 @@ export interface Tool {
   acceptsPdf?: boolean
 }
 
-const STANDARD_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp'] as const
+const STANDARD_IMAGE_MIMES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/avif',
+] as const
 const CONVERT_IMAGE_MIMES = [
   'image/jpeg',
   'image/png',
   'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/avif',
   'image/bmp',
   'image/tiff',
   'image/gif',
@@ -87,6 +97,9 @@ const IMAGES_TO_PDF_MIMES = [
   'image/png',
   'image/jpeg',
   'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/avif',
   'image/bmp',
   'image/tiff',
   'image/gif',
@@ -193,11 +206,11 @@ export const PDF_TOOLS: Tool[] = [
   },
   {
     name: 'Images to PDF',
-    description: 'Convert PNG, JPG, WebP, BMP, TIFF, and GIF images into a single PDF document.',
+    description: 'Convert PNG, JPG, WebP, HEIC, AVIF, BMP, TIFF, and GIF images into a single PDF document.',
     href: '/images-to-pdf',
     suite: 'pdf',
     tone: 'convert',
-    keywords: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff', 'gif', 'photo', 'picture', 'combine'],
+    keywords: ['png', 'jpg', 'jpeg', 'webp', 'heic', 'heif', 'avif', 'iphone', 'bmp', 'tif', 'tiff', 'gif', 'photo', 'picture', 'combine'],
     icon: FileImage,
     accepts: ['image'],
     acceptedMimeTypes: IMAGES_TO_PDF_MIMES,
@@ -387,11 +400,11 @@ export const PDF_TOOLS: Tool[] = [
 export const IMAGE_TOOLS: Tool[] = [
   {
     name: 'Compress Image',
-    description: 'Reduce image file sizes for JPG, PNG, and WEBP with customizable quality levels.',
+    description: 'Reduce image file sizes for JPG, PNG, WEBP, HEIC, and AVIF with customizable quality levels.',
     href: '/compress-image',
     suite: 'image',
     tone: 'optimize',
-    keywords: ['jpg', 'jpeg', 'png', 'webp', 'shrink', 'reduce', 'optimize', 'photo'],
+    keywords: ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'avif', 'shrink', 'reduce', 'optimize', 'photo'],
     icon: Shrink,
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
@@ -403,7 +416,7 @@ export const IMAGE_TOOLS: Tool[] = [
     href: '/resize-image',
     suite: 'image',
     tone: 'optimize',
-    keywords: ['scale', 'dimensions', 'width', 'height', 'pixels', 'photo'],
+    keywords: ['scale', 'dimensions', 'width', 'height', 'pixels', 'photo', 'heic', 'heif', 'avif'],
     icon: Maximize,
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
@@ -415,7 +428,7 @@ export const IMAGE_TOOLS: Tool[] = [
     href: '/crop-image',
     suite: 'image',
     tone: 'optimize',
-    keywords: ['trim', 'cut', 'frame', 'photo'],
+    keywords: ['trim', 'cut', 'frame', 'photo', 'heic', 'heif', 'avif'],
     icon: Crop,
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
@@ -423,11 +436,11 @@ export const IMAGE_TOOLS: Tool[] = [
   },
   {
     name: 'Convert Image',
-    description: 'Convert images to PNG, JPG, WEBP, BMP, or TIFF formats.',
+    description: 'Convert HEIC, AVIF, PNG, JPG, WEBP, BMP, TIFF, GIF, or SVG images between formats.',
     href: '/convert-image',
     suite: 'image',
     tone: 'convert',
-    keywords: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tiff', 'format', 'photo'],
+    keywords: ['png', 'jpg', 'jpeg', 'webp', 'heic', 'heif', 'avif', 'iphone', 'bmp', 'tiff', 'svg', 'format', 'photo'],
     icon: RefreshCw,
     accepts: ['image'],
     acceptedMimeTypes: CONVERT_IMAGE_MIMES,
@@ -439,7 +452,7 @@ export const IMAGE_TOOLS: Tool[] = [
     href: '/rotate-image',
     suite: 'image',
     tone: 'organize',
-    keywords: ['turn', 'flip', 'orientation', '90', '180', '270', 'photo'],
+    keywords: ['turn', 'flip', 'orientation', '90', '180', '270', 'photo', 'heic', 'heif', 'avif'],
     icon: RotateCw,
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
@@ -451,7 +464,7 @@ export const IMAGE_TOOLS: Tool[] = [
     href: '/watermark-image',
     suite: 'image',
     tone: 'security',
-    keywords: ['stamp', 'overlay', 'copyright', 'text', 'photo'],
+    keywords: ['stamp', 'overlay', 'copyright', 'text', 'photo', 'heic', 'heif', 'avif'],
     icon: Type,
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
@@ -610,6 +623,9 @@ const EXTENSION_TO_MIME: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+  '.avif': 'image/avif',
   '.bmp': 'image/bmp',
   '.tif': 'image/tiff',
   '.tiff': 'image/tiff',
@@ -617,6 +633,14 @@ const EXTENSION_TO_MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.docx': DOCX_MIME,
   '.pptx': PPTX_MIME,
+}
+
+const MIME_ALIASES: Record<string, string> = {
+  'image/jpg': 'image/jpeg',
+  'image/heic-sequence': 'image/heic',
+  'image/x-heic': 'image/heic',
+  'image/heif-sequence': 'image/heif',
+  'image/x-heif': 'image/heif',
 }
 
 export function detectInputFile(
@@ -631,9 +655,7 @@ export function detectInputFile(
 
   const normalizedMime =
     rawMime && rawMime !== 'application/octet-stream'
-      ? rawMime === 'image/jpg'
-        ? 'image/jpeg'
-        : rawMime
+      ? (MIME_ALIASES[rawMime] ?? rawMime)
       : (EXTENSION_TO_MIME[ext] ?? '')
 
   if (normalizedMime === 'application/pdf') {

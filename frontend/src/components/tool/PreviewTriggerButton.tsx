@@ -1,7 +1,6 @@
 'use client'
 
-import { forwardRef } from 'react'
-import type { ButtonHTMLAttributes, ReactNode } from 'react'
+import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react'
 
 export const PREVIEW_ZOOM_OVERLAY_CLASS =
   'absolute inset-0 bg-overlay opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 flex items-center justify-center transition-opacity pointer-events-none'
@@ -15,6 +14,7 @@ type AccessibleButtonLabel =
 export type PreviewTriggerButtonProps = ButtonProps &
   AccessibleButtonLabel & {
     children?: ReactNode
+    ref?: Ref<HTMLButtonElement>
   }
 
 const BASE_TRIGGER_CLASS =
@@ -26,16 +26,19 @@ const BASE_TRIGGER_CLASS =
  * Uses a native `<button type="button">` so Enter and Space activation, disabled semantics,
  * and focus-visible rings work consistently without re-implementing button behavior on `<div>` elements.
  */
-export const PreviewTriggerButton = forwardRef<HTMLButtonElement, PreviewTriggerButtonProps>(
-  function PreviewTriggerButton({ className = '', children, ...rest }, ref) {
-    const mergedClassName = `${BASE_TRIGGER_CLASS} ${className}`.trim()
+export function PreviewTriggerButton({
+  className = '',
+  children,
+  ref,
+  ...rest
+}: PreviewTriggerButtonProps) {
+  const mergedClassName = `${BASE_TRIGGER_CLASS} ${className}`.trim()
 
-    return (
-      <button ref={ref} type="button" className={mergedClassName} {...rest}>
-        {children}
-      </button>
-    )
-  },
-)
+  return (
+    <button ref={ref} type="button" className={mergedClassName} {...rest}>
+      {children}
+    </button>
+  )
+}
 
 export default PreviewTriggerButton

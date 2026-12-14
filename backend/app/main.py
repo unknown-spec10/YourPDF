@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.errors import DomainError
+from app.image_formats import register_image_formats
 from app.logging_setup import configure_logging
 from app.middleware import (
     ApiConcurrencyMiddleware,
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 # Both handlers before the app starts serving: stdout for Cloud Run and a rotating file so a
 # request id in a 500 body still has a traceback the operator can find after the fact.
 configure_logging()
+register_image_formats()
 
 
 @asynccontextmanager
@@ -86,6 +88,8 @@ app.add_middleware(
         "X-Pages-Processed",
         "X-Pages-Skipped-Digital",
         "X-Max-Deskew-Deg",
+        "X-Original-Width",
+        "X-Original-Height",
     ],
 )
 

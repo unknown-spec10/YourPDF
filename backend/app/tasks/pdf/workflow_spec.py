@@ -12,6 +12,11 @@ from typing import Any
 
 from app.errors import InvalidRequest
 from app.limits import TARGET_KB_MAX, TARGET_KB_MIN
+from app.pdf_security import permissions_flag_restricts, validate_permissions_flag
+from app.tasks.pdf.annotate_spec import (
+    validate_page_number_options,
+    validate_watermark_text_options,
+)
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
 from app.tasks.pdf.ocr_languages import (
     validate_ocr_language,
@@ -36,14 +41,6 @@ TOOLS = {
     "protect",
 }
 
-PAGE_NUMBER_POSITIONS = {
-    "bottom-left",
-    "bottom-center",
-    "bottom-right",
-    "top-left",
-    "top-center",
-    "top-right",
-}
 COMPRESS_LEVELS = {"low", "medium", "high"}
 ROTATE_ANGLES = {90, 180, 270}
 
@@ -148,16 +145,32 @@ def _normalize_step(step: Any, index: int) -> dict:
     if tool == "watermark":
         _reject_unknown(
             options,
-            {"text", "color", "opacity", "rotation", "font_size", "pages"},
+            {
+                "text",
+                "color",
+                "opacity",
+                "rotation",
+                "font_size",
+                "pages",
+                "position",
+                "tile",
+                "layer",
+            },
             tool,
         )
+        color, position, layer = validate_watermark_text_options(
+            color=_string(options.get("color"), "watermark.color", maximum=20, default="gray"),
+            position=_string(
+                options.get("position"), "watermark.position", maximum=20, default="center"
+            ),
+            layer=_string(options.get("layer"), "watermark.layer", maximum=10, default="over"),
+        )
+        tile = parse_bool(options.get("tile"), "watermark.tile", False, strict=True)
         return {
             "tool": tool,
             "options": {
                 "text": _string(options.get("text"), "watermark.text", maximum=200),
-                "color": _string(
-                    options.get("color"), "watermark.color", maximum=20, default="gray"
-                ),
+                "color": color,
                 "opacity": _number(
                     options.get("opacity", 0.3),
                     "watermark.opacity",
@@ -182,24 +195,110 @@ def _normalize_step(step: Any, index: int) -> dict:
                 "pages": _string(
                     options.get("pages"), "watermark.pages", maximum=200, default="all"
                 ),
+                "position": position,
+                "tile": tile,
+                "layer": layer,
             },
         }
 
     if tool == "page_numbers":
-        _reject_unknown(options, {"position"}, tool)
+        _reject_unknown(
+            options,
+            {
+                "position",
+                "pages",
+                "skip_first",
+                "start_number",
+                "format_template",
+                "font_name",
+                "font_size",
+                "color",
+                "margin",
+                "page_mode",
+            },
+            tool,
+        )
         position = _string(
             options.get("position"),
             "page_numbers.position",
             maximum=30,
             default="bottom-center",
         )
-        if position not in PAGE_NUMBER_POSITIONS:
-            _fail(
-                "page_numbers.position must be one of: "
-                + ", ".join(sorted(PAGE_NUMBER_POSITIONS))
-                + "."
-            )
-        return {"tool": tool, "options": {"position": position}}
+        pages = _string(options.get("pages"), "page_numbers.pages", maximum=200, default="all")
+        skip_first = _number(
+            options.get("skip_first", 0),
+            "page_numbers.skip_first",
+            minimum=0,
+            maximum=1_000_000,
+            integer=True,
+        )
+        start_number = _number(
+            options.get("start_number", 1),
+            "page_numbers.start_number",
+            minimum=1,
+            maximum=1_000_000,
+            integer=True,
+        )
+        raw_template = options.get("format_template")
+        if raw_template is None:
+            format_template = "Page {n} of {total}"
+        elif not isinstance(raw_template, str):
+            _fail("page_numbers.format_template must be a string.")
+        else:
+            format_template = raw_template
+        font_name = _string(
+            options.get("font_name"),
+            "page_numbers.font_name",
+            maximum=30,
+            default="Helvetica",
+        )
+        font_size = _number(
+            options.get("font_size", 10),
+            "page_numbers.font_size",
+            minimum=6,
+            maximum=72,
+            integer=True,
+        )
+        color = _string(options.get("color"), "page_numbers.color", maximum=20, default="gray")
+        margin = _number(
+            options.get("margin", 36.0),
+            "page_numbers.margin",
+            minimum=6.0,
+            maximum=144.0,
+            integer=False,
+        )
+        page_mode = _string(
+            options.get("page_mode"),
+            "page_numbers.page_mode",
+            maximum=20,
+            default="single",
+        ).lower()
+        color_key, template = validate_page_number_options(
+            position=position,
+            skip_first=skip_first,
+            start_number=start_number,
+            format_template=format_template,
+            font_name=font_name,
+            font_size=font_size,
+            color=color,
+            margin=margin,
+            page_mode=page_mode,
+        )
+        return {
+            "tool": tool,
+            "options": {
+                "position": position,
+                "pages": pages,
+                "skip_first": skip_first,
+                "start_number": start_number,
+                "format_template": template,
+                "font_name": font_name,
+                "font_size": font_size,
+                "color": color_key,
+                "margin": margin,
+                "page_mode": page_mode,
+            },
+        }
 
     if tool == "enhance_scan":
         _reject_unknown(
@@ -283,14 +382,63 @@ def _normalize_step(step: Any, index: int) -> dict:
             },
         }
 
-    # unlock / protect
-    _reject_unknown(options, {"password"}, tool)
-    password = options.get("password")
-    if not isinstance(password, str) or not password:
-        _fail(f"{tool}.password is required.")
-    if len(password) > 200:
-        _fail(f"{tool}.password must be 200 characters or fewer.")
-    return {"tool": tool, "options": {"password": password}}
+    if tool == "unlock":
+        _reject_unknown(options, {"password"}, tool)
+        password = options.get("password")
+        if not isinstance(password, str) or not password:
+            _fail("unlock.password is required.")
+        if len(password) > 200:
+            _fail("unlock.password must be 200 characters or fewer.")
+        return {"tool": tool, "options": {"password": password}}
+
+    # protect
+    _reject_unknown(options, {"password", "owner_password", "permissions_flag"}, tool)
+    raw_password = options.get("password")
+    if raw_password is None:
+        password = ""
+    elif not isinstance(raw_password, str):
+        _fail("protect.password must be a string.")
+    else:
+        if len(raw_password) > 200:
+            _fail("protect.password must be 200 characters or fewer.")
+        password = raw_password
+
+    raw_owner = options.get("owner_password")
+    if raw_owner is None or raw_owner == "":
+        owner_password: str | None = None
+    elif not isinstance(raw_owner, str):
+        _fail("protect.owner_password must be a string.")
+    else:
+        if len(raw_owner) > 200:
+            _fail("protect.owner_password must be 200 characters or fewer.")
+        owner_password = raw_owner
+
+    raw_flag = options.get("permissions_flag")
+    permissions_flag: int | None = None
+    if raw_flag is not None:
+        if isinstance(raw_flag, bool) or not isinstance(raw_flag, int):
+            _fail("protect.permissions_flag must be an integer bitmask.")
+        try:
+            validate_permissions_flag(raw_flag)
+        except ValueError as exc:
+            _fail(str(exc))
+        permissions_flag = raw_flag
+
+    if not password and not owner_password:
+        _fail("protect requires an open password or a permissions password.")
+    if (
+        permissions_flag is not None
+        and permissions_flag_restricts(permissions_flag)
+        and not owner_password
+    ):
+        _fail("A permissions password is required when restricting permissions.")
+
+    normalized_protect: dict[str, Any] = {"password": password}
+    if owner_password is not None:
+        normalized_protect["owner_password"] = owner_password
+    if permissions_flag is not None:
+        normalized_protect["permissions_flag"] = permissions_flag
+    return {"tool": tool, "options": normalized_protect}
 
 
 def validate_steps(raw: str | list | None) -> list[dict]:

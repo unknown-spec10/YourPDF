@@ -204,6 +204,8 @@ const NO_BATCH: BatchConfig = {
   operation: 'batch',
 }
 
+const DEFAULT_PDF_ACCEPT: Accept = { 'application/pdf': ['.pdf'] }
+
 const BLOB_MIME_EXTENSIONS: Record<string, string> = {
   'application/pdf': '.pdf',
   'application/zip': '.zip',
@@ -341,7 +343,17 @@ export default function ToolShell({
   }, [isMulti, files, file])
   const totalSize = totalBytes(selected)
   const batchEnabled = supportsBatch && Boolean(batch)
-  const batchJob = useBatchJob(batch ?? NO_BATCH)
+  const batchConfig = useMemo<BatchConfig>(
+    () =>
+      batch
+        ? {
+            ...batch,
+            accept: batch.accept ?? accept ?? DEFAULT_PDF_ACCEPT,
+          }
+        : NO_BATCH,
+    [batch, accept],
+  )
+  const batchJob = useBatchJob(batchConfig)
   const batchMode = batchEnabled && batchJob.items.length > 0
   const hasFiles = selected.length > 0 || batchMode
   const isActive = editorMode || hasFiles
@@ -422,7 +434,7 @@ export default function ToolShell({
     () => (isMulti ? [route, fileResetKey] : [route, file, fileResetKey]),
     [route, isMulti, file, fileResetKey],
   )
-  const isDirty = hasUnsavedChanges && !isDone
+  const isDirty = (hasUnsavedChanges && !isDone) || batchJob.hasUnprotectedResults
   const {
     guardAction,
     dismiss: dismissDirtyGuard,
@@ -455,23 +467,45 @@ export default function ToolShell({
     }
     guardAction(
       {
-        title: 'Discard unsaved edits?',
+        title:
+          batchJob.undownloadedDoneCount > 0
+            ? 'Discard undownloaded batch results?'
+            : 'Discard unsaved edits?',
         description:
-          !isMulti && !batchMode && selected[0]
-            ? `Removing ${selected[0].name} will discard your unsaved changes in ${title}. You cannot undo this action.`
-            : isMulti && selected.length > 0
-              ? `Removing all ${selected.length} files will discard your unsaved changes in ${title}. You cannot undo this action.`
-              : `Clearing this workspace will discard your unsaved changes in ${title}. You cannot undo this action.`,
-        confirmLabel: isMulti
-          ? 'Discard and remove all'
-          : editorMode
+          batchJob.undownloadedDoneCount > 0
+            ? `${batchJob.undownloadedDoneCount} finished ${
+                batchJob.undownloadedDoneCount === 1 ? 'file has' : 'files have'
+              } not been downloaded yet in ${title}. Clearing the queue will discard ${
+                batchJob.undownloadedDoneCount === 1 ? 'it' : 'them'
+              }.`
+            : !isMulti && !batchMode && selected[0]
+              ? `Removing ${selected[0].name} will discard your unsaved changes in ${title}. You cannot undo this action.`
+              : isMulti && selected.length > 0
+                ? `Removing all ${selected.length} files will discard your unsaved changes in ${title}. You cannot undo this action.`
+                : `Clearing this workspace will discard your unsaved changes in ${title}. You cannot undo this action.`,
+        confirmLabel:
+          batchJob.undownloadedDoneCount > 0
             ? 'Discard and clear'
-            : 'Discard and remove',
-        cancelLabel: 'Keep editing',
+            : isMulti
+              ? 'Discard and remove all'
+              : editorMode
+                ? 'Discard and clear'
+                : 'Discard and remove',
+        cancelLabel: batchJob.undownloadedDoneCount > 0 ? 'Keep results' : 'Keep editing',
       },
       reset,
     )
-  }, [batchJob.isRunning, guardAction, title, reset, isMulti, batchMode, selected, editorMode])
+  }, [
+    batchJob.isRunning,
+    batchJob.undownloadedDoneCount,
+    guardAction,
+    title,
+    reset,
+    isMulti,
+    batchMode,
+    selected,
+    editorMode,
+  ])
   const guardContextValue = useMemo<ToolShellGuardContextValue>(
     () => ({ requestReset, guardAction }),
     [requestReset, guardAction],
@@ -812,6 +846,8 @@ export default function ToolShell({
         !event.shiftKey &&
         !typing &&
         isActive &&
+        !batchMode &&
+        !isError &&
         !isSubmitting &&
         !submitDisabled &&
         !isDone &&
@@ -826,7 +862,7 @@ export default function ToolShell({
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [isActive, isSubmitting, batchJob.isRunning, submitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
+  }, [isActive, batchMode, isError, isSubmitting, batchJob.isRunning, submitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
 
   const handlePaste = useCallback(
     (pasted: File[]) => {

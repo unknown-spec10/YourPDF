@@ -7,7 +7,29 @@ const mocks = vi.hoisted(() => ({
   takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
+  failZip: false,
 }))
+
+vi.mock('fflate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fflate')>()
+  return {
+    ...actual,
+    zip: (...args: Parameters<typeof actual.zip>) => {
+      if (mocks.failZip) {
+        const cb = args[1] as (err: Error | null, data: Uint8Array) => void
+        cb(new Error('fflate async zip failure'), new Uint8Array())
+        return () => {}
+      }
+      return actual.zip(...args)
+    },
+    zipSync: (...args: Parameters<typeof actual.zipSync>) => {
+      if (mocks.failZip) {
+        throw new Error('fflate sync zip failure')
+      }
+      return actual.zipSync(...args)
+    },
+  }
+})
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mocks.push }),
@@ -64,6 +86,7 @@ describe('Custom Workflows page', () => {
     window.localStorage.clear()
     mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockResolvedValue(pdfResponse())
+    mocks.failZip = false
     URL.createObjectURL = vi.fn(() => 'blob:workflow')
     URL.revokeObjectURL = vi.fn()
   })
@@ -651,6 +674,193 @@ describe('Custom Workflows page', () => {
     expect(JSON.parse(form.get('steps') as string)).toEqual([
       { tool: 'compress', options: { level: 'high' } },
     ])
+  })
+
+  it('rejects non-PDF files via Add more PDFs, shows dismissible ZIP failure AlertBanner, and guards Clear all and beforeunload', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/ocr/languages')) {
+        return new Response(JSON.stringify({ languages: [], max_languages: 3 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46])
+      const blob = new Blob([pdfBytes], { type: 'application/pdf' })
+      if (typeof blob.arrayBuffer !== 'function') {
+        Object.defineProperty(blob, 'arrayBuffer', {
+          value: async () => pdfBytes.buffer.slice(0),
+        })
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': 'attachment; filename="workflow_doc.pdf"',
+        }),
+        blob: async () => blob,
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(<WorkflowsPage />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+      dropPdfs(2)
+      expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+      // Reject unsupported file via Add more PDFs
+      const addMoreBtn = screen.getByRole('button', { name: /Add more PDFs/i })
+      const fileInput = addMoreBtn.nextElementSibling as HTMLInputElement
+      fireEvent.change(fileInput, {
+        target: { files: [new File(['not a pdf'], 'photo.png', { type: 'image/png' })] },
+      })
+      expect(await screen.findByText(/photo\.png.*only \.PDF files are supported/i)).toBeInTheDocument()
+      expect(screen.getByTestId('batch-queue').children).toHaveLength(2)
+
+      // Process queue
+      fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+      await waitFor(() => expect(screen.getByText('2 / 2 completed')).toBeInTheDocument())
+
+      // Trigger ZIP failure -> shows dismissible AlertBanner
+      mocks.failZip = true
+      fireEvent.click(screen.getByRole('button', { name: /Download All \(\.zip\)/i }))
+      expect(
+        await screen.findByText(
+          /Could not create the ZIP archive in your browser\. Download each finished file below instead\./i,
+        ),
+      ).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss alert' }))
+      expect(screen.queryByText(/Could not create the ZIP archive/i)).toBeNull()
+
+      // beforeunload is guarded for undownloaded results
+      const dirtyUnload = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(dirtyUnload)
+      expect(dirtyUnload.defaultPrevented).toBe(true)
+
+      // Clear all opens ConfirmDialog; cancelling preserves results
+      fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
+      expect(screen.getByText('Discard undownloaded batch results?')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Keep results' }))
+      expect(screen.getByTestId('batch-queue')).toBeInTheDocument()
+
+      // Confirming clears the queue
+      fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Discard and clear' }))
+      expect(screen.queryByTestId('batch-queue')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('supports inline Retry and Unlock PDF handoff on failed batch rows in /workflows', async () => {
+    let failTransient = true
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/ocr/languages')) {
+        return new Response(JSON.stringify({ languages: [], max_languages: 3 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      const file = (init?.body as FormData).get('files') as File
+      if (file.name === 'doc-1.pdf' && failTransient) {
+        return {
+          ok: false,
+          status: 500,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          json: async () => ({ detail: 'Transient timeout' }),
+          text: async () => JSON.stringify({ detail: 'Transient timeout' }),
+        }
+      }
+      if (file.name === 'doc-2.pdf') {
+        return {
+          ok: false,
+          status: 422,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          json: async () => ({
+            detail: 'This PDF is password-protected.',
+            code: 'ENCRYPTED_PDF',
+          }),
+          text: async () =>
+            JSON.stringify({
+              detail: 'This PDF is password-protected.',
+              code: 'ENCRYPTED_PDF',
+            }),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `attachment; filename="workflow_${file.name}"`,
+        }),
+        blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(<WorkflowsPage />)
+      fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+      const dropped = dropPdfs(2)
+      expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+      expect(await screen.findByText('Transient timeout')).toBeInTheDocument()
+      expect(screen.getByText('This PDF is password-protected.')).toBeInTheDocument()
+
+      // Inline Retry retries only doc-1.pdf
+      const retryButtons = screen.getAllByRole('button', { name: 'Retry' })
+      expect(retryButtons).toHaveLength(2)
+      failTransient = false
+      fireEvent.click(retryButtons[0])
+      await waitFor(() => expect(screen.getByText('Done')).toBeInTheDocument())
+      expect(screen.getByText('This PDF is password-protected.')).toBeInTheDocument()
+
+      // Clicking Unlock PDF warns about 1 undownloaded finished file, then hands off to /unlock?returnTo=%2Fworkflows
+      fireEvent.click(screen.getByRole('button', { name: /Unlock PDF/i }))
+      expect(
+        screen.getByText(/1 finished file has not been downloaded yet\. Leave this queue to unlock\?/i),
+      ).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Open Unlock PDF' }))
+
+      await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', dropped[1]))
+      expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fworkflows')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('shows Unlock this PDF on single-file ENCRYPTED_PDF workflow errors and hands off with returnTo=/workflows', async () => {
+    mocks.submitJob.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      headers: {
+        get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : null),
+      },
+      json: async () => ({
+        detail: 'Unlock this PDF before running this workflow.',
+        code: 'ENCRYPTED_PDF',
+      }),
+      blob: async () => new Blob(),
+    })
+
+    render(<WorkflowsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+    const [lockedFile] = dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    const unlockButton = await screen.findByRole('button', { name: /Unlock this PDF/i })
+    fireEvent.click(unlockButton)
+
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', lockedFile))
+    expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fworkflows')
   })
 
   it('validates out-of-range watermark Opacity (%) with percentage wording and min=0', async () => {

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { AlertTriangle, Plus } from 'lucide-react'
 
 import FilePickerButton from '@/components/FilePickerButton'
@@ -8,7 +8,8 @@ import AlertBanner from '@/components/tool/AlertBanner'
 import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import { buildEditedFileName, splitFileName } from '@/lib/filenames'
-import { MAX_BATCH_FILES, MAX_FILE_SIZE_MB } from '@/lib/limits'
+import { MAX_BATCH_FILES, MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
+import { getBatchChainableTools } from '@/lib/tools'
 import type { BatchItem, BatchJob } from '@/hooks/useBatchJob'
 
 interface BatchWorkspaceProps {
@@ -28,6 +29,7 @@ interface BatchWorkspaceProps {
   onDismissChainError?: () => void
   unlockError?: string | null
   onChainItem?: (item: BatchItem, href: string) => void
+  onChainAll?: (items: BatchItem[], href: string) => void
   onUnlockItem?: (item: BatchItem) => void
   onClear: () => void
 }
@@ -54,6 +56,7 @@ export default function BatchWorkspace({
   onDismissChainError,
   unlockError = null,
   onChainItem,
+  onChainAll,
   onUnlockItem,
   onClear,
 }: BatchWorkspaceProps) {
@@ -76,6 +79,31 @@ export default function BatchWorkspace({
     batchJob.removeFile(id)
   }
 
+  const doneItems = useMemo(
+    () => batchJob.items.filter((item) => item.status === 'done' && Boolean(item.resultBlob)),
+    [batchJob.items],
+  )
+  const batchChainTools = useMemo(() => {
+    if (
+      !onChainAll ||
+      doneItems.length === 0 ||
+      doneItems.length > MAX_BATCH_FILES ||
+      doneItems.some((item) => (item.resultBlob?.size ?? 0) > MAX_FILE_SIZE_BYTES)
+    ) {
+      return []
+    }
+    return getBatchChainableTools({
+      route,
+      files: doneItems.map((item) => ({
+        mimeType: item.resultBlob?.type,
+        fileName: item.downloadName ?? item.file.name,
+      })),
+      totalBytes: doneItems.reduce((sum, item) => sum + (item.resultBlob?.size ?? 0), 0),
+    }).all
+  }, [doneItems, onChainAll, route])
+  const busyChainAllTarget =
+    busyChainKey && busyChainKey.startsWith('all:') ? busyChainKey.slice('all:'.length) : null
+
   return (
     <>
       <BatchToolbar
@@ -91,6 +119,9 @@ export default function BatchWorkspace({
         }
         zipStem={currentZipStem}
         onZipStemChange={(value) => setCustomZipStem({ key: zipName, value })}
+        chainableTools={batchChainTools}
+        busyChainTarget={busyChainAllTarget}
+        onChainAll={onChainAll ? (href) => onChainAll(doneItems, href) : undefined}
         onStart={() => void batchJob.start()}
         onCancel={batchJob.cancel}
         onRetryFailed={() => void batchJob.retryFailed()}

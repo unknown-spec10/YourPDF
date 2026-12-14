@@ -1,17 +1,22 @@
 'use client'
 
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import {
   ChevronLeft,
   ChevronRight,
+  Lock,
   RefreshCw,
   RotateCcw,
   RotateCw,
+  Unlock,
   ZoomIn,
 } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
+import AlertBanner from '@/components/tool/AlertBanner'
 import { PREVIEW_TILE_LIMIT, ScrollableRegion } from '@/components/tool/PreviewPane'
 import { PreviewTriggerButton } from '@/components/tool/PreviewTriggerButton'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
@@ -21,7 +26,13 @@ import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { formatPages } from '@/lib/format'
-import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import { stashFile } from '@/lib/handoff'
+import {
+  LIGHT_BATCH_CONCURRENCY,
+  MAX_FILE_SIZE_BYTES,
+  MAX_FILE_SIZE_MB,
+} from '@/lib/limits'
+import { buildUnlockHandoffHref } from '@/lib/tools'
 
 type ApplyTarget = 'all' | 'portrait' | 'landscape'
 type PageOrientation = 'portrait' | 'landscape'
@@ -123,6 +134,7 @@ function RotatedZoomStage({
 }
 
 export default function RotatePage() {
+  const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
   const [applyTarget, setApplyTarget] = useState<ApplyTarget>('all')
   const [pageBaseRotations, setPageBaseRotations] = useState<Record<number, number>>({})
@@ -134,10 +146,19 @@ export default function RotatePage() {
   const [windowIndex, setWindowIndex] = useState(0)
   const [zoomPage, setZoomPage] = useState<number | null>(null)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
+  const [unlockBusy, setUnlockBusy] = useState(false)
+  const [unlockError, setUnlockError] = useState<string | null>(null)
 
   const fileUrl = useObjectUrl(file)
-  const { doc, pageCount, loading: docLoading } = usePdfDocument(fileUrl)
+  const {
+    doc,
+    pageCount,
+    error: docError,
+    isEncrypted,
+    loading: docLoading,
+  } = usePdfDocument(fileUrl)
   const job = useFileJob<RotateArgs>(rotateSubmitter)
+  const unlockHref = buildUnlockHandoffHref('/rotate')
 
   // Inspect page viewports once the PDF loads so Portrait/Landscape filters work accurately.
   useEffect(() => {
@@ -280,6 +301,8 @@ export default function RotatePage() {
     setWindowIndex(0)
     setZoomPage(null)
     setIsPreviewOpen(false)
+    setUnlockBusy(false)
+    setUnlockError(null)
     job.reset()
   }
 
@@ -300,7 +323,31 @@ export default function RotatePage() {
     setWindowIndex(0)
     setZoomPage(null)
     setIsPreviewOpen(false)
+    setUnlockBusy(false)
+    setUnlockError(null)
     job.reset()
+  }
+
+  const handleUnlockHandoff = async () => {
+    if (!file) return
+    if (file.size > MAX_FILE_SIZE_BYTES) {
+      setUnlockError(
+        `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Unlock PDF and select it manually.`,
+      )
+      return
+    }
+    setUnlockBusy(true)
+    setUnlockError(null)
+    try {
+      await stashFile('/unlock', file)
+      router.push(unlockHref)
+    } catch {
+      setUnlockError(
+        'Could not send this file to Unlock PDF — open Unlock PDF and upload it manually.',
+      )
+    } finally {
+      setUnlockBusy(false)
+    }
   }
 
   const fileMeta =
@@ -339,7 +386,11 @@ export default function RotatePage() {
         submitHint={
           submitDisabled
             ? isSingleFile
-              ? 'Rotate at least one page to enable submission.'
+              ? docError
+                ? isEncrypted
+                  ? 'Unlock this PDF before rotating its pages.'
+                  : 'Choose a valid PDF to enable rotation.'
+                : 'Rotate at least one page to enable submission.'
               : 'Choose a non-zero rotation angle (0° and 360° are no-ops).'
             : undefined
         }
@@ -608,6 +659,63 @@ export default function RotatePage() {
                       )
                     })}
                   </div>
+                </div>
+              ) : docError ? (
+                <div className="mx-auto flex w-full max-w-md flex-col items-center gap-4 py-8 text-center">
+                  <AlertBanner
+                    tone="danger"
+                    icon={isEncrypted ? Lock : undefined}
+                    className="w-full"
+                  >
+                    {isEncrypted
+                      ? 'This PDF is password-protected. Unlock it first before rotating its pages.'
+                      : docError}
+                  </AlertBanner>
+
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    {isEncrypted && file && (
+                      <button
+                        type="button"
+                        disabled={unlockBusy}
+                        onClick={() => void handleUnlockHandoff()}
+                        className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-accent px-5 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+                      >
+                        <Unlock className="h-4 w-4" aria-hidden="true" />
+                        <span>{unlockBusy ? 'Opening Unlock PDF…' : 'Unlock this PDF'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleReset}
+                      className={`inline-flex h-10 items-center justify-center gap-2 rounded-xl px-5 text-xs font-semibold transition-colors cursor-pointer ${
+                        isEncrypted
+                          ? 'border border-border bg-surface text-foreground hover:bg-surface-2'
+                          : 'bg-accent text-accent-foreground hover:bg-accent-hover'
+                      }`}
+                    >
+                      <span>Choose another file</span>
+                    </button>
+                  </div>
+
+                  {isEncrypted && (
+                    <p className="text-xs text-muted">
+                      Your file opens in Unlock PDF and returns to Rotate PDF once unlocked.
+                    </p>
+                  )}
+
+                  {unlockError && (
+                    <div className="flex w-full flex-col items-center gap-2">
+                      <AlertBanner tone="warning" className="w-full">
+                        {unlockError}
+                      </AlertBanner>
+                      <Link
+                        href={unlockHref}
+                        className="text-xs font-semibold text-accent-text underline underline-offset-2 hover:text-accent"
+                      >
+                        Open Unlock PDF
+                      </Link>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="flex aspect-[3/4] w-full max-w-[320px] mx-auto items-center justify-center rounded-lg border border-card-border bg-background text-xs text-muted">

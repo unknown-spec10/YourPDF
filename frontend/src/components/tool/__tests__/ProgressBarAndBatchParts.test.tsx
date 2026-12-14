@@ -1,6 +1,7 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import * as api from '@/lib/api'
 import ProgressBar from '@/components/ProgressBar'
 import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
 import type { BatchItem } from '@/hooks/useBatchJob'
@@ -27,6 +28,21 @@ describe('ProgressBar accessibility', () => {
 
     const elapsed = screen.getByText(/\ds$/)
     expect(elapsed).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it('calls custom onCancel when provided and falls back to cancelActiveJob when omitted', () => {
+    const cancelSpy = vi.spyOn(api, 'cancelActiveJob').mockResolvedValue(undefined)
+    const onCancel = vi.fn()
+
+    const { rerender } = render(<ProgressBar message="Comparing PDFs…" onCancel={onCancel} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Stop waiting' }))
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(cancelSpy).not.toHaveBeenCalled()
+
+    rerender(<ProgressBar message="Rotating PDF..." />)
+    fireEvent.click(screen.getByRole('button', { name: 'Stop waiting' }))
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+    cancelSpy.mockRestore()
   })
 })
 

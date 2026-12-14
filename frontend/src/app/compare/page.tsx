@@ -25,6 +25,7 @@ import PdfBeforeAfter from '@/components/compare/PdfBeforeAfter'
 import DropZone from '@/components/DropZone'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
+import ProgressBar from '@/components/ProgressBar'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
@@ -54,7 +55,7 @@ import {
 } from '@/lib/visualDiff'
 
 type ViewMode = 'text' | 'visual' | 'slider'
-type WindowSelect = 'first' | 'first-change' | 'last-change'
+type WindowSelect = 'first' | 'last' | 'first-change' | 'last-change'
 type ChangeFilter = 'all' | 'added' | 'removed'
 
 interface CachedTextWindow {
@@ -118,6 +119,7 @@ function comparableIndex(pairs: ComparePair[], start: number, step: 1 | -1): num
 function selectedIndex(pairs: ComparePair[], select: WindowSelect): number {
   if (!pairs.length) return 0
   if (select === 'first') return 0
+  if (select === 'last') return pairs.length - 1
   if (select === 'first-change') return changeIndex(pairs, 0, 1) ?? 0
   return changeIndex(pairs, pairs.length - 1, -1) ?? pairs.length - 1
 }
@@ -507,12 +509,14 @@ export default function ComparePage() {
   const [visual, setVisual] = useState<VisualDiffEntry | null>(null)
   const [visualLoading, setVisualLoading] = useState(false)
   const [visualError, setVisualError] = useState<string | null>(null)
+  const [visualRetryCount, setVisualRetryCount] = useState(0)
   const [changesOpen, setChangesOpen] = useState(true)
   const [activeChange, setActiveChange] = useState<IndexedChange | null>(null)
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
   const scrollerRef = useRef<HTMLDivElement>(null)
   const visualCacheRef = useRef<VisualDiffCache | null>(null)
   const textCacheRef = useRef<Map<number, CachedTextWindow>>(new Map())
+  const compareAbortRef = useRef<AbortController | null>(null)
   const sessionIdRef = useRef(0)
   const exportMenuRef = useRef<HTMLDivElement>(null)
 
@@ -614,8 +618,11 @@ export default function ComparePage() {
 
   const resetComparison = useCallback(() => {
     sessionIdRef.current += 1
+    compareAbortRef.current?.abort()
+    compareAbortRef.current = null
     visualCacheRef.current?.clear()
     textCacheRef.current.clear()
+    setLoading(false)
     setResult(null)
     setActivePair(0)
     setMode('text')
@@ -627,6 +634,12 @@ export default function ComparePage() {
     setVisualError(null)
     setActiveChange(null)
     setExportMenuOpen(false)
+  }, [])
+
+  const handleCancelCompare = useCallback(() => {
+    compareAbortRef.current?.abort()
+    compareAbortRef.current = null
+    setLoading(false)
   }, [])
 
   const handleCloseChanges = useCallback(() => {
@@ -725,6 +738,9 @@ export default function ComparePage() {
       }
 
       const requestSessionId = sessionIdRef.current
+      compareAbortRef.current?.abort()
+      const controller = new AbortController()
+      compareAbortRef.current = controller
       setLoading(true)
       setError(null)
       setNotice(null)
@@ -732,14 +748,15 @@ export default function ComparePage() {
         const response = await submitJob(
           '/api/v1/compare/text',
           buildTextForm(fileA, fileB, offset),
+          controller.signal,
         )
-        if (sessionIdRef.current !== requestSessionId) return null
+        if (controller.signal.aborted || sessionIdRef.current !== requestSessionId) return null
         if (!response.ok) {
           setError(await errorMessageFor(response))
           return null
         }
         const body = (await response.json()) as CompareResponse
-        if (sessionIdRef.current !== requestSessionId) return null
+        if (controller.signal.aborted || sessionIdRef.current !== requestSessionId) return null
         const headerNotice = response.headers.get('x-job-notice')
         textCacheRef.current.set(offset, { response: body, notice: headerNotice })
         setResult(body)
@@ -751,12 +768,19 @@ export default function ComparePage() {
           setMode(body.recommended_mode === 'visual' ? 'visual' : 'text')
         }
         return body
-      } catch {
-        if (sessionIdRef.current === requestSessionId) {
+      } catch (err) {
+        const isAbort =
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          (err instanceof Error && err.name === 'AbortError')
+        if (!isAbort && sessionIdRef.current === requestSessionId) {
           setError('Could not reach the server. Check your connection and try again.')
         }
         return null
       } finally {
+        if (compareAbortRef.current === controller) {
+          compareAbortRef.current = null
+        }
         if (sessionIdRef.current === requestSessionId) {
           setLoading(false)
         }
@@ -785,6 +809,26 @@ export default function ComparePage() {
           ? result.page_offset + result.pairs.length
           : Math.max(0, result.page_offset - PAGE_WINDOW)
       await runCompare(nextOffset, direction > 0 ? 'first-change' : 'last-change')
+    },
+    [activePair, loading, result, runCompare],
+  )
+
+  const goPage = useCallback(
+    async (direction: 1 | -1) => {
+      if (!result || loading) return
+      const nextIndex = activePair + direction
+      if (nextIndex >= 0 && nextIndex < result.pairs.length) {
+        setActivePair(nextIndex)
+        return
+      }
+      if (result.timed_out || !result.pairs.length) return
+      if (direction > 0 && !result.has_more) return
+      if (direction < 0 && result.page_offset <= 0) return
+      const nextOffset =
+        direction > 0
+          ? result.page_offset + result.pairs.length
+          : Math.max(0, result.page_offset - PAGE_WINDOW)
+      await runCompare(nextOffset, direction > 0 ? 'first' : 'last')
     },
     [activePair, loading, result, runCompare],
   )
@@ -846,11 +890,13 @@ export default function ComparePage() {
     }
   }, [exportMenuOpen])
 
-  // Revoke every cached Visual Diff object URL and clear both caches on unmount.
+  // Revoke every cached Visual Diff object URL, abort in-flight requests, and clear caches on unmount.
   useEffect(() => {
     const textCache = textCacheRef.current
     return () => {
       sessionIdRef.current += 1
+      compareAbortRef.current?.abort()
+      compareAbortRef.current = null
       visualCacheRef.current?.clear()
       textCache.clear()
     }
@@ -971,6 +1017,7 @@ export default function ComparePage() {
     documentB.error,
     documentB.loading,
     getVisualCache,
+    visualRetryCount,
   ])
 
   // A visual diff needs a page on both sides. If the user lands on an inserted/deleted
@@ -1070,19 +1117,21 @@ export default function ComparePage() {
 
           {error && <AlertBanner tone="danger">{error}</AlertBanner>}
 
-          <button
-            type="button"
-            onClick={handleCompare}
-            disabled={!canCompare}
-            className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {loading ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
+          {loading ? (
+            <div className="rounded-xl border border-card-border bg-surface px-4 shadow-sm">
+              <ProgressBar message="Comparing PDFs…" onCancel={handleCancelCompare} />
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleCompare}
+              disabled={!canCompare}
+              className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+            >
               <GitCompareArrows className="h-4 w-4" />
-            )}
-            {loading ? 'Comparing…' : 'Compare PDFs'}
-          </button>
+              Compare PDFs
+            </button>
+          )}
           <p className="text-center text-[11px] text-muted">
             Text Diff compares words and page order. Visual Diff highlights visual changes on
             each page. Slider compares the same page side by side in your browser.
@@ -1123,30 +1172,69 @@ export default function ComparePage() {
               <span className="font-mono text-[10px] text-muted">{windowLabel}</span>
             </div>
 
-            <div className="ml-auto flex items-center gap-1">
-              <button
-                type="button"
-                aria-label="Previous change"
-                onClick={() => void goChange(-1)}
-                disabled={loading}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-border hover:bg-surface-2 disabled:opacity-40"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-              </button>
-              <span className="min-w-[72px] text-center font-mono text-[10px] tabular-nums text-muted">
-                {activePair + 1} / {pairs.length || 0}
-              </span>
-              <button
-                type="button"
-                aria-label="Next change"
-                onClick={() => void goChange(1)}
-                disabled={loading}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-border hover:bg-surface-2 disabled:opacity-40"
-              >
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
+            <div className="ml-auto flex items-center gap-1.5">
+              {mode === 'text' ? (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Previous change"
+                    title="Previous change"
+                    onClick={() => void goChange(-1)}
+                    disabled={loading}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-border hover:bg-surface-2 disabled:opacity-40"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="min-w-[72px] text-center font-mono text-[10px] tabular-nums text-muted">
+                    {activePair + 1} / {pairs.length || 0}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Next change"
+                    title="Next change"
+                    onClick={() => void goChange(1)}
+                    disabled={loading}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-border hover:bg-surface-2 disabled:opacity-40"
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Previous page"
+                    title="Previous page"
+                    onClick={() => void goPage(-1)}
+                    disabled={loading || (result.page_offset <= 0 && activePair <= 0)}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface-2/60 text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="min-w-[84px] text-center font-mono text-xs tabular-nums text-foreground">
+                    Page {pairs.length ? result.page_offset + activePair + 1 : 0} /{' '}
+                    {result.total_pairs}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Next page"
+                    title="Next page"
+                    onClick={() => void goPage(1)}
+                    disabled={loading || (!result.has_more && activePair >= pairs.length - 1)}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              )}
             </div>
           </div>
+
+          {loading && (
+            <div className="shrink-0 rounded-xl border border-card-border bg-surface px-4 shadow-sm">
+              <ProgressBar message="Loading page window…" onCancel={handleCancelCompare} />
+            </div>
+          )}
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <div className="flex gap-1 rounded-xl border border-border bg-surface p-1">
@@ -1476,6 +1564,17 @@ export default function ComparePage() {
                 <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
                   <p className="text-sm font-semibold text-danger">Visual diff failed</p>
                   <p className="max-w-md text-xs text-muted">{visualError}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVisualError(null)
+                      setVisualRetryCount((count) => count + 1)
+                    }}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover cursor-pointer"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    Retry
+                  </button>
                 </div>
               ) : visual ? (() => {
                 const description = visualDiffDescription(

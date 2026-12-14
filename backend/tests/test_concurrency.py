@@ -1877,3 +1877,575 @@ def test_light_lane_completes_while_heavy_ingress_slots_are_staging(tmp_path, mo
         assert wrapped._heavy_ingress == 0
 
     asyncio.run(scenario())
+
+
+def test_heavy_staging_below_threshold_uses_zero_thread_hops_and_replays_exact_bytes(
+    tmp_path, monkeypatch
+):
+    """Payloads <= heavy_spool_max_size stay in memory with zero thread hops and byte-exact replay."""
+    import app.middleware as mw
+
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+
+    thread_calls = 0
+    tmp_dir_calls = 0
+    tmp_file_calls = 0
+    orig_run_sync = mw.anyio.to_thread.run_sync
+    orig_ensure_tmp_dir = mw.ensure_tmp_dir
+    orig_temp_file = mw.tempfile.TemporaryFile
+
+    async def spy_run_sync(*args, **kwargs):
+        nonlocal thread_calls
+        thread_calls += 1
+        return await orig_run_sync(*args, **kwargs)
+
+    def spy_ensure_tmp_dir():
+        nonlocal tmp_dir_calls
+        tmp_dir_calls += 1
+        return orig_ensure_tmp_dir()
+
+    def spy_temp_file(*args, **kwargs):
+        nonlocal tmp_file_calls
+        tmp_file_calls += 1
+        return orig_temp_file(*args, **kwargs)
+
+    monkeypatch.setattr(mw.anyio.to_thread, "run_sync", spy_run_sync)
+    monkeypatch.setattr(mw, "ensure_tmp_dir", spy_ensure_tmp_dir)
+    monkeypatch.setattr(mw.tempfile, "TemporaryFile", spy_temp_file)
+
+    async def scenario() -> None:
+        received: list[bytes] = []
+
+        async def heavy(request):
+            received.append(await request.body())
+            return PlainTextResponse("ok")
+
+        threshold = 64 * 1024
+        inner = Starlette(routes=[Route("/api/v1/compress", heavy, methods=["POST"])])
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=1,
+            heavy_spool_max_size=threshold,
+        )
+
+        # Payloads below and exactly at the threshold must use zero worker-thread hops.
+        small_payloads = [
+            bytes(i % 251 for i in range(12_345)),
+            bytes((i * 7 + 3) % 251 for i in range(threshold)),
+        ]
+        transport = httpx.ASGITransport(app=wrapped)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            for payload in small_payloads:
+                resp = await client.post("/api/v1/compress", content=payload)
+                assert resp.status_code == 200
+
+        assert received == small_payloads
+        assert thread_calls == 0
+        assert tmp_dir_calls == 0
+        assert tmp_file_calls == 0
+
+        # Boundary + 1 byte must roll over to disk and still deliver byte-identical content.
+        over_payload = bytes((i * 13 + 5) % 251 for i in range(threshold + 1))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            resp = await client.post("/api/v1/compress", content=over_payload)
+            assert resp.status_code == 200
+
+        assert received[-1] == over_payload
+        assert thread_calls > 0
+        assert tmp_dir_calls == 1
+        assert tmp_file_calls == 1
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._heavy_gate is not None and wrapped._heavy_gate.active == 0
+        assert wrapped._heavy_ingress == 0
+
+    asyncio.run(scenario())
+
+
+def test_heavy_staging_above_threshold_offloads_all_disk_io_and_coalesces_writes(
+    tmp_path, monkeypatch
+):
+    """After rollover, ensure_tmp_dir, open, write, seek, read, and close all run off the event loop."""
+    import app.middleware as mw
+
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+
+    ops: list[tuple[str, int, int | None]] = []
+    orig_ensure_tmp_dir = mw.ensure_tmp_dir
+    orig_temp_file = mw.tempfile.TemporaryFile
+
+    class _RecordingFile:
+        def __init__(self, inner_file):
+            self._inner = inner_file
+
+        def write(self, data: bytes) -> int:
+            ops.append(("write", threading.get_ident(), len(data)))
+            return self._inner.write(data)
+
+        def seek(self, offset: int, whence: int = 0) -> int:
+            ops.append(("seek", threading.get_ident(), offset))
+            return self._inner.seek(offset, whence)
+
+        def read(self, size: int = -1) -> bytes:
+            ops.append(("read", threading.get_ident(), size))
+            return self._inner.read(size)
+
+        def close(self) -> None:
+            ops.append(("close", threading.get_ident(), None))
+            self._inner.close()
+
+    def spy_ensure_tmp_dir():
+        ops.append(("ensure_tmp_dir", threading.get_ident(), None))
+        return orig_ensure_tmp_dir()
+
+    def spy_temp_file(*args, **kwargs):
+        ops.append(("open", threading.get_ident(), None))
+        return _RecordingFile(orig_temp_file(*args, **kwargs))
+
+    monkeypatch.setattr(mw, "ensure_tmp_dir", spy_ensure_tmp_dir)
+    monkeypatch.setattr(mw.tempfile, "TemporaryFile", spy_temp_file)
+
+    async def scenario() -> None:
+        loop_thread_id = threading.get_ident()
+        received = bytearray()
+
+        async def heavy(request):
+            async for part in request.stream():
+                received.extend(part)
+            return PlainTextResponse(f"len={len(received)}")
+
+        inner = Starlette(routes=[Route("/api/v1/ocr", heavy, methods=["POST"])])
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=1,
+            heavy_spool_max_size=64 * 1024,
+        )
+
+        # Send 1.5 MiB in 96 small 16 KiB chunks to exercise rollover + 256 KiB write coalescing.
+        chunk_size = 16 * 1024
+        num_chunks = 96
+        chunks = [bytes([(idx + i) % 251 for i in range(chunk_size)]) for idx in range(num_chunks)]
+        expected = b"".join(chunks)
+
+        chunk_iter = iter(chunks)
+        status: int | None = None
+
+        async def receive():
+            try:
+                data = next(chunk_iter)
+                return {"type": "http.request", "body": data, "more_body": True}
+            except StopIteration:
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = int(message["status"])
+
+        scope = _http_scope("/api/v1/ocr", "POST")
+        scope["headers"] = [(b"transfer-encoding", b"chunked")]
+        await wrapped(scope, receive, send)
+
+        assert status == 200
+        assert bytes(received) == expected
+
+        # Every single disk-backed operation MUST have executed off the event loop thread.
+        op_names = {name for name, _, _ in ops}
+        assert {"ensure_tmp_dir", "open", "write", "seek", "read", "close"} <= op_names
+        loop_ops = [(name, arg) for name, tid, arg in ops if tid == loop_thread_id]
+        assert loop_ops == [], f"Disk I/O ran synchronously on the event loop: {loop_ops}"
+
+        # Coalescing check: 96 incoming 16 KiB chunks must collapse into far fewer disk writes.
+        write_ops = [size for name, _, size in ops if name == "write"]
+        assert len(write_ops) <= 10, f"Expected coalesced writes, got {len(write_ops)} writes"
+
+        # Replay reads must use 256 KiB chunks.
+        read_sizes = [size for name, _, size in ops if name == "read"]
+        assert read_sizes and all(size == 256 * 1024 for size in read_sizes)
+
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._heavy_gate is not None and wrapped._heavy_gate.active == 0
+        assert wrapped._heavy_ingress == 0
+
+    asyncio.run(scenario())
+
+
+def test_heavy_staging_close_serializes_with_inflight_worker_io_on_cancellation(
+    tmp_path, monkeypatch
+):
+    """Cancelling mid-write never races close() against an active worker-thread write()."""
+    import app.middleware as mw
+
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+
+    write_entered = threading.Event()
+    allow_write_finish = threading.Event()
+    state_lock = threading.Lock()
+    in_write = False
+    race_detected = False
+    close_thread_id: int | None = None
+    orig_temp_file = mw.tempfile.TemporaryFile
+
+    class _SlowWriteFile:
+        def __init__(self, inner_file):
+            self._inner = inner_file
+
+        def write(self, data: bytes) -> int:
+            nonlocal in_write
+            with state_lock:
+                in_write = True
+            try:
+                write_entered.set()
+                allow_write_finish.wait(timeout=5.0)
+                return self._inner.write(data)
+            finally:
+                with state_lock:
+                    in_write = False
+
+        def seek(self, offset: int, whence: int = 0) -> int:
+            return self._inner.seek(offset, whence)
+
+        def read(self, size: int = -1) -> bytes:
+            return self._inner.read(size)
+
+        def close(self) -> None:
+            nonlocal race_detected, close_thread_id
+            with state_lock:
+                if in_write:
+                    race_detected = True
+                close_thread_id = threading.get_ident()
+            self._inner.close()
+
+    monkeypatch.setattr(
+        mw.tempfile,
+        "TemporaryFile",
+        lambda *args, **kwargs: _SlowWriteFile(orig_temp_file(*args, **kwargs)),
+    )
+
+    async def scenario() -> None:
+        loop_thread_id = threading.get_ident()
+
+        async def heavy(request):
+            return PlainTextResponse("ok")
+
+        inner = Starlette(routes=[Route("/api/v1/pdf-to-docx", heavy, methods=["POST"])])
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=1,
+            heavy_spool_max_size=128,
+        )
+
+        step = 0
+
+        async def receive():
+            nonlocal step
+            step += 1
+            if step == 1:
+                return {"type": "http.request", "body": b"A" * 512, "more_body": True}
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            pass
+
+        scope = _http_scope("/api/v1/pdf-to-docx", "POST")
+        scope["headers"] = [(b"transfer-encoding", b"chunked")]
+        task = asyncio.create_task(wrapped(scope, receive, send))
+
+        # Wait until the worker thread is actively inside write().
+        for _ in range(200):
+            if write_entered.is_set():
+                break
+            await asyncio.sleep(0.005)
+        assert write_entered.is_set()
+
+        # Cancel the outer ASGI task while write() is still executing in the worker thread.
+        task.cancel()
+        await asyncio.sleep(0.03)
+        allow_write_finish.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=3.0)
+
+        assert wrapped._heavy_gate is not None
+        for _ in range(50):
+            if not wrapped._heavy_gate.background_tasks:
+                break
+            await asyncio.sleep(0.01)
+
+        assert race_detected is False
+        assert close_thread_id is not None and close_thread_id != loop_thread_id
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._heavy_gate.active == 0
+        assert wrapped._heavy_ingress == 0
+        assert not wrapped._heavy_gate.background_tasks
+
+    asyncio.run(scenario())
+
+
+def test_benchmark_health_responsiveness_during_large_heavy_upload_rollover_and_replay(
+    tmp_path, monkeypatch
+):
+    """Concurrent /health and light-lane requests stay responsive during 16 MiB rollover + replay.
+
+    Absolute lag thresholds are ceilings for loaded runners; the controlled-latency
+    phase below carries the strict before/after proof (offloaded lag < baseline / 2).
+    """
+    import tempfile
+
+    import app.middleware as mw
+
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+
+    # 1. Real-disk 16 MiB end-to-end staging + replay with concurrent /health and /api/v1/rotate.
+    async def run_real_16mb_scenario() -> None:
+        payload_size = 16 * 1024 * 1024
+        chunk_size = 256 * 1024
+        chunk_data = b"Z" * chunk_size
+        num_chunks = payload_size // chunk_size
+        received_bytes = 0
+
+        async def heavy(request):
+            nonlocal received_bytes
+            async for part in request.stream():
+                received_bytes += len(part)
+            return PlainTextResponse(f"ok:{received_bytes}")
+
+        async def light(request):
+            return PlainTextResponse("rotate-ok")
+
+        async def health(request):
+            return PlainTextResponse("ok")
+
+        inner = Starlette(
+            routes=[
+                Route("/api/v1/ocr", heavy, methods=["POST"]),
+                Route("/api/v1/rotate", light, methods=["POST"]),
+                Route("/health", health, methods=["GET"]),
+            ]
+        )
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=1,
+            heavy_spool_max_size=1024 * 1024,
+        )
+
+        probe_started = asyncio.Event()
+        upload_done = asyncio.Event()
+        max_loop_lag_ms = 0.0
+        health_latencies_ms: list[float] = []
+        light_latencies_ms: list[float] = []
+
+        async def monitor_loop_and_probes() -> None:
+            nonlocal max_loop_lag_ms
+            transport = httpx.ASGITransport(app=wrapped)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                probe_started.set()
+                while not upload_done.is_set():
+                    t_sleep = time.perf_counter()
+                    await asyncio.sleep(0.002)
+                    lag_ms = max(0.0, (time.perf_counter() - t_sleep - 0.002) * 1000.0)
+                    max_loop_lag_ms = max(max_loop_lag_ms, lag_ms)
+
+                    t_req = time.perf_counter()
+                    h_resp = await client.get("/health")
+                    health_latencies_ms.append((time.perf_counter() - t_req) * 1000.0)
+                    assert h_resp.status_code == 200
+
+                    t_light = time.perf_counter()
+                    l_resp = await client.post("/api/v1/rotate")
+                    light_latencies_ms.append((time.perf_counter() - t_light) * 1000.0)
+                    assert l_resp.status_code == 200
+
+        async def run_16mb_upload() -> int:
+            sent = 0
+            status = 0
+
+            async def receive():
+                nonlocal sent
+                if sent < num_chunks:
+                    sent += 1
+                    return {
+                        "type": "http.request",
+                        "body": chunk_data,
+                        "more_body": sent < num_chunks,
+                    }
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                nonlocal status
+                if message["type"] == "http.response.start":
+                    status = int(message["status"])
+
+            scope = _http_scope("/api/v1/ocr", "POST")
+            scope["headers"] = [(b"content-length", str(payload_size).encode("ascii"))]
+            try:
+                await wrapped(scope, receive, send)
+            finally:
+                upload_done.set()
+            return status
+
+        probe_task = asyncio.create_task(monitor_loop_and_probes())
+        await asyncio.wait_for(probe_started.wait(), timeout=2.0)
+        upload_status = await asyncio.wait_for(run_16mb_upload(), timeout=15.0)
+        await asyncio.wait_for(probe_task, timeout=5.0)
+
+        assert upload_status == 200
+        assert received_bytes == payload_size
+        assert health_latencies_ms
+        assert light_latencies_ms
+        assert max_loop_lag_ms < 50.0, (
+            f"Expected <50 ms loop lag during 16 MiB upload, got {max_loop_lag_ms:.2f} ms"
+        )
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._heavy_gate is not None and wrapped._heavy_gate.active == 0
+        assert wrapped._heavy_ingress == 0
+
+    asyncio.run(run_real_16mb_scenario())
+
+    # 2. Before-and-after benchmark under controlled 15 ms disk flush/read latency:
+    #    baseline synchronous SpooledTemporaryFile stalls the event loop >15 ms, while
+    #    AnyIO-offloaded ApiConcurrencyMiddleware maintains <10 ms scheduling lag.
+    orig_temp_file = tempfile.TemporaryFile
+
+    class _LatentDiskFile:
+        def __init__(self, inner_file, io_delay_sec: float):
+            self._inner = inner_file
+            self._delay = io_delay_sec
+
+        def write(self, data: bytes) -> int:
+            time.sleep(self._delay)
+            return self._inner.write(data)
+
+        def seek(self, offset: int, whence: int = 0) -> int:
+            return self._inner.seek(offset, whence)
+
+        def read(self, size: int = -1) -> bytes:
+            time.sleep(self._delay)
+            return self._inner.read(size)
+
+        def close(self) -> None:
+            self._inner.close()
+
+    class _BaselineSyncSpoolMiddleware:
+        """Minimal reproduction of pre-fix synchronous disk staging/replay on the event loop."""
+
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope.get("path") != "/api/v1/ocr":
+                await self.app(scope, receive, send)
+                return
+            spool = _LatentDiskFile(orig_temp_file(mode="w+b", dir=str(tmp_path)), 0.015)
+            try:
+                while True:
+                    msg = await receive()
+                    chunk = msg.get("body") or b""
+                    if chunk:
+                        spool.write(chunk)
+                    if not msg.get("more_body", False):
+                        break
+                spool.seek(0)
+
+                async def replay():
+                    data = spool.read(256 * 1024)
+                    return {"type": "http.request", "body": data, "more_body": bool(data)}
+
+                await self.app(scope, replay, send)
+            finally:
+                spool.close()
+
+    async def measure_max_health_lag(app_factory) -> float:
+        async def heavy(request):
+            body = await request.body()
+            return PlainTextResponse(f"ok:{len(body)}")
+
+        async def health(request):
+            return PlainTextResponse("ok")
+
+        inner = Starlette(
+            routes=[
+                Route("/api/v1/ocr", heavy, methods=["POST"]),
+                Route("/health", health, methods=["GET"]),
+            ]
+        )
+        wrapped = app_factory(inner)
+        probe_started = asyncio.Event()
+        done = asyncio.Event()
+        max_lag_ms = 0.0
+
+        async def probe_health() -> None:
+            nonlocal max_lag_ms
+            transport = httpx.ASGITransport(app=wrapped)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+                probe_started.set()
+                while not done.is_set():
+                    t0 = time.perf_counter()
+                    await asyncio.sleep(0.002)
+                    lag = max(0.0, (time.perf_counter() - t0 - 0.002) * 1000.0)
+                    max_lag_ms = max(max_lag_ms, lag)
+                    resp = await client.get("/health")
+                    assert resp.status_code == 200
+
+        async def upload() -> None:
+            sent = 0
+
+            async def receive():
+                nonlocal sent
+                if sent < 6:
+                    sent += 1
+                    return {
+                        "type": "http.request",
+                        "body": b"B" * (256 * 1024),
+                        "more_body": sent < 6,
+                    }
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                pass
+
+            scope = _http_scope("/api/v1/ocr", "POST")
+            scope["headers"] = [(b"transfer-encoding", b"chunked")]
+            try:
+                await wrapped(scope, receive, send)
+            finally:
+                done.set()
+
+        probe_task = asyncio.create_task(probe_health())
+        await asyncio.wait_for(probe_started.wait(), timeout=2.0)
+        # Let probe_health enter its first asyncio.sleep(0.002) before upload begins.
+        await asyncio.sleep(0)
+        await asyncio.wait_for(upload(), timeout=5.0)
+        await asyncio.wait_for(probe_task, timeout=5.0)
+        return max_lag_ms
+
+    baseline_lag_ms = asyncio.run(measure_max_health_lag(_BaselineSyncSpoolMiddleware))
+
+    monkeypatch.setattr(
+        mw.tempfile,
+        "TemporaryFile",
+        lambda *args, **kwargs: _LatentDiskFile(orig_temp_file(*args, **kwargs), 0.015),
+    )
+    post_fix_lag_ms = asyncio.run(
+        measure_max_health_lag(
+            lambda inner: ApiConcurrencyMiddleware(
+                inner,
+                max_concurrent_heavy=1,
+                max_queued_heavy=1,
+                heavy_spool_max_size=128 * 1024,
+            )
+        )
+    )
+
+    assert baseline_lag_ms >= 12.0, (
+        f"Expected sync baseline lag >= 12 ms, got {baseline_lag_ms:.2f} ms"
+    )
+    assert post_fix_lag_ms < 50.0, f"Expected offloaded lag < 50 ms, got {post_fix_lag_ms:.2f} ms"
+    assert post_fix_lag_ms < baseline_lag_ms / 2

@@ -629,6 +629,8 @@ export function useBatchJob({
       )
 
       const run: RunConfig = { ...configRef.current }
+      // Safe only because the runningRef guard above returns while a run is active:
+      // this bump silently invalidates any prior run token.
       const token = ++runTokenRef.current
       cancelledRef.current = false
       runningRef.current = true

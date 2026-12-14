@@ -1149,4 +1149,92 @@ describe('useBatchJob', () => {
     expect(calls.filter((name) => name === 'b.pdf')).toHaveLength(1)
     expect(calls.filter((name) => name === 'c.pdf')).toHaveLength(1)
   })
+
+  it('cancel() during retryItem cancels the retried item and a concurrent retryItem is a no-op', async () => {
+    const calls: string[] = []
+    const signals: AbortSignal[] = []
+    let callCount = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        const file = (init?.body as FormData).get('file') as File
+        calls.push(file.name)
+        callCount += 1
+        if (callCount === 1) {
+          return Promise.resolve(errorResponse(500, 'Transient error'))
+        }
+        return new Promise((_resolve, reject) => {
+          const signal = init?.signal as AbortSignal
+          signals.push(signal)
+          signal.addEventListener('abort', () => {
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+          })
+        })
+      }),
+    )
+
+    const { result } = renderHook(() => useBatchJob(config()))
+    act(() => {
+      result.current.addFiles([new File(['x'], 'a.pdf', { type: 'application/pdf' })])
+    })
+    await act(async () => {
+      await result.current.start()
+    })
+    expect(result.current.items[0].status).toBe('error')
+    const itemId = result.current.items[0].id
+
+    let retrying: Promise<void>
+    act(() => {
+      retrying = result.current.retryItem(itemId)
+    })
+    await waitFor(() => expect(signals).toHaveLength(1))
+
+    // While the retry run is active, a second retryItem must not start another run.
+    await act(async () => {
+      await result.current.retryItem(itemId)
+    })
+    expect(calls).toHaveLength(2)
+
+    act(() => {
+      result.current.cancel()
+    })
+    await act(async () => {
+      await retrying!
+    })
+
+    expect(result.current.items[0].status).toBe('cancelled')
+    expect(result.current.summary).toMatchObject({ failed: 0, cancelled: 1 })
+    expect(result.current.isRunning).toBe(false)
+    expect(calls).toHaveLength(2)
+  })
+
+  it('addFiles accept matching covers extension-only, wildcard MIME, and rejects others', () => {
+    const { result } = renderHook(() =>
+      useBatchJob(config({ accept: { 'image/*': ['.png'] } })),
+    )
+
+    act(() => {
+      result.current.addFiles([
+        // extension-only match (empty MIME)
+        new File(['x'], 'by-extension.png', { type: '' }),
+        // wildcard MIME match (extension not listed)
+        new File(['x'], 'by-wildcard.gif', { type: 'image/gif' }),
+        // exact MIME via wildcard prefix also covers jpeg
+        new File(['x'], 'photo.jpg', { type: 'image/jpeg' }),
+        // rejected: neither extension nor MIME matches
+        new File(['x'], 'notes.txt', { type: 'text/plain' }),
+        // rejected: no extension and no MIME
+        new File(['x'], 'noext', { type: '' }),
+        // rejected: leading-dot name has no extension by the dot>0 rule
+        new File(['x'], '.hidden', { type: '' }),
+      ])
+    })
+
+    expect(result.current.items.map((item) => item.file.name)).toEqual([
+      'by-extension.png',
+      'by-wildcard.gif',
+      'photo.jpg',
+    ])
+    expect(result.current.addMessage).toMatch(/3.*not|not.*3|skipped|rejected/i)
+  })
 })

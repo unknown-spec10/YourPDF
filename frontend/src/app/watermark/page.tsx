@@ -21,6 +21,14 @@ import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { PREVIEW_ZOOM_OVERLAY_CLASS } from '@/components/tool/PreviewTriggerButton'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
+import {
+  WATERMARK_FONT_CSS,
+  WATERMARK_FONT_FAMILIES,
+  WatermarkFontFamily,
+  normalizeHexColor,
+  resolvePreviewHex,
+  resolveWatermarkFontName,
+} from '@/lib/watermarkTypography'
 
 type WatermarkMode = 'text' | 'image'
 type WatermarkLayer = 'over' | 'below'
@@ -44,6 +52,7 @@ type WatermarkArgs = {
   opacity: number
   rotation: number
   font_size: number
+  font_name: string
   image_scale: number
   pages: string
   position: WatermarkPosition
@@ -113,6 +122,7 @@ function buildWatermarkFormData(file: File, args: Omit<WatermarkArgs, 'file'>): 
     formData.append('text', args.text)
     formData.append('color', args.color)
     formData.append('font_size', String(args.font_size))
+    formData.append('font_name', args.font_name)
   }
   formData.append('opacity', String(args.opacity))
   formData.append('rotation', String(args.rotation))
@@ -131,6 +141,9 @@ interface WatermarkOverlayProps {
   text: string
   color: string
   fontSize: number
+  fontFamily: WatermarkFontFamily
+  isBold: boolean
+  isItalic: boolean
   imageUrl: string | null
   imageScale: number
   opacity: number
@@ -146,6 +159,9 @@ function WatermarkOverlay({
   text,
   color,
   fontSize,
+  fontFamily,
+  isBold,
+  isItalic,
   imageUrl,
   imageScale,
   opacity,
@@ -163,7 +179,12 @@ function WatermarkOverlay({
   // reproduced in the DOM. `mix-blend-multiply` approximates the effect so dark page
   // ink remains legible over the stamp; exact layer ordering is applied in the PDF output.
   const blendClass = layer === 'below' ? 'mix-blend-multiply' : ''
-  const hexColor = COLOR_HEX[color.toLowerCase()] ?? '#808080'
+  const hexColor = resolvePreviewHex(color, COLOR_HEX)
+  const typographyStyle = {
+    fontFamily: WATERMARK_FONT_CSS[fontFamily],
+    fontWeight: isBold ? 700 : 400,
+    fontStyle: isItalic ? ('italic' as const) : ('normal' as const),
+  }
 
   if (tile) {
     const tileFontPt = Math.min(fontSize, 32)
@@ -189,8 +210,9 @@ function WatermarkOverlay({
               />
             ) : (
               <span
-                className="font-extrabold select-none text-center break-words max-w-[95%] leading-tight"
+                className="select-none text-center break-words max-w-[95%] leading-tight"
                 style={{
+                  ...typographyStyle,
                   color: hexColor,
                   opacity,
                   fontSize: previewFontSize(tileFontPt),
@@ -234,8 +256,9 @@ function WatermarkOverlay({
           />
         ) : (
           <span
-            className="font-extrabold select-none text-center whitespace-nowrap"
+            className="select-none text-center whitespace-nowrap"
             style={{
+              ...typographyStyle,
               color: hexColor,
               opacity,
               fontSize: previewFontSize(fontSize),
@@ -263,6 +286,10 @@ export default function WatermarkPage() {
   const [imageFile, setImageFile] = useState<File | null>(null)
   const [imageError, setImageError] = useState<string | null>(null)
   const [color, setColor] = useState('gray')
+  const [hexInput, setHexInput] = useState('#808080')
+  const [fontFamily, setFontFamily] = useState<WatermarkFontFamily>('helvetica')
+  const [isBold, setIsBold] = useState(false)
+  const [isItalic, setIsItalic] = useState(false)
   const [opacity, setOpacity] = useState(0.3)
   const [rotation, setRotation] = useState(45)
   const [fontSize, setFontSize] = useState(48)
@@ -294,6 +321,9 @@ export default function WatermarkPage() {
     : ''
 
   const hasWatermarkContent = mode === 'image' ? Boolean(imageFile) : Boolean(text.trim())
+  const fontName = resolveWatermarkFontName(fontFamily, isBold, isItalic)
+  const activeHex = resolvePreviewHex(color, COLOR_HEX)
+  const isHexValid = normalizeHexColor(hexInput) !== null
 
   const job = useFileJob<WatermarkArgs>(watermarkSubmitter)
   const { submit, reset, isDone, downloadUrl } = job
@@ -347,6 +377,7 @@ export default function WatermarkPage() {
       opacity,
       rotation,
       font_size: fontSize,
+      font_name: fontName,
       image_scale: imageScale,
       pages: pages.trim() || 'all',
       position,
@@ -363,6 +394,10 @@ export default function WatermarkPage() {
     setImageError(null)
     if (imageInputRef.current) imageInputRef.current.value = ''
     setColor('gray')
+    setHexInput('#808080')
+    setFontFamily('helvetica')
+    setIsBold(false)
+    setIsItalic(false)
     setOpacity(0.3)
     setRotation(45)
     setFontSize(48)
@@ -409,6 +444,7 @@ export default function WatermarkPage() {
               opacity,
               rotation,
               font_size: fontSize,
+              font_name: fontName,
               image_scale: imageScale,
               pages: pages.trim() || 'all',
               position,
@@ -427,7 +463,7 @@ export default function WatermarkPage() {
         validationError={formError}
         onSubmit={handleSubmit}
         submitLabel="Add Watermark"
-        submitDisabled={!hasWatermarkContent || !pagesValid}
+        submitDisabled={!hasWatermarkContent || !pagesValid || (mode === 'text' && !isHexValid)}
         dropzoneHint="Add text or a logo image, choose 9-point placement or mosaic tiling, and preview live."
         busyMessage="Adding watermark to PDF..."
         doneTitle="Watermark Added!"
@@ -491,9 +527,60 @@ export default function WatermarkPage() {
                 </FormField>
 
                 <div className="flex flex-col gap-1.5 min-w-0">
+                  <label
+                    htmlFor="watermark-font-family"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Font
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <select
+                      id="watermark-font-family"
+                      value={fontFamily}
+                      onChange={(e) => setFontFamily(e.target.value as WatermarkFontFamily)}
+                      className="flex-1 h-9 px-2.5 rounded-lg border border-input-border bg-background text-xs text-foreground focus:outline-none focus:border-accent transition-colors"
+                    >
+                      {WATERMARK_FONT_FAMILIES.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      aria-label="Bold"
+                      aria-pressed={isBold}
+                      title="Bold"
+                      onClick={() => setIsBold((prev) => !prev)}
+                      className={`h-9 w-9 shrink-0 rounded-lg border text-sm font-bold flex items-center justify-center transition-colors cursor-pointer ${
+                        isBold
+                          ? 'bg-accent-subtle border-accent text-accent-text ring-1 ring-accent'
+                          : 'bg-background border-border text-muted hover:text-foreground hover:border-accent-border'
+                      }`}
+                    >
+                      B
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Italic"
+                      aria-pressed={isItalic}
+                      title="Italic"
+                      onClick={() => setIsItalic((prev) => !prev)}
+                      className={`h-9 w-9 shrink-0 rounded-lg border text-sm font-serif italic flex items-center justify-center transition-colors cursor-pointer ${
+                        isItalic
+                          ? 'bg-accent-subtle border-accent text-accent-text ring-1 ring-accent'
+                          : 'bg-background border-border text-muted hover:text-foreground hover:border-accent-border'
+                      }`}
+                    >
+                      I
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5 min-w-0">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-medium text-foreground">Text color</span>
-                    <span className="text-muted capitalize">{color}</span>
+                    <span className="font-mono text-muted">{activeHex}</span>
                   </div>
                   <div className="flex items-center gap-2" role="group" aria-label="Text color">
                     {COLOR_OPTIONS.map((opt) => {
@@ -502,7 +589,10 @@ export default function WatermarkPage() {
                         <button
                           key={opt.value}
                           type="button"
-                          onClick={() => setColor(opt.value)}
+                          onClick={() => {
+                            setColor(opt.value)
+                            setHexInput(opt.hex.toUpperCase())
+                          }}
                           aria-label={opt.label}
                           aria-pressed={active}
                           title={opt.label}
@@ -520,6 +610,44 @@ export default function WatermarkPage() {
                       )
                     })}
                   </div>
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <input
+                      type="color"
+                      aria-label="Custom color picker"
+                      value={activeHex}
+                      onChange={(e) => {
+                        const next = e.target.value.toUpperCase()
+                        setColor(next)
+                        setHexInput(next)
+                      }}
+                      className="h-9 w-10 shrink-0 cursor-pointer rounded-lg border border-input-border bg-background p-0.5"
+                    />
+                    <input
+                      type="text"
+                      aria-label="Hex color code"
+                      value={hexInput}
+                      onChange={(e) => {
+                        const raw = e.target.value
+                        setHexInput(raw)
+                        const normalized = normalizeHexColor(raw)
+                        if (normalized) {
+                          setColor(normalized)
+                        }
+                      }}
+                      onBlur={() => {
+                        const normalized = normalizeHexColor(hexInput)
+                        setHexInput(normalized ?? activeHex)
+                      }}
+                      placeholder="#1E3A8A"
+                      maxLength={7}
+                      className="w-full h-9 px-3 rounded-lg border border-input-border bg-background text-foreground font-mono text-xs placeholder:text-muted focus:outline-none focus:border-accent transition-colors"
+                    />
+                  </div>
+                  {!isHexValid && (
+                    <p className="text-[11px] text-danger">
+                      Enter a valid #RGB or #RRGGBB hex color.
+                    </p>
+                  )}
                 </div>
               </div>
             ) : (
@@ -840,6 +968,9 @@ export default function WatermarkPage() {
                       text={text}
                       color={color}
                       fontSize={fontSize}
+                      fontFamily={fontFamily}
+                      isBold={isBold}
+                      isItalic={isItalic}
                       imageUrl={imageUrl}
                       imageScale={imageScale}
                       opacity={opacity}
@@ -898,6 +1029,9 @@ export default function WatermarkPage() {
               text={text}
               color={color}
               fontSize={fontSize}
+              fontFamily={fontFamily}
+              isBold={isBold}
+              isItalic={isItalic}
               imageUrl={imageUrl}
               imageScale={imageScale}
               opacity={opacity}

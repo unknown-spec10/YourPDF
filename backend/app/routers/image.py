@@ -11,7 +11,9 @@ from app.tasks import (
     convert_image_task,
     crop_image_task,
     resize_image_task,
+    resolve_image_watermark_color,
     rotate_image_task,
+    validate_image_watermark_font,
     watermark_image_task,
 )
 from app.uploads import save_uploaded_image
@@ -172,6 +174,7 @@ def watermark_image(
     opacity: float = Form(0.3),
     rotation: int = Form(0),
     font_size: int = Form(48),
+    font_name: str = Form("Helvetica-Bold"),
     image_scale: float = Form(0.25),
     position: str = Form("center"),
     tile: bool = Form(False),
@@ -210,11 +213,8 @@ def watermark_image(
         raise InvalidRequest("Invalid image scale. Must be between 0.05 and 1.0.")
 
     if not has_image:
-        validate_choice(
-            color.lower(),
-            {"red", "green", "blue", "gray", "black", "white"},
-            "Invalid color. Choose red, green, blue, gray, black or white.",
-        )
+        resolve_image_watermark_color(color)
+        validate_image_watermark_font(font_name)
 
     if position == "tile":
         tile = True
@@ -241,6 +241,7 @@ def watermark_image(
             image_path=image_relative_path,
             rotation=rotation,
             font_size=font_size,
+            font_name=font_name,
             image_scale=image_scale,
             tile=tile,
         )

@@ -197,4 +197,27 @@ describe('WatermarkImagePage', () => {
       expect(form.get('tile')).toBe('false')
     }
   })
+
+  it('submits selected font family, bold/italic style, and custom hex color in Text mode', async () => {
+    const fetchMock = vi.fn<
+      (url: string, init?: RequestInit) => Promise<ReturnType<typeof makeImageResponse>>
+    >(async () => makeImageResponse())
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<WatermarkImagePage />)
+    dropFiles([new File(['photo'], 'brand.png', { type: 'image/png' })])
+
+    const applyBtn = await screen.findByRole('button', { name: 'Apply watermark' })
+    fireEvent.change(screen.getByLabelText('Font'), { target: { value: 'times' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Italic' }))
+    fireEvent.change(screen.getByLabelText('Hex color code'), { target: { value: '#1e3a8a' } })
+
+    fireEvent.click(applyBtn)
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    const [, init] = fetchMock.mock.calls[0]
+    const form = init?.body as FormData
+    expect(form.get('font_name')).toBe('Times-BoldItalic')
+    expect(form.get('color')).toBe('#1E3A8A')
+  })
 })

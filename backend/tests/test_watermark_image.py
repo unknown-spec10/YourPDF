@@ -272,6 +272,11 @@ def test_watermark_image_rejects_bad_logo_and_out_of_range_params(client):
         {"text": "OK", "image_scale": "0.01"},
         {"text": "OK", "image_scale": "1.5"},
         {"text": "OK", "position": "diagonal"},
+        {"text": "OK", "color": "#12345"},
+        {"text": "OK", "color": "#GGGGGG"},
+        {"text": "OK", "color": "purple"},
+        {"text": "OK", "font_name": "ComicSans"},
+        {"text": "OK", "font_name": "Times"},
     ]:
         resp = client.post(
             "/api/v1/image/watermark",
@@ -279,3 +284,91 @@ def test_watermark_image_rejects_bad_logo_and_out_of_range_params(client):
             data=bad_data,
         )
         assert resp.status_code == 400, f"Expected 400 for {bad_data}, got {resp.status_code}"
+
+
+@pytest.mark.parametrize(
+    ("color", "expected_rgb"),
+    [
+        ("#1E3A8A", (30, 58, 138)),
+        ("#0f0", (0, 255, 0)),
+        ("red", (255, 0, 0)),
+    ],
+)
+def test_watermark_image_custom_hex_and_preset_colors(
+    client, color: str, expected_rgb: tuple[int, int, int]
+):
+    base = _make_image_bytes(320, 200, (255, 255, 255))
+    resp = client.post(
+        "/api/v1/image/watermark",
+        files={"file": ("photo.png", base, "image/png")},
+        data={
+            "text": "BRAND",
+            "color": color,
+            "opacity": "1.0",
+            "rotation": "0",
+            "font_size": "72",
+            "position": "center",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    out = Image.open(io.BytesIO(resp.content)).convert("RGB")
+    er, eg, eb = expected_rgb
+    raw = out.tobytes()
+    found = any(
+        abs(raw[i] - er) <= 25 and abs(raw[i + 1] - eg) <= 25 and abs(raw[i + 2] - eb) <= 25
+        for i in range(0, len(raw), 3)
+        if (raw[i], raw[i + 1], raw[i + 2]) != (255, 255, 255)
+    )
+    assert found, f"Expected pixels close to {expected_rgb} for color={color}"
+
+
+@pytest.mark.parametrize(
+    "font_name",
+    [
+        "Helvetica",
+        "Helvetica-Bold",
+        "Helvetica-Oblique",
+        "Helvetica-BoldOblique",
+        "Times-Roman",
+        "Times-Bold",
+        "Times-Italic",
+        "Times-BoldItalic",
+        "Courier",
+        "Courier-Bold",
+        "Courier-Oblique",
+        "Courier-BoldOblique",
+    ],
+)
+def test_watermark_image_all_twelve_fonts_render(client, font_name: str):
+    base = _make_image_bytes(320, 200, (255, 255, 255))
+    resp = client.post(
+        "/api/v1/image/watermark",
+        files={"file": ("photo.png", base, "image/png")},
+        data={
+            "text": "CONFIDENTIAL",
+            "color": "#1E3A8A",
+            "font_name": font_name,
+            "opacity": "0.9",
+            "font_size": "48",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    orig = Image.open(io.BytesIO(base))
+    out = Image.open(io.BytesIO(resp.content))
+    assert out.size == orig.size
+    assert _pixel_diff_count(orig, out) > 30
+
+
+def test_load_watermark_font_falls_back_when_truetype_missing(monkeypatch):
+    from app.tasks import image_tasks
+
+    real_truetype = image_tasks.ImageFont.truetype
+
+    def _fail_system_truetype(font=None, *args, **kwargs):
+        if isinstance(font, str):
+            raise OSError("font not found")
+        return real_truetype(font, *args, **kwargs)
+
+    monkeypatch.setattr(image_tasks.ImageFont, "truetype", _fail_system_truetype)
+    font = image_tasks._load_watermark_font(24, "Times-BoldItalic")
+    assert font is not None

@@ -66,8 +66,52 @@ WATERMARK_COLORS = {
     "black": "#111111",
 }
 
+WATERMARK_FONTS = frozenset(
+    {
+        "Helvetica",
+        "Helvetica-Bold",
+        "Helvetica-Oblique",
+        "Helvetica-BoldOblique",
+        "Times-Roman",
+        "Times-Bold",
+        "Times-Italic",
+        "Times-BoldItalic",
+        "Courier",
+        "Courier-Bold",
+        "Courier-Oblique",
+        "Courier-BoldOblique",
+    }
+)
 
-def _watermark_font_size(text, font_size, width, height, rotation):
+_HEX_COLOR_3_RE = re.compile(r"^#[0-9a-fA-F]{3}$")
+_HEX_COLOR_6_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def resolve_watermark_color(color: str) -> str:
+    """Resolve a preset watermark color name or #RGB/#RRGGBB hex string to #RRGGBB."""
+    cleaned = (color or "").strip()
+    preset = WATERMARK_COLORS.get(cleaned.lower())
+    if preset is not None:
+        return preset
+    if _HEX_COLOR_3_RE.fullmatch(cleaned):
+        return ("#" + "".join(ch * 2 for ch in cleaned[1:])).upper()
+    if _HEX_COLOR_6_RE.fullmatch(cleaned):
+        return cleaned.upper()
+    raise InvalidRequest(
+        "Invalid color. Choose red, green, blue, gray, black, or a #RGB/#RRGGBB hex color."
+    )
+
+
+def validate_watermark_font(font_name: str) -> str:
+    """Validate that a watermark font name is one of the 12 standard PDF Type 1 fonts."""
+    if font_name not in WATERMARK_FONTS:
+        raise InvalidRequest(
+            "Invalid font name. Choose one of: " + ", ".join(sorted(WATERMARK_FONTS)) + "."
+        )
+    return font_name
+
+
+def _watermark_font_size(text, font_size, width, height, rotation, font_name="Helvetica"):
     """Largest size <= ``font_size`` whose rotated text box fits inside the page.
 
     ``drawCentredString`` has no layout of its own: a long mark at 48 pt runs past the
@@ -81,8 +125,8 @@ def _watermark_font_size(text, font_size, width, height, rotation):
 
     angle = math.radians(rotation % 360)
     cos_a, sin_a = abs(math.cos(angle)), abs(math.sin(angle))
-    text_width = stringWidth(text, "Helvetica", font_size)
-    # Helvetica ascender + descender is roughly 1.2 em; the baseline sits at the centre.
+    text_width = stringWidth(text, font_name, font_size)
+    # Standard Type 1 ascender + descender is roughly 1.2 em; the baseline sits at the centre.
     text_height = font_size * 1.2
     box_width = text_width * cos_a + text_height * sin_a
     box_height = text_width * sin_a + text_height * cos_a
@@ -144,6 +188,7 @@ def create_watermark_pdf(
     rotation=45,
     font_size=48,
     *,
+    font_name: str = "Helvetica",
     image_bytes: bytes | None = None,
     image_size: tuple[int, int] | None = None,
     position: str = "center",
@@ -209,10 +254,14 @@ def create_watermark_pdf(
             )
             c.restoreState()
     else:
+        resolved_font = validate_watermark_font(font_name)
+        hex_color = resolve_watermark_color(color)
         fit_w = width / 3.0 if tile else width
         fit_h = height / 3.0 if tile else height
-        effective_size = _watermark_font_size(text, font_size, fit_w, fit_h, rotation)
-        text_width = stringWidth(text, "Helvetica", effective_size) if text else 0.0
+        effective_size = _watermark_font_size(
+            text, font_size, fit_w, fit_h, rotation, font_name=resolved_font
+        )
+        text_width = stringWidth(text, resolved_font, effective_size) if text else 0.0
         text_height = effective_size * 1.2
         box_w = text_width * cos_a + text_height * sin_a
         box_h = text_width * sin_a + text_height * cos_a
@@ -221,14 +270,13 @@ def create_watermark_pdf(
             if tile
             else [_resolve_watermark_coords(position, width, height, box_w, box_h)]
         )
-        hex_color = WATERMARK_COLORS.get(color.lower(), "#808080")
         for cx, cy in centers:
             c.saveState()
             c.translate(cx, cy)
             c.rotate(rotation)
             c.setFillAlpha(opacity)
             c.setFillColor(HexColor(hex_color))
-            c.setFont("Helvetica", effective_size)
+            c.setFont(resolved_font, effective_size)
             c.drawCentredString(0, 0, text)
             c.restoreState()
 
@@ -406,6 +454,7 @@ def watermark_pdf_task(
     pages: str = "all",
     original_filename: str | None = None,
     *,
+    font_name: str = "Helvetica",
     image_path: str | None = None,
     position: str = "center",
     tile: bool = False,
@@ -523,6 +572,7 @@ def watermark_pdf_task(
                         opacity,
                         rotation,
                         font_size,
+                        font_name=font_name,
                         image_bytes=image_bytes,
                         image_size=image_size,
                         position=position,

@@ -140,6 +140,7 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
                 font_size=options["font_size"],
                 pages=options["pages"],
                 original_filename=None,
+                font_name=options.get("font_name", "Helvetica"),
             )
         )
     if tool == "page_numbers":

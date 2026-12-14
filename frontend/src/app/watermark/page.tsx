@@ -81,6 +81,7 @@ interface WatermarkOverlayProps {
   color: string
   fontSize: number
   imageUrl: string | null
+  onImageError?: () => void
   imageScale: number
   opacity: number
   rotation: number
@@ -96,6 +97,7 @@ function WatermarkOverlay({
   color,
   fontSize,
   imageUrl,
+  onImageError,
   imageScale,
   opacity,
   rotation,
@@ -128,6 +130,7 @@ function WatermarkOverlay({
               <img
                 src={imageUrl}
                 alt=""
+                onError={onImageError}
                 className="max-w-[90%] max-h-[90%] object-contain select-none"
                 style={{
                   width: `${Math.round(imageScale * 100)}cqw`,
@@ -178,6 +181,7 @@ function WatermarkOverlay({
           <img
             src={imageUrl}
             alt=""
+            onError={onImageError}
             className="w-full h-auto max-h-full object-contain select-none"
             style={{ opacity }}
           />
@@ -276,6 +280,7 @@ export default function WatermarkPage() {
     color: watermark.color,
     fontSize: watermark.fontSize,
     imageUrl: watermark.imageUrl,
+    onImageError: watermark.handleImagePreviewError,
     imageScale: watermark.imageScale,
     opacity: watermark.opacity,
     rotation: watermark.rotation,
@@ -461,7 +466,7 @@ export default function WatermarkPage() {
                         .slice(0, 8)
                         .join(', ')}${selectedPages.size > 8 ? ', …' : ''}).`
                   : watermark.mode === 'image'
-                    ? 'Upload a PNG, JPG, or WEBP image to preview the watermark here.'
+                    ? 'Upload a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image to preview the watermark here.'
                     : 'Type watermark text to preview the overlay here.'}
               </p>
             </ScrollableRegion>

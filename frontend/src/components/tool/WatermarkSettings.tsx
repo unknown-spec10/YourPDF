@@ -87,6 +87,7 @@ export default function WatermarkSettings({
     imageInputRef,
     handleImageChange,
     handleRemoveImage,
+    handleImagePreviewError,
   } = settings
 
   return (
@@ -168,7 +169,7 @@ export default function WatermarkSettings({
           <input
             ref={imageInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+            accept="image/png,image/jpeg,image/webp,image/heic,image/heif,image/avif,.png,.jpg,.jpeg,.webp,.heic,.heif,.avif"
             onChange={handleImageChange}
             className="hidden"
             aria-label="Upload watermark image"
@@ -181,6 +182,7 @@ export default function WatermarkSettings({
                   <img
                     src={imageUrl}
                     alt={imageFile.name}
+                    onError={handleImagePreviewError}
                     className="max-w-full max-h-full object-contain"
                   />
                 </div>
@@ -211,7 +213,7 @@ export default function WatermarkSettings({
                 </div>
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-foreground">Upload watermark image</p>
-                  <p className="text-[11px] text-muted">PNG, JPG, or WEBP · max 5 MB</p>
+                  <p className="text-[11px] text-muted">PNG, JPG, WEBP, HEIC, HEIF, or AVIF · max 5 MB</p>
                 </div>
               </div>
               <Upload className="h-4 w-4 text-muted shrink-0" aria-hidden="true" />

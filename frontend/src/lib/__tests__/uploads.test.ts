@@ -49,7 +49,7 @@ describe('upload accept maps match the backend', () => {
   })
 
   it('CONVERT_IMAGE_ACCEPT covers the formats the convert route allows', () => {
-    const allowed = tupleExtensions(read('routers/image.py'), '(".jpg", ".jpeg", ".png", ".webp", ".bmp"')
+    const allowed = tupleExtensions(read('routers/image.py'), 'CONVERT_IMAGE_EXTENSIONS = (')
     expect(acceptExtensions(CONVERT_IMAGE_ACCEPT)).toEqual(allowed)
   })
 

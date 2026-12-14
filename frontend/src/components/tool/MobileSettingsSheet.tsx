@@ -1,8 +1,9 @@
 'use client'
 
-import { useCallback, useEffect, useId, useRef } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import type { KeyboardEvent, ReactNode, RefObject } from 'react'
 import { X } from 'lucide-react'
+import { useNativeDialog } from '@/hooks/useNativeDialog'
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -36,50 +37,18 @@ export default function MobileSettingsSheet({
   children,
 }: MobileSettingsSheetProps) {
   const headingId = useId()
-  const dialogRef = useRef<HTMLDialogElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
-  const previousFocusRef = useRef<HTMLElement | null>(null)
 
-  const restoreFocus = useCallback(() => {
-    const returnTarget = returnFocusRef?.current
-    const previous = previousFocusRef.current
-    previousFocusRef.current = null
-
-    if (returnTarget?.isConnected) {
-      returnTarget.focus()
-      return
-    }
-    if (previous?.isConnected) {
-      previous.focus()
-    }
-  }, [returnFocusRef])
-
-  useEffect(() => {
-    const dialog = dialogRef.current
-    if (!dialog) return
-
-    if (open) {
-      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      if (active && active !== document.body && !dialog.contains(active)) {
-        previousFocusRef.current = active
-      }
-      if (!dialog.open) {
-        if (typeof dialog.showModal === 'function') {
-          dialog.showModal()
-        } else {
-          dialog.setAttribute('open', '')
-        }
-      }
-      closeButtonRef.current?.focus()
-    } else if (dialog.open || dialog.hasAttribute('open')) {
-      if (typeof dialog.close === 'function' && dialog.open) {
-        dialog.close()
-      } else {
-        dialog.removeAttribute('open')
-      }
-    }
-  }, [open])
+  const { dialogRef, requestClose, handleCancel, handleKeyDown, handleBackdropClick } =
+    useNativeDialog({
+      open,
+      onClose,
+      initialFocusRef: closeButtonRef,
+      returnFocusRef,
+      focusOrder: 'return-first',
+      stopEscapePropagation: true,
+    })
 
   // Lock background page scroll while the bottom sheet is open.
   useEffect(() => {
@@ -91,33 +60,9 @@ export default function MobileSettingsSheet({
     }
   }, [open])
 
-  useEffect(() => {
-    const dialog = dialogRef.current
-    if (!dialog) return
-    const handleClose = () => {
-      onClose()
-      restoreFocus()
-    }
-    dialog.addEventListener('close', handleClose)
-    return () => dialog.removeEventListener('close', handleClose)
-  }, [onClose, restoreFocus])
-
-  const requestClose = useCallback(() => {
-    const dialog = dialogRef.current
-    if (dialog && dialog.open && typeof dialog.close === 'function') {
-      dialog.close()
-    } else {
-      dialog?.removeAttribute('open')
-      onClose()
-      restoreFocus()
-    }
-  }, [onClose, restoreFocus])
-
   const onKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
     if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      requestClose()
+      handleKeyDown(event)
       return
     }
 
@@ -146,19 +91,14 @@ export default function MobileSettingsSheet({
       aria-modal="true"
       aria-labelledby={headingId}
       onKeyDown={onKeyDown}
-      onCancel={(event) => {
-        event.preventDefault()
-        requestClose()
-      }}
+      onCancel={handleCancel}
       className="fixed inset-0 z-50 m-0 h-dvh w-screen max-h-none max-w-none overflow-hidden border-0 bg-transparent p-0 text-foreground backdrop:bg-transparent"
     >
       {open && (
         <div
           data-testid="mobile-settings-backdrop"
           className="flex h-full w-full flex-col justify-end bg-overlay backdrop-blur-xs"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) requestClose()
-          }}
+          onClick={handleBackdropClick}
         >
           <div
             ref={panelRef}

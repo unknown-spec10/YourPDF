@@ -40,9 +40,12 @@ export const ACCEPTED_IMAGE_TYPES: readonly string[] = [
   'image/png',
   'image/jpeg',
   'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/avif',
 ]
 
-export const ACCEPTED_IMAGE_EXTENSIONS = /\.(png|jpe?g|webp)$/i
+export const ACCEPTED_IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|heic|heif|avif)$/i
 
 export const POSITION_OPTIONS: { value: WatermarkPosition; label: string }[] = [
   { value: 'top-left', label: 'Top Left' },
@@ -68,6 +71,9 @@ export function imageFormatLabel(file: File): string {
   const ext = file.name.split('.').pop()?.toUpperCase()
   if (ext === 'JPG' || ext === 'JPEG') return 'JPEG'
   if (ext === 'WEBP') return 'WEBP'
+  if (ext === 'HEIC') return 'HEIC'
+  if (ext === 'HEIF') return 'HEIF'
+  if (ext === 'AVIF') return 'AVIF'
   return 'PNG'
 }
 
@@ -75,7 +81,7 @@ export function validateWatermarkImage(file: File): string | null {
   const validType =
     ACCEPTED_IMAGE_TYPES.includes(file.type) || ACCEPTED_IMAGE_EXTENSIONS.test(file.name)
   if (!validType) {
-    return 'Please select a PNG, JPG, or WEBP image.'
+    return 'Please select a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image.'
   }
   if (file.size > MAX_WATERMARK_IMAGE_BYTES) {
     return 'Watermark image must be 5 MB or smaller.'

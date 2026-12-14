@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ImageSourcePreview from '../ImageSourcePreview'
 import { IMAGE_PREVIEW_PANE_CLASS } from '../PreviewPane'
@@ -128,5 +128,68 @@ describe('ImageSourcePreview', () => {
     fireEvent.load(img)
 
     expect(onDimensionsLoad).not.toHaveBeenCalled()
+  })
+
+  it('falls back to /api/v1/image/preview when native img decode fails and reports original dimensions', async () => {
+    let urlCounter = 0
+    URL.createObjectURL = vi.fn(() => `blob:mock-${++urlCounter}`)
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'X-Original-Width': '4032',
+        'X-Original-Height': '3024',
+      }),
+      blob: async () => new Blob(['jpeg-bytes'], { type: 'image/jpeg' }),
+    } as unknown as Response)
+
+    const onDimensionsLoad = vi.fn()
+    const heicFile = new File([new Uint8Array([0, 0, 0, 24])], 'IMG_1024.heic', {
+      type: 'image/heic',
+    })
+
+    render(<ImageSourcePreview file={heicFile} onDimensionsLoad={onDimensionsLoad} />)
+
+    const initialImg = await screen.findByAltText('Source image preview')
+    expect(initialImg.getAttribute('src')).toBe('blob:mock-1')
+
+    fireEvent.error(initialImg)
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/api/v1/image/preview')
+
+    const fallbackImg = await screen.findByAltText('Source image preview')
+    await waitFor(() => {
+      expect(fallbackImg.getAttribute('src')).toBe('blob:mock-2')
+    })
+
+    fireEvent.load(fallbackImg)
+    expect(onDimensionsLoad).toHaveBeenCalledWith({ width: 4032, height: 3024 })
+  })
+
+  it('shows a non-broken fallback notice when server preview also fails', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      headers: new Headers(),
+    } as unknown as Response)
+
+    const heicFile = new File([new Uint8Array([1, 2, 3])], 'broken.heic', {
+      type: 'image/heic',
+    })
+
+    render(<ImageSourcePreview file={heicFile} />)
+
+    const initialImg = await screen.findByAltText('Source image preview')
+    fireEvent.error(initialImg)
+
+    expect(
+      await screen.findByText(/Preview unavailable in this browser/i),
+    ).toBeInTheDocument()
+    expect(screen.getByText('HEIC')).toBeInTheDocument()
+    expect(screen.queryByRole('img')).toBeNull()
   })
 })

@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react'
 import type { ChangeEvent, Dispatch, RefObject, SetStateAction } from 'react'
-import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { useImagePreview } from '@/hooks/useImagePreview'
 import {
   validateWatermarkImage,
   type BaseWatermarkArgs,
@@ -39,9 +39,13 @@ export interface UseWatermarkSettingsReturn {
   imageUrl: string | null
   imageInputRef: RefObject<HTMLInputElement | null>
   hasWatermarkContent: boolean
+  /** True when any setting deviates from its default (drives dirty-state guards). */
+  isModified: boolean
   baseArgs: BaseWatermarkArgs
   handleImageChange: (e: ChangeEvent<HTMLInputElement>) => void
   handleRemoveImage: () => void
+  /** Wire to logo `<img onError>` so HEIC/AVIF logos fall back to a server preview. */
+  handleImagePreviewError: () => void
   resetWatermark: () => void
 }
 
@@ -61,10 +65,24 @@ export function useWatermarkSettings({
   const [position, setPosition] = useState<WatermarkPosition>('center')
   const [tile, setTile] = useState<boolean>(false)
 
-  const imageUrl = useObjectUrl(imageFile)
+  // Logo preview goes through useImagePreview so HEIC/HEIF/AVIF logos that the browser
+  // cannot decode natively fall back to the server-rendered preview on <img> error.
+  const logoPreview = useImagePreview(imageFile)
+  const imageUrl = logoPreview.src
   const imageInputRef = useRef<HTMLInputElement>(null)
 
   const hasWatermarkContent = mode === 'image' ? Boolean(imageFile) : Boolean(text.trim())
+
+  const isModified =
+    imageFile !== null ||
+    text !== defaultText ||
+    color !== 'gray' ||
+    opacity !== 0.3 ||
+    rotation !== defaultRotation ||
+    fontSize !== 48 ||
+    imageScale !== 0.25 ||
+    position !== 'center' ||
+    tile
 
   const baseArgs: BaseWatermarkArgs = {
     mode,
@@ -141,9 +159,11 @@ export function useWatermarkSettings({
     imageUrl,
     imageInputRef,
     hasWatermarkContent,
+    isModified,
     baseArgs,
     handleImageChange,
     handleRemoveImage,
+    handleImagePreviewError: logoPreview.handleImageError,
     resetWatermark,
   }
 }

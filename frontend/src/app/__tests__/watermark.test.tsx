@@ -178,7 +178,7 @@ describe('WatermarkPage', () => {
     fireEvent.change(logoInput, {
       target: { files: [new File(['<svg/>'], 'bad.svg', { type: 'image/svg+xml' })] },
     })
-    expect(screen.getByText('Please select a PNG, JPG, or WEBP image.')).toBeInTheDocument()
+    expect(screen.getByText('Please select a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image.')).toBeInTheDocument()
 
     // Reject > 5 MB
     fireEvent.change(logoInput, {

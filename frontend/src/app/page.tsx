@@ -54,18 +54,12 @@ export default function Home() {
 
   const handleSearchSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    setIsSearchOpen(false)
     if (trimmedQuery.length === 0) {
       router.push('/tools')
       return
     }
-    const target = searchResults[activeIndex] ?? searchResults[0]
-    if (target) {
-      setIsSearchOpen(false)
-      router.push(target.href)
-    } else {
-      // Query matched nothing: fall through to the full catalog instead of a dead end.
-      router.push('/tools')
-    }
+    router.push(`/tools?q=${encodeURIComponent(trimmedQuery)}`)
   }
 
   // Results render as a plain link list (not a listbox/combobox): links are Tab-reachable,
@@ -83,7 +77,14 @@ export default function Home() {
       return
     }
     if (!showResults || searchResults.length === 0) return
-    if (event.key === 'ArrowDown') {
+    if (event.key === 'Enter') {
+      const target = searchResults[activeIndex] ?? searchResults[0]
+      if (target) {
+        event.preventDefault()
+        setIsSearchOpen(false)
+        router.push(target.href)
+      }
+    } else if (event.key === 'ArrowDown') {
       event.preventDefault()
       setActiveIndex((prev) => (prev + 1) % searchResults.length)
     } else if (event.key === 'ArrowUp') {
@@ -149,12 +150,12 @@ export default function Home() {
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               )}
-              <Link
-                href="/tools"
-                className="inline-flex shrink-0 items-center justify-center rounded-full bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground transition-colors duration-150 hover:bg-accent-hover sm:text-sm"
+              <button
+                type="submit"
+                className="inline-flex shrink-0 items-center justify-center rounded-full bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground transition-colors duration-150 hover:bg-accent-hover cursor-pointer sm:text-sm"
               >
-                Browse all
-              </Link>
+                {trimmedQuery.length > 0 ? 'Search' : 'Browse all'}
+              </button>
             </div>
           </form>
 

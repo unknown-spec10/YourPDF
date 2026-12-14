@@ -172,4 +172,40 @@ describe('BatchItemRow unlock handoff', () => {
     fireEvent.click(screen.getByRole('link', { name: /Download compressed_locked\.pdf/i }))
     expect(onDownload).toHaveBeenCalledWith('done-1')
   })
+
+  it('renders an inline Retry button on failed rows alongside Unlock PDF and respects retryDisabled', () => {
+    const onRetry = vi.fn()
+    const { rerender } = render(
+      <ul>
+        <BatchItemRow
+          item={baseErrorItem}
+          route="/compress"
+          onRetry={onRetry}
+          onRemove={vi.fn()}
+          onUnlock={vi.fn()}
+        />
+      </ul>,
+    )
+
+    const retryButton = screen.getByRole('button', { name: 'Retry' })
+    expect(retryButton).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: /Unlock PDF/i })).toBeInTheDocument()
+
+    fireEvent.click(retryButton)
+    expect(onRetry).toHaveBeenCalledWith(baseErrorItem.id)
+
+    rerender(
+      <ul>
+        <BatchItemRow
+          item={baseErrorItem}
+          route="/compress"
+          retryDisabled
+          onRetry={onRetry}
+          onRemove={vi.fn()}
+          onUnlock={vi.fn()}
+        />
+      </ul>,
+    )
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
+  })
 })

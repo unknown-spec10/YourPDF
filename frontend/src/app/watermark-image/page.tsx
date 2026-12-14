@@ -63,6 +63,7 @@ interface WatermarkImageOverlayProps {
   color: string
   fontSize: number
   imageUrl: string | null
+  onImageError?: () => void
   imageScale: number
   opacity: number
   rotation: number
@@ -76,6 +77,7 @@ function WatermarkImageOverlay({
   color,
   fontSize,
   imageUrl,
+  onImageError,
   imageScale,
   opacity,
   rotation,
@@ -102,6 +104,7 @@ function WatermarkImageOverlay({
         <img
           src={imageUrl}
           alt=""
+          onError={onImageError}
           className="max-w-[90%] max-h-[90%] object-contain select-none"
           style={{ width: imageWidth, ...stampTransform }}
         />
@@ -142,6 +145,7 @@ function WatermarkImageOverlay({
         <img
           src={imageUrl}
           alt=""
+          onError={onImageError}
           className="h-auto max-h-full object-contain select-none"
           style={{ width: imageWidth, ...stampTransform }}
         />
@@ -189,6 +193,7 @@ export default function WatermarkImagePage() {
   }
 
   const positionLabel = watermark.tile ? 'Mosaic (Tile)' : POSITION_LABEL[watermark.position]
+  const hasUnsavedChanges = Boolean(file) && !job.isDone && watermark.isModified
 
   return (
     <ToolShell
@@ -198,7 +203,7 @@ export default function WatermarkImagePage() {
       accept={IMAGE_ACCEPT}
       dropzoneText="Drop your image file here to watermark"
       dropzoneHint="Add text or a logo image, choose 9-point placement or mosaic tiling, and preview live."
-      replaceAccept=".jpg,.jpeg,.png,.webp"
+      replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif"
       file={file}
       onFileAccepted={setFile}
       supportsBatch
@@ -210,6 +215,7 @@ export default function WatermarkImagePage() {
       }}
       onReset={handleReset}
       onRetry={job.reset}
+      hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={`${positionLabel} · ${Math.round(watermark.opacity * 100)}%`}
       job={job}
       onSubmit={handleSubmit}
@@ -253,6 +259,7 @@ export default function WatermarkImagePage() {
                 color={watermark.color}
                 fontSize={watermark.fontSize}
                 imageUrl={watermark.imageUrl}
+                onImageError={watermark.handleImagePreviewError}
                 imageScale={watermark.imageScale}
                 opacity={watermark.opacity}
                 rotation={watermark.rotation}

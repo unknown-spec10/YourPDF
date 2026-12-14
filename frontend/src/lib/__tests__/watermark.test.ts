@@ -57,7 +57,7 @@ describe('watermark helpers', () => {
 
     it('rejects unsupported file types', () => {
       const svg = new File(['<svg/>'], 'icon.svg', { type: 'image/svg+xml' })
-      expect(validateWatermarkImage(svg)).toBe('Please select a PNG, JPG, or WEBP image.')
+      expect(validateWatermarkImage(svg)).toBe('Please select a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image.')
     })
 
     it('rejects files larger than 5 MB', () => {

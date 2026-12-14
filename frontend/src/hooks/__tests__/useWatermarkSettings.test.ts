@@ -30,6 +30,7 @@ describe('useWatermarkSettings', () => {
     expect(imgHook.current.position).toBe('center')
     expect(imgHook.current.tile).toBe(false)
     expect(imgHook.current.hasWatermarkContent).toBe(true)
+    expect(imgHook.current.isModified).toBe(false)
 
     const { result: pdfHook } = renderHook(() =>
       useWatermarkSettings({ defaultText: '', defaultRotation: 45 }),
@@ -37,6 +38,10 @@ describe('useWatermarkSettings', () => {
     expect(pdfHook.current.text).toBe('')
     expect(pdfHook.current.rotation).toBe(45)
     expect(pdfHook.current.hasWatermarkContent).toBe(false)
+    expect(pdfHook.current.isModified).toBe(false)
+
+    act(() => pdfHook.current.setRotation(46))
+    expect(pdfHook.current.isModified).toBe(true)
   })
 
   it('validates logo uploads, clears errors, removes logo, and resets to defaults', () => {
@@ -57,7 +62,7 @@ describe('useWatermarkSettings', () => {
     const badFile = new File(['<svg/>'], 'bad.svg', { type: 'image/svg+xml' })
     act(() => result.current.handleImageChange(makeFileChangeEvent([badFile])))
     expect(result.current.imageFile).toBeNull()
-    expect(result.current.imageError).toBe('Please select a PNG, JPG, or WEBP image.')
+    expect(result.current.imageError).toBe('Please select a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image.')
 
     // Oversized file sets error
     const hugeFile = new File([new Uint8Array(MAX_WATERMARK_IMAGE_BYTES + 1)], 'big.png', {
@@ -74,6 +79,7 @@ describe('useWatermarkSettings', () => {
     expect(result.current.imageError).toBeNull()
     expect(result.current.imageUrl).toBe('blob:mock-logo-url')
     expect(result.current.hasWatermarkContent).toBe(true)
+    expect(result.current.isModified).toBe(true)
 
     // Remove logo clears file and error
     act(() => result.current.handleRemoveImage())

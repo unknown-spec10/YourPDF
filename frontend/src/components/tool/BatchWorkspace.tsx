@@ -64,6 +64,18 @@ export default function BatchWorkspace({
     customZipStem && customZipStem.key === zipName ? customZipStem.value : defaultZipStem
   const resolvedZipName = buildEditedFileName(currentZipStem, '.zip', defaultZipStem)
 
+  const handleRemoveFile = (id: string) => {
+    const target = batchJob.items.find((item) => item.id === id)
+    if (!target || target.status === 'processing') return
+    if (batchJob.items.length === 1) {
+      // Last item: route through the guarded clear (onClear) instead of deleting the
+      // sole row, so a cancelled confirmation leaves the queue intact.
+      onClear()
+      return
+    }
+    batchJob.removeFile(id)
+  }
+
   return (
     <>
       <BatchToolbar
@@ -154,7 +166,7 @@ export default function BatchWorkspace({
                   undownloadedDoneCount={batchJob.undownloadedDoneCount}
                   onDownload={(id) => batchJob.markDownloaded([id])}
                   onRetry={(id) => void batchJob.retryItem(id)}
-                  onRemove={batchJob.removeFile}
+                  onRemove={handleRemoveFile}
                   onChain={onChainItem}
                   onUnlock={onUnlockItem}
                 />

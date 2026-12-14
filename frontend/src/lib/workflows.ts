@@ -170,7 +170,7 @@ export function makeId(): string {
   return `wf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
 }
 
-export function defaultOptions(tool: WorkflowTool): WorkflowStep['options'] {
+function defaultOptions(tool: WorkflowTool): WorkflowStep['options'] {
   switch (tool) {
     case 'merge':
       return {}

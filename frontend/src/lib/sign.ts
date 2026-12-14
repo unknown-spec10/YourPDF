@@ -12,11 +12,11 @@ export const INK_COLORS = [
 export type InkColorHex = (typeof INK_COLORS)[number]['hex']
 
 export const DEFAULT_INK_COLOR: InkColorHex = '#1E3A8A'
-export const LEGACY_STORAGE_KEY = 'yourpdf.signature'
+const LEGACY_STORAGE_KEY = 'yourpdf.signature'
 export const LIBRARY_STORAGE_KEY = 'yourpdf.signatures.v2'
 export const MAX_SAVED_ASSETS = 10
 export const MAX_PLACEMENTS = 100
-export const MAX_UNIQUE_ASSETS = 10
+const MAX_UNIQUE_ASSETS = 10
 export const MAX_TEXT_LENGTH = 200
 
 export interface SavedAsset {
@@ -44,7 +44,7 @@ export interface SignField {
   assetId?: string
 }
 
-export interface PlacementPayload {
+interface PlacementPayload {
   type: FieldType
   page: number
   cx: number
@@ -64,7 +64,7 @@ export function createId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}`
 }
 
-export function isInkColor(value: unknown): value is InkColorHex {
+function isInkColor(value: unknown): value is InkColorHex {
   return typeof value === 'string' && INK_COLORS.some((c) => c.hex === value)
 }
 
@@ -130,7 +130,7 @@ export function clearLegacySignature(): void {
   }
 }
 
-export function dataURLToBlob(dataUrl: string): Blob {
+function dataURLToBlob(dataUrl: string): Blob {
   const [head, b64] = dataUrl.split(',')
   const mime = /data:(.*?);/.exec(head)?.[1] ?? 'image/png'
   const bin = atob(b64)

@@ -29,7 +29,7 @@ export const PREVIEW_PANE_CLASS = 'max-h-[52vh] lg:max-h-[68vh] overflow-y-auto 
  */
 export const IMAGE_PREVIEW_PANE_CLASS = 'max-h-[52vh] lg:max-h-[68vh] overflow-auto'
 
-export type ScrollableRegionVariant = 'pdf' | 'image' | 'custom'
+type ScrollableRegionVariant = 'pdf' | 'image' | 'custom'
 
 type AccessibleRegionLabel =
   | { 'aria-label': string; 'aria-labelledby'?: string }

@@ -9,7 +9,7 @@ import { formatBytes } from '@/lib/format'
 
 export type ImageRotation = 0 | 90 | 180 | 270
 
-export interface ImageSourcePreviewProps {
+interface ImageSourcePreviewProps {
   file: Blob | null | undefined
   alt?: string
   ariaLabel?: string

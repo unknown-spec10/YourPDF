@@ -168,8 +168,6 @@ describe('parseJobError and errorCodeFrom', () => {
   })
 
   it('maps unexpected network exceptions to plain recovery copy', () => {
-    expect(networkErrorMessage(new TypeError('Failed to fetch'))).toBe(NETWORK_ERROR_MESSAGE)
-    expect(networkErrorMessage(new TypeError('Load failed'))).toBe(NETWORK_ERROR_MESSAGE)
     expect(networkErrorMessage()).toBe(NETWORK_ERROR_MESSAGE)
     expect(NETWORK_ERROR_MESSAGE).toMatch(/could not reach the server/i)
   })

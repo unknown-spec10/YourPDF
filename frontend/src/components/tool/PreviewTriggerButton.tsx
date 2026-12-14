@@ -40,5 +40,3 @@ export function PreviewTriggerButton({
     </button>
   )
 }
-
-export default PreviewTriggerButton

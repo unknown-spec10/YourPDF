@@ -59,7 +59,7 @@ function measureAvailableBox(node: HTMLDivElement): { width: number; height: num
  * fails, and computes rotated bounding boxes via ResizeObserver when `rotation` is
  * provided so 90°/270° landscape images fit without clipping.
  */
-export function ImageSourcePreview({
+export default function ImageSourcePreview({
   file,
   alt = 'Source image preview',
   ariaLabel = 'Source image preview',
@@ -301,5 +301,3 @@ export function ImageSourcePreview({
     </ScrollableRegion>
   )
 }
-
-export default ImageSourcePreview

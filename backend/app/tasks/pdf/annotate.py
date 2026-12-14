@@ -500,14 +500,7 @@ def watermark_pdf_task(
                 # mark 25 pt below centre on A4 and left it in Letter's centre on larger or
                 # landscape pages. Build one overlay per unique displayed size, and un-rotate
                 # it for pages carrying /Rotate (same corner math as sign_pdf_task).
-                rotation_deg = float(out_page.rotation or 0) % 360
-                box = out_page.cropbox if "/CropBox" in out_page else out_page.mediabox
-                x0, y0 = float(box.left), float(box.bottom)
-                page_width, page_height = float(box.width), float(box.height)
-                if rotation_deg % 180 == 90:
-                    disp_w, disp_h = page_height, page_width
-                else:
-                    disp_w, disp_h = page_width, page_height
+                rotation_deg, x0, y0, disp_w, disp_h = _page_display_geometry(out_page)
 
                 size_key = (disp_w, disp_h)
                 overlay_page = overlay_cache.get(size_key)
@@ -536,19 +529,16 @@ def watermark_pdf_task(
                             overlay_cache.popitem(last=False)
                         overlay_cache[size_key] = overlay_page
 
-                if rotation_deg == 0:
-                    out_page.merge_page(overlay_page, over=merge_over)
-                else:
-                    rad = math.radians(rotation_deg)
-                    cos_a = math.cos(rad)
-                    sin_a = math.sin(rad)
-                    corners = ((0, 0), (disp_w, 0), (disp_w, disp_h), (0, disp_h))
-                    xs = [x * cos_a - y * sin_a for x, y in corners]
-                    ys = [x * sin_a + y * cos_a for x, y in corners]
-                    transform = (
-                        Transformation().rotate(rotation_deg).translate(x0 - min(xs), y0 - min(ys))
-                    )
-                    out_page.merge_transformed_page(overlay_page, transform, over=merge_over)
+                _merge_display_overlay(
+                    out_page,
+                    overlay_page,
+                    rotation_deg,
+                    x0,
+                    y0,
+                    disp_w,
+                    disp_h,
+                    over=merge_over,
+                )
 
         with open(output_path, "wb") as f:
             writer.write(f)
@@ -754,6 +744,19 @@ def _load_rgba_png(image_path: str, max_side: int = MAX_SIGN_IMAGE_SIDE) -> tupl
         raise InvalidRequest(status_code=400, detail="Signature image is invalid or unreadable.")
 
 
+def _page_display_geometry(page) -> tuple[float, float, float, float, float]:
+    """Return ``(rotation_deg, x0, y0, disp_w, disp_h)`` for ``page``'s displayed box."""
+    rotation_deg = float(page.rotation or 0) % 360
+    box = page.cropbox if "/CropBox" in page else page.mediabox
+    x0, y0 = float(box.left), float(box.bottom)
+    page_width, page_height = float(box.width), float(box.height)
+    if rotation_deg % 180 == 90:
+        disp_w, disp_h = page_height, page_width
+    else:
+        disp_w, disp_h = page_width, page_height
+    return rotation_deg, x0, y0, disp_w, disp_h
+
+
 def _merge_display_overlay(
     page,
     overlay_page,
@@ -762,10 +765,13 @@ def _merge_display_overlay(
     y0: float,
     disp_w: float,
     disp_h: float,
+    *,
+    over: bool = True,
+    translate_unrotated_origin: bool = False,
 ) -> None:
     """Merge a display-space overlay page onto ``page``, handling non-zero /Rotate."""
-    if rot_norm == 0:
-        page.merge_page(overlay_page)
+    if rot_norm == 0 and (not translate_unrotated_origin or (x0 == 0 and y0 == 0)):
+        page.merge_page(overlay_page, over=over)
         return
     # Un-rotate overlay (DISPLAY -> unrotated) with corner math,
     # same pattern as rotate_pdf_task's arbitrary-angle path.
@@ -779,7 +785,7 @@ def _merge_display_overlay(
     tx = x0 - min(xs)
     ty = y0 - min(ys)
     transform = Transformation().rotate(rot_norm).translate(tx, ty)
-    page.merge_transformed_page(overlay_page, transform)
+    page.merge_transformed_page(overlay_page, transform, over=over)
 
 
 def sign_pdf_task(
@@ -868,19 +874,7 @@ def sign_pdf_task(
                     writer.add_page(page)
                     continue
 
-                existing_rot = float(page.rotation or 0)
-                rot_norm = existing_rot % 360
-
-                box = page.cropbox if "/CropBox" in page else page.mediabox
-                x0, y0 = float(box.left), float(box.bottom)
-                x1, y1 = float(box.right), float(box.top)
-                w = x1 - x0
-                h = y1 - y0
-
-                if rot_norm % 180 == 90:
-                    disp_w, disp_h = h, w
-                else:
-                    disp_w, disp_h = w, h
+                rot_norm, x0, y0, disp_w, disp_h = _page_display_geometry(page)
 
                 overlay_buf = io.BytesIO()
                 c = canvas.Canvas(overlay_buf, pagesize=(disp_w, disp_h))
@@ -1004,20 +998,7 @@ def sign_pdf_task(
             if idx not in target_indices:
                 continue
 
-            existing_rot = float(out_page.rotation or 0)
-            rot_norm = existing_rot % 360
-
-            box = out_page.cropbox if "/CropBox" in out_page else out_page.mediabox
-            x0, y0 = float(box.left), float(box.bottom)
-            x1, y1 = float(box.right), float(box.top)
-            w = x1 - x0
-            h = y1 - y0
-
-            # DISPLAY space (swap for /Rotate 90/270).
-            if rot_norm % 180 == 90:
-                disp_w, disp_h = h, w
-            else:
-                disp_w, disp_h = w, h
+            rot_norm, x0, y0, disp_w, disp_h = _page_display_geometry(out_page)
 
             size_key = (disp_w, disp_h)
             overlay_page = overlay_cache.get(size_key)
@@ -1158,14 +1139,6 @@ def add_page_numbers_task(
         }
         numbered_total = start_number + len(target_indices) - 1
 
-        def _display_size(page) -> tuple[float, float, float]:
-            rotation_deg = float(page.rotation or 0) % 360
-            box = page.cropbox if "/CropBox" in page else page.mediabox
-            page_width, page_height = float(box.width), float(box.height)
-            if rotation_deg % 180 == 90:
-                return rotation_deg, page_height, page_width
-            return rotation_deg, page_width, page_height
-
         # Batched in-memory overlay (#21): one reportlab Canvas over a BytesIO,
         # one overlay page per input page, each sized to that page's DISPLAY
         # size so rotated/cropped pages get their number at the displayed
@@ -1175,7 +1148,7 @@ def add_page_numbers_task(
         overlay_buf = io.BytesIO()
         c = canvas.Canvas(overlay_buf)
         for idx, page in enumerate(reader.pages):
-            _, disp_w, disp_h = _display_size(page)
+            _, _, _, disp_w, disp_h = _page_display_geometry(page)
             c.setPageSize((disp_w, disp_h))
             if idx in number_by_index:
                 effective_position = resolve_page_number_position(position, idx + 1, page_mode)
@@ -1201,23 +1174,18 @@ def add_page_numbers_task(
             out_page = writer.add_page(page)
             if idx not in number_by_index:
                 continue
-            rotation_deg, disp_w, disp_h = _display_size(out_page)
-            box = out_page.cropbox if "/CropBox" in out_page else out_page.mediabox
-            x0, y0 = float(box.left), float(box.bottom)
+            rotation_deg, x0, y0, disp_w, disp_h = _page_display_geometry(out_page)
             overlay_page = num_reader.pages[idx]
-            if rotation_deg == 0 and x0 == 0 and y0 == 0:
-                out_page.merge_page(overlay_page)
-            else:
-                rad = math.radians(rotation_deg)
-                cos_a = math.cos(rad)
-                sin_a = math.sin(rad)
-                corners = ((0, 0), (disp_w, 0), (disp_w, disp_h), (0, disp_h))
-                xs = [x * cos_a - y * sin_a for x, y in corners]
-                ys = [x * sin_a + y * cos_a for x, y in corners]
-                transform = (
-                    Transformation().rotate(rotation_deg).translate(x0 - min(xs), y0 - min(ys))
-                )
-                out_page.merge_transformed_page(overlay_page, transform)
+            _merge_display_overlay(
+                out_page,
+                overlay_page,
+                rotation_deg,
+                x0,
+                y0,
+                disp_w,
+                disp_h,
+                translate_unrotated_origin=True,
+            )
 
         with open(output_path, "wb") as f:
             writer.write(f)

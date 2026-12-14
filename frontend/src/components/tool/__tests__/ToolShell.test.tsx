@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { zipSync } from 'fflate'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -6,7 +7,9 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   pathname: '/compress',
   takeFile: vi.fn(),
+  takeFiles: vi.fn(),
   stashFile: vi.fn(),
+  stashFiles: vi.fn(),
   clearHandoff: vi.fn(),
   failZip: false,
 }))
@@ -18,7 +21,9 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
+  stashFiles: mocks.stashFiles,
   takeFile: mocks.takeFile,
+  takeFiles: mocks.takeFiles,
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -50,7 +55,9 @@ import ToolShell, { ToolShellResetButton } from '../ToolShell'
 beforeEach(() => {
   mocks.pathname = '/compress'
   mocks.takeFile.mockResolvedValue(null)
+  mocks.takeFiles.mockResolvedValue([])
   mocks.stashFile.mockResolvedValue(undefined)
+  mocks.stashFiles.mockResolvedValue(undefined)
   mocks.clearHandoff.mockResolvedValue(undefined)
   mocks.failZip = false
 })
@@ -516,12 +523,90 @@ describe('ToolShell batch post-run actions', () => {
     const continueButtons = screen.getAllByRole('button', { name: /Continue .* with another tool/ })
     fireEvent.click(continueButtons[0])
     fireEvent.click(screen.getByRole('button', { name: 'Protect PDF' }))
+    // Other finished file is undownloaded -> confirm via inline strip
+    fireEvent.click(screen.getByRole('button', { name: 'Continue anyway' }))
 
     const banner = await screen.findByText(
       /Could not prepare this file for the next tool — download it below and open the target tool manually\./i,
     )
     expect(banner.closest('[role="alert"]')).toBeInTheDocument()
     expect(mocks.push).not.toHaveBeenCalled()
+  })
+
+  it('chains all completed batch files via Continue all with without downloading ZIP first', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => pdfResponse('compressed_doc.pdf')))
+
+    renderShell()
+    dropFiles(makeFiles(2))
+    expect(await screen.findByText('doc-1.pdf')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue all with/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+
+    await waitFor(() => expect(mocks.stashFiles).toHaveBeenCalledTimes(1))
+    const [targetRoute, stashedFiles] = mocks.stashFiles.mock.calls[0] as [string, File[]]
+    expect(targetRoute).toBe('/add-page-numbers')
+    expect(stashedFiles).toHaveLength(2)
+    expect(mocks.push).toHaveBeenCalledWith('/add-page-numbers')
+  })
+
+  it('unpacks Split PDF ZIP results in ChainBar and hands off all extracted PDFs', async () => {
+    mocks.pathname = '/split'
+    const archived = zipSync({
+      'part-1.pdf': new Uint8Array([37, 80, 68, 70, 45, 49]),
+      'part-2.pdf': new Uint8Array([37, 80, 68, 70, 45, 50]),
+      'part-3.pdf': new Uint8Array([37, 80, 68, 70, 45, 51]),
+    })
+    const copy = new Uint8Array(archived.byteLength)
+    copy.set(archived)
+    const zipBlob = new Blob([copy], { type: 'application/zip' })
+
+    renderShell({
+      supportsBatch: false,
+      file: new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' }),
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:split-zip',
+        fileName: 'split_report.zip',
+        resultBlob: zipBlob,
+      },
+    })
+
+    expect(await screen.findByText('Continue with all 3 files')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Compress' }))
+
+    await waitFor(() => expect(mocks.stashFiles).toHaveBeenCalledTimes(1))
+    const [targetRoute, stashedFiles] = mocks.stashFiles.mock.calls[0] as [string, File[]]
+    expect(targetRoute).toBe('/compress')
+    expect(stashedFiles.map((f) => f.name)).toEqual(['part-1.pdf', 'part-2.pdf', 'part-3.pdf'])
+    expect(mocks.push).toHaveBeenCalledWith('/compress')
+  })
+
+  it('routes multi-file mount handoff into batch mode on batch-enabled tools and onFilesAccepted on multi-file tools', async () => {
+    const handed = makeFiles(3)
+    mocks.takeFiles.mockResolvedValueOnce(handed)
+
+    renderShell()
+    expect(await screen.findByText('doc-1.pdf')).toBeInTheDocument()
+    expect(screen.getByText('doc-2.pdf')).toBeInTheDocument()
+    expect(screen.getByText('doc-3.pdf')).toBeInTheDocument()
+
+    const onFilesAccepted = vi.fn()
+    mocks.takeFiles.mockResolvedValueOnce(makeFiles(2))
+    renderShell({
+      supportsBatch: false,
+      batch: undefined,
+      file: undefined,
+      files: [],
+      onFilesAccepted,
+    })
+
+    await waitFor(() => expect(onFilesAccepted).toHaveBeenCalledTimes(1))
+    expect(onFilesAccepted.mock.calls[0][0]).toHaveLength(2)
   })
 })
 

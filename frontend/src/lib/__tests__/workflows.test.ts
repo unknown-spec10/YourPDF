@@ -383,5 +383,30 @@ describe('workflow sharing and persistence', () => {
     expect(
       validateSteps([{ ...makeStep('ocr'), options: { language: 'eng', dpi: 600 } }]),
     ).toMatch(/DPI/i)
+    // skip_first mirrors the backend cap (1,000,000) instead of failing only at run time
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { skip_first: 1_000_000 } }]),
+    ).toBeNull()
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { skip_first: 1_000_001 } }]),
+    ).toMatch(/skip first/i)
+    // a JSON bool is not a numeric permissions flag on either layer
+    expect(
+      validateSteps([
+        {
+          ...makeStep('protect'),
+          options: { password: 'pw', permissions_flag: true as unknown as number },
+        },
+      ]),
+    ).toMatch(/permissions/i)
+  })
+
+  it('accepts legacy position-only page_numbers and password-only protect recipes', () => {
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { position: 'top-right' } }]),
+    ).toBeNull()
+    expect(
+      validateSteps([{ ...makeStep('protect'), options: { password: 'legacy-pw' } }]),
+    ).toBeNull()
   })
 })

@@ -3,7 +3,7 @@
 import type { CSSProperties, ReactNode } from 'react'
 import { Image as ImageIcon } from 'lucide-react'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
-import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { useImagePreview } from '@/hooks/useImagePreview'
 
 export interface ImageSourcePreviewProps {
   file: Blob | null | undefined
@@ -21,9 +21,10 @@ const CANONICAL_IMG_CLASS =
 /**
  * Shared source-image preview for single-image tool pages.
  *
- * Owns the object URL lifecycle via `useObjectUrl`, standardizes the scrollable frame
- * container and image height cap across image tools, and renders a consistent loading
- * fallback while the object URL is unavailable.
+ * Owns the object URL lifecycle via `useImagePreview`, falls back to the bounded server preview
+ * endpoint when a browser cannot natively decode HEIC/HEIF, standardizes the scrollable frame
+ * container and image height cap across image tools, and renders a consistent loading or
+ * unavailable fallback without ever showing a broken image icon.
  */
 export function ImageSourcePreview({
   file,
@@ -34,7 +35,13 @@ export function ImageSourcePreview({
   overlay,
   onDimensionsLoad,
 }: ImageSourcePreviewProps) {
-  const imgSrc = useObjectUrl(file)
+  const {
+    src: imgSrc,
+    isFallbackUnavailable,
+    originalDimensions,
+    formatLabel,
+    handleImageError,
+  } = useImagePreview(file)
   const mergedImgClassName = [CANONICAL_IMG_CLASS, imgClassName].filter(Boolean).join(' ')
 
   const imageElement = imgSrc ? (
@@ -44,7 +51,12 @@ export function ImageSourcePreview({
       alt={alt}
       style={imgStyle}
       className={mergedImgClassName}
+      onError={handleImageError}
       onLoad={(e) => {
+        if (originalDimensions) {
+          onDimensionsLoad?.(originalDimensions)
+          return
+        }
         const { naturalWidth, naturalHeight } = e.currentTarget
         if (naturalWidth > 0 && naturalHeight > 0) {
           onDimensionsLoad?.({ width: naturalWidth, height: naturalHeight })
@@ -73,6 +85,16 @@ export function ImageSourcePreview({
         ) : (
           imageElement
         )
+      ) : isFallbackUnavailable ? (
+        <div className="flex flex-col items-center text-center text-xs text-muted p-6 gap-1.5">
+          <ImageIcon className="h-7 w-7 text-muted/50" aria-hidden="true" />
+          <span className="font-mono text-[11px] uppercase tracking-wide text-foreground">
+            {formatLabel}
+          </span>
+          <span>
+            Preview unavailable in this browser — your image will still process normally.
+          </span>
+        </div>
       ) : (
         <div className="flex flex-col items-center text-xs text-muted p-6">
           <ImageIcon className="h-7 w-7 text-muted/40 mb-2" aria-hidden="true" />

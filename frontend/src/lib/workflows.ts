@@ -122,6 +122,7 @@ export const PAGE_NUMBER_MARGIN_MIN = 6
 export const PAGE_NUMBER_MARGIN_MAX = 144
 export const PAGE_NUMBER_START_MIN = 1
 export const PAGE_NUMBER_START_MAX = 1_000_000
+export const PAGE_NUMBER_SKIP_FIRST_MAX = 1_000_000
 export const PAGE_NUMBER_FORMAT_MAX_LENGTH = 80
 
 export const PROTECT_PERMISSION_OPTIONS = [
@@ -302,8 +303,13 @@ export function validateSteps(steps: WorkflowStep[]): string | null {
       if (step.options.skip_first !== undefined) {
         const raw = String(step.options.skip_first).trim()
         const skipFirst = Number(step.options.skip_first)
-        if (!raw || !Number.isInteger(skipFirst) || skipFirst < 0) {
-          return 'Page Numbers skip first must be a whole number of 0 or greater.'
+        if (
+          !raw ||
+          !Number.isInteger(skipFirst) ||
+          skipFirst < 0 ||
+          skipFirst > PAGE_NUMBER_SKIP_FIRST_MAX
+        ) {
+          return `Page Numbers skip first must be a whole number between 0 and ${PAGE_NUMBER_SKIP_FIRST_MAX}.`
         }
       }
       if (step.options.start_number !== undefined) {

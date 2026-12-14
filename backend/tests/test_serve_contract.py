@@ -775,7 +775,7 @@ def test_selective_gzip_skips_binary_streams_without_content_length(filename):
 
 def test_selective_gzip_streams_large_text_without_adding_content_length():
     """Chunked text/plain StreamingResponse compresses without adding Content-Length."""
-    chunks = [f"line {i}: extracted document text payload\n".encode("utf-8") for i in range(40)]
+    chunks = [f"line {i}: extracted document text payload\n".encode() for i in range(40)]
     raw_text = b"".join(chunks)
     assert len(raw_text) > 500
 

@@ -393,6 +393,8 @@ def compress_pdf(
     file: UploadFile = File(...),
     quality: str = Form("medium"),
     target_kb: int | None = Form(None),
+    grayscale: bool = Form(False),
+    linearize: bool = Form(False),
 ):
     validate_pdf_upload(file)
     # quality is validated in both modes: the target path ignores it, but a silently
@@ -415,6 +417,8 @@ def compress_pdf(
         quality,
         original_filename=file.filename,
         target_kb=target_kb,
+        grayscale=grayscale,
+        linearize=linearize,
     )
     sig_headers = signature_headers_for(result.signatures_invalidated)
     # Notice precedence: when the bytes handed back are a rewrite of a signed input, the
@@ -599,12 +603,25 @@ def images_to_pdf(
 
     validate_total_size(files)
 
-    valid_exts = [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"]
+    valid_exts = [
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".bmp",
+        ".tif",
+        ".tiff",
+        ".gif",
+        ".heic",
+        ".heif",
+        ".avif",
+    ]
     for file in files:
         validate_extension(
             file.filename,
             valid_exts,
-            f"File {file.filename} is not a supported image format (PNG, JPG, WebP, BMP, TIFF, or GIF).",
+            f"File {file.filename} is not a supported image format "
+            "(PNG, JPG, WebP, HEIC, HEIF, AVIF, BMP, TIFF, or GIF).",
         )
     for file in files:
         validate_image_content(file)

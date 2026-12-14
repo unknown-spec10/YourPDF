@@ -143,6 +143,26 @@ def test_protect_must_be_final_and_produces_an_encrypted_pdf(client: TestClient)
     assert reader.decrypt("workflow-pass") > 0
 
 
+def test_watermark_tile_string_and_bool_permissions_flag_are_400(client: TestClient):
+    tile = _post(
+        client,
+        _steps({"tool": "watermark", "options": {"text": "X", "tile": "yes"}}),
+        _one(),
+    )
+    assert tile.status_code == 400
+    assert "tile" in tile.json()["detail"]
+
+    flag = _post(
+        client,
+        _steps(
+            {"tool": "protect", "options": {"password": "workflow-pass", "permissions_flag": True}}
+        ),
+        _one(),
+    )
+    assert flag.status_code == 400
+    assert "permissions_flag" in flag.json()["detail"]
+
+
 def test_watermark_and_numbers_reach_the_final_pdf(client: TestClient):
     response = _post(
         client,

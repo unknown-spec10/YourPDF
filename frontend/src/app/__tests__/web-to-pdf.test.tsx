@@ -204,8 +204,21 @@ describe('Markdown/HTML to PDF workspace', () => {
     )
     expect(screen.getByText('report.html')).toBeInTheDocument()
 
-    // Clear button resets editor content and filename
-    fireEvent.click(screen.getByRole('button', { name: 'Clear editor' }))
+    // Clear button opens ConfirmDialog when editor has content; Keep editing preserves work
+    const clearBtn = screen.getByRole('button', { name: 'Clear editor' })
+    clearBtn.focus()
+    fireEvent.click(clearBtn)
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    const keepBtn = screen.getByRole('button', { name: 'Keep editing' })
+    expect(document.activeElement).toBe(keepBtn)
+
+    fireEvent.click(keepBtn)
+    expect((screen.getByLabelText('HTML source') as HTMLTextAreaElement).value).toBe('<h1>Loaded</h1>')
+    expect(document.activeElement).toBe(clearBtn)
+
+    // Confirming clears editor content and filename
+    fireEvent.click(clearBtn)
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and clear' }))
     expect((screen.getByLabelText('HTML source') as HTMLTextAreaElement).value).toBe('')
     expect(screen.getByText('document.html')).toBeInTheDocument()
   })
@@ -334,5 +347,35 @@ describe('Markdown/HTML to PDF workspace', () => {
     expect(academicDoc).toContain('font-style: italic')
     expect(screen.getByTitle('Live preview')).toHaveAttribute('sandbox', '')
     expect(academicDoc).toContain('Content-Security-Policy')
+  })
+
+  it('guards Clear and beforeunload in Markdown mode when non-empty and clears guard after export', async () => {
+    render(<WebToPdfWorkspace mode="markdown" />)
+
+    // Clean state: beforeunload is not prevented
+    const cleanEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(cleanEvent)
+    expect(cleanEvent.defaultPrevented).toBe(false)
+
+    // Typing content activates beforeunload and ConfirmDialog on Clear
+    const textarea = screen.getByLabelText('Markdown source') as HTMLTextAreaElement
+    fireEvent.change(textarea, { target: { value: '# Unsaved draft' } })
+
+    const dirtyEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(dirtyEvent)
+    expect(dirtyEvent.defaultPrevented).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear editor' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(textarea.value).toBe('# Unsaved draft')
+
+    // Exporting clears the beforeunload guard once job.isDone is true
+    fireEvent.click(screen.getByRole('button', { name: 'Export PDF' }))
+    expect(await screen.findByText('PDF ready!')).toBeInTheDocument()
+
+    const doneEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(doneEvent)
+    expect(doneEvent.defaultPrevented).toBe(false)
   })
 })

@@ -24,7 +24,7 @@ const convertImageSubmitter = ({ file, target_format, render_width }: ConvertIma
     ),
   )
 
-type ImageFormat = 'png' | 'jpg' | 'webp' | 'bmp' | 'tiff' | 'svg'
+type ImageFormat = 'png' | 'jpg' | 'webp' | 'avif' | 'bmp' | 'tiff' | 'svg'
 
 export default function ConvertImagePage() {
   const [file, setFile] = useState<File | null>(null)
@@ -68,6 +68,7 @@ export default function ConvertImagePage() {
     { value: 'png', label: 'PNG', desc: 'Lossless compression, preserves transparency. Best for graphics.' },
     { value: 'jpg', label: 'JPG/JPEG', desc: 'Lossy compression. Best for photos and web pages.' },
     { value: 'webp', label: 'WEBP', desc: 'Modern web format. Exceptional compression and quality.' },
+    { value: 'avif', label: 'AVIF', desc: 'Next-gen web format. Smallest file sizes with high visual quality.' },
     { value: 'bmp', label: 'BMP', desc: 'Bitmap image format. Uncompressed raw graphic file.' },
     { value: 'tiff', label: 'TIFF', desc: 'Tagged Image File. High-quality format used in printing/graphics.' },
     { value: 'svg', label: 'SVG', desc: 'Image embedded losslessly inside an SVG wrapper. Editable in vector design tools.' },
@@ -77,11 +78,11 @@ export default function ConvertImagePage() {
     <ToolShell
       icon={<RefreshCw className="h-5 w-5" />}
       title="Convert Image"
-      subtitle="Convert JPG, PNG, WEBP, BMP, TIFF, GIF, or SVG to PNG, JPG, WEBP, BMP, TIFF, or SVG in one click."
+      subtitle="Convert HEIC, HEIF, AVIF, JPG, PNG, WEBP, BMP, TIFF, GIF, or SVG to PNG, JPG, WEBP, AVIF, BMP, TIFF, or SVG in one click."
       accept={CONVERT_IMAGE_ACCEPT}
       dropzoneText="Drop your image file here to convert"
-      dropzoneHint="Pick the output format on the next step. Transparency is preserved for PNG and WEBP."
-      replaceAccept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.gif,.svg"
+      dropzoneHint="Pick the output format on the next step. Transparency is preserved for PNG, WEBP, and AVIF."
+      replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif,.bmp,.tif,.tiff,.gif,.svg"
       file={file}
       onFileAccepted={setFile}
       supportsBatch

@@ -94,7 +94,6 @@ export default function PdfToMarkdownPage() {
 
   const handleReset = () => {
     setFile(null)
-    setPages('all')
     setCopied(false)
     setTab('preview')
     job.reset()

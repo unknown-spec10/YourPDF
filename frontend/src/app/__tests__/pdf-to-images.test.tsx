@@ -105,6 +105,9 @@ describe('PdfToImagesPage', () => {
 
     const submitBtn = await screen.findByRole('button', { name: 'Convert to Images' })
     await waitFor(() => expect(submitBtn).toBeDisabled())
+    // Submit is also disabled while pages are counting; wait for the over-budget
+    // error itself so the count has resolved before switching modes.
+    expect(await screen.findByText(/This PDF has 150 pages/)).toBeInTheDocument()
 
     // Switching to Extract Images mode does not apply the 100-page render cap
     fireEvent.click(screen.getByRole('button', { name: 'Extract Images' }))
@@ -147,6 +150,10 @@ describe('PdfToImagesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'High (90)' }))
 
     const submitButtons = screen.getAllByRole('button', { name: 'Extract Images' })
+    // Submit stays disabled until the page count resolves.
+    await waitFor(() =>
+      expect(submitButtons[submitButtons.length - 1]).not.toBeDisabled(),
+    )
     fireEvent.click(submitButtons[submitButtons.length - 1])
 
     expect(await screen.findByTestId('image-result-gallery')).toBeInTheDocument()
@@ -182,14 +189,14 @@ describe('PdfToImagesPage', () => {
     expect(screen.getByText(/Could not parse/i)).toHaveAttribute('role', 'alert')
     expect(submitBtn).toBeDisabled()
 
-    // Out-of-range page
+    // Out-of-range page (range checks need the resolved page count, so await it)
     fireEvent.change(pagesInput, { target: { value: '1-200' } })
-    expect(screen.getByText(/out of range/i)).toHaveAttribute('role', 'alert')
+    expect(await screen.findByText(/out of range/i)).toHaveAttribute('role', 'alert')
     expect(submitBtn).toBeDisabled()
 
     // Custom range exceeding MAX_RENDER_PAGES (100)
     fireEvent.change(pagesInput, { target: { value: '1-120' } })
-    expect(screen.getByText(/100 or fewer/i)).toHaveAttribute('role', 'alert')
+    expect(await screen.findByText(/100 or fewer/i)).toHaveAttribute('role', 'alert')
     expect(submitBtn).toBeDisabled()
 
     // Open-start range is allowed and within limit

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { Image as ImageIcon, ImageOff } from 'lucide-react'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
-import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { useImagePreview } from '@/hooks/useImagePreview'
 import { formatBytes } from '@/lib/format'
 
 export type ImageRotation = 0 | 90 | 180 | 270
@@ -52,10 +52,12 @@ function measureAvailableBox(node: HTMLDivElement): { width: number; height: num
 /**
  * Shared source-image preview for single-image tool pages.
  *
- * Owns the object URL lifecycle via `useObjectUrl`, standardizes the scrollable frame
- * container and image height cap across image tools, renders a centered fallback card when
- * browser decoding fails (e.g. TIFF), and computes rotated bounding boxes via ResizeObserver
- * when `rotation` is provided so 90°/270° landscape images fit without clipping.
+ * Owns the preview URL lifecycle via `useImagePreview` (native object URL first, bounded
+ * server preview fallback when the browser cannot decode HEIC/HEIF), standardizes the
+ * scrollable frame container and image height cap across image tools, renders a centered
+ * fallback card with file details while recovery is in flight or decoding ultimately
+ * fails, and computes rotated bounding boxes via ResizeObserver when `rotation` is
+ * provided so 90°/270° landscape images fit without clipping.
  */
 export function ImageSourcePreview({
   file,
@@ -67,9 +69,18 @@ export function ImageSourcePreview({
   rotation,
   onDimensionsLoad,
 }: ImageSourcePreviewProps) {
-  const imgSrc = useObjectUrl(file)
+  const {
+    src: imgSrc,
+    isFallbackUnavailable,
+    isServerPreview,
+    originalDimensions,
+    formatLabel,
+    handleImageError,
+  } = useImagePreview(file)
   const containerRef = useRef<HTMLDivElement | null>(null)
-  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  // Keyed on the failed *file*, not the src string: the preview hook nulls/changes
+  // src across the server-fallback lifecycle, which must not hide the error state.
+  const [failedFile, setFailedFile] = useState<Blob | null>(null)
   const [naturalState, setNaturalState] = useState<{
     src: string
     width: number
@@ -77,7 +88,7 @@ export function ImageSourcePreview({
   } | null>(null)
   const [containerBox, setContainerBox] = useState<{ width: number; height: number } | null>(null)
 
-  const hasError = Boolean(imgSrc && failedSrc === imgSrc)
+  const hasError = Boolean(file && failedFile === file && !isServerPreview)
   const naturalDims =
     imgSrc && naturalState && naturalState.src === imgSrc
       ? { width: naturalState.width, height: naturalState.height }
@@ -175,11 +186,16 @@ export function ImageSourcePreview({
           const { naturalWidth, naturalHeight } = e.currentTarget
           if (naturalWidth > 0 && naturalHeight > 0) {
             setNaturalState({ src: imgSrc, width: naturalWidth, height: naturalHeight })
+          }
+          if (originalDimensions) {
+            onDimensionsLoad?.(originalDimensions)
+          } else if (naturalWidth > 0 && naturalHeight > 0) {
             onDimensionsLoad?.({ width: naturalWidth, height: naturalHeight })
           }
         }}
         onError={() => {
-          setFailedSrc(imgSrc)
+          setFailedFile(file ?? null)
+          handleImageError()
         }}
       />
     ) : null
@@ -190,7 +206,20 @@ export function ImageSourcePreview({
   const renderedImage = imageElement ? (
     overlay != null && overlay !== false ? (
       <div className="relative inline-block max-w-full min-w-0">
-        {imageElement}
+        {rotatedMetrics ? (
+          <div
+            data-testid="rotated-image-frame"
+            style={{
+              width: `${rotatedMetrics.boxWidth}px`,
+              height: `${rotatedMetrics.boxHeight}px`,
+            }}
+            className="relative flex shrink-0 items-center justify-center overflow-hidden"
+          >
+            {imageElement}
+          </div>
+        ) : (
+          imageElement
+        )}
         <div
           className="pointer-events-none absolute inset-0 overflow-hidden"
           style={{ containerType: 'inline-size' }}
@@ -240,9 +269,29 @@ export function ImageSourcePreview({
               {[fileName, fileSize].filter(Boolean).join(' · ')}
             </p>
           )}
+          {isFallbackUnavailable && (
+            <>
+              <span className="font-mono text-[11px] uppercase tracking-wide text-foreground">
+                {formatLabel}
+              </span>
+              <p className="text-xs leading-relaxed text-muted">
+                Preview unavailable in this browser — your image will still process normally.
+              </p>
+            </>
+          )}
         </div>
       ) : renderedImage ? (
         renderedImage
+      ) : isFallbackUnavailable ? (
+        <div className="flex flex-col items-center text-center text-xs text-muted p-6 gap-1.5">
+          <ImageIcon className="h-7 w-7 text-muted/50" aria-hidden="true" />
+          <span className="font-mono text-[11px] uppercase tracking-wide text-foreground">
+            {formatLabel}
+          </span>
+          <span>
+            Preview unavailable in this browser — your image will still process normally.
+          </span>
+        </div>
       ) : (
         <div className="flex flex-col items-center text-xs text-muted p-6">
           <ImageIcon className="h-7 w-7 text-muted/40 mb-2" aria-hidden="true" />

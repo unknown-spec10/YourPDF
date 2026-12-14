@@ -81,6 +81,27 @@ describe('ToolsPage category query parameter', () => {
     fireEvent.click(screen.getByRole('tab', { name: /^All\b/i }))
     expect(navigationState.push).toHaveBeenCalledWith('/tools', { scroll: false })
   })
+
+  it('initializes and syncs the search input from the q query parameter', () => {
+    navigationState.search = 'q=workflow'
+    const { rerender } = render(<ToolsPage />)
+
+    const searchInput = screen.getByRole('searchbox', { name: 'Search tools' })
+    expect(searchInput).toHaveValue('workflow')
+    expect(screen.getByRole('link', { name: /Custom Workflows/i })).toHaveAttribute('href', '/workflows')
+
+    // React to URL query change (e.g. navigating from hero search or browser Back)
+    navigationState.search = 'q=url'
+    rerender(<ToolsPage />)
+    expect(searchInput).toHaveValue('url')
+    expect(screen.getByRole('link', { name: /HTML to PDF/i })).toHaveAttribute('href', '/html-to-pdf')
+
+    // Clearing search removes the q query parameter from the URL
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    expect(navigationState.push).toHaveBeenCalledWith('/tools', { scroll: false })
+    rerender(<ToolsPage />)
+    expect(searchInput).toHaveValue('')
+  })
 })
 
 describe('ToolsPage category tabs reflow layout', () => {

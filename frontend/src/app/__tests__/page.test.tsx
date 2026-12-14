@@ -42,7 +42,7 @@ test('filters tools in the hero search bar and navigates on Enter', () => {
     '/compress-image',
   )
 
-  fireEvent.submit(searchInput.closest('form')!)
+  fireEvent.keyDown(searchInput, { key: 'Enter' })
   expect(mockPush).toHaveBeenCalledWith('/compress')
 
   fireEvent.change(searchInput, { target: { value: 'word' } })
@@ -51,6 +51,38 @@ test('filters tools in the hero search bar and navigates on Enter', () => {
       name: /Word to PDF/i,
     }),
   ).toHaveAttribute('href', '/docx-to-pdf')
+})
+
+test('toggles hero button between Browse all and Search and preserves typed query on submit', () => {
+  render(<Home />)
+  const searchInput = screen.getByRole('searchbox', { name: `Search all ${TOOL_COUNT} tools` })
+
+  const browseButton = screen.getByRole('button', { name: 'Browse all' })
+  fireEvent.click(browseButton)
+  expect(mockPush).toHaveBeenCalledWith('/tools')
+
+  mockPush.mockReset()
+  fireEvent.change(searchInput, { target: { value: 'url' } })
+  expect(
+    within(document.getElementById('hero-search-results')!).getByRole('link', {
+      name: /HTML to PDF/i,
+    }),
+  ).toHaveAttribute('href', '/html-to-pdf')
+
+  const searchButton = screen.getByRole('button', { name: 'Search' })
+  fireEvent.click(searchButton)
+  expect(mockPush).toHaveBeenCalledWith('/tools?q=url')
+
+  mockPush.mockReset()
+  fireEvent.change(searchInput, { target: { value: 'workflow' } })
+  expect(
+    within(document.getElementById('hero-search-results')!).getByRole('link', {
+      name: /Custom Workflows/i,
+    }),
+  ).toHaveAttribute('href', '/workflows')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+  expect(mockPush).toHaveBeenCalledWith('/tools?q=workflow')
 })
 
 test('renders catalog-driven suite cards with clickable tool links and suite deep links', () => {

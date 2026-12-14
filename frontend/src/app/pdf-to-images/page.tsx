@@ -142,7 +142,7 @@ export default function PdfToImagesPage() {
       fileMeta={fileMeta}
       job={job}
       onSubmit={handleSubmit}
-      submitDisabled={Boolean(pagesError)}
+      submitDisabled={Boolean(pagesError) || countingPages}
       submitLabel={mode === 'extract' ? 'Extract Images' : 'Convert to Images'}
       dropzoneHint="Convert full pages or extract embedded photos and diagrams, with an in-browser thumbnail gallery."
       busyMessage={

@@ -58,7 +58,7 @@ export default function RotateImagePage() {
       accept={IMAGE_ACCEPT}
       dropzoneText="Drop your image file here to rotate"
       dropzoneHint="Use the rotate buttons to preview the result before applying."
-      replaceAccept=".jpg,.jpeg,.png,.webp"
+      replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif"
       file={file}
       onFileAccepted={setFile}
       supportsBatch

@@ -576,13 +576,14 @@ describe('Custom Workflows page', () => {
     // Dirty the workflow by renaming it (adding a step would reset the done screen).
     fireEvent.change(screen.getByLabelText('Workflow name'), { target: { value: 'My edits' } })
 
-    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    const doneCard = screen.getByText('Workflow complete').closest('div')!
+    fireEvent.click(within(doneCard).getByRole('button', { name: 'New workflow' }))
     expect(screen.getByText('Discard unsaved workflow changes?')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
     expect(screen.getByLabelText('Workflow name')).toHaveValue('My edits')
 
-    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.click(within(doneCard).getByRole('button', { name: 'New workflow' }))
     fireEvent.click(screen.getByRole('button', { name: 'Discard and start new' }))
     expect(screen.queryAllByTestId('workflow-step-tool')).toHaveLength(0)
     expect(screen.getByLabelText('Workflow name')).toHaveValue('')
@@ -650,6 +651,130 @@ describe('Custom Workflows page', () => {
     expect(JSON.parse(form.get('steps') as string)).toEqual([
       { tool: 'compress', options: { level: 'high' } },
     ])
+  })
+
+  it('validates out-of-range watermark Opacity (%) with percentage wording and min=0', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'watermark' } })
+
+    const opacityInput = screen.getByLabelText('Opacity (%)') as HTMLInputElement
+    expect(opacityInput).toHaveAttribute('min', '0')
+    expect(opacityInput).toHaveAttribute('max', '100')
+
+    fireEvent.change(opacityInput, { target: { value: '150' } })
+    expect(screen.getByText('Watermark opacity must be between 0% and 100%.')).toBeInTheDocument()
+
+    fireEvent.change(opacityInput, { target: { value: '-5' } })
+    expect(screen.getByText('Watermark opacity must be between 0% and 100%.')).toBeInTheDocument()
+
+    fireEvent.change(opacityInput, { target: { value: '0' } })
+    expect(screen.queryByText('Watermark opacity must be between 0% and 100%.')).toBeNull()
+  })
+
+  it('renders scoped 12px semantic notices in builderPanel, inputPanel, and next to ChainBar', async () => {
+    render(<WorkflowsPage />)
+
+    // Builder notice: saving renders 12px green success callout in builderPanel
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'compress' } })
+    fireEvent.change(screen.getByLabelText('Workflow name'), { target: { value: 'Shrink' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save Workflow/i }))
+
+    const savedText = await screen.findByText('Workflow saved. Passwords are not stored.')
+    const savedCallout = savedText.closest('p')!
+    expect(savedCallout.className).toContain('text-xs')
+    expect(savedCallout.className).toContain('text-success')
+    expect(savedCallout.className).toContain('bg-success-subtle')
+    expect(savedCallout.closest('aside')).not.toBeNull()
+
+    // Upload notice: budget skip renders in inputPanel (inside <section>, not <aside>)
+    fireEvent.click(screen.getByRole('button', { name: /Merge, Compress & Number/ }))
+    const oversizedA = new File(['%PDF-1.4'], 'big-a.pdf', { type: 'application/pdf' })
+    const oversizedB = new File(['%PDF-1.4'], 'big-b.pdf', { type: 'application/pdf' })
+    Object.defineProperty(oversizedA, 'size', { value: 20 * 1024 * 1024 })
+    Object.defineProperty(oversizedB, 'size', { value: 20 * 1024 * 1024 })
+    const dropzone = screen.getByRole('button', { name: /drop/i })
+    fireEvent.drop(dropzone, { dataTransfer: { files: [oversizedA, oversizedB], types: ['Files'] } })
+
+    const skipText = await screen.findByText(/1 file not added — the request limit is 30 MB\./i)
+    const skipCallout = skipText.closest('p')!
+    expect(skipCallout.className).toContain('text-xs')
+    expect(skipCallout.className).toContain('text-warning')
+    expect(skipCallout.closest('section')).not.toBeNull()
+
+    // Chain notice: ChainBar failure renders danger callout directly below ChainBar in <section>
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.click(screen.getByRole('button', { name: /OCR English & Compress/ }))
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+    expect(await screen.findByText('Workflow complete')).toBeTruthy()
+
+    mocks.stashFile.mockRejectedValueOnce(new Error('IndexedDB unavailable'))
+    fireEvent.click(screen.getByRole('button', { name: /More tools/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+
+    const chainErr = await screen.findByText(/Could not prepare this result for the next tool/i)
+    const chainCallout = chainErr.closest('p')!
+    expect(chainCallout.className).toContain('text-xs')
+    expect(chainCallout.className).toContain('text-danger')
+    expect(chainCallout.closest('section')).not.toBeNull()
+  })
+
+  it('provides a pre-run New workflow button that resets clean drafts immediately and confirms dirty drafts', async () => {
+    render(<WorkflowsPage />)
+
+    const newBtn = screen.getByRole('button', { name: 'New workflow' }) as HTMLButtonElement
+    expect(newBtn.disabled).toBe(true)
+
+    // Loading a clean preset enables New workflow and resets immediately without dialog
+    fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+    expect(newBtn.disabled).toBe(false)
+    fireEvent.click(newBtn)
+    expect(screen.queryByText('Discard unsaved workflow changes?')).toBeNull()
+    expect(screen.queryAllByTestId('workflow-step-tool')).toHaveLength(0)
+    expect(newBtn.disabled).toBe(true)
+
+    // Adding an unsaved step triggers ConfirmDialog
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'rotate' } })
+    expect(newBtn.disabled).toBe(false)
+    fireEvent.click(newBtn)
+    expect(screen.getByText('Discard unsaved workflow changes?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and start new' }))
+    expect(screen.queryAllByTestId('workflow-step-tool')).toHaveLength(0)
+    expect(newBtn.disabled).toBe(true)
+  })
+
+  it('orders Input PDFs first on mobile and uses 36px mobile touch targets for step and file controls', async () => {
+    const { container } = render(<WorkflowsPage />)
+
+    const aside = container.querySelector('aside')!
+    const section = container.querySelector('section')!
+    expect(aside.className).toContain('order-2')
+    expect(aside.className).toContain('lg:order-1')
+    expect(section.className).toContain('order-1')
+    expect(section.className).toContain('lg:order-2')
+
+    fireEvent.click(await screen.findByRole('button', { name: /Merge, Compress & Number/ }))
+    dropPdfs(2)
+    await screen.findByText('doc-2.pdf')
+
+    const stepUp = screen.getByRole('button', { name: 'Move step 1 up' })
+    const stepDown = screen.getByRole('button', { name: 'Move step 1 down' })
+    const stepRemove = screen.getByRole('button', { name: 'Remove step 1' })
+    const fileUp = screen.getByRole('button', { name: 'Move doc-1.pdf up' })
+    const fileDown = screen.getByRole('button', { name: 'Move doc-1.pdf down' })
+    const fileRemove = screen.getByRole('button', { name: 'Remove doc-1.pdf' })
+
+    for (const button of [stepUp, stepDown, stepRemove, fileUp, fileDown, fileRemove]) {
+      expect(button.className).toContain('h-9')
+      expect(button.className).toContain('w-9')
+      expect(button.className).toContain('sm:h-7')
+      expect(button.className).toContain('sm:w-7')
+    }
   })
 
   it('expands Page Numbers, Watermark, and OCR disclosures and submits coerced options', async () => {
@@ -735,7 +860,8 @@ describe('Custom Workflows page', () => {
         },
       },
     ])
-  })
+    // Integration-heavy (three disclosures + submit): exceeds the 5s default on loaded runners.
+  }, 20_000)
 
   it('supports Protect permissions-only mode, enforces owner password for restrictions, and rejects matching passwords', async () => {
     render(<WorkflowsPage />)

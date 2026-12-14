@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
 import {
   ArrowLeftRight,
@@ -122,7 +122,9 @@ export default function OrganizePage() {
   const lastSelectedUidRef = useRef<string | null>(null)
   const dragIndexRef = useRef<number | null>(null)
 
-  useEffect(() => {
+  // Layout effect (not passive) so a shift-click landing right after an items commit
+  // computes its range against the fresh array, not the pre-commit one.
+  useLayoutEffect(() => {
     itemsRef.current = items
   }, [items])
 

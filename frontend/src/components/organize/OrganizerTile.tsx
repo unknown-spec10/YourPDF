@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import {
@@ -18,7 +18,6 @@ import {
   ZoomIn,
 } from 'lucide-react'
 import PdfThumbnailCanvas from '@/components/pdf/PdfThumbnailCanvas'
-import { useMediaQuery } from '@/hooks/useMediaQuery'
 import type { OrganizerItem } from './types'
 
 export interface OrganizerTileProps {
@@ -28,6 +27,7 @@ export interface OrganizerTileProps {
   doc: PDFDocumentProxy | null
   fileIndex: number
   fileLabel: string
+  isMobileTile: boolean
   isSelected: boolean
   isDragging: boolean
   isDragTarget: boolean
@@ -46,13 +46,14 @@ export interface OrganizerTileProps {
   onInsertBlankAfter: (index: number) => void
 }
 
-export default function OrganizerTile({
+function OrganizerTile({
   item,
   index,
   total,
   doc,
   fileIndex,
   fileLabel,
+  isMobileTile,
   isSelected,
   isDragging,
   isDragTarget,
@@ -74,7 +75,6 @@ export default function OrganizerTile({
   const menuContainerRef = useRef<HTMLDivElement>(null)
   const menuTriggerRef = useRef<HTMLButtonElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
-  const isMobileTile = useMediaQuery('(max-width: 767px)') ?? false
   const isBlank = item.kind === 'blank'
   const isSecondaryFile = !isBlank && fileIndex > 0
   const isHighlighted = isDragging || isDragTarget
@@ -469,3 +469,5 @@ export default function OrganizerTile({
     </div>
   )
 }
+
+export default memo(OrganizerTile)

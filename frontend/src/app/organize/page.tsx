@@ -38,6 +38,7 @@ import {
   type SourcePdf,
 } from '@/components/organize/types'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { buildMultiFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { formatBytes, formatPages } from '@/lib/format'
@@ -101,9 +102,9 @@ export default function OrganizePage() {
   const [sources, setSources] = useState<SourcePdf[]>([])
   const [history, setHistory] = useState<HistoryState>(INITIAL_HISTORY)
   const [selectedUids, setSelectedUids] = useState<Set<string>>(() => new Set())
-  const [lastSelectedUid, setLastSelectedUid] = useState<string | null>(null)
   const [dragIndex, setDragIndex] = useState<number | null>(null)
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null)
+  const isMobileTile = useMediaQuery('(max-width: 767px)') ?? false
   const [showRangeBar, setShowRangeBar] = useState(false)
   const [rangeInput, setRangeInput] = useState('')
   const [rangeTargetFileId, setRangeTargetFileId] = useState<string>('')
@@ -116,6 +117,14 @@ export default function OrganizePage() {
   const items = history.present
   const undoStack = history.past
   const redoStack = history.future
+
+  const itemsRef = useRef(items)
+  const lastSelectedUidRef = useRef<string | null>(null)
+  const dragIndexRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    itemsRef.current = items
+  }, [items])
 
   const itemUidSet = useMemo(() => new Set(items.map((item) => item.uid)), [items])
   const activeSelectedUids = useMemo(() => {
@@ -143,7 +152,9 @@ export default function OrganizePage() {
       }
       return changed ? next : prev
     })
-    setLastSelectedUid((prev) => (prev && !itemUidSet.has(prev) ? null : prev))
+    if (lastSelectedUidRef.current && !itemUidSet.has(lastSelectedUidRef.current)) {
+      lastSelectedUidRef.current = null
+    }
   }, [itemUidSet])
 
   const fileCounterRef = useRef(0)
@@ -261,7 +272,8 @@ export default function OrganizePage() {
     setSources([])
     setHistory(INITIAL_HISTORY)
     setSelectedUids(new Set())
-    setLastSelectedUid(null)
+    lastSelectedUidRef.current = null
+    dragIndexRef.current = null
     setDragIndex(null)
     setDragOverIndex(null)
     setShowRangeBar(false)
@@ -289,7 +301,7 @@ export default function OrganizePage() {
       }
     }
     setSelectedUids(new Set())
-    setLastSelectedUid(null)
+    lastSelectedUidRef.current = null
     commitItems(() => baseline)
   }, [sources, docCache, nextUid, commitItems])
 
@@ -317,59 +329,58 @@ export default function OrganizePage() {
     })
   }, [])
 
-  const handleToggleSelect = useCallback(
-    (uid: string, shiftKey: boolean) => {
-      if (shiftKey && lastSelectedUid) {
-        const anchorIndex = items.findIndex((item) => item.uid === lastSelectedUid)
-        const targetIndex = items.findIndex((item) => item.uid === uid)
-        if (anchorIndex !== -1 && targetIndex !== -1) {
-          const start = Math.min(anchorIndex, targetIndex)
-          const end = Math.max(anchorIndex, targetIndex)
-          setSelectedUids((previous) => {
-            const next = new Set(previous)
-            for (let idx = start; idx <= end; idx += 1) {
-              next.add(items[idx].uid)
-            }
-            return next
-          })
-          setLastSelectedUid(uid)
-          return
-        }
+  const handleToggleSelect = useCallback((uid: string, shiftKey: boolean) => {
+    const lastSelectedUid = lastSelectedUidRef.current
+    if (shiftKey && lastSelectedUid) {
+      const currentItems = itemsRef.current
+      const anchorIndex = currentItems.findIndex((item) => item.uid === lastSelectedUid)
+      const targetIndex = currentItems.findIndex((item) => item.uid === uid)
+      if (anchorIndex !== -1 && targetIndex !== -1) {
+        const start = Math.min(anchorIndex, targetIndex)
+        const end = Math.max(anchorIndex, targetIndex)
+        setSelectedUids((previous) => {
+          const next = new Set(previous)
+          for (let idx = start; idx <= end; idx += 1) {
+            next.add(currentItems[idx].uid)
+          }
+          return next
+        })
+        lastSelectedUidRef.current = uid
+        return
       }
-      setSelectedUids((previous) => {
-        const next = new Set(previous)
-        if (next.has(uid)) {
-          next.delete(uid)
-        } else {
-          next.add(uid)
-        }
-        return next
-      })
-      setLastSelectedUid(uid)
-    },
-    [items, lastSelectedUid],
-  )
+    }
+    setSelectedUids((previous) => {
+      const next = new Set(previous)
+      if (next.has(uid)) {
+        next.delete(uid)
+      } else {
+        next.add(uid)
+      }
+      return next
+    })
+    lastSelectedUidRef.current = uid
+  }, [])
 
   const handleSelectAll = useCallback(() => {
     setSelectedUids(new Set(items.map((item) => item.uid)))
-    setLastSelectedUid(items.length > 0 ? items[items.length - 1].uid : null)
+    lastSelectedUidRef.current = items.length > 0 ? items[items.length - 1].uid : null
   }, [items])
 
   const handleClearSelection = useCallback(() => {
     setSelectedUids(new Set())
-    setLastSelectedUid(null)
+    lastSelectedUidRef.current = null
   }, [])
 
   const handleSelectOdd = useCallback(() => {
     const oddUids = items.filter((_, idx) => idx % 2 === 0).map((item) => item.uid)
     setSelectedUids(new Set(oddUids))
-    setLastSelectedUid(oddUids.length > 0 ? oddUids[oddUids.length - 1] : null)
+    lastSelectedUidRef.current = oddUids.length > 0 ? oddUids[oddUids.length - 1] : null
   }, [items])
 
   const handleSelectEven = useCallback(() => {
     const evenUids = items.filter((_, idx) => idx % 2 === 1).map((item) => item.uid)
     setSelectedUids(new Set(evenUids))
-    setLastSelectedUid(evenUids.length > 0 ? evenUids[evenUids.length - 1] : null)
+    lastSelectedUidRef.current = evenUids.length > 0 ? evenUids[evenUids.length - 1] : null
   }, [items])
 
   const handleInvertSelection = useCallback(() => {
@@ -380,7 +391,7 @@ export default function OrganizePage() {
       }
       return next
     })
-    setLastSelectedUid(null)
+    lastSelectedUidRef.current = null
   }, [items])
 
   const handleBulkRotate = useCallback(
@@ -470,7 +481,7 @@ export default function OrganizePage() {
       return next.length === previous.length ? previous : next
     })
     setSelectedUids(new Set())
-    setLastSelectedUid(null)
+    lastSelectedUidRef.current = null
   }, [activeSelectedUids, commitItems])
 
   // Keyboard shortcuts: Undo, Redo, Select all, Delete selected, Clear selection.
@@ -654,6 +665,7 @@ export default function OrganizePage() {
   )
 
   const handleDragStart = useCallback((index: number, event: DragEvent<HTMLElement>) => {
+    dragIndexRef.current = index
     setDragIndex(index)
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('text/plain', String(index))
@@ -668,17 +680,19 @@ export default function OrganizePage() {
   const handleDrop = useCallback(
     (targetIndex: number, event: DragEvent<HTMLElement>) => {
       event.preventDefault()
-      const from = dragIndex ?? Number(event.dataTransfer.getData('text/plain'))
+      const from = dragIndexRef.current ?? Number(event.dataTransfer.getData('text/plain'))
       if (Number.isInteger(from) && from !== targetIndex) {
         handleMove(from, targetIndex)
       }
+      dragIndexRef.current = null
       setDragIndex(null)
       setDragOverIndex(null)
     },
-    [dragIndex, handleMove],
+    [handleMove],
   )
 
   const handleDragEnd = useCallback(() => {
+    dragIndexRef.current = null
     setDragIndex(null)
     setDragOverIndex(null)
   }, [])
@@ -1181,6 +1195,7 @@ export default function OrganizePage() {
                     doc={doc}
                     fileIndex={fileIndex}
                     fileLabel={source?.label ?? 'Document'}
+                    isMobileTile={isMobileTile}
                     isSelected={activeSelectedUids.has(item.uid)}
                     isDragging={dragIndex === index}
                     isDragTarget={dragOverIndex === index && dragIndex !== index}

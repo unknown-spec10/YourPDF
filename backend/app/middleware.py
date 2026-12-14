@@ -339,10 +339,14 @@ class ApiKeyAuthMiddleware:
 _BUSY_BODY = b'{"detail":"Server is busy processing another document. Please retry shortly."}'
 _PAYLOAD_TOO_LARGE_BODY = b'{"detail":"Request body exceeds the maximum upload size."}'
 _UPLOAD_TIMEOUT_BODY = b'{"detail":"Upload timed out while receiving request body."}'
-_HEAVY_STAGING_HEADROOM_MB = 2
-_DEFAULT_HEAVY_UPLOAD_CHUNK_TIMEOUT_SEC = 30.0
-_DEFAULT_HEAVY_UPLOAD_TOTAL_TIMEOUT_SEC = 120.0
-_DEFAULT_HEAVY_SPOOL_MAX_SIZE = 1024 * 1024
+_STAGING_HEADROOM_MB = 2
+_HEAVY_STAGING_HEADROOM_MB = _STAGING_HEADROOM_MB
+_DEFAULT_UPLOAD_CHUNK_TIMEOUT_SEC = 30.0
+_DEFAULT_UPLOAD_TOTAL_TIMEOUT_SEC = 120.0
+_DEFAULT_SPOOL_MAX_SIZE = 1024 * 1024
+_DEFAULT_HEAVY_UPLOAD_CHUNK_TIMEOUT_SEC = _DEFAULT_UPLOAD_CHUNK_TIMEOUT_SEC
+_DEFAULT_HEAVY_UPLOAD_TOTAL_TIMEOUT_SEC = _DEFAULT_UPLOAD_TOTAL_TIMEOUT_SEC
+_DEFAULT_HEAVY_SPOOL_MAX_SIZE = _DEFAULT_SPOOL_MAX_SIZE
 _SPOOL_WRITE_BUFFER_SIZE = 256 * 1024
 _REPLAY_CHUNK_SIZE = 256 * 1024
 
@@ -529,7 +533,7 @@ async def _send_upload_timeout_response(send: Send) -> None:
     await send({"type": "http.response.body", "body": _UPLOAD_TIMEOUT_BODY, "more_body": False})
 
 
-def _should_stage_heavy_body(scope: Scope) -> bool:
+def _should_stage_body(scope: Scope) -> bool:
     """Return True when the HTTP request may carry a body worth staging before compute admission.
 
     Per RFC 9112 §6.3, HTTP/1.1 requests only carry a message body when ``Transfer-Encoding`` or
@@ -546,6 +550,9 @@ def _should_stage_heavy_body(scope: Scope) -> bool:
             return True
     http_version = str(scope.get("http_version") or "1.1")
     return http_version.startswith(("2", "3"))
+
+
+_should_stage_heavy_body = _should_stage_body
 
 
 class _AdmissionGate:
@@ -683,20 +690,20 @@ class ApiConcurrencyMiddleware:
     - **Two-lane isolation**: heavy subprocess/worker routes stay serialized (default 1 active,
       2 queued, 60 s timeout) while lightweight in-process routes utilize both vCPUs (default
       2 active, 4 queued, 15 s timeout). Unclassified ``POST /api/*`` routes default to heavy.
-    - **Bounded heavy upload staging**: admitted ``LANE_HEAVY`` requests (capped at
-      ``max_concurrent_heavy + max_queued_heavy`` before reading any bytes) stage their request
-      body into an ``_AsyncSpoolBuffer`` (in-memory up to ``heavy_spool_max_size``, rolling over
-      to an anonymous ``TemporaryFile`` in ``ensure_tmp_dir()`` on AnyIO worker threads) before
-      acquiring the heavy compute slot, so slow uploads never stall fast heavy jobs and disk I/O
-      never stalls the asyncio event loop. Excess heavy requests fail fast
-      with HTTP ``503`` without reading ``receive()``; oversized or stalled uploads fail with
-      ``413`` / ``408`` and release their staged file immediately. The staged file is closed at
-      ``replay_receive`` EOF before heavy worker subprocesses start. Staging is bounded by both a
-      per-chunk timeout and an overall deadline, so a trickling client cannot hold an ingress
-      slot indefinitely. On Cloud Run ``ensure_tmp_dir()`` is tmpfs (RAM): worst case is
-      ``max_heavy_ingress`` staged bodies (32 MiB ceiling each at defaults, mostly on disk backed
-      by page cache after the 1 MiB in-RAM spool rollover) plus one duplicate while the active
-      job's handler consumes its replay — sized to fit the instance memory alongside one worker.
+    - **Bounded upload staging across both lanes**: admitted ``LANE_HEAVY`` and ``LANE_LIGHT``
+      requests (capped at ``max_concurrent_<lane> + max_queued_<lane>`` before reading any bytes)
+      stage their request body into an ``_AsyncSpoolBuffer`` (in-memory up to
+      ``<lane>_spool_max_size``, rolling over to an anonymous ``TemporaryFile`` in
+      ``ensure_tmp_dir()`` on AnyIO worker threads) before acquiring their lane compute slot, so
+      slow uploads never stall fast jobs and disk I/O never stalls the asyncio event loop. Excess
+      requests fail fast per lane with HTTP ``503`` without reading ``receive()``; oversized or
+      stalled uploads fail with ``413`` / ``408`` and release their staged file and ingress slot
+      immediately. The staged file is closed at ``replay_receive`` EOF before handlers start
+      processing. Staging is bounded by both a per-chunk timeout and an overall deadline, so a
+      trickling client cannot hold an ingress slot indefinitely. On Cloud Run ``ensure_tmp_dir()``
+      is tmpfs (RAM): worst case is ``max_heavy_ingress + max_light_ingress`` staged bodies
+      (32 MiB ceiling each at defaults, rolling over after 1 MiB in-RAM) and spools are closed
+      immediately on rejection or replay EOF.
     - **Early slot release on streaming start**: a request's lane slot is released once when
       ``guarded_send`` observes ``http.response.start`` (after compute completes), so slow
       client downloads do not pin compute slots. ``finally`` remains an idempotent fallback.
@@ -727,7 +734,11 @@ class ApiConcurrencyMiddleware:
         heavy_upload_chunk_timeout_sec: float | None = None,
         heavy_upload_total_timeout_sec: float | None = None,
         heavy_max_body_bytes: int | None = None,
-        heavy_spool_max_size: int = _DEFAULT_HEAVY_SPOOL_MAX_SIZE,
+        heavy_spool_max_size: int = _DEFAULT_SPOOL_MAX_SIZE,
+        light_upload_chunk_timeout_sec: float | None = None,
+        light_upload_total_timeout_sec: float | None = None,
+        light_max_body_bytes: int | None = None,
+        light_spool_max_size: int = _DEFAULT_SPOOL_MAX_SIZE,
     ) -> None:
         self.app = app
         heavy_limit = (
@@ -776,7 +787,7 @@ class ApiConcurrencyMiddleware:
         self.heavy_upload_chunk_timeout_sec = max(
             0.001,
             float(
-                _DEFAULT_HEAVY_UPLOAD_CHUNK_TIMEOUT_SEC
+                _DEFAULT_UPLOAD_CHUNK_TIMEOUT_SEC
                 if heavy_upload_chunk_timeout_sec is None
                 else heavy_upload_chunk_timeout_sec
             ),
@@ -784,7 +795,7 @@ class ApiConcurrencyMiddleware:
         self.heavy_upload_total_timeout_sec = max(
             0.001,
             float(
-                _DEFAULT_HEAVY_UPLOAD_TOTAL_TIMEOUT_SEC
+                _DEFAULT_UPLOAD_TOTAL_TIMEOUT_SEC
                 if heavy_upload_total_timeout_sec is None
                 else heavy_upload_total_timeout_sec
             ),
@@ -793,6 +804,26 @@ class ApiConcurrencyMiddleware:
             None if heavy_max_body_bytes is None else max(0, int(heavy_max_body_bytes))
         )
         self.heavy_spool_max_size = max(0, int(heavy_spool_max_size))
+        self.light_upload_chunk_timeout_sec = max(
+            0.001,
+            float(
+                _DEFAULT_UPLOAD_CHUNK_TIMEOUT_SEC
+                if light_upload_chunk_timeout_sec is None
+                else light_upload_chunk_timeout_sec
+            ),
+        )
+        self.light_upload_total_timeout_sec = max(
+            0.001,
+            float(
+                _DEFAULT_UPLOAD_TOTAL_TIMEOUT_SEC
+                if light_upload_total_timeout_sec is None
+                else light_upload_total_timeout_sec
+            ),
+        )
+        self.light_max_body_bytes = (
+            None if light_max_body_bytes is None else max(0, int(light_max_body_bytes))
+        )
+        self.light_spool_max_size = max(0, int(light_spool_max_size))
 
         # Legacy attribute aliases pointing to the heavy lane.
         self.max_concurrent = self.max_concurrent_heavy
@@ -803,18 +834,42 @@ class ApiConcurrencyMiddleware:
         self._heavy_gate: _AdmissionGate | None = None
         self._light_gate: _AdmissionGate | None = None
         self._heavy_ingress: int = 0
+        self._light_ingress: int = 0
 
     @property
     def max_heavy_ingress(self) -> int:
         return self.max_concurrent_heavy + self.max_queued_heavy
 
-    def _effective_heavy_max_body_bytes(self) -> int:
-        if self.heavy_max_body_bytes is not None:
-            return self.heavy_max_body_bytes
+    @property
+    def max_light_ingress(self) -> int:
+        return self.max_concurrent_light + self.max_queued_light
+
+    def _effective_max_body_bytes(self, lane: ApiLane = LANE_HEAVY) -> int:
+        # Note: max_total_upload_mb=0 (local experiments only) returns 0 = unbounded
+        # staging in both lanes; production sets 30, bounding each staged body to 32 MiB.
+        override = self.light_max_body_bytes if lane == LANE_LIGHT else self.heavy_max_body_bytes
+        if override is not None:
+            return override
         limit_mb = int(settings.max_total_upload_mb)
         if limit_mb <= 0:
             return 0
-        return (limit_mb + _HEAVY_STAGING_HEADROOM_MB) * 1024 * 1024
+        return (limit_mb + _STAGING_HEADROOM_MB) * 1024 * 1024
+
+    def _staging_params(self, lane: ApiLane) -> tuple[int, float, float, int]:
+        max_bytes = self._effective_max_body_bytes(lane)
+        if lane == LANE_LIGHT:
+            return (
+                max_bytes,
+                self.light_upload_chunk_timeout_sec,
+                self.light_upload_total_timeout_sec,
+                self.light_spool_max_size,
+            )
+        return (
+            max_bytes,
+            self.heavy_upload_chunk_timeout_sec,
+            self.heavy_upload_total_timeout_sec,
+            self.heavy_spool_max_size,
+        )
 
     def _get_gate(self, lane: ApiLane) -> tuple[asyncio.AbstractEventLoop, _AdmissionGate, float]:
         loop = asyncio.get_running_loop()
@@ -823,22 +878,24 @@ class ApiConcurrencyMiddleware:
             self._heavy_gate = _AdmissionGate(self.max_concurrent_heavy, self.max_queued_heavy)
             self._light_gate = _AdmissionGate(self.max_concurrent_light, self.max_queued_light)
             self._heavy_ingress = 0
+            self._light_ingress = 0
         if lane == LANE_LIGHT:
             return loop, self._light_gate, self.light_acquire_timeout_sec
         return loop, self._heavy_gate, self.heavy_acquire_timeout_sec
 
-    async def _stage_heavy_body(
+    async def _stage_body(
         self,
         scope: Scope,
         receive: Receive,
+        lane: ApiLane = LANE_HEAVY,
         background_tasks: set[asyncio.Task[None]] | None = None,
     ) -> tuple[_AsyncSpoolBuffer | None, int, str | None]:
-        """Read a ``LANE_HEAVY`` request body into an ``_AsyncSpoolBuffer`` before compute gating.
+        """Read a request body into an ``_AsyncSpoolBuffer`` before lane compute gating.
 
         Returns ``(spool, total_bytes, error_reason)`` where ``error_reason`` is one of
         ``None``, ``"payload_too_large"``, ``"upload_timeout"``, or ``"client_disconnect"``.
         """
-        max_bytes = self._effective_heavy_max_body_bytes()
+        max_bytes, chunk_timeout_sec, total_timeout_sec, spool_max_size = self._staging_params(lane)
         if max_bytes > 0 and _header(scope, b"transfer-encoding") is None:
             raw_cl = _header(scope, b"content-length")
             if raw_cl is not None:
@@ -848,9 +905,9 @@ class ApiConcurrencyMiddleware:
                 except ValueError:
                     pass
 
-        spool = _AsyncSpoolBuffer(max_memory_bytes=self.heavy_spool_max_size)
+        spool = _AsyncSpoolBuffer(max_memory_bytes=spool_max_size)
         total_bytes = 0
-        deadline = asyncio.get_running_loop().time() + self.heavy_upload_total_timeout_sec
+        deadline = asyncio.get_running_loop().time() + total_timeout_sec
         try:
             while True:
                 remaining = deadline - asyncio.get_running_loop().time()
@@ -860,7 +917,7 @@ class ApiConcurrencyMiddleware:
                 try:
                     message = await asyncio.wait_for(
                         receive(),
-                        timeout=min(self.heavy_upload_chunk_timeout_sec, remaining),
+                        timeout=min(chunk_timeout_sec, remaining),
                     )
                 except TimeoutError:
                     await spool.aclose(background_tasks)
@@ -914,7 +971,10 @@ class ApiConcurrencyMiddleware:
             nonlocal ingress_released
             if ingress_acquired and not ingress_released:
                 ingress_released = True
-                self._heavy_ingress = max(0, self._heavy_ingress - 1)
+                if lane == LANE_LIGHT:
+                    self._light_ingress = max(0, self._light_ingress - 1)
+                else:
+                    self._heavy_ingress = max(0, self._heavy_ingress - 1)
 
         spool_closed = False
 
@@ -925,44 +985,55 @@ class ApiConcurrencyMiddleware:
                 with contextlib.suppress(Exception):
                     await spool.aclose(gate.background_tasks)
 
-        if lane == LANE_HEAVY:
-            if self._heavy_ingress >= self.max_heavy_ingress:
-                concurrency_log.warning(
-                    "api_concurrency_rejected lane=%s reason=%s path=%s active=%d queued=%d retry_after=%ds",
-                    lane,
-                    "queue_full",
-                    path,
-                    gate.active,
-                    len(gate.waiters),
-                    self.retry_after_sec,
-                )
-                await _send_busy_response(send, self.retry_after_sec)
-                return
+        current_ingress = self._light_ingress if lane == LANE_LIGHT else self._heavy_ingress
+        max_ingress = self.max_light_ingress if lane == LANE_LIGHT else self.max_heavy_ingress
+        if current_ingress >= max_ingress:
+            concurrency_log.warning(
+                "api_concurrency_rejected lane=%s reason=%s path=%s active=%d queued=%d retry_after=%ds",
+                lane,
+                "queue_full",
+                path,
+                gate.active,
+                len(gate.waiters),
+                self.retry_after_sec,
+            )
+            await _send_busy_response(send, self.retry_after_sec)
+            return
+        if lane == LANE_LIGHT:
+            self._light_ingress += 1
+        else:
             self._heavy_ingress += 1
-            ingress_acquired = True
+        ingress_acquired = True
 
         handoff_to_inner = False
         try:
-            if lane == LANE_HEAVY and _should_stage_heavy_body(scope):
-                spool, staged_bytes, stage_error = await self._stage_heavy_body(
-                    scope, receive, gate.background_tasks
+            if _should_stage_body(scope):
+                spool, staged_bytes, stage_error = await self._stage_body(
+                    scope, receive, lane, gate.background_tasks
                 )
                 if stage_error is not None:
                     await close_spool_once()
                     release_ingress_once()
                     if stage_error == "payload_too_large":
                         concurrency_log.warning(
-                            "api_heavy_upload_rejected reason=payload_too_large path=%s bytes=%d",
+                            "api_upload_rejected lane=%s reason=payload_too_large path=%s bytes=%d",
+                            lane,
                             path,
                             staged_bytes,
                         )
                         await _send_payload_too_large_response(send)
                     elif stage_error == "upload_timeout":
+                        chunk_timeout_sec = (
+                            self.light_upload_chunk_timeout_sec
+                            if lane == LANE_LIGHT
+                            else self.heavy_upload_chunk_timeout_sec
+                        )
                         concurrency_log.warning(
-                            "api_heavy_upload_rejected reason=upload_timeout path=%s bytes=%d timeout=%.2fs",
+                            "api_upload_rejected lane=%s reason=upload_timeout path=%s bytes=%d timeout=%.2fs",
+                            lane,
                             path,
                             staged_bytes,
-                            self.heavy_upload_chunk_timeout_sec,
+                            chunk_timeout_sec,
                         )
                         await _send_upload_timeout_response(send)
                     return

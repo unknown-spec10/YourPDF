@@ -4,7 +4,7 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from app.errors import InvalidRequest
 from app.http_io import file_response
-from app.limits import validate_total_size
+from app.limits import MAX_GATE_DECODE_PIXELS, validate_total_size
 from app.notices import headers as notice_headers
 from app.tasks import (
     compress_image_task,
@@ -290,7 +290,14 @@ def preview_image(file: UploadFile = File(...)):
         ),
         "Only PNG, JPG, JPEG, WEBP, HEIC, HEIF, AVIF, BMP, TIFF, and GIF image files are supported.",
     )
-    validate_image_content(file, max_dimension=MAX_COMPRESS_IMAGE_DIMENSION)
+    # Preview is ambient (fired by the frontend on page load) and runs in the light lane, so
+    # its decode budget is capped by total pixels, not just per-side: a solid-color
+    # 12000x12000 HEIC is a few MB on the wire but ~576 MB decoded.
+    validate_image_content(
+        file,
+        max_dimension=MAX_COMPRESS_IMAGE_DIMENSION,
+        max_pixels=MAX_GATE_DECODE_PIXELS,
+    )
     _, relative_path = save_uploaded_image(file, "preview")
     result = preview_image_task(relative_path, original_filename=file.filename)
     return file_response(

@@ -10,7 +10,7 @@ from PIL import Image
 from pypdf import PdfReader
 
 from app.image_formats import register_image_formats
-from app.limits import MAX_COMPRESS_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION
+from app.limits import MAX_COMPRESS_IMAGE_DIMENSION, MAX_GATE_DECODE_PIXELS, MAX_IMAGE_DIMENSION
 from app.main import app
 
 register_image_formats()
@@ -170,6 +170,7 @@ class TestHeicHeifAvifEndpoints:
         assert resp.headers["x-original-width"] == "90"
         assert resp.headers["x-original-height"] == "60"
         assert resp.headers["content-type"].startswith(("image/jpeg", "image/png"))
+        assert "preview_photo" in resp.headers["content-disposition"]
         with Image.open(io.BytesIO(resp.content)) as out:
             assert out.size == (90, 60)
 
@@ -283,3 +284,34 @@ def test_oversized_dimensions_rejected_before_full_decode(monkeypatch: pytest.Mo
     assert resp_compress.status_code == 400
     assert str(MAX_COMPRESS_IMAGE_DIMENSION) in resp_compress.json()["detail"]
     assert fake_compress.load_called is False
+
+
+def test_preview_rejects_high_pixel_count_before_decode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preview is ambient + light-lane: a 12000x12000 solid image passes the per-side cap
+    but must be refused by total pixels before any full decode."""
+
+    class _FakeHugeImage:
+        def __init__(self, width: int, height: int) -> None:
+            self.size = (width, height)
+            self.load_called = False
+
+        def load(self) -> None:
+            self.load_called = True
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    fake = _FakeHugeImage(MAX_COMPRESS_IMAGE_DIMENSION, MAX_COMPRESS_IMAGE_DIMENSION)
+    assert fake.size[0] * fake.size[1] > MAX_GATE_DECODE_PIXELS
+    monkeypatch.setattr("app.validation.Image.open", lambda *_a, **_kw: fake)
+
+    resp = client.post(
+        "/api/v1/image/preview",
+        files={"file": ("huge.heic", b"fake-header", "image/heic")},
+    )
+    assert resp.status_code == 400
+    assert "megapixels" in resp.json()["detail"]
+    assert fake.load_called is False

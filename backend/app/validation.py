@@ -172,6 +172,7 @@ def validate_image_content(
     *,
     allow_svg: bool = False,
     max_dimension: int = MAX_IMAGE_DIMENSION,
+    max_pixels: int | None = None,
 ) -> None:
     """Decode the upload once at the gate so a bad image cannot reach a task as a 500.
 
@@ -211,6 +212,10 @@ def validate_image_content(
             if width > max_dimension or height > max_dimension:
                 raise InvalidRequest(
                     f"Image dimensions must be at most {max_dimension} pixels on each side."
+                )
+            if max_pixels is not None and width * height > max_pixels:
+                raise InvalidRequest(
+                    f"Image must be at most {max_pixels // 1_000_000} megapixels for this operation."
                 )
             if width * height <= MAX_GATE_DECODE_PIXELS:
                 image.load()

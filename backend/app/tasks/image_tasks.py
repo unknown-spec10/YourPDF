@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from app.errors import DomainError, InvalidRequest
 from app.image_formats import register_image_formats
-from app.limits import MAX_IMAGE_DIMENSION
+from app.limits import MAX_GATE_DECODE_PIXELS, MAX_IMAGE_DIMENSION
 from app.notices import IMAGE_ALREADY_OPTIMIZED, IMAGE_ALREADY_SMALLER
 from app.tasks.artifacts import ArtifactResultMixin
 from app.tasks.common import (
@@ -997,6 +997,11 @@ def preview_image_task(
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
             raw_w, raw_h = img.size
+            if raw_w * raw_h > MAX_GATE_DECODE_PIXELS:
+                raise InvalidRequest(
+                    f"Image must be at most {MAX_GATE_DECODE_PIXELS // 1_000_000} "
+                    "megapixels for a preview."
+                )
             exif_orient = img.getexif().get(274)
             if exif_orient in (5, 6, 7, 8):
                 orig_w, orig_h = raw_h, raw_w
@@ -1029,6 +1034,8 @@ def preview_image_task(
                 cleanup_paths=(output_path,),
             ),
         )
+    except InvalidRequest:
+        raise
     except Exception as e:
         logger.error("Image preview generation failed: %s", e)
         if output_path is None or not os.path.exists(output_path):

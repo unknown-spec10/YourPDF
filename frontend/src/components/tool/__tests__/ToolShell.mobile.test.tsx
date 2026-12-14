@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -214,5 +214,126 @@ describe('ToolShell preview-first mobile workspace', () => {
     // File bar is omitted when hideFileBar is true
     expect(screen.queryByText('sample.pdf')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Layout' })).toBeInTheDocument()
+  })
+
+  it('supports controlled mobileSettingsOpen and onMobileSettingsOpenChange', () => {
+    stubMobileViewport(true)
+    const file = new File(['%PDF-1.4'], 'sample.pdf', { type: 'application/pdf' })
+    const onOpenChange = vi.fn()
+
+    const renderShell = (open: boolean) => (
+      <ToolShell
+        icon={<span />}
+        title="Sign PDF"
+        subtitle="Sign your document"
+        file={file}
+        mobileSettingsLabel="Signatures"
+        mobileSettingsOpen={open}
+        onMobileSettingsOpenChange={onOpenChange}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Sign PDF"
+        settings={<div>Controlled signature studio</div>}
+        preview={{
+          title: 'Placement · page 1 of 1',
+          children: <div>Preview content</div>,
+        }}
+        busyMessage="Signing..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+      />
+    )
+
+    const { rerender } = render(renderShell(false))
+    const sheet = screen.getByTestId('mobile-settings-sheet')
+    expect(sheet).not.toHaveAttribute('open')
+    expect(screen.queryByText('Controlled signature studio')).not.toBeInTheDocument()
+
+    // Clicking the trigger notifies parent without mutating controlled state internally
+    fireEvent.click(screen.getByRole('button', { name: 'Signatures' }))
+    expect(onOpenChange).toHaveBeenCalledWith(true)
+    expect(sheet).not.toHaveAttribute('open')
+
+    // Parent updates controlled prop to true -> sheet opens
+    rerender(renderShell(true))
+    expect(sheet).toHaveAttribute('open')
+    expect(screen.getByText('Controlled signature studio')).toBeInTheDocument()
+
+    // Pressing Escape notifies parent to close
+    fireEvent.keyDown(sheet, { key: 'Escape' })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('notifies onMobileSettingsOpenChange(false) when leaving workspace mode or switching to desktop width', () => {
+    let mediaMatches = true
+    const listeners: Array<() => void> = []
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        get matches() {
+          return query.includes('1023px') ? mediaMatches : false
+        },
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn((_type: string, cb: () => void) => {
+          if (query.includes('1023px')) listeners.push(cb)
+        }),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    )
+
+    const file = new File(['%PDF-1.4'], 'sample.pdf', { type: 'application/pdf' })
+    const onOpenChange = vi.fn()
+
+    const makeProps = (overrides?: Partial<{ file: File | null; mobileSettingsOpen: boolean }>) => ({
+      icon: <span />,
+      title: 'Sign PDF',
+      subtitle: 'Sign your document',
+      file: overrides && 'file' in overrides ? overrides.file : file,
+      mobileSettingsLabel: 'Signatures',
+      mobileSettingsOpen: overrides?.mobileSettingsOpen ?? true,
+      onMobileSettingsOpenChange: onOpenChange,
+      onFileAccepted: vi.fn(),
+      onReset: vi.fn(),
+      job: baseJob,
+      onSubmit: vi.fn(),
+      submitLabel: 'Sign PDF',
+      settings: <div>Controlled settings</div>,
+      preview: {
+        title: 'Placement · page 1 of 1',
+        children: <div>Preview content</div>,
+      },
+      busyMessage: 'Signing...',
+      doneTitle: 'Done',
+      doneBody: 'Ready',
+      downloadLabel: 'Download PDF',
+      errorTitle: 'Failed',
+    })
+
+    // Leaving workspace mode (file cleared) notifies parent with false
+    const { rerender } = render(<ToolShell {...makeProps()} />)
+    expect(onOpenChange).not.toHaveBeenCalled()
+    rerender(<ToolShell {...makeProps({ file: null })} />)
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+
+    // Re-enter workspace on mobile with sheet open, then switch to desktop width
+    onOpenChange.mockClear()
+    rerender(<ToolShell {...makeProps({ file, mobileSettingsOpen: true })} />)
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    act(() => {
+      mediaMatches = false
+      for (const cb of listeners) {
+        cb()
+      }
+    })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 })

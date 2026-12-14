@@ -10,6 +10,8 @@ interface ProgressBarProps {
    */
   progress?: number | null
   message: string
+  /** Optional cancel handler for callers managing their own AbortController. Falls back to cancelActiveJob(). */
+  onCancel?: () => void
 }
 
 /**
@@ -20,7 +22,7 @@ interface ProgressBarProps {
  * previous version was three animated divs with a hand-maintained `aria-valuenow`, which was
  * simultaneously wrong (it claimed 50%) and invisible to the accessibility tree when it changed.
  */
-export default function ProgressBar({ progress, message }: ProgressBarProps) {
+export default function ProgressBar({ progress, message, onCancel }: ProgressBarProps) {
   const determinate = typeof progress === 'number'
   const clamped = determinate ? Math.max(0, Math.min(100, progress)) : undefined
   const [elapsed, setElapsed] = useState(0)
@@ -62,7 +64,13 @@ export default function ProgressBar({ progress, message }: ProgressBarProps) {
 
       <button
         type="button"
-        onClick={() => void cancelActiveJob()}
+        onClick={() => {
+          if (onCancel) {
+            onCancel()
+          } else {
+            void cancelActiveJob()
+          }
+        }}
         title="Stops waiting in this tab. The server may still finish the job."
         className="shrink-0 cursor-pointer rounded-lg px-2.5 py-1 text-xs font-semibold text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
       >

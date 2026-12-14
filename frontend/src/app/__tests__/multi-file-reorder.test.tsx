@@ -486,8 +486,14 @@ describe('Multi-file reorder controls and reset behavior', () => {
     expect(previewsSingle[0]).toHaveAttribute('data-variant', 'compact')
     expect(mocks.submitJob).not.toHaveBeenCalled()
 
-    // Add second file via Replace/Add input or dropping another file: remove then drop pair
+    // Dirty state guards tab close and opens ConfirmDialog on Remove all files
+    const docxUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(docxUnload)
+    expect(docxUnload.defaultPrevented).toBe(true)
+
     fireEvent.click(screen.getByRole('button', { name: 'Remove all files' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove all' }))
     await screen.findByRole('button', { name: /drop/i })
 
     dropFiles([first, second])
@@ -537,7 +543,13 @@ describe('Multi-file reorder controls and reset behavior', () => {
     expect(screen.queryByTestId('docx-preview')).not.toBeInTheDocument()
     expect(mocks.submitJob).not.toHaveBeenCalled()
 
+    const pptxUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(pptxUnload)
+    expect(pptxUnload.defaultPrevented).toBe(true)
+
     fireEvent.click(screen.getByRole('button', { name: 'Remove all files' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove all' }))
     await screen.findByRole('button', { name: /drop/i })
 
     dropFiles([deckA, deckB])

@@ -1,9 +1,10 @@
 'use client'
 
 import { lazy, Suspense, useState } from 'react'
-import { Settings } from 'lucide-react'
+import { ChevronDown, Settings } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
+import DisclosureSection from '@/components/tool/DisclosureSection'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -23,16 +24,25 @@ import { ScrollableRegion } from '@/components/tool/PreviewPane'
 // the tool page loads.
 const PdfBeforeAfter = lazy(() => import('@/components/compare/PdfBeforeAfter'))
 
-type CompressArgs = { file: File; quality?: string; targetKb?: number }
+type CompressArgs = {
+  file: File
+  quality?: string
+  targetKb?: number
+  grayscale: boolean
+  linearize: boolean
+}
 
-const compressSubmitter = ({ file, quality, targetKb }: CompressArgs) =>
-  submitJob(
-    '/api/v1/compress',
-    buildSingleFileFormData(
-      file,
-      targetKb !== undefined ? { target_kb: targetKb } : { quality: quality ?? 'medium' },
-    ),
+function buildCompressFormData({ file, quality, targetKb, grayscale, linearize }: CompressArgs) {
+  return buildSingleFileFormData(
+    file,
+    targetKb !== undefined
+      ? { target_kb: targetKb, grayscale, linearize }
+      : { quality: quality ?? 'medium', grayscale, linearize },
   )
+}
+
+const compressSubmitter = (args: CompressArgs) =>
+  submitJob('/api/v1/compress', buildCompressFormData(args))
 
 const TARGET_PRESETS_KB = [100, 200, 500, 1024] as const
 
@@ -43,6 +53,9 @@ export default function CompressPage() {
   // Keep the raw text so the field can be cleared. Number('') is 0, which made a leading
   // zero reappear on every delete and prevented typing a new value from scratch.
   const [targetKb, setTargetKb] = useState('200')
+  const [showAdvanced, setShowAdvanced] = useState(false)
+  const [grayscale, setGrayscale] = useState(false)
+  const [linearize, setLinearize] = useState(false)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
 
   const job = useFileJob<CompressArgs>(compressSubmitter)
@@ -54,23 +67,35 @@ export default function CompressPage() {
   const estimated = file && !isTarget ? formatBytes(file.size * preset.pdfFactor) : null
   const alreadyOptimized = job.noticeCode === 'ALREADY_OPTIMIZED'
   // Lossless results render pixel-identically, so a comparison slider can only
-  // look broken; lossy (Ghostscript) results open zoomed, where quality loss shows.
+  // look broken; lossy (Ghostscript) or grayscale results show a visible change.
   const isLosslessResult = job.compressionStrategy?.startsWith('lossless_pypdf') ?? false
   const sizeDelta =
     file && job.resultBlob
       ? `${formatBytes(file.size)} \u2192 ${formatBytes(job.resultBlob.size)}`
       : null
 
+  const fileMetaParts = [
+    isTarget ? `Target ≤ ${targetKb} KB` : `${preset.label} · ${preset.pdfSubtitle}`,
+    ...(grayscale ? ['Grayscale'] : []),
+    ...(linearize ? ['Fast Web View'] : []),
+  ]
+  const fileMeta = fileMetaParts.join(' · ')
+
   const handleSubmit = async () => {
     if (!file) return
     if (isTarget && !targetValid) return
     await job.submit(
-      isTarget ? { file, targetKb: targetKbValue } : { file, quality: preset.pdfLevel },
+      isTarget
+        ? { file, targetKb: targetKbValue, grayscale, linearize }
+        : { file, quality: preset.pdfLevel, grayscale, linearize },
     )
   }
 
   const handleReset = () => {
     setFile(null)
+    setShowAdvanced(false)
+    setGrayscale(false)
+    setLinearize(false)
     setIsPreviewOpen(false)
     job.reset()
   }
@@ -87,16 +112,17 @@ export default function CompressPage() {
         batch={{
           endpoint: '/api/v1/compress',
           buildFormData: (forFile) =>
-            buildSingleFileFormData(
-              forFile,
-              isTarget ? { target_kb: targetKbValue } : { quality: preset.pdfLevel },
+            buildCompressFormData(
+              isTarget
+                ? { file: forFile, targetKb: targetKbValue, grayscale, linearize }
+                : { file: forFile, quality: preset.pdfLevel, grayscale, linearize },
             ),
           concurrency: LIGHT_BATCH_CONCURRENCY,
           operation: 'compressed',
         }}
         onReset={handleReset}
         onRetry={job.reset}
-        fileMeta={isTarget ? `Target ≤ ${targetKb} KB` : `${preset.label} · ${preset.pdfSubtitle}`}
+        fileMeta={fileMeta}
         job={job}
         onSubmit={handleSubmit}
         submitLabel={isTarget ? 'Compress to target' : 'Compress PDF'}
@@ -137,7 +163,7 @@ export default function CompressPage() {
         downloadLabel="Download PDF"
         doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
         doneCompare={
-          file && job.resultBlob && !alreadyOptimized && !isLosslessResult ? (
+          file && job.resultBlob && (grayscale || (!alreadyOptimized && !isLosslessResult)) ? (
             <Suspense
               fallback={
                 <div className="flex min-h-[220px] items-center justify-center rounded-xl border border-dashed border-border bg-surface text-xs text-muted">
@@ -244,6 +270,57 @@ export default function CompressPage() {
                 </div>
               </div>
             )}
+
+            <DisclosureSection
+              open={showAdvanced}
+              onToggle={() => setShowAdvanced((prev) => !prev)}
+              label="Advanced options"
+              icon={
+                <ChevronDown
+                  className={`h-4 w-4 text-muted transition-transform duration-200 ${
+                    showAdvanced ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              }
+              className="shrink-0 rounded-xl border border-border bg-surface"
+              buttonClassName="w-full px-3.5 py-2.5 flex flex-row-reverse items-center justify-between text-left text-[13px] font-semibold text-foreground hover:text-accent transition-colors cursor-pointer"
+              panelClassName="px-3.5 pb-3.5 pt-2.5 flex flex-col gap-3 border-t border-border"
+            >
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={grayscale}
+                  onChange={(event) => setGrayscale(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border border-input-border bg-surface accent-accent cursor-pointer"
+                />
+                <span className="flex flex-col gap-0.5">
+                  <span className="text-[13px] font-medium text-foreground">
+                    Convert to grayscale
+                  </span>
+                  <span className="text-xs text-muted leading-relaxed">
+                    Converts color images and graphics to shades of gray for smaller scans.
+                  </span>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={linearize}
+                  onChange={(event) => setLinearize(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border border-input-border bg-surface accent-accent cursor-pointer"
+                />
+                <span className="flex flex-col gap-0.5">
+                  <span className="text-[13px] font-medium text-foreground">
+                    Optimize for Fast Web View
+                  </span>
+                  <span className="text-xs text-muted leading-relaxed">
+                    Linearizes the PDF so page one renders before the full file downloads.
+                  </span>
+                </span>
+              </label>
+            </DisclosureSection>
           </>
         }
         preview={{

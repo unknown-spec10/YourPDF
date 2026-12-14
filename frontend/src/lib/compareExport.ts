@@ -1,7 +1,7 @@
 export type PairStatus = 'same' | 'changed' | 'inserted' | 'deleted'
 export type ChangeKind = 'added' | 'removed'
 
-export interface CompareChange {
+interface CompareChange {
   kind: ChangeKind
   text: string
   page_a: number | null
@@ -18,7 +18,7 @@ export interface ComparePair {
   changes?: CompareChange[]
 }
 
-export interface CompareSummary {
+interface CompareSummary {
   added: number
   removed: number
   inserted_pages: number

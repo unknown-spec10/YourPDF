@@ -6,15 +6,15 @@ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from 'lucide-react'
 import type { NormalizedRect } from './PdfCanvasViewer'
 
 export const MIN_RECT_SIZE = 0.004
-export const DEFAULT_BOX_WIDTH = 0.25
-export const DEFAULT_BOX_HEIGHT = 0.1
+const DEFAULT_BOX_WIDTH = 0.25
+const DEFAULT_BOX_HEIGHT = 0.1
 
-export function clampValue(value: number, min: number, max: number): number {
+function clampValue(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min
   return Math.min(max, Math.max(min, value))
 }
 
-export function roundCoord(value: number, decimals = 4): number {
+function roundCoord(value: number, decimals = 4): number {
   const factor = 10 ** decimals
   return Math.round(value * factor) / factor
 }

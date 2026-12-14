@@ -7,11 +7,16 @@ import { marked } from 'marked'
 
 import ErrorBoundary from '@/components/ErrorBoundary'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell, { PreviewAction, ToolShellResetButton } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { MAX_CONTENT_BYTES, MAX_CONTENT_MB } from '@/lib/limits'
+import {
+  buildMarkdownPreviewCss,
+  MARKDOWN_PRESET_LABELS,
+  type MarkdownPreset,
+} from '@/lib/markdownPresets'
 
 const PREVIEW_MAX_BYTES = 500 * 1024
 const HEADER_FOOTER_MAX_CHARS = 120
@@ -79,7 +84,7 @@ interface SubmitArgs {
   page_size: string
   orientation: string
   margins: string
-  preset: string
+  preset: MarkdownPreset
   allow_remote_images: boolean
   header_text: string
   footer_text: string
@@ -201,7 +206,7 @@ function ContentFileLoader({
   )
 }
 
-function buildPreview(content: string, mode: Mode): string {
+function buildPreview(content: string, mode: Mode, preset: MarkdownPreset): string {
   if (typeof window === 'undefined') return ''
   let raw = ''
   try {
@@ -218,7 +223,8 @@ function buildPreview(content: string, mode: Mode): string {
     FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'applet', 'form', 'link', 'meta', 'base'],
     FORBID_ATTR: ['srcdoc'],
   })
-  return `<!doctype html><html><head>${PREVIEW_CSP}<style>${PREVIEW_CSS}</style></head><body>${safe}</body></html>`
+  const stylesheet = mode === 'markdown' ? buildMarkdownPreviewCss(preset) : PREVIEW_CSS
+  return `<!doctype html><html><head>${PREVIEW_CSP}<style>${stylesheet}</style></head><body>${safe}</body></html>`
 }
 
 function pausedPreview(): string {
@@ -240,6 +246,7 @@ function LiveHtmlPreview({
   content,
   contentBytes,
   mode,
+  preset,
   urlMode,
   urlValue,
   pageSize,
@@ -252,6 +259,7 @@ function LiveHtmlPreview({
   content: string
   contentBytes: number
   mode: Mode
+  preset: MarkdownPreset
   urlMode: boolean
   urlValue: string
   pageSize: string
@@ -267,8 +275,8 @@ function LiveHtmlPreview({
         ? ''
         : contentBytes > PREVIEW_MAX_BYTES
           ? pausedPreview()
-          : buildPreview(content, mode),
-    [urlMode, contentBytes, content, mode],
+          : buildPreview(content, mode, preset),
+    [urlMode, contentBytes, content, mode, preset],
   )
 
   const aspectRatio = getPaperAspectRatio(pageSize, orientation)
@@ -297,6 +305,7 @@ function LiveHtmlPreview({
         data-page-size={pageSize}
         data-orientation={orientation}
         data-margins={margins}
+        data-preset={mode === 'markdown' ? preset : undefined}
         style={{
           aspectRatio,
           padding: `${marginPx}px`,
@@ -376,7 +385,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
   const [pageSize, setPageSize] = useState('A4')
   const [orientation, setOrientation] = useState('portrait')
   const [margins, setMargins] = useState('normal')
-  const [preset, setPreset] = useState('github')
+  const [preset, setPreset] = useState<MarkdownPreset>('github')
   const [headerText, setHeaderText] = useState('')
   const [footerText, setFooterText] = useState('')
   const [showPageNumbers, setShowPageNumbers] = useState(false)
@@ -504,7 +513,10 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
     PAGE_SIZE_OPTIONS.find((item) => item.value === pageSize)?.label ?? pageSize
   const orientationLabel = orientation === 'landscape' ? 'Landscape' : 'Portrait'
   const marginLabel = (MARGIN_META[margins] ?? MARGIN_META.normal).label
-  const previewMetaText = `${pageSizeLabel} · ${orientationLabel} · ${marginLabel} · Safe preview`
+  const presetLabel = MARKDOWN_PRESET_LABELS[preset]
+  const previewMetaText = isMarkdown
+    ? `${pageSizeLabel} · ${orientationLabel} · ${marginLabel} · ${presetLabel} · Safe preview`
+    : `${pageSizeLabel} · ${orientationLabel} · ${marginLabel} · Safe preview`
 
   const settings = (
     <div className="flex flex-col gap-3">
@@ -557,7 +569,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
           <span>Style preset</span>
           <select
             value={preset}
-            onChange={(event) => setPreset(event.target.value)}
+            onChange={(event) => setPreset(event.target.value as MarkdownPreset)}
             className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
           >
             <option value="github">GitHub</option>
@@ -652,7 +664,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         </span>
       </div>
       <ErrorBoundary
-        resetKeys={[deferredContent, mode, isUrlMode, pageSize, orientation, margins]}
+        resetKeys={[deferredContent, mode, isUrlMode, pageSize, orientation, margins, preset]}
         fallbackTitle="Preview could not render"
         fallbackDescription="This document could not be previewed in your browser, but your source is still ready to export."
         fallbackNote="Click Export PDF on the left to continue without preview."
@@ -662,6 +674,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
           content={deferredContent}
           contentBytes={contentBytes}
           mode={mode}
+          preset={preset}
           urlMode={isUrlMode}
           urlValue={url}
           pageSize={pageSize}
@@ -698,16 +711,14 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
             {formatBytes(contentBytes)} / {MAX_CONTENT_MB} MB
           </span>
           {(content.length > 0 || fileName !== defaultFileName) && (
-            <button
-              type="button"
-              onClick={handleReset}
+            <ToolShellResetButton
               aria-label="Clear editor"
               title="Clear editor"
               className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
             >
               <X className="h-3 w-3" aria-hidden="true" />
               <span>Clear</span>
-            </button>
+            </ToolShellResetButton>
           )}
         </div>
       </div>
@@ -864,6 +875,10 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         onFileAccepted={(file) => void loadFile(file)}
         onReset={handleReset}
         onRetry={job.reset}
+        hasUnsavedChanges={
+          !job.isDone &&
+          (content.trim().length > 0 || url.trim().length > 0 || fileName !== defaultFileName)
+        }
         job={job}
         onSubmit={handleSubmit}
         submitLabel="Export PDF"

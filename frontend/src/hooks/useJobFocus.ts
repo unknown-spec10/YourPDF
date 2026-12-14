@@ -2,13 +2,13 @@
 
 import { useEffect, useRef, type RefObject } from 'react'
 
-export type JobPhase = 'idle' | 'submitting' | 'done' | 'error'
+type JobPhase = 'idle' | 'submitting' | 'done' | 'error'
 
-export type FocusTarget =
+type FocusTarget =
   | RefObject<HTMLElement | null>
   | ReadonlyArray<RefObject<HTMLElement | null>>
 
-export interface JobFocusTargets {
+interface JobFocusTargets {
   /** Element(s) to focus when entering the submitting state. */
   submitting?: FocusTarget
   /** Element(s) to focus when entering the completion state. */

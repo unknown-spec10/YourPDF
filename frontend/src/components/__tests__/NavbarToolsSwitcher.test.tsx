@@ -138,6 +138,60 @@ describe('Navbar tool switcher', () => {
     expect(screen.getByRole('link', { name: 'Crop Image' })).toHaveAttribute('href', '/crop-image')
   })
 
+  it('finds Custom Workflows and HTML to PDF in desktop menu search and anchors menu to the header', async () => {
+    render(<Navbar />)
+
+    const toolsButton = screen.getByRole('button', { name: /^Tools$/i })
+    fireEvent.click(toolsButton)
+
+    const menu = document.getElementById('desktop-tools-menu')
+    expect(menu).not.toBeNull()
+    expect(menu?.parentElement?.tagName).toBe('HEADER')
+    expect(menu).toHaveClass('w-[min(46rem,calc(100vw-2rem))]')
+
+    const searchInput = await screen.findByRole('searchbox', { name: 'Search tools' })
+    fireEvent.change(searchInput, { target: { value: 'workflow' } })
+    expect(screen.getByRole('link', { name: /Custom Workflows/i })).toHaveAttribute('href', '/workflows')
+
+    fireEvent.change(searchInput, { target: { value: 'url' } })
+    expect(screen.getByRole('link', { name: /HTML to PDF/i })).toHaveAttribute('href', '/html-to-pdf')
+  })
+
+  it('filters all searchable tools live inside the mobile drawer and resets when cleared or closed', async () => {
+    render(<Navbar />)
+
+    const mobileToggle = screen.getByRole('button', { name: /Toggle mobile menu/i })
+    fireEvent.click(mobileToggle)
+
+    const searchInput = await screen.findByRole('searchbox', { name: 'Search tools' })
+    fireEvent.change(searchInput, { target: { value: 'pipeline' } })
+
+    expect(screen.getByRole('status')).toHaveTextContent(/matching “pipeline”/i)
+    const workflowsResult = screen.getByRole('link', { name: /Custom Workflows/i })
+    expect(workflowsResult).toHaveAttribute('href', '/workflows')
+    expect(workflowsResult).toHaveTextContent('PDF')
+    expect(screen.queryByRole('button', { name: /PDF tools/i })).toBeNull()
+
+    fireEvent.change(searchInput, { target: { value: 'website' } })
+    expect(screen.getByRole('link', { name: /HTML to PDF/i })).toHaveAttribute('href', '/html-to-pdf')
+
+    // Clearing restores the collapsible suite accordions
+    fireEvent.click(screen.getByRole('button', { name: 'Clear mobile tools search' }))
+    expect(searchInput).toHaveValue('')
+    expect(screen.getByRole('button', { name: /PDF tools/i })).toBeInTheDocument()
+
+    // Typing again and closing the drawer resets the search when reopened
+    fireEvent.change(searchInput, { target: { value: 'workflow' } })
+    expect(screen.getByRole('link', { name: /Custom Workflows/i })).toBeInTheDocument()
+
+    fireEvent.click(mobileToggle)
+    expect(mobileToggle).toHaveAttribute('aria-expanded', 'false')
+
+    fireEvent.click(mobileToggle)
+    expect(screen.getByRole('searchbox', { name: 'Search tools' })).toHaveValue('')
+    expect(screen.getByRole('button', { name: /PDF tools/i })).toBeInTheDocument()
+  })
+
   it('keeps the Workflows top-level link reachable and marks it active on /workflows', () => {
     navigationState.pathname = '/workflows'
     render(<Navbar />)
@@ -167,5 +221,32 @@ describe('Navbar tool switcher', () => {
     rerender(<Navbar />)
     expect(toolsButton).toHaveClass('text-foreground')
     expect(toolsButton.parentElement?.querySelector('.bg-accent')).not.toBeNull()
+  })
+
+  it('marks the active tool link with aria-current="page" and active styling in suite lists and search results', async () => {
+    navigationState.pathname = '/crop-image'
+    render(<Navbar />)
+
+    const toolsButton = screen.getByRole('button', { name: /^Tools$/i })
+    fireEvent.click(toolsButton)
+
+    const activeSuiteLink = await screen.findByRole('link', { name: 'Crop Image' })
+    expect(activeSuiteLink).toHaveAttribute('aria-current', 'page')
+    expect(activeSuiteLink).toHaveClass('bg-surface-2', 'font-semibold', 'text-foreground')
+
+    const inactiveSuiteLink = screen.getByRole('link', { name: 'Merge PDF' })
+    expect(inactiveSuiteLink).not.toHaveAttribute('aria-current')
+    expect(inactiveSuiteLink).toHaveClass('text-muted')
+
+    const searchInput = screen.getByRole('searchbox', { name: 'Search tools' })
+    fireEvent.change(searchInput, { target: { value: 'image' } })
+
+    const activeSearchLink = screen.getByRole('link', { name: /Crop Image\s*Image/i })
+    expect(activeSearchLink).toHaveAttribute('aria-current', 'page')
+    expect(activeSearchLink).toHaveClass('bg-surface-2', 'font-semibold', 'text-foreground')
+
+    const inactiveSearchLink = screen.getByRole('link', { name: /Resize Image\s*Image/i })
+    expect(inactiveSearchLink).not.toHaveAttribute('aria-current')
+    expect(inactiveSearchLink).toHaveClass('text-muted')
   })
 })

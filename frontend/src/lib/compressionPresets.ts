@@ -1,8 +1,8 @@
 export type CompressionPresetId = 'max_compression' | 'balanced' | 'max_quality'
 
-export type PdfCompressionLevel = 'high' | 'medium' | 'low'
+type PdfCompressionLevel = 'high' | 'medium' | 'low'
 
-export type ImageCompressionQuality = 40 | 70 | 90
+type ImageCompressionQuality = 40 | 70 | 90
 
 export interface CompressionPreset {
   id: CompressionPresetId

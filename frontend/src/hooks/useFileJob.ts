@@ -12,7 +12,7 @@ import { networkErrorMessage, parseJobError } from '@/lib/job-errors'
 export type JobSubmitter<TArgs> = (args: TArgs) => Promise<Response>
 
 /** Parsed JSON body for endpoints that answer JSON (extract-text without export). */
-export interface DirectResult {
+interface DirectResult {
   text?: string
   extracted_text?: string
   markdown?: string
@@ -170,7 +170,7 @@ export function useFileJob<TArgs>(
           setIsError(false)
           return true
         }
-        setSubmitError(networkErrorMessage(err))
+        setSubmitError(networkErrorMessage())
         setErrorCode(null)
         setIsError(true)
         return false

@@ -52,5 +52,3 @@ export function useObjectUrlMap<T>(
 
   return urls
 }
-
-export default useObjectUrlMap

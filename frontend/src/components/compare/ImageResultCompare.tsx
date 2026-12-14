@@ -17,7 +17,7 @@ export interface ImageResultCompareProps {
  * Guards against missing source/result blobs or an explicit `disabled` flag (e.g. formats
  * browsers cannot preview such as TIFF), and formats the corner labels with `formatBytes`.
  */
-export function ImageResultCompare({
+export default function ImageResultCompare({
   beforeFile,
   afterBlob,
   alt,
@@ -39,5 +39,3 @@ export function ImageResultCompare({
     />
   )
 }
-
-export default ImageResultCompare

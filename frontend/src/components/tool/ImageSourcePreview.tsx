@@ -25,7 +25,7 @@ const CANONICAL_IMG_CLASS =
  * container and image height cap across image tools, and renders a consistent loading
  * fallback while the object URL is unavailable.
  */
-export function ImageSourcePreview({
+export default function ImageSourcePreview({
   file,
   alt = 'Source image preview',
   ariaLabel = 'Source image preview',
@@ -82,5 +82,3 @@ export function ImageSourcePreview({
     </ScrollableRegion>
   )
 }
-
-export default ImageSourcePreview

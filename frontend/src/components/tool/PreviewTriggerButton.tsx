@@ -37,5 +37,3 @@ export const PreviewTriggerButton = forwardRef<HTMLButtonElement, PreviewTrigger
     )
   },
 )
-
-export default PreviewTriggerButton

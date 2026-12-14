@@ -161,5 +161,3 @@ export function useOrderedList<T>(initialItems: readonly T[] = []): UseOrderedLi
     reset,
   }
 }
-
-export default useOrderedList

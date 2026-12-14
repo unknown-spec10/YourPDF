@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import { ReorderControls } from '../ReorderControls'
+import ReorderControls from '../ReorderControls'
 
 describe('ReorderControls', () => {
   it('renders type="button" controls with item-specific labels, titles, and aria-hidden icons', () => {

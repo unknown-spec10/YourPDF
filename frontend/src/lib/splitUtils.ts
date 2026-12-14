@@ -20,7 +20,7 @@ export interface FixedChunk {
   pages: number[]
 }
 
-export interface WindowedGroupSlice<T extends { pages: number[] }> {
+interface WindowedGroupSlice<T extends { pages: number[] }> {
   group: T
   groupIndex: number
   visiblePages: number[]

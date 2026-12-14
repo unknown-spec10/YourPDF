@@ -15,7 +15,7 @@ export type EnhanceDpi = 150 | 200 | 300
 export const MAX_OCR_LANGUAGES = 3
 
 /** Curated 28-language fallback matching `web/Dockerfile`'s `TESSERACT_LANGS` bundle. */
-export const DEFAULT_OCR_LANGUAGES: readonly OcrLanguageOption[] = [
+const DEFAULT_OCR_LANGUAGES: readonly OcrLanguageOption[] = [
   { code: 'eng', label: 'English' },
   { code: 'ara', label: 'Arabic' },
   { code: 'ben', label: 'Bengali' },
@@ -45,11 +45,6 @@ export const DEFAULT_OCR_LANGUAGES: readonly OcrLanguageOption[] = [
   { code: 'ukr', label: 'Ukrainian' },
   { code: 'vie', label: 'Vietnamese' },
 ] as const
-
-/** Legacy tuple format kept for compatibility with callers expecting [code, label]. */
-export const OCR_LANGUAGE_OPTIONS = DEFAULT_OCR_LANGUAGES.map(
-  ({ code, label }) => [code, label] as const,
-)
 
 export const OCR_LANGUAGE_LABELS: Record<string, string> = Object.fromEntries(
   DEFAULT_OCR_LANGUAGES.map(({ code, label }) => [code, label]),
@@ -131,7 +126,7 @@ export interface OcrLanguagesPayload {
 }
 
 /** Fetch installed OCR languages from the server, falling back to the curated static list. */
-export async function fetchOcrLanguages(
+async function fetchOcrLanguages(
   signal?: AbortSignal,
 ): Promise<OcrLanguagesPayload> {
   try {

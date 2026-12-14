@@ -112,6 +112,7 @@ export default function OfficeMergePage({
       onFilesAccepted={appendFiles}
       onReset={handleReset}
       onRetry={job.reset}
+      hasUnsavedChanges={files.length > 0 && !job.isDone}
       fileMeta={`top merges first · ${MAX_TOTAL_UPLOAD_MB} MB total`}
       job={job}
       validationError={formError}

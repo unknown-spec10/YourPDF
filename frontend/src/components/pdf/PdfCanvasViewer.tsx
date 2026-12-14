@@ -67,7 +67,7 @@ function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
 }
 
-export function commitCurrentTextSelection(
+function commitCurrentTextSelection(
   container: HTMLElement | null,
   pageIndex: number,
   onTextSelection?: (pageIndex: number, rects: NormalizedRect[]) => void,

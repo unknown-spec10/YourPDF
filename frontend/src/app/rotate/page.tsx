@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
-import Link from 'next/link'
+import AppLink from '@/components/AppLink'
 import { useRouter } from 'next/navigation'
 import {
   ChevronLeft,
@@ -736,12 +736,12 @@ export default function RotatePage() {
                       <AlertBanner tone="warning" className="w-full">
                         {unlockError}
                       </AlertBanner>
-                      <Link
+                      <AppLink
                         href={unlockHref}
                         className="text-xs font-semibold text-accent-text underline underline-offset-2 hover:text-accent"
                       >
                         Open Unlock PDF
-                      </Link>
+                      </AppLink>
                     </div>
                   )}
                 </div>

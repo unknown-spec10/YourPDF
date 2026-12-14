@@ -1,6 +1,6 @@
 'use client'
 
-import Link from 'next/link'
+import AppLink from '@/components/AppLink'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
 import {
@@ -1149,9 +1149,9 @@ export default function OrganizePage() {
       {encryptedSources.length > 0 && (
         <AlertBanner>
           {encryptedSources.map((s) => s.file.name).join(', ')} is password-protected.{' '}
-          <Link href="/unlock" className="underline font-semibold">
+          <AppLink href="/unlock" className="underline font-semibold">
             Unlock it first
-          </Link>{' '}
+          </AppLink>{' '}
           before organizing its pages.
         </AlertBanner>
       )}

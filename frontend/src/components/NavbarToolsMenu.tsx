@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import Link from 'next/link'
+import AppLink from '@/components/AppLink'
 import { useRouter } from 'next/navigation'
 import { ArrowRight, ChevronDown, LayoutGrid, Search, X } from 'lucide-react'
 import {
@@ -46,7 +46,7 @@ function DesktopToolLinkItem({
   const isCurrent = normalizedPathname === tool.href
   return (
     <li>
-      <Link
+      <AppLink
         href={tool.href}
         onClick={onSelect}
         aria-current={isCurrent ? 'page' : undefined}
@@ -70,7 +70,7 @@ function DesktopToolLinkItem({
             {SUITE_LABELS[tool.suite]}
           </span>
         )}
-      </Link>
+      </AppLink>
     </li>
   )
 }
@@ -140,7 +140,7 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
           )}
         </div>
 
-        <Link
+        <AppLink
           href="/tools"
           onClick={onSelect}
           className="inline-flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm font-semibold text-foreground transition-colors duration-150 hover:bg-surface-2"
@@ -151,7 +151,7 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
             {TOOLS.length}
           </span>
           <ArrowRight className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
-        </Link>
+        </AppLink>
       </div>
 
       {isSearching ? (
@@ -327,7 +327,7 @@ export function MobileToolSuites({
                 const isCurrent = normalizedPathname === tool.href
                 return (
                   <li key={tool.href}>
-                    <Link
+                    <AppLink
                       href={tool.href}
                       onClick={handleSelectResult}
                       aria-current={isCurrent ? 'page' : undefined}
@@ -347,7 +347,7 @@ export function MobileToolSuites({
                       <span className="shrink-0 rounded-full border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted">
                         {SUITE_LABELS[tool.suite]}
                       </span>
-                    </Link>
+                    </AppLink>
                   </li>
                 )
               })}
@@ -384,7 +384,7 @@ export function MobileToolSuites({
                     const isCurrent = normalizedPathname === tool.href
                     return (
                       <li key={tool.href}>
-                        <Link
+                        <AppLink
                           href={tool.href}
                           onClick={onSelect}
                           aria-current={isCurrent ? 'page' : undefined}
@@ -396,7 +396,7 @@ export function MobileToolSuites({
                         >
                           <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                           <span className="truncate">{tool.name}</span>
-                        </Link>
+                        </AppLink>
                       </li>
                     )
                   })}

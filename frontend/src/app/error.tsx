@@ -1,6 +1,6 @@
 'use client'
 
-import Link from 'next/link'
+import AppLink from '@/components/AppLink'
 import { AlertTriangle, ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react'
 
 interface RouteErrorProps {
@@ -35,20 +35,20 @@ export default function RouteError({ reset }: RouteErrorProps) {
           <RefreshCw className="h-4 w-4" aria-hidden="true" />
           <span>Try again</span>
         </button>
-        <Link
+        <AppLink
           href="/tools/"
           className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-border bg-surface px-6 text-sm font-semibold text-foreground transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
         >
           <span>Browse tools</span>
           <ArrowRight className="h-4 w-4" aria-hidden="true" />
-        </Link>
-        <Link
+        </AppLink>
+        <AppLink
           href="/"
           className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-border bg-surface px-6 text-sm font-semibold text-foreground transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           <span>Back to home</span>
-        </Link>
+        </AppLink>
       </div>
     </div>
   )

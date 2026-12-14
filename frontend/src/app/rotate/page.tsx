@@ -288,6 +288,31 @@ export default function RotatePage() {
     await job.submit({ file, pageRotations: nonZeroPageRotations })
   }
 
+  const handleBatchEscalate = () => {
+    const numericCustom = customAngle === '' ? 0 : customAngle
+    const firstNonZeroBase =
+      Object.values(pageBaseRotations).find((angle) => normalizeAngle(angle) !== 0) ?? 0
+    const carriedEffective = normalizeAngle(firstNonZeroBase + numericCustom)
+    if (carriedEffective !== 0) {
+      setBatchRotation(normalizeAngle(firstNonZeroBase))
+      setBatchCustomAngle(numericCustom)
+      setCustomAngle(numericCustom)
+    } else {
+      setBatchRotation(90)
+      setBatchCustomAngle(0)
+      setCustomAngle(0)
+    }
+    setFile(null)
+    setApplyTarget('all')
+    setPageBaseRotations({})
+    setPageCustomRotations({})
+    setOrientations({})
+    setWindowIndex(0)
+    setZoomPage(null)
+    setIsPreviewOpen(false)
+    job.reset()
+  }
+
   const handleReset = () => {
     setFile(null)
     setApplyTarget('all')
@@ -330,6 +355,7 @@ export default function RotatePage() {
           operation: 'rotated',
         }}
         onReset={handleReset}
+        onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
         fileMeta={fileMeta}
         job={job}

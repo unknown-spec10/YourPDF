@@ -12,6 +12,7 @@ import {
   FileText,
   Lock,
   Pencil,
+  Plus,
   RefreshCw,
   Repeat,
   Share2,
@@ -93,6 +94,8 @@ export interface ToolShellProps {
   /** Opt into per-file batch mode. Requires `batch`. One file keeps the single-file UX. */
   supportsBatch?: boolean
   batch?: BatchConfig
+  /** Invoked when single-file mode escalates into batch mode without calling `onReset`. */
+  onBatchEscalate?: () => void
 
   // Selected file(s): pass `file` for a single-file tool, `files` for a multi-file one.
   file?: File | null
@@ -241,6 +244,10 @@ const INTERACTIVE_SELECTOR = [
   '[role="combobox"]',
 ].join(', ')
 
+function fileSignature(candidate: File): string {
+  return `${candidate.name}:${candidate.size}:${candidate.lastModified}`
+}
+
 function isInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(INTERACTIVE_SELECTOR))
 }
@@ -254,6 +261,7 @@ export default function ToolShell({
   dropzoneHint,
   supportsBatch = false,
   batch,
+  onBatchEscalate,
   file,
   files,
   onFileAccepted,
@@ -521,10 +529,36 @@ export default function ToolShell({
     [matchesAccept, rejectFiles],
   )
 
+  const escalateToBatch = useCallback(
+    (raw: File[]) => {
+      setFileNotice(null)
+      if (!batchEnabled || isMulti || !file) return
+      const incoming = validateIncoming(raw)
+      if (incoming.length === 0) return
+      const loadedSignature = fileSignature(file)
+      const nonDuplicates = incoming.filter(
+        (candidate) => fileSignature(candidate) !== loadedSignature,
+      )
+      if (nonDuplicates.length === 0) {
+        const duplicateMessage = `${incoming.length} duplicate file${incoming.length === 1 ? '' : 's'} ignored.`
+        setFileNotice((prev) => (prev ? `${prev} ${duplicateMessage}` : duplicateMessage))
+        return
+      }
+      void clearHandoff(route)
+      batchJob.addFiles([file, ...incoming])
+      onBatchEscalate?.()
+    },
+    [batchEnabled, isMulti, file, validateIncoming, route, batchJob, onBatchEscalate],
+  )
+
   // The shell owns the batch queue so a >1 drop never reaches a single-file page hook. A
   // one-file drop still calls the page's existing `onFileAccepted`, preserving preview/chaining.
   const addIncoming = useCallback(
     (raw: File[]) => {
+      if (batchEnabled && !batchMode && !isMulti && file) {
+        escalateToBatch(raw)
+        return
+      }
       setFileNotice(null)
       const incoming = validateIncoming(raw)
       if (incoming.length === 0) return
@@ -535,7 +569,17 @@ export default function ToolShell({
       if (onFileAccepted) onFileAccepted(incoming[0])
       else if (onFilesAccepted) onFilesAccepted([incoming[0]])
     },
-    [validateIncoming, batchEnabled, batchMode, batchJob, onFileAccepted, onFilesAccepted],
+    [
+      batchEnabled,
+      batchMode,
+      isMulti,
+      file,
+      escalateToBatch,
+      validateIncoming,
+      batchJob,
+      onFileAccepted,
+      onFilesAccepted,
+    ],
   )
 
   const batchZipName = outputFileName(
@@ -912,29 +956,43 @@ export default function ToolShell({
                   <span className="hidden sm:inline">Add files</span>
                 </FilePickerButton>
               ) : (
-                <FilePickerButton
-                  accept={replaceAccept}
-                  ariaLabel="Replace"
-                  className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors"
-                  onFilesSelected={(next) => {
-                    const candidate = next[0]
-                    if (!candidate) return
-                    if (!matchesAccept(candidate)) {
-                      rejectFiles([{ file: candidate, reason: 'invalid-type' }])
-                      return
-                    }
-                    if (candidate.size > MAX_FILE_SIZE_BYTES) {
-                      rejectFiles([{ file: candidate, reason: 'too-large' }])
-                      return
-                    }
-                    setFileNotice(null)
-                    void clearHandoff(route)
-                    onFileAccepted?.(candidate)
-                  }}
-                >
-                  <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">Replace</span>
-                </FilePickerButton>
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                  {batchEnabled && file && (
+                    <FilePickerButton
+                      accept={replaceAccept}
+                      multiple
+                      ariaLabel="Add more files"
+                      className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-card-border bg-surface-2 px-3 text-[13px] font-semibold text-foreground hover:border-input-border/60 hover:bg-surface-2/80 transition-colors"
+                      onFilesSelected={escalateToBatch}
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">Add more files</span>
+                    </FilePickerButton>
+                  )}
+                  <FilePickerButton
+                    accept={replaceAccept}
+                    ariaLabel="Replace"
+                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors"
+                    onFilesSelected={(next) => {
+                      const candidate = next[0]
+                      if (!candidate) return
+                      if (!matchesAccept(candidate)) {
+                        rejectFiles([{ file: candidate, reason: 'invalid-type' }])
+                        return
+                      }
+                      if (candidate.size > MAX_FILE_SIZE_BYTES) {
+                        rejectFiles([{ file: candidate, reason: 'too-large' }])
+                        return
+                      }
+                      setFileNotice(null)
+                      void clearHandoff(route)
+                      onFileAccepted?.(candidate)
+                    }}
+                  >
+                    <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">Replace</span>
+                  </FilePickerButton>
+                </div>
               )}
               <button
                 type="button"

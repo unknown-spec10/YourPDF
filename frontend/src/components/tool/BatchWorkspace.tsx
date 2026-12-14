@@ -92,6 +92,14 @@ export default function BatchWorkspace({
   }
 
   const handleRemoveFile = (id: string) => {
+    const target = batchJob.items.find((item) => item.id === id)
+    if (!target || target.status === 'processing') return
+    if (batchJob.items.length === 1) {
+      setZipError(null)
+      setDownloadedIds(new Set())
+      onClear()
+      return
+    }
     setDownloadedIds((prev) => {
       if (!prev.has(id)) return prev
       const next = new Set(prev)

@@ -121,7 +121,7 @@ def test_compress_endpoint_sets_the_notice_header(client: TestClient, monkeypatc
 
     original = _pdf()
 
-    def fake_task(path, quality, original_filename=None, target_kb=None):
+    def fake_task(path, quality, original_filename=None, target_kb=None, **kwargs):
         return CompressResult(
             data=original,
             download_name="compressed_report.pdf",
@@ -245,7 +245,7 @@ def test_identical_rungs_force_jpeg_reencode(tmp_path: Path, monkeypatch):
     flags: list[bool] = []
 
     def fake_attempt(
-        file_path, output_dir, resolution, preset, timeout, outputs, force_reencode=False
+        file_path, output_dir, resolution, preset, timeout, outputs, force_reencode=False, **kwargs
     ):
         flags.append(force_reencode)
         output = tmp_path / f"attempt-{resolution}.pdf"
@@ -267,7 +267,7 @@ def test_target_size_endpoint_validates_and_sets_headers(client: TestClient, mon
 
     original = _pdf()
 
-    def fake_task(path, quality, original_filename=None, target_kb=None):
+    def fake_task(path, quality, original_filename=None, target_kb=None, **kwargs):
         return CompressResult(
             data=original,
             download_name="compressed_report.pdf",
@@ -549,7 +549,7 @@ def test_target_ladder_exits_early_on_post_reencode_plateau(tmp_path: Path, monk
     seen: list[tuple[int, bool]] = []
 
     def fake_attempt(
-        file_path, output_dir, resolution, preset, timeout, outputs, force_reencode=False
+        file_path, output_dir, resolution, preset, timeout, outputs, force_reencode=False, **kwargs
     ):
         seen.append((resolution, force_reencode))
         output = tmp_path / f"attempt-{resolution}.pdf"
@@ -823,3 +823,232 @@ def test_unsubsetted_font_and_lossless_failure_fall_back_to_gs(tmp_path: Path, m
     assert res_fail_target.target_reached is False
     assert res_fail_target.notice_code == "TARGET_NOT_REACHED"
     assert not src_fail_target.exists()
+
+
+def test_grayscale_passes_gs_flags_and_produces_devicegray_pdf(client: TestClient, monkeypatch):
+    from pypdf import PdfReader
+
+    import app.tasks.pdf.compress as compress
+
+    original = _image_pdf()
+    seen_cmds: list[list[str]] = []
+    real_run_tool = compress.run_tool
+
+    def spy_run_tool(cmd, *, timeout):
+        seen_cmds.append(list(cmd))
+        return real_run_tool(cmd, timeout=timeout)
+
+    monkeypatch.setattr(compress, "run_tool", spy_run_tool)
+
+    response = client.post(
+        "/api/v1/compress",
+        files={"file": ("scan.pdf", original, "application/pdf")},
+        data={"quality": "medium", "grayscale": "true"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(seen_cmds) == 1
+    cmd = seen_cmds[0]
+    assert "-sColorConversionStrategy=Gray" in cmd
+    assert "-dProcessColorModel=/DeviceGray" in cmd
+    assert "-dPassThroughJPEGImages=false" in cmd
+    assert "-dFastWebView=true" not in cmd
+
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 1
+    xobjects = reader.pages[0]["/Resources"]["/XObject"].get_object()
+    color_spaces = [
+        str(xobj.get_object().get("/ColorSpace"))
+        for xobj in xobjects.values()
+        if str(xobj.get_object().get("/Subtype")) == "/Image"
+    ]
+    assert color_spaces
+    assert all(cs == "/DeviceGray" for cs in color_spaces)
+
+
+def test_linearize_passes_fast_web_view_flag_and_produces_linearized_pdf(
+    client: TestClient, monkeypatch
+):
+    import app.tasks.pdf.compress as compress
+
+    original = _pdf("Linearize this document for Fast Web View")
+    seen_cmds: list[list[str]] = []
+    real_run_tool = compress.run_tool
+
+    def spy_run_tool(cmd, *, timeout):
+        seen_cmds.append(list(cmd))
+        return real_run_tool(cmd, timeout=timeout)
+
+    monkeypatch.setattr(compress, "run_tool", spy_run_tool)
+
+    response = client.post(
+        "/api/v1/compress",
+        files={"file": ("report.pdf", original, "application/pdf")},
+        data={"quality": "medium", "linearize": "true"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(seen_cmds) == 1
+    cmd = seen_cmds[0]
+    assert "-dFastWebView=true" in cmd
+    assert "-sColorConversionStrategy=Gray" not in cmd
+    assert b"/Linearized" in response.content[:1024]
+
+
+@pytest.mark.parametrize(
+    ("grayscale", "linearize"),
+    [(True, False), (False, True), (True, True)],
+)
+def test_transform_flags_bypass_short_circuits_in_preset_and_target_modes(
+    tmp_path: Path, monkeypatch, grayscale: bool, linearize: bool
+):
+    import app.tasks.pdf.compress as compress
+
+    def fail_lossless(_in, _out):
+        raise AssertionError("_compress_lossless_pypdf must be bypassed when transforms are set")
+
+    monkeypatch.setattr(compress, "_compress_lossless_pypdf", fail_lossless)
+    monkeypatch.setattr(compress, "_resolve_ghostscript_binary", lambda: "gs")
+
+    seen_cmds: list[list[str]] = []
+    transformed_marker = b"%PDF-1.4\n%transformed\n"
+
+    def fake_gs_larger(cmd, timeout):
+        seen_cmds.append(list(cmd))
+        output = next(a.split("=", 1)[1] for a in cmd if a.startswith("-sOutputFile="))
+        # Deliberately larger than the input to prove already_optimized fallback is bypassed.
+        Path(output).write_bytes(transformed_marker + b"0" * (len(text_pdf) + 256))
+
+    monkeypatch.setattr(compress, "run_tool", fake_gs_larger)
+
+    text_pdf = _pdf("compact text-only pdf")
+
+    # 1. Preset mode on a text-only PDF: skips lossless and keeps larger transformed output.
+    src_preset = tmp_path / "preset_text.pdf"
+    src_preset.write_bytes(text_pdf)
+    seen_cmds.clear()
+    res_preset = compress_pdf_task(
+        str(src_preset),
+        "medium",
+        original_filename="text.pdf",
+        grayscale=grayscale,
+        linearize=linearize,
+    )
+    assert len(seen_cmds) == 1
+    assert res_preset.data.startswith(transformed_marker)
+    assert res_preset.data != text_pdf
+    assert res_preset.returned_original is False
+    assert res_preset.already_optimized is False
+    assert res_preset.notice_code is None
+    if grayscale:
+        assert "-sColorConversionStrategy=Gray" in seen_cmds[0]
+        assert "-dProcessColorModel=/DeviceGray" in seen_cmds[0]
+        assert "-dPassThroughJPEGImages=false" in seen_cmds[0]
+    if linearize:
+        assert "-dFastWebView=true" in seen_cmds[0]
+
+    # 2. Target-size mode when already below target: skips original_size <= target_bytes early
+    #    return and returns transformed bytes.
+    src_target_small = tmp_path / "target_small.pdf"
+    src_target_small.write_bytes(text_pdf)
+    seen_cmds.clear()
+    res_target_small = compress_pdf_task(
+        str(src_target_small),
+        "medium",
+        original_filename="text.pdf",
+        target_kb=10_000,
+        grayscale=grayscale,
+        linearize=linearize,
+    )
+    assert len(seen_cmds) == 1
+    assert res_target_small.data.startswith(transformed_marker)
+    assert res_target_small.data != text_pdf
+    assert res_target_small.returned_original is False
+    assert res_target_small.already_optimized is False
+    assert res_target_small.target_reached is True
+    assert res_target_small.notice_code is None
+
+    # 3. Target-size mode when transformed output misses target AND is larger than original:
+    #    still keeps the transformed output instead of reverting to original bytes.
+    def fake_gs_miss(cmd, timeout):
+        seen_cmds.append(list(cmd))
+        output = next(a.split("=", 1)[1] for a in cmd if a.startswith("-sOutputFile="))
+        Path(output).write_bytes(transformed_marker + b"1" * (20 * 1024))
+
+    monkeypatch.setattr(compress, "run_tool", fake_gs_miss)
+    src_target_miss = tmp_path / "target_miss.pdf"
+    src_target_miss.write_bytes(text_pdf)
+    seen_cmds.clear()
+    res_target_miss = compress_pdf_task(
+        str(src_target_miss),
+        "medium",
+        original_filename="text.pdf",
+        target_kb=10,
+        grayscale=grayscale,
+        linearize=linearize,
+    )
+    assert len(seen_cmds) >= 1
+    assert res_target_miss.data.startswith(transformed_marker)
+    assert res_target_miss.data != text_pdf
+    assert res_target_miss.returned_original is False
+    assert res_target_miss.already_optimized is False
+    assert res_target_miss.target_reached is False
+    assert res_target_miss.notice_code == "TARGET_NOT_REACHED"
+
+
+@pytest.mark.parametrize("flag_name", ["grayscale", "linearize"])
+def test_signed_pdf_with_transform_flag_emits_signature_invalidation_header(
+    client: TestClient, monkeypatch, flag_name: str
+):
+    import app.tasks.pdf.compress as compress
+
+    original = _pdf("signed document")
+    monkeypatch.setattr(compress, "has_digital_signature_reader", lambda _r, _p=None: True)
+    monkeypatch.setattr(compress, "_resolve_ghostscript_binary", lambda: "gs")
+
+    def fake_gs_larger(cmd, timeout):
+        output = next(a.split("=", 1)[1] for a in cmd if a.startswith("-sOutputFile="))
+        Path(output).write_bytes(b"%PDF-1.4\n%rewritten\n" + b"x" * (len(original) + 128))
+
+    monkeypatch.setattr(compress, "run_tool", fake_gs_larger)
+
+    response = client.post(
+        "/api/v1/compress",
+        files={"file": ("signed.pdf", original, "application/pdf")},
+        data={"quality": "medium", flag_name: "true"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["x-job-code"] == "SIGNATURES_INVALIDATED"
+    assert response.content != original
+
+
+def test_default_compress_omits_transform_flags(client: TestClient, monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    original = _image_pdf()
+    seen_cmds: list[list[str]] = []
+
+    def fake_run_tool(cmd, timeout):
+        seen_cmds.append(list(cmd))
+        output = next(a.split("=", 1)[1] for a in cmd if a.startswith("-sOutputFile="))
+        Path(output).write_bytes(original)
+
+    monkeypatch.setattr(compress, "_resolve_ghostscript_binary", lambda: "gs")
+    monkeypatch.setattr(compress, "run_tool", fake_run_tool)
+
+    response = client.post(
+        "/api/v1/compress",
+        files={"file": ("photo.pdf", original, "application/pdf")},
+        data={"quality": "medium"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(seen_cmds) == 1
+    cmd = seen_cmds[0]
+    assert "-sColorConversionStrategy=Gray" not in cmd
+    assert "-dProcessColorModel=/DeviceGray" not in cmd
+    assert "-dPassThroughJPEGImages=false" not in cmd
+    assert "-dFastWebView=true" not in cmd
+    assert response.headers["x-job-code"] == "ALREADY_OPTIMIZED"
+    assert response.content == original

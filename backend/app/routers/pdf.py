@@ -393,6 +393,8 @@ def compress_pdf(
     file: UploadFile = File(...),
     quality: str = Form("medium"),
     target_kb: int | None = Form(None),
+    grayscale: bool = Form(False),
+    linearize: bool = Form(False),
 ):
     validate_pdf_upload(file)
     # quality is validated in both modes: the target path ignores it, but a silently
@@ -415,6 +417,8 @@ def compress_pdf(
         quality,
         original_filename=file.filename,
         target_kb=target_kb,
+        grayscale=grayscale,
+        linearize=linearize,
     )
     sig_headers = signature_headers_for(result.signatures_invalidated)
     # Notice precedence: when the bytes handed back are a rewrite of a signed input, the

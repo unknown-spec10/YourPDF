@@ -78,12 +78,21 @@ def _page_pixels(page: pymupdf.Page, dpi: int) -> tuple[int, int]:
     return width, height
 
 
-def _render_gray(page: pymupdf.Page, dpi: int) -> tuple[np.ndarray, np.ndarray]:
+def _render_gray(
+    page: pymupdf.Page, dpi: int, *, include_rgb: bool = False
+) -> tuple[np.ndarray | None, np.ndarray]:
     """Return ``(rgb, gray)`` for the page at ``dpi``.
 
     PyMuPDF renders in the page's displayed orientation, which is also what the user saw in the
-    preview. Rendering with alpha=False avoids an unnecessary fourth channel on scans.
+    preview. Rendering with alpha=False avoids an unnecessary fourth channel on scans, and
+    ``include_rgb=False`` renders directly to single-channel grayscale so ``ocr_clean`` and
+    ``bw_print`` skip the 3-channel allocation and ``cv2.cvtColor``.
     """
+    if not include_rgb:
+        pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
+        gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width).copy()
+        return None, gray
+
     pix = page.get_pixmap(dpi=dpi, alpha=False)
     array = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
     if array.shape[2] == 4:
@@ -100,6 +109,9 @@ def _normalize_illumination(gray: np.ndarray) -> np.ndarray:
     text. A Gaussian background at roughly 1/4 resolution is the same idea with a fraction of the
     work; dividing by it normalizes phone-camera shadows while keeping stroke edges continuous.
     """
+    if gray.size == 0:
+        return gray.copy()
+
     height, width = gray.shape
     scale = min(1.0, 640.0 / max(height, width))
     small_w = max(1, int(round(width * scale)))
@@ -118,23 +130,25 @@ def _normalize_illumination(gray: np.ndarray) -> np.ndarray:
     )
     background = cv2.resize(background_small, (width, height), interpolation=cv2.INTER_LINEAR)
 
-    normalized = cv2.divide(
-        gray.astype(np.float32),
-        np.maximum(background.astype(np.float32), 1.0),
-        scale=255.0,
-    )
-    normalized = np.clip(normalized, 0, 255).astype(np.uint8)
+    normalized = cv2.divide(gray, np.maximum(background, np.uint8(1)), scale=255.0)
+    if normalized.size == 0:
+        return normalized
 
-    # Gentle 1%/99% stretch, but only when there is real text contrast to preserve. On a
-    # sparse-text page (or a blank back side) the low percentile is still background; stretching
-    # that narrow band turns harmless scanner grain into visible gray bands.
-    low, high = np.percentile(normalized, [1, 99])
+    # Gentle 1%/99% stretch via a 256-bin histogram + LUT, only when there is real text contrast
+    # to preserve. On a sparse-text page (or a blank back side) the low percentile is still
+    # background; stretching that narrow band turns harmless scanner grain into visible gray bands.
+    hist = np.bincount(normalized.ravel(), minlength=256)
+    cdf = np.cumsum(hist)
+    total = int(cdf[-1])
+    low = int(min(255, max(0, np.searchsorted(cdf, 0.01 * (total - 1), side="right"))))
+    high = int(min(255, max(0, np.searchsorted(cdf, 0.99 * (total - 1), side="right"))))
     if high - low >= 40 and low < 220:
-        normalized = np.clip(
-            (normalized.astype(np.float32) - float(low)) * (255.0 / float(high - low)),
+        lut = np.clip(
+            (np.arange(256, dtype=np.float32) - float(low)) * (255.0 / float(high - low)),
             0,
             255,
         ).astype(np.uint8)
+        normalized = cv2.LUT(normalized, lut)
     return normalized
 
 
@@ -302,7 +316,7 @@ def _encode_page(array: np.ndarray, options: EnhanceOptions) -> bytes:
 
 
 def _enhance_array(
-    rgb: np.ndarray, gray: np.ndarray, options: EnhanceOptions, deadline: float
+    rgb: np.ndarray | None, gray: np.ndarray, options: EnhanceOptions, deadline: float
 ) -> tuple[np.ndarray, float, bool]:
     """Return ``(array, deskew_deg, blank)`` for one rendered page."""
     _check_deadline(deadline)
@@ -313,6 +327,7 @@ def _enhance_array(
         # Keep the page white rather than amplifying scanner grain into dark static.
         gray = np.full_like(gray, 255)
         if options.mode == "color_clean":
+            assert rgb is not None
             return _recombine_chroma(rgb, gray), 0.0, True
         return gray, 0.0, True
 
@@ -399,7 +414,9 @@ def enhance_scan_path(
 
                 width, height = _page_pixels(page, options.dpi)
                 validate_enhance_pixels(width, height, max_pixels=max_page_pixels)
-                rgb, gray = _render_gray(page, options.dpi)
+                rgb, gray = _render_gray(
+                    page, options.dpi, include_rgb=(options.mode == "color_clean")
+                )
                 enhanced, angle, _blank = _enhance_array(rgb, gray, options, deadline)
                 encoded = _encode_page(enhanced, options)
                 _insert_encoded_page(output, page, encoded)

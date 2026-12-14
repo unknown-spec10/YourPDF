@@ -1,4 +1,4 @@
-import Link from 'next/link'
+import AppLink from '@/components/AppLink'
 import { ArrowLeft, ArrowRight, Compass } from 'lucide-react'
 
 export default function NotFound() {
@@ -15,20 +15,20 @@ export default function NotFound() {
         We couldn&apos;t find the page you were looking for. It may have moved, or the link may be out of date.
       </p>
       <div className="mt-8 flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
-        <Link
+        <AppLink
           href="/tools/"
           className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-accent px-6 text-sm font-semibold text-accent-foreground shadow-md transition-all duration-150 hover:bg-accent-hover active:scale-[0.98]"
         >
           <span>Browse tools</span>
           <ArrowRight className="h-4 w-4" aria-hidden="true" />
-        </Link>
-        <Link
+        </AppLink>
+        <AppLink
           href="/"
           className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-border bg-surface px-6 text-sm font-semibold text-foreground transition-colors duration-150 hover:bg-surface-2"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           <span>Back to home</span>
-        </Link>
+        </AppLink>
       </div>
     </div>
   )

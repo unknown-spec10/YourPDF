@@ -2,7 +2,7 @@
 
 import { Suspense, useMemo, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import Link from 'next/link'
+import AppLink from '@/components/AppLink'
 import { stashFile } from '@/lib/handoff'
 import {
   IMAGE_TOOLS,
@@ -115,11 +115,8 @@ function ToolsCatalogContent({
     const CardHeading = useFlatGrid ? 'h2' : 'h3'
     return (
       <div key={tool.href}>
-        <Link
+        <AppLink
           href={tool.href}
-          // Disable eager route prefetching on viewport entry so opening /tools/
-          // does not fire concurrent background requests; routes load on click.
-          prefetch={false}
           // Drop a file straight on the card: it is stashed in IndexedDB and picked up
           // by the destination page, so the user skips the empty upload state.
           onDragOver={(event) => {
@@ -164,7 +161,7 @@ function ToolsCatalogContent({
           <p className="mt-2 line-clamp-2 text-[13px] leading-snug text-muted">
             {tool.description}
           </p>
-        </Link>
+        </AppLink>
       </div>
     )
   }

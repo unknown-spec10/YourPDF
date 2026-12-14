@@ -10,6 +10,24 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
 }))
 
+vi.mock('next/link', () => ({
+  default: ({
+    href,
+    prefetch,
+    children,
+    ...rest
+  }: {
+    href: string
+    prefetch?: boolean | 'auto' | null
+    children?: React.ReactNode
+    [key: string]: unknown
+  }) => (
+    <a href={href} data-prefetch={String(prefetch)} {...rest}>
+      {children}
+    </a>
+  ),
+}))
+
 beforeEach(() => {
   mockPush.mockReset()
 })
@@ -118,4 +136,32 @@ test('renders initial SSR markup without inline opacity:0', () => {
   expect(html).toContain('Browse all')
   expect(html).toContain('Complete toolkit for every workflow')
   expect(html).not.toMatch(/style="[^"]*opacity\s*:\s*0(?:[;\s"]|$)/i)
+})
+
+test('disables eager prefetching on all homepage and search result links', () => {
+  render(<Home />)
+
+  const expectedInitialLinkCount =
+    HOMEPAGE_QUICK_TOOLS.length +
+    HOMEPAGE_SUITES.reduce((count, suite) => count + suite.featuredTools.length + 1, 0) +
+    1
+  const initialLinks = screen.getAllByRole('link')
+  expect(initialLinks).toHaveLength(expectedInitialLinkCount)
+  for (const link of initialLinks) {
+    expect(link).toHaveAttribute('data-prefetch', 'false')
+  }
+
+  const searchInput = screen.getByRole('searchbox', { name: `Search all ${TOOL_COUNT} tools` })
+  fireEvent.change(searchInput, { target: { value: 'compress' } })
+  const matchLinks = within(document.getElementById('hero-search-results')!).getAllByRole('link')
+  expect(matchLinks.length).toBeGreaterThan(0)
+  for (const link of matchLinks) {
+    expect(link).toHaveAttribute('data-prefetch', 'false')
+  }
+
+  fireEvent.change(searchInput, { target: { value: 'zzzz-no-match' } })
+  const fallbackLink = within(document.getElementById('hero-search-results')!).getByRole('link', {
+    name: new RegExp(`Browse all ${TOOL_COUNT} tools`, 'i'),
+  })
+  expect(fallbackLink).toHaveAttribute('data-prefetch', 'false')
 })

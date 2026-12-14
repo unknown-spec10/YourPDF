@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
-import Link from 'next/link'
+import AppLink from '@/components/AppLink'
 import { usePathname } from 'next/navigation'
 import { Sun, Moon, Menu, X, ShieldCheck, ArrowLeftRight, ChevronDown } from 'lucide-react'
 import { useAppStore } from '@/lib/store'
@@ -177,7 +177,7 @@ export default function Navbar() {
         {/* Logo. Two lockups rather than one tinted asset: the mark's black arm and the
             wordmark's ink are part of the design, so a single recoloured file would lose the
             contrast the brand relies on. Intrinsic width/height prevent a layout shift. */}
-        <Link href="/" className="group flex items-center" aria-label="YourPDF — home">
+        <AppLink href="/" className="group flex items-center" aria-label="YourPDF — home">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             id="theme-lockup"
@@ -191,7 +191,7 @@ export default function Navbar() {
             height={140}
             className="h-8 w-auto transition-transform duration-200 group-hover:scale-[1.02]"
           />
-        </Link>
+        </AppLink>
 
         {/* Navigation (Desktop) */}
         <nav className="hidden items-center gap-1 text-sm font-medium md:flex" aria-label="Primary">
@@ -224,7 +224,7 @@ export default function Navbar() {
             )}
           </div>
 
-          <Link
+          <AppLink
             href="/workflows"
             aria-current={isWorkflowsActive ? 'page' : undefined}
             className={`relative rounded-md px-3 py-2 transition-colors duration-150 ${
@@ -238,9 +238,9 @@ export default function Navbar() {
                 className="pointer-events-none absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent transition-opacity duration-150 motion-reduce:transition-none"
               />
             )}
-          </Link>
+          </AppLink>
 
-          <Link
+          <AppLink
             href="/how-it-works"
             aria-current={isHowItWorksActive ? 'page' : undefined}
             className={`relative rounded-md px-3 py-2 transition-colors duration-150 ${
@@ -254,7 +254,7 @@ export default function Navbar() {
                 className="pointer-events-none absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent transition-opacity duration-150 motion-reduce:transition-none"
               />
             )}
-          </Link>
+          </AppLink>
         </nav>
 
         {/* Action Buttons */}
@@ -362,7 +362,7 @@ export default function Navbar() {
         <div className="min-h-0 overflow-hidden">
           {hasOpenedMobileMenu && (
             <nav className="flex max-h-[calc(100dvh-4rem)] flex-col gap-1 overflow-y-auto px-5 py-4 text-[15px] font-medium" aria-label="Mobile">
-              <Link
+              <AppLink
                 href="/tools"
                 onClick={() => setIsMobileMenuOpen(false)}
                 aria-current={normalizedPathname === '/tools' ? 'page' : undefined}
@@ -373,7 +373,7 @@ export default function Navbar() {
                 }`}
               >
                 All tools
-              </Link>
+              </AppLink>
 
               <MobileToolSuites
                 normalizedPathname={normalizedPathname}
@@ -385,7 +385,7 @@ export default function Navbar() {
                 onSelect={() => setIsMobileMenuOpen(false)}
               />
 
-              <Link
+              <AppLink
                 href="/workflows"
                 onClick={() => setIsMobileMenuOpen(false)}
                 aria-current={isWorkflowsActive ? 'page' : undefined}
@@ -396,9 +396,9 @@ export default function Navbar() {
                 }`}
               >
                 Workflows
-              </Link>
+              </AppLink>
 
-              <Link
+              <AppLink
                 href="/how-it-works"
                 onClick={() => setIsMobileMenuOpen(false)}
                 aria-current={isHowItWorksActive ? 'page' : undefined}
@@ -409,7 +409,7 @@ export default function Navbar() {
                 }`}
               >
                 How It Works
-              </Link>
+              </AppLink>
               <a
                 href="https://github.com/unknown-spec10/YourPDF"
                 target="_blank"

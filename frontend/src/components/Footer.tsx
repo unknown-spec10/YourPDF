@@ -1,4 +1,4 @@
-import Link from 'next/link'
+import AppLink from '@/components/AppLink'
 import { PRIVACY_COPY } from '@/lib/privacyCopy'
 
 export default function Footer() {
@@ -28,30 +28,30 @@ export default function Footer() {
           <nav className="grid grid-cols-2 gap-8 text-sm sm:gap-16" aria-label="Footer">
             <div className="flex flex-col gap-3">
               <p className="text-xs font-semibold uppercase tracking-wider text-muted">Product</p>
-              <Link href="/tools" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
+              <AppLink href="/tools" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
                 Tools
-              </Link>
-              <Link href="/workflows" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
+              </AppLink>
+              <AppLink href="/workflows" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
                 Workflows
-              </Link>
-              <Link href="/tools?category=pdf" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
+              </AppLink>
+              <AppLink href="/tools?category=pdf" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
                 PDF tools
-              </Link>
-              <Link href="/tools?category=image" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
+              </AppLink>
+              <AppLink href="/tools?category=image" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
                 Image tools
-              </Link>
-              <Link href="/tools?category=office" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
+              </AppLink>
+              <AppLink href="/tools?category=office" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
                 Office tools
-              </Link>
-              <Link href="/how-it-works" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
+              </AppLink>
+              <AppLink href="/how-it-works" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
                 How it works
-              </Link>
+              </AppLink>
             </div>
             <div className="flex flex-col gap-3">
               <p className="text-xs font-semibold uppercase tracking-wider text-muted">Project</p>
-              <Link href="/how-it-works#privacy" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
+              <AppLink href="/how-it-works#privacy" className="inline-flex min-h-6 items-center text-muted transition-colors hover:text-foreground">
                 Privacy
-              </Link>
+              </AppLink>
               <a
                 href="https://github.com/unknown-spec10/YourPDF"
                 target="_blank"

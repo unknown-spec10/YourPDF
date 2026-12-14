@@ -1,4 +1,4 @@
-import Link from 'next/link'
+import AppLink from '@/components/AppLink'
 import {
   ArrowLeft,
   ArrowRight,
@@ -50,10 +50,10 @@ export default function HowItWorksPage() {
     <div className="mx-auto w-full max-w-4xl px-5 py-12 sm:px-6 md:py-16">
       {/* Header */}
       <div className="mb-10">
-        <Link href="/" className="mb-4 inline-flex items-center gap-2 text-sm font-medium text-muted transition-colors hover:text-foreground">
+        <AppLink href="/" className="mb-4 inline-flex items-center gap-2 text-sm font-medium text-muted transition-colors hover:text-foreground">
           <ArrowLeft className="h-4 w-4" />
           <span>Back to home</span>
-        </Link>
+        </AppLink>
         <h1 className="text-3xl font-extrabold tracking-tight text-foreground md:text-4xl">
           How it works
         </h1>
@@ -179,13 +179,13 @@ export default function HowItWorksPage() {
 
         {/* Call to action */}
         <section className="pt-6 text-center">
-          <Link
+          <AppLink
             href="/tools"
             className="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-accent px-6 text-sm font-semibold text-accent-foreground shadow-md transition-all duration-150 hover:bg-accent-hover active:scale-[0.98] motion-reduce:transform-none motion-reduce:scale-100 motion-reduce:transition-none"
           >
             <span>Browse tools</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          </Link>
+          </AppLink>
         </section>
       </div>
     </div>

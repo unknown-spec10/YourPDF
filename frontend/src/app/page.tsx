@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import Link from 'next/link'
+import AppLink from '@/components/AppLink'
 import { useRouter } from 'next/navigation'
 import {
   ArrowRight,
@@ -176,13 +176,13 @@ export default function Home() {
                   <p className="text-sm font-medium text-foreground">
                     No tools match “{trimmedQuery}”
                   </p>
-                  <Link
+                  <AppLink
                     href="/tools"
                     className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-accent hover:text-accent-hover"
                   >
                     <span>Browse all {TOOL_COUNT} tools</span>
                     <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Link>
+                  </AppLink>
                 </div>
               ) : (
                 <ul className="flex flex-col gap-0.5">
@@ -191,7 +191,7 @@ export default function Home() {
                     const isHighlighted = index === activeIndex
                     return (
                       <li key={tool.href}>
-                        <Link
+                        <AppLink
                           href={tool.href}
                           onClick={() => setIsSearchOpen(false)}
                           onMouseEnter={() => setActiveIndex(index)}
@@ -216,7 +216,7 @@ export default function Home() {
                           <span className="shrink-0 rounded-full border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-muted">
                             {SUITE_LABELS[tool.suite]}
                           </span>
-                        </Link>
+                        </AppLink>
                       </li>
                     )
                   })}
@@ -234,14 +234,14 @@ export default function Home() {
           {HOMEPAGE_QUICK_TOOLS.map((tool) => {
             const Icon = tool.icon
             return (
-              <Link
+              <AppLink
                 key={tool.href}
                 href={tool.href}
                 className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground/90 transition-colors hover:border-[var(--accent-signal)] hover:bg-surface-2 hover:text-foreground"
               >
                 <Icon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
                 <span>{tool.name}</span>
-              </Link>
+              </AppLink>
             )
           })}
         </nav>
@@ -284,7 +284,7 @@ export default function Home() {
                     const Icon = tool.icon
                     return (
                       <li key={tool.href}>
-                        <Link
+                        <AppLink
                           href={tool.href}
                           className="group flex items-center justify-between rounded-md py-2.5 text-[13px] font-medium text-foreground/90 transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                         >
@@ -299,7 +299,7 @@ export default function Home() {
                             className="h-3.5 w-3.5 shrink-0 text-muted transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-foreground"
                             aria-hidden="true"
                           />
-                        </Link>
+                        </AppLink>
                       </li>
                     )
                   })}
@@ -307,7 +307,7 @@ export default function Home() {
               </div>
 
               <div className="mt-3 border-t border-border/60 pt-3">
-                <Link
+                <AppLink
                   href={suite.href}
                   className="group inline-flex items-center gap-1.5 text-[12.5px] font-medium text-accent transition-colors hover:text-accent-hover"
                 >
@@ -318,7 +318,7 @@ export default function Home() {
                     className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5"
                     aria-hidden="true"
                   />
-                </Link>
+                </AppLink>
               </div>
             </article>
           ))}
@@ -337,7 +337,7 @@ export default function Home() {
               Chain multiple PDF steps once and run the recipe on any file.
             </p>
           </div>
-          <Link
+          <AppLink
             href="/workflows"
             className="group inline-flex shrink-0 items-center gap-1.5 text-[13px] font-medium text-accent transition-colors hover:text-accent-hover"
           >
@@ -346,7 +346,7 @@ export default function Home() {
               className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5"
               aria-hidden="true"
             />
-          </Link>
+          </AppLink>
         </div>
       </section>
 

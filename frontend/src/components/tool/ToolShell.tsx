@@ -1504,6 +1504,11 @@ export default function ToolShell({
 /**
  * Button for custom `hideFileBar` / `editorMode` workspaces that invokes `ToolShell`'s
  * guarded `requestReset` flow while preserving native focus restoration to the button.
+ *
+ * Contract: always `type="button"` (a spread `type` cannot override it into a submit).
+ * `onClick` fires immediately on click — inside a ToolShell the guarded reset may still be
+ * cancelled in the confirm dialog, so do not put confirm-dependent side effects in
+ * `onClick`. Outside a ToolShell (no guard context) this is a plain button running `onClick`.
  */
 export function ToolShellResetButton({
   children,
@@ -1513,8 +1518,8 @@ export function ToolShellResetButton({
   const guard = useToolShellGuard()
   return (
     <button
-      type="button"
       {...buttonProps}
+      type="button"
       onClick={(event) => {
         onClick?.(event)
         if (!event.defaultPrevented) {

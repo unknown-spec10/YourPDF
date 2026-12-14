@@ -1020,6 +1020,20 @@ describe('ToolShell keyboard shortcuts', () => {
     expect(onReset).toHaveBeenCalledTimes(1)
   })
 
+  it('ToolShellResetButton always renders type=button and falls back to onClick outside a shell', () => {
+    const onClick = vi.fn()
+    render(
+      <ToolShellResetButton type="submit" onClick={onClick} aria-label="Plain clear">
+        Clear
+      </ToolShellResetButton>,
+    )
+
+    const btn = screen.getByRole('button', { name: 'Plain clear' })
+    expect(btn).toHaveAttribute('type', 'button')
+    fireEvent.click(btn)
+    expect(onClick).toHaveBeenCalledTimes(1)
+  })
+
   it('does not intercept Enter on links', () => {
     const onSubmit = vi.fn()
     renderShell({

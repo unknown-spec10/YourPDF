@@ -7,6 +7,11 @@ const nextConfig: NextConfig = {
   output: "export",
   trailingSlash: true,
   images: { unoptimized: true },
+  // Inline compiled CSS directly into exported HTML documents to eliminate the
+  // render-blocking stylesheet round-trip on cold visits.
+  experimental: {
+    inlineCss: true,
+  },
 };
 
 export default nextConfig;

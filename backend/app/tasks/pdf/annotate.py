@@ -28,6 +28,16 @@ from app.tasks.common import (
     output_filename as output_name,
     resolve_path,
 )
+from app.tasks.pdf.annotate_spec import (
+    PAGE_NUMBER_COLORS as PAGE_NUMBER_COLORS,
+    PAGE_NUMBER_FONTS as PAGE_NUMBER_FONTS,
+    PAGE_NUMBER_MODES as PAGE_NUMBER_MODES,
+    PAGE_NUMBER_POSITIONS as PAGE_NUMBER_POSITIONS,
+    WATERMARK_COLORS as WATERMARK_COLORS,
+    WATERMARK_LAYERS as WATERMARK_LAYERS,
+    WATERMARK_POSITIONS as WATERMARK_POSITIONS,
+    validate_page_number_options as validate_page_number_options,
+)
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.pages_spec import _parse_watermark_pages
 
@@ -45,26 +55,6 @@ MAX_OVERLAY_CACHE_ENTRIES = 64
 # Bound decoded signature image dimensions before RGBA conversion (matching
 # watermark_pdf_task) so large uploads cannot allocate huge full-size RGBA buffers.
 MAX_SIGN_IMAGE_SIDE = 2000
-
-WATERMARK_POSITIONS = {
-    "top-left",
-    "top-center",
-    "top-right",
-    "middle-left",
-    "center",
-    "middle-right",
-    "bottom-left",
-    "bottom-center",
-    "bottom-right",
-}
-
-WATERMARK_COLORS = {
-    "red": "#DC2626",
-    "green": "#16A34A",
-    "blue": "#2563EB",
-    "gray": "#808080",
-    "black": "#111111",
-}
 
 
 def _watermark_font_size(text, font_size, width, height, rotation):
@@ -235,22 +225,6 @@ def create_watermark_pdf(
     c.save()
 
 
-PAGE_NUMBER_POSITIONS = frozenset(
-    {"bottom-left", "bottom-center", "bottom-right", "top-left", "top-center", "top-right"}
-)
-PAGE_NUMBER_MODES = frozenset({"single", "facing"})
-PAGE_NUMBER_FONTS = frozenset(
-    {"Helvetica", "Helvetica-Bold", "Times-Roman", "Times-Bold", "Courier", "Courier-Bold"}
-)
-PAGE_NUMBER_COLORS = {
-    "gray": "#808080",
-    "black": "#000000",
-    "dark-blue": "#1E3A8A",
-    "blue": "#1D4ED8",
-    "red": "#B91C1C",
-}
-
-
 def resolve_page_number_position(
     position: str,
     page_number: int,
@@ -267,50 +241,6 @@ def resolve_page_number_position(
         if position.endswith("-right"):
             return f"{position[:-6]}-left"
     return position
-
-
-def validate_page_number_options(
-    position: str = "bottom-center",
-    skip_first: int = 0,
-    start_number: int = 1,
-    format_template: str = "Page {n} of {total}",
-    font_name: str = "Helvetica",
-    font_size: int = 10,
-    color: str = "gray",
-    margin: float = 36.0,
-    page_mode: str = "single",
-) -> tuple[str, str]:
-    """Validate page-number options and return normalized ``(color_key, template)``."""
-    if position not in PAGE_NUMBER_POSITIONS:
-        raise InvalidRequest("Invalid page number position.")
-    mode_key = (page_mode or "").strip().lower()
-    if mode_key not in PAGE_NUMBER_MODES:
-        raise InvalidRequest(
-            f"Invalid page mode '{page_mode}'. Choose one of: {', '.join(sorted(PAGE_NUMBER_MODES))}."
-        )
-    if skip_first < 0:
-        raise InvalidRequest("skip_first must be 0 or greater.")
-    if start_number < 1 or start_number > 1_000_000:
-        raise InvalidRequest("start_number must be between 1 and 1,000,000.")
-    if not isinstance(format_template, str) or not format_template.strip():
-        raise InvalidRequest("Format template cannot be empty.")
-    if len(format_template) > 80:
-        raise InvalidRequest("Format template must be 80 characters or fewer.")
-    if font_name not in PAGE_NUMBER_FONTS:
-        raise InvalidRequest(
-            f"Invalid font '{font_name}'. Choose one of: {', '.join(sorted(PAGE_NUMBER_FONTS))}."
-        )
-    if font_size < 6 or font_size > 72:
-        raise InvalidRequest("Invalid font size. Must be between 6 and 72.")
-    color_key = (color or "").strip().lower()
-    if color_key not in PAGE_NUMBER_COLORS:
-        raise InvalidRequest(
-            f"Invalid color '{color}'. Choose one of: {', '.join(sorted(PAGE_NUMBER_COLORS))}."
-        )
-    margin_val = float(margin)
-    if not math.isfinite(margin_val) or not (6.0 <= margin_val <= 144.0):
-        raise InvalidRequest("Invalid margin. Must be between 6 and 144 points.")
-    return color_key, format_template
 
 
 def _format_page_number(template: str, current_page: int, total_pages: int) -> str:

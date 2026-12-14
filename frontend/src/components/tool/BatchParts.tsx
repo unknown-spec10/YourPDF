@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
   Download,
@@ -23,7 +24,13 @@ import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import type { BatchItem, BatchItemStatus, BatchSummary } from '@/hooks/useBatchJob'
 import { formatBytes } from '@/lib/format'
 import { MAX_FILE_SIZE_BYTES } from '@/lib/limits'
-import { getChainableTools, normalizeToolRoute } from '@/lib/tools'
+import {
+  getChainableTools,
+  groupToolsByTone,
+  normalizeToolRoute,
+  searchTools,
+  type Tool,
+} from '@/lib/tools'
 
 /**
  * Batch queue chrome — the status pill, one row, and the toolbar.
@@ -65,6 +72,7 @@ export function BatchItemRow({
   isUnlocking = false,
   unlockDisabled = false,
   undownloadedDoneCount = 0,
+  isDownloaded = false,
   onDownload,
   onRemove,
   onChain,
@@ -76,8 +84,10 @@ export function BatchItemRow({
   isUnlocking?: boolean
   /** Unlocking navigates away and discards the queue; disabled while the batch is running. */
   unlockDisabled?: boolean
-  /** Finished items not yet downloaded; when > 0, Unlock PDF opens an inline confirmation strip. */
+  /** Finished items not yet downloaded; warns before leaving the queue. */
   undownloadedDoneCount?: number
+  /** Whether this specific row's result has already been downloaded. */
+  isDownloaded?: boolean
   onDownload?: (id: string) => void
   onRemove: (id: string) => void
   onChain?: (item: BatchItem, href: string) => void
@@ -85,8 +95,16 @@ export function BatchItemRow({
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [confirmUnlock, setConfirmUnlock] = useState(false)
+  const [pendingChainTool, setPendingChainTool] = useState<{ href: string; name: string } | null>(
+    null,
+  )
   const [query, setQuery] = useState('')
   const rowRef = useRef<HTMLLIElement>(null)
+
+  const otherUndownloadedCount = Math.max(
+    0,
+    undownloadedDoneCount - (item.status === 'done' && !isDownloaded ? 1 : 0),
+  )
 
   const chainableTools = useMemo(() => {
     if (
@@ -246,7 +264,12 @@ export function BatchItemRow({
                   onClick={() => {
                     setMenuOpen(false)
                     setQuery('')
-                    onChain(item, tool.href)
+                    if (otherUndownloadedCount > 0) {
+                      setPendingChainTool({ href: tool.href, name: tool.name })
+                    } else {
+                      setPendingChainTool(null)
+                      onChain(item, tool.href)
+                    }
                   }}
                   className="inline-flex h-7 items-center rounded-full border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:border-accent/50 hover:bg-surface-2 disabled:opacity-50 cursor-pointer"
                 >
@@ -255,6 +278,40 @@ export function BatchItemRow({
               ))}
             </div>
           )}
+        </div>
+      ) : null}
+
+      {pendingChainTool && onChain && otherUndownloadedCount > 0 ? (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 text-[11px] text-foreground">
+          <div className="flex min-w-0 flex-1 items-center gap-2 text-muted">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+            <p className="min-w-0 flex-1">
+              {otherUndownloadedCount} other finished{' '}
+              {otherUndownloadedCount === 1 ? 'file has' : 'files have'} not been downloaded yet.
+              Leave this queue?
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busyChainTarget !== null}
+              onClick={() => {
+                const target = pendingChainTool.href
+                setPendingChainTool(null)
+                onChain(item, target)
+              }}
+              className="inline-flex h-6 items-center rounded-md bg-accent px-2.5 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+            >
+              Continue anyway
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingChainTool(null)}
+              className="inline-flex h-6 items-center rounded-md border border-border px-2.5 text-[11px] font-semibold text-muted transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
+            >
+              Stay
+            </button>
+          </div>
         </div>
       ) : null}
 
@@ -338,6 +395,9 @@ export function BatchToolbar({
   disabledReason,
   zipStem,
   onZipStemChange,
+  chainableTools = [],
+  busyChainTarget = null,
+  onChainAll,
   onStart,
   onCancel,
   onRetryFailed,
@@ -353,6 +413,9 @@ export function BatchToolbar({
   disabledReason?: ReactNode
   zipStem?: string
   onZipStemChange?: (stem: string) => void
+  chainableTools?: Tool[]
+  busyChainTarget?: string | null
+  onChainAll?: (href: string) => void
   onStart: () => void
   onCancel: () => void
   onRetryFailed: () => void
@@ -360,6 +423,44 @@ export function BatchToolbar({
   onDownloadAll: () => void
   onClear: () => void
 }) {
+  const [chainOpen, setChainOpen] = useState(false)
+  const [chainQuery, setChainQuery] = useState('')
+  const chainContainerRef = useRef<HTMLDivElement>(null)
+  const chainSearchRef = useRef<HTMLInputElement>(null)
+  const chainToggleRef = useRef<HTMLButtonElement>(null)
+
+  const groupedChainTools = useMemo(
+    () => groupToolsByTone(searchTools(chainQuery, chainableTools)),
+    [chainQuery, chainableTools],
+  )
+
+  useEffect(() => {
+    if (!chainOpen) return
+    chainSearchRef.current?.focus()
+
+    const onMouseDown = (event: MouseEvent) => {
+      if (chainContainerRef.current && !chainContainerRef.current.contains(event.target as Node)) {
+        setChainOpen(false)
+        setChainQuery('')
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setChainOpen(false)
+        setChainQuery('')
+        chainToggleRef.current?.focus()
+      }
+    }
+    document.addEventListener('mousedown', onMouseDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [chainOpen])
+
   const completed = summary.done + summary.failed
   const remaining = summary.total - completed
   const summaryAnnouncement = `${summary.done} of ${summary.total} files complete${
@@ -476,6 +577,101 @@ export function BatchToolbar({
                 )}
                 {isZipping ? 'Creating ZIP...' : 'Download All (.zip)'}
               </button>
+              {chainableTools.length > 0 && onChainAll ? (
+                <div ref={chainContainerRef} className="relative">
+                  <button
+                    ref={chainToggleRef}
+                    type="button"
+                    disabled={isRunning || busyChainTarget !== null}
+                    aria-expanded={chainOpen}
+                    aria-haspopup="dialog"
+                    onClick={() => {
+                      setChainOpen((prev) => {
+                        if (prev) setChainQuery('')
+                        return !prev
+                      })
+                    }}
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer ${
+                      chainOpen
+                        ? 'border-accent bg-accent-subtle text-accent-text'
+                        : 'border-accent/50 bg-surface text-foreground hover:border-accent hover:bg-surface-2'
+                    }`}
+                  >
+                    <span>Continue all with</span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 transition-transform ${chainOpen ? 'rotate-180' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {chainOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Continue all with"
+                      data-chain-popover="open"
+                      className="absolute right-0 z-40 mt-2 w-72 rounded-xl border border-card-border bg-surface p-2.5 text-left shadow-lg"
+                    >
+                      <div className="relative mb-2">
+                        <Search
+                          className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+                          aria-hidden="true"
+                        />
+                        <input
+                          ref={chainSearchRef}
+                          type="search"
+                          aria-label="Search compatible tools"
+                          value={chainQuery}
+                          onChange={(event) => setChainQuery(event.target.value)}
+                          placeholder="Search compatible tools..."
+                          className="h-8 w-full rounded-lg border border-border bg-background pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="max-h-72 overflow-y-auto pr-0.5">
+                        {groupedChainTools.length === 0 ? (
+                          <p className="px-2 py-4 text-center text-xs text-muted">
+                            No matching tools.
+                          </p>
+                        ) : (
+                          <div className="flex flex-col gap-2">
+                            {groupedChainTools.map((group) => (
+                              <div key={group.tone}>
+                                <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                                  {group.label}
+                                </p>
+                                <div className="flex flex-col gap-0.5">
+                                  {group.tools.map((tool) => {
+                                    const Icon = tool.icon
+                                    return (
+                                      <button
+                                        key={tool.href}
+                                        type="button"
+                                        disabled={busyChainTarget !== null}
+                                        onClick={() => {
+                                          setChainOpen(false)
+                                          setChainQuery('')
+                                          onChainAll(tool.href)
+                                        }}
+                                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-surface-2 disabled:opacity-50 cursor-pointer"
+                                      >
+                                        <Icon
+                                          className="h-3.5 w-3.5 shrink-0 text-accent"
+                                          aria-hidden="true"
+                                        />
+                                        <span className="truncate">{tool.name}</span>
+                                      </button>
+                                    )
+                                  })}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : null}
             </div>
           ) : null}
 

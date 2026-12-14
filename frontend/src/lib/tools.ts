@@ -70,6 +70,8 @@ export interface Tool {
   chainPriority?: number
   /** Whether the tool accepts a PDF file as input (used to derive post-result chaining targets). */
   acceptsPdf?: boolean
+  /** Whether the tool accepts multiple files at once (via batch mode or multi-file workspace). */
+  supportsMultiFile?: boolean
 }
 
 const STANDARD_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp'] as const
@@ -130,6 +132,7 @@ export const PDF_TOOLS: Tool[] = [
     accepts: ['pdf'],
     chainPriority: 13,
     acceptsPdf: true,
+    supportsMultiFile: true,
   },
   {
     name: 'Split PDF',
@@ -154,6 +157,7 @@ export const PDF_TOOLS: Tool[] = [
     accepts: ['pdf'],
     chainPriority: 1,
     acceptsPdf: true,
+    supportsMultiFile: true,
   },
   {
     name: 'PDF to Images',
@@ -166,6 +170,7 @@ export const PDF_TOOLS: Tool[] = [
     accepts: ['pdf'],
     chainPriority: 12,
     acceptsPdf: true,
+    supportsMultiFile: true,
   },
   {
     name: 'Images to PDF',
@@ -179,6 +184,7 @@ export const PDF_TOOLS: Tool[] = [
     acceptedMimeTypes: IMAGES_TO_PDF_MIMES,
     chainPriority: 4,
     acceptsPdf: false,
+    supportsMultiFile: true,
   },
   {
     name: 'Extract Text',
@@ -191,6 +197,7 @@ export const PDF_TOOLS: Tool[] = [
     accepts: ['pdf'],
     chainPriority: 18,
     acceptsPdf: true,
+    supportsMultiFile: true,
   },
   {
     name: 'PDF to Markdown',
@@ -203,6 +210,7 @@ export const PDF_TOOLS: Tool[] = [
     accepts: ['pdf'],
     chainPriority: 14,
     acceptsPdf: true,
+    supportsMultiFile: true,
   },
   {
     name: 'Compare PDF',
@@ -249,6 +257,7 @@ export const PDF_TOOLS: Tool[] = [
     accepts: ['pdf'],
     chainPriority: 11,
     acceptsPdf: true,
+    supportsMultiFile: true,
   },
   {
     name: 'True Redact',
@@ -273,6 +282,7 @@ export const PDF_TOOLS: Tool[] = [
     accepts: ['pdf'],
     chainPriority: 3,
     acceptsPdf: true,
+    supportsMultiFile: true,
   },
   {
     name: 'Unlock PDF',
@@ -285,6 +295,7 @@ export const PDF_TOOLS: Tool[] = [
     accepts: ['pdf'],
     chainPriority: 15,
     acceptsPdf: true,
+    supportsMultiFile: true,
   },
   {
     name: 'Rotate PDF',
@@ -297,6 +308,7 @@ export const PDF_TOOLS: Tool[] = [
     accepts: ['pdf'],
     chainPriority: 9,
     acceptsPdf: true,
+    supportsMultiFile: true,
   },
   {
     name: 'Organize PDF',
@@ -309,6 +321,7 @@ export const PDF_TOOLS: Tool[] = [
     accepts: ['pdf'],
     chainPriority: 8,
     acceptsPdf: true,
+    supportsMultiFile: true,
   },
   {
     name: 'Watermark PDF',
@@ -321,6 +334,7 @@ export const PDF_TOOLS: Tool[] = [
     accepts: ['pdf'],
     chainPriority: 6,
     acceptsPdf: true,
+    supportsMultiFile: true,
   },
   {
     name: 'Add Page Numbers',
@@ -333,6 +347,7 @@ export const PDF_TOOLS: Tool[] = [
     accepts: ['pdf'],
     chainPriority: 4,
     acceptsPdf: true,
+    supportsMultiFile: true,
   },
   {
     name: 'OCR PDF',
@@ -345,6 +360,7 @@ export const PDF_TOOLS: Tool[] = [
     accepts: ['pdf'],
     chainPriority: 10,
     acceptsPdf: true,
+    supportsMultiFile: true,
   },
   {
     name: 'Sign PDF',
@@ -372,6 +388,7 @@ export const IMAGE_TOOLS: Tool[] = [
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
     chainPriority: 1,
+    supportsMultiFile: true,
   },
   {
     name: 'Resize Image',
@@ -384,6 +401,7 @@ export const IMAGE_TOOLS: Tool[] = [
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
     chainPriority: 2,
+    supportsMultiFile: true,
   },
   {
     name: 'Crop Image',
@@ -408,6 +426,7 @@ export const IMAGE_TOOLS: Tool[] = [
     accepts: ['image'],
     acceptedMimeTypes: CONVERT_IMAGE_MIMES,
     chainPriority: 3,
+    supportsMultiFile: true,
   },
   {
     name: 'Rotate Image',
@@ -420,6 +439,7 @@ export const IMAGE_TOOLS: Tool[] = [
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
     chainPriority: 7,
+    supportsMultiFile: true,
   },
   {
     name: 'Watermark Image',
@@ -432,6 +452,7 @@ export const IMAGE_TOOLS: Tool[] = [
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
     chainPriority: 5,
+    supportsMultiFile: true,
   },
 ]
 
@@ -446,6 +467,7 @@ export const OFFICE_TOOLS: Tool[] = [
     icon: FilePlus2,
     accepts: ['docx'],
     chainPriority: 3,
+    supportsMultiFile: true,
   },
   {
     name: 'Word to PDF',
@@ -457,6 +479,7 @@ export const OFFICE_TOOLS: Tool[] = [
     icon: FileOutput,
     accepts: ['docx'],
     chainPriority: 1,
+    supportsMultiFile: true,
   },
   {
     name: 'Word to Images',
@@ -468,6 +491,7 @@ export const OFFICE_TOOLS: Tool[] = [
     icon: ImageIcon,
     accepts: ['docx'],
     chainPriority: 2,
+    supportsMultiFile: true,
   },
   {
     name: 'PPT to PDF',
@@ -479,6 +503,7 @@ export const OFFICE_TOOLS: Tool[] = [
     icon: Presentation,
     accepts: ['pptx'],
     chainPriority: 1,
+    supportsMultiFile: true,
   },
   {
     name: 'PPT to Images',
@@ -490,6 +515,7 @@ export const OFFICE_TOOLS: Tool[] = [
     icon: FileImage,
     accepts: ['pptx'],
     chainPriority: 2,
+    supportsMultiFile: true,
   },
   {
     name: 'Merge PPT',
@@ -501,6 +527,7 @@ export const OFFICE_TOOLS: Tool[] = [
     icon: Layers,
     accepts: ['pptx'],
     chainPriority: 3,
+    supportsMultiFile: true,
   },
 ]
 
@@ -658,6 +685,45 @@ export function getChainableTools({
       return false
     }
     return true
+  }).sort((a, b) => (a.chainPriority ?? 999) - (b.chainPriority ?? 999))
+
+  return {
+    recommended: compatible.slice(0, 4),
+    all: compatible,
+  }
+}
+
+/**
+ * Return compatible multi-file next-step tools for a set of files (such as completed batch
+ * outputs or unpacked ZIP entries), excluding the current route. Only tools that accept EVERY
+ * file in the list and support multi-file input (`supportsMultiFile`) are returned.
+ */
+export function getBatchChainableTools({
+  route = '',
+  files,
+}: {
+  route?: string
+  files: ReadonlyArray<{ mimeType?: string | null; fileName?: string | null }>
+}): { recommended: Tool[]; all: Tool[] } {
+  if (files.length === 0) return { recommended: [], all: [] }
+
+  const detectedFiles = files.map((file) => detectInputFile(file.mimeType, file.fileName))
+  if (detectedFiles.some((detected) => detected === null)) {
+    return { recommended: [], all: [] }
+  }
+
+  const current = route.replace(/\/+$/, '')
+  const compatible = TOOLS.filter((tool) => {
+    if (!tool.supportsMultiFile) return false
+    if (tool.href === current) return false
+    return detectedFiles.every((detected) => {
+      if (!detected) return false
+      if (!tool.accepts.includes(detected.category)) return false
+      if (tool.acceptedMimeTypes && !tool.acceptedMimeTypes.includes(detected.mimeType)) {
+        return false
+      }
+      return true
+    })
   }).sort((a, b) => (a.chainPriority ?? 999) - (b.chainPriority ?? 999))
 
   return {

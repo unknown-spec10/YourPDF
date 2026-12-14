@@ -16,7 +16,12 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
+  stashFiles: vi.fn().mockResolvedValue(undefined),
   takeFile: mocks.takeFile,
+  takeFiles: async (path: string) => {
+    const file = await mocks.takeFile(path)
+    return file ? [file] : []
+  },
   clearHandoff: mocks.clearHandoff,
 }))
 

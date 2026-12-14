@@ -96,5 +96,3 @@ export function useDragReorder(
     getItemProps,
   }
 }
-
-export default useDragReorder

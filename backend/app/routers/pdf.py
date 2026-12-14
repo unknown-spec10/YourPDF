@@ -45,11 +45,13 @@ from app.tasks import (
     pdf_to_images_task,
     pdf_to_markdown_task,
     preprocess_ocr_task,
+    resolve_watermark_color,
     rotate_pdf_task,
     sign_pdf_task,
     split_pdf_task,
     validate_page_number_options,
     validate_sign_placements,
+    validate_watermark_font,
     watermark_pdf_task,
     workflow_task,
 )
@@ -393,6 +395,8 @@ def compress_pdf(
     file: UploadFile = File(...),
     quality: str = Form("medium"),
     target_kb: int | None = Form(None),
+    grayscale: bool = Form(False),
+    linearize: bool = Form(False),
 ):
     validate_pdf_upload(file)
     # quality is validated in both modes: the target path ignores it, but a silently
@@ -415,6 +419,8 @@ def compress_pdf(
         quality,
         original_filename=file.filename,
         target_kb=target_kb,
+        grayscale=grayscale,
+        linearize=linearize,
     )
     sig_headers = signature_headers_for(result.signatures_invalidated)
     # Notice precedence: when the bytes handed back are a rewrite of a signed input, the
@@ -599,12 +605,25 @@ def images_to_pdf(
 
     validate_total_size(files)
 
-    valid_exts = [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"]
+    valid_exts = [
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".bmp",
+        ".tif",
+        ".tiff",
+        ".gif",
+        ".heic",
+        ".heif",
+        ".avif",
+    ]
     for file in files:
         validate_extension(
             file.filename,
             valid_exts,
-            f"File {file.filename} is not a supported image format (PNG, JPG, WebP, BMP, TIFF, or GIF).",
+            f"File {file.filename} is not a supported image format "
+            "(PNG, JPG, WebP, HEIC, HEIF, AVIF, BMP, TIFF, or GIF).",
         )
     for file in files:
         validate_image_content(file)
@@ -931,6 +950,7 @@ def watermark_pdf(
     opacity: float = Form(0.3),
     rotation: int = Form(45),
     font_size: int = Form(48),
+    font_name: str = Form("Helvetica"),
     pages: str = Form("all"),
     position: str = Form("center"),
     tile: bool = Form(False),
@@ -940,8 +960,8 @@ def watermark_pdf(
     """Apply a text or image watermark to selected PDF pages.
 
     Either ``text`` or ``image`` must be provided. When both are supplied,
-    ``image`` takes precedence over ``text`` (``color`` and ``font_size`` apply
-    only in text mode; ``image_scale`` applies only in image mode).
+    ``image`` takes precedence over ``text`` (``color``, ``font_size``, and
+    ``font_name`` apply only in text mode; ``image_scale`` applies only in image mode).
     """
     validate_pdf_upload(file)
 
@@ -976,11 +996,8 @@ def watermark_pdf(
         if not (0.05 <= image_scale <= 1.0):
             raise InvalidRequest("Invalid image scale. Must be between 0.05 and 1.0.")
     else:
-        validate_choice(
-            color.lower(),
-            {"red", "green", "blue", "gray", "black"},
-            "Invalid color. Choose red, green, blue, gray or black.",
-        )
+        resolve_watermark_color(color)
+        validate_watermark_font(font_name)
         if font_size < 12 or font_size > 200:
             raise InvalidRequest("Invalid font size. Must be between 12 and 200.")
 
@@ -998,6 +1015,7 @@ def watermark_pdf(
         font_size,
         pages,
         original_filename=file.filename,
+        font_name=font_name,
         image_path=image_relative_path,
         position=position,
         tile=tile,

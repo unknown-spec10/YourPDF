@@ -29,7 +29,7 @@ const REMOVE_BUTTON_CLASS =
  * Uses explicit `type="button"`, `aria-hidden="true"` on decorative icons, boundary
  * disabled states, and muted-to-danger hover styling on the remove action.
  */
-export function ReorderControls({
+export default function ReorderControls({
   index,
   count,
   onMoveUp,
@@ -77,5 +77,3 @@ export function ReorderControls({
     </div>
   )
 }
-
-export default ReorderControls

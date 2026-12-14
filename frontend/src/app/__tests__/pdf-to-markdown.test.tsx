@@ -6,6 +6,12 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   stashFile: vi.fn(),
   takeFile: vi.fn(),
+  getDocument: vi.fn(),
+}))
+
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  getDocument: mocks.getDocument,
 }))
 
 vi.mock('next/navigation', () => ({
@@ -67,6 +73,10 @@ describe('PDF to Markdown page', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.takeFile.mockResolvedValue(null)
+    mocks.getDocument.mockImplementation(() => ({
+      promise: Promise.resolve({ numPages: 5, getPage: vi.fn() }),
+      destroy: vi.fn(),
+    }))
     mocks.submitJob.mockResolvedValue(
       jsonResponse({
         markdown: '# Heading\n\nBody',
@@ -161,5 +171,38 @@ describe('PDF to Markdown page', () => {
 
     await screen.findByText('Download .zip')
     expect(screen.getByText('Markdown ready!')).toBeInTheDocument()
+  })
+
+  it('validates malformed ranges, out-of-range pages, open-start ranges, and MAX_SOURCE_PAGES inline', async () => {
+    mocks.getDocument.mockImplementation(() => ({
+      promise: Promise.resolve({ numPages: 350, getPage: vi.fn() }),
+      destroy: vi.fn(),
+    }))
+
+    render(<PdfToMarkdownPage />)
+    selectFile()
+
+    const pagesInput = await screen.findByLabelText(/Page range/i)
+    const submitBtn = screen.getByRole('button', { name: 'Convert to Markdown' })
+    await waitFor(() => expect(submitBtn).toBeDisabled())
+    expect(screen.getByText(/300 or fewer/i)).toHaveAttribute('role', 'alert')
+
+    fireEvent.change(pagesInput, { target: { value: '1--3' } })
+    expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(/Could not parse range/i)).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    fireEvent.change(pagesInput, { target: { value: 'abc' } })
+    expect(screen.getByText(/Could not parse/i)).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    fireEvent.change(pagesInput, { target: { value: '400' } })
+    expect(screen.getByText(/out of range/i)).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    fireEvent.change(pagesInput, { target: { value: '-5' } })
+    expect(pagesInput).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByText(/Could not parse|out of range|300 or fewer/i)).toBeNull()
+    expect(submitBtn).not.toBeDisabled()
   })
 })

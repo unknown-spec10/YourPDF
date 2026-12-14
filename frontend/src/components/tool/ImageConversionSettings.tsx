@@ -44,6 +44,8 @@ export interface ImageConversionSettingsProps {
   countingPages?: boolean
   /** Whether the current page selection exceeds MAX_RENDER_PAGES. */
   overBudget?: boolean
+  /** Inline validation error for the pages input (syntax, bounds, or page cap). */
+  pagesError?: string | null
   /** Initial disclosure state. Defaults to true. */
   defaultOpen?: boolean
 }
@@ -65,13 +67,21 @@ export default function ImageConversionSettings({
   pageCount = null,
   countingPages = false,
   overBudget = false,
+  pagesError = null,
   defaultOpen = true,
 }: ImageConversionSettingsProps) {
   const [showAdvanced, setShowAdvanced] = useState(defaultOpen)
   const qualitySliderId = useId()
+  const pagesHintId = useId()
+  const pagesErrorId = useId()
 
   const isExtractMode = mode === 'extract'
   const showQuality = format === 'jpg' || format === 'webp'
+  const effectivePagesError =
+    pagesError ??
+    (overBudget
+      ? `This PDF has ${pageCount} pages. Pick a range of ${MAX_RENDER_PAGES} or fewer.`
+      : null)
 
   return (
     <div>
@@ -168,19 +178,27 @@ export default function ImageConversionSettings({
               onChange={(event) => onPagesChange(event.target.value)}
               placeholder="all"
               aria-label={`${unitLabel} to render`}
-              className="h-10 w-full rounded-lg border border-input-border bg-transparent px-3 font-mono text-[13px] outline-none transition-colors focus:border-accent"
+              aria-invalid={Boolean(effectivePagesError) || undefined}
+              aria-describedby={
+                effectivePagesError ? `${pagesErrorId} ${pagesHintId}` : pagesHintId
+              }
+              className={`h-10 w-full rounded-lg border bg-transparent px-3 font-mono text-[13px] outline-none transition-colors ${
+                effectivePagesError
+                  ? 'border-danger focus:border-danger'
+                  : 'border-input-border focus:border-accent'
+              }`}
             />
-            <span className="text-xs text-muted leading-relaxed">
+            {effectivePagesError && (
+              <span id={pagesErrorId} role="alert" className="text-xs font-semibold text-danger">
+                {effectivePagesError}
+              </span>
+            )}
+            <span id={pagesHintId} className="text-xs text-muted leading-relaxed">
               <code>all</code>, or a range like <code>1-3, 5</code>.{' '}
               {isExtractMode
                 ? `Scans up to ${MAX_SOURCE_PAGES} ${unitPluralLower} per job.`
                 : `Renders up to ${MAX_RENDER_PAGES} ${unitPluralLower} per job.`}
             </span>
-            {overBudget && (
-              <span className="text-xs font-semibold text-danger">
-                This PDF has {pageCount} pages. Pick a range of {MAX_RENDER_PAGES} or fewer.
-              </span>
-            )}
           </div>
 
           {!isExtractMode && (

@@ -78,7 +78,9 @@ describe('WatermarkImagePage', () => {
     // Reject unsupported extension
     const badFile = new File(['<svg/>'], 'vector.svg', { type: 'image/svg+xml' })
     fireEvent.change(logoInput, { target: { files: [badFile] } })
-    expect(screen.getByText('Please select a PNG, JPG, or WEBP image.')).toBeInTheDocument()
+    expect(
+      screen.getByText('Please select a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image.'),
+    ).toBeInTheDocument()
     expect(applyBtn).toBeDisabled()
 
     // Reject file > 5 MB

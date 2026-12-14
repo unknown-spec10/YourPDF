@@ -18,6 +18,7 @@ from lxml import etree
 from PIL import Image
 
 from app.errors import InvalidRequest
+from app.image_formats import register_image_formats
 from app.limits import (
     MAX_COMPRESS_IMAGE_DIMENSION,
     MAX_GATE_DECODE_PIXELS,
@@ -50,8 +51,11 @@ __all__ = [
     "UploadTooLarge",
 ]
 
+register_image_formats()
+
 IMAGE_CONTENT_DETAIL = (
-    "This image could not be read — upload a valid PNG, JPG, JPEG, WEBP, BMP, TIFF or GIF file."
+    "This image could not be read — upload a valid PNG, JPG, JPEG, WEBP, HEIC, HEIF, AVIF, "
+    "BMP, TIFF or GIF file."
 )
 
 # Rasterising cost grows with the square of DPI: one A4 page at 2400 DPI is ~1 GB of pixels,
@@ -157,8 +161,10 @@ def validate_image_file(file: UploadFile) -> None:
     validate_file_size(file)
 
     ext = os.path.splitext((file.filename or "").lower())[1]
-    if ext not in [".jpg", ".jpeg", ".png", ".webp"]:
-        raise InvalidRequest("Only JPG, JPEG, PNG, and WEBP image files are supported.")
+    if ext not in [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".avif"]:
+        raise InvalidRequest(
+            "Only JPG, JPEG, PNG, WEBP, HEIC, HEIF, and AVIF image files are supported."
+        )
 
 
 def validate_image_content(

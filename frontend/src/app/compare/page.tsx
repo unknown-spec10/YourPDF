@@ -778,10 +778,13 @@ export default function ComparePage() {
         }
         return null
       } finally {
-        if (compareAbortRef.current === controller) {
+        const isCurrentController = compareAbortRef.current === controller
+        if (isCurrentController) {
           compareAbortRef.current = null
         }
-        if (sessionIdRef.current === requestSessionId) {
+        // Identity check prevents a superseded request's finally from clearing the
+        // loading state of a restarted request (stop -> Compare within one session).
+        if (isCurrentController && sessionIdRef.current === requestSessionId) {
           setLoading(false)
         }
       }

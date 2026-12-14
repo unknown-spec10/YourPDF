@@ -101,4 +101,41 @@ describe('Images to PDF page layout settings and multi-format submission', () =>
       'anim.gif',
     ])
   })
+
+  it('guards Remove all files and beforeunload while images are queued and clears guard after export', async () => {
+    mocks.submitJob.mockResolvedValue(
+      new Response('%PDF-1.4', {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': 'attachment; filename="compiled_photo.pdf"',
+        },
+      }),
+    )
+
+    render(<ImagesToPdfPage />)
+
+    const cleanEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(cleanEvent)
+    expect(cleanEvent.defaultPrevented).toBe(false)
+
+    dropFiles([new File(['jpg-bytes'], 'photo.jpg', { type: 'image/jpeg' })])
+    await screen.findByText('photo.jpg')
+
+    const dirtyEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(dirtyEvent)
+    expect(dirtyEvent.defaultPrevented).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove all files' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByText('photo.jpg')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compile 1 Image to PDF' }))
+    expect(await screen.findByText('PDF Created!')).toBeInTheDocument()
+
+    const doneEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(doneEvent)
+    expect(doneEvent.defaultPrevented).toBe(false)
+  })
 })

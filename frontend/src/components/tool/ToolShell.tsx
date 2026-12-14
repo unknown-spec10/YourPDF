@@ -357,10 +357,12 @@ export default function ToolShell({
   // both trackers reset to the new effective value.
   const mobileSettingsOpenRef = useRef(mobileSettingsOpen)
   const lastNotifiedMobileSettingsRef = useRef(mobileSettingsOpen)
-  if (mobileSettingsOpenRef.current !== mobileSettingsOpen) {
-    mobileSettingsOpenRef.current = mobileSettingsOpen
-    lastNotifiedMobileSettingsRef.current = mobileSettingsOpen
-  }
+  useEffect(() => {
+    if (mobileSettingsOpenRef.current !== mobileSettingsOpen) {
+      mobileSettingsOpenRef.current = mobileSettingsOpen
+      lastNotifiedMobileSettingsRef.current = mobileSettingsOpen
+    }
+  })
   const setMobileSettingsOpen = useCallback(
     (nextOpen: boolean) => {
       if (mobileSettingsOpenRef.current === nextOpen) return

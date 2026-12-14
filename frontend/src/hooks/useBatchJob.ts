@@ -189,7 +189,7 @@ export function zipLevelForFilename(name: string, mimeType: string): 0 | 6 {
 }
 
 /** `report.pdf`, `report.pdf` → `report.pdf`, `report (1).pdf`. */
-function dedupeFilename(name: string, used: Set<string>): string {
+export function dedupeFilename(name: string, used: Set<string>): string {
   if (!used.has(name)) {
     used.add(name)
     return name

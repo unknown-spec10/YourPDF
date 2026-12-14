@@ -15,7 +15,7 @@ export const IMAGE_FORMAT_LABELS: Record<ImageFormat, string> = {
   webp: 'WebP',
 }
 
-export const QUALITY_PRESETS = [
+const QUALITY_PRESETS = [
   { label: 'Normal (75)', value: 75 },
   { label: 'High (90)', value: 90 },
 ] as const

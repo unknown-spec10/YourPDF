@@ -70,7 +70,7 @@ export interface BatchSummary {
   cancelled: number
 }
 
-export interface AddFilesResult {
+interface AddFilesResult {
   added: number
   rejected: number
   message: string | null
@@ -157,7 +157,7 @@ export function zipLevelForFilename(name: string, mimeType: string): 0 | 6 {
 }
 
 /** `report.pdf`, `report.pdf` → `report.pdf`, `report (1).pdf`. */
-export function dedupeFilename(name: string, used: Set<string>): string {
+function dedupeFilename(name: string, used: Set<string>): string {
   if (!used.has(name)) {
     used.add(name)
     return name
@@ -419,7 +419,7 @@ export function useBatchJob({
           const message =
             error instanceof BatchItemError
               ? error.message || 'This file could not be processed.'
-              : networkErrorMessage(error)
+              : networkErrorMessage()
           const errorCode = error instanceof BatchItemError ? error.code : null
           commit((current) =>
             current.map((candidate) =>

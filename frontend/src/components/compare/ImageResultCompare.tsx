@@ -3,7 +3,7 @@
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import { formatBytes } from '@/lib/format'
 
-export interface ImageResultCompareProps {
+interface ImageResultCompareProps {
   beforeFile: Blob | null | undefined
   afterBlob: Blob | null | undefined
   alt?: string

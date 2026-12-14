@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useRef, useState } from 'react'
 
-export interface OrderedEntry<T> {
+interface OrderedEntry<T> {
   key: string
   item: T
 }

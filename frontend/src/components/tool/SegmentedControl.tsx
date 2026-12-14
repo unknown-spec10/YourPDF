@@ -2,7 +2,7 @@
 
 import { useId } from 'react'
 
-export interface SegmentedControlOption<T extends string> {
+interface SegmentedControlOption<T extends string> {
   value: T
   label: React.ReactNode
   description?: React.ReactNode

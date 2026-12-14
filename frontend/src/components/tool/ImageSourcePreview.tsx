@@ -5,7 +5,7 @@ import { Image as ImageIcon } from 'lucide-react'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
-export interface ImageSourcePreviewProps {
+interface ImageSourcePreviewProps {
   file: Blob | null | undefined
   alt?: string
   ariaLabel?: string

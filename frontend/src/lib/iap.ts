@@ -16,8 +16,6 @@
  * - it is not a backend feature: no endpoint, no cookie handling, nothing to keep in sync.
  */
 
-export const CLEAR_LOGIN_COOKIE = 'gcp-iap-mode=CLEAR_LOGIN_COOKIE'
-
 /**
  * True only in a build deployed behind IAP. Baked at build time (the Dockerfile and the deploy
  * workflow set it), so a local `web.serve` does not advertise a link that would do nothing.

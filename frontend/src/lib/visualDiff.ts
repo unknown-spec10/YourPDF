@@ -15,16 +15,16 @@ import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist'
  * self-consistent within the client path.
  */
 
-export const VISUAL_DIFF_DPI = 150
+const VISUAL_DIFF_DPI = 150
 export const VISUAL_DIFF_SCALE = VISUAL_DIFF_DPI / 72
-export const CHANGE_THRESHOLD = 25
+const CHANGE_THRESHOLD = 25
 export const CHANGE_COLOR = [212, 101, 55] as const // --accent-signal (terracotta)
 export const CONTOUR_COLOR = [31, 33, 31] as const // --foreground (1 px dark charcoal)
 export const MAX_VISUAL_PIXELS = 25_000_000
 export const MAX_VISUAL_DIMENSION = 16_384
 export const DEFAULT_VISUAL_CACHE_LIMIT = 20
 /** Retained-PNG budget for the session cache, on top of the entry-count limit. */
-export const DEFAULT_VISUAL_CACHE_MAX_BYTES = 100 * 1024 * 1024
+const DEFAULT_VISUAL_CACHE_MAX_BYTES = 100 * 1024 * 1024
 
 const CHUNK_ROWS = 64
 const TIME_SLICE_MS = 8

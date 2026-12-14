@@ -7,7 +7,7 @@ export const API_URL: string = process.env.NEXT_PUBLIC_API_URL ?? ''
 
 // Optional shared key for a locked-down deployment. Set NEXT_PUBLIC_API_KEY to match the
 // backend API_KEY; unset means the backend has auth disabled.
-export const API_KEY: string = process.env.NEXT_PUBLIC_API_KEY ?? ''
+const API_KEY: string = process.env.NEXT_PUBLIC_API_KEY ?? ''
 
 /** Headers carrying the API key for raw fetch() call sites. Empty when unset. */
 export function apiKeyHeaders(): Record<string, string> {

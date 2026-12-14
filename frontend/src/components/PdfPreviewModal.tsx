@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { ChevronLeft, ChevronRight, Loader2, Minus, Plus, RefreshCw, X } from 'lucide-react'
-import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
+import type { RenderTask } from 'pdfjs-dist'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'

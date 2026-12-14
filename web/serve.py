@@ -25,6 +25,7 @@ import shutil
 import stat
 import sys
 from pathlib import Path
+from types import MappingProxyType
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
@@ -125,6 +126,37 @@ class RscPrefetchRewriteMiddleware:
     def __init__(self, app, out_dir: Path | None = None) -> None:
         self.app = app
         self.out_dir = Path(out_dir) if out_dir is not None else OUT_DIR
+        self._rsc_paths = self._index_rsc_paths()
+
+    def _index_rsc_paths(self) -> frozenset[str]:
+        try:
+            root = self.out_dir.resolve()
+            if not root.is_dir():
+                return frozenset()
+        except OSError:
+            return frozenset()
+
+        paths: set[str] = set()
+        for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
+            dir_path = Path(dirpath)
+            for filename in filenames:
+                if not filename.endswith(".txt"):
+                    continue
+                file_path = dir_path / filename
+                try:
+                    rel = file_path.relative_to(root).as_posix()
+                except ValueError:
+                    continue
+                url_path = f"/{rel}"
+                if not self._rsc_pattern.match(url_path):
+                    continue
+                try:
+                    resolved = file_path.resolve()
+                    if resolved.is_relative_to(root) and resolved.is_file():
+                        paths.add(url_path)
+                except (OSError, ValueError):
+                    continue
+        return frozenset(paths)
 
     def _exists_in_out_dir(self, url_path: str) -> bool:
         if "\x00" in url_path or "\\" in url_path:
@@ -134,12 +166,7 @@ class RscPrefetchRewriteMiddleware:
         rel = url_path.lstrip("/")
         if not rel:
             return False
-        try:
-            root = self.out_dir.resolve()
-            candidate = (root / rel).resolve()
-            return candidate.is_relative_to(root) and candidate.is_file()
-        except (OSError, ValueError):
-            return False
+        return f"/{rel}" in self._rsc_paths
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and scope.get("method", "GET") in ("GET", "HEAD"):
@@ -222,6 +249,45 @@ class PrecompressedStaticFiles(StaticFiles):
     always appends Vary: Accept-Encoding.
     """
 
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._sidecars = self._index_sidecars()
+
+    def _index_sidecars(
+        self,
+    ) -> MappingProxyType[str, MappingProxyType[str, tuple[str, os.stat_result]]]:
+        indexed: dict[str, dict[str, tuple[str, os.stat_result]]] = {}
+        for directory in self.all_directories:
+            raw_dir = os.fspath(directory)
+            root = os.path.abspath(raw_dir) if self.follow_symlink else os.path.realpath(raw_dir)
+            if not os.path.isdir(root):
+                continue
+            for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
+                for filename in filenames:
+                    if filename.endswith(".br"):
+                        coding = "br"
+                        asset_name = filename[:-3]
+                    elif filename.endswith(".gz"):
+                        coding = "gzip"
+                        asset_name = filename[:-3]
+                    else:
+                        continue
+                    if not asset_name or asset_name.endswith((".br", ".gz")):
+                        continue
+                    sidecar_path = os.path.join(dirpath, filename)
+                    try:
+                        sidecar_stat = os.lstat(sidecar_path)
+                    except OSError:
+                        continue
+                    if not stat.S_ISREG(sidecar_stat.st_mode):
+                        continue
+                    asset_key = os.path.normcase(
+                        os.path.normpath(os.path.join(dirpath, asset_name))
+                    )
+                    indexed.setdefault(asset_key, {})[coding] = (sidecar_path, sidecar_stat)
+
+        return MappingProxyType({key: MappingProxyType(entry) for key, entry in indexed.items()})
+
     def file_response(
         self,
         full_path: str | os.PathLike[str],
@@ -246,22 +312,16 @@ class PrecompressedStaticFiles(StaticFiles):
                 for key, value in scope.get("headers", [])
                 if key.lower() == b"accept-encoding"
             ]
-            accept_encoding = ", ".join(accept_encoding_values) if accept_encoding_values else None
-
-            sidecars: dict[str, tuple[str, os.stat_result]] = {}
-            for coding, ext in (("br", ".br"), ("gzip", ".gz")):
-                candidate = f"{raw_path}{ext}"
-                try:
-                    candidate_stat = os.stat(candidate)
-                except OSError:
-                    continue
-                if stat.S_ISREG(candidate_stat.st_mode):
-                    sidecars[coding] = (candidate, candidate_stat)
-
-            available = tuple(c for c in ("br", "gzip") if c in sidecars)
-            chosen = negotiate_encoding(accept_encoding, available)
-            if chosen is not None:
-                selected_path, selected_stat = sidecars[chosen]
+            accept_encoding = (
+                ", ".join(accept_encoding_values).strip() if accept_encoding_values else ""
+            )
+            if accept_encoding:
+                sidecars = self._sidecars.get(os.path.normcase(os.path.normpath(raw_path)))
+                if sidecars:
+                    available = tuple(c for c in ("br", "gzip") if c in sidecars)
+                    chosen = negotiate_encoding(accept_encoding, available)
+                    if chosen is not None:
+                        selected_path, selected_stat = sidecars[chosen]
 
         original_media_type = mimetypes.guess_type(raw_path)[0] or "application/octet-stream"
         response = FileResponse(

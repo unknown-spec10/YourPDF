@@ -70,7 +70,7 @@ CASES = office_cases()
 
 
 def _routes_running_the_office_gate() -> set[str]:
-    """Every /api/v1 route whose handler calls validate_office_content, read from source."""
+    """Every /api/v1 route whose handler calls the Office validation gate, read from source."""
     found: set[str] = set()
     for path in ROUTERS.glob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -78,7 +78,8 @@ def _routes_running_the_office_gate() -> set[str]:
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             calls_gate = any(
-                isinstance(call.func, ast.Name) and call.func.id == "validate_office_content"
+                isinstance(call.func, ast.Name)
+                and call.func.id in {"validate_office_content", "validate_office_batch"}
                 for call in ast.walk(node)
                 if isinstance(call, ast.Call)
             )

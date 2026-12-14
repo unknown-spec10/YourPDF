@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef } from 'react'
+import { memo, useRef } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { usePdfPageCanvas, useViewportVisibility } from './usePdfPageCanvas'
 
@@ -25,7 +25,7 @@ export interface PdfThumbnailCanvasProps {
  * the scroll viewport, and applies per-page rotation directly through PDF.js's viewport so
  * landscape and portrait rotations stay crisp and centred inside the tile frame.
  */
-export default function PdfThumbnailCanvas({
+function PdfThumbnailCanvas({
   doc,
   page,
   rotation = 0,
@@ -71,3 +71,5 @@ export default function PdfThumbnailCanvas({
     </div>
   )
 }
+
+export default memo(PdfThumbnailCanvas)

@@ -1,6 +1,6 @@
 import React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   clearHandoff: vi.fn(),
   pageRenderCounts: new Map<number, number>(),
   capturedViewerProps: null as {
+    mode?: string
     onDrawBox?: unknown
     onTextSelection?: unknown
     onDocumentLoaded?: unknown
@@ -30,7 +31,12 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
+  stashFiles: vi.fn().mockResolvedValue(undefined),
   takeFile: mocks.takeFile,
+  takeFiles: async (path: string) => {
+    const file = await mocks.takeFile(path)
+    return file ? [file] : []
+  },
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -67,6 +73,7 @@ const MockMemoPage = React.memo(function MockMemoPage({
 
 vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
   default: ({
+    mode,
     renderOverlay,
     pageOverlayData,
     renderPageOverlay,
@@ -75,6 +82,7 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
     onDocumentLoaded,
     registerCommitTextSelection,
   }: {
+    mode?: string
     renderOverlay?: (pageIndex: number, width: number, height: number) => React.ReactNode
     pageOverlayData?: ReadonlyMap<number, unknown>
     renderPageOverlay?: (
@@ -89,6 +97,7 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
     registerCommitTextSelection?: (commit: (() => boolean) | null) => void
   }) => {
     mocks.capturedViewerProps = {
+      mode,
       onDrawBox,
       onTextSelection,
       onDocumentLoaded,
@@ -199,6 +208,11 @@ describe('Redact page', () => {
     URL.createObjectURL = vi.fn(() => 'blob:test')
     URL.revokeObjectURL = vi.fn()
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    document.body.style.overflow = ''
   })
 
   it('draws boxes, applies redactions, and sends normalized JSON', async () => {
@@ -358,7 +372,16 @@ describe('Redact page', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'mock draw' }))
     const removeButton = screen.getByRole('button', { name: 'Remove redaction box' })
-    expect(removeButton).toHaveClass('h-6', 'w-6', 'min-h-6', 'min-w-6', '-right-3', '-top-3')
+    expect(removeButton).toHaveClass('h-6', 'w-6', 'min-h-6', 'min-w-6', '-right-3', '-top-9')
+    for (const corner of ['nw', 'ne', 'sw', 'se']) {
+      expect(screen.getByTestId(`resize-handle-${corner}`)).toHaveClass(
+        'h-6',
+        'w-6',
+        'min-h-6',
+        'min-w-6',
+        'touch-none',
+      )
+    }
   })
 
   it('adds custom term chips via Enter and multiline paste without splitting commas, and submits match-mode flags', async () => {
@@ -498,5 +521,154 @@ describe('Redact page', () => {
     expect(mocks.pageRenderCounts.get(0)).toBeGreaterThan(0)
     expect(mocks.pageRenderCounts.get(1) ?? 0).toBe(0)
     expect(mocks.pageRenderCounts.get(2) ?? 0).toBe(0)
+  })
+
+  it('exposes Pan mode (idle) alongside Draw box and Select text', async () => {
+    render(<RedactPage />)
+    selectFile()
+    await screen.findByRole('button', { name: /Apply Redaction/ })
+
+    expect(mocks.capturedViewerProps?.mode).toBe('draw')
+    fireEvent.click(screen.getByRole('button', { name: 'Pan' }))
+    expect(mocks.capturedViewerProps?.mode).toBe('idle')
+    fireEvent.click(screen.getByRole('button', { name: /Select text/ }))
+    expect(mocks.capturedViewerProps?.mode).toBe('select-text')
+  })
+
+  it('supports pointer drag-to-move and four-corner resize with one undo step per gesture', async () => {
+    render(<RedactPage />)
+    selectFile()
+    await screen.findByRole('button', { name: /Apply Redaction/ })
+
+    // Initial drawn box: x0=0.1, y0=0.1, x1=0.3, y1=0.2 on a 595x842 mock page
+    fireEvent.click(await screen.findByRole('button', { name: 'mock draw' }))
+    const box = await screen.findByRole('group', { name: /Redaction box on page 1/ })
+    expect(box).toHaveClass('touch-none', 'cursor-move')
+
+    // Multi-event pointer drag-to-move: +59.5px (+10% X), +84.2px (+10% Y)
+    fireEvent.pointerDown(box, { pointerId: 1, button: 0, pointerType: 'mouse', clientX: 100, clientY: 100 })
+    fireEvent.pointerMove(box, { pointerId: 1, clientX: 129.75, clientY: 142.1 })
+    fireEvent.pointerMove(box, { pointerId: 1, clientX: 159.5, clientY: 184.2 })
+    fireEvent.pointerUp(box, { pointerId: 1, clientX: 159.5, clientY: 184.2 })
+
+    expect(screen.getByLabelText('X (%)')).toHaveValue(20)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(20)
+    expect(screen.getByLabelText('Width (%)')).toHaveValue(20)
+    expect(screen.getByLabelText('Height (%)')).toHaveValue(10)
+
+    // Multi-event pointer corner resize on top-left (nw): -59.5px (-10% x0), -42.1px (-5% y0)
+    const nwHandle = screen.getByTestId('resize-handle-nw')
+    fireEvent.pointerDown(nwHandle, { pointerId: 2, button: 0, pointerType: 'touch', clientX: 200, clientY: 200 })
+    fireEvent.pointerMove(nwHandle, { pointerId: 2, clientX: 170.25, clientY: 178.95 })
+    fireEvent.pointerMove(nwHandle, { pointerId: 2, clientX: 140.5, clientY: 157.9 })
+    fireEvent.pointerUp(nwHandle, { pointerId: 2, clientX: 140.5, clientY: 157.9 })
+
+    expect(screen.getByLabelText('X (%)')).toHaveValue(10)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(15)
+    expect(screen.getByLabelText('Width (%)')).toHaveValue(30)
+    expect(screen.getByLabelText('Height (%)')).toHaveValue(15)
+
+    // Single Undo reverts the entire nw resize drag back to post-move coordinates
+    fireEvent.click(screen.getByLabelText('Undo'))
+    expect(screen.getByLabelText('X (%)')).toHaveValue(20)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(20)
+    expect(screen.getByLabelText('Width (%)')).toHaveValue(20)
+    expect(screen.getByLabelText('Height (%)')).toHaveValue(10)
+
+    // Second Undo reverts the entire move drag back to initial drawn coordinates
+    fireEvent.click(screen.getByLabelText('Undo'))
+    expect(screen.getByLabelText('X (%)')).toHaveValue(10)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(10)
+  })
+
+  it('renders mobileQuickBar, sticky bottom bar, and MobileSettingsSheet on mobile viewports', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    )
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function showModal() {
+        this.setAttribute('open', '')
+      }
+    }
+    if (!HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = function close() {
+        this.removeAttribute('open')
+        this.dispatchEvent(new Event('close'))
+      }
+    }
+
+    render(<RedactPage />)
+    selectFile()
+
+    const quickBar = await screen.findByTestId('redact-mobile-quick-bar')
+    expect(quickBar).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Pan' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Draw' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Text' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Undo')).toBeDisabled()
+    expect(screen.getByLabelText('Redo')).toBeDisabled()
+
+    // Switch mode from mobileQuickBar
+    fireEvent.click(screen.getByRole('button', { name: 'Pan' }))
+    expect(mocks.capturedViewerProps?.mode).toBe('idle')
+    expect(screen.getByRole('button', { name: 'Pan' })).toHaveAttribute('aria-pressed', 'true')
+
+    // Sticky bottom bar shows Redaction tools and Apply Redaction
+    const bottomBar = screen.getByTestId('mobile-bottom-bar')
+    expect(bottomBar).toBeInTheDocument()
+    const toolsBtn = screen.getByRole('button', { name: 'Redaction tools' })
+    expect(screen.getByRole('button', { name: 'Apply Redaction' })).toBeDisabled()
+
+    // Secondary panels stay out of the main DOM until Redaction tools sheet is opened
+    expect(screen.queryByText('Auto-detect sensitive info')).not.toBeInTheDocument()
+    fireEvent.click(toolsBtn)
+    const sheet = screen.getByTestId('mobile-settings-sheet')
+    expect(sheet).toHaveAttribute('open')
+    expect(screen.getByText('Auto-detect sensitive info')).toBeInTheDocument()
+    expect(screen.getByLabelText('Strip metadata & thumbnails')).toBeInTheDocument()
+    expect(screen.getByLabelText('Clear all')).toBeInTheDocument()
+  })
+
+  it('resets undo/redo history on file replace or remove while keeping Clear all undoable', async () => {
+    render(<RedactPage />)
+    selectFile()
+    await screen.findByRole('button', { name: /Apply Redaction/ })
+
+    // Add a box and verify Clear all is undoable
+    fireEvent.click(await screen.findByRole('button', { name: 'mock draw' }))
+    expect(screen.getByText(/1\/500 boxes/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Undo')).not.toBeDisabled()
+
+    fireEvent.click(screen.getByLabelText('Clear all'))
+    expect(screen.getByText(/0\/500 boxes/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Undo')).not.toBeDisabled()
+
+    fireEvent.click(screen.getByLabelText('Undo'))
+    expect(screen.getByText(/1\/500 boxes/)).toBeInTheDocument()
+
+    // Replacing the file resets present, past, and future so Undo is disabled.
+    // ToolShell's dirty guard confirms the replace first (unsaved boxes exist).
+    const replaceInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    const secondFile = new File(['%PDF-1.4 second'], 'second.pdf', { type: 'application/pdf' })
+    fireEvent.change(replaceInput, { target: { files: [secondFile] } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard and replace' }))
+
+    await waitFor(() => expect(screen.getByText(/0\/500 boxes/)).toBeInTheDocument())
+    expect(screen.getByLabelText('Undo')).toBeDisabled()
+    expect(screen.getByLabelText('Redo')).toBeDisabled()
+
+    // Ctrl+Z does not restore boxes from the previous file
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    expect(screen.getByText(/0\/500 boxes/)).toBeInTheDocument()
   })
 })

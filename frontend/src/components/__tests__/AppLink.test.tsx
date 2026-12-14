@@ -2,6 +2,10 @@ import { createRef } from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+const linkProps = vi.hoisted(() => ({
+  current: null as Record<string, unknown> | null,
+}))
+
 vi.mock('next/link', () => ({
   default: ({
     href,
@@ -15,11 +19,14 @@ vi.mock('next/link', () => ({
     children?: React.ReactNode
     ref?: React.Ref<HTMLAnchorElement>
     [key: string]: unknown
-  }) => (
-    <a ref={ref} href={href} data-prefetch={String(prefetch)} {...rest}>
-      {children}
-    </a>
-  ),
+  }) => {
+    linkProps.current = { href, prefetch, ...rest }
+    return (
+      <a ref={ref} href={href} data-prefetch={String(prefetch)} {...rest}>
+        {children}
+      </a>
+    )
+  },
 }))
 
 import AppLink from '../AppLink'
@@ -65,5 +72,33 @@ describe('AppLink', () => {
 
     fireEvent.click(link)
     expect(onClick).toHaveBeenCalledTimes(1)
+  })
+
+  it('forwards Link-specific props (scroll, replace, target, rel, onNavigate, prefetch=null) unchanged', () => {
+    const onNavigate = vi.fn()
+
+    render(
+      <AppLink
+        href="/merge"
+        prefetch={null}
+        scroll={false}
+        replace
+        target="_blank"
+        rel="noopener"
+        onNavigate={onNavigate}
+      >
+        Merge
+      </AppLink>,
+    )
+
+    expect(linkProps.current).toMatchObject({
+      href: '/merge',
+      prefetch: null,
+      scroll: false,
+      replace: true,
+      target: '_blank',
+      rel: 'noopener',
+    })
+    expect(linkProps.current?.onNavigate).toBe(onNavigate)
   })
 })

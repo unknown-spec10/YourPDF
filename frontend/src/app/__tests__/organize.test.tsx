@@ -26,6 +26,8 @@ vi.mock('@/lib/api', async (importOriginal) => {
 })
 
 import OrganizePage from '@/app/organize/page'
+import OrganizerTile from '@/components/organize/OrganizerTile'
+import PdfThumbnailCanvas from '@/components/pdf/PdfThumbnailCanvas'
 
 function makeFakePdfFile(name: string, numPages: number) {
   const file = new File([`%PDF-1.4 ${name} ${numPages}`], name, { type: 'application/pdf' })
@@ -543,5 +545,153 @@ describe('OrganizePage visual organizer', () => {
     fireEvent.click(removeAllBtn)
     fireEvent.click(screen.getByRole('button', { name: 'Discard and remove all' }))
     expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+  })
+
+  it('registers window.matchMedia("(max-width: 767px)") only once for a multi-page grid', async () => {
+    mocks.getDocument.mockReturnValue(mockPdfDoc(6))
+    const listenersByQuery = new Map<
+      string,
+      { addEventListener: ReturnType<typeof vi.fn>; removeEventListener: ReturnType<typeof vi.fn> }
+    >()
+    const matchMedia = vi.fn((query: string) => {
+      let entry = listenersByQuery.get(query)
+      if (!entry) {
+        entry = { addEventListener: vi.fn(), removeEventListener: vi.fn() }
+        listenersByQuery.set(query, entry)
+      }
+      return {
+        matches: false,
+        media: query,
+        onchange: null,
+        addEventListener: entry.addEventListener,
+        removeEventListener: entry.removeEventListener,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }
+    })
+    vi.stubGlobal('matchMedia', matchMedia)
+
+    const { unmount } = render(<OrganizePage />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('multi.pdf', 6)] } })
+
+    await screen.findByTestId('organizer-tile-5')
+
+    const mobileQueryCalls = matchMedia.mock.calls.filter(([q]) => q === '(max-width: 767px)')
+    const mobileListeners = listenersByQuery.get('(max-width: 767px)')
+    expect(mobileQueryCalls).toHaveLength(1)
+    expect(mobileListeners?.addEventListener).toHaveBeenCalledTimes(1)
+    expect(mobileListeners?.addEventListener).toHaveBeenCalledWith('change', expect.any(Function))
+
+    unmount()
+    expect(mobileListeners?.removeEventListener).toHaveBeenCalledTimes(1)
+  })
+
+  it('re-renders only affected tiles and skips unchanged tiles and canvases on selection and dragOver', async () => {
+    mocks.getDocument.mockReturnValue(mockPdfDoc(5))
+
+    const memoTile = OrganizerTile as unknown as {
+      $$typeof?: symbol
+      type: (props: { index: number; isSelected: boolean; isDragging: boolean; isDragTarget: boolean }) => unknown
+    }
+    const memoCanvas = PdfThumbnailCanvas as unknown as {
+      $$typeof?: symbol
+      type: (props: { page: number }) => unknown
+    }
+    expect(memoTile.$$typeof).toBe(Symbol.for('react.memo'))
+    expect(memoCanvas.$$typeof).toBe(Symbol.for('react.memo'))
+
+    const tileRenderSpy = vi.spyOn(memoTile, 'type')
+    const canvasRenderSpy = vi.spyOn(memoCanvas, 'type')
+    const renderedTileIndices = () =>
+      Array.from(new Set(tileRenderSpy.mock.calls.map(([props]) => props.index))).sort(
+        (a, b) => a - b,
+      )
+
+    try {
+      render(<OrganizePage />)
+      const input = document.querySelector('input[type="file"]') as HTMLInputElement
+      fireEvent.change(input, { target: { files: [makeFakePdfFile('deck.pdf', 5)] } })
+
+      await screen.findByTestId('organizer-tile-4')
+
+      // Toggling one checkbox should re-render only that tile and 0 thumbnail canvases.
+      tileRenderSpy.mockClear()
+      canvasRenderSpy.mockClear()
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select position 2' }))
+      expect(screen.getByTestId('organizer-tile-1')).toHaveAttribute('data-selected', 'true')
+      expect(renderedTileIndices()).toEqual([1])
+      expect(canvasRenderSpy).toHaveBeenCalledTimes(0)
+
+      // Dragging tile 0 should re-render only tile 0 and 0 thumbnail canvases.
+      const dataTransfer = {
+        effectAllowed: 'none',
+        dropEffect: 'none',
+        setData: vi.fn(),
+        getData: vi.fn(() => ''),
+      }
+      tileRenderSpy.mockClear()
+      canvasRenderSpy.mockClear()
+      fireEvent.dragStart(screen.getByTestId('organizer-tile-0'), { dataTransfer })
+      expect(renderedTileIndices()).toEqual([0])
+      expect(canvasRenderSpy).toHaveBeenCalledTimes(0)
+
+      // Dragging over tile 2 should re-render only tile 2 and 0 thumbnail canvases.
+      tileRenderSpy.mockClear()
+      canvasRenderSpy.mockClear()
+      fireEvent.dragOver(screen.getByTestId('organizer-tile-2'), { dataTransfer })
+      expect(renderedTileIndices()).toEqual([2])
+      expect(canvasRenderSpy).toHaveBeenCalledTimes(0)
+
+      // Moving drag-over to tile 3 should re-render only previous target (2) and new target (3).
+      tileRenderSpy.mockClear()
+      canvasRenderSpy.mockClear()
+      fireEvent.dragOver(screen.getByTestId('organizer-tile-3'), { dataTransfer })
+      expect(renderedTileIndices()).toEqual([2, 3])
+      expect(canvasRenderSpy).toHaveBeenCalledTimes(0)
+
+      // Dropping on tile 3 reorders p.1 to position 4 using the stabilized handleDrop.
+      fireEvent.drop(screen.getByTestId('organizer-tile-3'), { dataTransfer })
+      expect(screen.getByTestId('organizer-tile-3')).toHaveTextContent('deck · p.1')
+      expect(screen.getByTestId('organizer-tile-0')).toHaveTextContent('deck · p.2')
+    } finally {
+      tileRenderSpy.mockRestore()
+      canvasRenderSpy.mockRestore()
+    }
+  })
+
+  it('prunes deleted Shift-click anchor and clears dragIndexRef on dragEnd', async () => {
+    mocks.getDocument.mockReturnValue(mockPdfDoc(4))
+
+    render(<OrganizePage />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('edge.pdf', 4)] } })
+    await screen.findByTestId('organizer-tile-3')
+
+    // Select Pos 1 (sets anchor), then delete Pos 1 (must prune anchor ref).
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select position 1' }))
+    fireEvent.click(screen.getByLabelText('Delete position 1'))
+    expect(screen.getAllByTestId(/^organizer-tile-/)).toHaveLength(3)
+
+    // Shift-clicking Pos 3 should only toggle Pos 3 (not select a stale range).
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select position 3' }), { shiftKey: true })
+    expect(screen.getByTestId('selection-count-badge')).toHaveTextContent('1 selected')
+    expect(screen.getByTestId('organizer-tile-0')).toHaveAttribute('data-selected', 'false')
+    expect(screen.getByTestId('organizer-tile-1')).toHaveAttribute('data-selected', 'false')
+    expect(screen.getByTestId('organizer-tile-2')).toHaveAttribute('data-selected', 'true')
+
+    // Cancelled drag clears dragIndexRef so a later stray drop does not move the stale source.
+    const dataTransfer = {
+      effectAllowed: 'none',
+      dropEffect: 'none',
+      setData: vi.fn(),
+      getData: vi.fn(() => 'NaN'),
+    }
+    fireEvent.dragStart(screen.getByTestId('organizer-tile-0'), { dataTransfer })
+    fireEvent.dragEnd(screen.getByTestId('organizer-tile-0'))
+    fireEvent.drop(screen.getByTestId('organizer-tile-2'), { dataTransfer })
+    expect(screen.getByTestId('organizer-tile-0')).toHaveTextContent('edge · p.2')
+    expect(screen.getByTestId('organizer-tile-2')).toHaveTextContent('edge · p.4')
   })
 })

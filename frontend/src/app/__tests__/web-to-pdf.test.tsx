@@ -16,7 +16,12 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
+  stashFiles: vi.fn().mockResolvedValue(undefined),
   takeFile: mocks.takeFile,
+  takeFiles: async (path: string) => {
+    const file = await mocks.takeFile(path)
+    return file ? [file] : []
+  },
   clearHandoff: mocks.clearHandoff,
 }))
 
@@ -352,10 +357,12 @@ describe('Markdown/HTML to PDF workspace', () => {
   it('guards Clear and beforeunload in Markdown mode when non-empty and clears guard after export', async () => {
     render(<WebToPdfWorkspace mode="markdown" />)
 
-    // Clean state: beforeunload is not prevented
-    const cleanEvent = new Event('beforeunload', { cancelable: true })
-    window.dispatchEvent(cleanEvent)
-    expect(cleanEvent.defaultPrevented).toBe(false)
+    // Clean state: beforeunload is not prevented (await effect cleanup from prior renders)
+    await waitFor(() => {
+      const cleanEvent = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(cleanEvent)
+      expect(cleanEvent.defaultPrevented).toBe(false)
+    })
 
     // Typing content activates beforeunload and ConfirmDialog on Clear
     const textarea = screen.getByLabelText('Markdown source') as HTMLTextAreaElement
@@ -374,8 +381,11 @@ describe('Markdown/HTML to PDF workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Export PDF' }))
     expect(await screen.findByText('PDF ready!')).toBeInTheDocument()
 
-    const doneEvent = new Event('beforeunload', { cancelable: true })
-    window.dispatchEvent(doneEvent)
-    expect(doneEvent.defaultPrevented).toBe(false)
+    // Effect cleanup removing the listener is async relative to the done render.
+    await waitFor(() => {
+      const doneEvent = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(doneEvent)
+      expect(doneEvent.defaultPrevented).toBe(false)
+    })
   })
 })

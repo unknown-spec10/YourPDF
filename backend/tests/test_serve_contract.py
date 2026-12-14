@@ -8,6 +8,7 @@ import asyncio
 import gzip
 import inspect
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -258,6 +259,94 @@ def test_rsc_prefetch_blocks_symlink_escape(tmp_path):
         assert resp.headers["content-type"].startswith("text/plain")
         assert resp.headers["cache-control"] == "no-store"
         assert "top-secret" not in resp.text
+
+
+def test_rsc_prefetch_uses_startup_index_without_per_request_fs_syscalls(tmp_path, monkeypatch):
+    """After startup indexing, RSC checks must not call Path.resolve or Path.is_file per request."""
+    out_dir = tmp_path / "out"
+    (out_dir / "tools").mkdir(parents=True)
+    (out_dir / "tools" / "__next.tools.__PAGE__.txt").write_text("dot-payload", encoding="utf-8")
+    (out_dir / "merge" / "__next.merge").mkdir(parents=True)
+    (out_dir / "merge" / "__next.merge" / "__PAGE__.txt").write_text(
+        "nested-payload", encoding="utf-8"
+    )
+    secret = tmp_path / "__next.secret.txt"
+    secret.write_text("top-secret", encoding="utf-8")
+
+    symlink_created = False
+    try:
+        (out_dir / "tools" / "__next.escape.txt").symlink_to(secret)
+        symlink_created = True
+    except OSError:
+        pass
+
+    async def echo_path(scope, receive, send):
+        resp = PlainTextResponse(scope["path"], status_code=200)
+        await resp(scope, receive, send)
+
+    mw = RscPrefetchRewriteMiddleware(echo_path, out_dir=out_dir)
+
+    def fail_fs(*_args, **_kwargs):
+        raise AssertionError("unexpected per-request filesystem syscall")
+
+    monkeypatch.setattr(Path, "resolve", fail_fs)
+    monkeypatch.setattr(Path, "is_file", fail_fs)
+
+    # Dot-form hit keeps original path.
+    status, _headers, body = _call_asgi(mw, "/tools/__next.tools.__PAGE__.txt")
+    assert status == 200
+    assert body == b"/tools/__next.tools.__PAGE__.txt"
+
+    # Nested-form hit rewrites dot-form request.
+    status, _headers, body = _call_asgi(mw, "/merge/__next.merge.__PAGE__.txt")
+    assert status == 200
+    assert body == b"/merge/__next.merge/__PAGE__.txt"
+
+    # Missing segment returns lightweight plain-text 404.
+    status, headers, body = _call_asgi(mw, "/missing/__next.missing.__PAGE__.txt")
+    assert status == 404
+    assert headers[b"content-type"].startswith(b"text/plain")
+    assert headers[b"cache-control"] == b"no-store"
+
+    # Traversal and symlink escapes remain blocked without touching the filesystem.
+    for blocked in (
+        "/../__next.secret.txt",
+        "/tools\\../__next.secret.txt",
+        "/tools/__next.sec\x00ret.txt",
+    ):
+        status, headers, _body = _call_asgi(mw, blocked)
+        assert status == 404
+        assert headers[b"cache-control"] == b"no-store"
+
+    if symlink_created:
+        status, headers, _body = _call_asgi(mw, "/tools/__next.escape.txt")
+        assert status == 404
+        assert headers[b"cache-control"] == b"no-store"
+
+
+def test_rsc_prefetch_handles_missing_out_dir_at_startup(tmp_path, monkeypatch):
+    """API-only boot with a missing out_dir must initialize cleanly without raising."""
+    missing_dir = tmp_path / "does-not-exist"
+
+    async def ok(scope, receive, send):
+        resp = PlainTextResponse("ok", status_code=200)
+        await resp(scope, receive, send)
+
+    mw = RscPrefetchRewriteMiddleware(ok, out_dir=missing_dir)
+
+    def fail_fs(*_args, **_kwargs):
+        raise AssertionError("unexpected per-request filesystem syscall")
+
+    monkeypatch.setattr(Path, "resolve", fail_fs)
+    monkeypatch.setattr(Path, "is_file", fail_fs)
+
+    status, headers, _body = _call_asgi(mw, "/tools/__next.tools.__PAGE__.txt")
+    assert status == 404
+    assert headers[b"content-type"].startswith(b"text/plain")
+
+    status, _headers, body = _call_asgi(mw, "/health")
+    assert status == 200
+    assert body == b"ok"
 
 
 def test_api_fallback_keeps_the_api_json():
@@ -560,6 +649,133 @@ def test_precompressed_static_woff2_mime_and_no_runtime_gzip(tmp_path):
     assert headers_bin["content-type"] == "application/octet-stream"
     assert "content-encoding" not in headers_bin
     assert body_bin == raw_unknown
+
+
+def test_precompressed_static_uses_startup_index_without_per_request_stat(tmp_path, monkeypatch):
+    """Sidecar negotiation must use the startup index and never call os.stat on the event loop."""
+    raw_js = ("export const cachedSidecar = 'YourPDF static asset';\n" * 60).encode("utf-8")
+    gz_js = gzip.compress(raw_js, compresslevel=9)
+    br_js = b"\x1b" + b"synthetic-br-cached" * 4
+
+    js_file = tmp_path / "bundle.js"
+    js_file.write_bytes(raw_js)
+    (tmp_path / "bundle.js.gz").write_bytes(gz_js)
+    (tmp_path / "bundle.js.br").write_bytes(br_js)
+
+    raw_woff2 = b"wOF2" + b"\x00" * 1024
+    (tmp_path / "font.woff2").write_bytes(raw_woff2)
+
+    static_app = PrecompressedStaticFiles(directory=str(tmp_path), html=True)
+
+    # Pre-indexed sidecar table is read-only.
+    with pytest.raises(TypeError):
+        static_app._sidecars["/fake"] = {}  # type: ignore[index]
+
+    js_real = os.path.realpath(js_file)
+    js_stat = os.stat(js_real)
+
+    # Full ASGI requests must never stat .br or .gz sidecars per request.
+    real_stat = os.stat
+
+    def guard_sidecar_stat(path, *args, **kwargs):
+        if os.fspath(path).endswith((".br", ".gz")):
+            raise AssertionError(f"unexpected per-request sidecar os.stat: {path!r}")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", guard_sidecar_stat)
+
+    status, headers_br, body_br = _asgi_request(
+        static_app,
+        "/bundle.js",
+        headers=[(b"accept-encoding", b"gzip, br")],
+    )
+    assert status == 200
+    assert headers_br["content-encoding"] == "br"
+    assert body_br == br_js
+
+    status_304, _headers_304, body_304 = _asgi_request(
+        static_app,
+        "/bundle.js",
+        headers=[
+            (b"accept-encoding", b"gzip, br"),
+            (b"if-none-match", headers_br["etag"].encode("latin-1")),
+        ],
+    )
+    assert status_304 == 304
+    assert body_304 == b""
+
+    status_empty, headers_empty, body_empty = _asgi_request(
+        static_app,
+        "/bundle.js",
+        headers=[(b"accept-encoding", b"   ")],
+    )
+    assert status_empty == 200
+    assert "content-encoding" not in headers_empty
+    assert "accept-encoding" in headers_empty["vary"].lower()
+    assert body_empty == raw_js
+
+    status_woff, headers_woff, body_woff = _asgi_request(
+        static_app,
+        "/font.woff2",
+        headers=[(b"accept-encoding", b"br, gzip")],
+    )
+    assert status_woff == 200
+    assert "content-encoding" not in headers_woff
+    assert body_woff == raw_woff2
+
+    # Direct file_response calls must run zero os.stat calls of any kind.
+    def fail_all_stat(*_args, **_kwargs):
+        raise AssertionError("unexpected os.stat call inside file_response")
+
+    monkeypatch.setattr(os, "stat", fail_all_stat)
+    for headers in (
+        [(b"accept-encoding", b"gzip, br")],
+        [(b"accept-encoding", b"gzip")],
+        [(b"accept-encoding", b"")],
+        [],
+        [(b"accept-encoding", b"gzip"), (b"range", b"bytes=0-9")],
+    ):
+        scope = {"type": "http", "headers": headers}
+        resp = static_app.file_response(js_real, js_stat, scope)
+        assert resp.status_code == 200
+
+
+def test_precompressed_static_skips_symlink_sidecars_and_missing_dirs(tmp_path):
+    """Startup indexing skips symlink sidecars and handles empty or missing directories."""
+    # Empty directory=None and missing directory with check_dir=False do not crash.
+    empty_app = PrecompressedStaticFiles(directory=None, check_dir=False)
+    assert len(empty_app._sidecars) == 0
+
+    missing_app = PrecompressedStaticFiles(directory=str(tmp_path / "missing-out"), check_dir=False)
+    assert len(missing_app._sidecars) == 0
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    raw_js = b"export const value = 'identity-only';\n" * 40
+    (out_dir / "app.js").write_bytes(raw_js)
+
+    external_br = tmp_path / "external.br"
+    external_br.write_bytes(b"\x1b" + b"escaped-br" * 4)
+    external_gz = tmp_path / "external.gz"
+    external_gz.write_bytes(gzip.compress(raw_js, compresslevel=9))
+
+    try:
+        (out_dir / "app.js.br").symlink_to(external_br)
+        (out_dir / "app.js.gz").symlink_to(external_gz)
+    except OSError:
+        pytest.skip("symlinks unavailable in this environment")
+
+    static_app = PrecompressedStaticFiles(directory=str(out_dir), html=True)
+    assert len(static_app._sidecars) == 0
+
+    status, headers, body = _asgi_request(
+        static_app,
+        "/app.js",
+        headers=[(b"accept-encoding", b"br, gzip")],
+    )
+    assert status == 200
+    assert "content-encoding" not in headers
+    assert body == raw_js
 
 
 def test_selective_gzip_range_request_passes_through():

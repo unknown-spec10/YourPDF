@@ -4,12 +4,13 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from app.errors import InvalidRequest
 from app.http_io import file_response
-from app.limits import validate_total_size
+from app.limits import MAX_GATE_DECODE_PIXELS, validate_total_size
 from app.notices import headers as notice_headers
 from app.tasks import (
     compress_image_task,
     convert_image_task,
     crop_image_task,
+    preview_image_task,
     resize_image_task,
     resolve_image_watermark_color,
     rotate_image_task,
@@ -109,6 +110,22 @@ def crop_image(
     )
 
 
+CONVERT_IMAGE_EXTENSIONS = (
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp",
+    ".bmp",
+    ".tiff",
+    ".tif",
+    ".gif",
+    ".svg",
+    ".heic",
+    ".heif",
+    ".avif",
+)
+
+
 @router.post("/image/convert")
 def convert_image(
     file: UploadFile = File(...),
@@ -118,8 +135,8 @@ def convert_image(
     validate_file_size(file)
     validate_extension(
         file.filename,
-        (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff", ".tif", ".gif", ".svg"),
-        "Only JPG, JPEG, PNG, WEBP, BMP, TIFF, TIF, GIF, and SVG image files are supported.",
+        CONVERT_IMAGE_EXTENSIONS,
+        "Only JPG, JPEG, PNG, WEBP, HEIC, HEIF, AVIF, BMP, TIFF, TIF, GIF, and SVG image files are supported.",
     )
     validate_image_content(file, allow_svg=True)
     if render_width is not None and not (64 <= render_width <= MAX_IMAGE_DIMENSION):
@@ -127,10 +144,10 @@ def convert_image(
             status_code=400, detail="Invalid render_width. Must be between 64 and 8000 pixels."
         )
     target_format = target_format.lower()
-    if target_format not in ["jpg", "jpeg", "png", "webp", "bmp", "tiff", "svg"]:
+    if target_format not in ["jpg", "jpeg", "png", "webp", "avif", "bmp", "tiff", "svg"]:
         raise HTTPException(
             status_code=400,
-            detail="Invalid target format. Supported: JPG, JPEG, PNG, WEBP, BMP, TIFF, SVG.",
+            detail="Invalid target format. Supported: JPG, JPEG, PNG, WEBP, AVIF, BMP, TIFF, SVG.",
         )
     _, relative_path = save_uploaded_image(file, "convert")
     return file_response(
@@ -194,8 +211,8 @@ def watermark_image(
         validate_file_size(image, 5)
         validate_extension(
             image.filename,
-            (".png", ".jpg", ".jpeg", ".webp"),
-            "Only PNG, JPG, JPEG, and WEBP watermark images are supported.",
+            (".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".avif"),
+            "Only PNG, JPG, JPEG, WEBP, HEIC, HEIF, and AVIF watermark images are supported.",
         )
         validate_image_content(image)
         validate_total_size([file, image])
@@ -245,4 +262,49 @@ def watermark_image(
             image_scale=image_scale,
             tile=tile,
         )
+    )
+
+
+@router.post("/image/preview")
+def preview_image(file: UploadFile = File(...)):
+    """Return a bounded (<= 1600 px) browser-renderable JPEG/PNG preview for an uploaded image.
+
+    Used by non-Safari browsers to preview HEIC/HEIF uploads in interactive tools (such as Crop
+    Image and Watermark Image) and before/after comparisons without shipping WASM decoders.
+    Original EXIF-oriented dimensions are reported in ``X-Original-Width`` / ``X-Original-Height``.
+    """
+    validate_file_size(file)
+    validate_extension(
+        file.filename,
+        (
+            ".jpg",
+            ".jpeg",
+            ".png",
+            ".webp",
+            ".heic",
+            ".heif",
+            ".avif",
+            ".bmp",
+            ".tif",
+            ".tiff",
+            ".gif",
+        ),
+        "Only PNG, JPG, JPEG, WEBP, HEIC, HEIF, AVIF, BMP, TIFF, and GIF image files are supported.",
+    )
+    # Preview is ambient (fired by the frontend on page load) and runs in the light lane, so
+    # its decode budget is capped by total pixels, not just per-side: a solid-color
+    # 12000x12000 HEIC is a few MB on the wire but ~576 MB decoded.
+    validate_image_content(
+        file,
+        max_dimension=MAX_COMPRESS_IMAGE_DIMENSION,
+        max_pixels=MAX_GATE_DECODE_PIXELS,
+    )
+    _, relative_path = save_uploaded_image(file, "preview")
+    result = preview_image_task(relative_path, original_filename=file.filename)
+    return file_response(
+        result.output,
+        headers={
+            "X-Original-Width": str(result.original_width),
+            "X-Original-Height": str(result.original_height),
+        },
     )

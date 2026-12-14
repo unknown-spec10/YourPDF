@@ -140,12 +140,27 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
                 font_size=options["font_size"],
                 pages=options["pages"],
                 original_filename=None,
-                font_name=options.get("font_name", "Helvetica"),
+                position=options["position"],
+                tile=options["tile"],
+                layer=options["layer"],
             )
         )
     if tool == "page_numbers":
         return _unwrap_step_result(
-            add_page_numbers_task(input_path, options["position"], original_filename=None)
+            add_page_numbers_task(
+                input_path,
+                position=options["position"],
+                pages=options["pages"],
+                skip_first=options["skip_first"],
+                start_number=options["start_number"],
+                format_template=options["format_template"],
+                font_name=options["font_name"],
+                font_size=options["font_size"],
+                color=options["color"],
+                margin=options["margin"],
+                original_filename=None,
+                page_mode=options["page_mode"],
+            )
         )
     if tool == "ocr":
         # The workflow worker is already a child process, so run the enhancement engine
@@ -260,7 +275,12 @@ def run_workflow(input_paths: list[str], steps: list[dict], output_dir: str) -> 
                     source_path = (
                         current_file if current_file is not None else Path(current_paths[0])
                     )
-                    data = protect_pdf_bytes(source_path.read_bytes(), options["password"])
+                    data = protect_pdf_bytes(
+                        source_path.read_bytes(),
+                        options.get("password", ""),
+                        owner_password=options.get("owner_password"),
+                        permissions_flag=options.get("permissions_flag"),
+                    )
                     if current_file is not None:
                         cleanup_paths(str(current_file))
                     step_out.write_bytes(data)

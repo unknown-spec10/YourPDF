@@ -155,14 +155,14 @@ describe('workflow sharing and persistence', () => {
     ).toMatch(/font size/i)
     expect(
       validateSteps([{ ...valid, options: { ...valid.options, opacity: 1.5 } }]),
-    ).toMatch(/opacity/i)
+    ).toBe('Watermark opacity must be between 0% and 100%.')
     // Legacy recipes saved with opacity at/below the old 5% floor must keep importing:
     // validation matches the backend's 0..1 range (the percent slider is guidance only).
     expect(validateSteps([{ ...valid, options: { ...valid.options, opacity: 0 } }])).toBeNull()
     expect(validateSteps([{ ...valid, options: { ...valid.options, opacity: 0.02 } }])).toBeNull()
     expect(
       validateSteps([{ ...valid, options: { ...valid.options, opacity: -0.1 } }]),
-    ).toMatch(/opacity/i)
+    ).toBe('Watermark opacity must be between 0% and 100%.')
     expect(
       validateSteps([{ ...valid, options: { ...valid.options, color: '  ' } }]),
     ).toMatch(/color/i)
@@ -233,5 +233,180 @@ describe('workflow sharing and persistence', () => {
 
     const protectChain = [makeStep('compress'), makeStep('protect')]
     expect(reorderSteps(protectChain, 1, 0).error).toMatch(/Protect PDF must be the final/i)
+  })
+
+  it('strips password and owner_password while retaining permissions_flag and non-secret options', () => {
+    const full = recipe([
+      {
+        ...makeStep('watermark'),
+        options: {
+          text: 'INTERNAL',
+          color: 'blue',
+          opacity: '0.25',
+          rotation: '30',
+          font_size: '36',
+          pages: '1-2',
+          position: 'top-left',
+          tile: true,
+          layer: 'below',
+        },
+      },
+      {
+        ...makeStep('page_numbers'),
+        options: {
+          position: 'bottom-right',
+          page_mode: 'facing',
+          pages: 'all',
+          skip_first: '1',
+          start_number: '2',
+          format_template: '{n} / {total}',
+          font_name: 'Courier-Bold',
+          font_size: '12',
+          color: 'dark-blue',
+          margin: '42',
+        },
+      },
+      {
+        ...makeStep('ocr'),
+        options: {
+          language: 'eng',
+          preprocess: true,
+          ocr_mode: 'skip',
+          mode: 'bw_print',
+          deskew: true,
+          remove_shadows: false,
+          only_scanned_pages: true,
+          dpi: '200',
+        },
+      },
+      {
+        ...makeStep('protect'),
+        options: {
+          password: 'open-secret',
+          owner_password: 'owner-secret',
+          permissions_flag: 4,
+        },
+      },
+    ])
+
+    const stripped = stripSecrets(full.steps)
+    expect(stripped[3].options).toEqual({ permissions_flag: 4 })
+    expect(JSON.stringify(stripped)).not.toContain('open-secret')
+    expect(JSON.stringify(stripped)).not.toContain('owner-secret')
+
+    const json = serializeRecipeJson(full)
+    expect(json).not.toContain('open-secret')
+    expect(json).not.toContain('owner-secret')
+    const parsed = parseRecipeJson(json)
+    expect(parsed.error).toBeNull()
+    expect(parsed.recipe?.steps[0].options).toMatchObject({
+      position: 'top-left',
+      tile: true,
+      layer: 'below',
+    })
+    expect(parsed.recipe?.steps[1].options).toEqual({
+      position: 'bottom-right',
+      page_mode: 'facing',
+      pages: 'all',
+      skip_first: 1,
+      start_number: 2,
+      format_template: '{n} / {total}',
+      font_name: 'Courier-Bold',
+      font_size: 12,
+      color: 'dark-blue',
+      margin: 42,
+    })
+    expect(parsed.recipe?.steps[2].options).toMatchObject({
+      mode: 'bw_print',
+      remove_shadows: false,
+      dpi: 200,
+    })
+    expect(parsed.recipe?.steps[3].options).toEqual({ permissions_flag: 4 })
+
+    const encoded = encodeWorkflowHash(full)
+    expect(encoded).not.toContain('open-secret')
+    expect(encoded).not.toContain('owner-secret')
+    const decoded = decodeWorkflowHash(`#r=${encoded}`)
+    expect(decoded).not.toBeNull()
+    expect(decoded?.steps[3].options).toEqual({ permissions_flag: 4 })
+  })
+
+  it('rejects conflicting OCR preprocess and non-skip ocr_mode in validation, JSON import, and hash decode', () => {
+    for (const ocrMode of ['redo', 'force'] as const) {
+      const conflictingStep = {
+        ...makeStep('ocr'),
+        options: { language: 'eng', preprocess: true, ocr_mode: ocrMode },
+      }
+      expect(validateSteps([conflictingStep])).toMatch(/Skip text/i)
+
+      const json = JSON.stringify({
+        name: 'Conflict',
+        steps: [{ tool: 'ocr', options: { language: 'eng', preprocess: true, ocr_mode: ocrMode } }],
+      })
+      const parsed = parseRecipeJson(json)
+      expect(parsed.recipe).toBeNull()
+      expect(parsed.error).toMatch(/Skip text/i)
+
+      const rawHash = btoa(
+        JSON.stringify({
+          id: 'bad',
+          name: 'Conflict',
+          steps: [{ tool: 'ocr', options: { language: 'eng', preprocess: true, ocr_mode: ocrMode } }],
+        }),
+      )
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '')
+      expect(decodeWorkflowHash(`#r=${rawHash}`)).toBeNull()
+    }
+  })
+
+  it('validates new watermark, page_numbers, protect, and ocr cleanup bounds', () => {
+    expect(
+      validateSteps([{ ...makeStep('watermark'), options: { text: 'X', position: 'bad' } }]),
+    ).toMatch(/position/i)
+    expect(
+      validateSteps([{ ...makeStep('watermark'), options: { text: 'X', layer: 'middle' } }]),
+    ).toMatch(/layer/i)
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { page_mode: 'booklet' } }]),
+    ).toMatch(/page mode/i)
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { font_size: 4 } }]),
+    ).toMatch(/font size/i)
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { margin: 200 } }]),
+    ).toMatch(/margin/i)
+    expect(
+      validateSteps([{ ...makeStep('protect'), options: { permissions_flag: -1 } }]),
+    ).toMatch(/permissions/i)
+    expect(
+      validateSteps([{ ...makeStep('ocr'), options: { language: 'eng', dpi: 600 } }]),
+    ).toMatch(/DPI/i)
+    // skip_first mirrors the backend cap (1,000,000) instead of failing only at run time
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { skip_first: 1_000_000 } }]),
+    ).toBeNull()
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { skip_first: 1_000_001 } }]),
+    ).toMatch(/skip first/i)
+    // a JSON bool is not a numeric permissions flag on either layer
+    expect(
+      validateSteps([
+        {
+          ...makeStep('protect'),
+          options: { password: 'pw', permissions_flag: true as unknown as number },
+        },
+      ]),
+    ).toMatch(/permissions/i)
+  })
+
+  it('accepts legacy position-only page_numbers and password-only protect recipes', () => {
+    expect(
+      validateSteps([{ ...makeStep('page_numbers'), options: { position: 'top-right' } }]),
+    ).toBeNull()
+    expect(
+      validateSteps([{ ...makeStep('protect'), options: { password: 'legacy-pw' } }]),
+    ).toBeNull()
   })
 })

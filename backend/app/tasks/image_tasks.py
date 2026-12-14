@@ -13,7 +13,8 @@ from typing import ClassVar
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from app.errors import DomainError, InvalidRequest
-from app.limits import MAX_IMAGE_DIMENSION
+from app.image_formats import register_image_formats
+from app.limits import MAX_GATE_DECODE_PIXELS, MAX_IMAGE_DIMENSION
 from app.notices import IMAGE_ALREADY_OPTIMIZED, IMAGE_ALREADY_SMALLER
 from app.tasks.artifacts import ArtifactResultMixin
 from app.tasks.common import (
@@ -25,6 +26,11 @@ from app.tasks.common import (
 )
 
 logger = logging.getLogger(__name__)
+register_image_formats()
+
+_HEIF_AVIF_EXTS = frozenset({".heic", ".heif", ".avif"})
+_PREVIEW_MAX_SIDE = 1600
+_ALPHA_MODES = frozenset({"RGBA", "LA", "PA"})
 
 # PNG has no quality knob, so the presets map to a palette size. Below the medium cut-off the
 # image is reduced to an indexed palette (still lossless PNG encoding, genuinely fewer colours);
@@ -35,17 +41,66 @@ _PNG_PALETTE_CUTOFF = 80
 _PNG_PALETTE_MODES = {"P", "PA", "RGB", "RGBA", "L", "LA"}
 
 
-def _apply_exif_orientation(img: Image.Image) -> Image.Image:
+def _has_alpha(img: Image.Image) -> bool:
+    return img.mode in _ALPHA_MODES or (img.mode == "P" and "transparency" in img.info)
+
+
+def _select_primary_frame(img: Image.Image, ext: str) -> None:
+    """For HEIC/HEIF/AVIF, decode only the primary image frame (ignore Live Photo / animation)."""
+    if ext in _HEIF_AVIF_EXTS and getattr(img, "n_frames", 1) > 1:
+        img.seek(0)
+
+
+def _apply_exif_orientation(img: Image.Image, *, ext: str = "") -> Image.Image:
     """Bake EXIF orientation into the pixels before re-encoding.
 
     Pillow opens phone photos in their stored pixel order and leaves the tag in ``info``; our
     saves do not copy EXIF metadata back, so without this the download appears rotated relative
-    to the preview (the browser honours the tag). Animated images are left alone: transposing
-    would only move the current frame.
+    to the preview (the browser honours the tag). Animated GIF/WebP images are left alone:
+    transposing would only move the current frame. HEIC/HEIF/AVIF always decode the primary
+    frame only, so EXIF orientation is always applied for them.
     """
-    if getattr(img, "is_animated", False):
+    if ext not in _HEIF_AVIF_EXTS and getattr(img, "is_animated", False):
         return img
     return ImageOps.exif_transpose(img)
+
+
+def _save_image_for_ext(
+    img: Image.Image,
+    output_path: str,
+    ext: str,
+    *,
+    quality: int | None = None,
+    save_all: bool = False,
+) -> None:
+    """Save ``img`` to ``output_path`` with safe color-mode conversion for ``ext``."""
+    ext_lower = ext.lower()
+    if ext_lower in (".heic", ".heif"):
+        out = img
+        if out.mode not in ("RGB", "RGBA", "L"):
+            out = out.convert("RGBA" if _has_alpha(out) else "RGB")
+        kwargs: dict = {}
+        if quality is not None:
+            kwargs["quality"] = quality
+        out.save(output_path, "HEIF", **kwargs)
+    elif ext_lower == ".avif":
+        out = img
+        if out.mode not in ("RGB", "RGBA"):
+            out = out.convert("RGBA" if _has_alpha(out) else "RGB")
+        kwargs = {}
+        if quality is not None:
+            kwargs["quality"] = quality
+        out.save(output_path, "AVIF", **kwargs)
+    elif ext_lower in (".jpg", ".jpeg"):
+        out = img if img.mode in ("RGB", "L", "CMYK") else img.convert("RGB")
+        kwargs = {"optimize": True}
+        if quality is not None:
+            kwargs["quality"] = quality
+        out.save(output_path, "JPEG", **kwargs)
+    elif ext_lower == ".gif":
+        img.save(output_path, save_all=save_all)
+    else:
+        img.save(output_path)
 
 
 @dataclass(frozen=True)
@@ -99,7 +154,7 @@ def compress_image_task(
         raise FileNotFoundError(f"Input file not found: {file_path}")
 
     ext = os.path.splitext(file_path)[1].lower()
-    if ext not in [".jpg", ".jpeg", ".png", ".webp"]:
+    if ext not in [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".avif"]:
         raise ValueError(f"Unsupported image format: {ext}")
 
     original_size = os.path.getsize(file_path)
@@ -111,12 +166,14 @@ def compress_image_task(
     keep_output = False
     try:
         with Image.open(file_path) as img:
+            _select_primary_frame(img, ext)
             if ext in [".jpg", ".jpeg"] and img.mode == "RGB":
                 # Decode oversized phone photos at a reduced DCT scale instead of allocating the
                 # full raster. No-op for images already inside the working size.
                 img.draft("RGB", (MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION))
-            img = _apply_exif_orientation(img)
-            if max(img.size) > MAX_IMAGE_DIMENSION and not getattr(img, "is_animated", False):
+            img = _apply_exif_orientation(img, ext=ext)
+            is_animated_non_heif = ext not in _HEIF_AVIF_EXTS and getattr(img, "is_animated", False)
+            if max(img.size) > MAX_IMAGE_DIMENSION and not is_animated_non_heif:
                 # The router admits larger photos for this tool only; clamp the output to the
                 # normal working size so the result is genuinely smaller.
                 img.thumbnail((MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION), Image.Resampling.LANCZOS)
@@ -131,6 +188,8 @@ def compress_image_task(
                     # silently lost — a much worse outcome than a slightly larger file.
                     save_options["save_all"] = True
                 img.save(output_path, "WEBP", **save_options)
+            elif ext in (".heic", ".heif", ".avif"):
+                _save_image_for_ext(img, output_path, ext, quality=quality)
             elif ext == ".png":
                 if (
                     quality < _PNG_PALETTE_CUTOFF
@@ -236,7 +295,8 @@ def resize_image_task(
     skip_resize = False
     try:
         with Image.open(file_path) as img:
-            img = _apply_exif_orientation(img)
+            _select_primary_frame(img, ext)
+            img = _apply_exif_orientation(img, ext=ext)
             orig_w, orig_h = img.size
 
             if percentage is not None:
@@ -279,7 +339,7 @@ def resize_image_task(
                     )
 
                 resized_img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-                resized_img.save(output_path, save_all=True if ext == ".gif" else False)
+                _save_image_for_ext(resized_img, output_path, ext, save_all=(ext == ".gif"))
 
         if skip_resize:
             logger.info(
@@ -333,11 +393,12 @@ def crop_image_task(
     keep_output = False
     try:
         with Image.open(file_path) as img:
+            _select_primary_frame(img, ext)
             # Transpose first: the crop rectangle arrives orientation-relative. Since
             # image-orientation: from-image became the browser default, naturalWidth/
             # naturalHeight report the *oriented* dimensions, so the box the user drew on a
             # rotated phone photo only lines up with the pixels after the same transpose.
-            img = _apply_exif_orientation(img)
+            img = _apply_exif_orientation(img, ext=ext)
             orig_w, orig_h = img.size
 
             if x < 0 or y < 0 or x + width > orig_w or y + height > orig_h:
@@ -347,7 +408,7 @@ def crop_image_task(
 
             box = (x, y, x + width, y + height)
             cropped_img = img.crop(box)
-            cropped_img.save(output_path)
+            _save_image_for_ext(cropped_img, output_path, ext)
 
         download_name = output_name("cropped", original_filename, extension=ext)
         keep_output = True
@@ -384,6 +445,7 @@ def convert_image_task(
         "jpeg": "jpeg",
         "png": "png",
         "webp": "webp",
+        "avif": "avif",
         "bmp": "bmp",
         "tiff": "tiff",
         "svg": "svg",
@@ -408,7 +470,8 @@ def convert_image_task(
                 os.replace(file_path, output_path)
             else:
                 with Image.open(file_path) as img:
-                    img = _apply_exif_orientation(img)
+                    _select_primary_frame(img, input_ext)
+                    img = _apply_exif_orientation(img, ext=input_ext)
                     if img.mode in ("RGBA", "LA", "PA"):
                         img = img.convert("RGBA")
                     elif img.mode == "P":
@@ -491,17 +554,22 @@ def convert_image_task(
                     detail="SVG could not be rendered. Check that the file is a valid SVG.",
                 )
             with Image.open(io.BytesIO(png_bytes)) as img:
-                if pillow_format == "jpeg" and img.mode in ("RGBA", "LA"):
+                if pillow_format == "jpeg" and img.mode not in ("RGB", "L", "CMYK"):
                     img = img.convert("RGB")
+                elif pillow_format == "avif" and img.mode not in ("RGB", "RGBA"):
+                    img = img.convert("RGBA" if _has_alpha(img) else "RGB")
                 elif img.mode == "P" and pillow_format not in ("png", "gif"):
                     img = img.convert("RGBA" if "transparency" in img.info else "RGB")
 
                 img.save(output_path, pillow_format.upper())
         else:
             with Image.open(file_path) as img:
-                img = _apply_exif_orientation(img)
-                if pillow_format == "jpeg" and img.mode in ("RGBA", "LA"):
+                _select_primary_frame(img, input_ext)
+                img = _apply_exif_orientation(img, ext=input_ext)
+                if pillow_format == "jpeg" and img.mode not in ("RGB", "L", "CMYK"):
                     img = img.convert("RGB")
+                elif pillow_format == "avif" and img.mode not in ("RGB", "RGBA"):
+                    img = img.convert("RGBA" if _has_alpha(img) else "RGB")
                 elif img.mode == "P" and pillow_format not in ("png", "gif"):
                     img = img.convert("RGBA" if "transparency" in img.info else "RGB")
 
@@ -541,7 +609,8 @@ def rotate_image_task(
     keep_output = False
     try:
         with Image.open(file_path) as img:
-            img = _apply_exif_orientation(img)
+            _select_primary_frame(img, ext)
+            img = _apply_exif_orientation(img, ext=ext)
             if angle == 90:
                 rotated_img = img.transpose(Image.Transpose.ROTATE_270)
             elif angle == 180:
@@ -551,7 +620,7 @@ def rotate_image_task(
             else:
                 rotated_img = img.rotate(-angle, expand=True)
 
-            rotated_img.save(output_path)
+            _save_image_for_ext(rotated_img, output_path, ext)
 
         download_name = output_name("rotated", original_filename, extension=ext)
         keep_output = True
@@ -972,7 +1041,9 @@ def watermark_image_task(
     keep_output = False
     try:
         with Image.open(file_path) as img:
-            img = _apply_exif_orientation(img)
+            _select_primary_frame(img, ext)
+            img = _apply_exif_orientation(img, ext=ext)
+            source_had_alpha = _has_alpha(img)
             w, h = img.size
             watermark_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
 
@@ -1009,6 +1080,9 @@ def watermark_image_task(
 
             if ext in [".jpg", ".jpeg"]:
                 watermarked_img.convert("RGB").save(output_path, "JPEG")
+            elif ext in (".heic", ".heif", ".avif"):
+                out_img = watermarked_img if source_had_alpha else watermarked_img.convert("RGB")
+                _save_image_for_ext(out_img, output_path, ext)
             else:
                 watermarked_img.save(output_path)
 
@@ -1025,4 +1099,88 @@ def watermark_image_task(
     finally:
         cleanup_paths(file_path, resolved_image_path)
         if not keep_output:
+            cleanup_paths(output_path)
+
+
+@dataclass(frozen=True)
+class ImagePreviewResult(ArtifactResultMixin):
+    """Bounded browser-renderable preview plus the original oriented dimensions."""
+
+    _require_payload: ClassVar[bool] = True
+
+    original_width: int
+    original_height: int
+    artifact: FileArtifact | None = None
+    _data: bytes | None = field(default=None, repr=False)
+
+
+def preview_image_task(
+    file_path: str,
+    original_filename: str | None = None,
+    *,
+    max_side: int = _PREVIEW_MAX_SIDE,
+) -> ImagePreviewResult:
+    """Render a bounded (<= ``max_side`` px) JPEG/PNG preview and return original dimensions."""
+    file_path = resolve_path(file_path)
+    if not os.path.exists(file_path):
+        raise FileNotFoundError(f"Input file not found: {file_path}")
+
+    ext = os.path.splitext(file_path)[1].lower()
+    output_dir = os.path.dirname(file_path)
+    output_path: str | None = None
+    keep_output = False
+    try:
+        with Image.open(file_path) as img:
+            _select_primary_frame(img, ext)
+            raw_w, raw_h = img.size
+            if raw_w * raw_h > MAX_GATE_DECODE_PIXELS:
+                raise InvalidRequest(
+                    f"Image must be at most {MAX_GATE_DECODE_PIXELS // 1_000_000} "
+                    "megapixels for a preview."
+                )
+            exif_orient = img.getexif().get(274)
+            if exif_orient in (5, 6, 7, 8):
+                orig_w, orig_h = raw_h, raw_w
+            else:
+                orig_w, orig_h = raw_w, raw_h
+            if ext in (".jpg", ".jpeg") and img.mode == "RGB":
+                with contextlib.suppress(Exception):
+                    img.draft("RGB", (max_side, max_side))
+            img = _apply_exif_orientation(img, ext=ext)
+            if max(img.size) > max_side:
+                img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+
+            if _has_alpha(img):
+                out_ext = ".png"
+                output_path = os.path.join(output_dir, f"preview_{uuid.uuid4()}{out_ext}")
+                img.convert("RGBA").save(output_path, "PNG", optimize=True)
+            else:
+                out_ext = ".jpg"
+                output_path = os.path.join(output_dir, f"preview_{uuid.uuid4()}{out_ext}")
+                img.convert("RGB").save(output_path, "JPEG", quality=85, optimize=True)
+
+        download_name = output_name("preview", original_filename, extension=out_ext)
+        keep_output = True
+        return ImagePreviewResult(
+            original_width=orig_w,
+            original_height=orig_h,
+            artifact=FileArtifact(
+                path=output_path,
+                download_name=download_name,
+                cleanup_paths=(output_path,),
+            ),
+        )
+    except InvalidRequest:
+        raise
+    except Exception as e:
+        logger.error("Image preview generation failed: %s", e)
+        if output_path is None or not os.path.exists(output_path):
+            raise InvalidRequest(
+                status_code=400,
+                detail="This image could not be read. It may be corrupt or truncated.",
+            ) from e
+        raise e
+    finally:
+        cleanup_paths(file_path)
+        if not keep_output and output_path:
             cleanup_paths(output_path)

@@ -126,7 +126,11 @@ export default function Navbar() {
       toolsButtonRef.current?.focus()
     }
     const onPointerDown = (event: MouseEvent) => {
-      if (!toolsMenuRef.current?.contains(event.target as Node)) {
+      const target = event.target as Node
+      if (
+        !toolsMenuRef.current?.contains(target) &&
+        !toolsButtonRef.current?.contains(target)
+      ) {
         setIsToolsMenuOpen(false)
       }
     }
@@ -191,7 +195,7 @@ export default function Navbar() {
 
         {/* Navigation (Desktop) */}
         <nav className="hidden items-center gap-1 text-sm font-medium md:flex" aria-label="Primary">
-          <div className="relative flex items-center" ref={toolsMenuRef}>
+          <div className="relative flex items-center">
             <button
               ref={toolsButtonRef}
               type="button"
@@ -217,18 +221,6 @@ export default function Navbar() {
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-x-3 -bottom-[13px] h-[2px] rounded-full bg-accent transition-opacity duration-150 motion-reduce:transition-none"
               />
-            )}
-
-            {isToolsMenuOpen && (
-              <div
-                id="desktop-tools-menu"
-                className="animate-panel-enter absolute top-full left-1/2 mt-2.5 w-[min(46rem,calc(100vw-2.5rem))] -translate-x-1/2 rounded-2xl border border-border bg-surface p-4 shadow-lg"
-              >
-                <DesktopToolsMenu
-                  normalizedPathname={normalizedPathname}
-                  onSelect={() => setIsToolsMenuOpen(false)}
-                />
-              </div>
             )}
           </div>
 
@@ -343,6 +335,19 @@ export default function Navbar() {
         </div>
       </div>
 
+      {isToolsMenuOpen && (
+        <div
+          id="desktop-tools-menu"
+          ref={toolsMenuRef}
+          className="animate-panel-enter absolute top-full left-1/2 mt-2.5 hidden w-[min(46rem,calc(100vw-2rem))] -translate-x-1/2 rounded-2xl border border-border bg-surface p-4 shadow-lg md:block"
+        >
+          <DesktopToolsMenu
+            normalizedPathname={normalizedPathname}
+            onSelect={() => setIsToolsMenuOpen(false)}
+          />
+        </div>
+      )}
+
       {/* Mobile Menu Dropdown */}
       <div
         id={isMobileMenuOpen ? 'mobile-nav-panel' : undefined}
@@ -372,6 +377,7 @@ export default function Navbar() {
 
               <MobileToolSuites
                 normalizedPathname={normalizedPathname}
+                isOpen={isMobileMenuOpen}
                 expandedSuite={expandedMobileSuite}
                 onToggleSuite={(suiteId) =>
                   setExpandedMobileSuite((current) => (current === suiteId ? null : suiteId))

@@ -359,6 +359,30 @@ def test_watermark_image_all_twelve_fonts_render(client, font_name: str):
     assert _pixel_diff_count(orig, out) > 30
 
 
+def test_load_watermark_font_resolves_distinct_family_faces():
+    """Each family/style key must resolve to its real face, not a uniform fallback:
+    pixel-diff alone cannot distinguish families. Skips where no candidate font
+    files exist at all (every key falls back to Pillow's default face)."""
+    from app.tasks import image_tasks
+
+    faces = {
+        name: image_tasks._load_watermark_font(24, name).getname()[0]
+        for name in (
+            "Helvetica",
+            "Helvetica-Bold",
+            "Times-Roman",
+            "Times-BoldItalic",
+            "Courier",
+            "Courier-BoldOblique",
+        )
+    }
+    if len(set(faces.values())) == 1:
+        pytest.skip("no candidate watermark fonts installed in this environment")
+    assert faces["Helvetica"] != faces["Times-Roman"]
+    assert faces["Helvetica"] != faces["Courier"]
+    assert faces["Times-Roman"] != faces["Courier"]
+
+
 def test_load_watermark_font_falls_back_when_truetype_missing(monkeypatch):
     from app.tasks import image_tasks
 

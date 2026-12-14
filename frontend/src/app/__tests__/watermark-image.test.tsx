@@ -78,7 +78,9 @@ describe('WatermarkImagePage', () => {
     // Reject unsupported extension
     const badFile = new File(['<svg/>'], 'vector.svg', { type: 'image/svg+xml' })
     fireEvent.change(logoInput, { target: { files: [badFile] } })
-    expect(screen.getByText('Please select a PNG, JPG, or WEBP image.')).toBeInTheDocument()
+    expect(
+      screen.getByText('Please select a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image.'),
+    ).toBeInTheDocument()
     expect(applyBtn).toBeDisabled()
 
     // Reject file > 5 MB
@@ -219,5 +221,53 @@ describe('WatermarkImagePage', () => {
     const form = init?.body as FormData
     expect(form.get('font_name')).toBe('Times-BoldItalic')
     expect(form.get('color')).toBe('#1E3A8A')
+  })
+
+  it('allows immediate removal when settings are default, and guards Replace, Remove file, and beforeunload after edits', async () => {
+    render(<WatermarkImagePage />)
+    dropFiles([new File(['photo'], 'hero-banner.png', { type: 'image/png' })])
+
+    await screen.findByText('hero-banner.png')
+
+    // Clean defaults: beforeunload not prevented and Remove file resets immediately
+    const cleanEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(cleanEvent)
+    expect(cleanEvent.defaultPrevented).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+
+    // Re-load and edit watermark text -> dirty state activates
+    dropFiles([new File(['photo'], 'hero-banner.png', { type: 'image/png' })])
+    await screen.findByText('hero-banner.png')
+
+    fireEvent.change(screen.getByLabelText('Watermark text'), {
+      target: { value: 'Confidential Draft' },
+    })
+
+    const dirtyEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(dirtyEvent)
+    expect(dirtyEvent.defaultPrevented).toBe(true)
+
+    // Replace opens ConfirmDialog naming current and incoming files
+    const replaceInput = [...document.querySelectorAll('input[type="file"]')].at(-1) as HTMLInputElement
+    const incoming = new File(['next'], 'product-shot.png', { type: 'image/png' })
+    fireEvent.change(replaceInput, { target: { files: [incoming] } })
+
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /Replacing hero-banner\.png with product-shot\.png will discard your unsaved changes in Watermark Image\./,
+      ),
+    ).toBeInTheDocument()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Keep editing' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByText('hero-banner.png')).toBeInTheDocument()
+
+    fireEvent.change(replaceInput, { target: { files: [incoming] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and replace' }))
+    expect(await screen.findByText('product-shot.png')).toBeInTheDocument()
   })
 })

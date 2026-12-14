@@ -13,6 +13,7 @@ import {
   SEARCHABLE_TOOLS,
   TOOL_COUNT,
   TOOLS,
+  getBatchChainableTools,
   getChainableTools,
   groupToolsByTone,
   searchTools,
@@ -287,5 +288,75 @@ describe('tool catalog', () => {
         expect(routes.has(tool.href)).toBe(true)
       }
     }
+  })
+
+  it('getBatchChainableTools intersects compatible multi-file tools and excludes single-file tools and current route', () => {
+    const pdfTargets = getBatchChainableTools({
+      route: '/split',
+      files: [
+        { mimeType: 'application/pdf', fileName: 'part-1.pdf' },
+        { mimeType: 'application/pdf', fileName: 'part-2.pdf' },
+      ],
+    })
+    const pdfHrefs = pdfTargets.all.map((tool) => tool.href)
+    expect(pdfHrefs).toContain('/compress')
+    expect(pdfHrefs).toContain('/merge')
+    expect(pdfHrefs).toContain('/protect')
+    expect(pdfHrefs).toContain('/organize')
+    // Single-file-only PDF tools and current route are excluded
+    expect(pdfHrefs).not.toContain('/split')
+    expect(pdfHrefs).not.toContain('/sign')
+    expect(pdfHrefs).not.toContain('/redact')
+    expect(pdfHrefs).not.toContain('/compare')
+
+    // Mixed PNG + BMP intersects to Convert Image and Images to PDF only
+    const mixedImages = getBatchChainableTools({
+      route: '/pdf-to-images',
+      files: [
+        { mimeType: 'image/png', fileName: 'page-1.png' },
+        { mimeType: 'image/bmp', fileName: 'page-2.bmp' },
+      ],
+    })
+    expect(mixedImages.all.map((tool) => tool.href)).toEqual(['/convert-image', '/images-to-pdf'])
+
+    // Incompatible PDF + PNG yields empty intersection
+    expect(
+      getBatchChainableTools({
+        route: '/compress',
+        files: [
+          { mimeType: 'application/pdf', fileName: 'a.pdf' },
+          { mimeType: 'image/png', fileName: 'b.png' },
+        ],
+      }).all,
+    ).toEqual([])
+
+    // Any undetectable file (e.g. .zip) yields empty intersection
+    expect(
+      getBatchChainableTools({
+        route: '/pdf-to-images',
+        files: [{ mimeType: 'application/zip', fileName: 'images.zip' }],
+      }).all,
+    ).toEqual([])
+
+    // Over the 30 MB aggregate cap, aggregate targets (merge, images-to-pdf, ...)
+    // drop out while per-file batch tools remain; at the cap they stay.
+    const pdfPair = [
+      { mimeType: 'application/pdf', fileName: 'part-1.pdf' },
+      { mimeType: 'application/pdf', fileName: 'part-2.pdf' },
+    ]
+    const overCapHrefs = getBatchChainableTools({
+      route: '/split',
+      files: pdfPair,
+      totalBytes: 31 * 1024 * 1024,
+    }).all.map((tool) => tool.href)
+    expect(overCapHrefs).not.toContain('/merge')
+    expect(overCapHrefs).toContain('/compress')
+
+    const atCapHrefs = getBatchChainableTools({
+      route: '/split',
+      files: pdfPair,
+      totalBytes: 30 * 1024 * 1024,
+    }).all.map((tool) => tool.href)
+    expect(atCapHrefs).toContain('/merge')
   })
 })

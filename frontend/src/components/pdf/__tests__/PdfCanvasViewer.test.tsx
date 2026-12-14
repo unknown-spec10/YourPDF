@@ -119,6 +119,20 @@ describe('PdfPageCanvas accessibility and single-pointer interactions', () => {
     })
   })
 
+  it('applies touch-none to pdf-draw-layer-0 only in draw mode and omits it in idle and select-text modes', () => {
+    const doc = createMockDoc()
+    const { rerender } = render(
+      <PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="draw" />,
+    )
+    expect(screen.getByTestId('pdf-draw-layer-0')).toHaveClass('touch-none')
+
+    rerender(<PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="idle" />)
+    expect(screen.getByTestId('pdf-draw-layer-0')).not.toHaveClass('touch-none')
+
+    rerender(<PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="select-text" />)
+    expect(screen.getByTestId('pdf-draw-layer-0')).not.toHaveClass('touch-none')
+  })
+
   it('commits text selection via keyboard Enter and registered commit callback in select-text mode', () => {
     const onTextSelection = vi.fn()
     const registeredCommit: { current: (() => boolean) | null } = { current: null }

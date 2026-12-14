@@ -8,7 +8,7 @@ import ImageSourcePreview from '@/components/tool/ImageSourcePreview'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { useImagePreview } from '@/hooks/useImagePreview'
 import { submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
@@ -44,8 +44,15 @@ const WATERMARK_REF_WIDTH = 612
 const previewFontSize = (pt: number) => `${((pt / WATERMARK_REF_WIDTH) * 100).toFixed(3)}cqw`
 
 const MAX_WATERMARK_IMAGE_BYTES = 5 * 1024 * 1024
-const ACCEPTED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
-const ACCEPTED_IMAGE_EXTENSIONS = /\.(png|jpe?g|webp)$/i
+const ACCEPTED_IMAGE_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/avif',
+]
+const ACCEPTED_IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|heic|heif|avif)$/i
 
 const COLOR_OPTIONS: { value: string; label: string; hex: string }[] = [
   { value: 'red', label: 'Red', hex: '#FF0000' },
@@ -92,6 +99,9 @@ function imageFormatLabel(file: File): string {
   const ext = file.name.split('.').pop()?.toUpperCase()
   if (ext === 'JPG' || ext === 'JPEG') return 'JPEG'
   if (ext === 'WEBP') return 'WEBP'
+  if (ext === 'HEIC') return 'HEIC'
+  if (ext === 'HEIF') return 'HEIF'
+  if (ext === 'AVIF') return 'AVIF'
   return 'PNG'
 }
 
@@ -242,7 +252,8 @@ export default function WatermarkImagePage() {
   const [position, setPosition] = useState<WatermarkPosition>('center')
   const [tile, setTile] = useState<boolean>(false)
 
-  const imageUrl = useObjectUrl(imageFile)
+  const logoPreview = useImagePreview(imageFile)
+  const imageUrl = logoPreview.src
   const imageInputRef = useRef<HTMLInputElement>(null)
   const job = useFileJob<WatermarkImageArgs>(watermarkImageSubmitter)
 
@@ -255,7 +266,7 @@ export default function WatermarkImagePage() {
     const validType =
       ACCEPTED_IMAGE_TYPES.includes(picked.type) || ACCEPTED_IMAGE_EXTENSIONS.test(picked.name)
     if (!validType) {
-      setImageError('Please select a PNG, JPG, or WEBP image.')
+      setImageError('Please select a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image.')
       e.target.value = ''
       return
     }
@@ -312,6 +323,18 @@ export default function WatermarkImagePage() {
   }
 
   const positionLabel = tile ? 'Mosaic (Tile)' : POSITION_LABEL[position]
+  const hasUnsavedChanges =
+    Boolean(file) &&
+    !job.isDone &&
+    (imageFile !== null ||
+      text !== 'Your Watermark' ||
+      color !== 'gray' ||
+      opacity !== 0.3 ||
+      rotation !== 0 ||
+      fontSize !== 48 ||
+      imageScale !== 0.25 ||
+      position !== 'center' ||
+      tile)
 
   return (
     <ToolShell
@@ -321,7 +344,7 @@ export default function WatermarkImagePage() {
       accept={IMAGE_ACCEPT}
       dropzoneText="Drop your image file here to watermark"
       dropzoneHint="Add text or a logo image, choose 9-point placement or mosaic tiling, and preview live."
-      replaceAccept=".jpg,.jpeg,.png,.webp"
+      replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif"
       file={file}
       onFileAccepted={setFile}
       supportsBatch
@@ -345,6 +368,7 @@ export default function WatermarkImagePage() {
       }}
       onReset={handleReset}
       onRetry={job.reset}
+      hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={`${positionLabel} · ${Math.round(opacity * 100)}%`}
       job={job}
       onSubmit={handleSubmit}
@@ -444,21 +468,26 @@ export default function WatermarkImagePage() {
               <input
                 ref={imageInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                accept="image/png,image/jpeg,image/webp,image/heic,image/heif,image/avif,.png,.jpg,.jpeg,.webp,.heic,.heif,.avif"
                 onChange={handleImageChange}
                 className="hidden"
                 aria-label="Upload watermark image"
               />
-              {imageFile && imageUrl ? (
+              {imageFile ? (
                 <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-background border border-border">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-10 h-10 rounded-md bg-surface-2 border border-border flex items-center justify-center shrink-0 overflow-hidden p-1">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={imageUrl}
-                        alt={imageFile.name}
-                        className="max-w-full max-h-full object-contain"
-                      />
+                      {imageUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={imageUrl}
+                          alt={imageFile.name}
+                          onError={logoPreview.handleImageError}
+                          className="max-w-full max-h-full object-contain"
+                        />
+                      ) : (
+                        <ImagePlus className="h-4 w-4 text-muted" aria-hidden="true" />
+                      )}
                     </div>
                     <div className="min-w-0">
                       <p className="text-xs font-medium text-foreground truncate">
@@ -491,7 +520,9 @@ export default function WatermarkImagePage() {
                       <p className="text-xs font-medium text-foreground">
                         Upload watermark image
                       </p>
-                      <p className="text-[11px] text-muted">PNG, JPG, or WEBP · max 5 MB</p>
+                      <p className="text-[11px] text-muted">
+                        PNG, JPG, WEBP, HEIC, or AVIF · max 5 MB
+                      </p>
                     </div>
                   </div>
                   <Upload className="h-4 w-4 text-muted shrink-0" aria-hidden="true" />

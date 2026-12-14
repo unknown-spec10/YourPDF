@@ -7,6 +7,7 @@ import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
+import { useNativeDialog } from '@/hooks/useNativeDialog'
 import { usePdfDocument } from './pdf/usePdfDocument'
 
 interface PdfPreviewModalProps {
@@ -41,10 +42,16 @@ export default function PdfPreviewModal({
   pdfUrl,
   fileName = 'Document Preview',
 }: PdfPreviewModalProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const renderTaskRef = useRef<RenderTask | null>(null)
+
+  const { dialogRef, requestClose, handleCancel, handleKeyDown, handleBackdropClick } =
+    useNativeDialog({
+      open: isOpen,
+      onClose,
+      restoreFocus: false,
+    })
 
   const {
     doc: pdfDoc,
@@ -59,25 +66,6 @@ export default function PdfPreviewModal({
   const [renderError, setRenderError] = useState<string | null>(null)
   const [viewportSize, setViewportSize] = useState({ width: 1024, height: 768 })
   const error = docError ? 'This PDF could not be previewed in the browser.' : renderError
-
-  // Open and close the native modal. The dialog element stays mounted so `showModal` can be
-  // called the moment React says the lightbox is open.
-  useEffect(() => {
-    const dialog = dialogRef.current
-    if (!dialog) return
-    if (isOpen && !dialog.open) dialog.showModal()
-    else if (!isOpen && dialog.open) dialog.close()
-  }, [isOpen])
-
-  // A native close (Esc, light dismiss, back gesture) has to be reported upward so React stays
-  // the source of truth rather than the dialog drifting out of sync.
-  useEffect(() => {
-    const dialog = dialogRef.current
-    if (!dialog) return
-    const handleClose = () => onClose()
-    dialog.addEventListener('close', handleClose)
-    return () => dialog.removeEventListener('close', handleClose)
-  }, [onClose])
 
   // Reset view state whenever the lightbox opens, closes, or switches to a new document.
   useEffect(() => {
@@ -186,12 +174,6 @@ export default function PdfPreviewModal({
     node.scrollLeft = 0
   }, [pageNumber, scale])
 
-  const requestClose = () => {
-    const dialog = dialogRef.current
-    if (dialog?.open) dialog.close()
-    else onClose()
-  }
-
   const goToPage = (next: number) => {
     if (pageCount <= 0) return
     setPageNumber(Math.min(pageCount, Math.max(1, next)))
@@ -214,8 +196,7 @@ export default function PdfPreviewModal({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
     if (event.key === 'Escape') {
-      event.preventDefault()
-      requestClose()
+      handleKeyDown(event)
       return
     }
     if (pageCount <= 1) return
@@ -248,19 +229,14 @@ export default function PdfPreviewModal({
       // `closedby` is the declarative light-dismiss attribute; React's types lag behind it.
       {...({ closedby: 'any' } as Record<string, string>)}
       onKeyDown={onKeyDown}
-      onCancel={(event) => {
-        event.preventDefault()
-        requestClose()
-      }}
+      onCancel={handleCancel}
       className="pdf-lightbox fixed inset-0 z-50 m-0 h-dvh w-screen max-h-none max-w-none overflow-hidden border-0 bg-transparent p-0 text-foreground"
     >
       {isOpen && (
         <div
           data-testid="pdf-lightbox-backdrop"
           className="absolute inset-0 flex animate-lightbox-fade items-center justify-center bg-black/65 p-4 backdrop-blur-md sm:p-8"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) requestClose()
-          }}
+          onClick={handleBackdropClick}
         >
           <div className="pointer-events-none absolute left-4 top-4 z-20 flex max-w-[calc(100vw-8rem)] animate-lightbox-in items-center gap-2 rounded-full border border-white/15 bg-black/50 px-3 py-1.5 text-xs text-white shadow-lg backdrop-blur-md sm:left-6 sm:top-6">
             <h2 id="pdf-lightbox-title" className="min-w-0 truncate font-medium">

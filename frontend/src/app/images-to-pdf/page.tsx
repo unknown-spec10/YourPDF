@@ -89,14 +89,15 @@ export default function ImagesToPdfPage() {
       <ToolShell
         icon={<FileImage className="h-5 w-5" />}
         title="Images to PDF"
-        subtitle="Convert PNG, JPG, WebP, BMP, TIFF, and GIF images into a single PDF document."
+        subtitle="Convert PNG, JPG, WebP, HEIC, AVIF, BMP, TIFF, and GIF images into a single PDF document."
         accept={IMAGES_TO_PDF_ACCEPT}
-        replaceAccept=".png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.gif,image/png,image/jpeg,image/webp,image/bmp,image/tiff,image/gif"
-        dropzoneText="Drop your PNG, JPG, WebP, BMP, TIFF, or GIF images here"
+        replaceAccept=".png,.jpg,.jpeg,.webp,.heic,.heif,.avif,.bmp,.tif,.tiff,.gif,image/png,image/jpeg,image/webp,image/heic,image/heif,image/avif,image/bmp,image/tiff,image/gif"
+        dropzoneText="Drop your PNG, JPG, WebP, HEIC, AVIF, BMP, TIFF, or GIF images here"
         files={files}
         onFilesAccepted={appendFiles}
         onReset={handleReset}
         onRetry={job.reset}
+        hasUnsavedChanges={files.length > 0 && !job.isDone}
         fileMeta={`top is page one · ${MAX_TOTAL_UPLOAD_MB} MB total`}
         job={job}
         validationError={formError}

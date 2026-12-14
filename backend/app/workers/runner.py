@@ -276,7 +276,7 @@ class _SocketControlChannel:
                     conn, _ = self._listener.accept()
                     self._conn = conn
                     return
-                except socket.timeout:
+                except TimeoutError:
                     if process is not None and process.poll() is not None:
                         return
         finally:
@@ -303,7 +303,7 @@ class _SocketControlChannel:
             conn.settimeout(remaining)
             try:
                 return conn.recv(4096)
-            except socket.timeout as exc:
+            except TimeoutError as exc:
                 raise TimeoutError("Timed out waiting for worker control message.") from exc
             except OSError:
                 return None

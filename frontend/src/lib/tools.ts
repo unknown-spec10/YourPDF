@@ -246,7 +246,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/html-to-pdf',
     suite: 'pdf',
     tone: 'convert',
-    keywords: ['webpage', 'css', 'web', 'print', 'export'],
+    keywords: ['webpage', 'website', 'url', 'css', 'web', 'print', 'export'],
     icon: Globe,
     accepts: [],
     acceptsPdf: false,
@@ -520,6 +520,12 @@ export const OFFICE_TOOLS: Tool[] = [
 /** Flat view over the three sections — the single list code should iterate. */
 export const TOOLS: Tool[] = [...PDF_TOOLS, ...IMAGE_TOOLS, ...OFFICE_TOOLS]
 
+/**
+ * Default search pool: all standalone catalog tools plus top-level Custom Workflows,
+ * kept separate from `TOOLS` so browse grids and catalog parity stay unchanged.
+ */
+export const SEARCHABLE_TOOLS: Tool[] = [...TOOLS, WORKFLOWS_CHAIN_TOOL]
+
 /** Normalize an internal route by stripping trailing slashes (e.g. `/compress/` -> `/compress`). */
 export function normalizeToolRoute(route: string): string {
   return route.trim().replace(/\/+$/, '') || '/'
@@ -562,11 +568,11 @@ export interface ToolSection {
 }
 
 /**
- * Case-insensitive keyword search across a tool list (defaults to all tools).
- * Multi-word queries are tokenized with AND semantics: every token must match
- * some field, so reordered queries like "word merge" still find Merge Word.
+ * Case-insensitive keyword search across a tool list (defaults to all searchable tools,
+ * including Custom Workflows). Multi-word queries are tokenized with AND semantics:
+ * every token must match some field, so reordered queries like "word merge" still find Merge Word.
  */
-export function searchTools(query: string, tools: Tool[] = TOOLS): Tool[] {
+export function searchTools(query: string, tools: Tool[] = SEARCHABLE_TOOLS): Tool[] {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   if (tokens.length === 0) return tools
   return tools.filter((tool) => {
@@ -694,6 +700,7 @@ export interface ChainTarget {
   href: string
   tone: ToolTone
   description: string
+  keywords?: readonly string[]
   icon: Tool['icon']
 }
 
@@ -727,6 +734,7 @@ export const CHAIN_TARGETS: ChainTarget[] = [...PDF_TOOLS, WORKFLOWS_CHAIN_TOOL]
     href: tool.href,
     tone: tool.tone,
     description: tool.description,
+    keywords: tool.keywords,
     icon: tool.icon,
   }))
 

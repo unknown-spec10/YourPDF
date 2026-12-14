@@ -134,9 +134,12 @@ describe('Tool page accessibility primitives', () => {
     const first = render(<CompressPage />)
     dropPdfs(['doc.pdf'])
 
-    // No Advanced options disclosure wrapper around presets.
+    // Presets remain directly visible outside the collapsed Advanced options disclosure.
     const modeGroup = await screen.findByRole('group', { name: '01 — Compression' })
-    expect(screen.queryByRole('button', { name: 'Advanced options' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Advanced options' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    )
     expect(within(modeGroup).getByRole('button', { name: 'Preset' })).toHaveAttribute('aria-pressed', 'true')
     expect(within(modeGroup).getByRole('button', { name: 'Target size' })).toHaveAttribute('aria-pressed', 'false')
 

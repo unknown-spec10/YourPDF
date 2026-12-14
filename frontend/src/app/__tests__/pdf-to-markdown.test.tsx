@@ -23,6 +23,8 @@ vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   takeFile: mocks.takeFile,
   clearHandoff: vi.fn(),
+  stashFiles: vi.fn().mockResolvedValue(undefined),
+  takeFiles: vi.fn().mockResolvedValue([]),
 }))
 
 vi.mock('@/lib/api', async (importOriginal) => {

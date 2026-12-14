@@ -16,6 +16,12 @@ export const MAX_SOURCE_PAGES = 300
 export const MAX_FILE_SIZE_MB = 30
 export const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
 export const MAX_BATCH_FILES = 20
+/**
+ * Client-side ZIP unpacking guard: skip in-browser decompression when the compressed blob
+ * OR the total uncompressed size exceeds 50 MB (solid-color PNGs compress tiny but expand
+ * to hundreds of MB, so the compressed size alone is not a bound).
+ */
+export const MAX_CLIENT_UNZIP_BYTES = 50 * 1024 * 1024
 /** Mirrors backend/app/limits.py: image width/height bounds on input and output. */
 export const MAX_IMAGE_DIMENSION = 8000
 /** Mirrors the resize route's percentage bound (routers/image.py: maximum=1000). */

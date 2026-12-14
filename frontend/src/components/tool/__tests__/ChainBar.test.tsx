@@ -56,6 +56,57 @@ describe('ChainBar', () => {
     expect(screen.queryByRole('dialog', { name: 'More PDF tools' })).toBeNull()
   })
 
+  it('renders Continue with all N files for unpacked ZIP PDFs and reports skipped entries', () => {
+    const onChain = vi.fn()
+    const files = [
+      new File(['%PDF-1'], 'part-1.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-2'], 'part-2.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-3'], 'part-3.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-4'], 'part-4.pdf', { type: 'application/pdf' }),
+    ]
+
+    render(
+      <ChainBar
+        route="/split"
+        mimeType="application/zip"
+        fileName="split_report.zip"
+        zipChain={{ status: 'ready', files, skippedCount: 1 }}
+        busyTarget={null}
+        onChain={onChain}
+      />,
+    )
+
+    expect(screen.getByText('Continue with all 4 files')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Compress' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Protect' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Page Numbers' })).toBeInTheDocument()
+    // Single-file-only Sign PDF is excluded from multi-file ZIP chaining
+    expect(screen.queryByRole('button', { name: 'Sign' })).toBeNull()
+    expect(screen.getByText(/1 non-chainable file skipped/i)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compress' }))
+    expect(onChain).toHaveBeenCalledWith('/compress')
+  })
+
+  it('renders a concise inline notice when ZIP chaining is unavailable', () => {
+    render(
+      <ChainBar
+        route="/split"
+        mimeType="application/zip"
+        fileName="split_huge.zip"
+        zipChain={{
+          status: 'unavailable',
+          reason: 'This ZIP archive exceeds the 50 MB in-browser unpacking limit.',
+        }}
+        busyTarget={null}
+        onChain={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole('status')).toHaveTextContent(/50 MB in-browser unpacking limit/i)
+    expect(screen.queryByRole('button', { name: 'Compress' })).toBeNull()
+  })
+
   it('uses image-specific labels with zero PDF text and viewport-safe mobile positioning on image results', () => {
     render(
       <ChainBar

@@ -125,7 +125,7 @@ export default function RotateImagePage() {
             file={file}
             ariaLabel="Rotated image preview"
             alt="Rotation preview"
-            imgStyle={{ transform: `rotate(${angle}deg)` }}
+            rotation={angle}
             imgClassName="transition-transform duration-300 ease-out rounded-md shadow-sm"
           />
         ),

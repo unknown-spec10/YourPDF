@@ -8,8 +8,10 @@ import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
-import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
+import { LIGHT_BATCH_CONCURRENCY, MAX_IMAGE_DIMENSION } from '@/lib/limits'
 import { CONVERT_IMAGE_ACCEPT } from '@/lib/uploads'
+
+const MIN_SVG_RENDER_WIDTH = 64
 
 type ConvertImageArgs = { file: File; target_format: ImageFormat; render_width?: string }
 
@@ -32,13 +34,25 @@ export default function ConvertImagePage() {
   const job = useFileJob<ConvertImageArgs>(convertImageSubmitter)
 
   const isSvg = file?.name.toLowerCase().endsWith('.svg') ?? false
-  const showSvgRenderWidth = !file || isSvg
+  const showSvgRenderWidth = targetFormat !== 'svg' && (!file || isSvg)
+
+  const trimmedWidth = renderWidth.trim()
+  let renderWidthError: string | null = null
+  if (showSvgRenderWidth && trimmedWidth !== '') {
+    if (!/^[0-9]+$/.test(trimmedWidth)) {
+      renderWidthError = `Render width must be a whole number between ${MIN_SVG_RENDER_WIDTH} and ${MAX_IMAGE_DIMENSION} px.`
+    } else {
+      const parsedWidth = Number(trimmedWidth)
+      if (parsedWidth < MIN_SVG_RENDER_WIDTH || parsedWidth > MAX_IMAGE_DIMENSION) {
+        renderWidthError = `Render width must be between ${MIN_SVG_RENDER_WIDTH} and ${MAX_IMAGE_DIMENSION} px.`
+      }
+    }
+  }
 
   const handleSubmit = async () => {
-    if (!file) return
-    const trimmedWidth = renderWidth.trim()
+    if (!file || renderWidthError) return
     await job.submit(
-      isSvg && trimmedWidth !== ''
+      targetFormat !== 'svg' && isSvg && trimmedWidth !== ''
         ? { file, target_format: targetFormat, render_width: trimmedWidth }
         : { file, target_format: targetFormat },
     )
@@ -74,11 +88,10 @@ export default function ConvertImagePage() {
       batch={{
         endpoint: '/api/v1/image/convert',
         buildFormData: (forFile) => {
-          const trimmedWidth = renderWidth.trim()
           const isSvgFile = forFile.name.toLowerCase().endsWith('.svg')
           return buildSingleFileFormData(
             forFile,
-            isSvgFile && trimmedWidth !== ''
+            targetFormat !== 'svg' && isSvgFile && trimmedWidth !== ''
               ? { target_format: targetFormat, render_width: trimmedWidth }
               : { target_format: targetFormat },
           )
@@ -91,17 +104,27 @@ export default function ConvertImagePage() {
       fileMeta={`to ${targetFormat.toUpperCase()}`}
       job={job}
       onSubmit={handleSubmit}
+      submitDisabled={Boolean(renderWidthError)}
       submitLabel={`Convert to ${targetFormat.toUpperCase()}`}
       busyMessage="Converting image format..."
       doneTitle="Conversion complete"
       doneBody={
         <>
-          Your image is ready in {targetFormat.toUpperCase()}.{' '}
-          {file && job.resultBlob && job.resultBlob.size > file.size
-            ? `This file is larger than the original (${formatBytes(file.size)} → ${formatBytes(job.resultBlob.size)}). Try PNG or Compress Image if you need a smaller file.`
-            : targetFormat === 'tiff'
+          {[
+            `Your image is ready in ${targetFormat.toUpperCase()}.`,
+            file && job.resultBlob && job.resultBlob.size > file.size
+              ? targetFormat === 'png'
+                ? `This file is larger than the original (${formatBytes(file.size)} → ${formatBytes(job.resultBlob.size)}). Try Compress Image if you need a smaller file.`
+                : `This file is larger than the original (${formatBytes(file.size)} → ${formatBytes(job.resultBlob.size)}). Try PNG or Compress Image if you need a smaller file.`
+              : null,
+            targetFormat === 'tiff'
               ? 'Browsers cannot preview TIFF; download it to inspect the result.'
-              : 'Preview it below, then download.'}
+              : !(file && job.resultBlob && job.resultBlob.size > file.size)
+                ? 'Preview it below, then download.'
+                : null,
+          ]
+            .filter(Boolean)
+            .join(' ')}
         </>
       }
       downloadLabel="Download image"
@@ -145,19 +168,36 @@ export default function ConvertImagePage() {
 
           {showSvgRenderWidth && (
             <div className="flex flex-col gap-1.5 min-w-0">
-              <label htmlFor="svg-render-width" className="text-[13px] font-semibold">Render width (px)</label>
+              <label htmlFor="svg-render-width" className="text-[13px] font-semibold">
+                Render width (px)
+              </label>
               <input
                 id="svg-render-width"
                 type="number"
                 placeholder="natural size"
-                min={64}
-                max={8000}
+                min={MIN_SVG_RENDER_WIDTH}
+                max={MAX_IMAGE_DIMENSION}
                 step={1}
                 value={renderWidth}
                 onChange={(e) => setRenderWidth(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
+                aria-invalid={Boolean(renderWidthError) || undefined}
+                aria-describedby={
+                  renderWidthError
+                    ? 'svg-render-width-error svg-render-width-hint'
+                    : 'svg-render-width-hint'
+                }
+                className={`w-full h-11 px-3.5 rounded-lg border bg-surface text-foreground placeholder:text-muted focus:outline-none transition-colors text-sm ${
+                  renderWidthError
+                    ? 'border-danger focus:border-danger'
+                    : 'border-input-border focus:border-accent'
+                }`}
               />
-              <p className="text-xs text-muted leading-relaxed">
+              {renderWidthError && (
+                <p id="svg-render-width-error" role="alert" className="text-xs font-medium text-danger">
+                  {renderWidthError}
+                </p>
+              )}
+              <p id="svg-render-width-hint" className="text-xs text-muted leading-relaxed">
                 {file
                   ? 'SVG is vector — it renders at this width with aspect preserved. Leave empty for the original size.'
                   : 'Applies only to SVG files in the batch — renders at this width with aspect preserved. Leave empty for the original size.'}

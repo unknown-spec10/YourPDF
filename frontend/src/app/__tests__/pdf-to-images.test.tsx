@@ -162,4 +162,40 @@ describe('PdfToImagesPage', () => {
     expect(sent.get('quality')).toBe('90')
     expect(sent.get('dpi')).toBeNull()
   })
+
+  it('validates malformed ranges, out-of-range pages, open-start ranges, and custom range limits inline', async () => {
+    mockDocPages(150)
+    render(<PdfToImagesPage />)
+    uploadPdf('long.pdf')
+
+    const pagesInput = await screen.findByLabelText('Pages to render')
+    const submitBtn = screen.getByRole('button', { name: 'Convert to Images' })
+    await waitFor(() => expect(submitBtn).toBeDisabled())
+
+    // Malformed syntax
+    fireEvent.change(pagesInput, { target: { value: '1--3' } })
+    expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(/Could not parse range/i)).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    fireEvent.change(pagesInput, { target: { value: 'abc' } })
+    expect(screen.getByText(/Could not parse/i)).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    // Out-of-range page
+    fireEvent.change(pagesInput, { target: { value: '1-200' } })
+    expect(screen.getByText(/out of range/i)).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    // Custom range exceeding MAX_RENDER_PAGES (100)
+    fireEvent.change(pagesInput, { target: { value: '1-120' } })
+    expect(screen.getByText(/100 or fewer/i)).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    // Open-start range is allowed and within limit
+    fireEvent.change(pagesInput, { target: { value: '-5' } })
+    expect(pagesInput).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByText(/Could not parse|out of range|100 or fewer/i)).toBeNull()
+    expect(submitBtn).not.toBeDisabled()
+  })
 })

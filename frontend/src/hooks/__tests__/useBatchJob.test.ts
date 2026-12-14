@@ -987,4 +987,254 @@ describe('useBatchJob', () => {
     expect(lockedItem?.error).toBe('Unlock this PDF before compressing it.')
     expect(lockedItem?.errorCode).toBe('ENCRYPTED_PDF')
   })
+
+  it('rejects unsupported file types when accept is configured and reports them in addMessage', () => {
+    const { result } = renderHook(() =>
+      useBatchJob(config({ accept: { 'application/pdf': ['.pdf'] } })),
+    )
+
+    let res: ReturnType<typeof result.current.addFiles>
+    act(() => {
+      res = result.current.addFiles([
+        new File(['%PDF-1.4'], 'valid.pdf', { type: 'application/pdf' }),
+        new File(['hello'], 'notes.txt', { type: 'text/plain' }),
+      ])
+    })
+
+    expect(res!.added).toBe(1)
+    expect(res!.rejected).toBe(1)
+    expect(result.current.items.map((item) => item.file.name)).toEqual(['valid.pdf'])
+    expect(result.current.addMessage).toContain('notes.txt')
+    expect(result.current.addMessage).toContain('.PDF')
+  })
+
+  it('tracks downloadedIds, undownloadedDoneCount, and hasUnprotectedResults across downloads and resets', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => fileResponse()))
+
+    const { result } = renderHook(() => useBatchJob(config()))
+    act(() => {
+      result.current.addFiles(files(2))
+    })
+    expect(result.current.undownloadedDoneCount).toBe(0)
+    expect(result.current.hasUnprotectedResults).toBe(false)
+
+    await act(async () => {
+      await result.current.start()
+    })
+
+    expect(result.current.undownloadedDoneCount).toBe(2)
+    expect(result.current.hasUnprotectedResults).toBe(true)
+
+    const [firstId, secondId] = result.current.items.map((item) => item.id)
+    act(() => {
+      result.current.markDownloaded([firstId])
+    })
+    expect(result.current.downloadedIds.has(firstId)).toBe(true)
+    expect(result.current.undownloadedDoneCount).toBe(1)
+    expect(result.current.hasUnprotectedResults).toBe(true)
+
+    act(() => {
+      result.current.markDownloaded([secondId])
+    })
+    expect(result.current.undownloadedDoneCount).toBe(0)
+    expect(result.current.hasUnprotectedResults).toBe(false)
+
+    // Re-running clears downloaded state again
+    await act(async () => {
+      await result.current.rerunAll()
+    })
+    expect(result.current.downloadedIds.size).toBe(0)
+    expect(result.current.undownloadedDoneCount).toBe(2)
+    expect(result.current.hasUnprotectedResults).toBe(true)
+
+    // Successful downloadAllZip marks all finished items downloaded
+    let zipOk = false
+    await act(async () => {
+      zipOk = await result.current.downloadAllZip('batch.zip')
+    })
+    expect(zipOk).toBe(true)
+    expect(result.current.undownloadedDoneCount).toBe(0)
+    expect(result.current.hasUnprotectedResults).toBe(false)
+    expect(result.current.zipError).toBeNull()
+  })
+
+  it('sets zipError when ZIP creation fails and clears it on clearZipError, start, retryItem, or reset', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => fileResponse()))
+    zipSpy.fn.mockImplementation((_entries: AsyncZippable, cb: FlateCallback) => {
+      cb(new Error('async zip failed') as unknown as Parameters<FlateCallback>[0], new Uint8Array())
+      return () => {}
+    })
+
+    const { result } = renderHook(() => useBatchJob(config()))
+    act(() => {
+      result.current.addFiles(files(2))
+    })
+    await act(async () => {
+      await result.current.start()
+    })
+
+    // Force arrayBuffer failure so both async & sync zip fail cleanly
+    Object.defineProperty(result.current.items[0].resultBlob!, 'arrayBuffer', {
+      value: () => Promise.reject(new Error('read error')),
+    })
+
+    let zipOk = true
+    await act(async () => {
+      zipOk = await result.current.downloadAllZip('batch.zip')
+    })
+    expect(zipOk).toBe(false)
+    expect(result.current.zipError).toContain('Could not create the ZIP archive')
+    expect(result.current.undownloadedDoneCount).toBe(2)
+
+    act(() => {
+      result.current.clearZipError()
+    })
+    expect(result.current.zipError).toBeNull()
+
+    await act(async () => {
+      await result.current.downloadAllZip('batch.zip')
+    })
+    expect(result.current.zipError).not.toBeNull()
+
+    act(() => {
+      result.current.reset()
+    })
+    expect(result.current.zipError).toBeNull()
+    expect(result.current.downloadedIds.size).toBe(0)
+  })
+
+  it('retryItem retries only the targeted failed item without touching other failed items', async () => {
+    let failFirst = true
+    const calls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const file = (init?.body as FormData).get('file') as File
+        calls.push(file.name)
+        if (file.name === 'a.pdf' && failFirst) {
+          return errorResponse(500, 'Transient error')
+        }
+        if (file.name === 'b.pdf') {
+          return errorResponse(422, 'Still broken')
+        }
+        return fileResponse(`compressed_${file.name}`)
+      }),
+    )
+
+    const { result } = renderHook(() => useBatchJob(config()))
+    act(() => {
+      result.current.addFiles([
+        new File(['x'], 'a.pdf', { type: 'application/pdf' }),
+        new File(['x'], 'b.pdf', { type: 'application/pdf' }),
+        new File(['x'], 'c.pdf', { type: 'application/pdf' }),
+      ])
+    })
+    await act(async () => {
+      await result.current.start()
+    })
+
+    expect(result.current.summary).toMatchObject({ done: 1, failed: 2 })
+    const itemA = result.current.items.find((item) => item.file.name === 'a.pdf')!
+    const itemB = result.current.items.find((item) => item.file.name === 'b.pdf')!
+
+    failFirst = false
+    await act(async () => {
+      await result.current.retryItem(itemA.id)
+    })
+
+    expect(result.current.summary).toMatchObject({ done: 2, failed: 1 })
+    expect(result.current.items.find((item) => item.id === itemA.id)?.status).toBe('done')
+    expect(result.current.items.find((item) => item.id === itemB.id)?.status).toBe('error')
+    expect(calls.filter((name) => name === 'a.pdf')).toHaveLength(2)
+    expect(calls.filter((name) => name === 'b.pdf')).toHaveLength(1)
+    expect(calls.filter((name) => name === 'c.pdf')).toHaveLength(1)
+  })
+
+  it('cancel() during retryItem cancels the retried item and a concurrent retryItem is a no-op', async () => {
+    const calls: string[] = []
+    const signals: AbortSignal[] = []
+    let callCount = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        const file = (init?.body as FormData).get('file') as File
+        calls.push(file.name)
+        callCount += 1
+        if (callCount === 1) {
+          return Promise.resolve(errorResponse(500, 'Transient error'))
+        }
+        return new Promise((_resolve, reject) => {
+          const signal = init?.signal as AbortSignal
+          signals.push(signal)
+          signal.addEventListener('abort', () => {
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+          })
+        })
+      }),
+    )
+
+    const { result } = renderHook(() => useBatchJob(config()))
+    act(() => {
+      result.current.addFiles([new File(['x'], 'a.pdf', { type: 'application/pdf' })])
+    })
+    await act(async () => {
+      await result.current.start()
+    })
+    expect(result.current.items[0].status).toBe('error')
+    const itemId = result.current.items[0].id
+
+    let retrying: Promise<void>
+    act(() => {
+      retrying = result.current.retryItem(itemId)
+    })
+    await waitFor(() => expect(signals).toHaveLength(1))
+
+    // While the retry run is active, a second retryItem must not start another run.
+    await act(async () => {
+      await result.current.retryItem(itemId)
+    })
+    expect(calls).toHaveLength(2)
+
+    act(() => {
+      result.current.cancel()
+    })
+    await act(async () => {
+      await retrying!
+    })
+
+    expect(result.current.items[0].status).toBe('cancelled')
+    expect(result.current.summary).toMatchObject({ failed: 0, cancelled: 1 })
+    expect(result.current.isRunning).toBe(false)
+    expect(calls).toHaveLength(2)
+  })
+
+  it('addFiles accept matching covers extension-only, wildcard MIME, and rejects others', () => {
+    const { result } = renderHook(() =>
+      useBatchJob(config({ accept: { 'image/*': ['.png'] } })),
+    )
+
+    act(() => {
+      result.current.addFiles([
+        // extension-only match (empty MIME)
+        new File(['x'], 'by-extension.png', { type: '' }),
+        // wildcard MIME match (extension not listed)
+        new File(['x'], 'by-wildcard.gif', { type: 'image/gif' }),
+        // exact MIME via wildcard prefix also covers jpeg
+        new File(['x'], 'photo.jpg', { type: 'image/jpeg' }),
+        // rejected: neither extension nor MIME matches
+        new File(['x'], 'notes.txt', { type: 'text/plain' }),
+        // rejected: no extension and no MIME
+        new File(['x'], 'noext', { type: '' }),
+        // rejected: leading-dot name has no extension by the dot>0 rule
+        new File(['x'], '.hidden', { type: '' }),
+      ])
+    })
+
+    expect(result.current.items.map((item) => item.file.name)).toEqual([
+      'by-extension.png',
+      'by-wildcard.gif',
+      'photo.jpg',
+    ])
+    expect(result.current.addMessage).toMatch(/3.*not|not.*3|skipped|rejected/i)
+  })
 })

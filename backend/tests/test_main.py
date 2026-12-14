@@ -991,7 +991,10 @@ def test_image_invalid_extension(client):
     files = {"file": ("test.pdf", b"%PDF-1.4 dummy", "application/pdf")}
     response = client.post("/api/image/compress", files=files, data={"quality": "75"})
     assert response.status_code == 400
-    assert response.json()["detail"] == "Only JPG, JPEG, PNG, and WEBP image files are supported."
+    assert (
+        response.json()["detail"]
+        == "Only JPG, JPEG, PNG, WEBP, HEIC, HEIF, and AVIF image files are supported."
+    )
 
 
 def _image_file(name: str = "photo.jpg"):
@@ -1443,3 +1446,148 @@ def test_images_to_pdf_task_direct():
         assert data.startswith(b"%PDF")
         assert name == "compiled_original.pdf"
         assert not os.path.exists(p1) and not os.path.exists(p2)
+
+
+@pytest.mark.parametrize(
+    ("rotation", "use_cropbox", "expected"),
+    [
+        (0, False, (0.0, 0.0, 0.0, 600.0, 800.0)),
+        (90, False, (90.0, 0.0, 0.0, 800.0, 600.0)),
+        (180, False, (180.0, 0.0, 0.0, 600.0, 800.0)),
+        (270, False, (270.0, 0.0, 0.0, 800.0, 600.0)),
+        (0, True, (0.0, 50.0, 40.0, 400.0, 600.0)),
+        (90, True, (90.0, 50.0, 40.0, 600.0, 400.0)),
+        (180, True, (180.0, 50.0, 40.0, 400.0, 600.0)),
+        (270, True, (270.0, 50.0, 40.0, 600.0, 400.0)),
+    ],
+)
+def test_page_display_geometry(rotation, use_cropbox, expected):
+    from pypdf.generic import RectangleObject
+
+    from app.tasks.pdf.annotate import _page_display_geometry
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=600, height=800)
+    if use_cropbox:
+        page.cropbox = RectangleObject((50, 40, 450, 640))
+    if rotation:
+        page.rotate(rotation)
+
+    assert _page_display_geometry(page) == expected
+
+
+@pytest.mark.parametrize(
+    ("rotation", "translate_unrotated_origin", "expected_xy"),
+    [
+        (0, False, (100.0, 120.0)),
+        (0, True, (150.0, 160.0)),
+        (90, False, (330.0, 140.0)),
+        (90, True, (330.0, 140.0)),
+        (180, False, (350.0, 520.0)),
+        (180, True, (350.0, 520.0)),
+        (270, False, (170.0, 540.0)),
+        (270, True, (170.0, 540.0)),
+    ],
+)
+def test_merge_display_overlay_rotations_and_crop_origin(
+    rotation, translate_unrotated_origin, expected_xy
+):
+    from pypdf.generic import RectangleObject
+    from reportlab.pdfgen import canvas
+
+    from app.tasks.pdf.annotate import _merge_display_overlay, _page_display_geometry
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=600, height=800)
+    page.cropbox = RectangleObject((50, 40, 450, 640))
+    if rotation:
+        page.rotate(rotation)
+
+    rot_norm, x0, y0, disp_w, disp_h = _page_display_geometry(page)
+
+    overlay_buf = io.BytesIO()
+    c = canvas.Canvas(overlay_buf, pagesize=(disp_w, disp_h))
+    c.drawString(100.0, 120.0, "MARK")
+    c.save()
+    overlay_buf.seek(0)
+    overlay_page = PdfReader(overlay_buf).pages[0]
+
+    _merge_display_overlay(
+        page,
+        overlay_page,
+        rot_norm,
+        x0,
+        y0,
+        disp_w,
+        disp_h,
+        translate_unrotated_origin=translate_unrotated_origin,
+    )
+
+    out_buf = io.BytesIO()
+    writer.write(out_buf)
+    out_buf.seek(0)
+
+    positions = []
+
+    def visit(text, cm, tm, font_dict, size):
+        if "MARK" in text:
+            positions.append(
+                (
+                    tm[4] * cm[0] + tm[5] * cm[2] + cm[4],
+                    tm[4] * cm[1] + tm[5] * cm[3] + cm[5],
+                )
+            )
+
+    PdfReader(out_buf).pages[0].extract_text(visitor_text=visit)
+    assert positions, "merged overlay text missing"
+    x, y = positions[0]
+    assert abs(x - expected_xy[0]) < 1.0
+    assert abs(y - expected_xy[1]) < 1.0
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+@pytest.mark.parametrize("over", [False, True])
+def test_merge_display_overlay_layer_order(rotation, over):
+    from reportlab.pdfgen import canvas
+
+    from app.tasks.pdf.annotate import _merge_display_overlay, _page_display_geometry
+
+    base_buf = io.BytesIO()
+    base_canvas = canvas.Canvas(base_buf, pagesize=(500, 700))
+    base_canvas.drawString(100, 350, "BASE_LAYER")
+    base_canvas.save()
+    base_buf.seek(0)
+
+    writer = PdfWriter()
+    out_page = writer.add_page(PdfReader(base_buf).pages[0])
+    if rotation:
+        out_page.rotate(rotation)
+
+    rot_norm, x0, y0, disp_w, disp_h = _page_display_geometry(out_page)
+
+    overlay_buf = io.BytesIO()
+    overlay_canvas = canvas.Canvas(overlay_buf, pagesize=(disp_w, disp_h))
+    overlay_canvas.drawString(100, 120, "OVERLAY_LAYER")
+    overlay_canvas.save()
+    overlay_buf.seek(0)
+    overlay_page = PdfReader(overlay_buf).pages[0]
+
+    _merge_display_overlay(
+        out_page,
+        overlay_page,
+        rot_norm,
+        x0,
+        y0,
+        disp_w,
+        disp_h,
+        over=over,
+    )
+
+    out_buf = io.BytesIO()
+    writer.write(out_buf)
+    out_buf.seek(0)
+    text = PdfReader(out_buf).pages[0].extract_text()
+    if over:
+        assert text.index("BASE_LAYER") < text.index("OVERLAY_LAYER")
+    else:
+        assert text.index("OVERLAY_LAYER") < text.index("BASE_LAYER")

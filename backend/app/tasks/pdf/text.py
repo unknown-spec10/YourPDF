@@ -164,11 +164,17 @@ def _pdf_text_layout(file_path: str) -> str:
         with pymupdf.open(file_path) as doc:
             total = doc.page_count
             displayed = 0
+            not_displayed = 0
             hidden = 0
             for page in doc:
                 page_displayed, page_hidden = _page_text_flags(page)
-                displayed += page_displayed
+                if page_displayed:
+                    displayed += 1
+                else:
+                    not_displayed += 1
                 hidden += page_hidden
+                if displayed and not_displayed:
+                    return "mixed"
     except Exception as e:
         logger.warning(f"Could not inspect the text layer of {file_path}: {e}")
         return "digital"
@@ -247,7 +253,7 @@ def pdf_to_docx_task(
                 "This file could not be read as a PDF. It may be corrupt or truncated."
             )
         validate_source_pages(page_count)
-        layout = _pdf_text_layout(file_path)
+        layout = None if resolved_ocr_mode == "always" else _pdf_text_layout(file_path)
         ocr_applied = False
         notice = None
         source_path = file_path

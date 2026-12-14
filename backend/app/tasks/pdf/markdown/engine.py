@@ -310,11 +310,12 @@ def convert(request: dict) -> Conversion:
                 warnings.add(emitted_warnings, warning)
             blocks = _text_blocks(page, drawings)
             blocks = _drop_table_text(blocks, tables)
+            has_extracted_text = bool(tables) or any(block.text.strip() for block in blocks)
             model = PageModel(
                 index=index,
                 text_blocks=blocks,
                 tables=tables,
-                scanned=page_is_scanned(page),
+                scanned=False if has_extracted_text else page_is_scanned(page),
                 height=float(page.rect.height),
             )
             models.append(model)

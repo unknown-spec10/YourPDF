@@ -35,5 +35,11 @@ def page_is_scanned(page) -> bool:
 
     An OCR layer (invisible text) is not a scan, which is why the hidden flag counts.
     """
+    try:
+        plain = page.get_text("text")
+    except Exception:
+        plain = ""
+    if (plain or "").strip():
+        return False
     displayed, hidden = page_text_flags(page)
     return not displayed and not hidden

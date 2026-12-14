@@ -69,6 +69,24 @@ describe('workflow validation', () => {
       validateSteps([{ ...makeStep('organize'), options: { page_order: '' } }]),
     ).toMatch(/Organize Pages needs a page order/)
   })
+
+  it('validates enhance_scan step defaults and options', () => {
+    const step = makeStep('enhance_scan')
+    expect(step.options).toEqual({
+      mode: 'ocr_clean',
+      deskew: true,
+      remove_shadows: true,
+      only_scanned_pages: true,
+      dpi: 300,
+    })
+    expect(validateSteps([step, makeStep('compress')])).toBeNull()
+    expect(
+      validateSteps([{ ...step, options: { ...step.options, mode: 'invalid' } }]),
+    ).toMatch(/Clean Scans mode/)
+    expect(
+      validateSteps([{ ...step, options: { ...step.options, dpi: 600 } }]),
+    ).toMatch(/between 150 and 300 DPI/)
+  })
 })
 
 describe('workflow sharing and persistence', () => {

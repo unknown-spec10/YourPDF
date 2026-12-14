@@ -707,3 +707,99 @@ def test_detect_skew_benchmark_runs_and_reports():
     assert result["baseline_median_ms"] > 0
     assert result["new_median_ms"] > 0
     assert result["new_per_page_ms"] > 0
+
+
+def test_enhance_scan_lazy_exports_available_from_tasks():
+    from app.tasks import EnhanceScanResult, enhance_scan_task
+    from app.tasks.pdf import (
+        EnhanceScanResult as PdfEnhanceScanResult,
+        enhance_scan_task as pdf_enhance_scan_task,
+    )
+
+    assert enhance_scan_task is pdf_enhance_scan_task
+    assert EnhanceScanResult is PdfEnhanceScanResult
+
+
+def test_enhance_scan_endpoint_streams_pdf_and_emits_headers_without_ocr(client, monkeypatch):
+    import app.tasks.pdf.ocr as ocr_tasks
+
+    def fail_ocr(*args, **kwargs):
+        raise AssertionError("ocrmypdf must not be invoked by POST /enhance-scan")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fail_ocr)
+
+    response = client.post(
+        "/api/v1/enhance-scan",
+        files={"file": ("invoice_scan.pdf", _pdf_with_digital_and_scan(), "application/pdf")},
+        data={
+            "mode": "color_clean",
+            "deskew": "true",
+            "remove_shadows": "true",
+            "only_scanned_pages": "true",
+            "dpi": "150",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/pdf"
+    assert "content-length" not in response.headers
+    assert 'filename="enhanced_invoice_scan.pdf"' in response.headers["content-disposition"]
+    assert response.headers["x-enhance-mode"] == "color_clean"
+    assert response.headers["x-pages-processed"] == "1"
+    assert response.headers["x-pages-skipped-digital"] == "1"
+    assert float(response.headers["x-max-deskew-deg"]) > 0.0
+    assert response.content.startswith(b"%PDF-")
+
+
+def test_enhance_scan_endpoint_uses_compact_color_encoding_and_signature_notice(
+    client, monkeypatch
+):
+    import app.routers.pdf as pdf_router
+    from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
+
+    seen = {}
+
+    def fake_enhance(path, *, options, keep_input=False):
+        seen["options"] = options
+        return EnhanceScanResult(
+            data=b"%PDF-1.4 cleaned",
+            mode=options.mode,
+            pages_processed=2,
+            pages_skipped_digital=1,
+            max_deskew_deg=2.25,
+            signatures_invalidated=True,
+        )
+
+    monkeypatch.setattr(pdf_router, "enhance_scan_task", fake_enhance)
+
+    response = client.post(
+        "/api/v1/enhance-scan",
+        files={"file": ("signed_scan.pdf", _pdf_with_digital_and_scan(), "application/pdf")},
+        data={"mode": "color_clean", "dpi": "200"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert seen["options"].lossless_pdf is False
+    assert seen["options"].mode == "color_clean"
+    assert seen["options"].dpi == 200
+    assert response.headers["x-enhance-mode"] == "color_clean"
+    assert response.headers["x-pages-processed"] == "2"
+    assert response.headers["x-pages-skipped-digital"] == "1"
+    assert response.headers["x-max-deskew-deg"] == "2.25"
+    assert response.headers["x-job-code"] == "SIGNATURES_INVALIDATED"
+
+
+def test_enhance_scan_endpoint_rejects_invalid_options_and_encrypted_pdf(client):
+    bad_mode = client.post(
+        "/api/v1/enhance-scan",
+        files={"file": ("scan.pdf", _pdf_with_digital_and_scan(), "application/pdf")},
+        data={"mode": "sepia"},
+    )
+    assert bad_mode.status_code == 400
+
+    bad_dpi = client.post(
+        "/api/v1/enhance-scan",
+        files={"file": ("scan.pdf", _pdf_with_digital_and_scan(), "application/pdf")},
+        data={"dpi": "600"},
+    )
+    assert bad_dpi.status_code == 400

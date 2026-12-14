@@ -15,6 +15,7 @@ export type WorkflowTool =
   | 'rotate'
   | 'watermark'
   | 'page_numbers'
+  | 'enhance_scan'
   | 'ocr'
   | 'unlock'
   | 'protect'
@@ -43,6 +44,7 @@ export const TOOL_LABELS: Record<WorkflowTool, string> = {
   rotate: 'Rotate',
   watermark: 'Watermark',
   page_numbers: 'Page Numbers',
+  enhance_scan: 'Clean Scans',
   ocr: 'OCR',
   unlock: 'Unlock',
   protect: 'Protect',
@@ -93,6 +95,14 @@ export function defaultOptions(tool: WorkflowTool): WorkflowStep['options'] {
       }
     case 'page_numbers':
       return { position: 'bottom-center' }
+    case 'enhance_scan':
+      return {
+        mode: 'ocr_clean',
+        deskew: true,
+        remove_shadows: true,
+        only_scanned_pages: true,
+        dpi: 300,
+      }
     case 'ocr':
       return { language: 'eng', preprocess: true }
     case 'unlock':
@@ -170,6 +180,20 @@ export function validateSteps(steps: WorkflowStep[]): string | null {
       const target = Number(step.options.target_kb)
       if (!Number.isInteger(target) || target < TARGET_KB_MIN || target > TARGET_KB_MAX) {
         return `Target size must be between ${TARGET_KB_MIN} and ${TARGET_KB_MAX} KB.`
+      }
+    }
+    if (step.tool === 'enhance_scan') {
+      if (step.options.mode !== undefined) {
+        const mode = String(step.options.mode).trim().toLowerCase()
+        if (!['ocr_clean', 'bw_print', 'color_clean'].includes(mode)) {
+          return 'Clean Scans mode must be Clean Grayscale, Black & White, or Color Clean.'
+        }
+      }
+      if (step.options.dpi !== undefined) {
+        const dpi = Number(step.options.dpi)
+        if (!Number.isInteger(dpi) || dpi < 150 || dpi > 300) {
+          return 'Clean Scans resolution must be between 150 and 300 DPI.'
+        }
       }
     }
   }
@@ -254,6 +278,14 @@ export function serializeRecipeJson(recipe: WorkflowRecipe): string {
     // so the file matches the schema the run path sends. Unparseable values pass through for
     // import validation to reject with a clear error.
     steps: stripSecrets(recipe.steps).map((step) => {
+      if (step.tool === 'enhance_scan') {
+        const options = { ...step.options }
+        if ('dpi' in options) {
+          const value = Number(options.dpi)
+          if (Number.isFinite(value)) options.dpi = value
+        }
+        return { tool: step.tool, options }
+      }
       if (step.tool !== 'watermark') return { tool: step.tool, options: step.options }
       const options = { ...step.options }
       for (const key of ['opacity', 'rotation', 'font_size']) {

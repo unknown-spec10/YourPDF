@@ -250,6 +250,55 @@ def test_merge_requires_multiple_files(client: TestClient):
     assert "at least 2" in response.json()["detail"]
 
 
+def test_enhance_scan_workflow_step_runs_in_sequence(client: TestClient):
+    response = _post(
+        client,
+        _steps(
+            {
+                "tool": "enhance_scan",
+                "options": {
+                    "mode": "ocr_clean",
+                    "deskew": True,
+                    "remove_shadows": True,
+                    "only_scanned_pages": True,
+                    "dpi": 150,
+                },
+            },
+            {"tool": "page_numbers", "options": {"position": "bottom-center"}},
+        ),
+        _one(),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/pdf"
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 1
+    assert "Page 1 of 1" in reader.pages[0].extract_text()
+
+
+def test_enhance_scan_workflow_step_validates_strict_options(client: TestClient):
+    bad_bool = _post(
+        client,
+        _steps({"tool": "enhance_scan", "options": {"deskew": "true"}}),
+        _one(),
+    )
+    assert bad_bool.status_code == 400
+
+    bad_mode = _post(
+        client,
+        _steps({"tool": "enhance_scan", "options": {"mode": "invalid"}}),
+        _one(),
+    )
+    assert bad_mode.status_code == 400
+
+    unknown_key = _post(
+        client,
+        _steps({"tool": "enhance_scan", "options": {"lossless_pdf": True}}),
+        _one(),
+    )
+    assert unknown_key.status_code == 400
+
+
 def test_non_merge_requires_one_file(client: TestClient):
     response = _post(
         client,

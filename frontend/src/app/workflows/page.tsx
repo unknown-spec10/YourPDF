@@ -53,6 +53,8 @@ import {
 import { formatBytes } from '@/lib/format'
 import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
 import {
+  CLEANUP_MODE_OPTIONS,
+  ENHANCE_DPI_OPTIONS,
   OCR_MODE_OPTIONS,
   formatLanguageCodes,
   parseLanguageCodes,
@@ -104,6 +106,7 @@ const ADD_ORDER: WorkflowTool[] = [
   'rotate',
   'watermark',
   'page_numbers',
+  'enhance_scan',
   'ocr',
   'unlock',
   'protect',
@@ -151,6 +154,9 @@ function buildWorkflowFormData(files: File[], steps: WorkflowStep[]): FormData {
         if (tool === 'compress' && normalized.target_kb !== undefined) {
           // The input keeps raw text while editing; the API contract expects a number.
           normalized.target_kb = Number(normalized.target_kb)
+        }
+        if (tool === 'enhance_scan' && normalized.dpi !== undefined) {
+          normalized.dpi = Number(normalized.dpi)
         }
         if (tool === 'watermark') {
           if (normalized.opacity !== undefined) {
@@ -440,6 +446,73 @@ function StepOptions({
           ))}
         </select>
       </label>
+    )
+  }
+
+  if (step.tool === 'enhance_scan') {
+    return (
+      <div className="flex flex-col gap-2">
+        <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
+          <span>Cleanup mode</span>
+          <select
+            aria-label="Workflow cleanup mode"
+            value={String(step.options.mode ?? 'ocr_clean')}
+            onChange={(event) => onChange('mode', event.target.value)}
+            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
+          >
+            {CLEANUP_MODE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
+          <span>Resolution</span>
+          <select
+            aria-label="Workflow cleanup resolution"
+            value={String(step.options.dpi ?? 300)}
+            onChange={(event) => onChange('dpi', Number(event.target.value))}
+            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
+          >
+            {ENHANCE_DPI_OPTIONS.map((dpiValue) => (
+              <option key={dpiValue} value={String(dpiValue)}>
+                {`${dpiValue} DPI`}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex items-center gap-2 text-[11px] text-muted">
+          <input
+            type="checkbox"
+            aria-label="Straighten crooked pages in workflow Clean Scans"
+            checked={step.options.deskew !== false}
+            onChange={(event) => onChange('deskew', event.target.checked)}
+            className="h-3.5 w-3.5 accent-accent"
+          />
+          <span>Straighten crooked pages</span>
+        </label>
+        <label className="flex items-center gap-2 text-[11px] text-muted">
+          <input
+            type="checkbox"
+            aria-label="Remove shadows in workflow Clean Scans"
+            checked={step.options.remove_shadows !== false}
+            onChange={(event) => onChange('remove_shadows', event.target.checked)}
+            className="h-3.5 w-3.5 accent-accent"
+          />
+          <span>Remove shadows</span>
+        </label>
+        <label className="flex items-center gap-2 text-[11px] text-muted">
+          <input
+            type="checkbox"
+            aria-label="Scanned pages only in workflow Clean Scans"
+            checked={step.options.only_scanned_pages !== false}
+            onChange={(event) => onChange('only_scanned_pages', event.target.checked)}
+            className="h-3.5 w-3.5 accent-accent"
+          />
+          <span>Scanned pages only</span>
+        </label>
+      </div>
     )
   }
 

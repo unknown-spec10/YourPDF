@@ -146,6 +146,26 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
         return _unwrap_step_result(
             add_page_numbers_task(input_path, options["position"], original_filename=None)
         )
+    if tool == "enhance_scan":
+        source = Path(input_path)
+        enhanced_path = source.with_name(f"{source.stem}_enhanced.pdf")
+        try:
+            enhance_scan_path(
+                input_path,
+                str(enhanced_path),
+                options=EnhanceOptions(
+                    mode=options.get("mode", "ocr_clean"),
+                    deskew=bool(options.get("deskew", True)),
+                    remove_shadows=bool(options.get("remove_shadows", True)),
+                    only_scanned_pages=bool(options.get("only_scanned_pages", True)),
+                    dpi=int(options.get("dpi", 300)),
+                    lossless_pdf=False,
+                ),
+            )
+        except Exception:
+            cleanup_paths(str(enhanced_path))
+            raise
+        return FileArtifact(path=str(enhanced_path), download_name="enhanced.pdf")
     if tool == "ocr":
         # The workflow worker is already a child process, so run the enhancement engine
         # directly instead of spawning a second worker. Lossless output flags preserve the

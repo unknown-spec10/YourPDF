@@ -33,6 +33,7 @@ from app.tasks import (
     compress_pdf_task,
     detect_pii_task,
     docx_to_pdf_task,
+    enhance_scan_task,
     extract_pdf_images_task,
     extract_text_task,
     html_to_pdf_task,
@@ -1179,6 +1180,41 @@ def sign_pdf(
         original_filename=file.filename,
     )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+
+@router.post("/enhance-scan")
+def enhance_scan(
+    file: UploadFile = File(...),
+    mode: str | None = Form(None),
+    deskew: str | None = Form(None),
+    remove_shadows: str | None = Form(None),
+    only_scanned_pages: str | None = Form(None),
+    dpi: str | None = Form(None),
+):
+    cleanup_options = parse_options(
+        mode=mode,
+        deskew=deskew,
+        remove_shadows=remove_shadows,
+        only_scanned_pages=only_scanned_pages,
+        dpi=dpi,
+        lossless_pdf=False,
+    )
+    validate_pdf_upload(file)
+    relative_path = save_upload_file(file, ".pdf")
+    result = enhance_scan_task(relative_path, options=cleanup_options)
+    headers = {
+        "X-Enhance-Mode": result.mode,
+        "X-Pages-Processed": str(result.pages_processed),
+        "X-Pages-Skipped-Digital": str(result.pages_skipped_digital),
+        "X-Max-Deskew-Deg": f"{result.max_deskew_deg:.2f}",
+    }
+    if result.signatures_invalidated:
+        headers.update(notices.headers(notices.SIGNATURES_INVALIDATED))
+    return file_response(
+        result.output,
+        output_filename("enhanced", file.filename, extension=".pdf"),
+        headers=headers,
+    )
 
 
 @router.get("/ocr/languages")

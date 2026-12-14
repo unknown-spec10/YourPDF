@@ -27,6 +27,7 @@ import {
   Shrink,
   Type,
   Unlock,
+  Wand2,
   Workflow,
 } from 'lucide-react'
 
@@ -153,6 +154,29 @@ export const PDF_TOOLS: Tool[] = [
     icon: Minimize2,
     accepts: ['pdf'],
     chainPriority: 1,
+    acceptsPdf: true,
+  },
+  {
+    name: 'Clean Scans',
+    description:
+      'Straighten crooked scans, remove phone-camera shadows, and keep digital pages crisp without running OCR.',
+    href: '/enhance-scan',
+    suite: 'pdf',
+    tone: 'optimize',
+    keywords: [
+      'scan',
+      'scanned',
+      'deskew',
+      'shadow',
+      'shadows',
+      'clean',
+      'straighten',
+      'enhance',
+      'cleanup',
+    ],
+    icon: Wand2,
+    accepts: ['pdf'],
+    chainPriority: 10,
     acceptsPdf: true,
   },
   {

@@ -30,6 +30,7 @@ TOOLS = {
     "rotate",
     "watermark",
     "page_numbers",
+    "enhance_scan",
     "ocr",
     "unlock",
     "protect",
@@ -199,6 +200,32 @@ def _normalize_step(step: Any, index: int) -> dict:
                 + "."
             )
         return {"tool": tool, "options": {"position": position}}
+
+    if tool == "enhance_scan":
+        _reject_unknown(
+            options,
+            {"mode", "deskew", "remove_shadows", "only_scanned_pages", "dpi"},
+            tool,
+        )
+        cleanup = parse_options(
+            mode=options.get("mode"),
+            deskew=options.get("deskew"),
+            remove_shadows=options.get("remove_shadows"),
+            only_scanned_pages=options.get("only_scanned_pages"),
+            dpi=options.get("dpi"),
+            lossless_pdf=False,
+            strict_bools=True,
+        )
+        return {
+            "tool": tool,
+            "options": {
+                "mode": cleanup.mode,
+                "deskew": cleanup.deskew,
+                "remove_shadows": cleanup.remove_shadows,
+                "only_scanned_pages": cleanup.only_scanned_pages,
+                "dpi": cleanup.dpi,
+            },
+        }
 
     if tool == "ocr":
         _reject_unknown(

@@ -470,6 +470,7 @@ ApiLane = Literal["heavy", "light"]
 # path defaults to the heavy lane so new endpoints fail safe on memory.
 API_ROUTE_LANES: dict[str, ApiLane] = {
     # Heavy lane: subprocess and worker-backed routes.
+    "/enhance-scan": LANE_HEAVY,
     "/ocr": LANE_HEAVY,
     "/compress": LANE_HEAVY,
     "/pdf-to-images": LANE_HEAVY,

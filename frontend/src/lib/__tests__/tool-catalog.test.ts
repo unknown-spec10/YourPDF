@@ -118,14 +118,15 @@ describe('tool catalog', () => {
     }
   })
 
-  it('chain targets cover all 18 PDF-accepting tools and exclude non-PDF inputs', () => {
+  it('chain targets cover all 19 PDF-accepting tools and exclude non-PDF inputs', () => {
     const hrefs = new Set(CHAIN_TARGETS.map((target) => target.href))
 
-    expect(CHAIN_TARGETS).toHaveLength(18)
+    expect(CHAIN_TARGETS).toHaveLength(19)
     expect(hrefs.has('/images-to-pdf')).toBe(false)
     expect(hrefs.has('/markdown-to-pdf')).toBe(false)
     expect(hrefs.has('/html-to-pdf')).toBe(false)
     expect(hrefs.has('/docx-to-pdf')).toBe(false)
+    expect(hrefs.has('/enhance-scan')).toBe(true)
     expect(hrefs.has('/sign')).toBe(true)
     expect(hrefs.has('/redact')).toBe(true)
     expect(hrefs.has('/workflows')).toBe(true)
@@ -164,6 +165,9 @@ describe('tool catalog', () => {
     expect(names('word merge')).toContain('Merge Word')
     expect(names('pdf word')).toContain('Word to PDF')
     expect(names('merge word')).not.toContain('Word to PDF')
+    expect(names('deskew')).toContain('Clean Scans')
+    expect(names('shadow')).toContain('Clean Scans')
+    expect(names('scan')).toContain('Clean Scans')
   })
 
   it('groups tools into Organize, Optimize, Convert, and Security sections without empty groups', () => {
@@ -184,6 +188,7 @@ describe('tool catalog', () => {
       'Security',
     ])
     expect(TOOLS.find((tool) => tool.href === '/compress')?.tone).toBe('optimize')
+    expect(TOOLS.find((tool) => tool.href === '/enhance-scan')?.tone).toBe('optimize')
     expect(TOOLS.find((tool) => tool.href === '/compress-image')?.tone).toBe('optimize')
     expect(TOOLS.find((tool) => tool.href === '/resize-image')?.tone).toBe('optimize')
     expect(TOOLS.find((tool) => tool.href === '/crop-image')?.tone).toBe('optimize')

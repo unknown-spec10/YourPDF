@@ -8,6 +8,7 @@ import {
   IMAGE_TOOLS,
   OFFICE_TOOLS,
   PDF_TOOLS,
+  SEARCHABLE_TOOLS,
   SUITE_LABELS,
   TOOLS,
   searchTools,
@@ -120,7 +121,7 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
                 event.preventDefault()
               }
             }}
-            placeholder={`Search ${TOOLS.length} tools...`}
+            placeholder={`Search ${SEARCHABLE_TOOLS.length} tools...`}
             aria-label="Search tools"
             className="h-9 w-full rounded-full border border-input-border bg-background pr-8 pl-8.5 text-[13px] text-foreground placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none focus-visible:outline-none [&::-webkit-search-cancel-button]:appearance-none"
           />
@@ -287,7 +288,7 @@ export function MobileToolSuites({
                 event.preventDefault()
               }
             }}
-            placeholder={`Search ${TOOLS.length} tools...`}
+            placeholder={`Search ${SEARCHABLE_TOOLS.length} tools...`}
             aria-label="Search tools"
             className="h-10 w-full rounded-full border border-input-border bg-surface pr-9 pl-9.5 text-[14px] text-foreground placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none focus-visible:outline-none [&::-webkit-search-cancel-button]:appearance-none"
           />

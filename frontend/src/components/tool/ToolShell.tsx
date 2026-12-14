@@ -203,6 +203,8 @@ const NO_BATCH: BatchConfig = {
   operation: 'batch',
 }
 
+const DEFAULT_PDF_ACCEPT: Accept = { 'application/pdf': ['.pdf'] }
+
 const BLOB_MIME_EXTENSIONS: Record<string, string> = {
   'application/pdf': '.pdf',
   'application/zip': '.zip',
@@ -313,7 +315,17 @@ export default function ToolShell({
   }, [isMulti, files, file])
   const totalSize = totalBytes(selected)
   const batchEnabled = supportsBatch && Boolean(batch)
-  const batchJob = useBatchJob(batch ?? NO_BATCH)
+  const batchConfig = useMemo<BatchConfig>(
+    () =>
+      batch
+        ? {
+            ...batch,
+            accept: batch.accept ?? accept ?? DEFAULT_PDF_ACCEPT,
+          }
+        : NO_BATCH,
+    [batch, accept],
+  )
+  const batchJob = useBatchJob(batchConfig)
   const batchMode = batchEnabled && batchJob.items.length > 0
   const hasFiles = selected.length > 0 || batchMode
   const isActive = editorMode || hasFiles
@@ -406,21 +418,22 @@ export default function ToolShell({
     onReset()
   }, [batchJob, route, onReset])
   const requestReset = useCallback(() => {
-    if (hasUnsavedChanges || batchJob.isRunning) {
+    if (hasUnsavedChanges || batchJob.hasUnprotectedResults) {
       setConfirmResetOpen(true)
       return
     }
     reset()
-  }, [hasUnsavedChanges, batchJob.isRunning, reset])
+  }, [hasUnsavedChanges, batchJob.hasUnprotectedResults, reset])
   // Tab close / reload guard (in-app Next navigation cannot be intercepted generically).
+  const guardUnload = hasUnsavedChanges || batchJob.hasUnprotectedResults
   useEffect(() => {
-    if (!hasUnsavedChanges) return
+    if (!guardUnload) return
     const handler = (event: BeforeUnloadEvent) => {
       event.preventDefault()
     }
     window.addEventListener('beforeunload', handler)
     return () => window.removeEventListener('beforeunload', handler)
-  }, [hasUnsavedChanges])
+  }, [guardUnload])
   const retry = useCallback(() => {
     setUnlockError(null)
     if (onRetry) onRetry()
@@ -757,6 +770,8 @@ export default function ToolShell({
         !event.shiftKey &&
         !typing &&
         isActive &&
+        !batchMode &&
+        !isError &&
         !isSubmitting &&
         !submitDisabled &&
         !isDone &&
@@ -771,7 +786,7 @@ export default function ToolShell({
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [isActive, isSubmitting, batchJob.isRunning, submitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
+  }, [isActive, batchMode, isError, isSubmitting, batchJob.isRunning, submitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
 
   // Paste a screenshot or a copied file straight into the tool.
   useEffect(() => {
@@ -1364,24 +1379,44 @@ export default function ToolShell({
       </div>
       <ConfirmDialog
         open={confirmResetOpen}
-        title={batchJob.isRunning ? 'Stop batch and clear queue?' : 'Discard unsaved edits?'}
+        title={
+          batchJob.isRunning
+            ? 'Stop batch and clear queue?'
+            : batchJob.undownloadedDoneCount > 0
+              ? 'Discard undownloaded batch results?'
+              : 'Discard unsaved edits?'
+        }
         description={
           batchJob.isRunning
             ? `Files are still processing in ${title}. Clearing the queue will cancel remaining files.`
-            : !isMulti && !batchMode && selected[0]
-              ? `Removing ${selected[0].name} will discard your unsaved changes in ${title}. You cannot undo this action.`
-              : isMulti && selected.length > 0
-                ? `Removing all ${selected.length} files will discard your unsaved changes in ${title}. You cannot undo this action.`
-                : `Clearing this workspace will discard your unsaved changes in ${title}. You cannot undo this action.`
+            : batchJob.undownloadedDoneCount > 0
+              ? `${batchJob.undownloadedDoneCount} finished ${
+                  batchJob.undownloadedDoneCount === 1 ? 'file has' : 'files have'
+                } not been downloaded yet in ${title}. Clearing the queue will discard ${
+                  batchJob.undownloadedDoneCount === 1 ? 'it' : 'them'
+                }.`
+              : !isMulti && !batchMode && selected[0]
+                ? `Removing ${selected[0].name} will discard your unsaved changes in ${title}. You cannot undo this action.`
+                : isMulti && selected.length > 0
+                  ? `Removing all ${selected.length} files will discard your unsaved changes in ${title}. You cannot undo this action.`
+                  : `Clearing this workspace will discard your unsaved changes in ${title}. You cannot undo this action.`
         }
         confirmLabel={
           batchJob.isRunning
             ? 'Stop and clear'
-            : isMulti
-              ? 'Discard and remove all'
-              : 'Discard and remove'
+            : batchJob.undownloadedDoneCount > 0
+              ? 'Discard and clear'
+              : isMulti
+                ? 'Discard and remove all'
+                : 'Discard and remove'
         }
-        cancelLabel={batchJob.isRunning ? 'Keep processing' : 'Keep editing'}
+        cancelLabel={
+          batchJob.isRunning
+            ? 'Keep processing'
+            : batchJob.undownloadedDoneCount > 0
+              ? 'Keep results'
+              : 'Keep editing'
+        }
         onConfirm={reset}
         onCancel={() => setConfirmResetOpen(false)}
       />

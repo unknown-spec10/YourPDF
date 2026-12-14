@@ -38,6 +38,8 @@ export interface BatchItem {
   errorCode?: string | null
 }
 
+export type BatchAccept = Record<string, readonly string[]>
+
 export interface BatchConfig {
   endpoint: string
   buildFormData: (file: File) => FormData
@@ -47,6 +49,8 @@ export interface BatchConfig {
   jsonName?: (file: File) => string
   /** Operation prefix used only when a response has no Content-Disposition. */
   operation?: string
+  /** Optional MIME/extension allow-list (same shape as react-dropzone `Accept`). */
+  accept?: BatchAccept
 }
 
 /**
@@ -59,6 +63,7 @@ interface RunConfig {
   concurrency: number
   jsonName?: (file: File) => string
   operation: string
+  accept?: BatchAccept
 }
 
 export interface BatchSummary {
@@ -82,15 +87,42 @@ export interface BatchJob {
   isRunning: boolean
   isZipping: boolean
   summary: BatchSummary
+  downloadedIds: ReadonlySet<string>
+  markDownloaded: (ids: string[]) => void
+  undownloadedDoneCount: number
+  hasUnprotectedResults: boolean
+  zipError: string | null
+  clearZipError: () => void
   addFiles: (incoming: File[]) => AddFilesResult
   removeFile: (id: string) => void
   start: () => Promise<void>
   retryFailed: () => Promise<void>
+  retryItem: (id: string) => Promise<void>
   rerunAll: () => Promise<void>
   cancel: () => void
   downloadAllZip: (zipName: string) => Promise<boolean>
   reset: () => void
   addMessage: string | null
+}
+
+const ZIP_ERROR_MESSAGE =
+  'Could not create the ZIP archive in your browser. Download each finished file below instead.'
+
+function matchesBatchAccept(file: File, accept: BatchAccept): boolean {
+  const dot = file.name.lastIndexOf('.')
+  const extension = dot > 0 ? file.name.slice(dot).toLowerCase() : ''
+  return Object.entries(accept).some(([mime, patterns]) => {
+    const list: readonly string[] = Array.isArray(patterns) ? patterns : [patterns]
+    if (extension && list.some((pattern) => pattern.toLowerCase() === extension)) return true
+    if (mime.endsWith('/*')) return file.type.startsWith(mime.slice(0, -1))
+    return file.type === mime
+  })
+}
+
+function formatAcceptedTypes(accept: BatchAccept): string {
+  const values = Object.values(accept).flat()
+  const extensions = values.filter((value) => value.startsWith('.'))
+  return (extensions.length ? extensions : values).join(', ').toUpperCase()
 }
 
 const MIME_EXTENSIONS: Record<string, string> = {
@@ -181,11 +213,14 @@ export function useBatchJob({
   concurrency = BATCH_CONCURRENCY,
   jsonName,
   operation = 'batch',
+  accept,
 }: BatchConfig): BatchJob {
   const [items, setItems] = useState<BatchItem[]>([])
   const [isRunning, setIsRunning] = useState(false)
   const [isZipping, setIsZipping] = useState(false)
   const [addMessage, setAddMessage] = useState<string | null>(null)
+  const [zipError, setZipError] = useState<string | null>(null)
+  const [downloadedIds, setDownloadedIds] = useState<Set<string>>(() => new Set())
   const itemsRef = useRef<BatchItem[]>(items)
   const runningRef = useRef(false)
   const zippingRef = useRef(false)
@@ -194,11 +229,39 @@ export function useBatchJob({
   const controllersRef = useRef(new Map<string, AbortController>())
   // Latest render's config, so `start` can stay identity-stable. It is read exactly once, when a
   // run begins (see `start`); `processItem` uses that run's snapshot, never this ref.
-  const configRef = useRef<RunConfig>({ endpoint, buildFormData, concurrency, jsonName, operation })
+  const configRef = useRef<RunConfig>({
+    endpoint,
+    buildFormData,
+    concurrency,
+    jsonName,
+    operation,
+    accept,
+  })
 
   useEffect(() => {
-    configRef.current = { endpoint, buildFormData, concurrency, jsonName, operation }
-  }, [endpoint, buildFormData, concurrency, jsonName, operation])
+    configRef.current = { endpoint, buildFormData, concurrency, jsonName, operation, accept }
+  }, [endpoint, buildFormData, concurrency, jsonName, operation, accept])
+
+  const markDownloaded = useCallback((ids: string[]) => {
+    if (ids.length === 0) return
+    setDownloadedIds((prev) => {
+      let changed = false
+      for (const id of ids) {
+        if (!prev.has(id)) {
+          changed = true
+          break
+        }
+      }
+      if (!changed) return prev
+      const next = new Set(prev)
+      for (const id of ids) next.add(id)
+      return next
+    })
+  }, [])
+
+  const clearZipError = useCallback(() => {
+    setZipError(null)
+  }, [])
 
   const commit = useCallback((updater: (current: BatchItem[]) => BatchItem[]) => {
     const next = updater(itemsRef.current)
@@ -236,15 +299,23 @@ export function useBatchJob({
         return { added: 0, rejected: incoming.length, message }
       }
 
+      const activeAccept = configRef.current.accept
       const current = itemsRef.current
       const seen = new Set(current.map((item) => signature(item.file)))
       const next = [...current]
       let added = 0
+      let invalidType = 0
+      let firstInvalidName: string | null = null
       let overCap = 0
       let tooLarge = 0
       let duplicates = 0
 
       for (const file of incoming) {
+        if (activeAccept && !matchesBatchAccept(file, activeAccept)) {
+          invalidType += 1
+          if (firstInvalidName === null) firstInvalidName = file.name
+          continue
+        }
         const fileSignature = signature(file)
         if (seen.has(fileSignature)) {
           duplicates += 1
@@ -267,6 +338,14 @@ export function useBatchJob({
 
       const parts: string[] = []
       if (added > 0) parts.push(`Added ${added} file${added === 1 ? '' : 's'}.`)
+      if (invalidType > 0 && activeAccept) {
+        const supported = formatAcceptedTypes(activeAccept)
+        parts.push(
+          `${invalidType} file${invalidType === 1 ? '' : 's'} not added${
+            invalidType === 1 && firstInvalidName ? ` (${firstInvalidName})` : ''
+          } — only ${supported} files are supported.`,
+        )
+      }
       if (overCap > 0) {
         parts.push(
           `Only ${MAX_BATCH_FILES} files fit in one batch; ${overCap === 1 ? '1 was' : `${overCap} were`} not added.`,
@@ -282,7 +361,7 @@ export function useBatchJob({
       }
       const message = parts.length ? parts.join(' ') : null
       setAddMessage(message)
-      return { added, rejected: overCap + tooLarge, message }
+      return { added, rejected: invalidType + overCap + tooLarge, message }
     },
     [commit],
   )
@@ -292,6 +371,12 @@ export function useBatchJob({
       const target = itemsRef.current.find((item) => item.id === id)
       if (!target || target.status === 'processing') return
       revoke(target)
+      setDownloadedIds((prev) => {
+        if (!prev.has(id)) return prev
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
       commit((current) => current.filter((item) => item.id !== id))
     },
     [commit, revoke],
@@ -472,6 +557,7 @@ export function useBatchJob({
     runningRef.current = true
     setIsRunning(true)
     setAddMessage(null)
+    setZipError(null)
 
     const workerCount = Math.max(1, Math.min(run.concurrency, runnable.length))
     const worker = async () => {
@@ -495,6 +581,7 @@ export function useBatchJob({
   const retryFailed = useCallback(async () => {
     if (runningRef.current) return
     if (!itemsRef.current.some((item) => item.status === 'error')) return
+    setZipError(null)
     commit((current) =>
       current.map((item) =>
         item.status === 'error'
@@ -512,12 +599,61 @@ export function useBatchJob({
     await start()
   }, [commit, start])
 
+  const retryItem = useCallback(
+    async (id: string) => {
+      if (runningRef.current) return
+      const target = itemsRef.current.find((item) => item.id === id)
+      if (!target || target.status !== 'error') return
+
+      setZipError(null)
+      setAddMessage(null)
+      setDownloadedIds((prev) => {
+        if (!prev.has(id)) return prev
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
+      commit((current) =>
+        current.map((item) =>
+          item.id === id
+            ? {
+                ...item,
+                status: 'queued',
+                error: undefined,
+                errorCode: null,
+                notice: undefined,
+                noticeCode: null,
+              }
+            : item,
+        ),
+      )
+
+      const run: RunConfig = { ...configRef.current }
+      const token = ++runTokenRef.current
+      cancelledRef.current = false
+      runningRef.current = true
+      setIsRunning(true)
+
+      try {
+        await processItem(id, token, run)
+      } finally {
+        if (token === runTokenRef.current) {
+          runningRef.current = false
+          setIsRunning(false)
+        }
+      }
+    },
+    [commit, processItem],
+  )
+
   const rerunAll = useCallback(async () => {
     if (runningRef.current) return
     const rerunnable = itemsRef.current.some(
       (item) => item.status === 'done' || item.status === 'error' || item.status === 'cancelled',
     )
     if (!rerunnable) return
+    setZipError(null)
+    setDownloadedIds(new Set())
     commit((current) =>
       current.map((item) => {
         if (item.status === 'done' || item.status === 'error' || item.status === 'cancelled') {
@@ -556,6 +692,7 @@ export function useBatchJob({
 
       zippingRef.current = true
       setIsZipping(true)
+      setZipError(null)
       try {
         const entries: AsyncZippable = {}
         const used = new Set<string>()
@@ -590,6 +727,7 @@ export function useBatchJob({
             archive = fflate.zipSync(entries as unknown as Zippable)
           }
         } catch {
+          setZipError(ZIP_ERROR_MESSAGE)
           return false
         }
 
@@ -604,13 +742,17 @@ export function useBatchJob({
         link.remove()
         // Revoke after the click has been dispatched; revoking synchronously can race Safari.
         window.setTimeout(() => URL.revokeObjectURL(url), 0)
+        markDownloaded(done.map((item) => item.id))
         return true
+      } catch {
+        setZipError(ZIP_ERROR_MESSAGE)
+        return false
       } finally {
         zippingRef.current = false
         setIsZipping(false)
       }
     },
-    [],
+    [markDownloaded],
   )
 
   const reset = useCallback(() => {
@@ -621,6 +763,8 @@ export function useBatchJob({
     itemsRef.current.forEach(revoke)
     commit(() => [])
     setAddMessage(null)
+    setZipError(null)
+    setDownloadedIds(new Set())
     runningRef.current = false
     setIsRunning(false)
   }, [commit, revoke])
@@ -641,16 +785,30 @@ export function useBatchJob({
     return { total: items.length, done, failed, queued, processing, cancelled }
   }, [items])
 
+  const undownloadedDoneCount = useMemo(
+    () => items.filter((item) => item.status === 'done' && !downloadedIds.has(item.id)).length,
+    [items, downloadedIds],
+  )
+
+  const hasUnprotectedResults = isRunning || undownloadedDoneCount > 0
+
   return useMemo<BatchJob>(
     () => ({
       items,
       isRunning,
       isZipping,
       summary,
+      downloadedIds,
+      markDownloaded,
+      undownloadedDoneCount,
+      hasUnprotectedResults,
+      zipError,
+      clearZipError,
       addFiles,
       removeFile,
       start,
       retryFailed,
+      retryItem,
       rerunAll,
       cancel,
       downloadAllZip,
@@ -662,10 +820,17 @@ export function useBatchJob({
       isRunning,
       isZipping,
       summary,
+      downloadedIds,
+      markDownloaded,
+      undownloadedDoneCount,
+      hasUnprotectedResults,
+      zipError,
+      clearZipError,
       addFiles,
       removeFile,
       start,
       retryFailed,
+      retryItem,
       rerunAll,
       cancel,
       downloadAllZip,

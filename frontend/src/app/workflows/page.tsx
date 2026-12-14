@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Save,
   Trash2,
+  Unlock,
   Upload,
   Workflow as WorkflowIcon,
   X,
@@ -26,6 +27,7 @@ import DropZone from '@/components/DropZone'
 import FilePickerButton from '@/components/FilePickerButton'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
+import AlertBanner from '@/components/tool/AlertBanner'
 import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
 import ChainBar from '@/components/tool/ChainBar'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
@@ -39,9 +41,11 @@ import { submitJob } from '@/lib/api'
 import { COMPRESSION_PRESETS } from '@/lib/compressionPresets'
 import { handoffResultFile } from '@/lib/chainHandoff'
 import { buildEditedFileName, sanitizeFileStem } from '@/lib/filenames'
-import { takeFile } from '@/lib/handoff'
+import { stashFile, takeFile } from '@/lib/handoff'
+import { buildUnlockHandoffHref } from '@/lib/tools'
 import {
   MAX_BATCH_FILES,
+  MAX_FILE_SIZE_BYTES,
   MAX_FILE_SIZE_MB,
   MAX_TOTAL_UPLOAD_BYTES,
   MAX_TOTAL_UPLOAD_MB,
@@ -537,6 +541,8 @@ function Pipeline({ steps }: { steps: WorkflowStep[] }) {
   )
 }
 
+const WORKFLOW_PDF_ACCEPT = { 'application/pdf': ['.pdf'] } as const
+
 function recipeSignature(recipeName: string, recipeSteps: WorkflowStep[]): string {
   return JSON.stringify({
     name: recipeName.trim(),
@@ -554,6 +560,7 @@ export default function WorkflowsPage() {
   const [pendingDeleteRecipe, setPendingDeleteRecipe] = useState<WorkflowRecipe | null>(null)
   const [pendingNewWorkflow, setPendingNewWorkflow] = useState(false)
   const [pendingImportShared, setPendingImportShared] = useState(false)
+  const [confirmClearBatchOpen, setConfirmClearBatchOpen] = useState(false)
   const [files, setFiles] = useState<File[]>([])
   const [customRecipes, setCustomRecipes] = useState<WorkflowRecipe[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -564,6 +571,8 @@ export default function WorkflowsPage() {
   const [previewOpen, setPreviewOpen] = useState(false)
   const [chainBusy, setChainBusy] = useState<string | null>(null)
   const [batchChainBusy, setBatchChainBusy] = useState<string | null>(null)
+  const [unlockBusy, setUnlockBusy] = useState<string | null>(null)
+  const [unlockError, setUnlockError] = useState<string | null>(null)
   const [customZipStem, setCustomZipStem] = useState<{ key: string; value: string } | null>(null)
   const [stepDragIndex, setStepDragIndex] = useState<number | null>(null)
   const [stepDragOverIndex, setStepDragOverIndex] = useState<number | null>(null)
@@ -580,10 +589,11 @@ export default function WorkflowsPage() {
     buildFormData: buildBatchFormData,
     concurrency: batchConcurrency,
     operation: 'workflow',
+    accept: WORKFLOW_PDF_ACCEPT,
   })
   const sectionRef = useRef<HTMLElement>(null)
   const doneHeadingRef = useRef<HTMLHeadingElement>(null)
-  const errorRef = useRef<HTMLParagraphElement>(null)
+  const errorRef = useRef<HTMLDivElement>(null)
   const workspaceRef = useRef<HTMLDivElement>(null)
 
   const mergeFirst = steps[0]?.tool === 'merge'
@@ -673,6 +683,15 @@ export default function WorkflowsPage() {
       cancelled = true
     }
   }, [])
+
+  useEffect(() => {
+    if (!batchJob.hasUnprotectedResults) return
+    const handler = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+    }
+    window.addEventListener('beforeunload', handler)
+    return () => window.removeEventListener('beforeunload', handler)
+  }, [batchJob.hasUnprotectedResults])
 
   const syncFilesForSteps = useCallback(
     (nextSteps: WorkflowStep[], requeueExistingBatch = false) => {
@@ -1082,8 +1101,48 @@ export default function WorkflowsPage() {
       return
     }
     setMessage(null)
+    setUnlockError(null)
     void job.submit({ files, steps })
   }
+
+  const handoffToUnlock = useCallback(
+    async (targetFile: File, busyKey = 'single') => {
+      if (targetFile.size > MAX_FILE_SIZE_BYTES) {
+        setUnlockError(
+          `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Unlock PDF and select it manually.`,
+        )
+        return
+      }
+      setUnlockBusy(busyKey)
+      setUnlockError(null)
+      try {
+        await stashFile('/unlock', targetFile)
+        router.push(buildUnlockHandoffHref('/workflows'))
+      } catch {
+        setUnlockError(
+          'Could not send this file to Unlock PDF — open Unlock PDF and upload it manually.',
+        )
+      } finally {
+        setUnlockBusy(null)
+      }
+    },
+    [router],
+  )
+
+  const clearBatch = useCallback(() => {
+    setConfirmClearBatchOpen(false)
+    batchJob.reset()
+    setMessage(null)
+    setUnlockError(null)
+  }, [batchJob])
+
+  const requestClearBatch = useCallback(() => {
+    if (batchJob.hasUnprotectedResults) {
+      setConfirmClearBatchOpen(true)
+      return
+    }
+    clearBatch()
+  }, [batchJob.hasUnprotectedResults, clearBatch])
 
   const handleBatchChain = async (item: BatchItem, target: string) => {
     const key = `${item.id}:${target}`
@@ -1454,11 +1513,15 @@ export default function WorkflowsPage() {
         onRetryFailed={() => void batchJob.retryFailed()}
         onRerunAll={() => void batchJob.rerunAll()}
         onDownloadAll={() => void batchJob.downloadAllZip(resolvedZipName)}
-        onClear={() => {
-          batchJob.reset()
-          setMessage(null)
-        }}
+        onClear={requestClearBatch}
       />
+
+      {batchJob.zipError ? (
+        <AlertBanner onDismiss={batchJob.clearZipError}>{batchJob.zipError}</AlertBanner>
+      ) : null}
+      {unlockError ? (
+        <AlertBanner onDismiss={() => setUnlockError(null)}>{unlockError}</AlertBanner>
+      ) : null}
 
       <LiveStatusRegion politeness="polite" visuallyHidden={!batchJob.addMessage}>
         {batchJob.addMessage ? (
@@ -1494,8 +1557,17 @@ export default function WorkflowsPage() {
                 item={item}
                 route="/workflows"
                 busyChainTarget={busyTarget}
+                isUnlocking={unlockBusy === `batch:${item.id}`}
+                retryDisabled={batchJob.isRunning}
+                unlockDisabled={batchJob.isRunning}
+                undownloadedDoneCount={batchJob.undownloadedDoneCount}
+                onDownload={(id) => batchJob.markDownloaded([id])}
+                onRetry={(id) => void batchJob.retryItem(id)}
                 onRemove={batchJob.removeFile}
                 onChain={(batchItem, href) => void handleBatchChain(batchItem, href)}
+                onUnlock={(batchItem) =>
+                  void handoffToUnlock(batchItem.file, `batch:${batchItem.id}`)
+                }
               />
             )
           })}
@@ -1707,14 +1779,30 @@ export default function WorkflowsPage() {
       </div>
 
       {job.isError && (
-        <p
+        <div
           ref={errorRef}
           tabIndex={-1}
-          className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger focus:outline-none"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger focus:outline-none"
         >
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>{job.submitError || 'The workflow could not be completed.'}</span>
-        </p>
+          <p className="flex min-w-0 flex-1 items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{job.submitError || 'The workflow could not be completed.'}</span>
+          </p>
+          {job.errorCode === 'ENCRYPTED_PDF' && !mergeFirst && files.length === 1 && (
+            <button
+              type="button"
+              disabled={unlockBusy !== null}
+              onClick={() => void handoffToUnlock(files[0], 'single')}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+            >
+              <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{unlockBusy === 'single' ? 'Opening Unlock PDF...' : 'Unlock this PDF'}</span>
+            </button>
+          )}
+        </div>
+      )}
+      {job.isError && unlockError && (
+        <AlertBanner onDismiss={() => setUnlockError(null)}>{unlockError}</AlertBanner>
       )}
     </div>
   )
@@ -1848,6 +1936,28 @@ export default function WorkflowsPage() {
           setPendingNewWorkflow(false)
         }}
         onCancel={() => setPendingNewWorkflow(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmClearBatchOpen}
+        title={
+          batchJob.isRunning
+            ? 'Stop batch and clear queue?'
+            : 'Discard undownloaded batch results?'
+        }
+        description={
+          batchJob.isRunning
+            ? 'Files are still processing in Custom Workflows. Clearing the queue will cancel remaining files.'
+            : `${batchJob.undownloadedDoneCount} finished ${
+                batchJob.undownloadedDoneCount === 1 ? 'file has' : 'files have'
+              } not been downloaded yet. Clearing the queue will discard ${
+                batchJob.undownloadedDoneCount === 1 ? 'it' : 'them'
+              }.`
+        }
+        confirmLabel={batchJob.isRunning ? 'Stop and clear' : 'Discard and clear'}
+        cancelLabel={batchJob.isRunning ? 'Keep processing' : 'Keep results'}
+        onConfirm={clearBatch}
+        onCancel={() => setConfirmClearBatchOpen(false)}
       />
 
       <ConfirmDialog

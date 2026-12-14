@@ -245,7 +245,7 @@ def test_spoofed_total_size_bomb_across_multiple_entries_is_rejected(monkeypatch
     )
 
     upload = _upload(spoofed, "total_bomb.docx")
-    with pytest.raises(InvalidRequest, match="more than 3 MB"):
+    with pytest.raises(InvalidRequest, match="exceed the 3 MB unpack limit"):
         validate_office_content(upload, "docx")
     assert upload.file.tell() == 0
 
@@ -381,3 +381,130 @@ def test_all_six_office_routes_reject_spoofed_bomb(client, monkeypatch, path, ki
     resp = client.post(path, files=files)
     assert resp.status_code == 400
     assert "1 MB" in resp.json()["detail"]
+
+
+def test_validate_office_batch_returns_verified_totals_and_resets_offsets():
+    docx_a = _upload(_make_valid_docx(), "a.docx")
+    docx_b = _upload(_make_valid_docx(), "b.docx")
+
+    total_bytes, total_entries = validation.validate_office_batch([docx_a, docx_b], "docx")
+    assert total_bytes > 0
+    assert total_entries > 0
+    assert docx_a.file.tell() == 0
+    assert docx_b.file.tell() == 0
+
+
+@pytest.mark.parametrize(
+    ("path", "kind", "mime"),
+    [
+        ("/api/v1/office/merge-docx", "docx", DOCX_MIME),
+        ("/api/v1/office/merge-pptx", "pptx", PPTX_MIME),
+    ],
+)
+def test_merge_rejects_aggregate_uncompressed_size_over_budget(
+    client, monkeypatch, path, kind, mime
+):
+    monkeypatch.setattr(validation, "MAX_OFFICE_PART_MB", 2)
+    monkeypatch.setattr(validation, "MAX_OFFICE_TOTAL_MB", 3)
+
+    # Each file is ~2 MiB uncompressed (individually under the 3 MB cap), but 2 files exceed 3 MB.
+    big_file = _docx_with_deflated_zero_entry(
+        2 * 1024 * 1024, entry_name="custom/pad.bin", kind=kind
+    )
+    resp = client.post(
+        path,
+        files=[
+            ("files", (f"a.{kind}", big_file, mime)),
+            ("files", (f"b.{kind}", big_file, mime)),
+        ],
+    )
+    assert resp.status_code == 400
+    assert "3 MB" in resp.json()["detail"]
+
+
+def test_merge_rejects_spoofed_aggregate_uncompressed_size_across_files(monkeypatch):
+    monkeypatch.setattr(validation, "MAX_OFFICE_PART_MB", 2)
+    monkeypatch.setattr(validation, "MAX_OFFICE_TOTAL_MB", 3)
+
+    part = b"\x00" * (2 * 1024 * 1024)
+    honest = _build_ooxml_zip([("custom/a.bin", part, zipfile.ZIP_DEFLATED)])
+    raw_second = _build_ooxml_zip([("custom/b.bin", part, zipfile.ZIP_DEFLATED)])
+    fake_size = 16
+    fake_crc = zlib.crc32(b"\x00" * fake_size) & 0xFFFFFFFF
+    spoofed = _spoof_entry_headers(
+        raw_second,
+        "custom/b.bin",
+        fake_size=fake_size,
+        fake_crc=fake_crc,
+        patch_local_header=True,
+    )
+
+    first_upload = _upload(honest, "honest.docx")
+    second_upload = _upload(spoofed, "spoofed.docx")
+    with pytest.raises(InvalidRequest, match="exceed the 3 MB unpack limit"):
+        validation.validate_office_batch([first_upload, second_upload], "docx")
+    assert first_upload.file.tell() == 0
+    assert second_upload.file.tell() == 0
+
+
+@pytest.mark.parametrize(
+    ("path", "kind", "mime"),
+    [
+        ("/api/v1/office/merge-docx", "docx", DOCX_MIME),
+        ("/api/v1/office/merge-pptx", "pptx", PPTX_MIME),
+    ],
+)
+def test_merge_rejects_aggregate_entry_count_over_budget(client, monkeypatch, path, kind, mime):
+    base = _make_valid_docx() if kind == "docx" else _make_valid_pptx()
+    with zipfile.ZipFile(io.BytesIO(base)) as zf:
+        single_entries = len(zf.infolist())
+
+    # Allow one file comfortably, but disallow two files combined.
+    monkeypatch.setattr(validation, "MAX_OFFICE_ENTRIES", single_entries + 1)
+
+    resp = client.post(
+        path,
+        files=[
+            ("files", (f"a.{kind}", base, mime)),
+            ("files", (f"b.{kind}", base, mime)),
+        ],
+    )
+    assert resp.status_code == 400
+    assert "too many parts" in resp.json()["detail"].lower()
+
+
+@pytest.mark.parametrize(
+    ("path", "kind", "mime"),
+    [
+        ("/api/v1/office/merge-docx", "docx", DOCX_MIME),
+        ("/api/v1/office/merge-pptx", "pptx", PPTX_MIME),
+    ],
+)
+def test_merge_rejects_file_count_over_cap(client, monkeypatch, path, kind, mime):
+    from app.routers import office as office_router
+
+    monkeypatch.setattr(office_router, "MAX_OFFICE_MERGE_FILES", 3)
+    sample = _make_valid_docx() if kind == "docx" else _make_valid_pptx()
+    files = [("files", (f"f_{i}.{kind}", sample, mime)) for i in range(4)]
+
+    resp = client.post(path, files=files)
+    assert resp.status_code == 400
+    assert "At most 3" in resp.json()["detail"]
+
+
+def test_merge_docx_rejects_nine_50mb_docs_exceeding_default_400mb_budget(client):
+    """Regression PoC: 9 valid ~50 MiB uncompressed DOCX files (~0.81 MiB compressed) -> HTTP 400."""
+    from docx import Document
+
+    doc = Document()
+    chunk = "A" * 102400
+    for _ in range(500):
+        doc.add_paragraph(chunk)
+    buf = io.BytesIO()
+    doc.save(buf)
+    single_docx = buf.getvalue()
+
+    files = [("files", (f"doc_{i}.docx", single_docx, DOCX_MIME)) for i in range(9)]
+    resp = client.post("/api/v1/office/merge-docx", files=files)
+    assert resp.status_code == 400
+    assert "400 MB" in resp.json()["detail"]

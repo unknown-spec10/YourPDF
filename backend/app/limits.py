@@ -160,6 +160,7 @@ TARGET_KB_MAX = 20_480
 MAX_OFFICE_PART_MB = 200
 MAX_OFFICE_TOTAL_MB = 400
 MAX_OFFICE_ENTRIES = 4_096
+MAX_OFFICE_MERGE_FILES = 50
 
 # In-request pypdf work is bounded by what a request asks for, not only by what it uploads: a
 # ~200 KB form field could name 100,000 organize outputs (a 49 MB answer from a 2 KB PDF) or a

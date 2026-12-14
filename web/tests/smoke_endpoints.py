@@ -683,6 +683,7 @@ OUTPUT_NAME_PREFIXES = {
     "slide",
     "slides",
     "workflow",
+    "preview",
 }
 
 

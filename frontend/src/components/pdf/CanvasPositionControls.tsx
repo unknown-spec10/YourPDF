@@ -80,6 +80,34 @@ export function resizeNormalizedRect(
   )
 }
 
+export type RectCorner = 'nw' | 'ne' | 'sw' | 'se'
+
+export function resizeNormalizedRectCorner(
+  rect: NormalizedRect,
+  corner: RectCorner,
+  dx: number,
+  dy: number,
+  minSize: number = MIN_RECT_SIZE,
+): NormalizedRect {
+  const safeMin = clampValue(minSize, MIN_RECT_SIZE, 1)
+  const clamped = clampNormalizedRect(rect, safeMin)
+  let { x0, y0, x1, y1 } = clamped
+
+  if (corner === 'nw' || corner === 'sw') {
+    x0 = clampValue(x0 + dx, 0, x1 - safeMin)
+  } else {
+    x1 = clampValue(x1 + dx, x0 + safeMin, 1)
+  }
+
+  if (corner === 'nw' || corner === 'ne') {
+    y0 = clampValue(y0 + dy, 0, y1 - safeMin)
+  } else {
+    y1 = clampValue(y1 + dy, y0 + safeMin, 1)
+  }
+
+  return clampNormalizedRect({ x0, y0, x1, y1 }, safeMin)
+}
+
 export function createCenteredNormalizedRect(
   centerX = 0.5,
   centerY = 0.5,

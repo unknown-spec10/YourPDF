@@ -1,6 +1,7 @@
 'use client'
 
 import { memo, useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import type { PointerEvent as ReactPointerEvent } from 'react'
 import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
 import {
@@ -8,6 +9,7 @@ import {
   Check,
   Eraser,
   Eye,
+  Hand,
   Highlighter,
   Loader2,
   MousePointer2,
@@ -28,9 +30,11 @@ import {
   isEditableElement,
   moveNormalizedRect,
   resizeNormalizedRect,
+  resizeNormalizedRectCorner,
   useCanvasKeyboardMovement,
   useCanvasLiveAnnouncement,
 } from '@/components/pdf/CanvasPositionControls'
+import type { RectCorner } from '@/components/pdf/CanvasPositionControls'
 import type { NormalizedRect, PdfViewerMode } from '@/components/pdf/PdfCanvasViewer'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
@@ -98,6 +102,7 @@ type BoxAction =
   | { type: 'replace-pii'; boxes: RedactionBox[] }
   | { type: 'select'; id: string | null }
   | { type: 'clear' }
+  | { type: 'reset' }
   | { type: 'undo' }
   | { type: 'redo' }
 
@@ -261,6 +266,8 @@ function reducer(state: BoxState, action: BoxAction): BoxState {
         return withDerived(state.present, state.past, state.future, state.coalesceKey, null)
       }
       return commit([], null, null)
+    case 'reset':
+      return INITIAL
     case 'undo': {
       if (!state.past.length) return state
       const previous = state.past[state.past.length - 1]
@@ -341,8 +348,21 @@ function matchBoxes(match: PiiMatch, prefix: string): RedactionBox[] {
   }))
 }
 
+const CORNER_HANDLES: ReadonlyArray<{
+  corner: RectCorner
+  label: string
+  positionClass: string
+}> = [
+  { corner: 'nw', label: 'Resize top-left corner', positionClass: '-left-3 -top-3 cursor-nwse-resize' },
+  { corner: 'ne', label: 'Resize top-right corner', positionClass: '-right-3 -top-3 cursor-nesw-resize' },
+  { corner: 'sw', label: 'Resize bottom-left corner', positionClass: '-left-3 -bottom-3 cursor-nesw-resize' },
+  { corner: 'se', label: 'Resize bottom-right corner', positionClass: '-right-3 -bottom-3 cursor-nwse-resize' },
+]
+
 interface RedactionBoxOverlayItemProps {
   box: RedactionBox
+  pageWidth: number
+  pageHeight: number
   selected: boolean
   /** Roving tabIndex: only the selected box (or the first when none is selected) is a tab stop. */
   tabbable: boolean
@@ -350,19 +370,38 @@ interface RedactionBoxOverlayItemProps {
   onSelect: (id: string) => void
   onMove: (box: RedactionBox, dx: number, dy: number) => void
   onResize: (box: RedactionBox, dw: number, dh: number) => void
+  onPointerUpdate: (
+    box: RedactionBox,
+    patch: BoxUpdatePatch,
+    verb: string,
+    coalesceKey: string,
+  ) => void
   onRemove: (id: string) => void
 }
 
 const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
   box,
+  pageWidth,
+  pageHeight,
   selected,
   tabbable,
   registerRef,
   onSelect,
   onMove,
   onResize,
+  onPointerUpdate,
   onRemove,
 }: RedactionBoxOverlayItemProps) {
+  const dragRef = useRef<{
+    kind: 'move' | RectCorner
+    pointerId: number
+    startClientX: number
+    startClientY: number
+    startRect: NormalizedRect
+    gestureId: number
+  } | null>(null)
+  const gestureCounterRef = useRef(0)
+
   const handleKeyDown = useCanvasKeyboardMovement({
     step: 0.01,
     shiftStep: 0.05,
@@ -372,6 +411,67 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
     onResize: useCallback((dw: number, dh: number) => onResize(box, dw, dh), [box, onResize]),
     onDelete: useCallback(() => onRemove(box.id), [box.id, onRemove]),
   })
+
+  const startPointerGesture = (
+    event: ReactPointerEvent<HTMLElement>,
+    kind: 'move' | RectCorner,
+  ) => {
+    event.stopPropagation()
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    onSelect(box.id)
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    gestureCounterRef.current += 1
+    dragRef.current = {
+      kind,
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startRect: { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 },
+      gestureId: gestureCounterRef.current,
+    }
+  }
+
+  const movePointerGesture = (event: ReactPointerEvent<HTMLElement>) => {
+    const active = dragRef.current
+    if (!active || active.pointerId !== event.pointerId) return
+    event.stopPropagation()
+    if (pageWidth <= 0 || pageHeight <= 0) return
+    const dx = (event.clientX - active.startClientX) / pageWidth
+    const dy = (event.clientY - active.startClientY) / pageHeight
+    if (active.kind === 'move') {
+      const next = moveNormalizedRect(active.startRect, dx, dy)
+      onPointerUpdate(
+        box,
+        next,
+        'Moved redaction box',
+        `pointer-move:${box.id}:${active.gestureId}`,
+      )
+    } else {
+      const next = resizeNormalizedRectCorner(
+        active.startRect,
+        active.kind,
+        dx,
+        dy,
+        MIN_RECT_SIZE,
+      )
+      onPointerUpdate(
+        box,
+        next,
+        'Resized redaction box',
+        `pointer-resize:${box.id}:${active.kind}:${active.gestureId}`,
+      )
+    }
+  }
+
+  const endPointerGesture = (event: ReactPointerEvent<HTMLElement>) => {
+    const active = dragRef.current
+    if (!active || active.pointerId !== event.pointerId) return
+    event.stopPropagation()
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture?.(event.pointerId)
+    }
+    dragRef.current = null
+  }
 
   const xPct = Math.round(box.x0 * 100)
   const yPct = Math.round(box.y0 * 100)
@@ -390,9 +490,12 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
         event.stopPropagation()
         onSelect(box.id)
       }}
-      onPointerDown={(event) => event.stopPropagation()}
+      onPointerDown={(event) => startPointerGesture(event, 'move')}
+      onPointerMove={movePointerGesture}
+      onPointerUp={endPointerGesture}
+      onPointerCancel={endPointerGesture}
       onKeyDown={handleKeyDown}
-      className={`pointer-events-auto absolute border-[1.5px] bg-[rgba(212,101,55,0.25)] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 ${
+      className={`pointer-events-auto touch-none cursor-move absolute border-[1.5px] bg-[rgba(212,101,55,0.25)] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 ${
         selected
           ? 'border-accent ring-2 ring-accent/70'
           : 'border-[var(--accent-signal)]'
@@ -404,6 +507,23 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
         height: `${(box.y1 - box.y0) * 100}%`,
       }}
     >
+      {selected &&
+        CORNER_HANDLES.map(({ corner, label, positionClass }) => (
+          <button
+            key={corner}
+            type="button"
+            tabIndex={-1}
+            data-testid={`resize-handle-${corner}`}
+            aria-label={label}
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => startPointerGesture(event, corner)}
+            onPointerMove={movePointerGesture}
+            onPointerUp={endPointerGesture}
+            onPointerCancel={endPointerGesture}
+            className={`pointer-events-auto touch-none absolute ${positionClass} flex h-6 w-6 min-h-6 min-w-6 items-center justify-center rounded-full border-2 border-white bg-accent shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1`}
+          />
+        ))}
       <button
         type="button"
         tabIndex={selected ? 0 : -1}
@@ -414,7 +534,9 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
         }}
         onKeyDown={(event) => event.stopPropagation()}
         onPointerDown={(event) => event.stopPropagation()}
-        className="pointer-events-auto absolute -right-3 -top-3 flex h-6 w-6 min-h-6 min-w-6 items-center justify-center rounded-full border border-white bg-danger text-white shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1"
+        className={`pointer-events-auto absolute -right-3 ${
+          selected ? '-top-9' : '-top-3'
+        } flex h-6 w-6 min-h-6 min-w-6 items-center justify-center rounded-full border border-white bg-danger text-white shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1`}
       >
         <X className="h-3 w-3" aria-hidden="true" />
       </button>
@@ -742,7 +864,8 @@ export default function RedactPage() {
     setDetectError(null)
     setHasDetected(false)
     setPreviewOpen(false)
-    dispatch({ type: 'clear' })
+    boxCountRef.current = 0
+    dispatch({ type: 'reset' })
     job.reset()
   }
 
@@ -778,7 +901,7 @@ export default function RedactPage() {
   }, [])
 
   const renderPageOverlay = useCallback(
-    (_pageIndex: number, _width: number, _height: number, data: unknown) => {
+    (_pageIndex: number, width: number, height: number, data: unknown) => {
       const overlay = data as PageOverlayData | undefined
       if (!overlay || !overlay.boxes.length) return null
       return (
@@ -787,19 +910,22 @@ export default function RedactPage() {
             <RedactionBoxOverlayItem
               key={box.id}
               box={box}
+              pageWidth={width}
+              pageHeight={height}
               selected={box.id === overlay.selectedId}
               tabbable={box.id === overlay.tabbableId}
               registerRef={registerBoxRef}
               onSelect={handleSelectBox}
               onMove={handleMoveBox}
               onResize={handleResizeBox}
+              onPointerUpdate={updateBox}
               onRemove={handleRemoveBox}
             />
           ))}
         </>
       )
     },
-    [handleMoveBox, handleRemoveBox, handleResizeBox, handleSelectBox, registerBoxRef],
+    [handleMoveBox, handleRemoveBox, handleResizeBox, handleSelectBox, registerBoxRef, updateBox],
   )
 
   const renderOverlay = useCallback(
@@ -825,7 +951,8 @@ export default function RedactPage() {
           setTimedOut(false)
           setDetectError(null)
           setHasDetected(false)
-          dispatch({ type: 'clear' })
+          boxCountRef.current = 0
+          dispatch({ type: 'reset' })
         }}
         onReset={handleReset}
         onRetry={job.reset}
@@ -856,394 +983,454 @@ export default function RedactPage() {
         }
         errorTitle="Redaction failed"
         dropzoneHint="Up to 300 pages. Detected sensitive information is review-only until you apply the redactions."
-        workspace={
-          <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
-            <aside className="flex min-w-0 flex-col gap-3">
-              <div className="rounded-xl border border-border bg-surface p-3">
-                <SegmentedControl
-                  label="Selection mode"
-                  options={[
-                    {
-                      value: 'draw',
-                      label: 'Draw box',
-                      icon: <MousePointer2 className="h-3.5 w-3.5" aria-hidden="true" />,
-                    },
-                    {
-                      value: 'select-text',
-                      label: 'Select text',
-                      icon: <ScanSearch className="h-3.5 w-3.5" aria-hidden="true" />,
-                    },
-                  ]}
-                  value={mode}
-                  onChange={setMode}
-                  className="flex flex-col gap-2"
-                  labelClassName="text-[13px] font-semibold"
-                  groupClassName="grid grid-cols-2 gap-1.5"
-                  optionClassName={(selected) =>
-                    `inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
-                      selected ? 'border-accent bg-accent/10 text-accent-text' : 'border-border'
-                    }`
-                  }
-                />
+        onSubmit={() => void handleApply()}
+        submitLabel="Apply Redaction"
+        submitDisabled={!boxes.present.length || job.isSubmitting}
+        submitHint={`${boxes.present.length}/500 boxes · irreversible`}
+        mobileSettingsLabel="Redaction tools"
+        mobileQuickBar={
+          <div
+            data-testid="redact-mobile-quick-bar"
+            className="flex items-center justify-between gap-2 py-0.5"
+          >
+            <div
+              role="group"
+              aria-label="Selection mode"
+              className="flex items-center gap-1 rounded-full border border-card-border bg-surface p-1"
+            >
+              {(
+                [
+                  ['idle', 'Pan'],
+                  ['draw', 'Draw'],
+                  ['select-text', 'Text'],
+                ] as const
+              ).map(([value, label]) => {
+                const active = mode === value
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setMode(value)}
+                    className={`inline-flex min-h-8 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                      active
+                        ? 'border-accent bg-accent/15 text-accent-text'
+                        : 'border-transparent text-muted hover:text-foreground'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => dispatch({ type: 'undo' })}
+                disabled={!boxes.past.length}
+                className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-card-border bg-surface text-foreground transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
+                aria-label="Undo"
+              >
+                <Undo2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => dispatch({ type: 'redo' })}
+                disabled={!boxes.future.length}
+                className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-card-border bg-surface text-foreground transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
+                aria-label="Redo"
+              >
+                <Redo2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        }
+        settings={
+          <>
+            <div className="rounded-xl border border-border bg-surface p-3">
+              <SegmentedControl
+                label="Selection mode"
+                options={[
+                  {
+                    value: 'idle',
+                    label: 'Pan',
+                    icon: <Hand className="h-3.5 w-3.5" aria-hidden="true" />,
+                  },
+                  {
+                    value: 'draw',
+                    label: 'Draw box',
+                    icon: <MousePointer2 className="h-3.5 w-3.5" aria-hidden="true" />,
+                  },
+                  {
+                    value: 'select-text',
+                    label: 'Select text',
+                    icon: <ScanSearch className="h-3.5 w-3.5" aria-hidden="true" />,
+                  },
+                ]}
+                value={mode}
+                onChange={setMode}
+                className="flex flex-col gap-2"
+                labelClassName="text-[13px] font-semibold"
+                groupClassName="grid grid-cols-3 gap-1.5"
+                optionClassName={(selected) =>
+                  `inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[11px] font-semibold leading-tight cursor-pointer ${
+                    selected ? 'border-accent bg-accent/10 text-accent-text' : 'border-border'
+                  }`
+                }
+              />
+              <button
+                type="button"
+                onClick={handleAddManualBox}
+                disabled={boxes.present.length >= 500}
+                className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 cursor-pointer transition-colors"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add redaction box
+              </button>
+              {mode === 'select-text' && (
                 <button
                   type="button"
-                  onClick={handleAddManualBox}
-                  disabled={boxes.present.length >= 500}
-                  className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 cursor-pointer transition-colors"
+                  onClick={handleCommitSelectedText}
+                  className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-accent bg-accent/10 px-3 text-xs font-semibold text-accent-text hover:bg-accent/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer transition-colors"
                 >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add redaction box
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" /> Redact selected text
                 </button>
-                {mode === 'select-text' && (
-                  <button
-                    type="button"
-                    onClick={handleCommitSelectedText}
-                    className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-accent bg-accent/10 px-3 text-xs font-semibold text-accent-text hover:bg-accent/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer transition-colors"
-                  >
-                    <Check className="h-3.5 w-3.5" aria-hidden="true" /> Redact selected text
-                  </button>
-                )}
-                <p className="mt-2 text-[11px] leading-relaxed text-muted">
-                  {mode === 'draw'
+              )}
+              <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                {mode === 'idle'
+                  ? 'Scroll or pan the document safely without drawing new boxes. Tap any box to move or resize it.'
+                  : mode === 'draw'
                     ? 'Drag or tap a page to place a box, or add one below and adjust with arrow keys.'
                     : 'Highlight text and press Enter or click Redact selected text to snap tight boxes.'}
+              </p>
+            </div>
+
+            {selectedBox && (
+              <div className="rounded-xl border border-border bg-surface p-3">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <p className="text-[13px] font-semibold">Selected box</p>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveBox(selectedBox.id)}
+                    className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[11px] font-semibold text-danger hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" /> Remove
+                  </button>
+                </div>
+                <CanvasPositionControls
+                  idPrefix="redact-box"
+                  targetLabel="redaction box"
+                  page={selectedBox.page + 1}
+                  pageCount={Math.max(pageCount, selectedBox.page + 1)}
+                  onChangePage={(nextPage) =>
+                    updateBox(selectedBox, { page: nextPage - 1 }, 'Moved redaction box')
+                  }
+                  x={selectedBox.x0 * 100}
+                  y={selectedBox.y0 * 100}
+                  width={(selectedBox.x1 - selectedBox.x0) * 100}
+                  height={(selectedBox.y1 - selectedBox.y0) * 100}
+                  onChangeX={(pct) => {
+                    const next = moveNormalizedRect(
+                      selectedBox,
+                      pct / 100 - selectedBox.x0,
+                      0,
+                    )
+                    updateBox(selectedBox, next, 'Moved redaction box', `move:${selectedBox.id}`)
+                  }}
+                  onChangeY={(pct) => {
+                    const next = moveNormalizedRect(
+                      selectedBox,
+                      0,
+                      pct / 100 - selectedBox.y0,
+                    )
+                    updateBox(selectedBox, next, 'Moved redaction box', `move:${selectedBox.id}`)
+                  }}
+                  onChangeWidth={(pct) => {
+                    const next = clampNormalizedRect(
+                      { ...selectedBox, x1: selectedBox.x0 + pct / 100 },
+                      MIN_RECT_SIZE,
+                    )
+                    updateBox(selectedBox, next, 'Resized redaction box', `resize:${selectedBox.id}`)
+                  }}
+                  onChangeHeight={(pct) => {
+                    const next = clampNormalizedRect(
+                      { ...selectedBox, y1: selectedBox.y0 + pct / 100 },
+                      MIN_RECT_SIZE,
+                    )
+                    updateBox(selectedBox, next, 'Resized redaction box', `resize:${selectedBox.id}`)
+                  }}
+                  onNudge={(dx, dy) => handleMoveBox(selectedBox, dx / 100, dy / 100)}
+                />
+                <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                  Focus a box to move with Arrow keys (Shift for 5%), resize with Alt+Arrows, or remove with Delete.
                 </p>
               </div>
+            )}
 
-              {selectedBox && (
-                <div className="rounded-xl border border-border bg-surface p-3">
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <p className="text-[13px] font-semibold">Selected box</p>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveBox(selectedBox.id)}
-                      className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[11px] font-semibold text-danger hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
-                    >
-                      <X className="h-3 w-3" aria-hidden="true" /> Remove
-                    </button>
+            <div className="rounded-xl border border-border bg-surface p-3">
+              <p className="mb-2 text-[13px] font-semibold">Auto-detect sensitive info</p>
+              <div className="grid grid-cols-2 gap-2">
+                {PII_CATEGORIES.map(([id, label]) => (
+                  <label key={id} className="flex min-h-6 cursor-pointer items-center gap-2 text-xs text-muted">
+                    <input
+                      type="checkbox"
+                      checked={categories.includes(id)}
+                      onChange={(event) => {
+                        setHasDetected(false)
+                        setCategories((current) =>
+                          event.target.checked
+                            ? [...current, id]
+                            : current.filter((item) => item !== id),
+                        )
+                      }}
+                      className="h-4 w-4 accent-[var(--accent-signal)]"
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+              <FormField
+                label="Custom terms"
+                className="mt-2.5 flex min-w-0 flex-col gap-1 border-t border-border pt-2.5"
+                labelClassName="text-[11px] font-semibold text-muted"
+              >
+                {(fieldProps) => (
+                  <div className="flex min-h-9 flex-wrap items-center gap-1 rounded-lg border border-input-border bg-background p-1.5 focus-within:border-accent">
+                    {customTerms.map((term) => (
+                      <span
+                        key={term}
+                        className={`inline-flex max-w-full items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-foreground ${
+                          useRegex ? 'font-mono' : ''
+                        }`}
+                      >
+                        <span className="break-all">{term}</span>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${term}`}
+                          onClick={() => removeCustomTerm(term)}
+                          className="inline-flex min-h-6 min-w-6 shrink-0 cursor-pointer items-center justify-center rounded text-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          <X className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))}
+                    <input
+                      {...fieldProps}
+                      type="text"
+                      value={customTermInput}
+                      onChange={(event) => {
+                        setHasDetected(false)
+                        setCustomTermInput(event.target.value)
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          if (customTermInput.trim()) {
+                            commitCustomTerms([customTermInput])
+                            setCustomTermInput('')
+                          }
+                        } else if (
+                          event.key === 'Backspace' &&
+                          !customTermInput &&
+                          customTerms.length > 0
+                        ) {
+                          setHasDetected(false)
+                          setDetectError(null)
+                          setCustomTerms((current) => current.slice(0, -1))
+                        }
+                      }}
+                      onPaste={(event) => {
+                        const pasted = event.clipboardData.getData('text')
+                        if (/[\r\n]/.test(pasted)) {
+                          event.preventDefault()
+                          commitCustomTerms(pasted.split(/\r?\n/))
+                        }
+                      }}
+                      placeholder="Type a term and press Enter"
+                      className="min-w-[140px] flex-1 bg-transparent px-1 py-0.5 text-xs text-foreground placeholder:text-muted focus:outline-none"
+                    />
                   </div>
-                  <CanvasPositionControls
-                    idPrefix="redact-box"
-                    targetLabel="redaction box"
-                    page={selectedBox.page + 1}
-                    pageCount={Math.max(pageCount, selectedBox.page + 1)}
-                    onChangePage={(nextPage) =>
-                      updateBox(selectedBox, { page: nextPage - 1 }, 'Moved redaction box')
-                    }
-                    x={selectedBox.x0 * 100}
-                    y={selectedBox.y0 * 100}
-                    width={(selectedBox.x1 - selectedBox.x0) * 100}
-                    height={(selectedBox.y1 - selectedBox.y0) * 100}
-                    onChangeX={(pct) => {
-                      const next = moveNormalizedRect(
-                        selectedBox,
-                        pct / 100 - selectedBox.x0,
-                        0,
-                      )
-                      updateBox(selectedBox, next, 'Moved redaction box', `move:${selectedBox.id}`)
+                )}
+              </FormField>
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                <label className="flex min-h-6 cursor-pointer items-center gap-1.5 text-xs text-muted">
+                  <input
+                    type="checkbox"
+                    checked={wholeWord}
+                    onChange={(event) => {
+                      setHasDetected(false)
+                      setDetectError(null)
+                      setWholeWord(event.target.checked)
                     }}
-                    onChangeY={(pct) => {
-                      const next = moveNormalizedRect(
-                        selectedBox,
-                        0,
-                        pct / 100 - selectedBox.y0,
-                      )
-                      updateBox(selectedBox, next, 'Moved redaction box', `move:${selectedBox.id}`)
-                    }}
-                    onChangeWidth={(pct) => {
-                      const next = clampNormalizedRect(
-                        { ...selectedBox, x1: selectedBox.x0 + pct / 100 },
-                        MIN_RECT_SIZE,
-                      )
-                      updateBox(selectedBox, next, 'Resized redaction box', `resize:${selectedBox.id}`)
-                    }}
-                    onChangeHeight={(pct) => {
-                      const next = clampNormalizedRect(
-                        { ...selectedBox, y1: selectedBox.y0 + pct / 100 },
-                        MIN_RECT_SIZE,
-                      )
-                      updateBox(selectedBox, next, 'Resized redaction box', `resize:${selectedBox.id}`)
-                    }}
-                    onNudge={(dx, dy) => handleMoveBox(selectedBox, dx / 100, dy / 100)}
+                    className="h-4 w-4 accent-[var(--accent-signal)]"
                   />
-                  <p className="mt-2 text-[11px] leading-relaxed text-muted">
-                    Focus a box to move with Arrow keys (Shift for 5%), resize with Alt+Arrows, or remove with Delete.
+                  Whole word
+                </label>
+                <label className="flex min-h-6 cursor-pointer items-center gap-1.5 text-xs text-muted">
+                  <input
+                    type="checkbox"
+                    checked={caseSensitive}
+                    onChange={(event) => {
+                      setHasDetected(false)
+                      setDetectError(null)
+                      setCaseSensitive(event.target.checked)
+                    }}
+                    className="h-4 w-4 accent-[var(--accent-signal)]"
+                  />
+                  Case sensitive
+                </label>
+                <label className="flex min-h-6 cursor-pointer items-center gap-1.5 text-xs text-muted">
+                  <input
+                    type="checkbox"
+                    checked={useRegex}
+                    onChange={(event) => {
+                      setHasDetected(false)
+                      setDetectError(null)
+                      setUseRegex(event.target.checked)
+                    }}
+                    className="h-4 w-4 accent-[var(--accent-signal)]"
+                  />
+                  Use regex
+                </label>
+              </div>
+              {useRegex && (
+                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                  RE2 syntax: \d, \w and \b match ASCII only, $ matches at the very end of
+                  text, and lookarounds/backreferences are rejected.
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={() => void detect()}
+                disabled={detecting || !hasDetectCriteria}
+                className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground disabled:opacity-50"
+              >
+                {detecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanSearch className="h-3.5 w-3.5" />}
+                {detecting ? 'Scanning…' : 'Scan for sensitive info'}
+              </button>
+              {detectError && <p className="mt-2 text-[11px] text-danger">{detectError}</p>}
+              {hasDetected && !detecting && matches.length === 0 && !timedOut && (
+                <p
+                  role="status"
+                  className="mt-2 rounded-lg border border-border bg-background px-2.5 py-2 text-[11px] leading-relaxed text-muted"
+                >
+                  No sensitive information found for the selected categories. Draw boxes
+                  manually or enable more categories.
+                </p>
+              )}
+              {timedOut && (
+                <p className="mt-2 text-[11px] text-warning">Scan stopped early; showing partial results.</p>
+              )}
+              {truncated && !timedOut && (
+                <p className="mt-2 text-[11px] text-warning">Only the first 500 matches are shown.</p>
+              )}
+              {scannedPages.length > 0 && (
+                <div className="mt-2 rounded-lg border border-warning/40 bg-warning-subtle px-2.5 py-2 text-[11px] text-warning">
+                  <p className="flex items-start gap-1.5">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      Pages {scannedPages.map((page) => page + 1).join(', ')} are scanned — draw
+                      boxes manually or run OCR first.
+                    </span>
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleOcrHandoff()}
+                    className="mt-1.5 inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2 text-[11px] font-semibold text-accent-foreground"
+                  >
+                    <Eye className="h-3 w-3" /> Run OCR first
+                  </button>
                 </div>
               )}
+            </div>
 
+            {matches.length > 0 && (
               <div className="rounded-xl border border-border bg-surface p-3">
-                <p className="mb-2 text-[13px] font-semibold">Auto-detect sensitive info</p>
-                <div className="grid grid-cols-2 gap-2">
-                  {PII_CATEGORIES.map(([id, label]) => (
-                    <label key={id} className="flex min-h-6 cursor-pointer items-center gap-2 text-xs text-muted">
+                <div className="mb-2 flex items-center justify-between">
+                  <p className="text-[13px] font-semibold">Detected matches</p>
+                  <span className="font-mono text-[10px] text-muted">{matches.length}</span>
+                </div>
+                <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
+                  {matches.map((match) => (
+                    <label
+                      key={match.id}
+                      className="flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-background px-2 py-1.5"
+                    >
                       <input
                         type="checkbox"
-                        checked={categories.includes(id)}
-                        onChange={(event) => {
-                          setHasDetected(false)
-                          setCategories((current) =>
-                            event.target.checked
-                              ? [...current, id]
-                              : current.filter((item) => item !== id),
-                          )
-                        }}
-                        className="h-4 w-4 accent-[var(--accent-signal)]"
+                        checked={matchIds.has(match.id)}
+                        onChange={() => toggleMatch(match)}
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--accent-signal)]"
                       />
-                      {label}
+                      <span className="min-w-0">
+                        <span className="block truncate font-mono text-[10px] uppercase text-muted">
+                          {match.category} · page {match.page + 1}
+                        </span>
+                        <span className="block truncate text-[11px] text-foreground">{match.preview}</span>
+                      </span>
                     </label>
                   ))}
                 </div>
-                <FormField
-                  label="Custom terms"
-                  className="mt-2.5 flex min-w-0 flex-col gap-1 border-t border-border pt-2.5"
-                  labelClassName="text-[11px] font-semibold text-muted"
-                >
-                  {(fieldProps) => (
-                    <div className="flex min-h-9 flex-wrap items-center gap-1 rounded-lg border border-input-border bg-background p-1.5 focus-within:border-accent">
-                      {customTerms.map((term) => (
-                        <span
-                          key={term}
-                          className={`inline-flex max-w-full items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 text-[11px] text-foreground ${
-                            useRegex ? 'font-mono' : ''
-                          }`}
-                        >
-                          <span className="break-all">{term}</span>
-                          <button
-                            type="button"
-                            aria-label={`Remove ${term}`}
-                            onClick={() => removeCustomTerm(term)}
-                            className="inline-flex min-h-6 min-w-6 shrink-0 cursor-pointer items-center justify-center rounded text-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                          >
-                            <X className="h-3 w-3" aria-hidden="true" />
-                          </button>
-                        </span>
-                      ))}
-                      <input
-                        {...fieldProps}
-                        type="text"
-                        value={customTermInput}
-                        onChange={(event) => {
-                          setHasDetected(false)
-                          setCustomTermInput(event.target.value)
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
-                            event.preventDefault()
-                            if (customTermInput.trim()) {
-                              commitCustomTerms([customTermInput])
-                              setCustomTermInput('')
-                            }
-                          } else if (
-                            event.key === 'Backspace' &&
-                            !customTermInput &&
-                            customTerms.length > 0
-                          ) {
-                            setHasDetected(false)
-                            setDetectError(null)
-                            setCustomTerms((current) => current.slice(0, -1))
-                          }
-                        }}
-                        onPaste={(event) => {
-                          const pasted = event.clipboardData.getData('text')
-                          if (/[\r\n]/.test(pasted)) {
-                            event.preventDefault()
-                            commitCustomTerms(pasted.split(/\r?\n/))
-                          }
-                        }}
-                        placeholder="Type a term and press Enter"
-                        className="min-w-[140px] flex-1 bg-transparent px-1 py-0.5 text-xs text-foreground placeholder:text-muted focus:outline-none"
-                      />
-                    </div>
-                  )}
-                </FormField>
-                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                  <label className="flex min-h-6 cursor-pointer items-center gap-1.5 text-xs text-muted">
-                    <input
-                      type="checkbox"
-                      checked={wholeWord}
-                      onChange={(event) => {
-                        setHasDetected(false)
-                        setDetectError(null)
-                        setWholeWord(event.target.checked)
-                      }}
-                      className="h-4 w-4 accent-[var(--accent-signal)]"
-                    />
-                    Whole word
-                  </label>
-                  <label className="flex min-h-6 cursor-pointer items-center gap-1.5 text-xs text-muted">
-                    <input
-                      type="checkbox"
-                      checked={caseSensitive}
-                      onChange={(event) => {
-                        setHasDetected(false)
-                        setDetectError(null)
-                        setCaseSensitive(event.target.checked)
-                      }}
-                      className="h-4 w-4 accent-[var(--accent-signal)]"
-                    />
-                    Case sensitive
-                  </label>
-                  <label className="flex min-h-6 cursor-pointer items-center gap-1.5 text-xs text-muted">
-                    <input
-                      type="checkbox"
-                      checked={useRegex}
-                      onChange={(event) => {
-                        setHasDetected(false)
-                        setDetectError(null)
-                        setUseRegex(event.target.checked)
-                      }}
-                      className="h-4 w-4 accent-[var(--accent-signal)]"
-                    />
-                    Use regex
-                  </label>
-                </div>
-                {useRegex && (
-                  <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-                    RE2 syntax: \d, \w and \b match ASCII only, $ matches at the very end of
-                    text, and lookarounds/backreferences are rejected.
-                  </p>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void detect()}
-                  disabled={detecting || !hasDetectCriteria}
-                  className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-foreground disabled:opacity-50"
-                >
-                  {detecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanSearch className="h-3.5 w-3.5" />}
-                  {detecting ? 'Scanning…' : 'Scan for sensitive info'}
-                </button>
-                {detectError && <p className="mt-2 text-[11px] text-danger">{detectError}</p>}
-                {hasDetected && !detecting && matches.length === 0 && !timedOut && (
-                  <p
-                    role="status"
-                    className="mt-2 rounded-lg border border-border bg-background px-2.5 py-2 text-[11px] leading-relaxed text-muted"
+              </div>
+            )}
+
+            <div className="rounded-xl border border-border bg-surface p-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[13px] font-semibold">Redaction options</p>
+                <div className="flex gap-1">
+                  <button
+                    type="button"
+                    onClick={() => dispatch({ type: 'undo' })}
+                    disabled={!boxes.past.length}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border disabled:opacity-40"
+                    aria-label="Undo"
                   >
-                    No sensitive information found for the selected categories. Draw boxes
-                    manually or enable more categories.
-                  </p>
-                )}
-                {timedOut && (
-                  <p className="mt-2 text-[11px] text-warning">Scan stopped early; showing partial results.</p>
-                )}
-                {truncated && !timedOut && (
-                  <p className="mt-2 text-[11px] text-warning">Only the first 500 matches are shown.</p>
-                )}
-                {scannedPages.length > 0 && (
-                  <div className="mt-2 rounded-lg border border-warning/40 bg-warning-subtle px-2.5 py-2 text-[11px] text-warning">
-                    <p className="flex items-start gap-1.5">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      <span>
-                        Pages {scannedPages.map((page) => page + 1).join(', ')} are scanned — draw
-                        boxes manually or run OCR first.
-                      </span>
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => void handleOcrHandoff()}
-                      className="mt-1.5 inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2 text-[11px] font-semibold text-accent-foreground"
-                    >
-                      <Eye className="h-3 w-3" /> Run OCR first
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {matches.length > 0 && (
-                <div className="rounded-xl border border-border bg-surface p-3">
-                  <div className="mb-2 flex items-center justify-between">
-                    <p className="text-[13px] font-semibold">Detected matches</p>
-                    <span className="font-mono text-[10px] text-muted">{matches.length}</span>
-                  </div>
-                  <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
-                    {matches.map((match) => (
-                      <label
-                        key={match.id}
-                        className="flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-background px-2 py-1.5"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={matchIds.has(match.id)}
-                          onChange={() => toggleMatch(match)}
-                          className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--accent-signal)]"
-                        />
-                        <span className="min-w-0">
-                          <span className="block truncate font-mono text-[10px] uppercase text-muted">
-                            {match.category} · page {match.page + 1}
-                          </span>
-                          <span className="block truncate text-[11px] text-foreground">{match.preview}</span>
-                        </span>
-                      </label>
-                    ))}
-                  </div>
+                    <Undo2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => dispatch({ type: 'redo' })}
+                    disabled={!boxes.future.length}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border disabled:opacity-40"
+                    aria-label="Redo"
+                  >
+                    <Redo2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => dispatch({ type: 'clear' })}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border text-danger"
+                    aria-label="Clear all"
+                  >
+                    <Eraser className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-              )}
-
-              <div className="rounded-xl border border-border bg-surface p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-[13px] font-semibold">Redaction options</p>
-                  <div className="flex gap-1">
-                    <button
-                      type="button"
-                      onClick={() => dispatch({ type: 'undo' })}
-                      disabled={!boxes.past.length}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border disabled:opacity-40"
-                      aria-label="Undo"
-                    >
-                      <Undo2 className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => dispatch({ type: 'redo' })}
-                      disabled={!boxes.future.length}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border disabled:opacity-40"
-                      aria-label="Redo"
-                    >
-                      <Redo2 className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => dispatch({ type: 'clear' })}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border text-danger"
-                      aria-label="Clear all"
-                    >
-                      <Eraser className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-                <label className="mt-2 flex min-h-6 cursor-pointer items-center justify-between gap-2 text-xs text-muted">
-                  <span>Strip metadata &amp; thumbnails</span>
-                  <input
-                    type="checkbox"
-                    checked={stripMetadata}
-                    onChange={(event) => setStripMetadata(event.target.checked)}
-                    className="h-4 w-4 accent-[var(--accent-signal)]"
-                  />
-                </label>
-                <label className="mt-2 flex items-center justify-between gap-2 text-xs text-muted">
-                  <span>Fill color</span>
-                  <input
-                    type="color"
-                    value={fillColor}
-                    onChange={(event) => setFillColor(event.target.value)}
-                    className="h-7 w-10 rounded border border-input-border bg-background"
-                  />
-                </label>
-                <button
-                  type="button"
-                  onClick={() => void handleApply()}
-                  disabled={!boxes.present.length || job.isSubmitting}
-                  className="mt-3 inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-sm font-semibold text-accent-foreground disabled:opacity-50"
-                >
-                  <Check className="h-4 w-4" />
-                  Apply Redaction &amp; Download
-                </button>
-                <p className="mt-1.5 text-center text-[10px] text-muted">
-                  {boxes.present.length}/500 boxes · irreversible
-                </p>
               </div>
-            </aside>
-
-            <section className="min-w-0 rounded-xl border border-card-border bg-surface p-2 shadow-sm sm:p-3">
+              <label className="mt-2 flex min-h-6 cursor-pointer items-center justify-between gap-2 text-xs text-muted">
+                <span>Strip metadata &amp; thumbnails</span>
+                <input
+                  type="checkbox"
+                  checked={stripMetadata}
+                  onChange={(event) => setStripMetadata(event.target.checked)}
+                  className="h-4 w-4 accent-[var(--accent-signal)]"
+                />
+              </label>
+              <label className="mt-2 flex items-center justify-between gap-2 text-xs text-muted">
+                <span>Fill color</span>
+                <input
+                  type="color"
+                  value={fillColor}
+                  onChange={(event) => setFillColor(event.target.value)}
+                  className="h-7 w-10 rounded border border-input-border bg-background"
+                />
+              </label>
+            </div>
+          </>
+        }
+        preview={{
+          title: 'Document preview',
+          aside: `${boxes.present.length} box${boxes.present.length === 1 ? '' : 'es'}`,
+          children: (
+            <>
               <PdfCanvasViewer
                 file={file!}
                 mode={mode}
@@ -1260,9 +1447,9 @@ export default function RedactPage() {
               <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
                 {liveStatus}
               </div>
-            </section>
-          </div>
-        }
+            </>
+          ),
+        }}
       />
 
       {job.isDone && job.downloadUrl && (

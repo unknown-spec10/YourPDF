@@ -7,7 +7,7 @@ import { marked } from 'marked'
 
 import ErrorBoundary from '@/components/ErrorBoundary'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell, { PreviewAction, ToolShellResetButton } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
@@ -698,16 +698,14 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
             {formatBytes(contentBytes)} / {MAX_CONTENT_MB} MB
           </span>
           {(content.length > 0 || fileName !== defaultFileName) && (
-            <button
-              type="button"
-              onClick={handleReset}
+            <ToolShellResetButton
               aria-label="Clear editor"
               title="Clear editor"
               className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-foreground"
             >
               <X className="h-3 w-3" aria-hidden="true" />
               <span>Clear</span>
-            </button>
+            </ToolShellResetButton>
           )}
         </div>
       </div>
@@ -864,6 +862,10 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         onFileAccepted={(file) => void loadFile(file)}
         onReset={handleReset}
         onRetry={job.reset}
+        hasUnsavedChanges={
+          !job.isDone &&
+          (content.trim().length > 0 || url.trim().length > 0 || fileName !== defaultFileName)
+        }
         job={job}
         onSubmit={handleSubmit}
         submitLabel="Export PDF"

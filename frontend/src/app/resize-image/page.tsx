@@ -279,7 +279,7 @@ export default function ResizeImagePage() {
       accept={IMAGE_ACCEPT}
       dropzoneText="Drop your image here to resize"
       dropzoneHint="Enter at least one dimension in pixels, or pick a scale percentage."
-      replaceAccept=".jpg,.jpeg,.png,.webp"
+      replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif"
       file={file}
       onFileAccepted={handleFileAccepted}
       supportsBatch

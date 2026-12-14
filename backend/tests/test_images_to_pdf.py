@@ -195,7 +195,7 @@ def test_images_to_pdf_rejects_invalid_layout_choices(client, field, value, expe
     assert expected_text in response.json()["detail"]
 
 
-@pytest.mark.parametrize("filename", ["photo.heic", "vector.svg", "doc.pdf"])
+@pytest.mark.parametrize("filename", ["photo.psd", "vector.svg", "doc.pdf"])
 def test_images_to_pdf_rejects_unsupported_extensions(client, filename):
     files = [("files", (filename, b"dummy bytes", "application/octet-stream"))]
     response = client.post("/api/v1/images-to-pdf", files=files)

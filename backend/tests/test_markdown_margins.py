@@ -46,8 +46,8 @@ def test_standard_running_head_and_numbered_footer_are_stripped():
             index,
             [
                 ("Quarterly Report", 50, 10, 300, 20),
-                ("Page %d of 5" % (index + 1), 50, 760, 200, 770),
-                ("Body %d" % index, 50, 300, 500, 320),
+                (f"Page {index + 1} of 5", 50, 760, 200, 770),
+                (f"Body {index}", 50, 300, 500, 320),
             ],
         )
         for index in range(5)

@@ -537,15 +537,15 @@ def test_render_to_pdf_url_fetches_html_and_css_and_rewrites_relative_urls(tmp_p
             return (302, {"location": "https://docs.example.com/guide/page.html"}, b"")
         if parsed.path == "/guide/page.html":
             body = (
-                "<!doctype html><html><head>"
-                '<link rel="stylesheet" href="/assets/print.css">'
-                "</head><body>"
-                "<h1>Fetched Guide</h1>"
-                '<script>alert("xss")</script>'
-                '<a href="next.html">Next</a>'
-                '<img src="/img/logo.png" alt="Logo">'
-                "</body></html>"
-            ).encode("utf-8")
+                b"<!doctype html><html><head>"
+                b'<link rel="stylesheet" href="/assets/print.css">'
+                b"</head><body>"
+                b"<h1>Fetched Guide</h1>"
+                b'<script>alert("xss")</script>'
+                b'<a href="next.html">Next</a>'
+                b'<img src="/img/logo.png" alt="Logo">'
+                b"</body></html>"
+            )
             return (200, {"content-type": "text/html; charset=utf-8"}, body)
         if parsed.path == "/assets/print.css":
             return (200, {"content-type": "text/css"}, b"h1 { color: #112233; }")
@@ -756,13 +756,13 @@ def test_concurrent_stylesheet_fetching_preserves_dom_order_and_skips_failures(m
 
     fetcher = SafeUrlFetcher(allow_remote=False, resolver=resolve)
     html_body = (
-        "<!doctype html><html><head>"
-        '<link rel="stylesheet" href="/s1.css">'
-        '<link rel="stylesheet" href="/bad.css">'
-        '<link rel="stylesheet" href="/s2.css">'
-        '<link rel="stylesheet" href="/s3.css">'
-        "</head><body><h1>Order</h1></body></html>"
-    ).encode("utf-8")
+        b"<!doctype html><html><head>"
+        b'<link rel="stylesheet" href="/s1.css">'
+        b'<link rel="stylesheet" href="/bad.css">'
+        b'<link rel="stylesheet" href="/s2.css">'
+        b'<link rel="stylesheet" href="/s3.css">'
+        b"</head><body><h1>Order</h1></body></html>"
+    )
 
     # Deliberately invert sleep times so s3 finishes before s2 and s2 before s1.
     delays = {"/s1.css": 0.08, "/bad.css": 0.02, "/s2.css": 0.04, "/s3.css": 0.005}

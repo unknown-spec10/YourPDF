@@ -11,7 +11,7 @@ def _svg_bytes(width: int = 120, height: int = 60) -> bytes:
         f'<rect width="{width}" height="{height}" fill="red"/>'
         '<circle cx="30" cy="30" r="20" fill="blue"/>'
         "</svg>"
-    ).encode("utf-8")
+    ).encode()
 
 
 def _svg_file(name: str = "vector.svg", width: int = 120, height: int = 60):

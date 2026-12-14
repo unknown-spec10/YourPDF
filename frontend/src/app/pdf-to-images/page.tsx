@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Image as ImageIcon } from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
 import ImageConversionSettings, {
@@ -11,7 +11,8 @@ import ImageConversionSettings, {
 import ImageResultGallery from '@/components/tool/ImageResultGallery'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
-import { BATCH_CONCURRENCY, MAX_RENDER_PAGES } from '@/lib/limits'
+import { BATCH_CONCURRENCY, MAX_RENDER_PAGES, MAX_SOURCE_PAGES } from '@/lib/limits'
+import { parsePageSpec } from '@/lib/pageRanges'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
@@ -55,23 +56,43 @@ export default function PdfToImagesPage() {
 
   const job = useFileJob<PdfToImagesArgs>(pdfToImagesSubmitter)
 
+  const effectivePages = pages.trim() || 'all'
+  const parsedPages = useMemo(
+    () =>
+      parsePageSpec(effectivePages, countingPages ? null : pageCount, {
+        allowOpenStart: true,
+      }),
+    [effectivePages, countingPages, pageCount],
+  )
+
+  const overRenderBudget =
+    mode === 'pages' && parsedPages.valid && parsedPages.pages.length > MAX_RENDER_PAGES
+  const overSourceBudget =
+    mode === 'extract' && parsedPages.valid && parsedPages.pages.length > MAX_SOURCE_PAGES
+
+  const pagesError = !parsedPages.valid
+    ? parsedPages.error
+    : overRenderBudget
+      ? effectivePages.toLowerCase() === 'all' && pageCount !== null
+        ? `This PDF has ${pageCount} pages. Pick a range of ${MAX_RENDER_PAGES} or fewer.`
+        : `Selected ${parsedPages.pages.length} pages. Pick a range of ${MAX_RENDER_PAGES} or fewer.`
+      : overSourceBudget
+        ? effectivePages.toLowerCase() === 'all' && pageCount !== null
+          ? `This PDF has ${pageCount} pages. Pick a range of ${MAX_SOURCE_PAGES} or fewer.`
+          : `Selected ${parsedPages.pages.length} pages. Pick a range of ${MAX_SOURCE_PAGES} or fewer.`
+        : null
+
   const handleSubmit = async () => {
-    if (!file) return
+    if (!file || pagesError) return
     await job.submit({
       file,
       mode,
       format,
       dpi,
       quality,
-      pages: pages.trim() || 'all',
+      pages: effectivePages,
     })
   }
-
-  const overBudget =
-    mode === 'pages' &&
-    pages.trim().toLowerCase() === 'all' &&
-    pageCount !== null &&
-    pageCount > MAX_RENDER_PAGES
 
   const handleReset = () => {
     setFile(null)
@@ -121,7 +142,7 @@ export default function PdfToImagesPage() {
       fileMeta={fileMeta}
       job={job}
       onSubmit={handleSubmit}
-      submitDisabled={overBudget}
+      submitDisabled={Boolean(pagesError) || countingPages}
       submitLabel={mode === 'extract' ? 'Extract Images' : 'Convert to Images'}
       dropzoneHint="Convert full pages or extract embedded photos and diagrams, with an in-browser thumbnail gallery."
       busyMessage={
@@ -159,7 +180,8 @@ export default function PdfToImagesPage() {
           onPagesChange={setPages}
           pageCount={pageCount}
           countingPages={countingPages}
-          overBudget={overBudget}
+          overBudget={overRenderBudget}
+          pagesError={pagesError}
         />
       }
       preview={{

@@ -94,4 +94,25 @@ describe('parsePageSpec', () => {
     expect(openOutOfRange.valid).toBe(false)
     expect(openOutOfRange.error).toMatch(/out of range/)
   })
+
+  it('validates syntax only without upper-bound checks when total is null', () => {
+    expect(parsePageSpec('all', null)).toEqual({ pages: [], valid: true, error: null })
+    expect(parsePageSpec('1-3, 5, 10-', null)).toEqual({ pages: [], valid: true, error: null })
+    expect(parsePageSpec('1-999999999', null)).toEqual({ pages: [], valid: true, error: null })
+
+    expect(parsePageSpec('-3', null).valid).toBe(false)
+    expect(parsePageSpec('-3', null, { allowOpenStart: true })).toEqual({
+      pages: [],
+      valid: true,
+      error: null,
+    })
+
+    expect(parsePageSpec('1--3', null).valid).toBe(false)
+    expect(parsePageSpec('abc', null).valid).toBe(false)
+    expect(parsePageSpec('5-2', null).valid).toBe(false)
+    expect(parsePageSpec('0', null).valid).toBe(false)
+    expect(parsePageSpec('0-', null).valid).toBe(false)
+    expect(parsePageSpec(', ', null).valid).toBe(false)
+    expect(parsePageSpec('', null).valid).toBe(false)
+  })
 })

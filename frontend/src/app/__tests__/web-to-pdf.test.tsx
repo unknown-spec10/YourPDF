@@ -314,6 +314,41 @@ describe('Markdown/HTML to PDF workspace', () => {
     expect(screen.getByTestId('preview-page-number')).toHaveTextContent('Page 1 of 1')
   })
 
+  it('updates Markdown live preview CSS and metadata immediately when switching style presets', () => {
+    render(<WebToPdfWorkspace mode="markdown" />)
+
+    fireEvent.change(screen.getByLabelText('Markdown source'), {
+      target: { value: '# Architecture Review\n\nParagraph one.\n\nParagraph two.\n\n> Quote' },
+    })
+
+    const sheet = screen.getByTestId('preview-paper-sheet')
+    expect(sheet).toHaveAttribute('data-preset', 'github')
+    expect(screen.getByTestId('preview-meta')).toHaveTextContent(
+      'A4 · Portrait · 20 mm margins · GitHub · Safe preview',
+    )
+    expect(previewDocument()).toContain('border-bottom: 1px solid #d0d7de')
+
+    fireEvent.change(screen.getByLabelText('Style preset'), { target: { value: 'minimal' } })
+    expect(sheet).toHaveAttribute('data-preset', 'minimal')
+    expect(screen.getByTestId('preview-meta')).toHaveTextContent(
+      'A4 · Portrait · 20 mm margins · Minimal · Safe preview',
+    )
+    expect(previewDocument()).toContain('background: #f7f7f7')
+    expect(previewDocument()).not.toContain('border-bottom: 1px solid #d0d7de')
+
+    fireEvent.change(screen.getByLabelText('Style preset'), { target: { value: 'academic' } })
+    expect(sheet).toHaveAttribute('data-preset', 'academic')
+    expect(screen.getByTestId('preview-meta')).toHaveTextContent(
+      'A4 · Portrait · 20 mm margins · Academic · Safe preview',
+    )
+    const academicDoc = previewDocument()
+    expect(academicDoc).toContain('"Noto Serif"')
+    expect(academicDoc).toContain('text-indent: 1.5em')
+    expect(academicDoc).toContain('font-style: italic')
+    expect(screen.getByTitle('Live preview')).toHaveAttribute('sandbox', '')
+    expect(academicDoc).toContain('Content-Security-Policy')
+  })
+
   it('guards Clear and beforeunload in Markdown mode when non-empty and clears guard after export', async () => {
     render(<WebToPdfWorkspace mode="markdown" />)
 

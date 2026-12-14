@@ -7,6 +7,7 @@ import {
   createCenteredNormalizedRect,
   moveNormalizedRect,
   resizeNormalizedRect,
+  resizeNormalizedRectCorner,
   useCanvasKeyboardMovement,
   useCanvasLiveAnnouncement,
 } from '../CanvasPositionControls'
@@ -89,6 +90,49 @@ describe('CanvasPositionControls utilities', () => {
   it('resizes normalized rects with minimum dimension clamping', () => {
     const shrunk = resizeNormalizedRect({ x0: 0.2, y0: 0.2, x1: 0.21, y1: 0.21 }, -0.1, -0.1)
     expect(shrunk).toEqual({ x0: 0.2, y0: 0.2, x1: 0.204, y1: 0.204 })
+  })
+
+  it('resizes any of the four corners while anchoring opposite edges and clamping to [0, 1] and MIN_RECT_SIZE', () => {
+    const base = { x0: 0.2, y0: 0.3, x1: 0.6, y1: 0.7 }
+
+    expect(resizeNormalizedRectCorner(base, 'nw', -0.05, 0.05)).toEqual({
+      x0: 0.15,
+      y0: 0.35,
+      x1: 0.6,
+      y1: 0.7,
+    })
+    expect(resizeNormalizedRectCorner(base, 'ne', 0.1, -0.1)).toEqual({
+      x0: 0.2,
+      y0: 0.2,
+      x1: 0.7,
+      y1: 0.7,
+    })
+    expect(resizeNormalizedRectCorner(base, 'sw', 0.05, 0.1)).toEqual({
+      x0: 0.25,
+      y0: 0.3,
+      x1: 0.6,
+      y1: 0.8,
+    })
+    expect(resizeNormalizedRectCorner(base, 'se', -0.1, -0.05)).toEqual({
+      x0: 0.2,
+      y0: 0.3,
+      x1: 0.5,
+      y1: 0.65,
+    })
+
+    // Clamping past page bounds and past opposite edge (MIN_RECT_SIZE)
+    expect(resizeNormalizedRectCorner(base, 'nw', -0.5, 0.9)).toEqual({
+      x0: 0,
+      y0: 0.7 - MIN_RECT_SIZE,
+      x1: 0.6,
+      y1: 0.7,
+    })
+    expect(resizeNormalizedRectCorner(base, 'se', 0.9, -0.9)).toEqual({
+      x0: 0.2,
+      y0: 0.3,
+      x1: 1,
+      y1: 0.3 + MIN_RECT_SIZE,
+    })
   })
 
   it('creates centered rects clamped within page bounds', () => {

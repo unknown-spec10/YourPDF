@@ -707,3 +707,344 @@ def test_detect_skew_benchmark_runs_and_reports():
     assert result["baseline_median_ms"] > 0
     assert result["new_median_ms"] > 0
     assert result["new_per_page_ms"] > 0
+
+
+def test_enhance_scan_never_calls_page_is_scanned_when_only_scanned_pages_false(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "mixed.pdf"
+    output = tmp_path / "enhanced.pdf"
+    source.write_bytes(_pdf_with_digital_and_scan())
+
+    def fail_if_called(page):
+        raise AssertionError("page_is_scanned must not be called when only_scanned_pages=False")
+
+    monkeypatch.setattr(engine, "page_is_scanned", fail_if_called)
+
+    metrics = engine.enhance_scan_path(
+        str(source),
+        str(output),
+        options=EnhanceOptions(only_scanned_pages=False, dpi=150),
+    )
+    assert metrics["pages_processed"] == 2
+    assert metrics["pages_skipped_digital"] == 0
+
+
+def test_enhance_scan_skips_page_is_scanned_on_image_free_vector_and_blank_pages(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "vector_and_blank.pdf"
+    output = tmp_path / "enhanced.pdf"
+    doc = pymupdf.open()
+    try:
+        # Page 0: blank page (no text, no images)
+        doc.new_page(width=595, height=842)
+        # Page 1: vector-only drawing page (no text, no images)
+        vec = doc.new_page(width=595, height=842)
+        vec.draw_rect(pymupdf.Rect(72, 72, 300, 300), color=(0, 0, 0), width=2)
+        source.write_bytes(doc.tobytes())
+    finally:
+        doc.close()
+
+    def fail_if_called(page):
+        raise AssertionError("page_is_scanned must not be called on image-free pages")
+
+    monkeypatch.setattr(engine, "page_is_scanned", fail_if_called)
+
+    metrics = engine.enhance_scan_path(
+        str(source),
+        str(output),
+        options=EnhanceOptions(only_scanned_pages=True),
+    )
+    assert metrics["pages_processed"] == 0
+    assert metrics["pages_skipped_digital"] == 2
+    assert output.read_bytes() == source.read_bytes()
+
+
+def test_enhance_scan_skips_texttrace_on_digital_page_with_embedded_image(tmp_path, monkeypatch):
+    source = tmp_path / "digital_with_image.pdf"
+    output = tmp_path / "enhanced.pdf"
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 100), "Digital report with embedded figure", fontsize=16)
+        page.insert_image(pymupdf.Rect(72, 150, 250, 320), stream=_raster_text("FIGURE"))
+        source.write_bytes(doc.tobytes())
+    finally:
+        doc.close()
+
+    def fail_texttrace(*args, **kwargs):
+        raise AssertionError("get_texttrace must not be called on a digital page with images")
+
+    monkeypatch.setattr(pymupdf.Page, "get_texttrace", fail_texttrace)
+
+    metrics = engine.enhance_scan_path(
+        str(source),
+        str(output),
+        options=EnhanceOptions(only_scanned_pages=True),
+    )
+    assert metrics["pages_processed"] == 0
+    assert metrics["pages_skipped_digital"] == 1
+    assert output.read_bytes() == source.read_bytes()
+
+
+def _legacy_render_gray(page: pymupdf.Page, dpi: int) -> tuple[np.ndarray, np.ndarray]:
+    """Baseline RGB render + cv2.cvtColor kept in tests for before/after benchmarking."""
+    pix = page.get_pixmap(dpi=dpi, alpha=False)
+    array = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+    if array.shape[2] == 4:
+        array = array[:, :, :3]
+    rgb = np.ascontiguousarray(array[:, :, :3])
+    gray = engine.cv2.cvtColor(rgb, engine.cv2.COLOR_RGB2GRAY)
+    return rgb, gray
+
+
+def _legacy_normalize_illumination(gray: np.ndarray) -> np.ndarray:
+    """Baseline float32 division + np.percentile stretch kept for parity and benchmarking."""
+    height, width = gray.shape
+    scale = min(1.0, 640.0 / max(height, width))
+    small_w = max(1, int(round(width * scale)))
+    small_h = max(1, int(round(height * scale)))
+    small = engine.cv2.resize(gray, (small_w, small_h), interpolation=engine.cv2.INTER_AREA)
+
+    kernel_size = max(9, int(min(small_w, small_h) * 0.025))
+    if kernel_size % 2 == 0:
+        kernel_size += 1
+    kernel = engine.cv2.getStructuringElement(engine.cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
+    background_small = engine.cv2.morphologyEx(small, engine.cv2.MORPH_CLOSE, kernel)
+    background_small = engine.cv2.GaussianBlur(
+        background_small, (0, 0), sigmaX=max(6.0, min(small_w, small_h) / 40.0)
+    )
+    background = engine.cv2.resize(
+        background_small, (width, height), interpolation=engine.cv2.INTER_LINEAR
+    )
+
+    normalized = engine.cv2.divide(
+        gray.astype(np.float32),
+        np.maximum(background.astype(np.float32), 1.0),
+        scale=255.0,
+    )
+    normalized = np.clip(normalized, 0, 255).astype(np.uint8)
+
+    low, high = np.percentile(normalized, [1, 99])
+    if high - low >= 40 and low < 220:
+        normalized = np.clip(
+            (normalized.astype(np.float32) - float(low)) * (255.0 / float(high - low)),
+            0,
+            255,
+        ).astype(np.uint8)
+    return normalized
+
+
+def _shadowed_text_gray(width: int = 1600, height: int = 2200) -> np.ndarray:
+    font = ImageFont.load_default(size=48)
+    image = Image.new("L", (width, height), 245)
+    draw = ImageDraw.Draw(image)
+    for row in range(12):
+        draw.text((120, 180 + row * 140), "Shadow removal parity sample", font=font, fill=20)
+    gray = np.asarray(image).astype(np.float32)
+    gradient = np.linspace(0.35, 1.0, width, dtype=np.float32)[None, :]
+    return np.clip(gray * gradient, 0, 255).astype(np.uint8)
+
+
+def test_render_gray_uses_csgray_without_cvtcolor(monkeypatch):
+    doc = pymupdf.open(stream=_scan_pdf(_raster_text("GRAY RENDER")), filetype="pdf")
+    try:
+        page = doc[0]
+        seen: dict[str, object] = {}
+        orig_get_pixmap = pymupdf.Page.get_pixmap
+
+        def spy_get_pixmap(self, *args, **kwargs):
+            seen.update(kwargs)
+            return orig_get_pixmap(self, *args, **kwargs)
+
+        def fail_cvtcolor(*args, **kwargs):
+            raise AssertionError("cv2.cvtColor must not be called when include_rgb=False")
+
+        monkeypatch.setattr(pymupdf.Page, "get_pixmap", spy_get_pixmap)
+        monkeypatch.setattr(engine.cv2, "cvtColor", fail_cvtcolor)
+
+        rgb, gray = engine._render_gray(page, 150)
+
+        assert rgb is None
+        assert seen["colorspace"] == pymupdf.csGRAY
+        assert seen["alpha"] is False
+        assert gray.ndim == 2
+        assert gray.dtype == np.uint8
+        assert gray.flags["C_CONTIGUOUS"]
+        assert gray.flags["OWNDATA"]
+    finally:
+        doc.close()
+
+
+def test_render_gray_include_rgb_returns_rgb_and_gray():
+    doc = pymupdf.open(stream=_scan_pdf(_raster_text("COLOR RENDER")), filetype="pdf")
+    try:
+        rgb, gray = engine._render_gray(doc[0], 150, include_rgb=True)
+        assert rgb is not None
+        assert rgb.ndim == 3
+        assert rgb.shape[2] == 3
+        assert gray.ndim == 2
+        assert gray.shape == rgb.shape[:2]
+    finally:
+        doc.close()
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_include_rgb"),
+    [
+        ("ocr_clean", False),
+        ("bw_print", False),
+        ("color_clean", True),
+    ],
+)
+def test_enhance_scan_path_requests_rgb_only_for_color_clean(
+    tmp_path, monkeypatch, mode, expected_include_rgb
+):
+    source = tmp_path / f"{mode}.pdf"
+    output = tmp_path / f"{mode}_out.pdf"
+    source.write_bytes(_scan_pdf(_raster_text("MODE FLAG")))
+
+    seen: list[bool] = []
+    orig_render_gray = engine._render_gray
+
+    def spy_render_gray(page, dpi, *, include_rgb=False):
+        seen.append(include_rgb)
+        return orig_render_gray(page, dpi, include_rgb=include_rgb)
+
+    monkeypatch.setattr(engine, "_render_gray", spy_render_gray)
+
+    metrics = engine.enhance_scan_path(
+        str(source), str(output), options=EnhanceOptions(mode=mode, dpi=150)
+    )
+    assert metrics["pages_processed"] == 1
+    assert seen == [expected_include_rgb]
+
+
+def test_enhance_array_supports_none_rgb_in_gray_modes():
+    gray = _shadowed_text_gray(600, 800)
+
+    clean, _, blank_clean = engine._enhance_array(
+        None, gray, EnhanceOptions(mode="ocr_clean", deskew=False), time.monotonic() + 10
+    )
+    assert blank_clean is False
+    assert clean.ndim == 2
+    assert clean.dtype == np.uint8
+
+    bw, _, blank_bw = engine._enhance_array(
+        None, gray, EnhanceOptions(mode="bw_print", deskew=False), time.monotonic() + 10
+    )
+    assert blank_bw is False
+    assert bw.ndim == 2
+    assert set(np.unique(bw)).issubset({0, 255})
+
+    blank_gray = np.full((300, 300), 250, dtype=np.uint8)
+    blank_out, angle, is_blank = engine._enhance_array(
+        None, blank_gray, EnhanceOptions(mode="ocr_clean"), time.monotonic() + 5
+    )
+    assert is_blank is True
+    assert angle == 0.0
+    assert blank_out.min() == 255
+
+    with pytest.raises(AssertionError):
+        engine._enhance_array(
+            None, gray, EnhanceOptions(mode="color_clean", deskew=False), time.monotonic() + 5
+        )
+    with pytest.raises(AssertionError):
+        engine._enhance_array(
+            None, blank_gray, EnhanceOptions(mode="color_clean"), time.monotonic() + 5
+        )
+
+
+def _shadowed_a4_gray() -> np.ndarray:
+    gray = _a4_text_gray(0.0).astype(np.float32)
+    gradient = np.linspace(0.35, 1.0, gray.shape[1], dtype=np.float32)[None, :]
+    return np.clip(gray * gradient, 0, 255).astype(np.uint8)
+
+
+def test_normalize_illumination_avoids_percentile_and_handles_edge_cases(monkeypatch):
+    def fail_percentile(*args, **kwargs):
+        raise AssertionError("np.percentile must not be called in _normalize_illumination")
+
+    monkeypatch.setattr(engine.np, "percentile", fail_percentile)
+
+    shadowed = _shadowed_text_gray()
+    normalized = engine._normalize_illumination(shadowed)
+    assert normalized.shape == shadowed.shape
+    assert normalized.dtype == np.uint8
+    assert normalized[:, -250:].mean() > 245
+
+    empty = np.empty((0, 0), dtype=np.uint8)
+    empty_out = engine._normalize_illumination(empty)
+    assert empty_out.shape == (0, 0)
+    assert empty_out.dtype == np.uint8
+
+    single_white = np.full((1, 1), 255, dtype=np.uint8)
+    assert engine._normalize_illumination(single_white)[0, 0] == 255
+
+    # Low-contrast scanner grain must not be stretched (high - low < 40 and low >= 220).
+    rng = np.random.default_rng(42)
+    grain = np.clip(245 + rng.normal(0, 2.0, (400, 400)), 230, 255).astype(np.uint8)
+    grain_out = engine._normalize_illumination(grain)
+    assert int(grain_out.min()) > 220
+
+
+def test_normalize_illumination_matches_legacy_within_one_level():
+    shadowed = _shadowed_a4_gray()
+    legacy = _legacy_normalize_illumination(shadowed)
+    new = engine._normalize_illumination(shadowed)
+
+    max_diff = int(np.max(np.abs(new.astype(np.int16) - legacy.astype(np.int16))))
+    assert max_diff <= 1
+
+
+def benchmark_render_and_normalize(*, pages: int = 1, repeats: int = 3) -> dict[str, float]:
+    """Repeatable before-and-after benchmark for csGRAY render + histogram LUT normalization."""
+    engine.cv2.setNumThreads(1)
+    buf = io.BytesIO()
+    Image.fromarray(_shadowed_a4_gray()).save(buf, format="PNG")
+    pdf_bytes = _scan_pdf(buf.getvalue(), pages=pages)
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        baseline_runs_ms: list[float] = []
+        new_runs_ms: list[float] = []
+        for _ in range(repeats):
+            t0 = time.perf_counter()
+            for page in doc:
+                _, gray = _legacy_render_gray(page, 300)
+                _legacy_normalize_illumination(gray)
+            baseline_runs_ms.append((time.perf_counter() - t0) * 1000.0)
+
+            t0 = time.perf_counter()
+            for page in doc:
+                _, gray = engine._render_gray(page, 300, include_rgb=False)
+                engine._normalize_illumination(gray)
+            new_runs_ms.append((time.perf_counter() - t0) * 1000.0)
+    finally:
+        doc.close()
+
+    baseline_median_ms = statistics.median(baseline_runs_ms)
+    new_median_ms = statistics.median(new_runs_ms)
+    reduction_pct = (
+        ((baseline_median_ms - new_median_ms) / baseline_median_ms) * 100.0
+        if baseline_median_ms > 0
+        else 0.0
+    )
+    return {
+        "pages": float(pages),
+        "baseline_median_ms": baseline_median_ms,
+        "new_median_ms": new_median_ms,
+        "baseline_per_page_ms": baseline_median_ms / pages,
+        "new_per_page_ms": new_median_ms / pages,
+        "reduction_pct": reduction_pct,
+    }
+
+
+def test_render_and_normalize_benchmark_runs_and_reports():
+    # Structural smoke only: wall-clock ratios flake on loaded runners, so the
+    # threshold lives in the manual harness (benchmark_render_and_normalize), not CI.
+    result = benchmark_render_and_normalize(pages=1, repeats=3)
+    assert result["pages"] == 1.0
+    assert result["baseline_median_ms"] > 0
+    assert result["new_median_ms"] > 0
+    assert result["new_per_page_ms"] > 0

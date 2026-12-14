@@ -467,6 +467,10 @@ def convert_image_task(
         keep_output = False
         try:
             if input_ext == ".svg":
+                from app.svg_security import validate_svg_security
+
+                with open(file_path, "rb") as f:
+                    validate_svg_security(f.read())
                 os.replace(file_path, output_path)
             else:
                 with Image.open(file_path) as img:
@@ -512,10 +516,16 @@ def convert_image_task(
     keep_output = False
     try:
         if input_ext == ".svg":
-            with open(file_path, encoding="utf-8", errors="ignore") as f:
-                svg_text = f.read()
+            with open(file_path, "rb") as f:
+                raw_svg = f.read()
+            svg_text = raw_svg.decode("utf-8", errors="ignore")
             try:
                 import resvg_py
+
+                # Defense in depth: reject DTDs, entities, and external/filesystem hrefs
+                # before resvg_py sees the markup (resources_dir alone does not block
+                # absolute filesystem paths in resvg_py).
+                from app.svg_security import validate_svg_security
 
                 # Render at explicit, budget-checked dimensions. With no render_width resvg
                 # uses the SVG's declared intrinsic size, which the upload controls: a tiny
@@ -524,6 +534,7 @@ def convert_image_task(
                 # skyscraper even under a small render_width — both sides are capped.
                 from app.svg_size import svg_intrinsic_size, svg_render_dimensions
 
+                validate_svg_security(raw_svg)
                 intrinsic = svg_intrinsic_size(svg_text)
                 render_dims = svg_render_dimensions(intrinsic, render_width)
                 if render_dims is None:

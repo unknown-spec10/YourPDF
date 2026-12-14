@@ -538,3 +538,81 @@ def test_markdown_enforces_cumulative_max_bytes_budget(tmp_path):
             assert len(img_entries) == 1
     finally:
         task_result.cleanup()
+
+
+def test_markdown_skips_page_is_scanned_for_text_and_table_pages(tmp_path, monkeypatch):
+    from app.tasks.pdf.markdown import engine as md_engine
+
+    text_source = _text_pdf(tmp_path / "digital_text.pdf")
+    table_source = _table_image_pdf(tmp_path / "digital_table.pdf")
+    calls: list[int] = []
+
+    def fail_if_called(page):
+        calls.append(page.number)
+        raise AssertionError("page_is_scanned must not be called when text or tables exist")
+
+    monkeypatch.setattr(md_engine, "page_is_scanned", fail_if_called)
+
+    for idx, source in enumerate((text_source, table_source)):
+        out_dir = tmp_path / f"out_{idx}"
+        out_dir.mkdir()
+        conversion = md_engine.convert(
+            {
+                "input_path": source,
+                "output_dir": str(out_dir),
+                "include_images": False,
+                "page_separators": True,
+                "pages": "all",
+                "max_pages": 300,
+            }
+        )
+        assert conversion.scanned_pages == []
+        assert conversion.markdown.strip() != ""
+
+    assert calls == []
+
+
+def test_markdown_still_detects_raw_scans_and_all_scanned_documents(tmp_path, monkeypatch):
+    from app.tasks.pdf.markdown import engine as md_engine
+
+    real_page_is_scanned = md_engine.page_is_scanned
+    called_pages: list[int] = []
+
+    def tracking_page_is_scanned(page):
+        called_pages.append(page.number)
+        return real_page_is_scanned(page)
+
+    monkeypatch.setattr(md_engine, "page_is_scanned", tracking_page_is_scanned)
+
+    mixed_dir = tmp_path / "mixed_out"
+    mixed_dir.mkdir()
+    mixed_result = md_engine.convert(
+        {
+            "input_path": _mixed_pdf(tmp_path / "mixed.pdf"),
+            "output_dir": str(mixed_dir),
+            "include_images": False,
+            "page_separators": True,
+            "pages": "all",
+            "max_pages": 300,
+        }
+    )
+    assert mixed_result.scanned_pages == [1]
+    assert called_pages == [1]
+
+    called_pages.clear()
+    scan_dir = tmp_path / "scan_out"
+    scan_dir.mkdir()
+    scan_result = md_engine.convert(
+        {
+            "input_path": _scanned_pdf(tmp_path / "all_scan.pdf"),
+            "output_dir": str(scan_dir),
+            "include_images": False,
+            "page_separators": True,
+            "pages": "all",
+            "max_pages": 300,
+        }
+    )
+    assert scan_result.scanned_pages == [0]
+    assert scan_result.markdown == ""
+    assert warnings.SCANNED_PAGES in scan_result.warnings
+    assert called_pages == [0]

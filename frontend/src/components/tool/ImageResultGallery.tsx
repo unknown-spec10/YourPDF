@@ -4,13 +4,10 @@ import { useCallback, useEffect, useState } from 'react'
 import { ChevronLeft, ChevronRight, Download, Loader2, ZoomIn } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import { formatBytes } from '@/lib/format'
+import { MAX_CLIENT_UNZIP_BYTES } from '@/lib/limits'
+import { isZipBlob, unpackZipEntries } from '@/lib/zipUnpack'
 
-/**
- * Client-side ZIP unpacking guard: skip in-browser decompression when the compressed blob
- * OR the total uncompressed image size exceeds 50 MB (solid-color PNGs compress tiny but
- * expand to hundreds of MB, so the compressed size alone is not a bound).
- */
-export const MAX_CLIENT_UNZIP_BYTES = 50 * 1024 * 1024
+export { MAX_CLIENT_UNZIP_BYTES }
 
 export interface ImageResultGalleryProps {
   blob: Blob | null
@@ -44,17 +41,6 @@ function mimeForEntry(name: string): string | null {
   return IMAGE_MIME_BY_EXT[ext] ?? null
 }
 
-function baseName(entryName: string): string {
-  const parts = entryName.split('/')
-  return parts[parts.length - 1] || entryName
-}
-
-function isZipResult(blob: Blob, fileName: string | null): boolean {
-  if ((fileName ?? '').toLowerCase().endsWith('.zip')) return true
-  const mime = (blob.type || '').toLowerCase()
-  return mime === 'application/zip' || mime === 'application/x-zip-compressed'
-}
-
 export default function ImageResultGallery({
   blob,
   fileName,
@@ -67,7 +53,7 @@ export default function ImageResultGallery({
   const [dimensions, setDimensions] = useState<Record<string, Dimensions>>({})
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
 
-  const zipMode = blob ? isZipResult(blob, fileName) : false
+  const zipMode = blob ? isZipBlob(blob, fileName) : false
   const exceedsLimit = Boolean(blob && zipMode && blob.size > MAX_CLIENT_UNZIP_BYTES)
 
   useEffect(() => {
@@ -87,68 +73,31 @@ export default function ImageResultGallery({
 
     void (async () => {
       try {
-        const bytes = new Uint8Array(await blob.arrayBuffer())
+        const result = await unpackZipEntries(blob, {
+          maxBytes: MAX_CLIENT_UNZIP_BYTES,
+          filterEntry: (entryName) => mimeForEntry(entryName) !== null,
+        })
         if (cancelled) return
 
-        const fflate = await import('fflate')
-        if (cancelled) return
-
-        // Bound the *uncompressed* total before decompressing: fflate's filter sees each
-        // entry's originalSize and can skip entries once the budget is exceeded.
-        let unpackedBytes = 0
-        let unpackedOverLimit = false
-        const unzipOptions = {
-          filter: (file: { name: string; originalSize: number }) => {
-            if (mimeForEntry(file.name) === null) return false
-            unpackedBytes += file.originalSize
-            if (unpackedBytes > MAX_CLIENT_UNZIP_BYTES) unpackedOverLimit = true
-            return !unpackedOverLimit
-          },
-        }
-
-        let unzipped: Record<string, Uint8Array>
-        try {
-          unzipped = await new Promise<Record<string, Uint8Array>>((resolve, reject) => {
-            fflate.unzip(bytes, unzipOptions, (err, data) => {
-              if (err) reject(err)
-              else resolve(data)
-            })
-          })
-        } catch {
-          unzipped = fflate.unzipSync(bytes)
-          // Sync fallback has no filter: total what actually expanded before materializing blobs.
-          unpackedOverLimit =
-            unpackedOverLimit ||
-            Object.entries(unzipped).reduce(
-              (sum, [name, data]) => sum + (mimeForEntry(name) === null ? 0 : data.byteLength),
-              0,
-            ) > MAX_CLIENT_UNZIP_BYTES
-        }
-        if (cancelled) return
-        if (unpackedOverLimit) {
+        if (!result.ok) {
           setItems([])
           setUnpackError(
-            'This ZIP archive expands to more than 50 MB of images, which exceeds the in-browser gallery limit. Use Download ZIP below to inspect the images.',
+            result.reason === 'uncompressed-too-large' || result.reason === 'compressed-too-large'
+              ? 'This ZIP archive expands to more than 50 MB of images, which exceeds the in-browser gallery limit. Use Download ZIP below to inspect the images.'
+              : 'Could not unpack the ZIP archive in your browser. Use Download ZIP below to inspect the images.',
           )
           return
         }
 
-        const entryNames = Object.keys(unzipped)
-          .filter((name) => mimeForEntry(name) !== null)
-          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
-
         const nextItems: GalleryItem[] = []
-        for (const entryName of entryNames) {
-          const mime = mimeForEntry(entryName)
-          const raw = unzipped[entryName]
-          if (!mime || !raw) continue
-          const copy = new Uint8Array(raw.byteLength)
-          copy.set(raw)
-          const entryBlob = new Blob([copy], { type: mime })
+        for (const entry of result.entries) {
+          const mime = mimeForEntry(entry.path)
+          if (!mime) continue
+          const entryBlob = new Blob([entry.bytes], { type: mime })
           const url = URL.createObjectURL(entryBlob)
           createdUrls.push(url)
           nextItems.push({
-            name: baseName(entryName),
+            name: entry.name,
             url,
             size: entryBlob.size,
             mime,

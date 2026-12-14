@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { BatchItemRow, BatchToolbar } from '../BatchParts'
 import type { BatchItem } from '@/hooks/useBatchJob'
+import { getBatchChainableTools } from '@/lib/tools'
 
 function renderToolbar(overrides: Partial<Parameters<typeof BatchToolbar>[0]> = {}) {
   return render(
@@ -37,6 +38,36 @@ describe('BatchToolbar', () => {
     expect(button).toBeDisabled()
     expect(button).toHaveAttribute('aria-busy', 'true')
     expect(screen.queryByRole('button', { name: 'Download All (.zip)' })).toBeNull()
+  })
+
+  it('renders Continue all with searchable popover when summary.done > 0 and tools exist', () => {
+    const onChainAll = vi.fn()
+    const chainableTools = getBatchChainableTools({
+      route: '/compress',
+      files: [
+        { mimeType: 'application/pdf', fileName: 'a.pdf' },
+        { mimeType: 'application/pdf', fileName: 'b.pdf' },
+      ],
+    }).all
+
+    renderToolbar({ chainableTools, onChainAll })
+
+    const trigger = screen.getByRole('button', { name: /Continue all with/i })
+    fireEvent.click(trigger)
+
+    const dialog = screen.getByRole('dialog', { name: 'Continue all with' })
+    expect(dialog).toHaveAttribute('data-chain-popover', 'open')
+    expect(screen.getByText('Organize')).toBeInTheDocument()
+    expect(screen.getByText('Security')).toBeInTheDocument()
+
+    const search = screen.getByRole('searchbox', { name: 'Search compatible tools' })
+    fireEvent.change(search, { target: { value: 'page numbers' } })
+    expect(screen.getByRole('button', { name: 'Add Page Numbers' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Merge PDF' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+    expect(onChainAll).toHaveBeenCalledWith('/add-page-numbers')
+    expect(screen.queryByRole('dialog', { name: 'Continue all with' })).toBeNull()
   })
 })
 
@@ -171,6 +202,47 @@ describe('BatchItemRow unlock handoff', () => {
 
     fireEvent.click(screen.getByRole('link', { name: /Download compressed_locked\.pdf/i }))
     expect(onDownload).toHaveBeenCalledWith('done-1')
+  })
+
+  it('guards single-row Continue with an inline confirmation strip when other finished files are undownloaded', () => {
+    const onChain = vi.fn()
+    const doneItem: BatchItem = {
+      id: 'done-2',
+      file: lockedFile,
+      status: 'done',
+      downloadUrl: 'blob:done-2',
+      downloadName: 'compressed_q2.pdf',
+      resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+    }
+
+    render(
+      <ul>
+        <BatchItemRow
+          item={doneItem}
+          route="/compress"
+          undownloadedDoneCount={4}
+          isDownloaded={false}
+          onRemove={vi.fn()}
+          onChain={onChain}
+        />
+      </ul>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue compressed_q2\.pdf with another tool/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+
+    expect(onChain).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(/3 other finished files have not been downloaded yet\. Leave this queue\?/i),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
+    expect(screen.queryByRole('button', { name: 'Continue anyway' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue compressed_q2\.pdf with another tool/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue anyway' }))
+    expect(onChain).toHaveBeenCalledWith(doneItem, '/sign')
   })
 
   it('renders an inline Retry button on failed rows alongside Unlock PDF and respects retryDisabled', () => {

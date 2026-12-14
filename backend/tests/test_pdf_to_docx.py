@@ -715,3 +715,108 @@ def test_off_mode_skips_ocr_and_returns_422_on_unreadable_scan(client, monkeypat
 def test_invalid_language_or_ocr_mode_returns_400(client, data):
     response = _post(client, _make_digital_pdf(), data=data)
     assert response.status_code == 400
+
+
+def test_always_mode_skips_pdf_text_layout(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
+
+    source = tmp_path / "digital.pdf"
+    source.write_bytes(_make_digital_pdf())
+
+    def fail_layout(*args, **kwargs):
+        raise AssertionError("_pdf_text_layout must not be called when ocr_mode=always")
+
+    def fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        assert ocr_mode == "force"
+        Path(output_path).write_bytes(_make_digital_pdf("Forced OCR output"))
+
+    class FakeConverter:
+        def __init__(self, src):
+            self.src = src
+
+        def convert(self, output_path, **kwargs):
+            from docx import Document
+
+            doc = Document()
+            doc.add_paragraph("Forced OCR output")
+            doc.save(output_path)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(text_tasks, "_pdf_text_layout", fail_layout)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
+    monkeypatch.setattr(text_tasks, "Converter", FakeConverter)
+
+    result = text_tasks.pdf_to_docx_task(
+        str(source),
+        preprocess=False,
+        ocr_mode="always",
+    )
+    try:
+        assert result.ocr_applied is True
+        assert result.notice == "OCR was forced on all pages before converting to Word."
+    finally:
+        result.artifact.cleanup()
+
+
+def test_pdf_text_layout_exits_early_on_mixed_pdf(tmp_path, monkeypatch):
+    import pymupdf
+
+    from app.tasks.pdf import text as text_tasks
+
+    pdf_path = tmp_path / "mixed_many.pdf"
+    doc = pymupdf.open()
+    try:
+        # Page 0: digital, Page 1: blank/scan, Pages 2..9: digital
+        p0 = doc.new_page(width=400, height=400)
+        p0.insert_text((72, 72), "Digital page 0", fontsize=14)
+        doc.new_page(width=400, height=400)
+        for i in range(2, 10):
+            p = doc.new_page(width=400, height=400)
+            p.insert_text((72, 72), f"Digital page {i}", fontsize=14)
+        doc.save(pdf_path)
+    finally:
+        doc.close()
+
+    real_flags = text_tasks._page_text_flags
+    inspected: list[int] = []
+
+    def tracking_flags(page):
+        inspected.append(page.number)
+        return real_flags(page)
+
+    monkeypatch.setattr(text_tasks, "_page_text_flags", tracking_flags)
+
+    assert text_tasks._pdf_text_layout(str(pdf_path)) == "mixed"
+    assert inspected == [0, 1]
+
+
+def test_pdf_text_layout_preserves_all_classifications(tmp_path):
+    import pymupdf
+
+    from app.tasks.pdf import text as text_tasks
+
+    digital_path = tmp_path / "digital.pdf"
+    digital_path.write_bytes(_make_digital_pdf())
+    assert text_tasks._pdf_text_layout(str(digital_path)) == "digital"
+
+    scan_path = tmp_path / "scan.pdf"
+    scan_path.write_bytes(_make_scan_pdf())
+    assert text_tasks._pdf_text_layout(str(scan_path)) == "scan"
+
+    mixed_path = tmp_path / "mixed.pdf"
+    mixed_path.write_bytes(_make_mixed_pdf())
+    assert text_tasks._pdf_text_layout(str(mixed_path)) == "mixed"
+
+    ocr_path = tmp_path / "ocr.pdf"
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=400, height=400)
+        page.insert_text((72, 72), "Hidden OCR text", fontsize=14, render_mode=3)
+        doc.save(ocr_path)
+    finally:
+        doc.close()
+    assert text_tasks._pdf_text_layout(str(ocr_path)) == "ocr"

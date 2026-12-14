@@ -27,22 +27,29 @@ import FilePickerButton from '@/components/FilePickerButton'
 import ProgressBar from '@/components/ProgressBar'
 import AlertBanner from '@/components/tool/AlertBanner'
 import BatchWorkspace from '@/components/tool/BatchWorkspace'
-import ChainBar from '@/components/tool/ChainBar'
+import ChainBar, { type ZipChainState } from '@/components/tool/ChainBar'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
-import { useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
+import { dedupeFilename, useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
 import { useDirtyGuard, type DirtyGuardPrompt, type UseDirtyGuardResult } from '@/hooks/useDirtyGuard'
 import { useJobFocus } from '@/hooks/useJobFocus'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { formatBytes } from '@/lib/format'
 import { buildEditedFileName, outputFileName, splitFileName } from '@/lib/filenames'
-import { blobToFile, handoffResultFile } from '@/lib/chainHandoff'
-import { clearHandoff, stashFile, takeFile } from '@/lib/handoff'
-import { buildUnlockHandoffHref, normalizeToolRoute, resolveReturnTool } from '@/lib/tools'
+import { blobToFile, handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
+import { clearHandoff, stashFile, takeFiles } from '@/lib/handoff'
+import {
+  buildUnlockHandoffHref,
+  detectInputFile,
+  getBatchChainableTools,
+  normalizeToolRoute,
+  resolveReturnTool,
+} from '@/lib/tools'
 import {
   MAX_BATCH_FILES,
+  MAX_CLIENT_UNZIP_BYTES,
   MAX_FILE_SIZE_BYTES,
   MAX_FILE_SIZE_MB,
   MAX_TOTAL_UPLOAD_MB,
@@ -51,6 +58,7 @@ import {
   fitToBudget,
   totalBytes,
 } from '@/lib/limits'
+import { inferZipEntryMime, isZipBlob, unpackZipEntries, zipEntryBaseName } from '@/lib/zipUnpack'
 
 /**
  * Everything a tool page renders except its own controls.
@@ -762,6 +770,7 @@ export default function ToolShell({
   // desktop Firefox and most desktop browsers cannot share files.
   const [canShare, setCanShare] = useState(false)
   const [chainBusy, setChainBusy] = useState<string | null>(null)
+  const [zipChainState, setZipChainState] = useState<ZipChainState | null>(null)
   useEffect(() => {
     setCanShare(
       typeof navigator !== 'undefined' &&
@@ -769,6 +778,99 @@ export default function ToolShell({
         typeof navigator.share === 'function',
     )
   }, [])
+
+  const isZipResult = Boolean(resultBlob && isZipBlob(resultBlob, resolvedFileName))
+
+  useEffect(() => {
+    if (!isDone || doneContent || !resultBlob || !isZipResult) {
+      setZipChainState(null)
+      return
+    }
+    if (resultBlob.size > MAX_CLIENT_UNZIP_BYTES) {
+      setZipChainState({
+        status: 'unavailable',
+        reason:
+          'This ZIP archive exceeds the 50 MB in-browser unpacking limit. Download the ZIP first to open files in another tool.',
+      })
+      return
+    }
+
+    let cancelled = false
+    setZipChainState({ status: 'unpacking' })
+
+    void (async () => {
+      // Chainable-only filtering and the entry cap run on entry headers before any
+      // decompression, so a hostile archive cannot expand unboundedly first.
+      const unpacked = await unpackZipEntries(resultBlob, {
+        maxBytes: MAX_CLIENT_UNZIP_BYTES,
+        maxEntries: MAX_BATCH_FILES,
+        filterEntry: (path) =>
+          detectInputFile(inferZipEntryMime(path), zipEntryBaseName(path)) !== null,
+      })
+      if (cancelled) return
+
+      if (!unpacked.ok) {
+        setZipChainState({
+          status: 'unavailable',
+          reason:
+            unpacked.reason === 'too-many-entries'
+              ? `This ZIP archive contains more than ${MAX_BATCH_FILES} chainable files, which exceeds the ${MAX_BATCH_FILES}-file batch handoff limit. Download the ZIP first to process them in smaller batches.`
+              : unpacked.reason === 'compressed-too-large' ||
+                  unpacked.reason === 'uncompressed-too-large'
+                ? 'This ZIP archive expands beyond the 50 MB in-browser unpacking limit. Download the ZIP first to open files in another tool.'
+                : 'Could not inspect this ZIP archive in your browser. Download the ZIP first to open files in another tool.',
+        })
+        return
+      }
+
+      const chainableEntries = unpacked.entries
+      const skippedCount = unpacked.skippedCount
+
+      if (chainableEntries.length === 0) {
+        // Download-only fallback when an archive contains no chainable files.
+        setZipChainState(null)
+        return
+      }
+      if (chainableEntries.some((entry) => entry.size > MAX_FILE_SIZE_BYTES)) {
+        setZipChainState({
+          status: 'unavailable',
+          reason: `One or more files in this ZIP archive exceed the ${MAX_FILE_SIZE_MB} MB per-file limit. Download the ZIP first to open them manually.`,
+        })
+        return
+      }
+
+      const usedNames = new Set<string>()
+      const extractedFiles = chainableEntries.map((entry) => {
+        const uniqueName = dedupeFilename(entry.name, usedNames)
+        return new File([entry.bytes], uniqueName, { type: entry.mimeType })
+      })
+
+      if (extractedFiles.length > 1) {
+        const compatible = getBatchChainableTools({
+          route,
+          files: extractedFiles.map((extracted) => ({
+            mimeType: extracted.type,
+            fileName: extracted.name,
+          })),
+          totalBytes: extractedFiles.reduce((sum, file) => sum + file.size, 0),
+        }).all
+        if (compatible.length === 0) {
+          setZipChainState({
+            status: 'unavailable',
+            reason:
+              'This ZIP archive contains mixed file types that cannot be chained together. Download the ZIP first to open them individually.',
+          })
+          return
+        }
+      }
+
+      setZipChainState({ status: 'ready', files: extractedFiles, skippedCount })
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [isDone, doneContent, resultBlob, isZipResult, route])
 
   const shareResult = async () => {
     const file = blobToFile(resultBlob, fileName)
@@ -789,11 +891,22 @@ export default function ToolShell({
   }
 
   // Chaining re-uses the same IndexedDB handoff as drag-to-card: stash the result for the next
-  // route, then navigate. The next tool opens with the file already loaded.
+  // route, then navigate. The next tool opens with the file(s) already loaded.
   const chainTo = async (target: string) => {
     setChainBusy(target)
     setShareStatus(null)
     try {
+      if (zipChainState?.status === 'ready') {
+        const handed = await handoffResultFiles(target, zipChainState.files, (href) =>
+          router.push(href),
+        )
+        if (!handed) {
+          setShareStatus(
+            `These files exceed the handoff limit (max ${MAX_BATCH_FILES} files, ${MAX_FILE_SIZE_MB} MB each) — download the ZIP and open them manually.`,
+          )
+        }
+        return
+      }
       const handed = await handoffResultFile(target, resultBlob, resolvedFileName, (href) =>
         router.push(href),
       )
@@ -805,7 +918,9 @@ export default function ToolShell({
     } catch {
       // IndexedDB quota/unavailable: surface instead of failing silently.
       setShareStatus(
-        'Could not prepare this result for the next tool — download it and open it there manually.',
+        zipChainState?.status === 'ready'
+          ? 'Could not prepare these files for the next tool — download the ZIP and open them manually.'
+          : 'Could not prepare this result for the next tool — download it and open it there manually.',
       )
     } finally {
       setChainBusy(null)
@@ -859,18 +974,53 @@ export default function ToolShell({
     [router],
   )
 
-  // A file dropped on a tool card (or chained from a previous result) was stashed for this
-  // route before navigation. Pick it up once, so the tool opens already loaded.
+  const chainBatchAll = useCallback(
+    async (items: BatchItem[], target: string) => {
+      const filesToStash = items
+        .filter((item): item is BatchItem & { resultBlob: Blob } => item.status === 'done' && Boolean(item.resultBlob))
+        .map((item) => {
+          const name = item.downloadName ?? item.file.name
+          return new File([item.resultBlob], name, {
+            type: item.resultBlob.type || 'application/octet-stream',
+          })
+        })
+      if (filesToStash.length === 0) return
+      setChainBusy(`all:${target}`)
+      setBatchChainError(null)
+      try {
+        const handed = await handoffResultFiles(target, filesToStash, (href) => router.push(href))
+        if (!handed) {
+          setBatchChainError(
+            `Could not hand off all ${filesToStash.length} files (max ${MAX_BATCH_FILES} files, ${MAX_FILE_SIZE_MB} MB each) — download the ZIP below and open them manually.`,
+          )
+        }
+      } catch {
+        setBatchChainError(
+          'Could not prepare these files for the next tool — download the ZIP below and open the target tool manually.',
+        )
+      } finally {
+        setChainBusy(null)
+      }
+    },
+    [router],
+  )
+
+  // Files dropped on a tool card (or chained from a previous result/batch/ZIP) were stashed for
+  // this route before navigation. Pick them up once, so the tool opens already loaded.
   useEffect(() => {
     let cancelled = false
-    void takeFile(window.location.pathname).then((handed) => {
-      if (cancelled || !handed) return
-      addFilesRef.current([handed])
+    void takeFiles(window.location.pathname).then((handed) => {
+      if (cancelled || handed.length === 0) return
+      if (batchEnabled) {
+        addIncomingRef.current(handed)
+      } else {
+        addFilesRef.current(handed)
+      }
     })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [batchEnabled])
 
   // Keyboard affordances, defined once for every tool page:
   //   Esc        — clear the selection
@@ -1099,6 +1249,7 @@ export default function ToolShell({
               onDismissChainError={() => setBatchChainError(null)}
               unlockError={unlockError}
               onChainItem={(item, href) => void chainBatchItem(item, href)}
+              onChainAll={(items, href) => void chainBatchAll(items, href)}
               onUnlockItem={
                 isUnlockRoute
                   ? undefined
@@ -1507,13 +1658,14 @@ export default function ToolShell({
                   </p>
                 )}
 
-                {/* Post-action chaining: compatible next steps on the same file, without
-                    re-importing it from disk. Excludes the tool that just produced it. */}
-                {resultBlob && resultBlob.size <= MAX_FILE_SIZE_BYTES && (
+                {/* Post-action chaining: compatible next steps on the same file(s), without
+                    re-importing from disk. Excludes the tool that just produced it. */}
+                {resultBlob && (isZipResult || resultBlob.size <= MAX_FILE_SIZE_BYTES) && (
                   <ChainBar
                     route={route}
                     mimeType={resultBlob.type}
                     fileName={resolvedFileName}
+                    zipChain={isZipResult ? zipChainState : null}
                     busyTarget={chainBusy}
                     onChain={(href) => void chainTo(href)}
                   />

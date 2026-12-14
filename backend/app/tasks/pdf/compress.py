@@ -171,6 +171,25 @@ class CompressResult(ArtifactResultMixin):
         object.__setattr__(self, "_data", data)
 
 
+def _transform_gs_args(
+    *,
+    grayscale: bool = False,
+    linearize: bool = False,
+    include_passthrough: bool = True,
+) -> list[str]:
+    args: list[str] = []
+    if grayscale:
+        args += [
+            "-sColorConversionStrategy=Gray",
+            "-dProcessColorModel=/DeviceGray",
+        ]
+        if include_passthrough:
+            args.append("-dPassThroughJPEGImages=false")
+    if linearize:
+        args.append("-dFastWebView=true")
+    return args
+
+
 def _gs_command(
     file_path: str,
     output_path: str,
@@ -178,6 +197,8 @@ def _gs_command(
     preset: str,
     *,
     force_reencode: bool = False,
+    grayscale: bool = False,
+    linearize: bool = False,
 ) -> list[str]:
     args = [
         _resolve_ghostscript_binary(),
@@ -196,6 +217,11 @@ def _gs_command(
             "-dMonoImageDownsampleThreshold=1.0",
             "-dPassThroughJPEGImages=false",
         ]
+    args += _transform_gs_args(
+        grayscale=grayscale,
+        linearize=linearize,
+        include_passthrough=not force_reencode,
+    )
     args += [
         "-dNOPAUSE",
         "-dQUIET",
@@ -215,6 +241,8 @@ def _target_attempt(
     outputs: list[str],
     *,
     force_reencode: bool = False,
+    grayscale: bool = False,
+    linearize: bool = False,
 ) -> tuple[str, int]:
     output_path = os.path.join(output_dir, f"target_{uuid.uuid4()}.pdf")
     # Registered before the tool runs: a timed-out or failing rung leaves a partial file on
@@ -223,7 +251,15 @@ def _target_attempt(
     # Cloud Run.
     outputs.append(output_path)
     run_tool(
-        _gs_command(file_path, output_path, resolution, preset, force_reencode=force_reencode),
+        _gs_command(
+            file_path,
+            output_path,
+            resolution,
+            preset,
+            force_reencode=force_reencode,
+            grayscale=grayscale,
+            linearize=linearize,
+        ),
         timeout=timeout,
     )
     # An empty rung is a failed run, not a "miss": without this the ladder kept searching and
@@ -234,7 +270,13 @@ def _target_attempt(
 
 
 def _compress_to_target(
-    file_path: str, original_size: int, target_bytes: int, output_dir: str
+    file_path: str,
+    original_size: int,
+    target_bytes: int,
+    output_dir: str,
+    *,
+    grayscale: bool = False,
+    linearize: bool = False,
 ) -> tuple[str, bool, str, str | None]:
     """Find a Ghostscript setting at or below ``target_bytes``, or the smallest it can make.
 
@@ -244,6 +286,7 @@ def _compress_to_target(
     """
     started = time.monotonic()
     outputs: list[str] = []
+    transform_requested = grayscale or linearize
     best_path: str | None = None
     best_size = original_size
     hit_path: str | None = None
@@ -272,9 +315,14 @@ def _compress_to_target(
                 min(60, max(5, budget)),
                 outputs,
                 force_reencode=used_force_reencode,
+                grayscale=grayscale,
+                linearize=linearize,
             )
             attempts += 1
-            if size and size < best_size:
+            if size and (
+                (transform_requested and (best_path is None or size < best_size))
+                or size < best_size
+            ):
                 best_path, best_size = out, size
             if size and size <= target_bytes:
                 hit_path, hit_size, hit_dpi = out, size, dpi
@@ -317,12 +365,17 @@ def _compress_to_target(
                     min(60, max(5, budget)),
                     outputs,
                     force_reencode=force_reencode,
+                    grayscale=grayscale,
+                    linearize=linearize,
                 )
                 attempts += 1
                 if size and last_size and size == last_size:
                     force_reencode = True
                 last_size = size
-                if size and size < best_size:
+                if size and (
+                    (transform_requested and (best_path is None or size < best_size))
+                    or size < best_size
+                ):
                     best_path, best_size = out, size
                 if size and size <= target_bytes:
                     lo, hit_path, hit_size, hit_dpi = mid, out, size, mid
@@ -339,7 +392,7 @@ def _compress_to_target(
             chosen_path = hit_path
             return hit_path, True, f"target dpi={hit_dpi}, attempts={attempts}", None
 
-        if best_path and best_size < original_size:
+        if best_path and (transform_requested or best_size < original_size):
             logger.info(
                 "Target compression missed %s bytes; best effort %s bytes after %s attempt(s)",
                 target_bytes,
@@ -640,18 +693,27 @@ def compress_pdf_task(
     quality: str,
     original_filename: str | None = None,
     target_kb: int | None = None,
+    *,
+    grayscale: bool = False,
+    linearize: bool = False,
 ) -> CompressResult:
     """Run Ghostscript compression, never returning a larger PDF than the input.
 
     With ``target_kb`` the preset is ignored: the task searches a short resolution ladder for
-    the first output at or below the target, then reports whether it got there.
+    the first output at or below the target, then reports whether it got there. When
+    ``grayscale`` or ``linearize`` is requested, the transformed Ghostscript output is always
+    kept rather than falling back to the untouched original or lossless-only pass.
     """
     logger.info(
-        "Starting compression task for %s with quality %s target_kb %s",
+        "Starting compression task for %s with quality %s target_kb %s grayscale %s linearize %s",
         file_path,
         quality,
         target_kb,
+        grayscale,
+        linearize,
     )
+
+    transform_requested = grayscale or linearize
 
     file_path = resolve_path(file_path)
     if not os.path.exists(file_path):
@@ -682,7 +744,7 @@ def compress_pdf_task(
         result_path: str | None = None
         keep_output = False
         try:
-            if original_size <= target_bytes:
+            if original_size <= target_bytes and not transform_requested:
                 os.replace(file_path, output_path)
                 keep_output = True
                 return CompressResult(
@@ -703,7 +765,7 @@ def compress_pdf_task(
                 )
 
             lossless_size: int | None = None
-            if not profile.has_images:
+            if not profile.has_images and not transform_requested:
                 lossless_size = _compress_lossless_pypdf(file_path, output_path)
                 if (
                     lossless_size is not None
@@ -783,6 +845,8 @@ def compress_pdf_task(
                 original_size,
                 target_bytes,
                 output_dir,
+                grayscale=grayscale,
+                linearize=linearize,
             )
             result_size = os.path.getsize(result_path)
             if (
@@ -800,8 +864,9 @@ def compress_pdf_task(
                 notice_code = TARGET_NOT_REACHED
                 strategy = f"lossless_pypdf bytes={lossless_size}"
             # Defence in depth: pdfwrite rebuilds the document and can occasionally grow an
-            # already-compact vector/text PDF. Never hand back a larger file than the upload.
-            elif result_size >= original_size:
+            # already-compact vector/text PDF. Never hand back a larger file than the upload
+            # unless the caller explicitly requested a grayscale or linearization transform.
+            elif result_size >= original_size and not transform_requested:
                 logger.info(
                     "Target compression result %s bytes is not smaller than %s; returning original",
                     result_size,
@@ -835,7 +900,7 @@ def compress_pdf_task(
                 download_name=download_name,
                 original_size=original_size,
                 output_size=final_size,
-                already_optimized=final_size >= original_size,
+                already_optimized=False if transform_requested else final_size >= original_size,
                 notice_code=notice_code,
                 target_bytes=target_bytes,
                 target_reached=reached,
@@ -863,7 +928,7 @@ def compress_pdf_task(
     output_path = os.path.join(output_dir, f"compressed_{uuid.uuid4()}.pdf")
     keep_output = False
 
-    if not profile.has_images:
+    if not profile.has_images and not transform_requested:
         lossless_size = _compress_lossless_pypdf(file_path, output_path)
         if lossless_size is not None and lossless_size < original_size:
             keep_output = True
@@ -931,6 +996,7 @@ def compress_pdf_task(
         "-dCompatibilityLevel=1.4",
         f"-dPDFSETTINGS={preset}",
         *_downsample_args(resolution, jpeg),
+        *_transform_gs_args(grayscale=grayscale, linearize=linearize),
         "-dNOPAUSE",
         "-dQUIET",
         "-dBATCH",
@@ -946,7 +1012,7 @@ def compress_pdf_task(
             raise DomainError("Ghostscript ran but produced no output.")
 
         compressed_size = os.path.getsize(output_path)
-        already_optimized = compressed_size >= original_size
+        already_optimized = (not transform_requested) and compressed_size >= original_size
         notice_code = None
         if already_optimized:
             notice_code = ALREADY_OPTIMIZED

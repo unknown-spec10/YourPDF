@@ -41,7 +41,7 @@ def _make_sig_bytes(size=(300, 100)) -> bytes:
     return buf.getvalue()
 
 
-def _sign_files(pdf_bytes: bytes, sig_bytes: bytes = None, pdf_name: str = "doc.pdf"):
+def _sign_files(pdf_bytes: bytes, sig_bytes: bytes | None = None, pdf_name: str = "doc.pdf"):
     if sig_bytes is None:
         sig_bytes = _make_sig_bytes()
     return {

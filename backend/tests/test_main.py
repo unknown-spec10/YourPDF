@@ -991,7 +991,10 @@ def test_image_invalid_extension(client):
     files = {"file": ("test.pdf", b"%PDF-1.4 dummy", "application/pdf")}
     response = client.post("/api/image/compress", files=files, data={"quality": "75"})
     assert response.status_code == 400
-    assert response.json()["detail"] == "Only JPG, JPEG, PNG, and WEBP image files are supported."
+    assert (
+        response.json()["detail"]
+        == "Only JPG, JPEG, PNG, WEBP, HEIC, HEIF, and AVIF image files are supported."
+    )
 
 
 def _image_file(name: str = "photo.jpg"):

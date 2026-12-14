@@ -603,12 +603,25 @@ def images_to_pdf(
 
     validate_total_size(files)
 
-    valid_exts = [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"]
+    valid_exts = [
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".bmp",
+        ".tif",
+        ".tiff",
+        ".gif",
+        ".heic",
+        ".heif",
+        ".avif",
+    ]
     for file in files:
         validate_extension(
             file.filename,
             valid_exts,
-            f"File {file.filename} is not a supported image format (PNG, JPG, WebP, BMP, TIFF, or GIF).",
+            f"File {file.filename} is not a supported image format "
+            "(PNG, JPG, WebP, HEIC, HEIF, AVIF, BMP, TIFF, or GIF).",
         )
     for file in files:
         validate_image_content(file)

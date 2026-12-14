@@ -2449,3 +2449,439 @@ def test_benchmark_health_responsiveness_during_large_heavy_upload_rollover_and_
     )
     assert post_fix_lag_ms < 50.0, f"Expected offloaded lag < 50 ms, got {post_fix_lag_ms:.2f} ms"
     assert post_fix_lag_ms < baseline_lag_ms / 2
+
+
+def test_two_stalled_light_uploads_do_not_block_third_valid_light_request(tmp_path, monkeypatch):
+    """2 stalled chunked POST /api/v1/pdf-info uploads do not block a 3rd valid request from returning 200."""
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+
+    async def scenario() -> None:
+        stalled_chunks_sent = [asyncio.Event(), asyncio.Event()]
+        release_stalled = asyncio.Event()
+        stalled_handler_entered = asyncio.Event()
+        active_light = 0
+        peak_light = 0
+
+        async def pdf_info(request):
+            nonlocal active_light, peak_light
+            active_light += 1
+            peak_light = max(peak_light, active_light)
+            try:
+                body = await request.body()
+                if request.query_params.get("stalled") == "1":
+                    stalled_handler_entered.set()
+                await asyncio.sleep(0.01)
+                return PlainTextResponse(f"info:{len(body)}")
+            finally:
+                active_light -= 1
+
+        inner = Starlette(routes=[Route("/api/v1/pdf-info", pdf_info, methods=["POST"])])
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_light=2,
+            max_queued_light=4,
+            light_acquire_timeout_sec=2.0,
+            light_spool_max_size=1024,
+        )
+
+        async def run_stalled(idx: int) -> tuple[int | None, bytes]:
+            stage = 0
+            status: int | None = None
+            body_parts: list[bytes] = []
+
+            async def receive():
+                nonlocal stage
+                if stage == 0:
+                    stage = 1
+                    return {"type": "http.request", "body": b"S" * 2048, "more_body": True}
+                if stage == 1:
+                    stalled_chunks_sent[idx].set()
+                    await release_stalled.wait()
+                    stage = 2
+                    return {"type": "http.request", "body": b"E" * 2048, "more_body": False}
+                await asyncio.sleep(10)
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                nonlocal status
+                if message["type"] == "http.response.start":
+                    status = int(message["status"])
+                elif message["type"] == "http.response.body" and message.get("body"):
+                    body_parts.append(message["body"])
+
+            scope = _http_scope("/api/v1/pdf-info", "POST")
+            scope["query_string"] = b"stalled=1"
+            scope["headers"] = [(b"transfer-encoding", b"chunked")]
+            await wrapped(scope, receive, send)
+            return status, b"".join(body_parts)
+
+        t1 = asyncio.create_task(run_stalled(0))
+        t2 = asyncio.create_task(run_stalled(1))
+        await asyncio.wait_for(
+            asyncio.gather(stalled_chunks_sent[0].wait(), stalled_chunks_sent[1].wait()),
+            timeout=2.0,
+        )
+
+        # Both stalled uploads are staging outside the 2 light compute slots.
+        assert not stalled_handler_entered.is_set()
+        assert wrapped._light_gate is not None
+        assert wrapped._light_gate.active == 0
+        assert wrapped._light_ingress == 2
+
+        # 3rd valid POST /api/v1/pdf-info must complete immediately with HTTP 200.
+        valid_payload = b"%PDF-1.4\n" + b"P" * 4096
+        transport = httpx.ASGITransport(app=wrapped)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            resp = await asyncio.wait_for(
+                client.post("/api/v1/pdf-info", content=valid_payload),
+                timeout=1.0,
+            )
+
+        assert resp.status_code == 200
+        assert resp.text == f"info:{len(valid_payload)}"
+        assert not t1.done() and not t2.done()
+        assert not stalled_handler_entered.is_set()
+
+        # Release stalled uploads and verify clean completion and zero leaks.
+        release_stalled.set()
+        (s1, b1), (s2, b2) = await asyncio.wait_for(asyncio.gather(t1, t2), timeout=2.0)
+        assert s1 == 200 and b1 == b"info:4096"
+        assert s2 == 200 and b2 == b"info:4096"
+        assert peak_light <= 2
+        assert wrapped._light_gate.active == 0
+        assert wrapped._light_ingress == 0
+        assert list(tmp_path.rglob("*")) == []
+
+    asyncio.run(scenario())
+
+
+def test_light_staging_rejects_oversized_content_length_chunked_stalled_and_disconnect(
+    tmp_path, monkeypatch
+):
+    """Light lane enforces Content-Length 413 at 0 bytes, chunked 413, 408 timeouts, and cleanup."""
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
+
+    async def scenario() -> None:
+        handler_calls = 0
+
+        async def pdf_info(request):
+            nonlocal handler_calls
+            handler_calls += 1
+            body = await request.body()
+            return PlainTextResponse(f"ok:{len(body)}")
+
+        inner = Starlette(routes=[Route("/api/v1/pdf-info", pdf_info, methods=["POST"])])
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_light=2,
+            max_queued_light=2,
+            light_acquire_timeout_sec=0.1,
+            light_upload_chunk_timeout_sec=0.1,
+            light_upload_total_timeout_sec=0.25,
+            light_max_body_bytes=4096,
+            light_spool_max_size=512,
+            retry_after_sec=5,
+        )
+
+        # 1. Oversized Content-Length rejected immediately with HTTP 413 at 0 receive() calls.
+        cl_read = False
+        cl_status: int | None = None
+
+        async def cl_receive():
+            nonlocal cl_read
+            cl_read = True
+            return {"type": "http.request", "body": b"Z" * 8192, "more_body": False}
+
+        async def cl_send(message):
+            nonlocal cl_status
+            if message["type"] == "http.response.start":
+                cl_status = int(message["status"])
+
+        cl_scope = _http_scope("/api/v1/pdf-info", "POST")
+        cl_scope["headers"] = [(b"content-length", b"8192")]
+        await wrapped(cl_scope, cl_receive, cl_send)
+        assert cl_status == 413
+        assert cl_read is False
+        assert handler_calls == 0
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._light_gate is not None and wrapped._light_gate.active == 0
+        assert wrapped._light_ingress == 0
+
+        # 2. Oversized chunked upload rejected with HTTP 413 as soon as streamed bytes cross cap.
+        chunk_calls = 0
+        chunked_status: int | None = None
+
+        async def big_chunked_receive():
+            nonlocal chunk_calls
+            chunk_calls += 1
+            return {"type": "http.request", "body": b"Y" * 2048, "more_body": chunk_calls < 5}
+
+        async def chunked_send(message):
+            nonlocal chunked_status
+            if message["type"] == "http.response.start":
+                chunked_status = int(message["status"])
+
+        big_scope = _http_scope("/api/v1/pdf-info", "POST")
+        big_scope["headers"] = [(b"transfer-encoding", b"chunked")]
+        await wrapped(big_scope, big_chunked_receive, chunked_send)
+        assert chunked_status == 413
+        assert chunk_calls == 3  # 2048 + 2048 <= 4096, 3rd chunk crosses 4096 and stops immediately
+        assert handler_calls == 0
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._light_gate.active == 0
+        assert wrapped._light_ingress == 0
+
+        # 3. Stalled chunked upload exceeds per-chunk timeout -> HTTP 408 and releases ingress.
+        stall_step = 0
+        stall_status: int | None = None
+
+        async def stall_receive():
+            nonlocal stall_step
+            if stall_step == 0:
+                stall_step = 1
+                return {"type": "http.request", "body": b"W" * 1024, "more_body": True}
+            await asyncio.sleep(0.5)
+            return {"type": "http.request", "body": b"late", "more_body": False}
+
+        async def stall_send(message):
+            nonlocal stall_status
+            if message["type"] == "http.response.start":
+                stall_status = int(message["status"])
+
+        stall_scope = _http_scope("/api/v1/pdf-info", "POST")
+        stall_scope["headers"] = [(b"transfer-encoding", b"chunked")]
+        await wrapped(stall_scope, stall_receive, stall_send)
+        assert stall_status == 408
+        assert handler_calls == 0
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._light_gate.active == 0
+        assert wrapped._light_ingress == 0
+
+        # 4. Trickling chunked upload exceeds total deadline -> HTTP 408 and releases ingress.
+        trickle_status: int | None = None
+
+        async def trickle_receive():
+            await asyncio.sleep(0.07)
+            return {"type": "http.request", "body": b"T" * 128, "more_body": True}
+
+        async def trickle_send(message):
+            nonlocal trickle_status
+            if message["type"] == "http.response.start":
+                trickle_status = int(message["status"])
+
+        trickle_scope = _http_scope("/api/v1/pdf-info", "POST")
+        trickle_scope["headers"] = [(b"transfer-encoding", b"chunked")]
+        await wrapped(trickle_scope, trickle_receive, trickle_send)
+        assert trickle_status == 408
+        assert handler_calls == 0
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._light_gate.active == 0
+        assert wrapped._light_ingress == 0
+
+        # 5. Client disconnect mid-staging cleans up rolled-over temp file and releases ingress.
+        disc_step = 0
+
+        async def disc_receive():
+            nonlocal disc_step
+            if disc_step == 0:
+                disc_step = 1
+                return {"type": "http.request", "body": b"D" * 1024, "more_body": True}
+            return {"type": "http.disconnect"}
+
+        async def noop_send(message):
+            pass
+
+        disc_scope = _http_scope("/api/v1/pdf-info", "POST")
+        disc_scope["headers"] = [(b"transfer-encoding", b"chunked")]
+        await wrapped(disc_scope, disc_receive, noop_send)
+        assert handler_calls == 0
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._light_gate.active == 0
+        assert wrapped._light_ingress == 0
+
+        # 6. Outer task cancellation mid-staging cleans up temp file and releases ingress.
+        cancel_step = 0
+
+        async def hang_receive():
+            nonlocal cancel_step
+            if cancel_step == 0:
+                cancel_step = 1
+                return {"type": "http.request", "body": b"C" * 1024, "more_body": True}
+            await asyncio.sleep(30)
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        cancel_scope = _http_scope("/api/v1/pdf-info", "POST")
+        cancel_scope["headers"] = [(b"transfer-encoding", b"chunked")]
+        cancel_task = asyncio.create_task(wrapped(cancel_scope, hang_receive, noop_send))
+        await asyncio.sleep(0.05)
+        assert wrapped._light_ingress == 1
+        cancel_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancel_task
+        assert list(tmp_path.rglob("*")) == []
+        assert wrapped._light_gate.active == 0
+        assert wrapped._light_ingress == 0
+
+        # 7. Default max_total_upload_mb + 2 MiB ceiling applies when light_max_body_bytes is unset.
+        monkeypatch.setattr(settings, "max_total_upload_mb", 1)
+        default_cap_app = ApiConcurrencyMiddleware(inner)
+        over_cap_bytes = (1 + 2) * 1024 * 1024 + 1
+        over_read = False
+        over_status: int | None = None
+
+        async def over_receive():
+            nonlocal over_read
+            over_read = True
+            return {"type": "http.request", "body": b"x", "more_body": False}
+
+        async def over_send(message):
+            nonlocal over_status
+            if message["type"] == "http.response.start":
+                over_status = int(message["status"])
+
+        over_scope = _http_scope("/api/v1/pdf-info", "POST")
+        over_scope["headers"] = [(b"content-length", str(over_cap_bytes).encode("ascii"))]
+        await default_cap_app(over_scope, over_receive, over_send)
+        assert over_status == 413
+        assert over_read is False
+        assert default_cap_app._light_ingress == 0
+
+    asyncio.run(scenario())
+
+
+def test_excess_light_requests_rejected_with_503_without_reading_body():
+    """Light requests beyond max_concurrent_light + max_queued_light fail fast with 503 and zero receive() calls."""
+
+    async def scenario() -> None:
+        active_entered = [asyncio.Event(), asyncio.Event()]
+        release_active = asyncio.Event()
+        staging_started = [asyncio.Event(), asyncio.Event()]
+        release_staging = asyncio.Event()
+
+        async def light(request):
+            body = await request.body()
+            if body == b"active-0":
+                active_entered[0].set()
+                await release_active.wait()
+            elif body == b"active-1":
+                active_entered[1].set()
+                await release_active.wait()
+            return PlainTextResponse(f"ok:{len(body)}")
+
+        async def heavy(request):
+            return PlainTextResponse("heavy-ok")
+
+        inner = Starlette(
+            routes=[
+                Route("/api/v1/pdf-info", light, methods=["POST"]),
+                Route("/api/v1/ocr", heavy, methods=["POST"]),
+            ]
+        )
+        wrapped = ApiConcurrencyMiddleware(
+            inner,
+            max_concurrent_heavy=1,
+            max_queued_heavy=1,
+            max_concurrent_light=2,
+            max_queued_light=2,
+            light_acquire_timeout_sec=5.0,
+            retry_after_sec=6,
+        )
+        assert wrapped.max_light_ingress == 4
+
+        async def run_active(idx: int) -> int:
+            status = 0
+            payload = f"active-{idx}".encode("ascii")
+
+            async def receive():
+                return {"type": "http.request", "body": payload, "more_body": False}
+
+            async def send(message):
+                nonlocal status
+                if message["type"] == "http.response.start":
+                    status = int(message["status"])
+
+            scope = _http_scope("/api/v1/pdf-info", "POST")
+            scope["headers"] = [(b"content-length", str(len(payload)).encode("ascii"))]
+            await wrapped(scope, receive, send)
+            return status
+
+        async def run_staging(idx: int) -> int:
+            status = 0
+            step = 0
+
+            async def receive():
+                nonlocal step
+                if step == 0:
+                    step = 1
+                    staging_started[idx].set()
+                    await release_staging.wait()
+                    return {"type": "http.request", "body": b"staged", "more_body": False}
+                return {"type": "http.disconnect"}
+
+            async def send(message):
+                nonlocal status
+                if message["type"] == "http.response.start":
+                    status = int(message["status"])
+
+            scope = _http_scope("/api/v1/pdf-info", "POST")
+            scope["headers"] = [(b"transfer-encoding", b"chunked")]
+            await wrapped(scope, receive, send)
+            return status
+
+        # Fill all 4 light ingress slots: 2 active compute + 2 currently staging uploads.
+        a0 = asyncio.create_task(run_active(0))
+        a1 = asyncio.create_task(run_active(1))
+        await asyncio.wait_for(
+            asyncio.gather(active_entered[0].wait(), active_entered[1].wait()),
+            timeout=2.0,
+        )
+        s0 = asyncio.create_task(run_staging(0))
+        s1 = asyncio.create_task(run_staging(1))
+        await asyncio.wait_for(
+            asyncio.gather(staging_started[0].wait(), staging_started[1].wait()),
+            timeout=2.0,
+        )
+        assert wrapped._light_ingress == 4
+
+        # 5th light request exceeds max_light_ingress (4) -> immediate 503 + Retry-After, zero receive() calls.
+        fifth_read = False
+        fifth_status: int | None = None
+        fifth_headers: dict[bytes, bytes] = {}
+
+        async def fifth_receive():
+            nonlocal fifth_read
+            fifth_read = True
+            return {"type": "http.request", "body": b"never-read", "more_body": False}
+
+        async def fifth_send(message):
+            nonlocal fifth_status
+            if message["type"] == "http.response.start":
+                fifth_status = int(message["status"])
+                for k, v in message.get("headers") or []:
+                    fifth_headers[k.lower()] = v
+
+        fifth_scope = _http_scope("/api/v1/pdf-info", "POST")
+        fifth_scope["headers"] = [(b"content-length", b"10")]
+        t0 = time.monotonic()
+        await asyncio.wait_for(wrapped(fifth_scope, fifth_receive, fifth_send), timeout=1.0)
+        assert time.monotonic() - t0 < 0.5
+        assert fifth_status == 503
+        assert fifth_headers.get(b"retry-after") == b"6"
+        assert fifth_read is False
+
+        # Heavy lane remains unaffected while light ingress is full.
+        transport = httpx.ASGITransport(app=wrapped)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            heavy_resp = await asyncio.wait_for(client.post("/api/v1/ocr"), timeout=1.0)
+            assert heavy_resp.status_code == 200
+            assert heavy_resp.text == "heavy-ok"
+
+        # Release all 4 light requests and confirm clean recovery.
+        release_staging.set()
+        release_active.set()
+        statuses = await asyncio.wait_for(asyncio.gather(a0, a1, s0, s1), timeout=2.0)
+        assert statuses == [200, 200, 200, 200]
+        assert wrapped._light_gate is not None and wrapped._light_gate.active == 0
+        assert wrapped._light_ingress == 0
+
+    asyncio.run(scenario())

@@ -351,12 +351,11 @@ function matchBoxes(match: PiiMatch, prefix: string): RedactionBox[] {
 const CORNER_HANDLES: ReadonlyArray<{
   corner: RectCorner
   label: string
-  positionClass: string
 }> = [
-  { corner: 'nw', label: 'Resize top-left corner', positionClass: '-left-3 -top-3 cursor-nwse-resize' },
-  { corner: 'ne', label: 'Resize top-right corner', positionClass: '-right-3 -top-3 cursor-nesw-resize' },
-  { corner: 'sw', label: 'Resize bottom-left corner', positionClass: '-left-3 -bottom-3 cursor-nesw-resize' },
-  { corner: 'se', label: 'Resize bottom-right corner', positionClass: '-right-3 -bottom-3 cursor-nwse-resize' },
+  { corner: 'nw', label: 'Resize top-left corner' },
+  { corner: 'ne', label: 'Resize top-right corner' },
+  { corner: 'sw', label: 'Resize bottom-left corner' },
+  { corner: 'se', label: 'Resize bottom-right corner' },
 ]
 
 interface RedactionBoxOverlayItemProps {
@@ -478,6 +477,33 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
   const widthPct = Math.round((box.x1 - box.x0) * 100)
   const heightPct = Math.round((box.y1 - box.y0) * 100)
 
+  // The page wrapper clips overflow, so handles/remove affordances that would hang
+  // outside the page near an edge are pulled inside instead of being half-clipped.
+  const nearLeft = box.x0 <= 0.02
+  const nearRight = box.x1 >= 0.98
+  const nearTop = box.y0 <= 0.015
+  const nearBottom = box.y1 >= 0.985
+  const handlePositionClass = (corner: RectCorner) => {
+    const horizontal = corner.includes('w')
+      ? nearLeft
+        ? 'left-0'
+        : '-left-3'
+      : nearRight
+        ? 'right-0'
+        : '-right-3'
+    const vertical = corner.startsWith('n')
+      ? nearTop
+        ? 'top-0'
+        : '-top-3'
+      : nearBottom
+        ? 'bottom-0'
+        : '-bottom-3'
+    const cursor = corner === 'nw' || corner === 'se' ? 'cursor-nwse-resize' : 'cursor-nesw-resize'
+    return `${horizontal} ${vertical} ${cursor}`
+  }
+  const removeNearTop = box.y0 < 0.045
+  const removeNearRight = box.x1 > 0.96
+
   return (
     <div
       ref={(node) => registerRef(box.id, node)}
@@ -508,7 +534,7 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
       }}
     >
       {selected &&
-        CORNER_HANDLES.map(({ corner, label, positionClass }) => (
+        CORNER_HANDLES.map(({ corner, label }) => (
           <button
             key={corner}
             type="button"
@@ -521,7 +547,7 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
             onPointerMove={movePointerGesture}
             onPointerUp={endPointerGesture}
             onPointerCancel={endPointerGesture}
-            className={`pointer-events-auto touch-none absolute ${positionClass} flex h-6 w-6 min-h-6 min-w-6 items-center justify-center rounded-full border-2 border-white bg-accent shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1`}
+            className={`pointer-events-auto touch-none absolute ${handlePositionClass(corner)} flex h-6 w-6 min-h-6 min-w-6 items-center justify-center rounded-full border-2 border-white bg-accent shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1`}
           />
         ))}
       <button
@@ -534,8 +560,8 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
         }}
         onKeyDown={(event) => event.stopPropagation()}
         onPointerDown={(event) => event.stopPropagation()}
-        className={`pointer-events-auto absolute -right-3 ${
-          selected ? '-top-9' : '-top-3'
+        className={`pointer-events-auto absolute ${removeNearRight ? 'right-1' : '-right-3'} ${
+          removeNearTop ? 'top-1' : selected ? '-top-9' : '-top-3'
         } flex h-6 w-6 min-h-6 min-w-6 items-center justify-center rounded-full border border-white bg-danger text-white shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1`}
       >
         <X className="h-3 w-3" aria-hidden="true" />
@@ -1097,7 +1123,7 @@ export default function RedactPage() {
               )}
               <p className="mt-2 text-[11px] leading-relaxed text-muted">
                 {mode === 'idle'
-                  ? 'Scroll or pan the document safely without drawing new boxes. Tap any box to move or resize it.'
+                  ? 'Drag anywhere to pan without drawing new boxes. Dragging a box itself moves it — use its corner handles to resize.'
                   : mode === 'draw'
                     ? 'Drag or tap a page to place a box, or add one below and adjust with arrow keys.'
                     : 'Highlight text and press Enter or click Redact selected text to snap tight boxes.'}

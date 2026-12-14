@@ -651,12 +651,14 @@ describe('Redact page', () => {
     fireEvent.click(screen.getByLabelText('Undo'))
     expect(screen.getByText(/1\/500 boxes/)).toBeInTheDocument()
 
-    // Replacing the file resets present, past, and future so Undo is disabled
+    // Replacing the file resets present, past, and future so Undo is disabled.
+    // ToolShell's dirty guard confirms the replace first (unsaved boxes exist).
     const replaceInput = document.querySelector('input[type="file"]') as HTMLInputElement
     const secondFile = new File(['%PDF-1.4 second'], 'second.pdf', { type: 'application/pdf' })
     fireEvent.change(replaceInput, { target: { files: [secondFile] } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard and replace' }))
 
-    expect(screen.getByText(/0\/500 boxes/)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText(/0\/500 boxes/)).toBeInTheDocument())
     expect(screen.getByLabelText('Undo')).toBeDisabled()
     expect(screen.getByLabelText('Redo')).toBeDisabled()
 

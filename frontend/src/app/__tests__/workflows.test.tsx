@@ -371,14 +371,15 @@ describe('Custom Workflows page', () => {
       'protect',
     ])
 
-    // Import malformed JSON -> shows clear error
+    // Import malformed JSON -> shows clear error and never opens ConfirmDialog
     const importBtn = screen.getByRole('button', { name: 'Import JSON' })
     const importInput = importBtn.nextElementSibling as HTMLInputElement
     const badFile = new File(['{not valid json'], 'bad.json', { type: 'application/json' })
     fireEvent.change(importInput, { target: { files: [badFile] } })
     expect(await screen.findByText(/Invalid JSON file/i)).toBeTruthy()
+    expect(screen.queryByText('Discard unsaved workflow changes?')).toBeNull()
 
-    // Import valid JSON -> loads and saves recipe
+    // Import valid JSON while unsaved password change exists -> opens ConfirmDialog before persisting
     const validRecipe = JSON.stringify({
       version: 1,
       name: 'Team Watermark',
@@ -393,8 +394,21 @@ describe('Custom Workflows page', () => {
     const goodFile = new File([validRecipe], 'team-watermark.json', { type: 'application/json' })
     fireEvent.change(importInput, { target: { files: [goodFile] } })
 
+    expect(await screen.findByText('Discard unsaved workflow changes?')).toBeInTheDocument()
+    expect(loadCustomRecipes()).toEqual([])
+    expect(stepLabels()).toEqual(['1. Compress', '2. Protect'])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(loadCustomRecipes()).toEqual([])
+    expect(stepLabels()).toEqual(['1. Compress', '2. Protect'])
+
+    fireEvent.change(importInput, { target: { files: [goodFile] } })
+    expect(await screen.findByText('Discard unsaved workflow changes?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and import' }))
+
     expect(await screen.findByText(/Imported "Team Watermark"/i)).toBeTruthy()
     expect(stepLabels()).toEqual(['1. Watermark', '2. Compress'])
+    expect(loadCustomRecipes().map((r) => r.name)).toEqual(['Team Watermark'])
   })
 
   it('reorders steps via drag-and-drop, disables draggable while editing inputs, and rejects invalid Merge/Protect moves', async () => {
@@ -636,5 +650,34 @@ describe('Custom Workflows page', () => {
     expect(JSON.parse(form.get('steps') as string)).toEqual([
       { tool: 'compress', options: { level: 'high' } },
     ])
+  })
+
+  it('guards tab close via beforeunload while hasUnsavedSteps is true and imports JSON immediately when clean', async () => {
+    render(<WorkflowsPage />)
+
+    const cleanEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(cleanEvent)
+    expect(cleanEvent.defaultPrevented).toBe(false)
+
+    // Clean state: valid JSON import runs immediately without ConfirmDialog
+    const validRecipe = JSON.stringify({
+      version: 1,
+      name: 'Clean Import',
+      steps: [{ tool: 'compress', options: { level: 'medium' } }],
+    })
+    const importBtn = screen.getByRole('button', { name: 'Import JSON' })
+    const importInput = importBtn.nextElementSibling as HTMLInputElement
+    fireEvent.change(importInput, {
+      target: { files: [new File([validRecipe], 'clean.json', { type: 'application/json' })] },
+    })
+
+    expect(await screen.findByText(/Imported "Clean Import"/i)).toBeInTheDocument()
+    expect(screen.queryByText('Discard unsaved workflow changes?')).toBeNull()
+
+    // Adding an unsaved step activates beforeunload
+    fireEvent.change(screen.getByLabelText('Add step'), { target: { value: 'rotate' } })
+    const dirtyEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(dirtyEvent)
+    expect(dirtyEvent.defaultPrevented).toBe(true)
   })
 })

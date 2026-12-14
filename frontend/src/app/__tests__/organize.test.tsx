@@ -70,6 +70,7 @@ describe('OrganizePage visual organizer', () => {
     if (!HTMLDialogElement.prototype.close) {
       HTMLDialogElement.prototype.close = function close() {
         this.removeAttribute('open')
+        this.dispatchEvent(new Event('close'))
       }
     }
   })
@@ -501,5 +502,46 @@ describe('OrganizePage visual organizer', () => {
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
     expect(moreBtn).toHaveAttribute('aria-expanded', 'false')
     expect(document.activeElement).toBe(moreBtn)
+  })
+
+  it('guards Remove all files with ConfirmDialog when undoStack is non-empty and resets immediately when clean', async () => {
+    mocks.getDocument.mockReturnValue(mockPdfDoc(3))
+
+    render(<OrganizePage />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('deck.pdf', 3)] } })
+    await screen.findByTestId('organizer-tile-2')
+
+    // Clean state: Remove all files resets immediately without ConfirmDialog
+    fireEvent.click(screen.getByRole('button', { name: 'Remove all files' }))
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+
+    // Re-load and make an edit so undoStack.length > 0
+    const nextInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(nextInput, { target: { files: [makeFakePdfFile('deck.pdf', 3)] } })
+    await screen.findByTestId('organizer-tile-2')
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Blank page' }))
+    expect(await screen.findByTestId('organizer-tile-3')).toBeInTheDocument()
+
+    const removeAllBtn = screen.getByRole('button', { name: 'Remove all files' })
+    removeAllBtn.focus()
+    fireEvent.click(removeAllBtn)
+
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    const keepEditingBtn = screen.getByRole('button', { name: 'Keep editing' })
+    expect(document.activeElement).toBe(keepEditingBtn)
+
+    // Cancel preserves all pages and restores focus
+    fireEvent.click(keepEditingBtn)
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+    expect(screen.getByTestId('organizer-tile-3')).toBeInTheDocument()
+    expect(document.activeElement).toBe(removeAllBtn)
+
+    // Confirm resets workspace
+    fireEvent.click(removeAllBtn)
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove all' }))
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
   })
 })

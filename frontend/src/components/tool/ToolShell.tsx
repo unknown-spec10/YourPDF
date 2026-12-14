@@ -133,6 +133,14 @@ export interface ToolShellProps {
   /** Label for the mobile sticky bottom bar settings button and sheet header. Defaults to "Settings". */
   mobileSettingsLabel?: string
   /**
+   * Optional controlled open state for the mobile settings bottom sheet. Pair with
+   * `onMobileSettingsOpenChange` using a stable callback (e.g. a state setter) that
+   * honours the prop; ToolShell suppresses duplicate notifications for the same value.
+   */
+  mobileSettingsOpen?: boolean
+  /** Callback invoked when the mobile settings bottom sheet opens or closes. */
+  onMobileSettingsOpenChange?: (open: boolean) => void
+  /**
    * Omit the top selected-file bar when the workspace renders its own unified file summary bar
    * (such as Organize PDF).
    */
@@ -310,6 +318,8 @@ export default function ToolShell({
   preview,
   mobileQuickBar,
   mobileSettingsLabel = 'Settings',
+  mobileSettingsOpen: controlledMobileSettingsOpen,
+  onMobileSettingsOpenChange,
   hideFileBar = false,
   workspace,
   busyMessage,
@@ -335,7 +345,34 @@ export default function ToolShell({
   const [unlockError, setUnlockError] = useState<string | null>(null)
   const [batchChainError, setBatchChainError] = useState<string | null>(null)
   const [customStem, setCustomStem] = useState<{ key: string; value: string } | null>(null)
-  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
+  const [uncontrolledMobileSettingsOpen, setUncontrolledMobileSettingsOpen] = useState(false)
+  const isMobileSettingsControlled = controlledMobileSettingsOpen !== undefined
+  const mobileSettingsOpen = isMobileSettingsControlled
+    ? controlledMobileSettingsOpen
+    : uncontrolledMobileSettingsOpen
+  // Tracks the last effective value and the last notified value so a controlled
+  // parent that ignores (or delays honouring) the callback does not receive repeated
+  // notifications for the same value every time the callback identity changes. When
+  // the prop itself changes (parent honoured the callback or set it programmatically),
+  // both trackers reset to the new effective value.
+  const mobileSettingsOpenRef = useRef(mobileSettingsOpen)
+  const lastNotifiedMobileSettingsRef = useRef(mobileSettingsOpen)
+  if (mobileSettingsOpenRef.current !== mobileSettingsOpen) {
+    mobileSettingsOpenRef.current = mobileSettingsOpen
+    lastNotifiedMobileSettingsRef.current = mobileSettingsOpen
+  }
+  const setMobileSettingsOpen = useCallback(
+    (nextOpen: boolean) => {
+      if (mobileSettingsOpenRef.current === nextOpen) return
+      if (lastNotifiedMobileSettingsRef.current === nextOpen) return
+      lastNotifiedMobileSettingsRef.current = nextOpen
+      if (!isMobileSettingsControlled) {
+        setUncontrolledMobileSettingsOpen(nextOpen)
+      }
+      onMobileSettingsOpenChange?.(nextOpen)
+    },
+    [isMobileSettingsControlled, onMobileSettingsOpenChange],
+  )
   const mobileSettingsTriggerRef = useRef<HTMLButtonElement>(null)
   const compactViewport = useMediaQuery('(max-width: 1023px)')
   const mediaResolved = compactViewport !== null
@@ -369,13 +406,23 @@ export default function ToolShell({
   const isWorkspace = isActive && !batchMode && !isDone && !isError && !isSubmitting
   const useMobilePreviewFirst =
     mediaResolved && isCompactViewport && Boolean(preview) && !workspace
-  const closeMobileSettings = useCallback(() => setMobileSettingsOpen(false), [])
+  const closeMobileSettings = useCallback(
+    () => setMobileSettingsOpen(false),
+    [setMobileSettingsOpen],
+  )
 
   useEffect(() => {
-    if (!useMobilePreviewFirst || !isWorkspace) {
+    const sheetBlocked = !isWorkspace || (mediaResolved && !useMobilePreviewFirst)
+    if (!sheetBlocked) {
+      // A fresh allowed-open episode: the next blocked transition must notify again,
+      // even if a previous episode's close was ignored by the controlled parent.
+      lastNotifiedMobileSettingsRef.current = mobileSettingsOpenRef.current
+      return
+    }
+    if (mobileSettingsOpen) {
       setMobileSettingsOpen(false)
     }
-  }, [useMobilePreviewFirst, isWorkspace])
+  }, [mediaResolved, useMobilePreviewFirst, isWorkspace, mobileSettingsOpen, setMobileSettingsOpen])
 
   const hasDoneView = isDone && Boolean(doneContent || downloadUrl)
   const shellRef = useRef<HTMLDivElement>(null)

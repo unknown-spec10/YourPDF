@@ -1,7 +1,8 @@
 'use client'
 
-import { useCallback, useEffect, useId, useRef } from 'react'
-import type { KeyboardEvent, ReactNode, RefObject } from 'react'
+import { useCallback, useId, useRef } from 'react'
+import type { ReactNode, RefObject } from 'react'
+import { useNativeDialog } from '@/hooks/useNativeDialog'
 
 export interface ConfirmDialogProps {
   open: boolean
@@ -19,9 +20,9 @@ export interface ConfirmDialogProps {
 /**
  * Reusable native `<dialog>` confirmation prompt for destructive actions.
  *
- * Follows `ZoomDialog`'s focus capture and focus restoration pattern, uses the browser's
- * top-layer modal focus trap and Escape handling, and always places initial keyboard focus
- * on the safe cancel button — never on the destructive action.
+ * Uses `useNativeDialog` for focus capture and restoration, the browser's top-layer modal
+ * focus trap and Escape handling, and always places initial keyboard focus on the safe cancel
+ * button — never on the destructive action.
  */
 export default function ConfirmDialog({
   open,
@@ -34,108 +35,32 @@ export default function ConfirmDialog({
   onCancel,
   returnFocusRef,
 }: ConfirmDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null)
   const cancelButtonRef = useRef<HTMLButtonElement>(null)
-  const previousFocusRef = useRef<HTMLElement | null>(null)
-  const isOpenRef = useRef(open)
-  const closingViaConfirmRef = useRef(false)
 
   const titleId = useId()
   const descriptionId = useId()
 
-  useEffect(() => {
-    isOpenRef.current = open
-  }, [open])
-
-  const restoreFocus = useCallback(() => {
-    const previous = previousFocusRef.current
-    previousFocusRef.current = null
-
-    if (previous?.isConnected) {
-      previous.focus()
-      return
-    }
-    if (returnFocusRef?.current?.isConnected) {
-      returnFocusRef.current.focus()
-    }
-  }, [returnFocusRef])
-
-  useEffect(() => {
-    const dialog = dialogRef.current
-    if (!dialog) return
-
-    if (open && !dialog.open) {
-      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      if (active && active !== document.body && !dialog.contains(active)) {
-        previousFocusRef.current = active
-      }
-      if (typeof dialog.showModal === 'function') {
-        dialog.showModal()
-      } else {
-        dialog.setAttribute('open', '')
-      }
-      cancelButtonRef.current?.focus()
-    } else if (!open && dialog.open) {
-      if (typeof dialog.close === 'function') {
-        dialog.close()
-      } else {
-        dialog.removeAttribute('open')
-      }
-    }
-  }, [open])
-
-  useEffect(() => {
-    const dialog = dialogRef.current
-    if (!dialog) return
-
-    const handleClose = () => {
-      if (closingViaConfirmRef.current) {
-        closingViaConfirmRef.current = false
-        return
-      }
-      if (isOpenRef.current) {
-        onCancel()
-      }
-      restoreFocus()
-    }
-
-    dialog.addEventListener('close', handleClose)
-    return () => dialog.removeEventListener('close', handleClose)
-  }, [onCancel, restoreFocus])
-
-  const requestCancel = useCallback(() => {
-    const dialog = dialogRef.current
-    if (dialog?.open && typeof dialog.close === 'function') {
-      dialog.close()
-      return
-    }
-    if (dialog?.hasAttribute('open')) {
-      dialog.removeAttribute('open')
-    }
-    onCancel()
-    restoreFocus()
-  }, [onCancel, restoreFocus])
+  const {
+    dialogRef,
+    requestClose: requestCancel,
+    closeSilently,
+    handleCancel,
+    handleKeyDown,
+    handleBackdropClick,
+  } = useNativeDialog({
+    open,
+    onClose: onCancel,
+    initialFocusRef: cancelButtonRef,
+    returnFocusRef,
+    focusOrder: 'previous-first',
+    stopEscapePropagation: true,
+    onlyNotifyWhenOpen: true,
+  })
 
   const handleConfirm = useCallback(() => {
-    const dialog = dialogRef.current
-    closingViaConfirmRef.current = true
-    if (dialog?.open && typeof dialog.close === 'function') {
-      dialog.close()
-    } else {
-      if (dialog?.hasAttribute('open')) {
-        dialog.removeAttribute('open')
-      }
-      closingViaConfirmRef.current = false
-    }
+    closeSilently()
     onConfirm()
-  }, [onConfirm])
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
-    if (event.key !== 'Escape') return
-    event.preventDefault()
-    event.stopPropagation()
-    requestCancel()
-  }
+  }, [closeSilently, onConfirm])
 
   const confirmButtonClass =
     tone === 'danger'
@@ -149,20 +74,15 @@ export default function ConfirmDialog({
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
       {...({ closedby: 'any' } as Record<string, string>)}
-      onKeyDown={onKeyDown}
-      onCancel={(event) => {
-        event.preventDefault()
-        requestCancel()
-      }}
+      onKeyDown={handleKeyDown}
+      onCancel={handleCancel}
       className="fixed inset-0 z-50 m-0 h-dvh w-screen max-h-none max-w-none overflow-hidden border-0 bg-transparent p-0 text-foreground"
     >
       {open && (
         <div
           data-testid="confirm-dialog-backdrop"
           className="absolute inset-0 flex animate-lightbox-fade items-center justify-center bg-[var(--overlay)] p-4"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) requestCancel()
-          }}
+          onClick={handleBackdropClick}
         >
           <div className="w-full max-w-[440px] animate-lightbox-in rounded-xl border border-card-border bg-surface p-6 shadow-lg">
             <h2 id={titleId} className="text-base font-semibold text-foreground">

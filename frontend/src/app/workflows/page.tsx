@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  ChevronDown,
   Download,
   Eye,
   FileText,
@@ -29,6 +30,7 @@ import ProgressBar from '@/components/ProgressBar'
 import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
 import ChainBar from '@/components/tool/ChainBar'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
+import DisclosureSection from '@/components/tool/DisclosureSection'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import FormField from '@/components/tool/FormField'
@@ -54,6 +56,8 @@ import {
 import { formatBytes } from '@/lib/format'
 import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
 import {
+  CLEANUP_MODE_OPTIONS,
+  ENHANCE_DPI_OPTIONS,
   OCR_MODE_OPTIONS,
   formatLanguageCodes,
   parseLanguageCodes,
@@ -61,22 +65,39 @@ import {
   type OcrLanguageOption,
 } from '@/lib/ocr'
 import {
+  ALL_PROTECT_PERMISSIONS_FLAG,
   BUILTIN_RECIPES,
   MAX_WORKFLOW_STEPS,
+  PAGE_NUMBER_COLOR_OPTIONS,
+  PAGE_NUMBER_FONT_OPTIONS,
+  PAGE_NUMBER_FONT_SIZE_MAX,
+  PAGE_NUMBER_FONT_SIZE_MIN,
+  PAGE_NUMBER_FORMAT_MAX_LENGTH,
+  PAGE_NUMBER_FORMAT_PRESETS,
+  PAGE_NUMBER_MARGIN_MAX,
+  PAGE_NUMBER_MARGIN_MIN,
+  PAGE_NUMBER_MODE_OPTIONS,
+  PAGE_NUMBER_POSITION_OPTIONS,
+  PAGE_NUMBER_START_MAX,
+  PAGE_NUMBER_START_MIN,
+  PROTECT_PERMISSION_OPTIONS,
   TOOL_LABELS,
   WATERMARK_COLOR_OPTIONS,
   WATERMARK_FONT_SIZE_MAX,
   WATERMARK_FONT_SIZE_MIN,
+  WATERMARK_LAYER_OPTIONS,
+  WATERMARK_POSITION_OPTIONS,
   WATERMARK_ROTATION_MAX,
   WATERMARK_ROTATION_MIN,
   cloneRecipe,
-  decodeWorkflowHash,
+  decodeWorkflowHashResult,
   encodeWorkflowHash,
   loadCustomRecipes,
   makeId,
   makeStep,
   parseRecipeJson,
   persistCustomRecipes,
+  permissionsFlagRestricts,
   reorderSteps,
   serializeRecipeJson,
   stripSecrets,
@@ -109,15 +130,6 @@ const ADD_ORDER: WorkflowTool[] = [
   'unlock',
   'protect',
 ]
-
-const PAGE_NUMBER_POSITIONS = [
-  ['bottom-left', 'Footer left'],
-  ['bottom-center', 'Footer center'],
-  ['bottom-right', 'Footer right'],
-  ['top-left', 'Header left'],
-  ['top-center', 'Header center'],
-  ['top-right', 'Header right'],
-] as const
 
 interface RunArgs {
   files: File[]
@@ -166,6 +178,34 @@ function buildWorkflowFormData(files: File[], steps: WorkflowStep[]): FormData {
             normalized.font_size = Number(normalized.font_size)
           }
         }
+        if (tool === 'page_numbers') {
+          if (normalized.skip_first !== undefined) {
+            normalized.skip_first = Number(normalized.skip_first)
+          }
+          if (normalized.start_number !== undefined) {
+            normalized.start_number = Number(normalized.start_number)
+          }
+          if (normalized.font_size !== undefined) {
+            normalized.font_size = Number(normalized.font_size)
+          }
+          if (normalized.margin !== undefined) {
+            normalized.margin = Number(normalized.margin)
+          }
+        }
+        if (tool === 'ocr' && normalized.dpi !== undefined) {
+          normalized.dpi = Number(normalized.dpi)
+        }
+        if (tool === 'protect') {
+          if (normalized.owner_password === '') {
+            delete normalized.owner_password
+          }
+          if (normalized.password === '' && normalized.owner_password) {
+            delete normalized.password
+          }
+          if (normalized.permissions_flag !== undefined) {
+            normalized.permissions_flag = Number(normalized.permissions_flag)
+          }
+        }
         return { tool, options: normalized }
       }),
     ),
@@ -189,6 +229,12 @@ function StepOptions({
 }) {
   const preprocessId = useId()
   const organizeHintId = useId()
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [customFormatMode, setCustomFormatMode] = useState(false)
+
+  const disclosureButtonClass =
+    'flex w-full flex-row-reverse items-center justify-between gap-2 pt-1.5 text-left text-[11px] font-medium text-accent hover:text-foreground transition-colors cursor-pointer'
+  const disclosurePanelClass = 'mt-2 flex flex-col gap-2 border-t border-border pt-2'
 
   if (step.tool === 'merge') {
     return (
@@ -420,27 +466,361 @@ function StepOptions({
             />
           )}
         </FormField>
+        {(() => {
+          const currentPos = String(step.options.position ?? 'center')
+          const currentLayer = String(step.options.layer ?? 'over')
+          const isTiled = Boolean(step.options.tile ?? false)
+          const posLabel =
+            WATERMARK_POSITION_OPTIONS.find((opt) => opt.value === currentPos)?.label ?? 'Center'
+          const layerLabel =
+            WATERMARK_LAYER_OPTIONS.find((opt) => opt.value === currentLayer)?.label ??
+            'Over content'
+          return (
+            <DisclosureSection
+              open={advancedOpen}
+              onToggle={() => setAdvancedOpen((prev) => !prev)}
+              label={
+                advancedOpen
+                  ? 'Advanced options'
+                  : `Advanced options: ${isTiled ? 'Tiled' : posLabel}, ${layerLabel}`
+              }
+              icon={
+                <ChevronDown
+                  className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
+              }
+              buttonClassName={disclosureButtonClass}
+              panelClassName={disclosurePanelClass}
+            >
+              <div className="grid grid-cols-2 gap-1.5">
+                <FormField
+                  label="Position"
+                  className="flex flex-col gap-1 min-w-0"
+                  labelClassName="text-[10px] text-muted"
+                >
+                  {(fieldProps) => (
+                    <select
+                      {...fieldProps}
+                      aria-label="Watermark position"
+                      disabled={isTiled}
+                      value={currentPos}
+                      onChange={(event) => onChange('position', event.target.value)}
+                      className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground disabled:opacity-50"
+                    >
+                      {WATERMARK_POSITION_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </FormField>
+                <FormField
+                  label="Layer"
+                  className="flex flex-col gap-1 min-w-0"
+                  labelClassName="text-[10px] text-muted"
+                >
+                  {(fieldProps) => (
+                    <select
+                      {...fieldProps}
+                      aria-label="Watermark layer"
+                      value={currentLayer}
+                      onChange={(event) => onChange('layer', event.target.value)}
+                      className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground"
+                    >
+                      {WATERMARK_LAYER_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </FormField>
+              </div>
+              <label className="flex items-center gap-2 text-[11px] text-muted cursor-pointer">
+                <input
+                  type="checkbox"
+                  aria-label="Tile watermark across page"
+                  checked={isTiled}
+                  onChange={(event) => onChange('tile', event.target.checked)}
+                  className="h-3.5 w-3.5 accent-accent"
+                />
+                <span>Tile across page (3×3 mosaic)</span>
+              </label>
+            </DisclosureSection>
+          )
+        })()}
       </div>
     )
   }
 
   if (step.tool === 'page_numbers') {
+    const currentPageMode = String(step.options.page_mode ?? 'single')
+    const currentTemplate = String(step.options.format_template ?? 'Page {n} of {total}')
+    const isPresetFormat = PAGE_NUMBER_FORMAT_PRESETS.some(
+      (preset) => preset.value === currentTemplate,
+    )
+    const showCustomFormat = customFormatMode || !isPresetFormat
+    const formatSelectValue = showCustomFormat ? '__custom__' : currentTemplate
+
     return (
-      <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
-        <span>Position</span>
-        <select
-          aria-label="Page number position"
-          value={String(step.options.position ?? 'bottom-center')}
-          onChange={(event) => onChange('position', event.target.value)}
-          className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
+      <div className="flex flex-col gap-1.5">
+        <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
+          <span>Position</span>
+          <select
+            aria-label="Page number position"
+            value={String(step.options.position ?? 'bottom-center')}
+            onChange={(event) => onChange('position', event.target.value)}
+            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
+          >
+            {PAGE_NUMBER_POSITION_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <DisclosureSection
+          open={advancedOpen}
+          onToggle={() => setAdvancedOpen((prev) => !prev)}
+          label="Advanced options"
+          icon={
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          }
+          buttonClassName={disclosureButtonClass}
+          panelClassName={disclosurePanelClass}
         >
-          {PAGE_NUMBER_POSITIONS.map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
+          <div className="flex flex-col gap-1">
+            <span className="text-[10px] text-muted">Page mode</span>
+            <div
+              role="group"
+              aria-label="Page number mode"
+              className="grid grid-cols-2 rounded-md border border-input-border bg-surface p-0.5"
+            >
+              {PAGE_NUMBER_MODE_OPTIONS.map((option) => {
+                const active = currentPageMode === option.value
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onChange('page_mode', option.value)}
+                    className={`rounded py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-background text-foreground shadow-xs'
+                        : 'text-muted hover:text-foreground'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+          <FormField
+            label="Format"
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+          >
+            {(fieldProps) => (
+              <select
+                {...fieldProps}
+                aria-label="Page number format"
+                value={formatSelectValue}
+                onChange={(event) => {
+                  const val = event.target.value
+                  if (val === '__custom__') {
+                    setCustomFormatMode(true)
+                  } else {
+                    setCustomFormatMode(false)
+                    onChange('format_template', val)
+                  }
+                }}
+                className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground"
+              >
+                {PAGE_NUMBER_FORMAT_PRESETS.map((preset) => (
+                  <option key={preset.value} value={preset.value}>
+                    {preset.label}
+                  </option>
+                ))}
+                <option value="__custom__">Custom…</option>
+              </select>
+            )}
+          </FormField>
+          {showCustomFormat && (
+            <FormField
+              label="Custom format"
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  aria-label="Custom page number format"
+                  maxLength={PAGE_NUMBER_FORMAT_MAX_LENGTH}
+                  value={currentTemplate}
+                  onChange={(event) => onChange('format_template', event.target.value)}
+                  placeholder="Page {n} of {total}"
+                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs"
+                />
+              )}
+            </FormField>
+          )}
+          <div className="grid grid-cols-2 gap-1.5">
+            <FormField
+              label="Start number"
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  aria-label="Page number start"
+                  type="number"
+                  min={PAGE_NUMBER_START_MIN}
+                  max={PAGE_NUMBER_START_MAX}
+                  step={1}
+                  value={
+                    step.options.start_number === undefined
+                      ? '1'
+                      : String(step.options.start_number)
+                  }
+                  onChange={(event) => onChange('start_number', event.target.value)}
+                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
+                />
+              )}
+            </FormField>
+            <FormField
+              label="Skip first"
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  aria-label="Page number skip first"
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={
+                    step.options.skip_first === undefined ? '0' : String(step.options.skip_first)
+                  }
+                  onChange={(event) => onChange('skip_first', event.target.value)}
+                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
+                />
+              )}
+            </FormField>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <FormField
+              label="Pages"
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  aria-label="Page number pages"
+                  value={String(step.options.pages ?? 'all')}
+                  onChange={(event) => onChange('pages', event.target.value)}
+                  placeholder="all"
+                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs"
+                />
+              )}
+            </FormField>
+            <FormField
+              label="Font"
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+            >
+              {(fieldProps) => (
+                <select
+                  {...fieldProps}
+                  aria-label="Page number font"
+                  value={String(step.options.font_name ?? 'Helvetica')}
+                  onChange={(event) => onChange('font_name', event.target.value)}
+                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground"
+                >
+                  {PAGE_NUMBER_FONT_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </FormField>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <FormField
+              label="Font size"
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  aria-label="Page number font size"
+                  type="number"
+                  min={PAGE_NUMBER_FONT_SIZE_MIN}
+                  max={PAGE_NUMBER_FONT_SIZE_MAX}
+                  step={1}
+                  value={
+                    step.options.font_size === undefined ? '10' : String(step.options.font_size)
+                  }
+                  onChange={(event) => onChange('font_size', event.target.value)}
+                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
+                />
+              )}
+            </FormField>
+            <FormField
+              label="Color"
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+            >
+              {(fieldProps) => (
+                <select
+                  {...fieldProps}
+                  aria-label="Page number color"
+                  value={String(step.options.color ?? 'gray')}
+                  onChange={(event) => onChange('color', event.target.value)}
+                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground"
+                >
+                  {PAGE_NUMBER_COLOR_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </FormField>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <FormField
+              label="Margin (pt)"
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  aria-label="Page number margin"
+                  type="number"
+                  min={PAGE_NUMBER_MARGIN_MIN}
+                  max={PAGE_NUMBER_MARGIN_MAX}
+                  step={1}
+                  value={step.options.margin === undefined ? '36' : String(step.options.margin)}
+                  onChange={(event) => onChange('margin', event.target.value)}
+                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
+                />
+              )}
+            </FormField>
+          </div>
+        </DisclosureSection>
+      </div>
     )
   }
 
@@ -449,6 +829,7 @@ function StepOptions({
     const currentOcrMode = String(step.options.ocr_mode ?? 'skip')
     const activeOcrMode =
       OCR_MODE_OPTIONS.find((option) => option.value === currentOcrMode) ?? OCR_MODE_OPTIONS[0]
+    const preprocessEnabled = step.options.preprocess !== false
     return (
       <div className="flex flex-col gap-2">
         <div className="flex flex-col gap-1 text-[11px] text-muted">
@@ -495,12 +876,197 @@ function StepOptions({
           <input
             id={preprocessId}
             type="checkbox"
-            checked={step.options.preprocess !== false}
+            checked={preprocessEnabled}
             onChange={(event) => onChange('preprocess', event.target.checked)}
             className="h-3.5 w-3.5 accent-accent"
           />
           <span>Straighten pages and remove shadows first</span>
         </label>
+        <DisclosureSection
+          open={advancedOpen}
+          onToggle={() => setAdvancedOpen((prev) => !prev)}
+          label="Scan cleanup options"
+          icon={
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          }
+          buttonClassName={disclosureButtonClass}
+          panelClassName={disclosurePanelClass}
+        >
+          {!preprocessEnabled && (
+            <p className="text-[10px] leading-relaxed text-muted">
+              Enable scan cleanup above (in Skip text mode) to apply these settings.
+            </p>
+          )}
+          <div className="grid grid-cols-2 gap-1.5">
+            <FormField
+              label="Cleanup mode"
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+            >
+              {(fieldProps) => (
+                <select
+                  {...fieldProps}
+                  aria-label="OCR cleanup mode"
+                  disabled={!preprocessEnabled}
+                  value={String(step.options.mode ?? 'ocr_clean')}
+                  onChange={(event) => onChange('mode', event.target.value)}
+                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground disabled:opacity-50"
+                >
+                  {CLEANUP_MODE_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </FormField>
+            <FormField
+              label="Cleanup DPI"
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+            >
+              {(fieldProps) => (
+                <select
+                  {...fieldProps}
+                  aria-label="OCR cleanup DPI"
+                  disabled={!preprocessEnabled}
+                  value={String(step.options.dpi ?? 300)}
+                  onChange={(event) => onChange('dpi', Number(event.target.value))}
+                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground disabled:opacity-50"
+                >
+                  {ENHANCE_DPI_OPTIONS.map((dpi) => (
+                    <option key={dpi} value={String(dpi)}>
+                      {dpi} DPI
+                    </option>
+                  ))}
+                </select>
+              )}
+            </FormField>
+          </div>
+          <label className="flex items-center gap-2 text-[11px] text-muted">
+            <input
+              type="checkbox"
+              aria-label="Deskew scanned pages"
+              disabled={!preprocessEnabled}
+              checked={step.options.deskew !== false}
+              onChange={(event) => onChange('deskew', event.target.checked)}
+              className="h-3.5 w-3.5 accent-accent disabled:opacity-50"
+            />
+            <span>Deskew pages</span>
+          </label>
+          <label className="flex items-center gap-2 text-[11px] text-muted">
+            <input
+              type="checkbox"
+              aria-label="Remove scan shadows"
+              disabled={!preprocessEnabled}
+              checked={step.options.remove_shadows !== false}
+              onChange={(event) => onChange('remove_shadows', event.target.checked)}
+              className="h-3.5 w-3.5 accent-accent disabled:opacity-50"
+            />
+            <span>Remove shadows</span>
+          </label>
+          <label className="flex items-center gap-2 text-[11px] text-muted">
+            <input
+              type="checkbox"
+              aria-label="Only clean scanned pages"
+              disabled={!preprocessEnabled}
+              checked={step.options.only_scanned_pages !== false}
+              onChange={(event) => onChange('only_scanned_pages', event.target.checked)}
+              className="h-3.5 w-3.5 accent-accent disabled:opacity-50"
+            />
+            <span>Only scanned pages</span>
+          </label>
+        </DisclosureSection>
+      </div>
+    )
+  }
+
+  if (step.tool === 'protect') {
+    const currentFlag =
+      step.options.permissions_flag !== undefined
+        ? Number(step.options.permissions_flag)
+        : ALL_PROTECT_PERMISSIONS_FLAG
+    const openPw = String(step.options.password ?? '')
+    const ownerPw = String(step.options.owner_password ?? '')
+    const hasRestrictions = permissionsFlagRestricts(currentFlag)
+    const samePasswords = Boolean(openPw && ownerPw && openPw === ownerPw)
+
+    const togglePermission = (bits: number) => {
+      const enabled = (currentFlag & bits) === bits
+      const nextFlag = enabled ? currentFlag & ~bits : currentFlag | bits
+      onChange('permissions_flag', nextFlag)
+    }
+
+    return (
+      <div className="flex flex-col gap-1.5">
+        <label className="flex flex-col gap-1 text-[11px] text-muted">
+          <span>Open password (never saved or shared)</span>
+          <input
+            type="password"
+            aria-label="Protect password"
+            value={openPw}
+            onChange={(event) => onChange('password', event.target.value)}
+            placeholder="Never saved or shared"
+            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs"
+          />
+        </label>
+        <DisclosureSection
+          open={advancedOpen}
+          onToggle={() => setAdvancedOpen((prev) => !prev)}
+          label="Permissions & owner password"
+          icon={
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          }
+          buttonClassName={disclosureButtonClass}
+          panelClassName={disclosurePanelClass}
+        >
+          <label className="flex flex-col gap-1 text-[11px] text-muted">
+            <span>Permissions password (never saved or shared)</span>
+            <input
+              type="password"
+              aria-label="Protect permissions password"
+              value={ownerPw}
+              onChange={(event) => onChange('owner_password', event.target.value)}
+              placeholder="Optional owner password"
+              className="h-8 rounded-md border border-input-border bg-background px-2 text-xs"
+            />
+          </label>
+          <div className="flex flex-col gap-1.5 pt-0.5">
+            {PROTECT_PERMISSION_OPTIONS.map((option) => {
+              const checked = (currentFlag & option.bits) === option.bits
+              return (
+                <label
+                  key={option.key}
+                  className="flex items-center gap-2 text-[11px] text-foreground cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => togglePermission(option.bits)}
+                    className="h-3.5 w-3.5 accent-accent"
+                  />
+                  <span>{option.label}</span>
+                </label>
+              )
+            })}
+          </div>
+          {hasRestrictions && !ownerPw.trim() && (
+            <p className="text-[10px] leading-relaxed text-warning">
+              Add a permissions password to enforce restricted permissions.
+            </p>
+          )}
+          {samePasswords && (
+            <p className="text-[10px] leading-relaxed text-warning">
+              Open password and permissions password must be different.
+            </p>
+          )}
+        </DisclosureSection>
       </div>
     )
   }
@@ -606,14 +1172,33 @@ export default function WorkflowsPage() {
   const overBudget = totalSize > MAX_TOTAL_UPLOAD_BYTES
 
   const structuralError = validateSteps(steps)
-  const missingPassword = steps.find(
-    (step) =>
-      (step.tool === 'unlock' || step.tool === 'protect') &&
-      !String(step.options.password ?? '').trim(),
-  )
-  const batchRunError =
-    structuralError ??
-    (missingPassword ? `${TOOL_LABELS[missingPassword.tool]} needs a password.` : null)
+  const passwordError = (() => {
+    for (const step of steps) {
+      if (step.tool === 'unlock' && !String(step.options.password ?? '').trim()) {
+        return 'Unlock needs a password.'
+      }
+      if (step.tool === 'protect') {
+        const openPw = String(step.options.password ?? '')
+        const ownerPw = String(step.options.owner_password ?? '')
+        const hasOpen = Boolean(openPw.trim())
+        const hasOwner = Boolean(ownerPw.trim())
+        const hasRestrictions =
+          step.options.permissions_flag !== undefined &&
+          permissionsFlagRestricts(Number(step.options.permissions_flag))
+        if (!hasOpen && !hasOwner) {
+          return 'Protect needs a password.'
+        }
+        if (hasRestrictions && !hasOwner) {
+          return 'Protect needs a permissions password when restricting permissions.'
+        }
+        if (hasOpen && hasOwner && openPw === ownerPw) {
+          return 'Open password and permissions password must be different.'
+        }
+      }
+    }
+    return null
+  })()
+  const batchRunError = structuralError ?? passwordError
   const fileError = steps.length
     ? mergeFirst
       ? files.length < 2
@@ -653,7 +1238,7 @@ export default function WorkflowsPage() {
   useEffect(() => {
     setCustomRecipes(loadCustomRecipes())
 
-    const incoming = decodeWorkflowHash(window.location.hash)
+    const { recipe: incoming, error: hashError } = decodeWorkflowHashResult(window.location.hash)
     if (incoming) {
       setSteps(incoming.steps)
       setName(incoming.name)
@@ -661,6 +1246,8 @@ export default function WorkflowsPage() {
       setShared(incoming)
       setEditingId(null)
       setSelectedId(null)
+    } else if (hashError) {
+      setMessage(hashError)
     }
   }, [])
 

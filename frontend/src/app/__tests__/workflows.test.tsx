@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -650,6 +650,161 @@ describe('Custom Workflows page', () => {
     expect(JSON.parse(form.get('steps') as string)).toEqual([
       { tool: 'compress', options: { level: 'high' } },
     ])
+  })
+
+  it('expands Page Numbers, Watermark, and OCR disclosures and submits coerced options', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'watermark' } })
+    fireEvent.change(add, { target: { value: 'page_numbers' } })
+    fireEvent.change(add, { target: { value: 'ocr' } })
+
+    // Watermark advanced disclosure
+    fireEvent.click(screen.getByRole('button', { name: /Advanced options: Center, Over content/i }))
+    fireEvent.change(screen.getByLabelText('Watermark position'), { target: { value: 'top-left' } })
+    fireEvent.change(screen.getByLabelText('Watermark layer'), { target: { value: 'below' } })
+    fireEvent.click(screen.getByLabelText('Tile watermark across page'))
+
+    // Page Numbers advanced disclosure
+    fireEvent.click(
+      within(screen.getByTestId('workflow-step-card-1')).getByRole('button', {
+        name: /^Advanced options$/i,
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Facing pages' }))
+    fireEvent.change(screen.getByLabelText('Page number format'), { target: { value: '{n} / {total}' } })
+    fireEvent.change(screen.getByLabelText('Page number start'), { target: { value: '5' } })
+    fireEvent.change(screen.getByLabelText('Page number skip first'), { target: { value: '1' } })
+    fireEvent.change(screen.getByLabelText('Page number pages'), { target: { value: '2-10' } })
+    fireEvent.change(screen.getByLabelText('Page number font'), { target: { value: 'Courier-Bold' } })
+    fireEvent.change(screen.getByLabelText('Page number font size'), { target: { value: '14' } })
+    fireEvent.change(screen.getByLabelText('Page number color'), { target: { value: 'dark-blue' } })
+    fireEvent.change(screen.getByLabelText('Page number margin'), { target: { value: '48' } })
+
+    // OCR scan cleanup disclosure
+    fireEvent.click(screen.getByRole('button', { name: /Scan cleanup options/i }))
+    fireEvent.change(screen.getByLabelText('OCR cleanup mode'), { target: { value: 'bw_print' } })
+    fireEvent.change(screen.getByLabelText('OCR cleanup DPI'), { target: { value: '200' } })
+    fireEvent.click(screen.getByLabelText('Remove scan shadows'))
+
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    expect(JSON.parse(form.get('steps') as string)).toEqual([
+      {
+        tool: 'watermark',
+        options: {
+          text: 'CONFIDENTIAL',
+          color: 'gray',
+          opacity: 0.3,
+          rotation: 45,
+          font_size: 48,
+          pages: 'all',
+          position: 'top-left',
+          layer: 'below',
+          tile: true,
+        },
+      },
+      {
+        tool: 'page_numbers',
+        options: {
+          position: 'bottom-center',
+          page_mode: 'facing',
+          format_template: '{n} / {total}',
+          start_number: 5,
+          skip_first: 1,
+          pages: '2-10',
+          font_name: 'Courier-Bold',
+          font_size: 14,
+          color: 'dark-blue',
+          margin: 48,
+        },
+      },
+      {
+        tool: 'ocr',
+        options: {
+          language: 'eng',
+          preprocess: true,
+          mode: 'bw_print',
+          dpi: 200,
+          remove_shadows: false,
+        },
+      },
+    ])
+  })
+
+  it('supports Protect permissions-only mode, enforces owner password for restrictions, and rejects matching passwords', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'protect' } })
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+
+    fireEvent.click(screen.getByRole('button', { name: /Permissions & owner password/i }))
+
+    // Unchecking a permission without owner password blocks run even if open password is set
+    fireEvent.change(screen.getByLabelText('Protect password'), { target: { value: 'open123' } })
+    fireEvent.click(screen.getByLabelText('Allow printing'))
+    expect(
+      screen.getByText('Protect needs a permissions password when restricting permissions.'),
+    ).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Run Workflow' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+
+    // Matching open and permissions passwords is rejected
+    fireEvent.change(screen.getByLabelText('Protect permissions password'), {
+      target: { value: 'open123' },
+    })
+    expect(
+      screen.getAllByText('Open password and permissions password must be different.').length,
+    ).toBeGreaterThan(0)
+    expect((screen.getByRole('button', { name: 'Run Workflow' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+
+    // Permissions-only mode (clear open password, keep owner password) succeeds
+    fireEvent.change(screen.getByLabelText('Protect password'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('Protect permissions password'), {
+      target: { value: 'owner456' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    const submittedSteps = JSON.parse(form.get('steps') as string)
+    expect(submittedSteps).toHaveLength(1)
+    expect(submittedSteps[0].tool).toBe('protect')
+    expect(submittedSteps[0].options.password).toBeUndefined()
+    expect(submittedSteps[0].options.owner_password).toBe('owner456')
+    expect(typeof submittedSteps[0].options.permissions_flag).toBe('number')
+    expect(submittedSteps[0].options.permissions_flag & 4).toBe(0)
+  })
+
+  it('shows an actionable error when opening a #r= share link with conflicting OCR flags', async () => {
+    const rawHash = btoa(
+      JSON.stringify({
+        id: 'shared-conflict',
+        name: 'Broken OCR',
+        steps: [{ tool: 'ocr', options: { language: 'eng', preprocess: true, ocr_mode: 'redo' } }],
+      }),
+    )
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '')
+    window.history.replaceState(null, '', `#r=${rawHash}`)
+
+    render(<WorkflowsPage />)
+
+    expect(
+      await screen.findByText(/OCR scan cleanup \(preprocess\) only supports Skip text mode/i),
+    ).toBeTruthy()
+    window.history.replaceState(null, '', window.location.pathname)
   })
 
   it('guards tab close via beforeunload while hasUnsavedSteps is true and imports JSON immediately when clean', async () => {

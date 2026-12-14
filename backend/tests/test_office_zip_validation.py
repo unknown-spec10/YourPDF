@@ -245,7 +245,7 @@ def test_spoofed_total_size_bomb_across_multiple_entries_is_rejected(monkeypatch
     )
 
     upload = _upload(spoofed, "total_bomb.docx")
-    with pytest.raises(InvalidRequest, match="more than 3 MB"):
+    with pytest.raises(InvalidRequest, match="exceed the 3 MB unpack limit"):
         validate_office_content(upload, "docx")
     assert upload.file.tell() == 0
 
@@ -441,7 +441,7 @@ def test_merge_rejects_spoofed_aggregate_uncompressed_size_across_files(monkeypa
 
     first_upload = _upload(honest, "honest.docx")
     second_upload = _upload(spoofed, "spoofed.docx")
-    with pytest.raises(InvalidRequest, match="more than 3 MB"):
+    with pytest.raises(InvalidRequest, match="exceed the 3 MB unpack limit"):
         validation.validate_office_batch([first_upload, second_upload], "docx")
     assert first_upload.file.tell() == 0
     assert second_upload.file.tell() == 0

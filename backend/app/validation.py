@@ -375,8 +375,8 @@ def _read_zip_part_bounded(
         )
     if len(data) > remaining_total_bytes:
         raise InvalidRequest(
-            f"This {kind.upper()} would unpack to more than "
-            f"{MAX_OFFICE_TOTAL_MB} MB and was refused."
+            f"Part '{info.filename}' would push the combined contents of this "
+            f"{kind.upper()} over the {MAX_OFFICE_TOTAL_MB} MB unpack limit and was refused."
         )
     return data
 
@@ -489,8 +489,8 @@ def _verify_office_zip_entries(
             f"than {MAX_OFFICE_PART_MB} MB and was refused."
         )
         total_too_large = (
-            f"This {kind.upper()} would unpack to more than "
-            f"{MAX_OFFICE_TOTAL_MB} MB and was refused."
+            f"The combined contents of this {kind.upper()} exceed the "
+            f"{MAX_OFFICE_TOTAL_MB} MB unpack limit and were refused."
         )
 
         entry_bytes = 0
@@ -586,8 +586,8 @@ def validate_office_content(
             total_uncompressed = sum(info.file_size for info in infos)
             if total_uncompressed > effective_max_total_bytes:
                 raise InvalidRequest(
-                    f"This {kind.upper()} would unpack to more than "
-                    f"{MAX_OFFICE_TOTAL_MB} MB and was refused."
+                    f"The combined contents of this {kind.upper()} exceed the "
+                    f"{MAX_OFFICE_TOTAL_MB} MB unpack limit and were refused."
                 )
             for info in infos:
                 if info.file_size > max_part_bytes:

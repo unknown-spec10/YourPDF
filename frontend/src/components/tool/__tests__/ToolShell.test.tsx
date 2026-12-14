@@ -1481,3 +1481,352 @@ describe('ToolShell encrypted PDF unlock handoff', () => {
     expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fcompress')
   })
 })
+
+describe('ToolShell single-file batch escalation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.pathname = '/compress'
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.stashFile.mockResolvedValue(undefined)
+    mocks.clearHandoff.mockResolvedValue(undefined)
+  })
+
+  function getAddMoreInput(): HTMLInputElement {
+    const addMoreBtn = screen.getByRole('button', { name: 'Add more files' })
+    const input = addMoreBtn.nextElementSibling as HTMLInputElement | null
+    if (!input || input.tagName !== 'INPUT') {
+      throw new Error('Expected sibling file input after Add more files button')
+    }
+    return input
+  }
+
+  function getReplaceInput(): HTMLInputElement {
+    const replaceBtn = screen.getByRole('button', { name: 'Replace' })
+    const input = replaceBtn.nextElementSibling as HTMLInputElement | null
+    if (!input || input.tagName !== 'INPUT') {
+      throw new Error('Expected sibling file input after Replace button')
+    }
+    return input
+  }
+
+  it('shows Add more files only on single-file batch-enabled workspaces', () => {
+    const loaded = new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' })
+    const { unmount } = renderShell({ file: loaded, supportsBatch: true })
+    const addMoreBtn = screen.getByRole('button', { name: 'Add more files' })
+    expect(addMoreBtn).toBeInTheDocument()
+    expect(getAddMoreInput()).toHaveAttribute('multiple')
+    expect(screen.getByRole('button', { name: 'Replace' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove file' })).toBeInTheDocument()
+    unmount()
+
+    const { unmount: unmountNonBatch } = renderShell({
+      file: loaded,
+      supportsBatch: false,
+      batch: undefined,
+    })
+    expect(screen.queryByRole('button', { name: 'Add more files' })).toBeNull()
+    unmountNonBatch()
+
+    renderShell({
+      files: [loaded],
+      onFilesAccepted: vi.fn(),
+      supportsBatch: true,
+    })
+    expect(screen.queryByRole('button', { name: 'Add more files' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Add files' })).toBeInTheDocument()
+  })
+
+  it('escalates from single-file mode via Add more files while preserving file and settings', async () => {
+    const loaded = new File(['%PDF-1.4'], 'first.pdf', { type: 'application/pdf', lastModified: 100 })
+    const second = new File(['%PDF-1.4'], 'second.pdf', { type: 'application/pdf', lastModified: 200 })
+    const onReset = vi.fn()
+    const onBatchEscalate = vi.fn()
+
+    renderShell({
+      file: loaded,
+      onReset,
+      onBatchEscalate,
+      settings: <div data-testid="preserved-settings">Balanced preset</div>,
+    })
+
+    fireEvent.change(getAddMoreInput(), { target: { files: [second] } })
+
+    const queue = await screen.findByTestId('batch-queue')
+    expect(queue.children).toHaveLength(2)
+    expect(screen.getByText('first.pdf')).toBeInTheDocument()
+    expect(screen.getByText('second.pdf')).toBeInTheDocument()
+    expect(screen.getByTestId('preserved-settings')).toBeInTheDocument()
+    expect(onBatchEscalate).toHaveBeenCalledTimes(1)
+    expect(mocks.clearHandoff).toHaveBeenCalledWith('/compress')
+    expect(onReset).not.toHaveBeenCalled()
+  })
+
+  it('pasting a file onto an active single-file workspace replaces it instead of escalating', async () => {
+    // Escalation is explicit-action-only ("Add more files"); paste keeps replace behavior.
+    const loaded = new File(['%PDF-1.4'], 'first.pdf', { type: 'application/pdf', lastModified: 100 })
+    const pasted = new File(['%PDF-1.4'], 'pasted.pdf', { type: 'application/pdf', lastModified: 200 })
+    const onReset = vi.fn()
+    const onBatchEscalate = vi.fn()
+    const onFileAccepted = vi.fn()
+
+    renderShell({
+      file: loaded,
+      onFileAccepted,
+      onReset,
+      onBatchEscalate,
+    })
+
+    fireEvent.paste(window, { clipboardData: { files: [pasted] } })
+
+    expect(onFileAccepted).toHaveBeenCalledWith(pasted)
+    expect(onBatchEscalate).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('batch-queue')).toBeNull()
+    expect(onReset).not.toHaveBeenCalled()
+  })
+
+  it('stays in single-file mode and shows a notice when escalated files are invalid, oversized, or duplicates', async () => {
+    const loaded = new File(['%PDF-1.4'], 'first.pdf', { type: 'application/pdf', lastModified: 100 })
+    const onBatchEscalate = vi.fn()
+
+    renderShell({ file: loaded, onBatchEscalate })
+
+    // Invalid file type
+    fireEvent.change(getAddMoreInput(), {
+      target: { files: [new File(['notes'], 'notes.txt', { type: 'text/plain' })] },
+    })
+    expect(await screen.findByText(/only \.PDF files are supported/i)).toBeInTheDocument()
+    expect(screen.queryByTestId('batch-queue')).toBeNull()
+    expect(onBatchEscalate).not.toHaveBeenCalled()
+
+    // Oversized file
+    const oversized = new File(['%PDF-1.4'], 'huge.pdf', { type: 'application/pdf', lastModified: 200 })
+    Object.defineProperty(oversized, 'size', { value: 31 * 1024 * 1024 })
+    fireEvent.change(getAddMoreInput(), { target: { files: [oversized] } })
+    expect(await screen.findByText(/30 MB limit/i)).toBeInTheDocument()
+    expect(screen.queryByTestId('batch-queue')).toBeNull()
+    expect(onBatchEscalate).not.toHaveBeenCalled()
+
+    // Duplicate of currently loaded file (same name, size, lastModified)
+    const duplicate = new File(['%PDF-1.4'], 'first.pdf', { type: 'application/pdf', lastModified: 100 })
+    fireEvent.change(getAddMoreInput(), { target: { files: [duplicate] } })
+    expect(await screen.findByText(/1 duplicate file ignored/i)).toBeInTheDocument()
+    expect(screen.queryByTestId('batch-queue')).toBeNull()
+    expect(onBatchEscalate).not.toHaveBeenCalled()
+  })
+
+  it('keeps the original file first and caps at 20 files when escalating over MAX_BATCH_FILES', async () => {
+    const loaded = new File(['%PDF-1.4'], 'loaded.pdf', { type: 'application/pdf', lastModified: 1 })
+    const extra = Array.from(
+      { length: 20 },
+      (_, idx) =>
+        new File(['%PDF-1.4'], `extra-${idx + 1}.pdf`, {
+          type: 'application/pdf',
+          lastModified: idx + 2,
+        }),
+    )
+
+    renderShell({ file: loaded })
+    fireEvent.change(getAddMoreInput(), { target: { files: extra } })
+
+    const queue = await screen.findByTestId('batch-queue')
+    expect(queue.children).toHaveLength(20)
+    expect(queue.children[0].textContent).toContain('loaded.pdf')
+    expect(screen.getByText(/Only 20 files fit in one batch; 1 was not added\./i)).toBeInTheDocument()
+  })
+
+  it('clears parent state via onReset when removing the final item from an escalated batch queue', async () => {
+    const loaded = new File(['%PDF-1.4'], 'first.pdf', { type: 'application/pdf', lastModified: 100 })
+    const second = new File(['%PDF-1.4'], 'second.pdf', { type: 'application/pdf', lastModified: 200 })
+    const onReset = vi.fn()
+
+    renderShell({ file: loaded, onReset })
+    fireEvent.change(getAddMoreInput(), { target: { files: [second] } })
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+    // Removing the first of 2 items keeps batch mode without calling onReset
+    fireEvent.click(screen.getByRole('button', { name: 'Remove second.pdf' }))
+    expect(screen.getByTestId('batch-queue').children).toHaveLength(1)
+    expect(onReset).not.toHaveBeenCalled()
+
+    // Removing the final item calls onClear -> onReset instead of falling back to stale single-file state
+    fireEvent.click(screen.getByRole('button', { name: 'Remove first.pdf' }))
+    expect(onReset).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps Replace and hasUnsavedChanges confirmation behavior unchanged', () => {
+    const loaded = new File(['%PDF-1.4'], 'first.pdf', { type: 'application/pdf', lastModified: 100 })
+    const replacement = new File(['%PDF-1.4'], 'replacement.pdf', {
+      type: 'application/pdf',
+      lastModified: 200,
+    })
+    const onFileAccepted = vi.fn()
+    const onReset = vi.fn()
+    const onBatchEscalate = vi.fn()
+
+    renderShell({
+      file: loaded,
+      onFileAccepted,
+      onReset,
+      onBatchEscalate,
+      hasUnsavedChanges: true,
+    })
+
+    // Replace prompts through the dirty guard (hasUnsavedChanges) and never escalates
+    fireEvent.change(getReplaceInput(), { target: { files: [replacement] } })
+    expect(onFileAccepted).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and replace' }))
+    expect(onFileAccepted).toHaveBeenCalledWith(replacement)
+    expect(onBatchEscalate).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('batch-queue')).toBeNull()
+
+    // Remove file still opens ConfirmDialog when hasUnsavedChanges is true
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    expect(onReset).not.toHaveBeenCalled()
+  })
+})
+
+describe('ToolShell batch resilience guards', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.pathname = '/compress'
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.stashFile.mockResolvedValue(undefined)
+    mocks.clearHandoff.mockResolvedValue(undefined)
+    mocks.failZip = false
+    URL.createObjectURL = vi.fn(() => 'blob:batch-result')
+    URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  })
+
+  it('confirms Clear all and guards beforeunload when undownloaded batch results exist, preserving state on cancel', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => pdfResponse()))
+    const onReset = vi.fn()
+    renderShell({ onReset })
+
+    dropFiles(makeFiles(2))
+    expect(await screen.findByText('doc-1.pdf')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+
+    // beforeunload is guarded while undownloaded done results exist
+    const dirtyUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(dirtyUnload)
+    expect(dirtyUnload.defaultPrevented).toBe(true)
+
+    // Download one file so 1 undownloaded remains
+    const downloadLinks = screen.getAllByRole('link', { name: /Download /i })
+    fireEvent.click(downloadLinks[0])
+
+    // Clicking Clear all opens ConfirmDialog with undownloaded count
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
+    expect(screen.getByText('Discard undownloaded batch results?')).toBeInTheDocument()
+    expect(screen.getByText(/1 finished file has not been downloaded yet/i)).toBeInTheDocument()
+
+    // Cancelling keeps queue AND downloaded state intact (still 1 undownloaded, not 2)
+    fireEvent.click(screen.getByRole('button', { name: 'Keep results' }))
+    expect(onReset).not.toHaveBeenCalled()
+    expect(screen.getByText('doc-1.pdf')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
+    expect(screen.getByText(/1 finished file has not been downloaded yet/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep results' }))
+
+    // Downloading the remaining file clears the guard
+    fireEvent.click(downloadLinks[1])
+    const cleanUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(cleanUnload)
+    expect(cleanUnload.defaultPrevented).toBe(false)
+
+    // Clear all now resets immediately without confirmation
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
+    expect(onReset).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not invoke onSubmit on Enter while in batch mode or on a single-file error screen', async () => {
+    const onSubmit = vi.fn()
+    const { unmount } = renderShell({ onSubmit })
+
+    dropFiles(makeFiles(2))
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    unmount()
+
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'Something went wrong.',
+      },
+    })
+
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('rejects unsupported file types added via Add more files and shows addMessage', async () => {
+    renderShell()
+
+    dropFiles(makeFiles(2))
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+    const addMoreButton = screen.getByRole('button', { name: 'Add more files' })
+    const fileInput = addMoreButton.nextElementSibling as HTMLInputElement
+    const invalidFile = new File(['hello'], 'notes.txt', { type: 'text/plain' })
+    fireEvent.change(fileInput, { target: { files: [invalidFile] } })
+
+    expect(await screen.findByText(/notes\.txt.*only \.PDF files are supported/i)).toBeInTheDocument()
+    expect(screen.getByTestId('batch-queue').children).toHaveLength(2)
+  })
+
+  it('retries a single failed batch item inline without touching other failed items', async () => {
+    let failFirst = true
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const file = (init?.body as FormData).get('file') as File
+        if (file.name === 'doc-1.pdf' && failFirst) {
+          return {
+            ok: false,
+            status: 500,
+            headers: { get: () => 'application/json' },
+            json: async () => ({ detail: 'Temporary error' }),
+            blob: async () => new Blob(),
+          }
+        }
+        if (file.name === 'doc-2.pdf') {
+          return {
+            ok: false,
+            status: 500,
+            headers: { get: () => 'application/json' },
+            json: async () => ({ detail: 'Persistent error' }),
+            blob: async () => new Blob(),
+          }
+        }
+        return pdfResponse(`compressed_${file.name}`)
+      }),
+    )
+
+    renderShell()
+    dropFiles(makeFiles(2))
+    expect(await screen.findByText('doc-1.pdf')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+    expect(await screen.findByText('Temporary error')).toBeInTheDocument()
+    expect(screen.getByText('Persistent error')).toBeInTheDocument()
+
+    const retryButtons = screen.getAllByRole('button', { name: 'Retry' })
+    expect(retryButtons).toHaveLength(2)
+
+    failFirst = false
+    fireEvent.click(retryButtons[0])
+
+    await waitFor(() => expect(screen.getByText('Done')).toBeInTheDocument())
+    expect(screen.getByText('Persistent error')).toBeInTheDocument()
+  })
+})

@@ -46,17 +46,27 @@ const CATEGORIES: {
 
 interface ToolsCatalogContentProps {
   activeCategory: Category
+  initialQuery: string
   onCategoryChange: (next: Category) => void
+  onClearQuery?: () => void
   onDropNavigate?: (href: string) => void
 }
 
 function ToolsCatalogContent({
   activeCategory,
+  initialQuery,
   onCategoryChange,
+  onClearQuery,
   onDropNavigate,
 }: ToolsCatalogContentProps) {
-  const [query, setQuery] = useState('')
+  const [prevInitialQuery, setPrevInitialQuery] = useState(initialQuery)
+  const [query, setQuery] = useState(initialQuery)
   const [dropTarget, setDropTarget] = useState<string | null>(null)
+
+  if (initialQuery !== prevInitialQuery) {
+    setPrevInitialQuery(initialQuery)
+    setQuery(initialQuery)
+  }
 
   const trimmedQuery = query.trim()
   const isSearching = trimmedQuery.length > 0
@@ -89,6 +99,11 @@ function ToolsCatalogContent({
     () => (useFlatGrid ? [] : groupToolsByTone(displayedTools)),
     [useFlatGrid, displayedTools],
   )
+
+  const handleClearSearch = () => {
+    setQuery('')
+    onClearQuery?.()
+  }
 
   const handleCategoryChange = (next: Category) => {
     if (query) setQuery('')
@@ -220,7 +235,7 @@ function ToolsCatalogContent({
             {query.length > 0 && (
               <button
                 type="button"
-                onClick={() => setQuery('')}
+                onClick={handleClearSearch}
                 aria-label="Clear search"
                 className="absolute top-1/2 right-2.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
               >
@@ -249,7 +264,7 @@ function ToolsCatalogContent({
                 </p>
                 <button
                   type="button"
-                  onClick={() => setQuery('')}
+                  onClick={handleClearSearch}
                   className="mt-5 inline-flex h-10 items-center rounded-lg border border-border bg-background px-4 text-sm font-semibold text-foreground transition-colors hover:bg-surface-2 cursor-pointer"
                 >
                   Clear search
@@ -295,19 +310,33 @@ function ToolsCatalog() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const rawCategory = searchParams.get('category')
+  const rawQuery = searchParams.get('q')
   const activeCategory = parseCategoryParam(rawCategory)
+  const initialQuery = rawQuery ?? ''
 
   const handleCategoryChange = (next: Category) => {
     const nextHref = next === 'all' ? '/tools' : `/tools?category=${next}`
-    if (next !== activeCategory || (next === 'all' && rawCategory !== null)) {
+    if (
+      next !== activeCategory ||
+      (next === 'all' && rawCategory !== null) ||
+      rawQuery !== null
+    ) {
       router.push(nextHref, { scroll: false })
     }
+  }
+
+  const handleClearQuery = () => {
+    if (rawQuery === null) return
+    const nextHref = activeCategory === 'all' ? '/tools' : `/tools?category=${activeCategory}`
+    router.push(nextHref, { scroll: false })
   }
 
   return (
     <ToolsCatalogContent
       activeCategory={activeCategory}
+      initialQuery={initialQuery}
       onCategoryChange={handleCategoryChange}
+      onClearQuery={handleClearQuery}
       onDropNavigate={(href) => router.push(href)}
     />
   )

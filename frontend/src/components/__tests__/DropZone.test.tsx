@@ -66,6 +66,29 @@ describe('DropZone mixed drops', () => {
       { name: 'huge.pdf', reason: 'too-large' },
     ])
   })
+
+  it('clears the error alert when a valid PDF is dropped after a rejected file', async () => {
+    const onFilesAccepted = vi.fn()
+    render(
+      <DropZone
+        onFileAccepted={vi.fn()}
+        onFilesAccepted={onFilesAccepted}
+        multiple
+      />,
+    )
+
+    dropFiles([new File(['notes'], 'notes.txt', { type: 'text/plain' })])
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Invalid file type. Only .PDF files are supported.',
+    )
+
+    dropFiles([new File(['%PDF-1.4'], 'valid.pdf', { type: 'application/pdf' })])
+    await waitFor(() => expect(onFilesAccepted).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Drop your PDF here' })).not.toHaveAttribute(
+      'aria-describedby',
+    )
+  })
 })
 
 describe('DropZone accessibility', () => {

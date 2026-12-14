@@ -91,7 +91,7 @@ export default function DropZone({
             .filter((item) => Boolean(item.file))
             .map((item) => ({ file: item.file, reason: classifyRejection(item) })),
         )
-      } else if (acceptedFiles.length === 0) {
+      } else {
         setLocalError(null)
       }
     },

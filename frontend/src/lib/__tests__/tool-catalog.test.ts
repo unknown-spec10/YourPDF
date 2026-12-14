@@ -10,6 +10,7 @@ import {
   IMAGE_TOOLS,
   OFFICE_TOOLS,
   PDF_TOOLS,
+  SEARCHABLE_TOOLS,
   TOOL_COUNT,
   TOOLS,
   getChainableTools,
@@ -189,6 +190,12 @@ describe('tool catalog', () => {
     expect(names('deskew')).toContain('Clean Scans')
     expect(names('shadow')).toContain('Clean Scans')
     expect(names('scan')).toContain('Clean Scans')
+    // Custom Workflows and HTML to PDF natural keyword discovery
+    expect(SEARCHABLE_TOOLS).toHaveLength(TOOLS.length + 1)
+    expect(names('workflow')).toContain('Custom Workflows')
+    expect(names('pipeline')).toContain('Custom Workflows')
+    expect(names('url')).toContain('HTML to PDF')
+    expect(names('website')).toContain('HTML to PDF')
   })
 
   it('groups tools into Organize, Optimize, Convert, and Security sections without empty groups', () => {

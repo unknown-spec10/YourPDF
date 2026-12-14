@@ -173,14 +173,14 @@ describe('workflow sharing and persistence', () => {
     ).toMatch(/font size/i)
     expect(
       validateSteps([{ ...valid, options: { ...valid.options, opacity: 1.5 } }]),
-    ).toMatch(/opacity/i)
+    ).toBe('Watermark opacity must be between 0% and 100%.')
     // Legacy recipes saved with opacity at/below the old 5% floor must keep importing:
     // validation matches the backend's 0..1 range (the percent slider is guidance only).
     expect(validateSteps([{ ...valid, options: { ...valid.options, opacity: 0 } }])).toBeNull()
     expect(validateSteps([{ ...valid, options: { ...valid.options, opacity: 0.02 } }])).toBeNull()
     expect(
       validateSteps([{ ...valid, options: { ...valid.options, opacity: -0.1 } }]),
-    ).toMatch(/opacity/i)
+    ).toBe('Watermark opacity must be between 0% and 100%.')
     expect(
       validateSteps([{ ...valid, options: { ...valid.options, color: '  ' } }]),
     ).toMatch(/color/i)

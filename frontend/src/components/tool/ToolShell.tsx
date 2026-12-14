@@ -12,6 +12,7 @@ import {
   FileText,
   Lock,
   Pencil,
+  Plus,
   RefreshCw,
   Repeat,
   Share2,
@@ -94,6 +95,8 @@ export interface ToolShellProps {
   /** Opt into per-file batch mode. Requires `batch`. One file keeps the single-file UX. */
   supportsBatch?: boolean
   batch?: BatchConfig
+  /** Invoked when single-file mode escalates into batch mode without calling `onReset`. */
+  onBatchEscalate?: () => void
 
   // Selected file(s): pass `file` for a single-file tool, `files` for a multi-file one.
   file?: File | null
@@ -204,6 +207,8 @@ const NO_BATCH: BatchConfig = {
   operation: 'batch',
 }
 
+const DEFAULT_PDF_ACCEPT: Accept = { 'application/pdf': ['.pdf'] }
+
 const BLOB_MIME_EXTENSIONS: Record<string, string> = {
   'application/pdf': '.pdf',
   'application/zip': '.zip',
@@ -241,6 +246,10 @@ const INTERACTIVE_SELECTOR = [
   '[role="spinbutton"]',
   '[role="combobox"]',
 ].join(', ')
+
+function fileSignature(candidate: File): string {
+  return `${candidate.name}:${candidate.size}:${candidate.lastModified}`
+}
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(INTERACTIVE_SELECTOR))
@@ -283,6 +292,7 @@ export default function ToolShell({
   dropzoneHint,
   supportsBatch = false,
   batch,
+  onBatchEscalate,
   file,
   files,
   onFileAccepted,
@@ -341,7 +351,17 @@ export default function ToolShell({
   }, [isMulti, files, file])
   const totalSize = totalBytes(selected)
   const batchEnabled = supportsBatch && Boolean(batch)
-  const batchJob = useBatchJob(batch ?? NO_BATCH)
+  const batchConfig = useMemo<BatchConfig>(
+    () =>
+      batch
+        ? {
+            ...batch,
+            accept: batch.accept ?? accept ?? DEFAULT_PDF_ACCEPT,
+          }
+        : NO_BATCH,
+    [batch, accept],
+  )
+  const batchJob = useBatchJob(batchConfig)
   const batchMode = batchEnabled && batchJob.items.length > 0
   const hasFiles = selected.length > 0 || batchMode
   const isActive = editorMode || hasFiles
@@ -422,7 +442,7 @@ export default function ToolShell({
     () => (isMulti ? [route, fileResetKey] : [route, file, fileResetKey]),
     [route, isMulti, file, fileResetKey],
   )
-  const isDirty = hasUnsavedChanges && !isDone
+  const isDirty = (hasUnsavedChanges && !isDone) || batchJob.hasUnprotectedResults
   const {
     guardAction,
     dismiss: dismissDirtyGuard,
@@ -455,23 +475,45 @@ export default function ToolShell({
     }
     guardAction(
       {
-        title: 'Discard unsaved edits?',
+        title:
+          batchJob.undownloadedDoneCount > 0
+            ? 'Discard undownloaded batch results?'
+            : 'Discard unsaved edits?',
         description:
-          !isMulti && !batchMode && selected[0]
-            ? `Removing ${selected[0].name} will discard your unsaved changes in ${title}. You cannot undo this action.`
-            : isMulti && selected.length > 0
-              ? `Removing all ${selected.length} files will discard your unsaved changes in ${title}. You cannot undo this action.`
-              : `Clearing this workspace will discard your unsaved changes in ${title}. You cannot undo this action.`,
-        confirmLabel: isMulti
-          ? 'Discard and remove all'
-          : editorMode
+          batchJob.undownloadedDoneCount > 0
+            ? `${batchJob.undownloadedDoneCount} finished ${
+                batchJob.undownloadedDoneCount === 1 ? 'file has' : 'files have'
+              } not been downloaded yet in ${title}. Clearing the queue will discard ${
+                batchJob.undownloadedDoneCount === 1 ? 'it' : 'them'
+              }.`
+            : !isMulti && !batchMode && selected[0]
+              ? `Removing ${selected[0].name} will discard your unsaved changes in ${title}. You cannot undo this action.`
+              : isMulti && selected.length > 0
+                ? `Removing all ${selected.length} files will discard your unsaved changes in ${title}. You cannot undo this action.`
+                : `Clearing this workspace will discard your unsaved changes in ${title}. You cannot undo this action.`,
+        confirmLabel:
+          batchJob.undownloadedDoneCount > 0
             ? 'Discard and clear'
-            : 'Discard and remove',
-        cancelLabel: 'Keep editing',
+            : isMulti
+              ? 'Discard and remove all'
+              : editorMode
+                ? 'Discard and clear'
+                : 'Discard and remove',
+        cancelLabel: batchJob.undownloadedDoneCount > 0 ? 'Keep results' : 'Keep editing',
       },
       reset,
     )
-  }, [batchJob.isRunning, guardAction, title, reset, isMulti, batchMode, selected, editorMode])
+  }, [
+    batchJob.isRunning,
+    batchJob.undownloadedDoneCount,
+    guardAction,
+    title,
+    reset,
+    isMulti,
+    batchMode,
+    selected,
+    editorMode,
+  ])
   const guardContextValue = useMemo<ToolShellGuardContextValue>(
     () => ({ requestReset, guardAction }),
     [requestReset, guardAction],
@@ -576,10 +618,34 @@ export default function ToolShell({
     [matchesAccept, rejectFiles],
   )
 
+  const escalateToBatch = useCallback(
+    (raw: File[]) => {
+      setFileNotice(null)
+      if (!batchEnabled || isMulti || !file) return
+      const incoming = validateIncoming(raw)
+      if (incoming.length === 0) return
+      const loadedSignature = fileSignature(file)
+      const nonDuplicates = incoming.filter(
+        (candidate) => fileSignature(candidate) !== loadedSignature,
+      )
+      if (nonDuplicates.length === 0) {
+        const duplicateMessage = `${incoming.length} duplicate file${incoming.length === 1 ? '' : 's'} ignored.`
+        setFileNotice((prev) => (prev ? `${prev} ${duplicateMessage}` : duplicateMessage))
+        return
+      }
+      void clearHandoff(route)
+      batchJob.addFiles([file, ...incoming])
+      onBatchEscalate?.()
+    },
+    [batchEnabled, isMulti, file, validateIncoming, route, batchJob, onBatchEscalate],
+  )
+
   // The shell owns the batch queue so a >1 drop never reaches a single-file page hook. A
   // one-file drop still calls the page's existing `onFileAccepted`, preserving preview/chaining.
   const addIncoming = useCallback(
     (raw: File[]) => {
+      // Escalation to batch is explicit-action-only ("Add more files"): drops and pastes
+      // onto a single-file workspace keep the replace behavior below.
       setFileNotice(null)
       const incoming = validateIncoming(raw)
       if (incoming.length === 0) return
@@ -590,7 +656,7 @@ export default function ToolShell({
       if (onFileAccepted) onFileAccepted(incoming[0])
       else if (onFilesAccepted) onFilesAccepted([incoming[0]])
     },
-    [validateIncoming, batchEnabled, batchMode, batchJob, onFileAccepted, onFilesAccepted],
+    [batchEnabled, batchMode, validateIncoming, batchJob, onFileAccepted, onFilesAccepted],
   )
 
   const batchZipName = outputFileName(
@@ -812,6 +878,8 @@ export default function ToolShell({
         !event.shiftKey &&
         !typing &&
         isActive &&
+        !batchMode &&
+        !isError &&
         !isSubmitting &&
         !submitDisabled &&
         !isDone &&
@@ -826,7 +894,7 @@ export default function ToolShell({
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [isActive, isSubmitting, batchJob.isRunning, submitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
+  }, [isActive, batchMode, isError, isSubmitting, batchJob.isRunning, submitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
 
   const handlePaste = useCallback(
     (pasted: File[]) => {
@@ -1038,36 +1106,50 @@ export default function ToolShell({
                   <span className="hidden sm:inline">Add files</span>
                 </FilePickerButton>
               ) : (
-                <FilePickerButton
-                  accept={replaceAccept}
-                  ariaLabel="Replace"
-                  className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors"
-                  onFilesSelected={(next) => {
-                    const candidate = next[0]
-                    if (!candidate) return
-                    if (!matchesAccept(candidate)) {
-                      rejectFiles([{ file: candidate, reason: 'invalid-type' }])
-                      return
-                    }
-                    if (candidate.size > MAX_FILE_SIZE_BYTES) {
-                      rejectFiles([{ file: candidate, reason: 'too-large' }])
-                      return
-                    }
-                    const applyReplace = () => {
-                      setFileNotice(null)
-                      void clearHandoff(route)
-                      onFileAccepted?.(candidate)
-                    }
-                    if (selected[0]) {
-                      guardAction(buildReplacePrompt(selected[0], candidate, title), applyReplace)
-                    } else {
-                      applyReplace()
-                    }
-                  }}
-                >
-                  <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">Replace</span>
-                </FilePickerButton>
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                  {batchEnabled && file && (
+                    <FilePickerButton
+                      accept={replaceAccept}
+                      multiple
+                      ariaLabel="Add more files"
+                      className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-card-border bg-surface-2 px-3 text-[13px] font-semibold text-foreground hover:border-input-border/60 hover:bg-surface-2/80 transition-colors"
+                      onFilesSelected={escalateToBatch}
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">Add more files</span>
+                    </FilePickerButton>
+                  )}
+                  <FilePickerButton
+                    accept={replaceAccept}
+                    ariaLabel="Replace"
+                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors"
+                    onFilesSelected={(next) => {
+                      const candidate = next[0]
+                      if (!candidate) return
+                      if (!matchesAccept(candidate)) {
+                        rejectFiles([{ file: candidate, reason: 'invalid-type' }])
+                        return
+                      }
+                      if (candidate.size > MAX_FILE_SIZE_BYTES) {
+                        rejectFiles([{ file: candidate, reason: 'too-large' }])
+                        return
+                      }
+                      const applyReplace = () => {
+                        setFileNotice(null)
+                        void clearHandoff(route)
+                        onFileAccepted?.(candidate)
+                      }
+                      if (selected[0]) {
+                        guardAction(buildReplacePrompt(selected[0], candidate, title), applyReplace)
+                      } else {
+                        applyReplace()
+                      }
+                    }}
+                  >
+                    <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">Replace</span>
+                  </FilePickerButton>
+                </div>
               )}
               <button
                 type="button"

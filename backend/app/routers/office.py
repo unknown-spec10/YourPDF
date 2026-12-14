@@ -3,7 +3,7 @@
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from app.http_io import file_response
-from app.limits import validate_total_size
+from app.limits import MAX_OFFICE_MERGE_FILES, validate_total_size
 from app.tasks import (
     docx_to_images_task,
     merge_docx_task,
@@ -16,6 +16,7 @@ from app.validation import (
     validate_extension,
     validate_file_size,
     validate_image_output_options,
+    validate_office_batch,
     validate_office_content,
 )
 
@@ -31,6 +32,11 @@ def _validate_merge_counts_and_sizes(files: list, label: str) -> None:
     if len(files) < 2:
         raise HTTPException(
             status_code=400, detail=f"At least 2 {label} files are required to merge."
+        )
+    if len(files) > MAX_OFFICE_MERGE_FILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"At most {MAX_OFFICE_MERGE_FILES} {label} files can be merged at once.",
         )
     for file in files:
         validate_file_size(file)
@@ -50,8 +56,7 @@ def merge_docx(files: list[UploadFile] = File(...)):
     _validate_merge_counts_and_sizes(files, "Word")
     validate_total_size(files)
     _validate_merge_extensions(files, ".docx", "DOCX")
-    for file in files:
-        validate_office_content(file, "docx")
+    validate_office_batch(files, "docx")
 
     saved_paths = save_multi_upload(files, ".docx")
 
@@ -125,8 +130,7 @@ def merge_pptx(files: list[UploadFile] = File(...)):
     _validate_merge_counts_and_sizes(files, "PowerPoint")
     validate_total_size(files)
     _validate_merge_extensions(files, ".pptx", "PPTX")
-    for file in files:
-        validate_office_content(file, "pptx")
+    validate_office_batch(files, "pptx")
 
     saved_paths = save_multi_upload(files, ".pptx")
 

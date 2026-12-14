@@ -12,6 +12,7 @@ import { useFileJob } from '@/hooks/useFileJob'
 import { BATCH_CONCURRENCY } from '@/lib/limits'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
+import { parsePageSpec } from '@/lib/pageRanges'
 
 export type OfficeImageFormat = ImageFormat
 
@@ -106,9 +107,16 @@ export default function OfficeToImagesPage({
     `${dpi} DPI`,
   ].join(' · ')
 
+  const effectivePages = pages.trim() || 'all'
+  const parsedPages = useMemo(
+    () => parsePageSpec(effectivePages, null, { allowOpenStart: true }),
+    [effectivePages],
+  )
+  const pagesError = parsedPages.valid ? null : parsedPages.error
+
   const handleSubmit = async () => {
-    if (!file) return
-    await job.submit({ file, format, quality, dpi, pages: pages.trim() || 'all' })
+    if (!file || pagesError) return
+    await job.submit({ file, format, quality, dpi, pages: effectivePages })
   }
 
   const handleReset = () => {
@@ -146,6 +154,7 @@ export default function OfficeToImagesPage({
       fileMeta={fileMeta}
       job={job}
       onSubmit={handleSubmit}
+      submitDisabled={Boolean(pagesError)}
       submitLabel="Convert to Images"
       busyMessage={busyMessage}
       doneTitle="Conversion Completed!"
@@ -172,6 +181,7 @@ export default function OfficeToImagesPage({
           onDpiChange={setDpi}
           pages={pages}
           onPagesChange={setPages}
+          pagesError={pagesError}
           unitLabel={unitLabel}
           unitPluralLower={unitPluralLower}
           mediumDpiTarget={mediumDpiTarget}

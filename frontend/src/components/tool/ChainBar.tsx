@@ -7,9 +7,18 @@ import {
   CHAIN_TARGETS,
   QUICK_CHAIN_HREFS,
   TONE_SECTIONS,
+  detectInputFile,
   getChainableTools,
   type ChainTarget,
+  type InputCategory,
 } from '@/lib/tools'
+
+const CATEGORY_COPY_LABEL: Record<InputCategory, string> = {
+  pdf: 'PDF',
+  image: 'image',
+  docx: 'Word',
+  pptx: 'PowerPoint',
+}
 
 interface ChainBarProps {
   /** Current route, so the tool that produced the file is not offered again. */
@@ -37,6 +46,11 @@ export default function ChainBar({ route, mimeType, fileName, busyTarget, onChai
 
   const current = route.replace(/\/+$/, '')
 
+  const categoryLabel = useMemo(() => {
+    const detected = mimeType || fileName ? detectInputFile(mimeType, fileName)?.category ?? null : 'pdf'
+    return detected ? CATEGORY_COPY_LABEL[detected] : 'compatible'
+  }, [mimeType, fileName])
+
   const { quickTargets, moreTargets } = useMemo(() => {
     // MIME-aware when the caller supplies the result type/name (#72): image
     // results chain to image tools, ZIP results offer nothing. Without them
@@ -50,6 +64,7 @@ export default function ChainBar({ route, mimeType, fileName, busyTarget, onChai
             href: tool.href,
             tone: tool.tone,
             description: tool.description,
+            keywords: tool.keywords,
             icon: tool.icon,
           }))
         : CHAIN_TARGETS.filter((option) => option.href !== current)
@@ -73,15 +88,19 @@ export default function ChainBar({ route, mimeType, fileName, busyTarget, onChai
   }, [current, route, mimeType, fileName])
 
   const groupedMore = useMemo(() => {
-    const normalized = query.trim().toLowerCase()
-    const filtered = normalized
-      ? moreTargets.filter(
-          (item) =>
-            item.name.toLowerCase().includes(normalized) ||
-            item.label.toLowerCase().includes(normalized) ||
-            item.description.toLowerCase().includes(normalized),
-        )
-      : moreTargets
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+    const filtered =
+      tokens.length > 0
+        ? moreTargets.filter((item) => {
+            const fields = [
+              item.name,
+              item.label,
+              item.description,
+              ...(item.keywords ?? []),
+            ].map((field) => field.toLowerCase())
+            return tokens.every((token) => fields.some((field) => field.includes(token)))
+          })
+        : moreTargets
 
     return TONE_SECTIONS.map((group) => ({
       ...group,
@@ -139,7 +158,7 @@ export default function ChainBar({ route, mimeType, fileName, busyTarget, onChai
         </button>
       ))}
       {moreTargets.length > 0 && (
-        <div className="relative">
+        <div className="sm:relative">
           <button
             ref={toggleButtonRef}
             type="button"
@@ -164,9 +183,9 @@ export default function ChainBar({ route, mimeType, fileName, busyTarget, onChai
           {open && (
             <div
               role="dialog"
-              aria-label="More PDF tools"
+              aria-label={`More ${categoryLabel} tools`}
               data-chain-popover="open"
-              className="absolute right-0 z-40 mt-2 w-72 rounded-xl border border-card-border bg-surface p-2.5 text-left shadow-lg sm:w-80"
+              className="absolute left-1/2 top-full z-40 mt-2 w-[min(20rem,calc(100vw-2rem))] -translate-x-1/2 rounded-xl border border-card-border bg-surface p-2.5 text-left shadow-lg sm:left-auto sm:right-0 sm:w-80 sm:translate-x-0"
             >
               <div className="relative mb-2">
                 <Search
@@ -176,10 +195,10 @@ export default function ChainBar({ route, mimeType, fileName, busyTarget, onChai
                 <input
                   ref={searchInputRef}
                   type="search"
-                  aria-label="Search PDF tools"
+                  aria-label={`Search ${categoryLabel} tools`}
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Search PDF tools..."
+                  placeholder={`Search ${categoryLabel} tools...`}
                   className="h-8 w-full rounded-lg border border-border bg-background pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
                 />
               </div>
@@ -187,7 +206,7 @@ export default function ChainBar({ route, mimeType, fileName, busyTarget, onChai
               <div className="max-h-72 overflow-y-auto pr-0.5">
                 {groupedMore.length === 0 ? (
                   <p className="px-2 py-4 text-center text-xs text-muted">
-                    No matching PDF tools.
+                    No matching {categoryLabel} tools.
                   </p>
                 ) : (
                   <div className="flex flex-col gap-2">

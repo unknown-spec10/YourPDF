@@ -1,6 +1,7 @@
 'use client'
 
-import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { Image as ImageIcon } from 'lucide-react'
+import { useImagePreview } from '@/hooks/useImagePreview'
 import BeforeAfterSlider from './BeforeAfterSlider'
 
 export interface ImageBeforeAfterProps {
@@ -15,7 +16,19 @@ export interface ImageBeforeAfterProps {
 
 const FRAME_HEIGHT = 'clamp(220px, 52vh, 560px)'
 
-function ImageLayer({ url, alt }: { url: string | null; alt: string }) {
+function ImageLayer({
+  url,
+  alt,
+  isUnavailable,
+  formatLabel,
+  onError,
+}: {
+  url: string | null
+  alt: string
+  isUnavailable: boolean
+  formatLabel: string
+  onError: () => void
+}) {
   return (
     <div
       className="relative flex w-full items-center justify-center overflow-hidden bg-surface-2"
@@ -27,8 +40,15 @@ function ImageLayer({ url, alt }: { url: string | null; alt: string }) {
           src={url}
           alt={alt}
           draggable={false}
+          onError={onError}
           className="pointer-events-none h-full w-full select-none object-contain"
         />
+      ) : isUnavailable ? (
+        <div className="flex flex-col items-center gap-1 px-4 text-center text-xs text-muted">
+          <ImageIcon className="h-6 w-6 text-muted/50" aria-hidden="true" />
+          <span className="font-mono text-[11px] uppercase">{formatLabel}</span>
+          <span>Preview unavailable in this browser</span>
+        </div>
       ) : (
         <span className="text-xs text-muted">Loading preview…</span>
       )}
@@ -39,9 +59,9 @@ function ImageLayer({ url, alt }: { url: string | null; alt: string }) {
 /**
  * Image wrapper for the comparison slider.
  *
- * Both object URLs are owned by `useObjectUrl`, which revokes them when the blob changes or the
- * component unmounts — a result image can be many megabytes, and a leaked URL pins it for the
- * lifetime of the tab.
+ * Both object URLs are owned by `useImagePreview`, which revokes them when the blob changes or
+ * the component unmounts and falls back to the bounded server preview endpoint for HEIC/HEIF on
+ * browsers without native HEIC rendering.
  */
 export default function ImageBeforeAfter({
   beforeFile,
@@ -51,16 +71,32 @@ export default function ImageBeforeAfter({
   alt = 'Image',
   initialPosition = 50,
 }: ImageBeforeAfterProps) {
-  const beforeUrl = useObjectUrl(beforeFile)
-  const afterUrl = useObjectUrl(afterBlob)
+  const beforePreview = useImagePreview(beforeFile)
+  const afterPreview = useImagePreview(afterBlob)
 
   return (
     <BeforeAfterSlider
       beforeLabel={beforeLabel}
       afterLabel={afterLabel}
       initialPosition={initialPosition}
-      before={<ImageLayer url={beforeUrl} alt={`${alt} before`} />}
-      after={<ImageLayer url={afterUrl} alt={`${alt} after`} />}
+      before={
+        <ImageLayer
+          url={beforePreview.src}
+          alt={`${alt} before`}
+          isUnavailable={beforePreview.isFallbackUnavailable}
+          formatLabel={beforePreview.formatLabel}
+          onError={beforePreview.handleImageError}
+        />
+      }
+      after={
+        <ImageLayer
+          url={afterPreview.src}
+          alt={`${alt} after`}
+          isUnavailable={afterPreview.isFallbackUnavailable}
+          formatLabel={afterPreview.formatLabel}
+          onError={afterPreview.handleImageError}
+        />
+      }
     />
   )
 }

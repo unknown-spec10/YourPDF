@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ImageSourcePreview from '../ImageSourcePreview'
 import { IMAGE_PREVIEW_PANE_CLASS } from '../PreviewPane'
@@ -128,5 +128,141 @@ describe('ImageSourcePreview', () => {
     fireEvent.load(img)
 
     expect(onDimensionsLoad).not.toHaveBeenCalled()
+  })
+
+  it('renders a centered fallback card when browser image decoding fails and resets on a new file', () => {
+    let urlSeq = 0
+    URL.createObjectURL = vi.fn(() => `blob:source-preview-${++urlSeq}`)
+
+    const tiffFile = new File(['II*\0tiff-bytes'], 'scan.tiff', { type: 'image/tiff' })
+    const { rerender } = render(<ImageSourcePreview file={tiffFile} />)
+
+    const img = screen.getByAltText('Source image preview')
+    fireEvent.error(img)
+
+    expect(screen.queryByRole('img')).toBeNull()
+    const fallback = screen.getByTestId('image-preview-fallback')
+    expect(fallback).toHaveTextContent(/Preview unavailable in browser/i)
+    expect(fallback).toHaveTextContent(/cannot preview this image format/i)
+    expect(fallback).toHaveTextContent(/scan\.tiff/i)
+
+    const pngFile = new File(['png-bytes'], 'photo.png', { type: 'image/png' })
+    rerender(<ImageSourcePreview file={pngFile} />)
+
+    expect(screen.queryByTestId('image-preview-fallback')).toBeNull()
+    const nextImg = screen.getByAltText('Source image preview')
+    expect(nextImg).toHaveAttribute('src', 'blob:source-preview-2')
+  })
+
+  it('sizes a rotated landscape image inside the container bounding box at 90 and 270 degrees', () => {
+    const file = new File(['image-bytes'], 'wide.jpg', { type: 'image/jpeg' })
+    const { rerender } = render(
+      <ImageSourcePreview file={file} ariaLabel="Rotated image preview" alt="Rotation preview" rotation={90} />,
+    )
+
+    const region = screen.getByRole('region', { name: 'Rotated image preview' })
+    Object.defineProperty(region, 'clientWidth', { configurable: true, value: 624 })
+    Object.defineProperty(region, 'clientHeight', { configurable: true, value: 424 })
+    const originalGetComputedStyle = window.getComputedStyle.bind(window)
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+      if (el === region) {
+        return {
+          ...originalGetComputedStyle(el, pseudo),
+          paddingLeft: '12px',
+          paddingRight: '12px',
+          paddingTop: '12px',
+          paddingBottom: '12px',
+          maxHeight: '524px',
+        } as CSSStyleDeclaration
+      }
+      return originalGetComputedStyle(el, pseudo)
+    })
+
+    fireEvent(window, new Event('resize'))
+
+    const img = screen.getByAltText('Rotation preview') as HTMLImageElement
+    Object.defineProperty(img, 'naturalWidth', { configurable: true, value: 1600 })
+    Object.defineProperty(img, 'naturalHeight', { configurable: true, value: 900 })
+    fireEvent.load(img)
+
+    const frame = screen.getByTestId('rotated-image-frame')
+    // Available box: 600 x 500. For 90° rotation of 1600x900: scale = min(500/1600, 600/900, 1) = 0.3125
+    // imgWidth = 500, imgHeight = 281 -> visual frame width = 281, height = 500 (<= 500 available height).
+    expect(frame.style.width).toBe('281px')
+    expect(frame.style.height).toBe('500px')
+    expect(screen.getByAltText('Rotation preview')).toHaveStyle({
+      transform: 'rotate(90deg)',
+      width: '500px',
+      height: '281px',
+    })
+
+    rerender(
+      <ImageSourcePreview file={file} ariaLabel="Rotated image preview" alt="Rotation preview" rotation={270} />,
+    )
+    expect(screen.getByTestId('rotated-image-frame').style.height).toBe('500px')
+    expect(screen.getByAltText('Rotation preview')).toHaveStyle({ transform: 'rotate(270deg)' })
+  })
+
+  it('falls back to /api/v1/image/preview when native img decode fails and reports original dimensions', async () => {
+    let urlCounter = 0
+    URL.createObjectURL = vi.fn(() => `blob:mock-${++urlCounter}`)
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'X-Original-Width': '4032',
+        'X-Original-Height': '3024',
+      }),
+      blob: async () => new Blob(['jpeg-bytes'], { type: 'image/jpeg' }),
+    } as unknown as Response)
+
+    const onDimensionsLoad = vi.fn()
+    const heicFile = new File([new Uint8Array([0, 0, 0, 24])], 'IMG_1024.heic', {
+      type: 'image/heic',
+    })
+
+    render(<ImageSourcePreview file={heicFile} onDimensionsLoad={onDimensionsLoad} />)
+
+    const initialImg = await screen.findByAltText('Source image preview')
+    expect(initialImg.getAttribute('src')).toBe('blob:mock-1')
+
+    fireEvent.error(initialImg)
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/api/v1/image/preview')
+
+    const fallbackImg = await screen.findByAltText('Source image preview')
+    await waitFor(() => {
+      expect(fallbackImg.getAttribute('src')).toBe('blob:mock-2')
+    })
+
+    fireEvent.load(fallbackImg)
+    expect(onDimensionsLoad).toHaveBeenCalledWith({ width: 4032, height: 3024 })
+  })
+
+  it('shows a non-broken fallback notice when server preview also fails', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      headers: new Headers(),
+    } as unknown as Response)
+
+    const heicFile = new File([new Uint8Array([1, 2, 3])], 'broken.heic', {
+      type: 'image/heic',
+    })
+
+    render(<ImageSourcePreview file={heicFile} />)
+
+    const initialImg = await screen.findByAltText('Source image preview')
+    fireEvent.error(initialImg)
+
+    expect(
+      await screen.findByText(/Preview unavailable in this browser/i),
+    ).toBeInTheDocument()
+    expect(screen.getByText('HEIC')).toBeInTheDocument()
+    expect(screen.queryByRole('img')).toBeNull()
   })
 })

@@ -171,6 +171,25 @@ class CompressResult(ArtifactResultMixin):
         object.__setattr__(self, "_data", data)
 
 
+def _transform_gs_args(
+    *,
+    grayscale: bool = False,
+    linearize: bool = False,
+    include_passthrough: bool = True,
+) -> list[str]:
+    args: list[str] = []
+    if grayscale:
+        args += [
+            "-sColorConversionStrategy=Gray",
+            "-dProcessColorModel=/DeviceGray",
+        ]
+        if include_passthrough:
+            args.append("-dPassThroughJPEGImages=false")
+    if linearize:
+        args.append("-dFastWebView=true")
+    return args
+
+
 def _gs_command(
     file_path: str,
     output_path: str,
@@ -178,6 +197,8 @@ def _gs_command(
     preset: str,
     *,
     force_reencode: bool = False,
+    grayscale: bool = False,
+    linearize: bool = False,
 ) -> list[str]:
     args = [
         _resolve_ghostscript_binary(),
@@ -196,6 +217,11 @@ def _gs_command(
             "-dMonoImageDownsampleThreshold=1.0",
             "-dPassThroughJPEGImages=false",
         ]
+    args += _transform_gs_args(
+        grayscale=grayscale,
+        linearize=linearize,
+        include_passthrough=not force_reencode,
+    )
     args += [
         "-dNOPAUSE",
         "-dQUIET",
@@ -215,6 +241,8 @@ def _target_attempt(
     outputs: list[str],
     *,
     force_reencode: bool = False,
+    grayscale: bool = False,
+    linearize: bool = False,
 ) -> tuple[str, int]:
     output_path = os.path.join(output_dir, f"target_{uuid.uuid4()}.pdf")
     # Registered before the tool runs: a timed-out or failing rung leaves a partial file on
@@ -223,7 +251,15 @@ def _target_attempt(
     # Cloud Run.
     outputs.append(output_path)
     run_tool(
-        _gs_command(file_path, output_path, resolution, preset, force_reencode=force_reencode),
+        _gs_command(
+            file_path,
+            output_path,
+            resolution,
+            preset,
+            force_reencode=force_reencode,
+            grayscale=grayscale,
+            linearize=linearize,
+        ),
         timeout=timeout,
     )
     # An empty rung is a failed run, not a "miss": without this the ladder kept searching and
@@ -234,7 +270,13 @@ def _target_attempt(
 
 
 def _compress_to_target(
-    file_path: str, original_size: int, target_bytes: int, output_dir: str
+    file_path: str,
+    original_size: int,
+    target_bytes: int,
+    output_dir: str,
+    *,
+    grayscale: bool = False,
+    linearize: bool = False,
 ) -> tuple[str, bool, str, str | None]:
     """Find a Ghostscript setting at or below ``target_bytes``, or the smallest it can make.
 
@@ -244,6 +286,7 @@ def _compress_to_target(
     """
     started = time.monotonic()
     outputs: list[str] = []
+    transform_requested = grayscale or linearize
     best_path: str | None = None
     best_size = original_size
     hit_path: str | None = None
@@ -272,9 +315,14 @@ def _compress_to_target(
                 min(60, max(5, budget)),
                 outputs,
                 force_reencode=used_force_reencode,
+                grayscale=grayscale,
+                linearize=linearize,
             )
             attempts += 1
-            if size and size < best_size:
+            if size and (
+                (transform_requested and (best_path is None or size < best_size))
+                or size < best_size
+            ):
                 best_path, best_size = out, size
             if size and size <= target_bytes:
                 hit_path, hit_size, hit_dpi = out, size, dpi
@@ -317,12 +365,17 @@ def _compress_to_target(
                     min(60, max(5, budget)),
                     outputs,
                     force_reencode=force_reencode,
+                    grayscale=grayscale,
+                    linearize=linearize,
                 )
                 attempts += 1
                 if size and last_size and size == last_size:
                     force_reencode = True
                 last_size = size
-                if size and size < best_size:
+                if size and (
+                    (transform_requested and (best_path is None or size < best_size))
+                    or size < best_size
+                ):
                     best_path, best_size = out, size
                 if size and size <= target_bytes:
                     lo, hit_path, hit_size, hit_dpi = mid, out, size, mid
@@ -339,7 +392,7 @@ def _compress_to_target(
             chosen_path = hit_path
             return hit_path, True, f"target dpi={hit_dpi}, attempts={attempts}", None
 
-        if best_path and best_size < original_size:
+        if best_path and (transform_requested or best_size < original_size):
             logger.info(
                 "Target compression missed %s bytes; best effort %s bytes after %s attempt(s)",
                 target_bytes,
@@ -405,90 +458,6 @@ def _page_resources(page: object) -> object:
     return None
 
 
-def _inspect_resources_for_images(
-    resources_ref: object,
-    visited: set[tuple[int, int] | tuple[str, int]],
-    depth: int,
-) -> tuple[bool, int] | None:
-    """Return ``(has_images, total_image_bytes)`` or ``None`` if depth exceeds the safe cap."""
-    if depth > _MAX_XOBJECT_DEPTH:
-        return None
-    resources = _deref(resources_ref)
-    if not isinstance(resources, Mapping):
-        return False, 0
-    xobjects = _deref(resources.get("/XObject"))
-    if not isinstance(xobjects, Mapping):
-        return False, 0
-
-    has_images = False
-    total_bytes = 0
-    for xobj_ref in xobjects.values():
-        key: tuple[int, int] | tuple[str, int] | None = (
-            (xobj_ref.idnum, xobj_ref.generation) if isinstance(xobj_ref, IndirectObject) else None
-        )
-        xobj = _deref(xobj_ref)
-        if key is None:
-            key = ("id", id(xobj))
-        if key in visited:
-            continue
-        visited.add(key)
-        if not isinstance(xobj, Mapping):
-            continue
-        subtype = _deref(xobj.get("/Subtype"))
-        subtype_name = str(subtype) if subtype is not None else ""
-        if subtype_name == "/Image":
-            has_images = True
-            total_bytes += _stream_byte_length(xobj)
-        elif subtype_name == "/Form":
-            # A Form XObject without its own /Resources inherits the resources of the
-            # page (or enclosing form) that invokes it; recursing with the containing
-            # dict covers that case. `visited` still bounds re-entry per XObject.
-            nested_resources = xobj.get("/Resources")
-            nested = _inspect_resources_for_images(
-                nested_resources if nested_resources is not None else resources,
-                visited,
-                depth + 1,
-            )
-            if nested is None:
-                return None
-            child_has_images, child_bytes = nested
-            has_images = has_images or child_has_images
-            total_bytes += child_bytes
-    return has_images, total_bytes
-
-
-def _inspect_pdf_images(reader: object) -> tuple[bool, int]:
-    """Detect embedded image XObjects across all pages, falling back to ``True`` on anomalies.
-
-    Known blind spots (misclassification only loses compression opportunity — the lossless
-    path clones every object, so output stays valid and never larger): inline images
-    (``BI … EI`` in content streams, no XObject exists), annotation appearance streams,
-    tiling patterns, and Type3 CharProcs are not inspected.
-    """
-    visited: set[tuple[int, int] | tuple[str, int]] = set()
-    has_images = False
-    total_bytes = 0
-    try:
-        for page in getattr(reader, "pages", ()):
-            resources = _page_resources(page)
-            if resources is None:
-                continue
-            result = _inspect_resources_for_images(resources, visited, depth=0)
-            if result is None:
-                logger.warning(
-                    "PDF XObject nesting exceeded depth %s; falling back to Ghostscript",
-                    _MAX_XOBJECT_DEPTH,
-                )
-                return True, 0
-            page_has_images, page_bytes = result
-            has_images = has_images or page_has_images
-            total_bytes += page_bytes
-        return has_images, total_bytes
-    except Exception as exc:
-        logger.warning("PDF image preflight failed (%s); falling back to Ghostscript", exc)
-        return True, 0
-
-
 _SUBSET_FONT_PREFIX_RE = re.compile(r"^[A-Z]{6}\+.+")
 _EMBEDDED_FONT_STREAM_KEYS = ("/FontFile", "/FontFile2", "/FontFile3")
 
@@ -546,29 +515,42 @@ def _inspect_font_for_unsubsetted(
     return False
 
 
-def _inspect_resources_for_fonts(
+def _inspect_resources(
     resources_ref: object,
     visited_xobjects: set[tuple[int, int] | tuple[str, int]],
     visited_fonts: set[tuple[int, int] | tuple[str, int]],
     depth: int,
-) -> bool | None:
-    """Return ``True`` if an un-subsetted embedded font is found, or ``None`` on depth overflow."""
+    *,
+    has_unsubsetted_fonts: bool = False,
+) -> tuple[bool, int, bool] | None:
+    """Return ``(has_images, total_image_bytes, has_unsubsetted_fonts)`` or ``None`` on depth overflow."""
     if depth > _MAX_XOBJECT_DEPTH:
         return None
     resources = _deref(resources_ref)
     if not isinstance(resources, Mapping):
-        return False
+        return False, 0, has_unsubsetted_fonts
 
-    fonts = _deref(resources.get("/Font"))
-    if isinstance(fonts, Mapping):
-        for font_ref in fonts.values():
-            if _inspect_font_for_unsubsetted(font_ref, visited_fonts):
-                return True
+    if not has_unsubsetted_fonts:
+        try:
+            fonts = _deref(resources.get("/Font"))
+            if isinstance(fonts, Mapping):
+                for font_ref in fonts.values():
+                    if _inspect_font_for_unsubsetted(font_ref, visited_fonts):
+                        has_unsubsetted_fonts = True
+                        break
+        except Exception as exc:
+            logger.warning(
+                "PDF font inspection failed (%s); falling back to Ghostscript for fonts",
+                exc,
+            )
+            has_unsubsetted_fonts = True
 
     xobjects = _deref(resources.get("/XObject"))
     if not isinstance(xobjects, Mapping):
-        return False
+        return False, 0, has_unsubsetted_fonts
 
+    has_images = False
+    total_bytes = 0
     for xobj_ref in xobjects.values():
         key: tuple[int, int] | tuple[str, int] | None = (
             (xobj_ref.idnum, xobj_ref.generation) if isinstance(xobj_ref, IndirectObject) else None
@@ -582,51 +564,74 @@ def _inspect_resources_for_fonts(
         if not isinstance(xobj, Mapping):
             continue
         subtype = _deref(xobj.get("/Subtype"))
-        if str(subtype) == "/Form":
+        subtype_name = str(subtype) if subtype is not None else ""
+        if subtype_name == "/Image":
+            has_images = True
+            total_bytes += _stream_byte_length(xobj)
+        elif subtype_name == "/Form":
+            # A Form XObject without its own /Resources inherits the resources of the
+            # page (or enclosing form) that invokes it; recursing with the containing
+            # dict covers that case. `visited_xobjects` still bounds re-entry per XObject.
             nested_resources = xobj.get("/Resources")
-            nested = _inspect_resources_for_fonts(
+            nested = _inspect_resources(
                 nested_resources if nested_resources is not None else resources,
                 visited_xobjects,
                 visited_fonts,
                 depth + 1,
+                has_unsubsetted_fonts=has_unsubsetted_fonts,
             )
             if nested is None:
                 return None
-            if nested:
-                return True
-    return False
+            child_has_images, child_bytes, child_has_unsubsetted_fonts = nested
+            has_images = has_images or child_has_images
+            total_bytes += child_bytes
+            has_unsubsetted_fonts = has_unsubsetted_fonts or child_has_unsubsetted_fonts
+    return has_images, total_bytes, has_unsubsetted_fonts
 
 
-def _inspect_pdf_fonts(reader: object) -> bool:
-    """Detect un-subsetted embedded fonts across all pages, falling back to ``True`` on anomalies.
+def _inspect_pdf_resources(reader: object) -> tuple[bool, int, bool]:
+    """Detect embedded image XObjects and un-subsetted embedded fonts across all pages.
 
-    Known blind spots (mirroring ``_inspect_pdf_images``; a miss only loses the Ghostscript
-    compression opportunity — output stays valid and never larger): fonts reachable only via
-    AcroForm ``/DR``, annotation appearance streams, tiling patterns, or Type3 CharProcs are
-    not inspected.
+    Returns ``(has_images, total_image_bytes, has_unsubsetted_fonts)``, falling back to
+    ``(True, 0, True)`` on depth overflow or unexpected reader errors.
+
+    Known blind spots (misclassification only loses compression opportunity — the lossless
+    path clones every object, so output stays valid and never larger): inline images
+    (``BI … EI`` in content streams, no XObject exists), fonts reachable only via AcroForm
+    ``/DR``, annotation appearance streams, tiling patterns, and Type3 CharProcs are not
+    inspected.
     """
     visited_xobjects: set[tuple[int, int] | tuple[str, int]] = set()
     visited_fonts: set[tuple[int, int] | tuple[str, int]] = set()
+    has_images = False
+    total_bytes = 0
+    has_unsubsetted_fonts = False
     try:
         for page in getattr(reader, "pages", ()):
             resources = _page_resources(page)
             if resources is None:
                 continue
-            result = _inspect_resources_for_fonts(
-                resources, visited_xobjects, visited_fonts, depth=0
+            result = _inspect_resources(
+                resources,
+                visited_xobjects,
+                visited_fonts,
+                depth=0,
+                has_unsubsetted_fonts=has_unsubsetted_fonts,
             )
             if result is None:
                 logger.warning(
-                    "PDF font inspection exceeded XObject depth %s; falling back to Ghostscript",
+                    "PDF XObject nesting exceeded depth %s; falling back to Ghostscript",
                     _MAX_XOBJECT_DEPTH,
                 )
-                return True
-            if result:
-                return True
-        return False
+                return True, 0, True
+            page_has_images, page_bytes, page_has_unsubsetted_fonts = result
+            has_images = has_images or page_has_images
+            total_bytes += page_bytes
+            has_unsubsetted_fonts = has_unsubsetted_fonts or page_has_unsubsetted_fonts
+        return has_images, total_bytes, has_unsubsetted_fonts
     except Exception as exc:
-        logger.warning("PDF font preflight failed (%s); falling back to Ghostscript", exc)
-        return True
+        logger.warning("PDF resource preflight failed (%s); falling back to Ghostscript", exc)
+        return True, 0, True
 
 
 def _compress_lossless_pypdf(file_path: str, output_path: str) -> int | None:
@@ -668,8 +673,7 @@ def _require_readable_pdf(file_path: str) -> PdfProfile:
             raise InvalidRequest("This PDF has no pages to compress.")
         validate_source_pages(len(reader.pages))
         signatures_invalidated = has_digital_signature_reader(reader, file_path)
-        has_images, total_image_bytes = _inspect_pdf_images(reader)
-        has_unsubsetted_fonts = _inspect_pdf_fonts(reader)
+        has_images, total_image_bytes, has_unsubsetted_fonts = _inspect_pdf_resources(reader)
         return PdfProfile(
             signatures_invalidated=signatures_invalidated,
             has_images=has_images,
@@ -689,18 +693,27 @@ def compress_pdf_task(
     quality: str,
     original_filename: str | None = None,
     target_kb: int | None = None,
+    *,
+    grayscale: bool = False,
+    linearize: bool = False,
 ) -> CompressResult:
     """Run Ghostscript compression, never returning a larger PDF than the input.
 
     With ``target_kb`` the preset is ignored: the task searches a short resolution ladder for
-    the first output at or below the target, then reports whether it got there.
+    the first output at or below the target, then reports whether it got there. When
+    ``grayscale`` or ``linearize`` is requested, the transformed Ghostscript output is always
+    kept rather than falling back to the untouched original or lossless-only pass.
     """
     logger.info(
-        "Starting compression task for %s with quality %s target_kb %s",
+        "Starting compression task for %s with quality %s target_kb %s grayscale %s linearize %s",
         file_path,
         quality,
         target_kb,
+        grayscale,
+        linearize,
     )
+
+    transform_requested = grayscale or linearize
 
     file_path = resolve_path(file_path)
     if not os.path.exists(file_path):
@@ -731,7 +744,7 @@ def compress_pdf_task(
         result_path: str | None = None
         keep_output = False
         try:
-            if original_size <= target_bytes:
+            if original_size <= target_bytes and not transform_requested:
                 os.replace(file_path, output_path)
                 keep_output = True
                 return CompressResult(
@@ -752,7 +765,7 @@ def compress_pdf_task(
                 )
 
             lossless_size: int | None = None
-            if not profile.has_images:
+            if not profile.has_images and not transform_requested:
                 lossless_size = _compress_lossless_pypdf(file_path, output_path)
                 if (
                     lossless_size is not None
@@ -832,6 +845,8 @@ def compress_pdf_task(
                 original_size,
                 target_bytes,
                 output_dir,
+                grayscale=grayscale,
+                linearize=linearize,
             )
             result_size = os.path.getsize(result_path)
             if (
@@ -849,8 +864,9 @@ def compress_pdf_task(
                 notice_code = TARGET_NOT_REACHED
                 strategy = f"lossless_pypdf bytes={lossless_size}"
             # Defence in depth: pdfwrite rebuilds the document and can occasionally grow an
-            # already-compact vector/text PDF. Never hand back a larger file than the upload.
-            elif result_size >= original_size:
+            # already-compact vector/text PDF. Never hand back a larger file than the upload
+            # unless the caller explicitly requested a grayscale or linearization transform.
+            elif result_size >= original_size and not transform_requested:
                 logger.info(
                     "Target compression result %s bytes is not smaller than %s; returning original",
                     result_size,
@@ -884,7 +900,7 @@ def compress_pdf_task(
                 download_name=download_name,
                 original_size=original_size,
                 output_size=final_size,
-                already_optimized=final_size >= original_size,
+                already_optimized=False if transform_requested else final_size >= original_size,
                 notice_code=notice_code,
                 target_bytes=target_bytes,
                 target_reached=reached,
@@ -912,7 +928,7 @@ def compress_pdf_task(
     output_path = os.path.join(output_dir, f"compressed_{uuid.uuid4()}.pdf")
     keep_output = False
 
-    if not profile.has_images:
+    if not profile.has_images and not transform_requested:
         lossless_size = _compress_lossless_pypdf(file_path, output_path)
         if lossless_size is not None and lossless_size < original_size:
             keep_output = True
@@ -980,6 +996,7 @@ def compress_pdf_task(
         "-dCompatibilityLevel=1.4",
         f"-dPDFSETTINGS={preset}",
         *_downsample_args(resolution, jpeg),
+        *_transform_gs_args(grayscale=grayscale, linearize=linearize),
         "-dNOPAUSE",
         "-dQUIET",
         "-dBATCH",
@@ -995,7 +1012,7 @@ def compress_pdf_task(
             raise DomainError("Ghostscript ran but produced no output.")
 
         compressed_size = os.path.getsize(output_path)
-        already_optimized = compressed_size >= original_size
+        already_optimized = (not transform_requested) and compressed_size >= original_size
         notice_code = None
         if already_optimized:
             notice_code = ALREADY_OPTIMIZED

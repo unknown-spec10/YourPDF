@@ -143,6 +143,26 @@ def test_protect_must_be_final_and_produces_an_encrypted_pdf(client: TestClient)
     assert reader.decrypt("workflow-pass") > 0
 
 
+def test_watermark_tile_string_and_bool_permissions_flag_are_400(client: TestClient):
+    tile = _post(
+        client,
+        _steps({"tool": "watermark", "options": {"text": "X", "tile": "yes"}}),
+        _one(),
+    )
+    assert tile.status_code == 400
+    assert "tile" in tile.json()["detail"]
+
+    flag = _post(
+        client,
+        _steps(
+            {"tool": "protect", "options": {"password": "workflow-pass", "permissions_flag": True}}
+        ),
+        _one(),
+    )
+    assert flag.status_code == 400
+    assert "permissions_flag" in flag.json()["detail"]
+
+
 def test_watermark_and_numbers_reach_the_final_pdf(client: TestClient):
     response = _post(
         client,
@@ -157,6 +177,18 @@ def test_watermark_and_numbers_reach_the_final_pdf(client: TestClient):
     text = PdfReader(io.BytesIO(response.content)).pages[0].extract_text()
     assert "WORKFLOW MARK" in text
     assert "Page 1 of 1" in text
+
+
+def test_workflow_watermark_rejects_unknown_color(client: TestClient):
+    # Tightened contract: preset names and #RGB/#RRGGBB only; anything else is a 400
+    # (previously an unknown color silently fell back to gray inside the task).
+    response = _post(
+        client,
+        _steps({"tool": "watermark", "options": {"text": "X", "color": "purple"}}),
+        _one(),
+    )
+
+    assert response.status_code == 400
 
 
 def test_split_range_and_organize_steps_execute_end_to_end(client: TestClient):
@@ -407,3 +439,169 @@ def test_intermediate_files_are_cleaned_on_failure(client: TestClient):
     )
     assert response.status_code == 422
     assert _workflow_debris() == before
+
+
+# --- expanded options parity -----------------------------------------------------------
+
+
+def test_page_numbers_supports_all_standalone_options(client: TestClient):
+    response = _post(
+        client,
+        _steps(
+            {
+                "tool": "page_numbers",
+                "options": {
+                    "position": "top-left",
+                    "pages": "all",
+                    "skip_first": 1,
+                    "start_number": 10,
+                    "format_template": "Sec {n}/{total}",
+                    "font_name": "Courier-Bold",
+                    "font_size": 14,
+                    "color": "dark-blue",
+                    "margin": 48.0,
+                    "page_mode": "facing",
+                },
+            }
+        ),
+        _one(_pdf("report", pages=3)),
+    )
+
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 3
+    assert "Sec " not in reader.pages[0].extract_text()
+    assert "Sec 10/11" in reader.pages[1].extract_text()
+    assert "Sec 11/11" in reader.pages[2].extract_text()
+
+
+def test_watermark_supports_position_tile_and_layer(client: TestClient):
+    response = _post(
+        client,
+        _steps(
+            {
+                "tool": "watermark",
+                "options": {
+                    "text": "TILED MARK",
+                    "color": "blue",
+                    "opacity": 0.25,
+                    "rotation": 30,
+                    "font_size": 24,
+                    "pages": "1",
+                    "position": "top-left",
+                    "tile": True,
+                    "layer": "below",
+                },
+            }
+        ),
+        _one(_pdf("body", pages=2)),
+    )
+
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert "TILED MARK" in reader.pages[0].extract_text()
+    assert "TILED MARK" not in reader.pages[1].extract_text()
+
+
+def test_protect_supports_owner_password_and_permissions_only(client: TestClient):
+    from pypdf.constants import UserAccessPermissions
+
+    # Allow only printing (bit 4) with no open password
+    response = _post(
+        client,
+        _steps(
+            {
+                "tool": "protect",
+                "options": {
+                    "owner_password": "admin-secret",
+                    "permissions_flag": int(UserAccessPermissions.PRINT),
+                },
+            }
+        ),
+        _one(),
+    )
+
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert reader.is_encrypted
+    # Opens with empty user password (permissions-only protection)
+    assert reader.decrypt("") > 0
+
+
+def test_protect_supports_combined_open_and_owner_passwords(client: TestClient):
+    from pypdf.constants import UserAccessPermissions
+
+    response = _post(
+        client,
+        _steps(
+            {
+                "tool": "protect",
+                "options": {
+                    "password": "user-pass",
+                    "owner_password": "owner-pass",
+                    "permissions_flag": int(UserAccessPermissions.PRINT),
+                },
+            }
+        ),
+        _one(),
+    )
+
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert reader.is_encrypted
+    assert reader.decrypt("user-pass") > 0
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        # page_numbers invalid values
+        _steps({"tool": "page_numbers", "options": {"page_mode": "booklet"}}),
+        _steps({"tool": "page_numbers", "options": {"skip_first": -1}}),
+        _steps({"tool": "page_numbers", "options": {"start_number": 0}}),
+        _steps({"tool": "page_numbers", "options": {"format_template": "   "}}),
+        _steps({"tool": "page_numbers", "options": {"font_name": "ComicSans"}}),
+        _steps({"tool": "page_numbers", "options": {"font_size": 4}}),
+        _steps({"tool": "page_numbers", "options": {"color": "purple"}}),
+        _steps({"tool": "page_numbers", "options": {"margin": 2.0}}),
+        # watermark invalid values
+        _steps({"tool": "watermark", "options": {"text": "X", "position": "diagonal"}}),
+        _steps({"tool": "watermark", "options": {"text": "X", "tile": "true"}}),
+        _steps({"tool": "watermark", "options": {"text": "X", "layer": "middle"}}),
+        _steps({"tool": "watermark", "options": {"text": "X", "color": "neon"}}),
+        # protect invalid values
+        _steps({"tool": "protect", "options": {}}),
+        _steps({"tool": "protect", "options": {"password": "open", "permissions_flag": 4}}),
+        _steps({"tool": "protect", "options": {"owner_password": "adm", "permissions_flag": True}}),
+        _steps({"tool": "protect", "options": {"owner_password": "adm", "permissions_flag": -1}}),
+        _steps(
+            {"tool": "protect", "options": {"owner_password": "adm", "permissions_flag": 999999}}
+        ),
+        # ocr preprocess conflict
+        _steps({"tool": "ocr", "options": {"preprocess": True, "ocr_mode": "redo"}}),
+        _steps({"tool": "ocr", "options": {"preprocess": True, "ocr_mode": "force"}}),
+    ],
+)
+def test_expanded_invalid_options_are_400(client: TestClient, steps: str):
+    response = _post(client, steps, _one())
+    assert response.status_code == 400, response.text
+
+
+def test_annotate_spec_is_pure_leaf_module():
+    import ast
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parent.parent / "app" / "tasks" / "pdf" / "annotate_spec.py"
+    ).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    assert "pypdf" not in imported
+    assert "reportlab" not in imported
+    assert "fastapi" not in imported
+    assert "starlette" not in imported

@@ -121,7 +121,7 @@ def test_compress_endpoint_sets_the_notice_header(client: TestClient, monkeypatc
 
     original = _pdf()
 
-    def fake_task(path, quality, original_filename=None, target_kb=None):
+    def fake_task(path, quality, original_filename=None, target_kb=None, **kwargs):
         return CompressResult(
             data=original,
             download_name="compressed_report.pdf",
@@ -245,7 +245,7 @@ def test_identical_rungs_force_jpeg_reencode(tmp_path: Path, monkeypatch):
     flags: list[bool] = []
 
     def fake_attempt(
-        file_path, output_dir, resolution, preset, timeout, outputs, force_reencode=False
+        file_path, output_dir, resolution, preset, timeout, outputs, force_reencode=False, **kwargs
     ):
         flags.append(force_reencode)
         output = tmp_path / f"attempt-{resolution}.pdf"
@@ -267,7 +267,7 @@ def test_target_size_endpoint_validates_and_sets_headers(client: TestClient, mon
 
     original = _pdf()
 
-    def fake_task(path, quality, original_filename=None, target_kb=None):
+    def fake_task(path, quality, original_filename=None, target_kb=None, **kwargs):
         return CompressResult(
             data=original,
             download_name="compressed_report.pdf",
@@ -502,7 +502,7 @@ def test_nested_form_xobject_image_routes_to_ghostscript(tmp_path: Path, monkeyp
 def test_preflight_handles_cyclic_form_xobject_and_depth_limit(monkeypatch):
     import app.tasks.pdf.compress as compress
 
-    # Self-referential /Form XObject cycle terminates cleanly without images.
+    # Self-referential /Form XObject cycle terminates cleanly without images or fonts.
     cyclic_form: dict[str, object] = {"/Subtype": "/Form"}
     cyclic_form["/Resources"] = {"/XObject": {"/Self": cyclic_form}}
     fake_reader_cycle = type(
@@ -510,11 +510,14 @@ def test_preflight_handles_cyclic_form_xobject_and_depth_limit(monkeypatch):
         (),
         {"pages": [{"/Resources": {"/XObject": {"/F0": cyclic_form}}}]},
     )()
-    has_images, total_bytes = compress._inspect_pdf_images(fake_reader_cycle)
+    has_images, total_bytes, has_unsubsetted_fonts = compress._inspect_pdf_resources(
+        fake_reader_cycle
+    )
     assert has_images is False
     assert total_bytes == 0
+    assert has_unsubsetted_fonts is False
 
-    # Nesting deeper than _MAX_XOBJECT_DEPTH falls back safely to has_images=True.
+    # Nesting deeper than _MAX_XOBJECT_DEPTH falls back safely to (True, 0, True).
     monkeypatch.setattr(compress, "_MAX_XOBJECT_DEPTH", 3)
     node: dict[str, object] = {"/Subtype": "/Form"}
     for _ in range(5):
@@ -524,15 +527,15 @@ def test_preflight_handles_cyclic_form_xobject_and_depth_limit(monkeypatch):
         (),
         {"pages": [{"/Resources": {"/XObject": {"/Root": node}}}]},
     )()
-    assert compress._inspect_pdf_images(fake_reader_deep) == (True, 0)
+    assert compress._inspect_pdf_resources(fake_reader_deep) == (True, 0, True)
 
-    # Unexpected traversal error falls back safely to has_images=True.
+    # Unexpected traversal error falls back safely to (True, 0, True).
     class BrokenPage(dict):
         def get(self, key, default=None):
             raise RuntimeError("corrupt resource tree")
 
     broken_reader = type("BrokenReader", (), {"pages": [BrokenPage()]})()
-    assert compress._inspect_pdf_images(broken_reader) == (True, 0)
+    assert compress._inspect_pdf_resources(broken_reader) == (True, 0, True)
 
 
 def test_target_ladder_exits_early_on_post_reencode_plateau(tmp_path: Path, monkeypatch):
@@ -549,7 +552,7 @@ def test_target_ladder_exits_early_on_post_reencode_plateau(tmp_path: Path, monk
     seen: list[tuple[int, bool]] = []
 
     def fake_attempt(
-        file_path, output_dir, resolution, preset, timeout, outputs, force_reencode=False
+        file_path, output_dir, resolution, preset, timeout, outputs, force_reencode=False, **kwargs
     ):
         seen.append((resolution, force_reencode))
         output = tmp_path / f"attempt-{resolution}.pdf"
@@ -722,15 +725,15 @@ def test_font_inspection_detects_unsubsetted_embedded_fonts(tmp_path: Path, monk
     form_unsub.write_bytes(_embedded_font_pdf("/LiberationSans", in_form_xobject=True))
     assert compress._require_readable_pdf(str(form_unsub)).has_unsubsetted_fonts is True
 
-    # Cyclic /Form XObject terminates cleanly -> False
+    # Cyclic /Form XObject terminates cleanly -> (False, 0, False)
     cyclic_form: dict[str, object] = {"/Subtype": "/Form"}
     cyclic_form["/Resources"] = {"/XObject": {"/Self": cyclic_form}}
     fake_reader_cycle = type(
         "FakeReader", (), {"pages": [{"/Resources": {"/XObject": {"/F0": cyclic_form}}}]}
     )()
-    assert compress._inspect_pdf_fonts(fake_reader_cycle) is False
+    assert compress._inspect_pdf_resources(fake_reader_cycle) == (False, 0, False)
 
-    # Exceeding _MAX_XOBJECT_DEPTH falls back safely to True
+    # Exceeding _MAX_XOBJECT_DEPTH falls back safely to (True, 0, True)
     monkeypatch.setattr(compress, "_MAX_XOBJECT_DEPTH", 3)
     node: dict[str, object] = {"/Subtype": "/Form"}
     for _ in range(5):
@@ -738,15 +741,102 @@ def test_font_inspection_detects_unsubsetted_embedded_fonts(tmp_path: Path, monk
     fake_reader_deep = type(
         "FakeReader", (), {"pages": [{"/Resources": {"/XObject": {"/Root": node}}}]}
     )()
-    assert compress._inspect_pdf_fonts(fake_reader_deep) is True
+    assert compress._inspect_pdf_resources(fake_reader_deep) == (True, 0, True)
 
-    # Unexpected traversal error falls back safely to True
+    # Unexpected traversal error falls back safely to (True, 0, True)
     class BrokenPage(dict):
         def get(self, key, default=None):
             raise RuntimeError("corrupt font tree")
 
     broken_reader = type("BrokenReader", (), {"pages": [BrokenPage()]})()
-    assert compress._inspect_pdf_fonts(broken_reader) is True
+    assert compress._inspect_pdf_resources(broken_reader) == (True, 0, True)
+
+
+def test_inspect_pdf_resources_single_pass_images_fonts_and_form_inheritance(monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    unsubsetted_font = {
+        "/BaseFont": "/DejaVuSans",
+        "/FontDescriptor": {"/FontName": "/DejaVuSans", "/FontFile2": b"font-bytes"},
+    }
+    second_font = {
+        "/BaseFont": "/LiberationSans",
+        "/FontDescriptor": {"/FontName": "/LiberationSans", "/FontFile2": b"more-font-bytes"},
+    }
+    img1 = {"/Subtype": "/Image", "/Length": 1200}
+    img2 = {"/Subtype": "/Image", "/Length": 800}
+
+    # Form without /Resources inherits the enclosing page /Resources at depth + 1;
+    # visited_xobjects prevents re-entering the form or double-counting img1.
+    inheriting_form: dict[str, object] = {"/Subtype": "/Form"}
+    nested_form = {
+        "/Subtype": "/Form",
+        "/Resources": {
+            "/Font": {"/F2": second_font},
+            "/XObject": {"/Im2": img2},
+        },
+    }
+    page1 = {
+        "/Resources": {
+            "/Font": {"/F1": unsubsetted_font},
+            "/XObject": {
+                "/FormInherit": inheriting_form,
+                "/Im1": img1,
+                "/FormNested": nested_form,
+            },
+        }
+    }
+    page2 = {
+        "/Resources": {
+            "/Font": {"/F3": second_font},
+            "/XObject": {"/Im3": {"/Subtype": "/Image", "/Length": 500}},
+        }
+    }
+
+    font_calls = 0
+    real_inspect_font = compress._inspect_font_for_unsubsetted
+
+    def counting_inspect_font(font_ref, visited_fonts, parent_base_font=None):
+        nonlocal font_calls
+        font_calls += 1
+        return real_inspect_font(font_ref, visited_fonts, parent_base_font=parent_base_font)
+
+    monkeypatch.setattr(compress, "_inspect_font_for_unsubsetted", counting_inspect_font)
+
+    reader = type("FakeReader", (), {"pages": [page1, page2]})()
+    assert compress._inspect_pdf_resources(reader) == (True, 2500, True)
+    # Once page1's /F1 is detected as un-subsetted, subsequent font checks are skipped
+    # while image byte counting still finishes across nested forms and page 2.
+    assert font_calls == 1
+
+    # Malformed /Font entry falls back to has_unsubsetted_fonts=True without forcing
+    # has_images=True, and still accurately counts images when present.
+    class BrokenFontMap(dict):
+        def values(self):
+            raise RuntimeError("corrupt font dict")
+
+    reader_broken_font_no_img = type(
+        "FakeReader",
+        (),
+        {"pages": [{"/Resources": {"/Font": BrokenFontMap()}}]},
+    )()
+    assert compress._inspect_pdf_resources(reader_broken_font_no_img) == (False, 0, True)
+
+    reader_broken_font_with_img = type(
+        "FakeReader",
+        (),
+        {
+            "pages": [
+                {
+                    "/Resources": {
+                        "/Font": BrokenFontMap(),
+                        "/XObject": {"/Im1": {"/Subtype": "/Image", "/Length": 420}},
+                    }
+                }
+            ]
+        },
+    )()
+    assert compress._inspect_pdf_resources(reader_broken_font_with_img) == (True, 420, True)
 
 
 def test_unsubsetted_font_and_lossless_failure_fall_back_to_gs(tmp_path: Path, monkeypatch):
@@ -823,3 +913,232 @@ def test_unsubsetted_font_and_lossless_failure_fall_back_to_gs(tmp_path: Path, m
     assert res_fail_target.target_reached is False
     assert res_fail_target.notice_code == "TARGET_NOT_REACHED"
     assert not src_fail_target.exists()
+
+
+def test_grayscale_passes_gs_flags_and_produces_devicegray_pdf(client: TestClient, monkeypatch):
+    from pypdf import PdfReader
+
+    import app.tasks.pdf.compress as compress
+
+    original = _image_pdf()
+    seen_cmds: list[list[str]] = []
+    real_run_tool = compress.run_tool
+
+    def spy_run_tool(cmd, *, timeout):
+        seen_cmds.append(list(cmd))
+        return real_run_tool(cmd, timeout=timeout)
+
+    monkeypatch.setattr(compress, "run_tool", spy_run_tool)
+
+    response = client.post(
+        "/api/v1/compress",
+        files={"file": ("scan.pdf", original, "application/pdf")},
+        data={"quality": "medium", "grayscale": "true"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(seen_cmds) == 1
+    cmd = seen_cmds[0]
+    assert "-sColorConversionStrategy=Gray" in cmd
+    assert "-dProcessColorModel=/DeviceGray" in cmd
+    assert "-dPassThroughJPEGImages=false" in cmd
+    assert "-dFastWebView=true" not in cmd
+
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 1
+    xobjects = reader.pages[0]["/Resources"]["/XObject"].get_object()
+    color_spaces = [
+        str(xobj.get_object().get("/ColorSpace"))
+        for xobj in xobjects.values()
+        if str(xobj.get_object().get("/Subtype")) == "/Image"
+    ]
+    assert color_spaces
+    assert all(cs == "/DeviceGray" for cs in color_spaces)
+
+
+def test_linearize_passes_fast_web_view_flag_and_produces_linearized_pdf(
+    client: TestClient, monkeypatch
+):
+    import app.tasks.pdf.compress as compress
+
+    original = _pdf("Linearize this document for Fast Web View")
+    seen_cmds: list[list[str]] = []
+    real_run_tool = compress.run_tool
+
+    def spy_run_tool(cmd, *, timeout):
+        seen_cmds.append(list(cmd))
+        return real_run_tool(cmd, timeout=timeout)
+
+    monkeypatch.setattr(compress, "run_tool", spy_run_tool)
+
+    response = client.post(
+        "/api/v1/compress",
+        files={"file": ("report.pdf", original, "application/pdf")},
+        data={"quality": "medium", "linearize": "true"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(seen_cmds) == 1
+    cmd = seen_cmds[0]
+    assert "-dFastWebView=true" in cmd
+    assert "-sColorConversionStrategy=Gray" not in cmd
+    assert b"/Linearized" in response.content[:1024]
+
+
+@pytest.mark.parametrize(
+    ("grayscale", "linearize"),
+    [(True, False), (False, True), (True, True)],
+)
+def test_transform_flags_bypass_short_circuits_in_preset_and_target_modes(
+    tmp_path: Path, monkeypatch, grayscale: bool, linearize: bool
+):
+    import app.tasks.pdf.compress as compress
+
+    def fail_lossless(_in, _out):
+        raise AssertionError("_compress_lossless_pypdf must be bypassed when transforms are set")
+
+    monkeypatch.setattr(compress, "_compress_lossless_pypdf", fail_lossless)
+    monkeypatch.setattr(compress, "_resolve_ghostscript_binary", lambda: "gs")
+
+    seen_cmds: list[list[str]] = []
+    transformed_marker = b"%PDF-1.4\n%transformed\n"
+
+    def fake_gs_larger(cmd, timeout):
+        seen_cmds.append(list(cmd))
+        output = next(a.split("=", 1)[1] for a in cmd if a.startswith("-sOutputFile="))
+        # Deliberately larger than the input to prove already_optimized fallback is bypassed.
+        Path(output).write_bytes(transformed_marker + b"0" * (len(text_pdf) + 256))
+
+    monkeypatch.setattr(compress, "run_tool", fake_gs_larger)
+
+    text_pdf = _pdf("compact text-only pdf")
+
+    # 1. Preset mode on a text-only PDF: skips lossless and keeps larger transformed output.
+    src_preset = tmp_path / "preset_text.pdf"
+    src_preset.write_bytes(text_pdf)
+    seen_cmds.clear()
+    res_preset = compress_pdf_task(
+        str(src_preset),
+        "medium",
+        original_filename="text.pdf",
+        grayscale=grayscale,
+        linearize=linearize,
+    )
+    assert len(seen_cmds) == 1
+    assert res_preset.data.startswith(transformed_marker)
+    assert res_preset.data != text_pdf
+    assert res_preset.returned_original is False
+    assert res_preset.already_optimized is False
+    assert res_preset.notice_code is None
+    if grayscale:
+        assert "-sColorConversionStrategy=Gray" in seen_cmds[0]
+        assert "-dProcessColorModel=/DeviceGray" in seen_cmds[0]
+        assert "-dPassThroughJPEGImages=false" in seen_cmds[0]
+    if linearize:
+        assert "-dFastWebView=true" in seen_cmds[0]
+
+    # 2. Target-size mode when already below target: skips original_size <= target_bytes early
+    #    return and returns transformed bytes.
+    src_target_small = tmp_path / "target_small.pdf"
+    src_target_small.write_bytes(text_pdf)
+    seen_cmds.clear()
+    res_target_small = compress_pdf_task(
+        str(src_target_small),
+        "medium",
+        original_filename="text.pdf",
+        target_kb=10_000,
+        grayscale=grayscale,
+        linearize=linearize,
+    )
+    assert len(seen_cmds) == 1
+    assert res_target_small.data.startswith(transformed_marker)
+    assert res_target_small.data != text_pdf
+    assert res_target_small.returned_original is False
+    assert res_target_small.already_optimized is False
+    assert res_target_small.target_reached is True
+    assert res_target_small.notice_code is None
+
+    # 3. Target-size mode when transformed output misses target AND is larger than original:
+    #    still keeps the transformed output instead of reverting to original bytes.
+    def fake_gs_miss(cmd, timeout):
+        seen_cmds.append(list(cmd))
+        output = next(a.split("=", 1)[1] for a in cmd if a.startswith("-sOutputFile="))
+        Path(output).write_bytes(transformed_marker + b"1" * (20 * 1024))
+
+    monkeypatch.setattr(compress, "run_tool", fake_gs_miss)
+    src_target_miss = tmp_path / "target_miss.pdf"
+    src_target_miss.write_bytes(text_pdf)
+    seen_cmds.clear()
+    res_target_miss = compress_pdf_task(
+        str(src_target_miss),
+        "medium",
+        original_filename="text.pdf",
+        target_kb=10,
+        grayscale=grayscale,
+        linearize=linearize,
+    )
+    assert len(seen_cmds) >= 1
+    assert res_target_miss.data.startswith(transformed_marker)
+    assert res_target_miss.data != text_pdf
+    assert res_target_miss.returned_original is False
+    assert res_target_miss.already_optimized is False
+    assert res_target_miss.target_reached is False
+    assert res_target_miss.notice_code == "TARGET_NOT_REACHED"
+
+
+@pytest.mark.parametrize("flag_name", ["grayscale", "linearize"])
+def test_signed_pdf_with_transform_flag_emits_signature_invalidation_header(
+    client: TestClient, monkeypatch, flag_name: str
+):
+    import app.tasks.pdf.compress as compress
+
+    original = _pdf("signed document")
+    monkeypatch.setattr(compress, "has_digital_signature_reader", lambda _r, _p=None: True)
+    monkeypatch.setattr(compress, "_resolve_ghostscript_binary", lambda: "gs")
+
+    def fake_gs_larger(cmd, timeout):
+        output = next(a.split("=", 1)[1] for a in cmd if a.startswith("-sOutputFile="))
+        Path(output).write_bytes(b"%PDF-1.4\n%rewritten\n" + b"x" * (len(original) + 128))
+
+    monkeypatch.setattr(compress, "run_tool", fake_gs_larger)
+
+    response = client.post(
+        "/api/v1/compress",
+        files={"file": ("signed.pdf", original, "application/pdf")},
+        data={"quality": "medium", flag_name: "true"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["x-job-code"] == "SIGNATURES_INVALIDATED"
+    assert response.content != original
+
+
+def test_default_compress_omits_transform_flags(client: TestClient, monkeypatch):
+    import app.tasks.pdf.compress as compress
+
+    original = _image_pdf()
+    seen_cmds: list[list[str]] = []
+
+    def fake_run_tool(cmd, timeout):
+        seen_cmds.append(list(cmd))
+        output = next(a.split("=", 1)[1] for a in cmd if a.startswith("-sOutputFile="))
+        Path(output).write_bytes(original)
+
+    monkeypatch.setattr(compress, "_resolve_ghostscript_binary", lambda: "gs")
+    monkeypatch.setattr(compress, "run_tool", fake_run_tool)
+
+    response = client.post(
+        "/api/v1/compress",
+        files={"file": ("photo.pdf", original, "application/pdf")},
+        data={"quality": "medium"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(seen_cmds) == 1
+    cmd = seen_cmds[0]
+    assert "-sColorConversionStrategy=Gray" not in cmd
+    assert "-dProcessColorModel=/DeviceGray" not in cmd
+    assert "-dPassThroughJPEGImages=false" not in cmd
+    assert "-dFastWebView=true" not in cmd
+    assert response.headers["x-job-code"] == "ALREADY_OPTIMIZED"
+    assert response.content == original

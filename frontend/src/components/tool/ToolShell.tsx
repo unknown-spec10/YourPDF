@@ -132,7 +132,11 @@ export interface ToolShellProps {
   mobileQuickBar?: ReactNode
   /** Label for the mobile sticky bottom bar settings button and sheet header. Defaults to "Settings". */
   mobileSettingsLabel?: string
-  /** Optional controlled open state for the mobile settings bottom sheet. */
+  /**
+   * Optional controlled open state for the mobile settings bottom sheet. Pair with
+   * `onMobileSettingsOpenChange` using a stable callback (e.g. a state setter) that
+   * honours the prop; ToolShell suppresses duplicate notifications for the same value.
+   */
   mobileSettingsOpen?: boolean
   /** Callback invoked when the mobile settings bottom sheet opens or closes. */
   onMobileSettingsOpenChange?: (open: boolean) => void
@@ -346,8 +350,22 @@ export default function ToolShell({
   const mobileSettingsOpen = isMobileSettingsControlled
     ? controlledMobileSettingsOpen
     : uncontrolledMobileSettingsOpen
+  // Tracks the last effective value and the last notified value so a controlled
+  // parent that ignores (or delays honouring) the callback does not receive repeated
+  // notifications for the same value every time the callback identity changes. When
+  // the prop itself changes (parent honoured the callback or set it programmatically),
+  // both trackers reset to the new effective value.
+  const mobileSettingsOpenRef = useRef(mobileSettingsOpen)
+  const lastNotifiedMobileSettingsRef = useRef(mobileSettingsOpen)
+  if (mobileSettingsOpenRef.current !== mobileSettingsOpen) {
+    mobileSettingsOpenRef.current = mobileSettingsOpen
+    lastNotifiedMobileSettingsRef.current = mobileSettingsOpen
+  }
   const setMobileSettingsOpen = useCallback(
     (nextOpen: boolean) => {
+      if (mobileSettingsOpenRef.current === nextOpen) return
+      if (lastNotifiedMobileSettingsRef.current === nextOpen) return
+      lastNotifiedMobileSettingsRef.current = nextOpen
       if (!isMobileSettingsControlled) {
         setUncontrolledMobileSettingsOpen(nextOpen)
       }
@@ -394,7 +412,14 @@ export default function ToolShell({
   )
 
   useEffect(() => {
-    if (mobileSettingsOpen && (!isWorkspace || (mediaResolved && !useMobilePreviewFirst))) {
+    const sheetBlocked = !isWorkspace || (mediaResolved && !useMobilePreviewFirst)
+    if (!sheetBlocked) {
+      // A fresh allowed-open episode: the next blocked transition must notify again,
+      // even if a previous episode's close was ignored by the controlled parent.
+      lastNotifiedMobileSettingsRef.current = mobileSettingsOpenRef.current
+      return
+    }
+    if (mobileSettingsOpen) {
       setMobileSettingsOpen(false)
     }
   }, [mediaResolved, useMobilePreviewFirst, isWorkspace, mobileSettingsOpen, setMobileSettingsOpen])

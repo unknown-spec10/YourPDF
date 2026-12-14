@@ -1320,22 +1320,31 @@ export default function SignPage() {
 
   const studioToggleRef = useRef<HTMLButtonElement>(null)
 
-  const handleEditSelectedFieldMobile = useCallback(() => {
-    setStudioOpen(false)
-    focusSelectedFieldOnOpenRef.current = true
-    setMobileSettingsOpen(true)
-  }, [])
-
-  useEffect(() => {
-    if (!mobileSettingsOpen || !focusSelectedFieldOnOpenRef.current) return
-    focusSelectedFieldOnOpenRef.current = false
+  const focusSelectedFieldSection = useCallback(() => {
     const section = selectedFieldSectionRef.current
     if (!section) return
     if (typeof section.scrollIntoView === 'function') {
       section.scrollIntoView({ block: 'start' })
     }
     section.focus()
-  }, [mobileSettingsOpen])
+  }, [])
+
+  const handleEditSelectedFieldMobile = useCallback(() => {
+    setStudioOpen(false)
+    if (mobileSettingsOpen) {
+      // Sheet already open: the open-effect will not re-fire, so focus directly.
+      focusSelectedFieldSection()
+      return
+    }
+    focusSelectedFieldOnOpenRef.current = true
+    setMobileSettingsOpen(true)
+  }, [mobileSettingsOpen, focusSelectedFieldSection])
+
+  useEffect(() => {
+    if (!mobileSettingsOpen || !focusSelectedFieldOnOpenRef.current) return
+    focusSelectedFieldOnOpenRef.current = false
+    focusSelectedFieldSection()
+  }, [mobileSettingsOpen, focusSelectedFieldSection])
 
   const handleEscapeOverlay = useCallback(() => {
     if (!studioOpen) return false

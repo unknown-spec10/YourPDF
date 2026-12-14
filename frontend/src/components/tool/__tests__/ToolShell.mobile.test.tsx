@@ -268,6 +268,53 @@ describe('ToolShell preview-first mobile workspace', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
+  it('does not repeat onMobileSettingsOpenChange(false) when a controlled parent ignores it', () => {
+    stubMobileViewport(true)
+    const file = new File(['%PDF-1.4'], 'sample.pdf', { type: 'application/pdf' })
+    const onOpenChange = vi.fn()
+
+    const shell = (currentFile: File | null, onChange: typeof onOpenChange) => (
+      <ToolShell
+        icon={<span />}
+        title="Sign PDF"
+        subtitle="Sign your document"
+        file={currentFile}
+        mobileSettingsLabel="Signatures"
+        mobileSettingsOpen={true}
+        onMobileSettingsOpenChange={onChange}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={vi.fn()}
+        submitLabel="Sign PDF"
+        settings={<div>Controlled signature studio</div>}
+        preview={{
+          title: 'Placement · page 1 of 1',
+          children: <div>Preview content</div>,
+        }}
+        busyMessage="Signing..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+      />
+    )
+
+    const { rerender } = render(shell(file, onOpenChange))
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    // Leave workspace while the ignoring parent keeps the prop true: notify once.
+    rerender(shell(null, onOpenChange))
+    expect(onOpenChange).toHaveBeenCalledTimes(1)
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+
+    // Re-renders with a fresh inline callback identity must not re-notify.
+    const secondOnChange = vi.fn()
+    rerender(shell(null, secondOnChange))
+    expect(secondOnChange).not.toHaveBeenCalled()
+    expect(onOpenChange).toHaveBeenCalledTimes(1)
+  })
+
   it('notifies onMobileSettingsOpenChange(false) when leaving workspace mode or switching to desktop width', () => {
     let mediaMatches = true
     const listeners: Array<() => void> = []

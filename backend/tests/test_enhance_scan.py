@@ -709,6 +709,85 @@ def test_detect_skew_benchmark_runs_and_reports():
     assert result["new_per_page_ms"] > 0
 
 
+def test_enhance_scan_never_calls_page_is_scanned_when_only_scanned_pages_false(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "mixed.pdf"
+    output = tmp_path / "enhanced.pdf"
+    source.write_bytes(_pdf_with_digital_and_scan())
+
+    def fail_if_called(page):
+        raise AssertionError("page_is_scanned must not be called when only_scanned_pages=False")
+
+    monkeypatch.setattr(engine, "page_is_scanned", fail_if_called)
+
+    metrics = engine.enhance_scan_path(
+        str(source),
+        str(output),
+        options=EnhanceOptions(only_scanned_pages=False, dpi=150),
+    )
+    assert metrics["pages_processed"] == 2
+    assert metrics["pages_skipped_digital"] == 0
+
+
+def test_enhance_scan_skips_page_is_scanned_on_image_free_vector_and_blank_pages(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "vector_and_blank.pdf"
+    output = tmp_path / "enhanced.pdf"
+    doc = pymupdf.open()
+    try:
+        # Page 0: blank page (no text, no images)
+        doc.new_page(width=595, height=842)
+        # Page 1: vector-only drawing page (no text, no images)
+        vec = doc.new_page(width=595, height=842)
+        vec.draw_rect(pymupdf.Rect(72, 72, 300, 300), color=(0, 0, 0), width=2)
+        source.write_bytes(doc.tobytes())
+    finally:
+        doc.close()
+
+    def fail_if_called(page):
+        raise AssertionError("page_is_scanned must not be called on image-free pages")
+
+    monkeypatch.setattr(engine, "page_is_scanned", fail_if_called)
+
+    metrics = engine.enhance_scan_path(
+        str(source),
+        str(output),
+        options=EnhanceOptions(only_scanned_pages=True),
+    )
+    assert metrics["pages_processed"] == 0
+    assert metrics["pages_skipped_digital"] == 2
+    assert output.read_bytes() == source.read_bytes()
+
+
+def test_enhance_scan_skips_texttrace_on_digital_page_with_embedded_image(tmp_path, monkeypatch):
+    source = tmp_path / "digital_with_image.pdf"
+    output = tmp_path / "enhanced.pdf"
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 100), "Digital report with embedded figure", fontsize=16)
+        page.insert_image(pymupdf.Rect(72, 150, 250, 320), stream=_raster_text("FIGURE"))
+        source.write_bytes(doc.tobytes())
+    finally:
+        doc.close()
+
+    def fail_texttrace(*args, **kwargs):
+        raise AssertionError("get_texttrace must not be called on a digital page with images")
+
+    monkeypatch.setattr(pymupdf.Page, "get_texttrace", fail_texttrace)
+
+    metrics = engine.enhance_scan_path(
+        str(source),
+        str(output),
+        options=EnhanceOptions(only_scanned_pages=True),
+    )
+    assert metrics["pages_processed"] == 0
+    assert metrics["pages_skipped_digital"] == 1
+    assert output.read_bytes() == source.read_bytes()
+
+
 def _legacy_render_gray(page: pymupdf.Page, dpi: int) -> tuple[np.ndarray, np.ndarray]:
     """Baseline RGB render + cv2.cvtColor kept in tests for before/after benchmarking."""
     pix = page.get_pixmap(dpi=dpi, alpha=False)

@@ -377,11 +377,10 @@ def enhance_scan_path(
         candidates: list[int] = []
         for page in document:
             _check_deadline(deadline)
-            scanned = page_is_scanned(page)
             if options.only_scanned_pages:
                 # A vector diagram or blank page is not a scan; leave it crisp instead of
                 # rasterising it. A scanned page must also actually contain an image.
-                if not (scanned and bool(page.get_images())):
+                if not (bool(page.get_images()) and page_is_scanned(page)):
                     metrics.append(PageEnhanceMetrics(page.number, True, 0.0))
                     continue
             candidates.append(page.number)

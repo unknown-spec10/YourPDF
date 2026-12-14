@@ -70,10 +70,12 @@ export function BatchItemRow({
   route = '',
   busyChainTarget = null,
   isUnlocking = false,
+  retryDisabled = false,
   unlockDisabled = false,
   undownloadedDoneCount = 0,
   isDownloaded = false,
   onDownload,
+  onRetry,
   onRemove,
   onChain,
   onUnlock,
@@ -82,6 +84,8 @@ export function BatchItemRow({
   route?: string
   busyChainTarget?: string | null
   isUnlocking?: boolean
+  /** Single-item retry is disabled while a batch run is already in flight. */
+  retryDisabled?: boolean
   /** Unlocking navigates away and discards the queue; disabled while the batch is running. */
   unlockDisabled?: boolean
   /** Finished items not yet downloaded; warns before leaving the queue. */
@@ -89,6 +93,7 @@ export function BatchItemRow({
   /** Whether this specific row's result has already been downloaded. */
   isDownloaded?: boolean
   onDownload?: (id: string) => void
+  onRetry?: (id: string) => void
   onRemove: (id: string) => void
   onChain?: (item: BatchItem, href: string) => void
   onUnlock?: (item: BatchItem) => void
@@ -319,28 +324,48 @@ export function BatchItemRow({
         <>
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-subtle px-2 py-1.5 text-[11px] leading-relaxed text-danger">
             <p className="min-w-0 flex-1">{item.error}</p>
-            {canUnlock && onUnlock ? (
-              <button
-                type="button"
-                disabled={isUnlocking || unlockDisabled}
-                title={
-                  unlockDisabled && !isUnlocking
-                    ? 'Wait for the current batch to finish before unlocking'
-                    : undefined
-                }
-                onClick={() => {
-                  if (undownloadedDoneCount > 0) {
-                    setConfirmUnlock(true)
-                  } else {
-                    setConfirmUnlock(false)
-                    onUnlock(item)
-                  }
-                }}
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
-              >
-                <Unlock className="h-3 w-3" aria-hidden="true" />
-                <span>{isUnlocking ? 'Opening...' : 'Unlock PDF'}</span>
-              </button>
+            {(item.status === 'error' && onRetry) || (canUnlock && onUnlock) ? (
+              <div className="flex shrink-0 items-center gap-1.5">
+                {item.status === 'error' && onRetry ? (
+                  <button
+                    type="button"
+                    disabled={retryDisabled}
+                    title={
+                      retryDisabled
+                        ? 'Wait for the current batch to finish before retrying'
+                        : undefined
+                    }
+                    onClick={() => onRetry(item.id)}
+                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold text-foreground transition-colors hover:border-accent/50 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    <span>Retry</span>
+                  </button>
+                ) : null}
+                {canUnlock && onUnlock ? (
+                  <button
+                    type="button"
+                    disabled={isUnlocking || unlockDisabled}
+                    title={
+                      unlockDisabled && !isUnlocking
+                        ? 'Wait for the current batch to finish before unlocking'
+                        : undefined
+                    }
+                    onClick={() => {
+                      if (undownloadedDoneCount > 0) {
+                        setConfirmUnlock(true)
+                      } else {
+                        setConfirmUnlock(false)
+                        onUnlock(item)
+                      }
+                    }}
+                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+                  >
+                    <Unlock className="h-3 w-3" aria-hidden="true" />
+                    <span>{isUnlocking ? 'Opening...' : 'Unlock PDF'}</span>
+                  </button>
+                ) : null}
+              </div>
             ) : null}
           </div>
           {canUnlock &&

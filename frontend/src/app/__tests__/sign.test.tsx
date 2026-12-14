@@ -384,3 +384,203 @@ describe('Sign PDF multi-field workspace', () => {
     expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
   })
 })
+
+function stubMobileViewport(matches: boolean) {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: query.includes('1023px') ? matches : false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  )
+}
+
+function mockStageRect(stage: HTMLElement) {
+  vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+    left: 0,
+    top: 0,
+    width: 360,
+    height: 504,
+    right: 360,
+    bottom: 504,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  })
+}
+
+describe('Sign PDF mobile viewport workflows (< 1024px)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.pdfPageCount.mockResolvedValue(3)
+    mocks.submitJob.mockResolvedValue(pdfResponse())
+    URL.createObjectURL = vi.fn(() => 'blob:page-preview')
+    URL.revokeObjectURL = vi.fn()
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      blob: async () => new Blob(['png'], { type: 'image/png' }),
+    }) as unknown as typeof fetch
+
+    stubMobileViewport(true)
+
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function showModal() {
+        this.setAttribute('open', '')
+      }
+    }
+    if (!HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = function close() {
+        this.removeAttribute('open')
+        this.dispatchEvent(new Event('close'))
+      }
+    }
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    localStorage.clear()
+    document.body.style.overflow = ''
+  })
+
+  it('opens the Signatures mobile sheet on Signature/Initials/stage tap when library is empty and auto-closes on save', async () => {
+    // Mock canvas + Image decoding so TypeStudio can save a real signature asset in jsdom
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      clearRect: vi.fn(),
+      fillText: vi.fn(),
+      drawImage: vi.fn(),
+      getImageData: (_x: number, _y: number, w: number, h: number) => {
+        const data = new Uint8ClampedArray(w * h * 4)
+        // Mark one opaque pixel so trimmedDataURL finds a bounding box
+        const idx = (10 * w + 10) * 4
+        data[idx + 3] = 255
+        return { data, width: w, height: h } as ImageData
+      },
+    } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(SAMPLE_PNG)
+
+    class MockImage {
+      naturalWidth = 180
+      naturalHeight = 60
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.())
+      }
+    }
+    vi.stubGlobal('Image', MockImage)
+
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    mockStageRect(stage)
+
+    // Sticky bottom bar shows "Signatures" next to "Sign PDF"
+    expect(screen.getByRole('button', { name: 'Signatures' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sign PDF' })).toBeInTheDocument()
+
+    const sheet = screen.getByTestId('mobile-settings-sheet')
+    expect(sheet).not.toHaveAttribute('open')
+
+    // Tapping Signature in mobileQuickBar with empty library opens the sheet with the studio active
+    fireEvent.click(screen.getByRole('button', { name: 'Signature' }))
+    expect(sheet).toHaveAttribute('open')
+    expect(screen.getByRole('tab', { name: 'Draw' })).toBeInTheDocument()
+
+    // Close the sheet and verify tapping Initials also opens it
+    fireEvent.keyDown(sheet, { key: 'Escape' })
+    expect(sheet).not.toHaveAttribute('open')
+
+    fireEvent.click(screen.getByRole('button', { name: /Initials/i }))
+    expect(sheet).toHaveAttribute('open')
+    expect(screen.getByRole('tab', { name: 'Type' })).toBeInTheDocument()
+
+    // Close again and verify tapping the PDF stage with armed Signature/Initials opens the sheet
+    fireEvent.keyDown(sheet, { key: 'Escape' })
+    expect(sheet).not.toHaveAttribute('open')
+
+    fireEvent.click(stage, { clientX: 180, clientY: 250 })
+    expect(sheet).toHaveAttribute('open')
+    expect(screen.getByRole('tab', { name: 'Type' })).toBeInTheDocument()
+
+    // Switch to Type tab, enter initials, and save -> sheet auto-closes and arms asset
+    fireEvent.click(screen.getByRole('tab', { name: 'Type' }))
+    const nameInput = screen.getByLabelText('Initials')
+    fireEvent.change(nameInput, { target: { value: 'AM' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save initials' }))
+
+    await waitFor(() => {
+      expect(sheet).not.toHaveAttribute('open')
+    })
+
+    // Next tap on the PDF stage places the newly armed initials immediately
+    fireEvent.click(stage, { clientX: 180, clientY: 250 })
+    expect(screen.getByTestId('placed-field-initials')).toBeInTheDocument()
+  })
+
+  it('reveals inline Edit and Delete actions for selected fields and provides touch-visible 36px saved signature delete button', async () => {
+    seedSavedSignature()
+
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    mockStageRect(stage)
+
+    // No inline field actions before a field is selected
+    expect(screen.queryByTestId('sign-mobile-field-actions')).not.toBeInTheDocument()
+
+    // Place a saved signature on the stage
+    fireEvent.click(stage, { clientX: 180, clientY: 250 })
+    expect(screen.getByTestId('placed-field-signature')).toBeInTheDocument()
+
+    // Inline field action strip appears with label, Edit, and Delete
+    const actionBar = screen.getByTestId('sign-mobile-field-actions')
+    expect(actionBar).toHaveTextContent('Signature selected')
+    const editBtn = screen.getByRole('button', { name: 'Edit' })
+    const deleteBtn = screen.getByRole('button', { name: 'Delete' })
+    expect(editBtn).toBeInTheDocument()
+    expect(deleteBtn).toBeInTheDocument()
+
+    // Tapping Edit opens MobileSettingsSheet and focuses the Selected field section
+    const sheet = screen.getByTestId('mobile-settings-sheet')
+    fireEvent.click(editBtn)
+    expect(sheet).toHaveAttribute('open')
+    const selectedSection = screen.getByTestId('selected-field-section')
+    expect(selectedSection).toBeInTheDocument()
+    expect(document.activeElement).toBe(selectedSection)
+
+    // Inside the open Signatures sheet, saved signature remove button is touch-visible (>= 36px)
+    const removeSavedBtn = screen.getByRole('button', { name: 'Remove saved Alex Morgan' })
+    expect(removeSavedBtn).toHaveClass('h-9', 'w-9', 'opacity-100')
+
+    // Selecting a saved asset closes the mobile sheet
+    fireEvent.click(screen.getByTitle(/Click to arm Alex Morgan/i))
+    expect(sheet).not.toHaveAttribute('open')
+
+    // Tapping inline Delete removes the placed field and announces removal
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(screen.queryByTestId('placed-field-signature')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('sign-mobile-field-actions')).not.toBeInTheDocument()
+
+    await waitFor(
+      () => {
+        const matchingStatus = screen
+          .getAllByRole('status')
+          .filter((el) => /Signature removed/.test(el.textContent ?? ''))
+        expect(matchingStatus).toHaveLength(1)
+      },
+      { timeout: 1000 },
+    )
+  })
+})

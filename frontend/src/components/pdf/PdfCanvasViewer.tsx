@@ -67,7 +67,7 @@ function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
 }
 
-export function commitCurrentTextSelection(
+function commitCurrentTextSelection(
   container: HTMLElement | null,
   pageIndex: number,
   onTextSelection?: (pageIndex: number, rects: NormalizedRect[]) => void,
@@ -316,7 +316,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
       />
       <div
         data-testid={`pdf-draw-layer-${pageIndex}`}
-        className="absolute inset-0 z-10"
+        className={`absolute inset-0 z-10${mode === 'draw' ? ' touch-none' : ''}`}
         style={{ pointerEvents: mode === 'draw' ? 'auto' : 'none', cursor: mode === 'draw' ? 'crosshair' : undefined }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}

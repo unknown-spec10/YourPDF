@@ -1,8 +1,8 @@
 'use client'
 
 import { usePathname, useRouter } from 'next/navigation'
-import type { ReactNode } from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ButtonHTMLAttributes, ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { Accept } from 'react-dropzone'
 import {
   AlertTriangle,
@@ -12,6 +12,7 @@ import {
   FileText,
   Lock,
   Pencil,
+  Plus,
   RefreshCw,
   Repeat,
   Share2,
@@ -32,6 +33,7 @@ import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { dedupeFilename, useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
+import { useDirtyGuard, type DirtyGuardPrompt, type UseDirtyGuardResult } from '@/hooks/useDirtyGuard'
 import { useJobFocus } from '@/hooks/useJobFocus'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { formatBytes } from '@/lib/format'
@@ -56,7 +58,7 @@ import {
   fitToBudget,
   totalBytes,
 } from '@/lib/limits'
-import { isZipBlob, unpackZipEntries } from '@/lib/zipUnpack'
+import { inferZipEntryMime, isZipBlob, unpackZipEntries, zipEntryBaseName } from '@/lib/zipUnpack'
 
 /**
  * Everything a tool page renders except its own controls.
@@ -101,6 +103,8 @@ export interface ToolShellProps {
   /** Opt into per-file batch mode. Requires `batch`. One file keeps the single-file UX. */
   supportsBatch?: boolean
   batch?: BatchConfig
+  /** Invoked when single-file mode escalates into batch mode without calling `onReset`. */
+  onBatchEscalate?: () => void
 
   // Selected file(s): pass `file` for a single-file tool, `files` for a multi-file one.
   file?: File | null
@@ -136,6 +140,14 @@ export interface ToolShellProps {
   mobileQuickBar?: ReactNode
   /** Label for the mobile sticky bottom bar settings button and sheet header. Defaults to "Settings". */
   mobileSettingsLabel?: string
+  /**
+   * Optional controlled open state for the mobile settings bottom sheet. Pair with
+   * `onMobileSettingsOpenChange` using a stable callback (e.g. a state setter) that
+   * honours the prop; ToolShell suppresses duplicate notifications for the same value.
+   */
+  mobileSettingsOpen?: boolean
+  /** Callback invoked when the mobile settings bottom sheet opens or closes. */
+  onMobileSettingsOpenChange?: (open: boolean) => void
   /**
    * Omit the top selected-file bar when the workspace renders its own unified file summary bar
    * (such as Organize PDF).
@@ -211,6 +223,8 @@ const NO_BATCH: BatchConfig = {
   operation: 'batch',
 }
 
+const DEFAULT_PDF_ACCEPT: Accept = { 'application/pdf': ['.pdf'] }
+
 const BLOB_MIME_EXTENSIONS: Record<string, string> = {
   'application/pdf': '.pdf',
   'application/zip': '.zip',
@@ -249,8 +263,40 @@ const INTERACTIVE_SELECTOR = [
   '[role="combobox"]',
 ].join(', ')
 
+function fileSignature(candidate: File): string {
+  return `${candidate.name}:${candidate.size}:${candidate.lastModified}`
+}
+
 function isInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(INTERACTIVE_SELECTOR))
+}
+
+interface ToolShellGuardContextValue {
+  requestReset: () => void
+  guardAction: UseDirtyGuardResult['guardAction']
+}
+
+const ToolShellGuardContext = createContext<ToolShellGuardContextValue | null>(null)
+
+/**
+ * Access `ToolShell`'s shared dirty-state guard (`requestReset` and `guardAction`) from
+ * custom `hideFileBar` or `editorMode` workspaces rendered inside `ToolShell`.
+ */
+export function useToolShellGuard(): ToolShellGuardContextValue | null {
+  return useContext(ToolShellGuardContext)
+}
+
+function buildReplacePrompt(
+  currentFile: File,
+  incomingFile: File,
+  toolTitle: string,
+): DirtyGuardPrompt {
+  return {
+    title: 'Discard unsaved edits?',
+    description: `Replacing ${currentFile.name} with ${incomingFile.name} will discard your unsaved changes in ${toolTitle}. You cannot undo this action.`,
+    confirmLabel: 'Discard and replace',
+    cancelLabel: 'Keep editing',
+  }
 }
 
 export default function ToolShell({
@@ -262,6 +308,7 @@ export default function ToolShell({
   dropzoneHint,
   supportsBatch = false,
   batch,
+  onBatchEscalate,
   file,
   files,
   onFileAccepted,
@@ -279,6 +326,8 @@ export default function ToolShell({
   preview,
   mobileQuickBar,
   mobileSettingsLabel = 'Settings',
+  mobileSettingsOpen: controlledMobileSettingsOpen,
+  onMobileSettingsOpenChange,
   hideFileBar = false,
   workspace,
   busyMessage,
@@ -304,12 +353,40 @@ export default function ToolShell({
   const [unlockError, setUnlockError] = useState<string | null>(null)
   const [batchChainError, setBatchChainError] = useState<string | null>(null)
   const [customStem, setCustomStem] = useState<{ key: string; value: string } | null>(null)
-  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
+  const [uncontrolledMobileSettingsOpen, setUncontrolledMobileSettingsOpen] = useState(false)
+  const isMobileSettingsControlled = controlledMobileSettingsOpen !== undefined
+  const mobileSettingsOpen = isMobileSettingsControlled
+    ? controlledMobileSettingsOpen
+    : uncontrolledMobileSettingsOpen
+  // Tracks the last effective value and the last notified value so a controlled
+  // parent that ignores (or delays honouring) the callback does not receive repeated
+  // notifications for the same value every time the callback identity changes. When
+  // the prop itself changes (parent honoured the callback or set it programmatically),
+  // both trackers reset to the new effective value.
+  const mobileSettingsOpenRef = useRef(mobileSettingsOpen)
+  const lastNotifiedMobileSettingsRef = useRef(mobileSettingsOpen)
+  useEffect(() => {
+    if (mobileSettingsOpenRef.current !== mobileSettingsOpen) {
+      mobileSettingsOpenRef.current = mobileSettingsOpen
+      lastNotifiedMobileSettingsRef.current = mobileSettingsOpen
+    }
+  })
+  const setMobileSettingsOpen = useCallback(
+    (nextOpen: boolean) => {
+      if (mobileSettingsOpenRef.current === nextOpen) return
+      if (lastNotifiedMobileSettingsRef.current === nextOpen) return
+      lastNotifiedMobileSettingsRef.current = nextOpen
+      if (!isMobileSettingsControlled) {
+        setUncontrolledMobileSettingsOpen(nextOpen)
+      }
+      onMobileSettingsOpenChange?.(nextOpen)
+    },
+    [isMobileSettingsControlled, onMobileSettingsOpenChange],
+  )
   const mobileSettingsTriggerRef = useRef<HTMLButtonElement>(null)
   const compactViewport = useMediaQuery('(max-width: 1023px)')
   const mediaResolved = compactViewport !== null
   const isCompactViewport = compactViewport ?? false
-  const [confirmResetOpen, setConfirmResetOpen] = useState(false)
   const router = useRouter()
   const pathname = usePathname()
   const isMulti = Array.isArray(files)
@@ -321,7 +398,17 @@ export default function ToolShell({
   }, [isMulti, files, file])
   const totalSize = totalBytes(selected)
   const batchEnabled = supportsBatch && Boolean(batch)
-  const batchJob = useBatchJob(batch ?? NO_BATCH)
+  const batchConfig = useMemo<BatchConfig>(
+    () =>
+      batch
+        ? {
+            ...batch,
+            accept: batch.accept ?? accept ?? DEFAULT_PDF_ACCEPT,
+          }
+        : NO_BATCH,
+    [batch, accept],
+  )
+  const batchJob = useBatchJob(batchConfig)
   const batchMode = batchEnabled && batchJob.items.length > 0
   const hasFiles = selected.length > 0 || batchMode
   const isActive = editorMode || hasFiles
@@ -329,13 +416,23 @@ export default function ToolShell({
   const isWorkspace = isActive && !batchMode && !isDone && !isError && !isSubmitting
   const useMobilePreviewFirst =
     mediaResolved && isCompactViewport && Boolean(preview) && !workspace
-  const closeMobileSettings = useCallback(() => setMobileSettingsOpen(false), [])
+  const closeMobileSettings = useCallback(
+    () => setMobileSettingsOpen(false),
+    [setMobileSettingsOpen],
+  )
 
   useEffect(() => {
-    if (!useMobilePreviewFirst || !isWorkspace) {
+    const sheetBlocked = !isWorkspace || (mediaResolved && !useMobilePreviewFirst)
+    if (!sheetBlocked) {
+      // A fresh allowed-open episode: the next blocked transition must notify again,
+      // even if a previous episode's close was ignored by the controlled parent.
+      lastNotifiedMobileSettingsRef.current = mobileSettingsOpenRef.current
+      return
+    }
+    if (mobileSettingsOpen) {
       setMobileSettingsOpen(false)
     }
-  }, [useMobilePreviewFirst, isWorkspace])
+  }, [mediaResolved, useMobilePreviewFirst, isWorkspace, mobileSettingsOpen, setMobileSettingsOpen])
 
   const hasDoneView = isDone && Boolean(doneContent || downloadUrl)
   const shellRef = useRef<HTMLDivElement>(null)
@@ -402,8 +499,14 @@ export default function ToolShell({
     () => (isMulti ? [route, fileResetKey] : [route, file, fileResetKey]),
     [route, isMulti, file, fileResetKey],
   )
+  const isDirty = (hasUnsavedChanges && !isDone) || batchJob.hasUnprotectedResults
+  const {
+    guardAction,
+    dismiss: dismissDirtyGuard,
+    dialogProps: dirtyDialogProps,
+  } = useDirtyGuard({ isDirty })
   const reset = useCallback(() => {
-    setConfirmResetOpen(false)
+    dismissDirtyGuard()
     batchJob.reset()
     setShareStatus(null)
     setFileNotice(null)
@@ -412,23 +515,66 @@ export default function ToolShell({
     setCustomStem(null)
     void clearHandoff(route)
     onReset()
-  }, [batchJob, route, onReset])
+  }, [dismissDirtyGuard, batchJob, route, onReset])
   const requestReset = useCallback(() => {
-    if (hasUnsavedChanges || batchJob.isRunning) {
-      setConfirmResetOpen(true)
+    if (batchJob.isRunning) {
+      guardAction(
+        {
+          title: 'Stop batch and clear queue?',
+          description: `Files are still processing in ${title}. Clearing the queue will cancel remaining files.`,
+          confirmLabel: 'Stop and clear',
+          cancelLabel: 'Keep processing',
+        },
+        reset,
+        { force: true },
+      )
       return
     }
-    reset()
-  }, [hasUnsavedChanges, batchJob.isRunning, reset])
-  // Tab close / reload guard (in-app Next navigation cannot be intercepted generically).
-  useEffect(() => {
-    if (!hasUnsavedChanges) return
-    const handler = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-    }
-    window.addEventListener('beforeunload', handler)
-    return () => window.removeEventListener('beforeunload', handler)
-  }, [hasUnsavedChanges])
+    guardAction(
+      {
+        title:
+          batchJob.undownloadedDoneCount > 0
+            ? 'Discard undownloaded batch results?'
+            : 'Discard unsaved edits?',
+        description:
+          batchJob.undownloadedDoneCount > 0
+            ? `${batchJob.undownloadedDoneCount} finished ${
+                batchJob.undownloadedDoneCount === 1 ? 'file has' : 'files have'
+              } not been downloaded yet in ${title}. Clearing the queue will discard ${
+                batchJob.undownloadedDoneCount === 1 ? 'it' : 'them'
+              }.`
+            : !isMulti && !batchMode && selected[0]
+              ? `Removing ${selected[0].name} will discard your unsaved changes in ${title}. You cannot undo this action.`
+              : isMulti && selected.length > 0
+                ? `Removing all ${selected.length} files will discard your unsaved changes in ${title}. You cannot undo this action.`
+                : `Clearing this workspace will discard your unsaved changes in ${title}. You cannot undo this action.`,
+        confirmLabel:
+          batchJob.undownloadedDoneCount > 0
+            ? 'Discard and clear'
+            : isMulti
+              ? 'Discard and remove all'
+              : editorMode
+                ? 'Discard and clear'
+                : 'Discard and remove',
+        cancelLabel: batchJob.undownloadedDoneCount > 0 ? 'Keep results' : 'Keep editing',
+      },
+      reset,
+    )
+  }, [
+    batchJob.isRunning,
+    batchJob.undownloadedDoneCount,
+    guardAction,
+    title,
+    reset,
+    isMulti,
+    batchMode,
+    selected,
+    editorMode,
+  ])
+  const guardContextValue = useMemo<ToolShellGuardContextValue>(
+    () => ({ requestReset, guardAction }),
+    [requestReset, guardAction],
+  )
   const retry = useCallback(() => {
     setUnlockError(null)
     if (onRetry) onRetry()
@@ -529,10 +675,34 @@ export default function ToolShell({
     [matchesAccept, rejectFiles],
   )
 
+  const escalateToBatch = useCallback(
+    (raw: File[]) => {
+      setFileNotice(null)
+      if (!batchEnabled || isMulti || !file) return
+      const incoming = validateIncoming(raw)
+      if (incoming.length === 0) return
+      const loadedSignature = fileSignature(file)
+      const nonDuplicates = incoming.filter(
+        (candidate) => fileSignature(candidate) !== loadedSignature,
+      )
+      if (nonDuplicates.length === 0) {
+        const duplicateMessage = `${incoming.length} duplicate file${incoming.length === 1 ? '' : 's'} ignored.`
+        setFileNotice((prev) => (prev ? `${prev} ${duplicateMessage}` : duplicateMessage))
+        return
+      }
+      void clearHandoff(route)
+      batchJob.addFiles([file, ...incoming])
+      onBatchEscalate?.()
+    },
+    [batchEnabled, isMulti, file, validateIncoming, route, batchJob, onBatchEscalate],
+  )
+
   // The shell owns the batch queue so a >1 drop never reaches a single-file page hook. A
   // one-file drop still calls the page's existing `onFileAccepted`, preserving preview/chaining.
   const addIncoming = useCallback(
     (raw: File[]) => {
+      // Escalation to batch is explicit-action-only ("Add more files"): drops and pastes
+      // onto a single-file workspace keep the replace behavior below.
       setFileNotice(null)
       const incoming = validateIncoming(raw)
       if (incoming.length === 0) return
@@ -543,7 +713,7 @@ export default function ToolShell({
       if (onFileAccepted) onFileAccepted(incoming[0])
       else if (onFilesAccepted) onFilesAccepted([incoming[0]])
     },
-    [validateIncoming, batchEnabled, batchMode, batchJob, onFileAccepted, onFilesAccepted],
+    [batchEnabled, batchMode, validateIncoming, batchJob, onFileAccepted, onFilesAccepted],
   )
 
   const batchZipName = outputFileName(
@@ -629,35 +799,36 @@ export default function ToolShell({
     setZipChainState({ status: 'unpacking' })
 
     void (async () => {
-      const unpacked = await unpackZipEntries(resultBlob, { maxBytes: MAX_CLIENT_UNZIP_BYTES })
+      // Chainable-only filtering and the entry cap run on entry headers before any
+      // decompression, so a hostile archive cannot expand unboundedly first.
+      const unpacked = await unpackZipEntries(resultBlob, {
+        maxBytes: MAX_CLIENT_UNZIP_BYTES,
+        maxEntries: MAX_BATCH_FILES,
+        filterEntry: (path) =>
+          detectInputFile(inferZipEntryMime(path), zipEntryBaseName(path)) !== null,
+      })
       if (cancelled) return
 
       if (!unpacked.ok) {
         setZipChainState({
           status: 'unavailable',
           reason:
-            unpacked.reason === 'compressed-too-large' || unpacked.reason === 'uncompressed-too-large'
-              ? 'This ZIP archive expands beyond the 50 MB in-browser unpacking limit. Download the ZIP first to open files in another tool.'
-              : 'Could not inspect this ZIP archive in your browser. Download the ZIP first to open files in another tool.',
+            unpacked.reason === 'too-many-entries'
+              ? `This ZIP archive contains more than ${MAX_BATCH_FILES} chainable files, which exceeds the ${MAX_BATCH_FILES}-file batch handoff limit. Download the ZIP first to process them in smaller batches.`
+              : unpacked.reason === 'compressed-too-large' ||
+                  unpacked.reason === 'uncompressed-too-large'
+                ? 'This ZIP archive expands beyond the 50 MB in-browser unpacking limit. Download the ZIP first to open files in another tool.'
+                : 'Could not inspect this ZIP archive in your browser. Download the ZIP first to open files in another tool.',
         })
         return
       }
 
-      const chainableEntries = unpacked.entries.filter(
-        (entry) => detectInputFile(entry.mimeType, entry.name) !== null,
-      )
-      const skippedCount = unpacked.entries.length - chainableEntries.length
+      const chainableEntries = unpacked.entries
+      const skippedCount = unpacked.skippedCount
 
       if (chainableEntries.length === 0) {
         // Download-only fallback when an archive contains no chainable files.
         setZipChainState(null)
-        return
-      }
-      if (chainableEntries.length > MAX_BATCH_FILES) {
-        setZipChainState({
-          status: 'unavailable',
-          reason: `This ZIP archive contains ${chainableEntries.length} files, which exceeds the ${MAX_BATCH_FILES}-file batch handoff limit. Download the ZIP first to process them in smaller batches.`,
-        })
         return
       }
       if (chainableEntries.some((entry) => entry.size > MAX_FILE_SIZE_BYTES)) {
@@ -681,6 +852,7 @@ export default function ToolShell({
             mimeType: extracted.type,
             fileName: extracted.name,
           })),
+          totalBytes: extractedFiles.reduce((sum, file) => sum + file.size, 0),
         }).all
         if (compatible.length === 0) {
           setZipChainState({
@@ -905,6 +1077,8 @@ export default function ToolShell({
         !event.shiftKey &&
         !typing &&
         isActive &&
+        !batchMode &&
+        !isError &&
         !isSubmitting &&
         !submitDisabled &&
         !isDone &&
@@ -919,7 +1093,81 @@ export default function ToolShell({
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [isActive, isSubmitting, batchJob.isRunning, submitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
+  }, [isActive, batchMode, isError, isSubmitting, batchJob.isRunning, submitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
+
+  const handlePaste = useCallback(
+    (pasted: File[]) => {
+      if (isMulti) {
+        addFiles(pasted)
+        return
+      }
+      setFileNotice(null)
+      const incoming = validateIncoming(pasted)
+      if (incoming.length === 0) return
+      if (batchEnabled && batchMode) {
+        batchJob.addFiles(incoming)
+        return
+      }
+      if (batchEnabled && incoming.length > 1) {
+        const applyBatch = () => batchJob.addFiles(incoming)
+        if (selected[0]) {
+          guardAction(
+            {
+              title: 'Discard unsaved edits?',
+              description: `Replacing ${selected[0].name} with ${incoming.length} files will discard your unsaved changes in ${title}. You cannot undo this action.`,
+              confirmLabel: 'Discard and replace',
+              cancelLabel: 'Keep editing',
+            },
+            applyBatch,
+          )
+        } else {
+          applyBatch()
+        }
+        return
+      }
+      const candidate = incoming[0]
+      const applyCandidate = () => {
+        void clearHandoff(route)
+        if (onFileAccepted) onFileAccepted(candidate)
+        else if (onFilesAccepted) onFilesAccepted([candidate])
+      }
+      if (selected[0]) {
+        guardAction(buildReplacePrompt(selected[0], candidate, title), applyCandidate)
+      } else if (editorMode) {
+        guardAction(
+          {
+            title: 'Discard unsaved edits?',
+            description: `Loading ${candidate.name} will discard your unsaved changes in ${title}. You cannot undo this action.`,
+            confirmLabel: 'Discard and replace',
+            cancelLabel: 'Keep editing',
+          },
+          applyCandidate,
+        )
+      } else {
+        applyCandidate()
+      }
+    },
+    [
+      isMulti,
+      addFiles,
+      validateIncoming,
+      batchEnabled,
+      batchMode,
+      batchJob,
+      selected,
+      guardAction,
+      title,
+      route,
+      onFileAccepted,
+      onFilesAccepted,
+      editorMode,
+    ],
+  )
+
+  const handlePasteRef = useRef(handlePaste)
+  useEffect(() => {
+    handlePasteRef.current = handlePaste
+  }, [handlePaste])
 
   // Paste a screenshot or a copied file straight into the tool.
   useEffect(() => {
@@ -928,18 +1176,15 @@ export default function ToolShell({
       const pasted = Array.from(event.clipboardData?.files ?? [])
       if (pasted.length === 0) return
       event.preventDefault()
-      if (batchEnabled) {
-        addIncomingRef.current(pasted)
-      } else {
-        addFilesRef.current(pasted)
-      }
+      handlePasteRef.current(pasted)
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [isDone, batchEnabled])
+  }, [isDone])
 
   return (
     <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={isActive}>
+      <ToolShellGuardContext.Provider value={guardContextValue}>
       <LiveStatusRegion politeness="polite" message={politeStatusMessage} />
       <div ref={shellRef} className="min-w-0">
         {!isActive && !isDone && !isError && !isSubmitting && (
@@ -1061,29 +1306,50 @@ export default function ToolShell({
                   <span className="hidden sm:inline">Add files</span>
                 </FilePickerButton>
               ) : (
-                <FilePickerButton
-                  accept={replaceAccept}
-                  ariaLabel="Replace"
-                  className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors"
-                  onFilesSelected={(next) => {
-                    const candidate = next[0]
-                    if (!candidate) return
-                    if (!matchesAccept(candidate)) {
-                      rejectFiles([{ file: candidate, reason: 'invalid-type' }])
-                      return
-                    }
-                    if (candidate.size > MAX_FILE_SIZE_BYTES) {
-                      rejectFiles([{ file: candidate, reason: 'too-large' }])
-                      return
-                    }
-                    setFileNotice(null)
-                    void clearHandoff(route)
-                    onFileAccepted?.(candidate)
-                  }}
-                >
-                  <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">Replace</span>
-                </FilePickerButton>
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                  {batchEnabled && file && (
+                    <FilePickerButton
+                      accept={replaceAccept}
+                      multiple
+                      ariaLabel="Add more files"
+                      className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-card-border bg-surface-2 px-3 text-[13px] font-semibold text-foreground hover:border-input-border/60 hover:bg-surface-2/80 transition-colors"
+                      onFilesSelected={escalateToBatch}
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">Add more files</span>
+                    </FilePickerButton>
+                  )}
+                  <FilePickerButton
+                    accept={replaceAccept}
+                    ariaLabel="Replace"
+                    className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors"
+                    onFilesSelected={(next) => {
+                      const candidate = next[0]
+                      if (!candidate) return
+                      if (!matchesAccept(candidate)) {
+                        rejectFiles([{ file: candidate, reason: 'invalid-type' }])
+                        return
+                      }
+                      if (candidate.size > MAX_FILE_SIZE_BYTES) {
+                        rejectFiles([{ file: candidate, reason: 'too-large' }])
+                        return
+                      }
+                      const applyReplace = () => {
+                        setFileNotice(null)
+                        void clearHandoff(route)
+                        onFileAccepted?.(candidate)
+                      }
+                      if (selected[0]) {
+                        guardAction(buildReplacePrompt(selected[0], candidate, title), applyReplace)
+                      } else {
+                        applyReplace()
+                      }
+                    }}
+                  >
+                    <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">Replace</span>
+                  </FilePickerButton>
+                </div>
               )}
               <button
                 type="button"
@@ -1512,30 +1778,40 @@ export default function ToolShell({
           )}
         </div>
       </div>
-      <ConfirmDialog
-        open={confirmResetOpen}
-        title={batchJob.isRunning ? 'Stop batch and clear queue?' : 'Discard unsaved edits?'}
-        description={
-          batchJob.isRunning
-            ? `Files are still processing in ${title}. Clearing the queue will cancel remaining files.`
-            : !isMulti && !batchMode && selected[0]
-              ? `Removing ${selected[0].name} will discard your unsaved changes in ${title}. You cannot undo this action.`
-              : isMulti && selected.length > 0
-                ? `Removing all ${selected.length} files will discard your unsaved changes in ${title}. You cannot undo this action.`
-                : `Clearing this workspace will discard your unsaved changes in ${title}. You cannot undo this action.`
-        }
-        confirmLabel={
-          batchJob.isRunning
-            ? 'Stop and clear'
-            : isMulti
-              ? 'Discard and remove all'
-              : 'Discard and remove'
-        }
-        cancelLabel={batchJob.isRunning ? 'Keep processing' : 'Keep editing'}
-        onConfirm={reset}
-        onCancel={() => setConfirmResetOpen(false)}
-      />
+      </ToolShellGuardContext.Provider>
+      <ConfirmDialog {...dirtyDialogProps} />
     </ToolPageLayout>
+  )
+}
+
+/**
+ * Button for custom `hideFileBar` / `editorMode` workspaces that invokes `ToolShell`'s
+ * guarded `requestReset` flow while preserving native focus restoration to the button.
+ *
+ * Contract: always `type="button"` (a spread `type` cannot override it into a submit).
+ * `onClick` fires immediately on click — inside a ToolShell the guarded reset may still be
+ * cancelled in the confirm dialog, so do not put confirm-dependent side effects in
+ * `onClick`. Outside a ToolShell (no guard context) this is a plain button running `onClick`.
+ */
+export function ToolShellResetButton({
+  children,
+  onClick,
+  ...buttonProps
+}: ButtonHTMLAttributes<HTMLButtonElement>) {
+  const guard = useToolShellGuard()
+  return (
+    <button
+      {...buttonProps}
+      type="button"
+      onClick={(event) => {
+        onClick?.(event)
+        if (!event.defaultPrevented) {
+          guard?.requestReset()
+        }
+      }}
+    >
+      {children}
+    </button>
   )
 }
 

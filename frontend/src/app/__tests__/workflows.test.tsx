@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -7,7 +7,29 @@ const mocks = vi.hoisted(() => ({
   takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
+  failZip: false,
 }))
+
+vi.mock('fflate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fflate')>()
+  return {
+    ...actual,
+    zip: (...args: Parameters<typeof actual.zip>) => {
+      if (mocks.failZip) {
+        const cb = args[1] as (err: Error | null, data: Uint8Array) => void
+        cb(new Error('fflate async zip failure'), new Uint8Array())
+        return () => {}
+      }
+      return actual.zip(...args)
+    },
+    zipSync: (...args: Parameters<typeof actual.zipSync>) => {
+      if (mocks.failZip) {
+        throw new Error('fflate sync zip failure')
+      }
+      return actual.zipSync(...args)
+    },
+  }
+})
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mocks.push }),
@@ -69,6 +91,7 @@ describe('Custom Workflows page', () => {
     window.localStorage.clear()
     mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockResolvedValue(pdfResponse())
+    mocks.failZip = false
     URL.createObjectURL = vi.fn(() => 'blob:workflow')
     URL.revokeObjectURL = vi.fn()
   })
@@ -376,14 +399,15 @@ describe('Custom Workflows page', () => {
       'protect',
     ])
 
-    // Import malformed JSON -> shows clear error
+    // Import malformed JSON -> shows clear error and never opens ConfirmDialog
     const importBtn = screen.getByRole('button', { name: 'Import JSON' })
     const importInput = importBtn.nextElementSibling as HTMLInputElement
     const badFile = new File(['{not valid json'], 'bad.json', { type: 'application/json' })
     fireEvent.change(importInput, { target: { files: [badFile] } })
     expect(await screen.findByText(/Invalid JSON file/i)).toBeTruthy()
+    expect(screen.queryByText('Discard unsaved workflow changes?')).toBeNull()
 
-    // Import valid JSON -> loads and saves recipe
+    // Import valid JSON while unsaved password change exists -> opens ConfirmDialog before persisting
     const validRecipe = JSON.stringify({
       version: 1,
       name: 'Team Watermark',
@@ -398,8 +422,21 @@ describe('Custom Workflows page', () => {
     const goodFile = new File([validRecipe], 'team-watermark.json', { type: 'application/json' })
     fireEvent.change(importInput, { target: { files: [goodFile] } })
 
+    expect(await screen.findByText('Discard unsaved workflow changes?')).toBeInTheDocument()
+    expect(loadCustomRecipes()).toEqual([])
+    expect(stepLabels()).toEqual(['1. Compress', '2. Protect'])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(loadCustomRecipes()).toEqual([])
+    expect(stepLabels()).toEqual(['1. Compress', '2. Protect'])
+
+    fireEvent.change(importInput, { target: { files: [goodFile] } })
+    expect(await screen.findByText('Discard unsaved workflow changes?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and import' }))
+
     expect(await screen.findByText(/Imported "Team Watermark"/i)).toBeTruthy()
     expect(stepLabels()).toEqual(['1. Watermark', '2. Compress'])
+    expect(loadCustomRecipes().map((r) => r.name)).toEqual(['Team Watermark'])
   })
 
   it('reorders steps via drag-and-drop, disables draggable while editing inputs, and rejects invalid Merge/Protect moves', async () => {
@@ -567,13 +604,14 @@ describe('Custom Workflows page', () => {
     // Dirty the workflow by renaming it (adding a step would reset the done screen).
     fireEvent.change(screen.getByLabelText('Workflow name'), { target: { value: 'My edits' } })
 
-    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    const doneCard = screen.getByText('Workflow complete').closest('div')!
+    fireEvent.click(within(doneCard).getByRole('button', { name: 'New workflow' }))
     expect(screen.getByText('Discard unsaved workflow changes?')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
     expect(screen.getByLabelText('Workflow name')).toHaveValue('My edits')
 
-    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.click(within(doneCard).getByRole('button', { name: 'New workflow' }))
     fireEvent.click(screen.getByRole('button', { name: 'Discard and start new' }))
     expect(screen.queryAllByTestId('workflow-step-tool')).toHaveLength(0)
     expect(screen.getByLabelText('Workflow name')).toHaveValue('')
@@ -641,5 +679,501 @@ describe('Custom Workflows page', () => {
     expect(JSON.parse(form.get('steps') as string)).toEqual([
       { tool: 'compress', options: { level: 'high' } },
     ])
+  })
+
+  it('rejects non-PDF files via Add more PDFs, shows dismissible ZIP failure AlertBanner, and guards Clear all and beforeunload', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/ocr/languages')) {
+        return new Response(JSON.stringify({ languages: [], max_languages: 3 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46])
+      const blob = new Blob([pdfBytes], { type: 'application/pdf' })
+      if (typeof blob.arrayBuffer !== 'function') {
+        Object.defineProperty(blob, 'arrayBuffer', {
+          value: async () => pdfBytes.buffer.slice(0),
+        })
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': 'attachment; filename="workflow_doc.pdf"',
+        }),
+        blob: async () => blob,
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(<WorkflowsPage />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+      dropPdfs(2)
+      expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+      // Reject unsupported file via Add more PDFs
+      const addMoreBtn = screen.getByRole('button', { name: /Add more PDFs/i })
+      const fileInput = addMoreBtn.nextElementSibling as HTMLInputElement
+      fireEvent.change(fileInput, {
+        target: { files: [new File(['not a pdf'], 'photo.png', { type: 'image/png' })] },
+      })
+      expect(await screen.findByText(/photo\.png.*only \.PDF files are supported/i)).toBeInTheDocument()
+      expect(screen.getByTestId('batch-queue').children).toHaveLength(2)
+
+      // Process queue
+      fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+      await waitFor(() => expect(screen.getByText('2 / 2 completed')).toBeInTheDocument())
+
+      // Trigger ZIP failure -> shows dismissible AlertBanner
+      mocks.failZip = true
+      fireEvent.click(screen.getByRole('button', { name: /Download All \(\.zip\)/i }))
+      expect(
+        await screen.findByText(
+          /Could not create the ZIP archive in your browser\. Download each finished file below instead\./i,
+        ),
+      ).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss alert' }))
+      expect(screen.queryByText(/Could not create the ZIP archive/i)).toBeNull()
+
+      // beforeunload is guarded for undownloaded results
+      const dirtyUnload = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(dirtyUnload)
+      expect(dirtyUnload.defaultPrevented).toBe(true)
+
+      // Clear all opens ConfirmDialog; cancelling preserves results
+      fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
+      expect(screen.getByText('Discard undownloaded batch results?')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Keep results' }))
+      expect(screen.getByTestId('batch-queue')).toBeInTheDocument()
+
+      // Confirming clears the queue
+      fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Discard and clear' }))
+      expect(screen.queryByTestId('batch-queue')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('supports inline Retry and Unlock PDF handoff on failed batch rows in /workflows', async () => {
+    let failTransient = true
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/ocr/languages')) {
+        return new Response(JSON.stringify({ languages: [], max_languages: 3 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      const file = (init?.body as FormData).get('files') as File
+      if (file.name === 'doc-1.pdf' && failTransient) {
+        return {
+          ok: false,
+          status: 500,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          json: async () => ({ detail: 'Transient timeout' }),
+          text: async () => JSON.stringify({ detail: 'Transient timeout' }),
+        }
+      }
+      if (file.name === 'doc-2.pdf') {
+        return {
+          ok: false,
+          status: 422,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          json: async () => ({
+            detail: 'This PDF is password-protected.',
+            code: 'ENCRYPTED_PDF',
+          }),
+          text: async () =>
+            JSON.stringify({
+              detail: 'This PDF is password-protected.',
+              code: 'ENCRYPTED_PDF',
+            }),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `attachment; filename="workflow_${file.name}"`,
+        }),
+        blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(<WorkflowsPage />)
+      fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+      const dropped = dropPdfs(2)
+      expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+      expect(await screen.findByText('Transient timeout')).toBeInTheDocument()
+      expect(screen.getByText('This PDF is password-protected.')).toBeInTheDocument()
+
+      // Inline Retry retries only doc-1.pdf
+      const retryButtons = screen.getAllByRole('button', { name: 'Retry' })
+      expect(retryButtons).toHaveLength(2)
+      failTransient = false
+      fireEvent.click(retryButtons[0])
+      await waitFor(() => expect(screen.getByText('Done')).toBeInTheDocument())
+      expect(screen.getByText('This PDF is password-protected.')).toBeInTheDocument()
+
+      // Clicking Unlock PDF warns about 1 undownloaded finished file, then hands off to /unlock?returnTo=%2Fworkflows
+      fireEvent.click(screen.getByRole('button', { name: /Unlock PDF/i }))
+      expect(
+        screen.getByText(/1 finished file has not been downloaded yet\. Leave this queue to unlock\?/i),
+      ).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Open Unlock PDF' }))
+
+      await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', dropped[1]))
+      expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fworkflows')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('shows Unlock this PDF on single-file ENCRYPTED_PDF workflow errors and hands off with returnTo=/workflows', async () => {
+    mocks.submitJob.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      headers: {
+        get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : null),
+      },
+      json: async () => ({
+        detail: 'Unlock this PDF before running this workflow.',
+        code: 'ENCRYPTED_PDF',
+      }),
+      blob: async () => new Blob(),
+    })
+
+    render(<WorkflowsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+    const [lockedFile] = dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    const unlockButton = await screen.findByRole('button', { name: /Unlock this PDF/i })
+    fireEvent.click(unlockButton)
+
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', lockedFile))
+    expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fworkflows')
+  })
+
+  it('validates out-of-range watermark Opacity (%) with percentage wording and min=0', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'watermark' } })
+
+    const opacityInput = screen.getByLabelText('Opacity (%)') as HTMLInputElement
+    expect(opacityInput).toHaveAttribute('min', '0')
+    expect(opacityInput).toHaveAttribute('max', '100')
+
+    fireEvent.change(opacityInput, { target: { value: '150' } })
+    expect(screen.getByText('Watermark opacity must be between 0% and 100%.')).toBeInTheDocument()
+
+    fireEvent.change(opacityInput, { target: { value: '-5' } })
+    expect(screen.getByText('Watermark opacity must be between 0% and 100%.')).toBeInTheDocument()
+
+    fireEvent.change(opacityInput, { target: { value: '0' } })
+    expect(screen.queryByText('Watermark opacity must be between 0% and 100%.')).toBeNull()
+  })
+
+  it('renders scoped 12px semantic notices in builderPanel, inputPanel, and next to ChainBar', async () => {
+    render(<WorkflowsPage />)
+
+    // Builder notice: saving renders 12px green success callout in builderPanel
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'compress' } })
+    fireEvent.change(screen.getByLabelText('Workflow name'), { target: { value: 'Shrink' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save Workflow/i }))
+
+    const savedText = await screen.findByText('Workflow saved. Passwords are not stored.')
+    const savedCallout = savedText.closest('p')!
+    expect(savedCallout.className).toContain('text-xs')
+    expect(savedCallout.className).toContain('text-success')
+    expect(savedCallout.className).toContain('bg-success-subtle')
+    expect(savedCallout.closest('aside')).not.toBeNull()
+
+    // Upload notice: budget skip renders in inputPanel (inside <section>, not <aside>)
+    fireEvent.click(screen.getByRole('button', { name: /Merge, Compress & Number/ }))
+    const oversizedA = new File(['%PDF-1.4'], 'big-a.pdf', { type: 'application/pdf' })
+    const oversizedB = new File(['%PDF-1.4'], 'big-b.pdf', { type: 'application/pdf' })
+    Object.defineProperty(oversizedA, 'size', { value: 20 * 1024 * 1024 })
+    Object.defineProperty(oversizedB, 'size', { value: 20 * 1024 * 1024 })
+    const dropzone = screen.getByRole('button', { name: /drop/i })
+    fireEvent.drop(dropzone, { dataTransfer: { files: [oversizedA, oversizedB], types: ['Files'] } })
+
+    const skipText = await screen.findByText(/1 file not added — the request limit is 30 MB\./i)
+    const skipCallout = skipText.closest('p')!
+    expect(skipCallout.className).toContain('text-xs')
+    expect(skipCallout.className).toContain('text-warning')
+    expect(skipCallout.closest('section')).not.toBeNull()
+
+    // Chain notice: ChainBar failure renders danger callout directly below ChainBar in <section>
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.click(screen.getByRole('button', { name: /OCR English & Compress/ }))
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+    expect(await screen.findByText('Workflow complete')).toBeTruthy()
+
+    mocks.stashFile.mockRejectedValueOnce(new Error('IndexedDB unavailable'))
+    fireEvent.click(screen.getByRole('button', { name: /More tools/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+
+    const chainErr = await screen.findByText(/Could not prepare this result for the next tool/i)
+    const chainCallout = chainErr.closest('p')!
+    expect(chainCallout.className).toContain('text-xs')
+    expect(chainCallout.className).toContain('text-danger')
+    expect(chainCallout.closest('section')).not.toBeNull()
+  })
+
+  it('provides a pre-run New workflow button that resets clean drafts immediately and confirms dirty drafts', async () => {
+    render(<WorkflowsPage />)
+
+    const newBtn = screen.getByRole('button', { name: 'New workflow' }) as HTMLButtonElement
+    expect(newBtn.disabled).toBe(true)
+
+    // Loading a clean preset enables New workflow and resets immediately without dialog
+    fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+    expect(newBtn.disabled).toBe(false)
+    fireEvent.click(newBtn)
+    expect(screen.queryByText('Discard unsaved workflow changes?')).toBeNull()
+    expect(screen.queryAllByTestId('workflow-step-tool')).toHaveLength(0)
+    expect(newBtn.disabled).toBe(true)
+
+    // Adding an unsaved step triggers ConfirmDialog
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'rotate' } })
+    expect(newBtn.disabled).toBe(false)
+    fireEvent.click(newBtn)
+    expect(screen.getByText('Discard unsaved workflow changes?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and start new' }))
+    expect(screen.queryAllByTestId('workflow-step-tool')).toHaveLength(0)
+    expect(newBtn.disabled).toBe(true)
+  })
+
+  it('orders Input PDFs first on mobile and uses 36px mobile touch targets for step and file controls', async () => {
+    const { container } = render(<WorkflowsPage />)
+
+    const aside = container.querySelector('aside')!
+    const section = container.querySelector('section')!
+    expect(aside.className).toContain('order-2')
+    expect(aside.className).toContain('lg:order-1')
+    expect(section.className).toContain('order-1')
+    expect(section.className).toContain('lg:order-2')
+
+    fireEvent.click(await screen.findByRole('button', { name: /Merge, Compress & Number/ }))
+    dropPdfs(2)
+    await screen.findByText('doc-2.pdf')
+
+    const stepUp = screen.getByRole('button', { name: 'Move step 1 up' })
+    const stepDown = screen.getByRole('button', { name: 'Move step 1 down' })
+    const stepRemove = screen.getByRole('button', { name: 'Remove step 1' })
+    const fileUp = screen.getByRole('button', { name: 'Move doc-1.pdf up' })
+    const fileDown = screen.getByRole('button', { name: 'Move doc-1.pdf down' })
+    const fileRemove = screen.getByRole('button', { name: 'Remove doc-1.pdf' })
+
+    for (const button of [stepUp, stepDown, stepRemove, fileUp, fileDown, fileRemove]) {
+      expect(button.className).toContain('h-9')
+      expect(button.className).toContain('w-9')
+      expect(button.className).toContain('sm:h-7')
+      expect(button.className).toContain('sm:w-7')
+    }
+  })
+
+  it('expands Page Numbers, Watermark, and OCR disclosures and submits coerced options', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'watermark' } })
+    fireEvent.change(add, { target: { value: 'page_numbers' } })
+    fireEvent.change(add, { target: { value: 'ocr' } })
+
+    // Watermark advanced disclosure
+    fireEvent.click(screen.getByRole('button', { name: /Advanced options: Center, Over content/i }))
+    fireEvent.change(screen.getByLabelText('Watermark position'), { target: { value: 'top-left' } })
+    fireEvent.change(screen.getByLabelText('Watermark layer'), { target: { value: 'below' } })
+    fireEvent.click(screen.getByLabelText('Tile watermark across page'))
+
+    // Page Numbers advanced disclosure
+    fireEvent.click(
+      within(screen.getByTestId('workflow-step-card-1')).getByRole('button', {
+        name: /^Advanced options$/i,
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Facing pages' }))
+    fireEvent.change(screen.getByLabelText('Page number format'), { target: { value: '{n} / {total}' } })
+    fireEvent.change(screen.getByLabelText('Page number start'), { target: { value: '5' } })
+    fireEvent.change(screen.getByLabelText('Page number skip first'), { target: { value: '1' } })
+    fireEvent.change(screen.getByLabelText('Page number pages'), { target: { value: '2-10' } })
+    fireEvent.change(screen.getByLabelText('Page number font'), { target: { value: 'Courier-Bold' } })
+    fireEvent.change(screen.getByLabelText('Page number font size'), { target: { value: '14' } })
+    fireEvent.change(screen.getByLabelText('Page number color'), { target: { value: 'dark-blue' } })
+    fireEvent.change(screen.getByLabelText('Page number margin'), { target: { value: '48' } })
+
+    // OCR scan cleanup disclosure
+    fireEvent.click(screen.getByRole('button', { name: /Scan cleanup options/i }))
+    fireEvent.change(screen.getByLabelText('OCR cleanup mode'), { target: { value: 'bw_print' } })
+    fireEvent.change(screen.getByLabelText('OCR cleanup DPI'), { target: { value: '200' } })
+    fireEvent.click(screen.getByLabelText('Remove scan shadows'))
+
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    expect(JSON.parse(form.get('steps') as string)).toEqual([
+      {
+        tool: 'watermark',
+        options: {
+          text: 'CONFIDENTIAL',
+          color: 'gray',
+          opacity: 0.3,
+          rotation: 45,
+          font_size: 48,
+          pages: 'all',
+          position: 'top-left',
+          layer: 'below',
+          tile: true,
+        },
+      },
+      {
+        tool: 'page_numbers',
+        options: {
+          position: 'bottom-center',
+          page_mode: 'facing',
+          format_template: '{n} / {total}',
+          start_number: 5,
+          skip_first: 1,
+          pages: '2-10',
+          font_name: 'Courier-Bold',
+          font_size: 14,
+          color: 'dark-blue',
+          margin: 48,
+        },
+      },
+      {
+        tool: 'ocr',
+        options: {
+          language: 'eng',
+          preprocess: true,
+          mode: 'bw_print',
+          dpi: 200,
+          remove_shadows: false,
+        },
+      },
+    ])
+    // Integration-heavy (three disclosures + submit): exceeds the 5s default on loaded runners.
+  }, 20_000)
+
+  it('supports Protect permissions-only mode, enforces owner password for restrictions, and rejects matching passwords', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'protect' } })
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+
+    fireEvent.click(screen.getByRole('button', { name: /Permissions & owner password/i }))
+
+    // Unchecking a permission without owner password blocks run even if open password is set
+    fireEvent.change(screen.getByLabelText('Protect password'), { target: { value: 'open123' } })
+    fireEvent.click(screen.getByLabelText('Allow printing'))
+    expect(
+      screen.getByText('Protect needs a permissions password when restricting permissions.'),
+    ).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Run Workflow' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+
+    // Matching open and permissions passwords is rejected
+    fireEvent.change(screen.getByLabelText('Protect permissions password'), {
+      target: { value: 'open123' },
+    })
+    expect(
+      screen.getAllByText('Open password and permissions password must be different.').length,
+    ).toBeGreaterThan(0)
+    expect((screen.getByRole('button', { name: 'Run Workflow' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+
+    // Permissions-only mode (clear open password, keep owner password) succeeds
+    fireEvent.change(screen.getByLabelText('Protect password'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('Protect permissions password'), {
+      target: { value: 'owner456' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    const submittedSteps = JSON.parse(form.get('steps') as string)
+    expect(submittedSteps).toHaveLength(1)
+    expect(submittedSteps[0].tool).toBe('protect')
+    expect(submittedSteps[0].options.password).toBeUndefined()
+    expect(submittedSteps[0].options.owner_password).toBe('owner456')
+    expect(typeof submittedSteps[0].options.permissions_flag).toBe('number')
+    expect(submittedSteps[0].options.permissions_flag & 4).toBe(0)
+  })
+
+  it('shows an actionable error when opening a #r= share link with conflicting OCR flags', async () => {
+    const rawHash = btoa(
+      JSON.stringify({
+        id: 'shared-conflict',
+        name: 'Broken OCR',
+        steps: [{ tool: 'ocr', options: { language: 'eng', preprocess: true, ocr_mode: 'redo' } }],
+      }),
+    )
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '')
+    window.history.replaceState(null, '', `#r=${rawHash}`)
+
+    render(<WorkflowsPage />)
+
+    expect(
+      await screen.findByText(/OCR scan cleanup \(preprocess\) only supports Skip text mode/i),
+    ).toBeTruthy()
+    window.history.replaceState(null, '', window.location.pathname)
+  })
+
+  it('guards tab close via beforeunload while hasUnsavedSteps is true and imports JSON immediately when clean', async () => {
+    render(<WorkflowsPage />)
+
+    const cleanEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(cleanEvent)
+    expect(cleanEvent.defaultPrevented).toBe(false)
+
+    // Clean state: valid JSON import runs immediately without ConfirmDialog
+    const validRecipe = JSON.stringify({
+      version: 1,
+      name: 'Clean Import',
+      steps: [{ tool: 'compress', options: { level: 'medium' } }],
+    })
+    const importBtn = screen.getByRole('button', { name: 'Import JSON' })
+    const importInput = importBtn.nextElementSibling as HTMLInputElement
+    fireEvent.change(importInput, {
+      target: { files: [new File([validRecipe], 'clean.json', { type: 'application/json' })] },
+    })
+
+    expect(await screen.findByText(/Imported "Clean Import"/i)).toBeInTheDocument()
+    expect(screen.queryByText('Discard unsaved workflow changes?')).toBeNull()
+
+    // Adding an unsaved step activates beforeunload
+    fireEvent.change(screen.getByLabelText('Add step'), { target: { value: 'rotate' } })
+    const dirtyEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(dirtyEvent)
+    expect(dirtyEvent.defaultPrevented).toBe(true)
   })
 })

@@ -220,4 +220,29 @@ describe('OfficeToImagesPage routes', () => {
     ).toBeInTheDocument()
     expect(screen.getByText('Download PNG')).toBeInTheDocument()
   })
+
+  it('validates malformed page ranges inline and disables submit on Office converters', async () => {
+    const file = new File(['docx-bytes'], 'report.docx', { type: DOCX_MIME })
+
+    render(<DocxToImagesPage />)
+    dropFile(file)
+
+    const pagesInput = await screen.findByLabelText('Pages to render')
+    const submitBtn = screen.getByRole('button', { name: 'Convert to Images' })
+
+    fireEvent.change(pagesInput, { target: { value: '1--3' } })
+    expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(/Could not parse range/i)).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    fireEvent.change(pagesInput, { target: { value: 'abc' } })
+    expect(screen.getByText(/Could not parse/i)).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    // Open-start syntax is allowed
+    fireEvent.change(pagesInput, { target: { value: '-3' } })
+    expect(pagesInput).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByText(/Could not parse/i)).toBeNull()
+    expect(submitBtn).not.toBeDisabled()
+  })
 })

@@ -209,8 +209,21 @@ describe('Markdown/HTML to PDF workspace', () => {
     )
     expect(screen.getByText('report.html')).toBeInTheDocument()
 
-    // Clear button resets editor content and filename
-    fireEvent.click(screen.getByRole('button', { name: 'Clear editor' }))
+    // Clear button opens ConfirmDialog when editor has content; Keep editing preserves work
+    const clearBtn = screen.getByRole('button', { name: 'Clear editor' })
+    clearBtn.focus()
+    fireEvent.click(clearBtn)
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    const keepBtn = screen.getByRole('button', { name: 'Keep editing' })
+    expect(document.activeElement).toBe(keepBtn)
+
+    fireEvent.click(keepBtn)
+    expect((screen.getByLabelText('HTML source') as HTMLTextAreaElement).value).toBe('<h1>Loaded</h1>')
+    expect(document.activeElement).toBe(clearBtn)
+
+    // Confirming clears editor content and filename
+    fireEvent.click(clearBtn)
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and clear' }))
     expect((screen.getByLabelText('HTML source') as HTMLTextAreaElement).value).toBe('')
     expect(screen.getByText('document.html')).toBeInTheDocument()
   })
@@ -304,5 +317,70 @@ describe('Markdown/HTML to PDF workspace', () => {
     expect(screen.getByTestId('preview-header-bar')).toHaveTextContent('Invoice #42')
     expect(screen.getByTestId('preview-footer-text')).toHaveTextContent('Acme Corp')
     expect(screen.getByTestId('preview-page-number')).toHaveTextContent('Page 1 of 1')
+  })
+
+  it('updates Markdown live preview CSS and metadata immediately when switching style presets', () => {
+    render(<WebToPdfWorkspace mode="markdown" />)
+
+    fireEvent.change(screen.getByLabelText('Markdown source'), {
+      target: { value: '# Architecture Review\n\nParagraph one.\n\nParagraph two.\n\n> Quote' },
+    })
+
+    const sheet = screen.getByTestId('preview-paper-sheet')
+    expect(sheet).toHaveAttribute('data-preset', 'github')
+    expect(screen.getByTestId('preview-meta')).toHaveTextContent(
+      'A4 · Portrait · 20 mm margins · GitHub · Safe preview',
+    )
+    expect(previewDocument()).toContain('border-bottom: 1px solid #d0d7de')
+
+    fireEvent.change(screen.getByLabelText('Style preset'), { target: { value: 'minimal' } })
+    expect(sheet).toHaveAttribute('data-preset', 'minimal')
+    expect(screen.getByTestId('preview-meta')).toHaveTextContent(
+      'A4 · Portrait · 20 mm margins · Minimal · Safe preview',
+    )
+    expect(previewDocument()).toContain('background: #f7f7f7')
+    expect(previewDocument()).not.toContain('border-bottom: 1px solid #d0d7de')
+
+    fireEvent.change(screen.getByLabelText('Style preset'), { target: { value: 'academic' } })
+    expect(sheet).toHaveAttribute('data-preset', 'academic')
+    expect(screen.getByTestId('preview-meta')).toHaveTextContent(
+      'A4 · Portrait · 20 mm margins · Academic · Safe preview',
+    )
+    const academicDoc = previewDocument()
+    expect(academicDoc).toContain('"Noto Serif"')
+    expect(academicDoc).toContain('text-indent: 1.5em')
+    expect(academicDoc).toContain('font-style: italic')
+    expect(screen.getByTitle('Live preview')).toHaveAttribute('sandbox', '')
+    expect(academicDoc).toContain('Content-Security-Policy')
+  })
+
+  it('guards Clear and beforeunload in Markdown mode when non-empty and clears guard after export', async () => {
+    render(<WebToPdfWorkspace mode="markdown" />)
+
+    // Clean state: beforeunload is not prevented
+    const cleanEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(cleanEvent)
+    expect(cleanEvent.defaultPrevented).toBe(false)
+
+    // Typing content activates beforeunload and ConfirmDialog on Clear
+    const textarea = screen.getByLabelText('Markdown source') as HTMLTextAreaElement
+    fireEvent.change(textarea, { target: { value: '# Unsaved draft' } })
+
+    const dirtyEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(dirtyEvent)
+    expect(dirtyEvent.defaultPrevented).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear editor' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(textarea.value).toBe('# Unsaved draft')
+
+    // Exporting clears the beforeunload guard once job.isDone is true
+    fireEvent.click(screen.getByRole('button', { name: 'Export PDF' }))
+    expect(await screen.findByText('PDF ready!')).toBeInTheDocument()
+
+    const doneEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(doneEvent)
+    expect(doneEvent.defaultPrevented).toBe(false)
   })
 })

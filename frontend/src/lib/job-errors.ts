@@ -92,7 +92,7 @@ export const NETWORK_ERROR_MESSAGE =
  * Map unexpected client/network exceptions (such as fetch `TypeError: Failed to fetch` or
  * Safari's `Load failed`) to plain recovery copy without exposing raw browser error text.
  */
-export function networkErrorMessage(_error?: unknown): string {
+export function networkErrorMessage(): string {
   return NETWORK_ERROR_MESSAGE
 }
 

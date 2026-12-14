@@ -112,6 +112,10 @@ def probe_capabilities() -> None:
         "tess_ben": ("Tesseract Bengali", "ben" in langs),
         "soffice": ("LibreOffice", bool(soffice_command())),
         "weasyprint": ("WeasyPrint/Pango", weasyprint_available()),
+        "pillow_heif": (
+            "pillow-heif (HEIC/AVIF)",
+            importlib.util.find_spec("pillow_heif") is not None,
+        ),
     }
     for key, (label, present) in checks.items():
         CAPABILITIES[key] = (present, label)
@@ -216,6 +220,19 @@ def load(name: str) -> bytes:
     return (FIXTURES / name).read_bytes()
 
 
+def make_heic_bytes() -> bytes:
+    """In-memory HEIC fixture; the deploy gate asserts the server can decode it."""
+    from io import BytesIO
+
+    from PIL import Image
+    from pillow_heif import register_heif_opener
+
+    register_heif_opener()
+    buf = BytesIO()
+    Image.new("RGB", (120, 80), (180, 60, 60)).save(buf, format="HEIF", quality=90)
+    return buf.getvalue()
+
+
 # protect/unlock are a dependent pair — the second consumes the first's output — so they run
 # outside the CASES table. Declared here so the coverage test can still see them.
 PAIRED_PATHS = ("/api/v1/protect", "/api/v1/unlock")
@@ -244,6 +261,16 @@ def build_cases(pdf: bytes) -> list[Case]:
     ]
     jpg_file = [("file", "sample.jpg", load("sample.jpg"), JPG)]
     png_file = [("file", "sample.png", load("sample.png"), PNG)]
+    heic_file = [
+        (
+            "file",
+            "sample.heic",
+            make_heic_bytes()
+            if importlib.util.find_spec("pillow_heif") is not None
+            else b"heic-fixture-unavailable",
+            "image/heic",
+        )
+    ]
 
     return [
         # --- PDF ---
@@ -507,6 +534,30 @@ def build_cases(pdf: bytes) -> list[Case]:
             png_file,
             {"text": "SAMPLE", "color": "gray", "opacity": "0.3", "position": "center"},
             expect_type="image/",
+        ),
+        Case(
+            "image/preview(heic)",
+            "/api/v1/image/preview",
+            heic_file,
+            expect_type="image/",
+            requires=("pillow_heif",),
+            note="HEIC decode via pillow-heif in the server image",
+        ),
+        Case(
+            "image/convert(heic->png)",
+            "/api/v1/image/convert",
+            heic_file,
+            {"target_format": "png"},
+            expect_type="image/",
+            requires=("pillow_heif",),
+        ),
+        Case(
+            "image/convert(png->avif)",
+            "/api/v1/image/convert",
+            png_file,
+            {"target_format": "avif"},
+            expect_type="image/avif",
+            requires=("pillow_heif",),
         ),
         # --- office ---
         Case(

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import {
   AlertTriangle,
@@ -20,10 +20,13 @@ import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
+import { formatPages } from '@/lib/format'
 import { stashFile } from '@/lib/handoff'
 import { BATCH_CONCURRENCY, MAX_SOURCE_PAGES } from '@/lib/limits'
+import { parsePageSpec } from '@/lib/pageRanges'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
+import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 
 type PdfToMarkdownArgs = {
   file: File
@@ -48,6 +51,27 @@ export default function PdfToMarkdownPage() {
   const [copied, setCopied] = useState(false)
 
   const fileUrl = useObjectUrl(file)
+  const { pageCount, loading: hookCountingPages } = usePdfPageCount(fileUrl, file)
+  const countingPages = Boolean(file) && (!fileUrl || hookCountingPages)
+  const pagesHintId = useId()
+  const pagesErrorId = useId()
+
+  const effectivePages = pages.trim() || 'all'
+  const parsedPages = useMemo(
+    () =>
+      parsePageSpec(effectivePages, countingPages ? null : pageCount, {
+        allowOpenStart: true,
+      }),
+    [effectivePages, countingPages, pageCount],
+  )
+  const overSourceBudget = parsedPages.valid && parsedPages.pages.length > MAX_SOURCE_PAGES
+  const pagesError = !parsedPages.valid
+    ? parsedPages.error
+    : overSourceBudget
+      ? effectivePages.toLowerCase() === 'all' && pageCount !== null
+        ? `This PDF has ${pageCount} pages. Pick a range of ${MAX_SOURCE_PAGES} or fewer.`
+        : `Selected ${parsedPages.pages.length} pages. Pick a range of ${MAX_SOURCE_PAGES} or fewer.`
+      : null
 
   const job = useFileJob<PdfToMarkdownArgs>(submitter)
   const markdown = typeof job.data?.markdown === 'string' ? job.data.markdown : ''
@@ -57,12 +81,12 @@ export default function PdfToMarkdownPage() {
   const hasText = markdown.trim().length > 0
 
   const handleSubmit = async () => {
-    if (!file) return
+    if (!file || pagesError) return
     setCopied(false)
     setTab('preview')
     await job.submit({
       file,
-      pages: pages.trim() || 'all',
+      pages: effectivePages,
       include_images: includeImages,
       page_separators: pageSeparators,
     })
@@ -257,6 +281,7 @@ export default function PdfToMarkdownPage() {
       fileMeta={`${pages || 'all'} pages${includeImages ? ' · images in ZIP' : ''}`}
       job={job}
       onSubmit={handleSubmit}
+      submitDisabled={Boolean(pagesError)}
       submitLabel="Convert to Markdown"
       submitHint="Scanned PDFs need OCR first. Markdown preview is available when images are not bundled."
       dropzoneHint={`Up to ${MAX_SOURCE_PAGES} pages. Use a page range for large documents.`}
@@ -275,14 +300,38 @@ export default function PdfToMarkdownPage() {
           <span className="text-[13px] font-semibold">01 - Conversion settings</span>
 
           <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
-            <span>Page range</span>
+            <span className="flex items-center justify-between gap-2">
+              <span>Page range</span>
+              <span className="font-mono text-[11px] tabular-nums text-muted">
+                {countingPages
+                  ? 'counting…'
+                  : pageCount !== null
+                    ? formatPages(pageCount)
+                    : `up to ${MAX_SOURCE_PAGES} per job`}
+              </span>
+            </span>
             <input
               type="text"
               value={pages}
               onChange={(event) => setPages(event.target.value)}
               placeholder="all, or 1-3, 5"
-              className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
+              aria-invalid={Boolean(pagesError) || undefined}
+              aria-describedby={pagesError ? `${pagesErrorId} ${pagesHintId}` : pagesHintId}
+              className={`h-10 rounded-lg border bg-background px-3 text-sm text-foreground placeholder:text-muted focus:ring-2 focus:ring-ring focus:outline-none ${
+                pagesError
+                  ? 'border-danger focus:border-danger'
+                  : 'border-input-border focus:border-accent'
+              }`}
             />
+            {pagesError && (
+              <span id={pagesErrorId} role="alert" className="text-xs font-semibold text-danger">
+                {pagesError}
+              </span>
+            )}
+            <span id={pagesHintId} className="text-[11px] font-normal text-muted">
+              <code>all</code>, or a range like <code>1-3, 5</code>. Up to {MAX_SOURCE_PAGES} pages
+              per job.
+            </span>
           </label>
 
           <label className="flex items-center justify-between gap-3 rounded-lg border border-border bg-background px-3 py-2.5 text-xs font-medium">

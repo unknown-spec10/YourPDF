@@ -75,6 +75,35 @@ describe('zipUnpack', () => {
     expect(result.reason).toBe('uncompressed-too-large')
   })
 
+  it('enforces maxEntries from entry headers before decompression completes', async () => {
+    const zipBlob = makeZipBlob({
+      'a.pdf': new Uint8Array([1]),
+      'b.pdf': new Uint8Array([2]),
+      'c.pdf': new Uint8Array([3]),
+    })
+
+    const result = await unpackZipEntries(zipBlob, { maxEntries: 2 })
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('too-many-entries')
+  })
+
+  it('counts filterEntry exclusions as skippedCount without extracting them', async () => {
+    const zipBlob = makeZipBlob({
+      'keep.pdf': new Uint8Array([1]),
+      'notes.md': new Uint8Array([2]),
+      'data.json': new Uint8Array([3]),
+    })
+
+    const result = await unpackZipEntries(zipBlob, {
+      filterEntry: (path) => path.endsWith('.pdf'),
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.entries.map((entry) => entry.name)).toEqual(['keep.pdf'])
+    expect(result.skippedCount).toBe(2)
+  })
+
   it('returns corrupt failure for non-ZIP bytes', async () => {
     const badBlob = new Blob(['not a zip archive'], { type: 'application/zip' })
     const result = await unpackZipEntries(badBlob)

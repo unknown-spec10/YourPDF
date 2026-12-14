@@ -3,7 +3,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { AlertTriangle, RefreshCw } from 'lucide-react'
 
-export interface PreviewErrorFallbackProps {
+interface PreviewErrorFallbackProps {
   onRetry: () => void
   title?: string
   description?: string
@@ -16,7 +16,7 @@ export interface PreviewErrorFallbackProps {
  * Branded inline recovery card shown when a client-side document preview crashes.
  * Uses only semantic theme tokens so it stays legible in both dark charcoal and warm paper light themes.
  */
-export function PreviewErrorFallback({
+function PreviewErrorFallback({
   onRetry,
   title = 'Preview could not render',
   description = 'This file could not be previewed in your browser, but your file is still ready to process.',

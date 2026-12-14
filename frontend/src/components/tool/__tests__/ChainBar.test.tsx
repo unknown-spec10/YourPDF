@@ -106,4 +106,61 @@ describe('ChainBar', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/50 MB in-browser unpacking limit/i)
     expect(screen.queryByRole('button', { name: 'Compress' })).toBeNull()
   })
+
+  it('uses image-specific labels with zero PDF text and viewport-safe mobile positioning on image results', () => {
+    render(
+      <ChainBar
+        route="/compress-image"
+        mimeType="image/png"
+        fileName="compressed_photo.png"
+        busyTarget={null}
+        onChain={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /More tools \(2\)/ }))
+
+    const dialog = screen.getByRole('dialog', { name: 'More image tools' })
+    expect(dialog).toBeInTheDocument()
+    expect(dialog).toHaveClass(
+      'left-1/2',
+      '-translate-x-1/2',
+      'w-[min(20rem,calc(100vw-2rem))]',
+      'sm:left-auto',
+      'sm:right-0',
+      'sm:w-80',
+      'sm:translate-x-0',
+    )
+
+    const search = screen.getByLabelText('Search image tools')
+    expect(search).toHaveAttribute('placeholder', 'Search image tools...')
+    expect(dialog.textContent).not.toMatch(/PDF/)
+
+    // Keyword filtering works inside ChainBar ("trim" is a keyword on Crop Image)
+    fireEvent.change(search, { target: { value: 'trim' } })
+    expect(screen.getByRole('button', { name: 'Crop Image' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Rotate Image' })).toBeNull()
+
+    // Empty state uses category-aware copy
+    fireEvent.change(search, { target: { value: 'no-such-tool' } })
+    expect(screen.getByText('No matching image tools.')).toBeInTheDocument()
+  })
+
+  it('matches tool keywords for PDF results including pipeline for Custom Workflows', () => {
+    render(
+      <ChainBar
+        route="/compress"
+        mimeType="application/pdf"
+        fileName="compressed_report.pdf"
+        busyTarget={null}
+        onChain={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /More tools/ }))
+    const search = screen.getByLabelText('Search PDF tools')
+    fireEvent.change(search, { target: { value: 'pipeline' } })
+
+    expect(screen.getByRole('button', { name: 'Custom Workflows' })).toBeInTheDocument()
+  })
 })

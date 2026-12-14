@@ -12,13 +12,19 @@ export interface UnpackedZipEntry {
   size: number
 }
 
-export type UnpackZipFailureReason = 'compressed-too-large' | 'uncompressed-too-large' | 'corrupt'
+export type UnpackZipFailureReason =
+  | 'compressed-too-large'
+  | 'uncompressed-too-large'
+  | 'too-many-entries'
+  | 'corrupt'
 
 export type UnpackZipResult =
   | {
       ok: true
       entries: UnpackedZipEntry[]
       totalUncompressedBytes: number
+      /** Non-ignored entries excluded by `filterEntry` (still counted before decompression). */
+      skippedCount: number
     }
   | {
       ok: false
@@ -31,6 +37,8 @@ export interface UnpackZipOptions {
   maxBytes?: number
   /** Optional predicate to select which entry paths to extract. */
   filterEntry?: (entryPath: string) => boolean
+  /** Maximum number of included entries, enforced from entry headers before decompression. */
+  maxEntries?: number
 }
 
 const ENTRY_MIME_BY_EXT: Record<string, string> = {
@@ -105,15 +113,33 @@ export async function unpackZipEntries(
     const fflate = await import('fflate')
 
     // Bound the uncompressed total before decompressing: fflate's filter sees each
-    // entry's originalSize and skips entries once the budget is exceeded.
+    // entry's originalSize and skips entries once the budget is exceeded. The same
+    // filter (with counters reset) guards the synchronous fallback path.
     let unpackedBytes = 0
     let unpackedOverLimit = false
+    let includedEntries = 0
+    let skippedEntries = 0
+    let tooManyEntries = false
+    const maxEntries = options.maxEntries
+    const resetCounters = () => {
+      unpackedBytes = 0
+      unpackedOverLimit = false
+      includedEntries = 0
+      skippedEntries = 0
+      tooManyEntries = false
+    }
     const unzipOptions = {
       filter: (file: { name: string; originalSize: number }) => {
-        if (!shouldInclude(file.name)) return false
+        if (isIgnoredZipEntry(file.name)) return false
+        if (filterEntry && !filterEntry(file.name)) {
+          skippedEntries += 1
+          return false
+        }
+        includedEntries += 1
+        if (maxEntries !== undefined && includedEntries > maxEntries) tooManyEntries = true
         unpackedBytes += file.originalSize
         if (unpackedBytes > maxBytes) unpackedOverLimit = true
-        return !unpackedOverLimit
+        return !unpackedOverLimit && !tooManyEntries
       },
     }
 
@@ -126,14 +152,16 @@ export async function unpackZipEntries(
         })
       })
     } catch {
-      unzipped = fflate.unzipSync(bytes)
-      // Sync fallback has no filter: total what actually expanded before materializing blobs.
-      unpackedOverLimit =
-        unpackedOverLimit ||
-        Object.entries(unzipped).reduce(
-          (sum, [name, data]) => sum + (shouldInclude(name) ? data.byteLength : 0),
-          0,
-        ) > maxBytes
+      resetCounters()
+      unzipped = fflate.unzipSync(bytes, unzipOptions)
+    }
+
+    if (tooManyEntries) {
+      return {
+        ok: false,
+        reason: 'too-many-entries',
+        message: `ZIP archive contains more than ${maxEntries} files that can be opened in another tool.`,
+      }
     }
 
     if (unpackedOverLimit) {
@@ -172,7 +200,7 @@ export async function unpackZipEntries(
       })
     }
 
-    return { ok: true, entries, totalUncompressedBytes }
+    return { ok: true, entries, totalUncompressedBytes, skippedCount: skippedEntries }
   } catch {
     return {
       ok: false,

@@ -26,7 +26,7 @@ import PdfThumbnailCanvas from '@/components/pdf/PdfThumbnailCanvas'
 import { usePdfDocumentCache } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell, { PreviewAction, ToolShellResetButton } from '@/components/tool/ToolShell'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import OrganizerTile from '@/components/organize/OrganizerTile'
 import {
@@ -822,15 +822,13 @@ export default function OrganizePage() {
               <span>Organize PDF</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </button>
-            <button
-              type="button"
-              onClick={handleResetAll}
+            <ToolShellResetButton
               aria-label="Remove all files"
               title="Remove all files"
               className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted transition-colors hover:bg-danger-subtle hover:text-danger"
             >
               <X className="h-4 w-4" aria-hidden="true" />
-            </button>
+            </ToolShellResetButton>
           </div>
         </div>
 
@@ -1317,7 +1315,7 @@ export default function OrganizePage() {
         onFilesAccepted={handleFilesAccepted}
         onReset={handleResetAll}
         onRetry={job.reset}
-        hasUnsavedChanges={undoStack.length > 0}
+        hasUnsavedChanges={undoStack.length > 0 && !job.isDone}
         escapeClears={selectedCount === 0}
         hideFileBar
         fileMeta={items.length > 0 ? `${formatPages(items.length)} in output` : undefined}

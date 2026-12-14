@@ -6,15 +6,15 @@ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from 'lucide-react'
 import type { NormalizedRect } from './PdfCanvasViewer'
 
 export const MIN_RECT_SIZE = 0.004
-export const DEFAULT_BOX_WIDTH = 0.25
-export const DEFAULT_BOX_HEIGHT = 0.1
+const DEFAULT_BOX_WIDTH = 0.25
+const DEFAULT_BOX_HEIGHT = 0.1
 
-export function clampValue(value: number, min: number, max: number): number {
+function clampValue(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min
   return Math.min(max, Math.max(min, value))
 }
 
-export function roundCoord(value: number, decimals = 4): number {
+function roundCoord(value: number, decimals = 4): number {
   const factor = 10 ** decimals
   return Math.round(value * factor) / factor
 }
@@ -78,6 +78,34 @@ export function resizeNormalizedRect(
     { x0: clamped.x0, y0: clamped.y0, x1: nextX1, y1: nextY1 },
     minSize,
   )
+}
+
+export type RectCorner = 'nw' | 'ne' | 'sw' | 'se'
+
+export function resizeNormalizedRectCorner(
+  rect: NormalizedRect,
+  corner: RectCorner,
+  dx: number,
+  dy: number,
+  minSize: number = MIN_RECT_SIZE,
+): NormalizedRect {
+  const safeMin = clampValue(minSize, MIN_RECT_SIZE, 1)
+  const clamped = clampNormalizedRect(rect, safeMin)
+  let { x0, y0, x1, y1 } = clamped
+
+  if (corner === 'nw' || corner === 'sw') {
+    x0 = clampValue(x0 + dx, 0, x1 - safeMin)
+  } else {
+    x1 = clampValue(x1 + dx, x0 + safeMin, 1)
+  }
+
+  if (corner === 'nw' || corner === 'ne') {
+    y0 = clampValue(y0 + dy, 0, y1 - safeMin)
+  } else {
+    y1 = clampValue(y1 + dy, y0 + safeMin, 1)
+  }
+
+  return clampNormalizedRect({ x0, y0, x1, y1 }, safeMin)
 }
 
 export function createCenteredNormalizedRect(

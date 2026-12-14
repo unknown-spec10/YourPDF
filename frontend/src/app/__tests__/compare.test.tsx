@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -242,7 +242,7 @@ describe('Compare page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Slider/ }))
     expect(screen.getByTestId('pdf-slider')).toHaveTextContent('slider 0 0')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Next change' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
     expect(screen.getByTestId('pdf-slider')).toHaveTextContent('slider 1 1')
 
     expect(
@@ -778,7 +778,7 @@ describe('Compare page', () => {
         ).toBeInTheDocument()
         expect(screen.getByText('6.25% changed')).toBeInTheDocument()
         if (page < 5) {
-          fireEvent.click(screen.getByRole('button', { name: 'Next change' }))
+          fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
         }
       }
 
@@ -791,7 +791,7 @@ describe('Compare page', () => {
       expect(getPageB).toHaveBeenCalledTimes(5)
 
       // Stepping back to page 4 serves the cached PNG without re-rendering or revoking.
-      fireEvent.click(screen.getByRole('button', { name: 'Previous change' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Previous page' }))
       expect(
         await screen.findByRole('img', { name: /Visual diff of page 4 and page 4/i }),
       ).toHaveAttribute('src', 'blob:local-4')
@@ -968,7 +968,7 @@ describe('Compare page', () => {
     // Populate 2 cached Visual Diff entries (pair 0 and pair 1).
     fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
     await screen.findByRole('img', { name: /Visual diff of page 1 and page 1/i })
-    fireEvent.click(screen.getByRole('button', { name: 'Next change' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
     await screen.findByRole('img', { name: /Visual diff of page 2 and page 2/i })
     // Scoped to this test's entries: other files sharing the worker can leak unrelated
     // revoke calls, so a blanket not-called assertion is timing-dependent in CI.
@@ -1057,5 +1057,191 @@ describe('Compare page', () => {
     expect(mocks.pdfPageCanvasRenders).toBe(0)
     expect(screen.getByText('five (5) years')).toBeInTheDocument()
     expect(screen.queryByText('Net 30 days')).not.toBeInTheDocument()
+  })
+
+  it('steps through every unchanged page pair and crosses 50-page windows in Visual Diff and Slider modes', async () => {
+    const window0 = {
+      ...textBody,
+      recommended_mode: 'visual',
+      page_count_a: 52,
+      page_count_b: 52,
+      total_pairs: 52,
+      page_offset: 0,
+      page_limit: 50,
+      has_more: true,
+      summary: { added: 0, removed: 0, inserted_pages: 0, deleted_pages: 0 },
+      pairs: Array.from({ length: 50 }, (_, idx) => ({
+        page_a: idx,
+        page_b: idx,
+        status: 'same',
+        diffs_a: [],
+        diffs_b: [],
+      })),
+    }
+    const window50 = {
+      ...window0,
+      page_offset: 50,
+      has_more: false,
+      pairs: [
+        { page_a: 50, page_b: 50, status: 'same', diffs_a: [], diffs_b: [] },
+        { page_a: 51, page_b: 51, status: 'same', diffs_a: [], diffs_b: [] },
+      ],
+    }
+
+    mocks.submitJob.mockImplementation((endpoint: string, form: FormData) => {
+      if (endpoint.includes('/compare/visual')) return Promise.resolve(imageResponse('4.82'))
+      const offset = Number(form.get('page_offset'))
+      return Promise.resolve(jsonResponse(offset === 0 ? window0 : window50))
+    })
+
+    render(<ComparePage />)
+    selectFileAt(0, new File(['%PDF-1.4'], 'scan_v1.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'scan_v2.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    // Auto-switched to Visual Diff on scanned PDF with all unchanged pairs.
+    expect(await screen.findByText('Page 1 / 52')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+    expect(await screen.findByText('Page 2 / 52')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('img', { name: /Visual diff of page 2 and page 2/i }),
+    ).toBeInTheDocument()
+
+    // Switch to Slider mode and verify page stepper stays active and steps across unchanged pairs.
+    fireEvent.click(screen.getByRole('button', { name: /Slider/ }))
+    expect(screen.getByTestId('pdf-slider')).toHaveTextContent('slider 1 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }))
+    expect(screen.getByText('Page 1 / 52')).toBeInTheDocument()
+    expect(screen.getByTestId('pdf-slider')).toHaveTextContent('slider 0 0')
+
+    // Jump to end of window 0 via 49 Next page clicks, then cross the 50-page boundary.
+    const nextBtn = screen.getByRole('button', { name: 'Next page' })
+    for (let i = 0; i < 49; i++) {
+      fireEvent.click(nextBtn)
+    }
+    expect(screen.getByText('Page 50 / 52')).toBeInTheDocument()
+    fireEvent.click(nextBtn)
+    expect(await screen.findByText('Page 51 / 52')).toBeInTheDocument()
+    expect(screen.getByTestId('pdf-slider')).toHaveTextContent('slider 50 50')
+
+    // Step backward across boundary to land on Page 50 / 52.
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }))
+    expect(await screen.findByText('Page 50 / 52')).toBeInTheDocument()
+    expect(screen.getByTestId('pdf-slider')).toHaveTextContent('slider 49 49')
+  })
+
+  it('shows an inline Retry button on Visual Diff failure and recovers when retried', async () => {
+    let visualAttempts = 0
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint.includes('/compare/visual')) {
+        visualAttempts += 1
+        if (visualAttempts === 1) {
+          return Promise.reject(new Error('Transient render error'))
+        }
+        return Promise.resolve(imageResponse('3.21'))
+      }
+      return Promise.resolve(jsonResponse(textBody))
+    })
+
+    render(<ComparePage />)
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+
+    fireEvent.click(screen.getByRole('button', { name: /Visual Diff/ }))
+    expect(await screen.findByText('Visual diff failed')).toBeInTheDocument()
+    expect(screen.getByText('Transient render error')).toBeInTheDocument()
+
+    const retryButton = screen.getByRole('button', { name: 'Retry' })
+    fireEvent.click(retryButton)
+
+    expect(await screen.findByText('3.21% changed')).toBeInTheDocument()
+    expect(screen.queryByText('Visual diff failed')).not.toBeInTheDocument()
+    expect(visualAttempts).toBe(2)
+  })
+
+  it('shows ProgressBar with elapsed timer and aborts silently on Stop waiting', async () => {
+    vi.useFakeTimers()
+    let capturedSignal: AbortSignal | undefined
+    mocks.submitJob.mockImplementation(
+      (_endpoint: string, _form: FormData, signal?: AbortSignal) => {
+        capturedSignal = signal
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        })
+      },
+    )
+
+    try {
+      render(<ComparePage />)
+      selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+      selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      fireEvent.click(screen.getByRole('button', { name: /Compare PDFs/ }))
+      expect(screen.getByRole('progressbar', { name: 'Comparing PDFs…' })).toBeInTheDocument()
+      expect(capturedSignal).toBeDefined()
+      expect(capturedSignal?.aborted).toBe(false)
+
+      act(() => {
+        vi.advanceTimersByTime(6000)
+      })
+      expect(screen.getByText('6s')).toBeInTheDocument()
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Stop waiting' }))
+        await Promise.resolve()
+      })
+
+      expect(capturedSignal?.aborted).toBe(true)
+      expect(screen.getByRole('button', { name: /Compare PDFs/ })).toBeEnabled()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('aborts in-flight compare request and resets loading when swapping or clearing files', async () => {
+    const signals: AbortSignal[] = []
+    mocks.submitJob.mockImplementation(
+      (_endpoint: string, _form: FormData, signal?: AbortSignal) => {
+        if (signal) signals.push(signal)
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        })
+      },
+    )
+
+    render(<ComparePage />)
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+
+    // 1. Swap files mid-request
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    expect(screen.getByRole('progressbar', { name: 'Comparing PDFs…' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Swap files' }))
+
+    expect(signals[0].aborted).toBe(true)
+    expect(screen.getByRole('button', { name: /Compare PDFs/ })).toBeEnabled()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    // 2. Clear Original file mid-request
+    fireEvent.click(screen.getByRole('button', { name: /Compare PDFs/ }))
+    expect(screen.getByRole('progressbar', { name: 'Comparing PDFs…' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Original PDF' }))
+
+    expect(signals[1].aborted).toBe(true)
+    expect(screen.getByRole('button', { name: /Compare PDFs/ })).toBeDisabled()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })

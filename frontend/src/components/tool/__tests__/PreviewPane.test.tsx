@@ -84,4 +84,32 @@ describe('ScrollableRegion', () => {
     fireEvent.scroll(region)
     expect(onScroll).toHaveBeenCalledTimes(1)
   })
+
+  it('forwards callback refs while keeping innerRef updated on mount and unmount', () => {
+    const callbackRef = vi.fn()
+
+    const { unmount } = render(
+      <ScrollableRegion ref={callbackRef} aria-label="Callback ref viewer">
+        <p>Page 1</p>
+      </ScrollableRegion>,
+    )
+
+    const region = screen.getByRole('region', { name: 'Callback ref viewer' })
+    expect(callbackRef).toHaveBeenCalledWith(region)
+
+    // Verify innerRef was also updated by exercising resize measurement.
+    Object.defineProperties(region, {
+      scrollHeight: { configurable: true, value: 100 },
+      clientHeight: { configurable: true, value: 500 },
+      scrollWidth: { configurable: true, value: 100 },
+      clientWidth: { configurable: true, value: 500 },
+    })
+    fireEvent(window, new Event('resize'))
+
+    expect(region).not.toHaveAttribute('role', 'region')
+    expect(region).toHaveAttribute('tabindex', '-1')
+
+    unmount()
+    expect(callbackRef).toHaveBeenLastCalledWith(null)
+  })
 })

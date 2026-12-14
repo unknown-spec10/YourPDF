@@ -7,9 +7,11 @@ import {
   CHAIN_TARGETS,
   QUICK_CHAIN_HREFS,
   TONE_SECTIONS,
+  detectInputFile,
   getBatchChainableTools,
   getChainableTools,
   type ChainTarget,
+  type InputCategory,
   type Tool,
 } from '@/lib/tools'
 
@@ -27,6 +29,13 @@ export type ZipChainState =
       /** Concise explanation of why automatic chaining was skipped. */
       reason: string
     }
+
+const CATEGORY_COPY_LABEL: Record<InputCategory, string> = {
+  pdf: 'PDF',
+  image: 'image',
+  docx: 'Word',
+  pptx: 'PowerPoint',
+}
 
 interface ChainBarProps {
   /** Current route, so the tool that produced the file is not offered again. */
@@ -48,6 +57,7 @@ function toChainTarget(tool: Tool): ChainTarget {
     href: tool.href,
     tone: tool.tone,
     description: tool.description,
+    keywords: tool.keywords,
     icon: tool.icon,
   }
 }
@@ -75,6 +85,18 @@ export default function ChainBar({
 
   const current = route.replace(/\/+$/, '')
 
+  const categoryLabel = useMemo(() => {
+    // For unpacked ZIPs the archive MIME type says nothing about contents; derive the
+    // category label from the first chainable file instead.
+    if (zipChain?.status === 'ready' && zipChain.files[0]) {
+      const first = zipChain.files[0]
+      const detected = detectInputFile(first.type, first.name)?.category ?? null
+      return detected ? CATEGORY_COPY_LABEL[detected] : 'compatible'
+    }
+    const detected = mimeType || fileName ? detectInputFile(mimeType, fileName)?.category ?? null : 'pdf'
+    return detected ? CATEGORY_COPY_LABEL[detected] : 'compatible'
+  }, [mimeType, fileName, zipChain])
+
   const { quickTargets, moreTargets } = useMemo(() => {
     let available: ChainTarget[]
     if (zipChain) {
@@ -86,6 +108,7 @@ export default function ChainBar({
           ? getBatchChainableTools({
               route,
               files: zipChain.files.map((file) => ({ mimeType: file.type, fileName: file.name })),
+              totalBytes: zipChain.files.reduce((sum, file) => sum + file.size, 0),
             }).all
           : getChainableTools({
               route,
@@ -119,15 +142,19 @@ export default function ChainBar({
   }, [current, route, mimeType, fileName, zipChain])
 
   const groupedMore = useMemo(() => {
-    const normalized = query.trim().toLowerCase()
-    const filtered = normalized
-      ? moreTargets.filter(
-          (item) =>
-            item.name.toLowerCase().includes(normalized) ||
-            item.label.toLowerCase().includes(normalized) ||
-            item.description.toLowerCase().includes(normalized),
-        )
-      : moreTargets
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+    const filtered =
+      tokens.length > 0
+        ? moreTargets.filter((item) => {
+            const fields = [
+              item.name,
+              item.label,
+              item.description,
+              ...(item.keywords ?? []),
+            ].map((field) => field.toLowerCase())
+            return tokens.every((token) => fields.some((field) => field.includes(token)))
+          })
+        : moreTargets
 
     return TONE_SECTIONS.map((group) => ({
       ...group,
@@ -199,102 +226,102 @@ export default function ChainBar({
   return (
     <div ref={containerRef} className="relative mt-5 flex flex-col items-center gap-2">
       <div className="flex flex-wrap items-center justify-center gap-2">
-        <span className="text-xs font-medium text-muted">{promptLabel}</span>
-        {quickTargets.map((option) => (
+      <span className="text-xs font-medium text-muted">{promptLabel}</span>
+      {quickTargets.map((option) => (
+        <button
+          key={option.href}
+          type="button"
+          disabled={busyTarget !== null}
+          onClick={() => handleSelect(option.href)}
+          className="inline-flex h-8 items-center rounded-full border border-border bg-surface px-3 text-xs font-semibold transition-colors hover:border-accent/50 hover:bg-surface-2 disabled:opacity-50 cursor-pointer"
+        >
+          {option.label}
+        </button>
+      ))}
+      {moreTargets.length > 0 && (
+        <div className="sm:relative">
           <button
-            key={option.href}
+            ref={toggleButtonRef}
             type="button"
             disabled={busyTarget !== null}
-            onClick={() => handleSelect(option.href)}
-            className="inline-flex h-8 items-center rounded-full border border-border bg-surface px-3 text-xs font-semibold transition-colors hover:border-accent/50 hover:bg-surface-2 disabled:opacity-50 cursor-pointer"
+            aria-expanded={open}
+            aria-haspopup="dialog"
+            onClick={() => {
+              setOpen((prev) => {
+                if (prev) setQuery('')
+                return !prev
+              })
+            }}
+            className="inline-flex h-8 items-center gap-1 rounded-full border border-border bg-surface px-3 text-xs font-semibold text-muted transition-colors hover:border-accent/50 hover:bg-surface-2 hover:text-foreground disabled:opacity-50 cursor-pointer"
           >
-            {option.label}
+            <span>More tools ({moreTargets.length})</span>
+            <ChevronDown
+              className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
           </button>
-        ))}
-        {moreTargets.length > 0 && (
-          <div className="relative">
-            <button
-              ref={toggleButtonRef}
-              type="button"
-              disabled={busyTarget !== null}
-              aria-expanded={open}
-              aria-haspopup="dialog"
-              onClick={() => {
-                setOpen((prev) => {
-                  if (prev) setQuery('')
-                  return !prev
-                })
-              }}
-              className="inline-flex h-8 items-center gap-1 rounded-full border border-border bg-surface px-3 text-xs font-semibold text-muted transition-colors hover:border-accent/50 hover:bg-surface-2 hover:text-foreground disabled:opacity-50 cursor-pointer"
+
+          {open && (
+            <div
+              role="dialog"
+              aria-label={`More ${categoryLabel} tools`}
+              data-chain-popover="open"
+              className="absolute left-1/2 top-full z-40 mt-2 w-[min(20rem,calc(100vw-2rem))] -translate-x-1/2 rounded-xl border border-card-border bg-surface p-2.5 text-left shadow-lg sm:left-auto sm:right-0 sm:w-80 sm:translate-x-0"
             >
-              <span>More tools ({moreTargets.length})</span>
-              <ChevronDown
-                className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`}
-                aria-hidden="true"
-              />
-            </button>
-
-            {open && (
-              <div
-                role="dialog"
-                aria-label="More PDF tools"
-                data-chain-popover="open"
-                className="absolute right-0 z-40 mt-2 w-72 rounded-xl border border-card-border bg-surface p-2.5 text-left shadow-lg sm:w-80"
-              >
-                <div className="relative mb-2">
-                  <Search
-                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
-                    aria-hidden="true"
-                  />
-                  <input
-                    ref={searchInputRef}
-                    type="search"
-                    aria-label="Search PDF tools"
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    placeholder="Search PDF tools..."
-                    className="h-8 w-full rounded-lg border border-border bg-background pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
-                  />
-                </div>
-
-                <div className="max-h-72 overflow-y-auto pr-0.5">
-                  {groupedMore.length === 0 ? (
-                    <p className="px-2 py-4 text-center text-xs text-muted">
-                      No matching PDF tools.
-                    </p>
-                  ) : (
-                    <div className="flex flex-col gap-2">
-                      {groupedMore.map((group) => (
-                        <div key={group.tone}>
-                          <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
-                            {group.label}
-                          </p>
-                          <div className="flex flex-col gap-0.5">
-                            {group.items.map((item) => {
-                              const Icon = item.icon
-                              return (
-                                <button
-                                  key={item.href}
-                                  type="button"
-                                  disabled={busyTarget !== null}
-                                  onClick={() => handleSelect(item.href)}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-surface-2 disabled:opacity-50 cursor-pointer"
-                                >
-                                  <Icon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-                                  <span className="truncate">{item.name}</span>
-                                </button>
-                              )
-                            })}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+              <div className="relative mb-2">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  aria-label={`Search ${categoryLabel} tools`}
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder={`Search ${categoryLabel} tools...`}
+                  className="h-8 w-full rounded-lg border border-border bg-background pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+                />
               </div>
-            )}
-          </div>
-        )}
+
+              <div className="max-h-72 overflow-y-auto pr-0.5">
+                {groupedMore.length === 0 ? (
+                  <p className="px-2 py-4 text-center text-xs text-muted">
+                    No matching {categoryLabel} tools.
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {groupedMore.map((group) => (
+                      <div key={group.tone}>
+                        <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                          {group.label}
+                        </p>
+                        <div className="flex flex-col gap-0.5">
+                          {group.items.map((item) => {
+                            const Icon = item.icon
+                            return (
+                              <button
+                                key={item.href}
+                                type="button"
+                                disabled={busyTarget !== null}
+                                onClick={() => handleSelect(item.href)}
+                                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-surface-2 disabled:opacity-50 cursor-pointer"
+                              >
+                                <Icon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                                <span className="truncate">{item.name}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       </div>
       {skippedCount > 0 && (
         <p className="text-[11px] text-muted">

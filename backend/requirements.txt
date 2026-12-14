@@ -8,6 +8,7 @@ pydantic-settings>=2.3.0
 pypdf>=4.2.0,<8
 python-multipart>=0.0.9  # required by FastAPI for UploadFile/Form parsing
 Pillow>=10.3.0
+pillow-heif>=1.0,<2
 pdf2image>=1.17.0
 img2pdf>=0.5.1
 pdf2docx>=0.5.8

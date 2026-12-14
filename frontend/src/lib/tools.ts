@@ -29,6 +29,7 @@ import {
   Unlock,
   Workflow,
 } from 'lucide-react'
+import { MAX_TOTAL_UPLOAD_BYTES } from '@/lib/limits'
 
 export type ToolSuite = 'pdf' | 'image' | 'office'
 
@@ -74,11 +75,21 @@ export interface Tool {
   supportsMultiFile?: boolean
 }
 
-const STANDARD_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp'] as const
+const STANDARD_IMAGE_MIMES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/avif',
+] as const
 const CONVERT_IMAGE_MIMES = [
   'image/jpeg',
   'image/png',
   'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/avif',
   'image/bmp',
   'image/tiff',
   'image/gif',
@@ -88,6 +99,9 @@ const IMAGES_TO_PDF_MIMES = [
   'image/png',
   'image/jpeg',
   'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/avif',
   'image/bmp',
   'image/tiff',
   'image/gif',
@@ -161,11 +175,26 @@ export const PDF_TOOLS: Tool[] = [
   },
   {
     name: 'PDF to Images',
-    description: 'Convert PDF pages into clean, high-quality PNG or JPG files.',
+    description: 'Convert PDF pages or extract embedded images as PNG, JPG, or WebP.',
     href: '/pdf-to-images',
     suite: 'pdf',
     tone: 'convert',
-    keywords: ['png', 'jpg', 'jpeg', 'export', 'render', 'raster', 'picture'],
+    keywords: [
+      'png',
+      'jpg',
+      'jpeg',
+      'webp',
+      'export',
+      'extract',
+      'embedded',
+      'render',
+      'raster',
+      'picture',
+      'photo',
+      'photos',
+      'diagram',
+      'images',
+    ],
     icon: ImageIcon,
     accepts: ['pdf'],
     chainPriority: 12,
@@ -174,11 +203,11 @@ export const PDF_TOOLS: Tool[] = [
   },
   {
     name: 'Images to PDF',
-    description: 'Convert PNG, JPG, WebP, BMP, TIFF, and GIF images into a single PDF document.',
+    description: 'Convert PNG, JPG, WebP, HEIC, AVIF, BMP, TIFF, and GIF images into a single PDF document.',
     href: '/images-to-pdf',
     suite: 'pdf',
     tone: 'convert',
-    keywords: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff', 'gif', 'photo', 'picture', 'combine'],
+    keywords: ['png', 'jpg', 'jpeg', 'webp', 'heic', 'heif', 'avif', 'iphone', 'bmp', 'tif', 'tiff', 'gif', 'photo', 'picture', 'combine'],
     icon: FileImage,
     accepts: ['image'],
     acceptedMimeTypes: IMAGES_TO_PDF_MIMES,
@@ -241,7 +270,7 @@ export const PDF_TOOLS: Tool[] = [
     href: '/html-to-pdf',
     suite: 'pdf',
     tone: 'convert',
-    keywords: ['webpage', 'css', 'web', 'print', 'export'],
+    keywords: ['webpage', 'website', 'url', 'css', 'web', 'print', 'export'],
     icon: Globe,
     accepts: [],
     acceptsPdf: false,
@@ -379,11 +408,11 @@ export const PDF_TOOLS: Tool[] = [
 export const IMAGE_TOOLS: Tool[] = [
   {
     name: 'Compress Image',
-    description: 'Reduce image file sizes for JPG, PNG, and WEBP with customizable quality levels.',
+    description: 'Reduce image file sizes for JPG, PNG, WEBP, HEIC, and AVIF with customizable quality levels.',
     href: '/compress-image',
     suite: 'image',
     tone: 'optimize',
-    keywords: ['jpg', 'jpeg', 'png', 'webp', 'shrink', 'reduce', 'optimize', 'photo'],
+    keywords: ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'avif', 'shrink', 'reduce', 'optimize', 'photo'],
     icon: Shrink,
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
@@ -396,7 +425,7 @@ export const IMAGE_TOOLS: Tool[] = [
     href: '/resize-image',
     suite: 'image',
     tone: 'optimize',
-    keywords: ['scale', 'dimensions', 'width', 'height', 'pixels', 'photo'],
+    keywords: ['scale', 'dimensions', 'width', 'height', 'pixels', 'photo', 'heic', 'heif', 'avif'],
     icon: Maximize,
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
@@ -409,7 +438,7 @@ export const IMAGE_TOOLS: Tool[] = [
     href: '/crop-image',
     suite: 'image',
     tone: 'optimize',
-    keywords: ['trim', 'cut', 'frame', 'photo'],
+    keywords: ['trim', 'cut', 'frame', 'photo', 'heic', 'heif', 'avif'],
     icon: Crop,
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
@@ -417,11 +446,11 @@ export const IMAGE_TOOLS: Tool[] = [
   },
   {
     name: 'Convert Image',
-    description: 'Convert images to PNG, JPG, WEBP, BMP, or TIFF formats.',
+    description: 'Convert HEIC, AVIF, PNG, JPG, WEBP, BMP, TIFF, GIF, or SVG images between formats.',
     href: '/convert-image',
     suite: 'image',
     tone: 'convert',
-    keywords: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tiff', 'format', 'photo'],
+    keywords: ['png', 'jpg', 'jpeg', 'webp', 'heic', 'heif', 'avif', 'iphone', 'bmp', 'tiff', 'svg', 'format', 'photo'],
     icon: RefreshCw,
     accepts: ['image'],
     acceptedMimeTypes: CONVERT_IMAGE_MIMES,
@@ -434,7 +463,7 @@ export const IMAGE_TOOLS: Tool[] = [
     href: '/rotate-image',
     suite: 'image',
     tone: 'organize',
-    keywords: ['turn', 'flip', 'orientation', '90', '180', '270', 'photo'],
+    keywords: ['turn', 'flip', 'orientation', '90', '180', '270', 'photo', 'heic', 'heif', 'avif'],
     icon: RotateCw,
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
@@ -447,7 +476,7 @@ export const IMAGE_TOOLS: Tool[] = [
     href: '/watermark-image',
     suite: 'image',
     tone: 'security',
-    keywords: ['stamp', 'overlay', 'copyright', 'text', 'photo'],
+    keywords: ['stamp', 'overlay', 'copyright', 'text', 'photo', 'heic', 'heif', 'avif'],
     icon: Type,
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
@@ -534,6 +563,12 @@ export const OFFICE_TOOLS: Tool[] = [
 /** Flat view over the three sections — the single list code should iterate. */
 export const TOOLS: Tool[] = [...PDF_TOOLS, ...IMAGE_TOOLS, ...OFFICE_TOOLS]
 
+/**
+ * Default search pool: all standalone catalog tools plus top-level Custom Workflows,
+ * kept separate from `TOOLS` so browse grids and catalog parity stay unchanged.
+ */
+export const SEARCHABLE_TOOLS: Tool[] = [...TOOLS, WORKFLOWS_CHAIN_TOOL]
+
 /** Normalize an internal route by stripping trailing slashes (e.g. `/compress/` -> `/compress`). */
 export function normalizeToolRoute(route: string): string {
   return route.trim().replace(/\/+$/, '') || '/'
@@ -576,11 +611,11 @@ export interface ToolSection {
 }
 
 /**
- * Case-insensitive keyword search across a tool list (defaults to all tools).
- * Multi-word queries are tokenized with AND semantics: every token must match
- * some field, so reordered queries like "word merge" still find Merge Word.
+ * Case-insensitive keyword search across a tool list (defaults to all searchable tools,
+ * including Custom Workflows). Multi-word queries are tokenized with AND semantics:
+ * every token must match some field, so reordered queries like "word merge" still find Merge Word.
  */
-export function searchTools(query: string, tools: Tool[] = TOOLS): Tool[] {
+export function searchTools(query: string, tools: Tool[] = SEARCHABLE_TOOLS): Tool[] {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   if (tokens.length === 0) return tools
   return tools.filter((tool) => {
@@ -613,6 +648,9 @@ const EXTENSION_TO_MIME: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+  '.avif': 'image/avif',
   '.bmp': 'image/bmp',
   '.tif': 'image/tiff',
   '.tiff': 'image/tiff',
@@ -620,6 +658,14 @@ const EXTENSION_TO_MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.docx': DOCX_MIME,
   '.pptx': PPTX_MIME,
+}
+
+const MIME_ALIASES: Record<string, string> = {
+  'image/jpg': 'image/jpeg',
+  'image/heic-sequence': 'image/heic',
+  'image/x-heic': 'image/heic',
+  'image/heif-sequence': 'image/heif',
+  'image/x-heif': 'image/heif',
 }
 
 export function detectInputFile(
@@ -634,9 +680,7 @@ export function detectInputFile(
 
   const normalizedMime =
     rawMime && rawMime !== 'application/octet-stream'
-      ? rawMime === 'image/jpg'
-        ? 'image/jpeg'
-        : rawMime
+      ? (MIME_ALIASES[rawMime] ?? rawMime)
       : (EXTENSION_TO_MIME[ext] ?? '')
 
   if (normalizedMime === 'application/pdf') {
@@ -694,16 +738,36 @@ export function getChainableTools({
 }
 
 /**
+ * Tools whose backend endpoint enforces the 30 MB aggregate upload cap
+ * (`validate_total_size`): merge, images-to-pdf, office merges, sign, compare, workflows.
+ * Batch chaining must not silently truncate file sets over the cap for these targets.
+ */
+export const AGGREGATE_TOOL_HREFS: ReadonlySet<string> = new Set([
+  '/merge',
+  '/images-to-pdf',
+  '/merge-docx',
+  '/merge-pptx',
+  '/sign',
+  '/compare',
+  '/workflows',
+])
+
+/**
  * Return compatible multi-file next-step tools for a set of files (such as completed batch
  * outputs or unpacked ZIP entries), excluding the current route. Only tools that accept EVERY
  * file in the list and support multi-file input (`supportsMultiFile`) are returned.
+ *
+ * When `totalBytes` is provided and exceeds the aggregate cap, aggregate tools
+ * (`AGGREGATE_TOOL_HREFS`) are excluded — they would silently truncate the set.
  */
 export function getBatchChainableTools({
   route = '',
   files,
+  totalBytes,
 }: {
   route?: string
   files: ReadonlyArray<{ mimeType?: string | null; fileName?: string | null }>
+  totalBytes?: number
 }): { recommended: Tool[]; all: Tool[] } {
   if (files.length === 0) return { recommended: [], all: [] }
 
@@ -713,9 +777,11 @@ export function getBatchChainableTools({
   }
 
   const current = route.replace(/\/+$/, '')
+  const overAggregateCap = totalBytes !== undefined && totalBytes > MAX_TOTAL_UPLOAD_BYTES
   const compatible = TOOLS.filter((tool) => {
     if (!tool.supportsMultiFile) return false
     if (tool.href === current) return false
+    if (overAggregateCap && AGGREGATE_TOOL_HREFS.has(tool.href)) return false
     return detectedFiles.every((detected) => {
       if (!detected) return false
       if (!tool.accepts.includes(detected.category)) return false
@@ -738,6 +804,7 @@ export interface ChainTarget {
   href: string
   tone: ToolTone
   description: string
+  keywords?: readonly string[]
   icon: Tool['icon']
 }
 
@@ -771,6 +838,7 @@ export const CHAIN_TARGETS: ChainTarget[] = [...PDF_TOOLS, WORKFLOWS_CHAIN_TOOL]
     href: tool.href,
     tone: tool.tone,
     description: tool.description,
+    keywords: tool.keywords,
     icon: tool.icon,
   }))
 

@@ -679,6 +679,7 @@ export default function SignPage() {
   const [repeatNotice, setRepeatNotice] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
+  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
 
   const [todayStr] = useState(() =>
     new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
@@ -686,6 +687,8 @@ export default function SignPage() {
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const placeRef = useRef<HTMLDivElement>(null)
+  const selectedFieldSectionRef = useRef<HTMLDivElement>(null)
+  const focusSelectedFieldOnOpenRef = useRef(false)
   const dragRef = useRef<{
     fieldId: string
     mode: 'move' | 'resize'
@@ -921,6 +924,7 @@ export default function SignPage() {
       setArmedAssetId(asset.id)
       setActiveColor(color)
       setStudioOpen(false)
+      setMobileSettingsOpen(false)
     } catch {
       // undecodable image: stay in studio
     }
@@ -947,6 +951,7 @@ export default function SignPage() {
         setArmedTool(tool)
         setStudioKind(tool)
         setStudioOpen(true)
+        setMobileSettingsOpen(true)
       }
       return
     }
@@ -959,6 +964,7 @@ export default function SignPage() {
     setArmedAssetId(asset.id)
     setActiveColor(asset.color)
     setStudioOpen(false)
+    setMobileSettingsOpen(false)
   }
 
   const updateField = useCallback((id: string, patch: Partial<SignField>) => {
@@ -1068,6 +1074,7 @@ export default function SignPage() {
       if (!asset) {
         setStudioKind(armedTool)
         setStudioOpen(true)
+        setMobileSettingsOpen(true)
         return
       }
       const newField: SignField = {
@@ -1298,6 +1305,7 @@ export default function SignPage() {
     setRepeatNotice(null)
     setFormError(null)
     setIsPreviewOpen(false)
+    setMobileSettingsOpen(false)
   }
 
   const handleReset = () => {
@@ -1311,6 +1319,32 @@ export default function SignPage() {
   }
 
   const studioToggleRef = useRef<HTMLButtonElement>(null)
+
+  const focusSelectedFieldSection = useCallback(() => {
+    const section = selectedFieldSectionRef.current
+    if (!section) return
+    if (typeof section.scrollIntoView === 'function') {
+      section.scrollIntoView({ block: 'start' })
+    }
+    section.focus()
+  }, [])
+
+  const handleEditSelectedFieldMobile = useCallback(() => {
+    setStudioOpen(false)
+    if (mobileSettingsOpen) {
+      // Sheet already open: the open-effect will not re-fire, so focus directly.
+      focusSelectedFieldSection()
+      return
+    }
+    focusSelectedFieldOnOpenRef.current = true
+    setMobileSettingsOpen(true)
+  }, [mobileSettingsOpen, focusSelectedFieldSection])
+
+  useEffect(() => {
+    if (!mobileSettingsOpen || !focusSelectedFieldOnOpenRef.current) return
+    focusSelectedFieldOnOpenRef.current = false
+    focusSelectedFieldSection()
+  }, [mobileSettingsOpen, focusSelectedFieldSection])
 
   const handleEscapeOverlay = useCallback(() => {
     if (!studioOpen) return false
@@ -1374,32 +1408,66 @@ export default function SignPage() {
           ) : null
         }
         errorTitle="Signing Failed"
+        mobileSettingsLabel="Signatures"
+        mobileSettingsOpen={mobileSettingsOpen}
+        onMobileSettingsOpenChange={setMobileSettingsOpen}
         mobileQuickBar={
-          <nav
-            aria-label="Field tools"
-            data-testid="sign-mobile-quick-bar"
-            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
-          >
-            {fieldTools.map((tool) => {
-              const active = armedTool === tool.id
-              return (
-                <button
-                  key={tool.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => handleSelectTool(tool.id)}
-                  className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
-                    active
-                      ? 'border-accent bg-accent/15 text-accent-text'
-                      : 'border-card-border bg-surface text-muted hover:text-foreground'
-                  }`}
-                >
-                  {tool.icon}
-                  <span>{tool.label}</span>
-                </button>
-              )
-            })}
-          </nav>
+          <div className="flex flex-col gap-2">
+            <nav
+              aria-label="Field tools"
+              data-testid="sign-mobile-quick-bar"
+              className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
+            >
+              {fieldTools.map((tool) => {
+                const active = armedTool === tool.id
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleSelectTool(tool.id)}
+                    className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                      active
+                        ? 'border-accent bg-accent/15 text-accent-text'
+                        : 'border-card-border bg-surface text-muted hover:text-foreground'
+                    }`}
+                  >
+                    {tool.icon}
+                    <span>{tool.label}</span>
+                  </button>
+                )
+              })}
+            </nav>
+            {selectedField && (
+              <div
+                role="group"
+                aria-label={`${FIELD_LABELS[selectedField.type]} field actions`}
+                data-testid="sign-mobile-field-actions"
+                className="flex items-center justify-between gap-2 rounded-xl border border-card-border bg-surface px-3 py-2 shadow-sm"
+              >
+                <span className="truncate text-xs font-medium text-muted">
+                  {FIELD_LABELS[selectedField.type]} selected
+                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleEditSelectedFieldMobile}
+                    className="inline-flex h-9 min-w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-surface-2 px-3 text-xs font-medium text-foreground transition-colors hover:bg-border/50"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteField(selectedField.id)}
+                    className="inline-flex h-9 min-w-9 cursor-pointer items-center justify-center gap-1 rounded-full border border-danger/30 bg-danger-subtle px-3 text-xs font-medium text-danger transition-colors hover:bg-danger/15"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Delete</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         }
         settings={
           <>
@@ -1559,9 +1627,9 @@ export default function SignPage() {
                             handleDeleteSavedAsset(asset.id)
                           }}
                           aria-label={`Remove saved ${asset.label}`}
-                          className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-neutral-900/75 text-white opacity-0 transition-opacity hover:bg-neutral-900 group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                          className="absolute right-1 top-1 flex h-9 w-9 min-h-9 min-w-9 items-center justify-center rounded-full bg-neutral-900/75 text-white opacity-100 transition-opacity hover:bg-neutral-900 lg:opacity-0 [@media(pointer:coarse)]:opacity-100 lg:group-hover:opacity-100 focus:opacity-100 focus-visible:opacity-100 cursor-pointer"
                         >
-                          <X className="h-3 w-3" />
+                          <X className="h-4 w-4" aria-hidden="true" />
                         </button>
                       </div>
                     )
@@ -1586,7 +1654,12 @@ export default function SignPage() {
             </div>
 
             {/* 03 — Selected field */}
-            <div className="flex flex-col gap-3.5 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 shadow-sm">
+            <div
+              ref={selectedFieldSectionRef}
+              tabIndex={-1}
+              data-testid="selected-field-section"
+              className="flex flex-col gap-3.5 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 shadow-sm focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
                   03 — Selected field

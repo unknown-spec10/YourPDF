@@ -45,11 +45,11 @@ export default function CompressImagePage() {
     <ToolShell
       icon={<ImageIcon className="h-5 w-5" />}
       title="Compress Image"
-      subtitle="Reduce image file size for JPG, PNG, and WEBP while preserving quality."
+      subtitle="Reduce image file size for JPG, PNG, WEBP, HEIC, and AVIF while preserving quality."
       accept={IMAGE_ACCEPT}
-      dropzoneText="Drop your image here (JPG, PNG, or WEBP)"
+      dropzoneText="Drop your image here (JPG, PNG, WEBP, HEIC, or AVIF)"
       dropzoneHint="Balanced mode keeps visual quality while shrinking the file. Max compression is best for sharing."
-      replaceAccept=".jpg,.jpeg,.png,.webp"
+      replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif"
       file={file}
       onFileAccepted={setFile}
       supportsBatch

@@ -10,6 +10,7 @@ import {
   IMAGE_TOOLS,
   OFFICE_TOOLS,
   PDF_TOOLS,
+  SEARCHABLE_TOOLS,
   TOOL_COUNT,
   TOOLS,
   getBatchChainableTools,
@@ -117,6 +118,24 @@ describe('tool catalog', () => {
       const chained = getChainableTools(sample).all
       expect(chained.map((t) => t.href)).toEqual(['/convert-image', '/images-to-pdf'])
     }
+
+    // HEIC, HEIF, and AVIF chain into all seven image and Images-to-PDF tools (even by extension)
+    for (const sample of [
+      { mimeType: 'image/heic', fileName: 'iphone.heic' },
+      { mimeType: '', fileName: 'iphone.heic' },
+      { mimeType: 'image/heif', fileName: 'photo.heif' },
+      { mimeType: 'image/avif', fileName: 'hero.avif' },
+    ]) {
+      const chained = getChainableTools(sample).all
+      const hrefs = chained.map((t) => t.href)
+      expect(hrefs).toContain('/convert-image')
+      expect(hrefs).toContain('/images-to-pdf')
+      expect(hrefs).toContain('/compress-image')
+      expect(hrefs).toContain('/resize-image')
+      expect(hrefs).toContain('/crop-image')
+      expect(hrefs).toContain('/rotate-image')
+      expect(hrefs).toContain('/watermark-image')
+    }
   })
 
   it('chain targets cover all 18 PDF-accepting tools and exclude non-PDF inputs', () => {
@@ -160,11 +179,28 @@ describe('tool catalog', () => {
     expect(names('docx')).toContain('Word to PDF')
     expect(names('resize')).toContain('Resize Image')
     expect(names('crop')).toContain('Crop Image')
+    expect(names('heic')).toContain('Convert Image')
+    expect(names('heic')).toContain('Images to PDF')
+    expect(names('avif')).toContain('Compress Image')
     expect(names('merge word')).toContain('Merge Word')
     // Tokenized AND semantics: token order does not matter, every token must match.
     expect(names('word merge')).toContain('Merge Word')
     expect(names('pdf word')).toContain('Word to PDF')
     expect(names('merge word')).not.toContain('Word to PDF')
+<    expect(names('extract images')).toContain('PDF to Images')
+    expect(names('extract embedded images')).toContain('PDF to Images')
+    expect(names('extract photos')).toContain('PDF to Images')
+    expect(names('pdf to webp')).toContain('PDF to Images')
+    expect(names('webp')).toContain('PDF to Images')
+    expect(names('extract')).toEqual(
+      expect.arrayContaining(['PDF to Images', 'Extract Text', 'Split PDF']),
+    )
+    // Custom Workflows and HTML to PDF natural keyword discovery
+    expect(SEARCHABLE_TOOLS).toHaveLength(TOOLS.length + 1)
+    expect(names('workflow')).toContain('Custom Workflows')
+    expect(names('pipeline')).toContain('Custom Workflows')
+    expect(names('url')).toContain('HTML to PDF')
+    expect(names('website')).toContain('HTML to PDF')
   })
 
   it('groups tools into Organize, Optimize, Convert, and Security sections without empty groups', () => {
@@ -301,5 +337,26 @@ describe('tool catalog', () => {
         files: [{ mimeType: 'application/zip', fileName: 'images.zip' }],
       }).all,
     ).toEqual([])
+
+    // Over the 30 MB aggregate cap, aggregate targets (merge, images-to-pdf, ...)
+    // drop out while per-file batch tools remain; at the cap they stay.
+    const pdfPair = [
+      { mimeType: 'application/pdf', fileName: 'part-1.pdf' },
+      { mimeType: 'application/pdf', fileName: 'part-2.pdf' },
+    ]
+    const overCapHrefs = getBatchChainableTools({
+      route: '/split',
+      files: pdfPair,
+      totalBytes: 31 * 1024 * 1024,
+    }).all.map((tool) => tool.href)
+    expect(overCapHrefs).not.toContain('/merge')
+    expect(overCapHrefs).toContain('/compress')
+
+    const atCapHrefs = getBatchChainableTools({
+      route: '/split',
+      files: pdfPair,
+      totalBytes: 30 * 1024 * 1024,
+    }).all.map((tool) => tool.href)
+    expect(atCapHrefs).toContain('/merge')
   })
 })

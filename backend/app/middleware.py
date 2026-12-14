@@ -845,6 +845,8 @@ class ApiConcurrencyMiddleware:
         return self.max_concurrent_light + self.max_queued_light
 
     def _effective_max_body_bytes(self, lane: ApiLane = LANE_HEAVY) -> int:
+        # Note: max_total_upload_mb=0 (local experiments only) returns 0 = unbounded
+        # staging in both lanes; production sets 30, bounding each staged body to 32 MiB.
         override = self.light_max_body_bytes if lane == LANE_LIGHT else self.heavy_max_body_bytes
         if override is not None:
             return override

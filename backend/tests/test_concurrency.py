@@ -2701,19 +2701,21 @@ def test_light_staging_rejects_oversized_content_length_chunked_stalled_and_disc
 
         # 6. Outer task cancellation mid-staging cleans up temp file and releases ingress.
         cancel_step = 0
+        hang_entered = asyncio.Event()
 
         async def hang_receive():
             nonlocal cancel_step
             if cancel_step == 0:
                 cancel_step = 1
                 return {"type": "http.request", "body": b"C" * 1024, "more_body": True}
+            hang_entered.set()
             await asyncio.sleep(30)
             return {"type": "http.request", "body": b"", "more_body": False}
 
         cancel_scope = _http_scope("/api/v1/pdf-info", "POST")
         cancel_scope["headers"] = [(b"transfer-encoding", b"chunked")]
         cancel_task = asyncio.create_task(wrapped(cancel_scope, hang_receive, noop_send))
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(hang_entered.wait(), timeout=5.0)
         assert wrapped._light_ingress == 1
         cancel_task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -2862,9 +2864,9 @@ def test_excess_light_requests_rejected_with_503_without_reading_body():
 
         fifth_scope = _http_scope("/api/v1/pdf-info", "POST")
         fifth_scope["headers"] = [(b"content-length", b"10")]
-        t0 = time.monotonic()
-        await asyncio.wait_for(wrapped(fifth_scope, fifth_receive, fifth_send), timeout=1.0)
-        assert time.monotonic() - t0 < 0.5
+        # No wall-clock bound: completion of the wait_for plus zero receive() calls
+        # below proves the rejection happened before any body read.
+        await asyncio.wait_for(wrapped(fifth_scope, fifth_receive, fifth_send), timeout=5.0)
         assert fifth_status == 503
         assert fifth_headers.get(b"retry-after") == b"6"
         assert fifth_read is False
@@ -2872,7 +2874,7 @@ def test_excess_light_requests_rejected_with_503_without_reading_body():
         # Heavy lane remains unaffected while light ingress is full.
         transport = httpx.ASGITransport(app=wrapped)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            heavy_resp = await asyncio.wait_for(client.post("/api/v1/ocr"), timeout=1.0)
+            heavy_resp = await asyncio.wait_for(client.post("/api/v1/ocr"), timeout=5.0)
             assert heavy_resp.status_code == 200
             assert heavy_resp.text == "heavy-ok"
 

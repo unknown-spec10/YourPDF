@@ -376,6 +376,39 @@ describe('usePdfDocument cache', () => {
     await flushMicrotasks()
     expect(destroyB).toHaveBeenCalledTimes(1)
   })
+
+  it('sets isEncrypted true when getDocument rejects with PasswordException', async () => {
+    const passwordErr = new Error('No password given')
+    passwordErr.name = 'PasswordException'
+    pdf.getDocument.mockReturnValueOnce({
+      promise: Promise.reject(passwordErr),
+      destroy: vi.fn(),
+    })
+
+    const { result } = renderHook(() => usePdfDocument('blob:encrypted-pdf'))
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false)
+      expect(result.current.isEncrypted).toBe(true)
+    })
+    expect(result.current.doc).toBeNull()
+    expect(result.current.error).toMatch(/password-protected/i)
+  })
+
+  it('keeps isEncrypted false on non-password parse errors', async () => {
+    pdf.getDocument.mockReturnValueOnce({
+      promise: Promise.reject(new Error('Invalid PDF structure')),
+      destroy: vi.fn(),
+    })
+
+    const { result } = renderHook(() => usePdfDocument('blob:malformed-pdf'))
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false)
+      expect(result.current.error).toBe('Invalid PDF structure')
+    })
+    expect(result.current.isEncrypted).toBe(false)
+  })
 })
 
 describe('usePdfPageCount and usePdfPageCounts', () => {

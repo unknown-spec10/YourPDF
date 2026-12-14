@@ -38,14 +38,16 @@ function asciiNumber(text: string): number {
 }
 
 /**
- * Parse a page spec against a known page count.
+ * Parse a page spec against a known page count, or validate syntax only when `total === null`.
  *
- * `total === undefined` means the count is still loading; the caller should treat that as
- * "unknown", not "invalid".
+ * - `total === undefined` means the count is still loading; the caller should treat that as
+ *   "unknown", not "invalid".
+ * - `total === null` means the document has no client-side page count (e.g. DOCX/PPTX or
+ *   multi-file batch mode); syntax is validated without upper-bound checks or array expansion.
  */
 export function parsePageSpec(
   spec: string,
-  total: number | undefined,
+  total: number | null | undefined,
   options?: PageSpecOptions,
 ): ParsedPageSpec {
   const allowDescending = options?.allowDescending ?? false
@@ -53,19 +55,21 @@ export function parsePageSpec(
     return { pages: [], valid: false, error: 'Loading page count…' }
   }
 
+  const syntaxOnly = total === null
   const trimmed = spec.trim()
   if (!trimmed) {
     return { pages: [], valid: false, error: 'Pages must not be empty.' }
   }
   if (trimmed.toLowerCase() === 'all') {
     return {
-      pages: Array.from({ length: total }, (_, index) => index + 1),
+      pages: syntaxOnly ? [] : Array.from({ length: total }, (_, index) => index + 1),
       valid: true,
       error: null,
     }
   }
 
   const pages: number[] = []
+  let hasPart = false
   for (const rawPart of trimmed.split(',')) {
     const part = rawPart.trim()
     if (!part) continue
@@ -84,7 +88,18 @@ export function parsePageSpec(
       }
 
       const start = startText === '' ? 1 : asciiNumber(startText)
-      const end = endText === '' ? total : asciiNumber(endText)
+      if (syntaxOnly && endText === '') {
+        if (!Number.isInteger(start)) {
+          return fail(`Could not parse range '${part}'. Use numbers like 1-3.`)
+        }
+        if (start < 1) {
+          return fail(`Page numbers in '${part}' must be >= 1.`)
+        }
+        hasPart = true
+        continue
+      }
+
+      const end = endText === '' ? (total as number) : asciiNumber(endText)
       if (!Number.isInteger(start) || !Number.isInteger(end)) {
         return fail(`Could not parse range '${part}'. Use numbers like 1-3.`)
       }
@@ -94,14 +109,17 @@ export function parsePageSpec(
       if (start > end && !allowDescending) {
         return fail(`Start page exceeds end page in '${part}'.`)
       }
-      if (start > total || end > total) {
-        return fail(`Range '${part}' is out of range (file has ${total} pages).`)
+      if (!syntaxOnly) {
+        if (start > total || end > total) {
+          return fail(`Range '${part}' is out of range (file has ${total} pages).`)
+        }
+        if (start <= end) {
+          for (let page = start; page <= end; page += 1) pages.push(page)
+        } else {
+          for (let page = start; page >= end; page -= 1) pages.push(page)
+        }
       }
-      if (start <= end) {
-        for (let page = start; page <= end; page += 1) pages.push(page)
-      } else {
-        for (let page = start; page >= end; page -= 1) pages.push(page)
-      }
+      hasPart = true
       continue
     }
 
@@ -112,13 +130,16 @@ export function parsePageSpec(
     if (page < 1) {
       return fail(`Page numbers must be >= 1 (got '${part}').`)
     }
-    if (page > total) {
-      return fail(`Page ${page} is out of range (file has ${total} pages).`)
+    if (!syntaxOnly) {
+      if (page > total) {
+        return fail(`Page ${page} is out of range (file has ${total} pages).`)
+      }
+      pages.push(page)
     }
-    pages.push(page)
+    hasPart = true
   }
 
-  if (pages.length === 0) return fail('No pages selected.')
+  if (!hasPart) return fail('No pages selected.')
   return { pages, valid: true, error: null }
 }
 

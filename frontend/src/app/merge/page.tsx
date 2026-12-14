@@ -99,16 +99,7 @@ export default function MergePage() {
   const [zoom, setZoom] = useState<ZoomTarget | null>(null)
   const blockCounter = useRef(0)
 
-  const {
-    isSubmitting,
-    isDone,
-    isError,
-    submitError,
-    submit,
-    reset,
-    downloadUrl,
-    fileName,
-  } = useFileJob<MergeArgs>(mergeSubmitter)
+  const job = useFileJob<MergeArgs>(mergeSubmitter)
 
   // Keep the "add block" selector pointed at a live file.
   useEffect(() => {
@@ -361,12 +352,12 @@ export default function MergePage() {
       const plan = blockDetails.map((d) => ({ file: d.fileIndex, pages: d.block.pages.trim() }))
       // The shell's error state renders whatever the server or the network failure was;
       // a second modal blaming "server connection" was both redundant and often wrong.
-      await submit({ files, plan: JSON.stringify(plan), addBookmarks })
+      await job.submit({ files, plan: JSON.stringify(plan), addBookmarks })
       return
     }
       // The shell's error state renders the real failure; a second modal blaming the
       // server connection was redundant and often wrong.
-      await submit({ files, addBookmarks })
+      await job.submit({ files, addBookmarks })
   }
 
   const handleReset = () => {
@@ -381,10 +372,10 @@ export default function MergePage() {
     setFocusedBlockInputId(null)
     setZoom(null)
     setFormError(null)
-    reset()
+    job.reset()
   }
 
-  const inProgress = isSubmitting || isDone || isError
+  const inProgress = job.isSubmitting || job.isDone || job.isError
 
   const modeToggle = (
     <SegmentedControl
@@ -441,8 +432,6 @@ export default function MergePage() {
     })
   }
 
-  const jobState = { isSubmitting, isDone, isError, submitError, downloadUrl, fileName }
-
   return (
     <>
       <ToolShell
@@ -455,12 +444,12 @@ export default function MergePage() {
         files={files}
         onFilesAccepted={handleFilesAccepted}
         onReset={handleReset}
-        onRetry={reset}
+        onRetry={job.reset}
         hasUnsavedChanges={hasEditedPlan || mode === 'custom' || addBookmarks}
         fileMeta={`${files.length} PDF${files.length === 1 ? '' : 's'} · ${
           mode === 'custom' ? `${formatPages(totalOutputPages)} planned` : 'whole files'
         }`}
-        job={jobState}
+        job={job}
         validationError={formError ?? planCapError}
         busyMessage="Merging PDF files..."
         doneTitle="Merge Completed!"
@@ -908,13 +897,13 @@ export default function MergePage() {
                   onClick={handleSubmit}
                   disabled={
                     files.length < 2 ||
-                    isSubmitting ||
+                    job.isSubmitting ||
                     planCapError !== null ||
                     (mode === 'custom' && (hasInvalidBlock || countsLoading || blocks.length === 0))
                   }
                   className="w-full h-11 sm:h-12 flex items-center justify-center rounded-xl bg-accent text-accent-foreground font-semibold hover:bg-accent-hover hover:scale-[1.01] active:scale-[0.99] motion-reduce:transform-none motion-reduce:scale-100 motion-reduce:transition-none disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 cursor-pointer"
                 >
-                  {isSubmitting
+                  {job.isSubmitting
                     ? 'Initializing...'
                     : mode === 'custom'
                       ? `Merge sequence (${formatPages(totalOutputPages)})`
@@ -930,11 +919,11 @@ export default function MergePage() {
         }
       />
 
-      {isDone && downloadUrl && (
+      {job.isDone && job.downloadUrl && (
         <PdfPreviewModal
           isOpen={isPreviewOpen}
           onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={downloadUrl ?? ''}
+          pdfUrl={job.downloadUrl}
           fileName={outputFileName('merged', files[0]?.name)}
         />
       )}

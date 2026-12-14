@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   push: vi.fn(),
+  usePathname: vi.fn(() => '/images-to-pdf'),
 }))
 
 vi.mock('pdfjs-dist', () => ({
@@ -18,7 +19,7 @@ vi.mock('pdfjs-dist', () => ({
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mocks.push }),
-  usePathname: () => '/images-to-pdf',
+  usePathname: () => mocks.usePathname(),
 }))
 
 vi.mock('@/lib/handoff', () => ({
@@ -57,7 +58,14 @@ import MergeDocxPage from '../merge-docx/page'
 import MergePptxPage from '../merge-pptx/page'
 import MergePage from '../merge/page'
 
-function binaryResponse(filename: string, contentType: string) {
+function binaryResponse(
+  filename: string,
+  contentType: string,
+  extraHeaders?: Record<string, string>,
+) {
+  const normalizedExtra = Object.fromEntries(
+    Object.entries(extraHeaders ?? {}).map(([k, v]) => [k.toLowerCase(), v]),
+  )
   return {
     ok: true,
     status: 200,
@@ -66,7 +74,7 @@ function binaryResponse(filename: string, contentType: string) {
         const lower = name.toLowerCase()
         if (lower === 'content-type') return contentType
         if (lower === 'content-disposition') return `attachment; filename="${filename}"`
-        return null
+        return normalizedExtra[lower] ?? null
       },
     },
     json: async () => ({}),
@@ -103,6 +111,7 @@ describe('Multi-file reorder controls and reset behavior', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     window.localStorage.clear()
+    mocks.usePathname.mockReturnValue('/images-to-pdf')
     mocks.takeFile.mockResolvedValue(null)
     mocks.fetchServerPdfPageCount.mockResolvedValue(null)
     mockDocPages(4)
@@ -382,6 +391,80 @@ describe('Multi-file reorder controls and reset behavior', () => {
     expect((formData as FormData).get('add_bookmarks')).toBe('true')
   })
 
+  it('renders ChainBar excluding /merge, X-Job-Notice banner, and Web Share after a successful /merge', async () => {
+    mocks.usePathname.mockReturnValue('/merge')
+    mockDocPages(2)
+    mocks.stashFile.mockResolvedValue(undefined)
+    mocks.submitJob.mockResolvedValue(
+      binaryResponse('merged_alpha.pdf', 'application/pdf', {
+        'X-Job-Notice': 'Some source bookmarks could not be preserved.',
+      }),
+    )
+
+    const originalCanShare = Object.getOwnPropertyDescriptor(navigator, 'canShare')
+    const originalShare = Object.getOwnPropertyDescriptor(navigator, 'share')
+    const shareMock = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'canShare', {
+      configurable: true,
+      value: vi.fn(() => true),
+    })
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: shareMock,
+    })
+
+    try {
+      render(<MergePage />)
+      dropFiles([
+        new File(['%PDF-1.4'], 'alpha.pdf', { type: 'application/pdf' }),
+        new File(['%PDF-1.4'], 'beta.pdf', { type: 'application/pdf' }),
+      ])
+
+      const mergeButton = await screen.findByRole('button', { name: 'Merge 2 PDFs' })
+      fireEvent.click(mergeButton)
+
+      expect(await screen.findByText('Merge Completed!')).toBeInTheDocument()
+      expect(
+        screen.getByText('Some source bookmarks could not be preserved.'),
+      ).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Share' })).toBeInTheDocument()
+
+      expect(screen.getByText('Continue with this file')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Compress' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Redact' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Protect' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Page Numbers' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Merge PDF/i })).not.toBeInTheDocument()
+
+      // Open "More tools" popover and confirm /merge is excluded there too
+      fireEvent.click(screen.getByRole('button', { name: /More tools \(/ }))
+      const moreDialog = screen.getByRole('dialog', { name: 'More PDF tools' })
+      expect(moreDialog).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Merge PDF' })).not.toBeInTheDocument()
+
+      // Chain to Compress and verify handoff + navigation
+      fireEvent.click(screen.getByRole('button', { name: 'Compress' }))
+      await waitFor(() => {
+        expect(mocks.stashFile).toHaveBeenCalledWith(
+          '/compress',
+          expect.objectContaining({ name: 'merged_alpha.pdf', type: 'application/pdf' }),
+        )
+        expect(mocks.push).toHaveBeenCalledWith('/compress')
+      })
+    } finally {
+      if (originalCanShare) {
+        Object.defineProperty(navigator, 'canShare', originalCanShare)
+      } else {
+        delete (navigator as Partial<Navigator>).canShare
+      }
+      if (originalShare) {
+        Object.defineProperty(navigator, 'share', originalShare)
+      } else {
+        delete (navigator as Partial<Navigator>).share
+      }
+    }
+  })
+
   it('validates single-file state, renders compact DocxPreview, submits reordered files, and resets on /merge-docx', async () => {
     const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
     mocks.submitJob.mockResolvedValue(binaryResponse('merged_two.docx', docxMime))
@@ -403,8 +486,14 @@ describe('Multi-file reorder controls and reset behavior', () => {
     expect(previewsSingle[0]).toHaveAttribute('data-variant', 'compact')
     expect(mocks.submitJob).not.toHaveBeenCalled()
 
-    // Add second file via Replace/Add input or dropping another file: remove then drop pair
+    // Dirty state guards tab close and opens ConfirmDialog on Remove all files
+    const docxUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(docxUnload)
+    expect(docxUnload.defaultPrevented).toBe(true)
+
     fireEvent.click(screen.getByRole('button', { name: 'Remove all files' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove all' }))
     await screen.findByRole('button', { name: /drop/i })
 
     dropFiles([first, second])
@@ -454,7 +543,13 @@ describe('Multi-file reorder controls and reset behavior', () => {
     expect(screen.queryByTestId('docx-preview')).not.toBeInTheDocument()
     expect(mocks.submitJob).not.toHaveBeenCalled()
 
+    const pptxUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(pptxUnload)
+    expect(pptxUnload.defaultPrevented).toBe(true)
+
     fireEvent.click(screen.getByRole('button', { name: 'Remove all files' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove all' }))
     await screen.findByRole('button', { name: /drop/i })
 
     dropFiles([deckA, deckB])

@@ -23,5 +23,3 @@ export function useObjectUrl(file: Blob | null | undefined): string | null {
 
   return url
 }
-
-export default useObjectUrl

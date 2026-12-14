@@ -2,7 +2,7 @@
 
 import { useId } from 'react'
 
-export interface FormFieldControlProps {
+interface FormFieldControlProps {
   id: string
   'aria-describedby'?: string
   'aria-invalid'?: true

@@ -1,7 +1,7 @@
 import type { Metadata } from 'next'
 import { TOOL_COUNT, TOOLS } from '@/lib/tools'
 
-export interface RouteMetaEntry {
+interface RouteMetaEntry {
   title: string
   description: string
 }

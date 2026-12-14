@@ -7,7 +7,7 @@ export interface UseDragReorderOptions {
   canDragStart?: (index: number, event: DragEvent<HTMLElement>) => boolean
 }
 
-export interface DragReorderItemProps {
+interface DragReorderItemProps {
   draggable: boolean
   onDragStart: (event: DragEvent<HTMLElement>) => void
   onDragOver: (event: DragEvent<HTMLElement>) => void
@@ -96,5 +96,3 @@ export function useDragReorder(
     getItemProps,
   }
 }
-
-export default useDragReorder

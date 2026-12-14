@@ -17,6 +17,7 @@ export interface PdfDocumentState {
   doc: PDFDocumentProxy | null
   pageCount: number
   error: string | null
+  isEncrypted: boolean
   loading: boolean
 }
 
@@ -179,6 +180,7 @@ export function usePdfDocument(
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
   const [pageCount, setPageCount] = useState(0)
   const [error, setError] = useState<string | null>(null)
+  const [isEncrypted, setIsEncrypted] = useState(false)
   const [loading, setLoading] = useState(false)
   const loadedCallback = useRef(onDocumentLoaded)
 
@@ -191,6 +193,7 @@ export function usePdfDocument(
       setDoc(null)
       setPageCount(0)
       setError(null)
+      setIsEncrypted(false)
       setLoading(false)
       return
     }
@@ -202,11 +205,13 @@ export function usePdfDocument(
       setDoc(entry.doc)
       setPageCount(entry.doc.numPages)
       setError(null)
+      setIsEncrypted(false)
       setLoading(false)
       loadedCallback.current?.(entry.doc.numPages)
     } else {
       setLoading(true)
       setError(null)
+      setIsEncrypted(false)
       setDoc(null)
       setPageCount(0)
 
@@ -215,12 +220,20 @@ export function usePdfDocument(
           if (cancelled) return
           setDoc(loaded)
           setPageCount(loaded.numPages)
+          setIsEncrypted(false)
           loadedCallback.current?.(loaded.numPages)
           setLoading(false)
         },
         (reason) => {
           if (cancelled) return
-          setError((reason as Error)?.message || 'Could not open this PDF.')
+          const err = reason as { name?: string; message?: string }
+          const encrypted = err?.name === 'PasswordException'
+          setIsEncrypted(encrypted)
+          setError(
+            encrypted
+              ? 'This PDF is password-protected. Unlock it first before continuing.'
+              : err?.message || 'Could not open this PDF.',
+          )
           setLoading(false)
         },
       )
@@ -232,7 +245,7 @@ export function usePdfDocument(
     }
   }, [source])
 
-  return { doc, pageCount, error, loading }
+  return { doc, pageCount, error, isEncrypted, loading }
 }
 
 export interface PdfPageCountState {

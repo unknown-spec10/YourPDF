@@ -1,12 +1,12 @@
 'use client'
 
 import { useState, useRef } from 'react'
-import { Crop as CropIcon } from 'lucide-react'
+import { Crop as CropIcon, Image as ImageIcon } from 'lucide-react'
 import ReactCrop, { type Crop } from 'react-image-crop'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { useImagePreview } from '@/hooks/useImagePreview'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
@@ -133,7 +133,13 @@ const cropImageSubmitter = ({ file, x, y, width, height }: CropImageArgs) =>
 
 export default function CropImagePage() {
   const [file, setFile] = useState<File | null>(null)
-  const imgSrc = useObjectUrl(file)
+  const {
+    src: imgSrc,
+    isFallbackUnavailable,
+    originalDimensions,
+    formatLabel,
+    handleImageError,
+  } = useImagePreview(file)
   const [crop, setCrop] = useState<Crop>({
     unit: '%',
     x: 10,
@@ -161,7 +167,7 @@ export default function CropImagePage() {
 
   const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
     const { naturalWidth, naturalHeight } = e.currentTarget
-    const dims = { width: naturalWidth, height: naturalHeight }
+    const dims = originalDimensions ?? { width: naturalWidth, height: naturalHeight }
     setNaturalDimensions(dims)
     imgRef.current = e.currentTarget
     setActivePreset('center80')
@@ -297,7 +303,7 @@ export default function CropImagePage() {
       accept={IMAGE_ACCEPT}
       dropzoneText="Drop your image here to crop"
       dropzoneHint="Adjust the crop area with the preview handles, pixel fields, or presets. The crop is applied at original resolution."
-      replaceAccept=".jpg,.jpeg,.png,.webp"
+      replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif"
       file={file}
       onFileAccepted={handleFileAccepted}
       onReset={handleReset}
@@ -448,10 +454,19 @@ export default function CropImagePage() {
                 <img
                   src={imgSrc}
                   onLoad={handleImageLoad}
+                  onError={handleImageError}
                   alt="Source image to crop"
                   className="max-h-[48vh] lg:max-h-[62vh] object-contain select-none"
                 />
               </ReactCrop>
+            ) : isFallbackUnavailable ? (
+              <div className="flex flex-col items-center self-center text-center text-xs text-muted p-6 gap-1.5">
+                <ImageIcon className="h-7 w-7 text-muted/50" aria-hidden="true" />
+                <span className="font-mono text-[11px] uppercase tracking-wide text-foreground">
+                  {formatLabel}
+                </span>
+                <span>Preview unavailable in this browser.</span>
+              </div>
             ) : (
               <div className="flex flex-col items-center self-center text-xs text-muted p-6">
                 <span>Loading preview…</span>

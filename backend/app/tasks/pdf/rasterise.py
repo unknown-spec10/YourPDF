@@ -321,6 +321,14 @@ _IMG2PDF_READ_ERRORS = (
     EOFError,
     zlib.error,
 )
+_IMAGE_DECODE_ERRORS = (
+    Image.UnidentifiedImageError,
+    Image.DecompressionBombError,
+    OSError,
+    SyntaxError,
+    EOFError,
+    zlib.error,
+)
 
 
 def _has_valid_passthrough_trailer(path: str, img_format: str) -> bool:
@@ -366,6 +374,11 @@ def _prepare_image_for_img2pdf(path: str, tmp_dir: str) -> tuple[str, bool]:
                 raise InvalidRequest(
                     f"Image dimensions must be at most {MAX_IMAGE_DIMENSION} pixels on each side."
                 )
+
+            # Decode the primary frame up front (the upload gate is header-only):
+            # truncated/corrupt payloads fail here as 400, including on the
+            # direct-embed passthrough path below, where img2pdf never decodes.
+            img.load()
 
             is_animated = getattr(img, "is_animated", False)
             has_transparency = img.mode in _ALPHA_MODES or "transparency" in img.info
@@ -419,10 +432,14 @@ def _prepare_image_for_img2pdf(path: str, tmp_dir: str) -> tuple[str, bool]:
     except DomainError:
         raise
     except Exception as exc:
-        if norm_path is None or not os.path.exists(norm_path):
+        # Decode failures are the upload's fault (400) wherever they surface —
+        # including lazily during convert/save after a partial normalized file
+        # exists. Anything else is a server error and propagates unchanged.
+        if isinstance(exc, _IMAGE_DECODE_ERRORS):
+            if norm_path is not None:
+                cleanup_paths(norm_path)
             raise InvalidRequest(_UNREADABLE_IMAGE_DETAIL) from exc
-        cleanup_paths(norm_path)
-        raise exc
+        raise
 
 
 def images_to_pdf_task(
@@ -473,9 +490,9 @@ def images_to_pdf_task(
                     outputstream=out_fh,
                 )
             except _IMG2PDF_READ_ERRORS as exc:
-                if out_fh.tell() == 0:
-                    raise InvalidRequest(_UNREADABLE_IMAGE_DETAIL) from exc
-                raise
+                # Multi-file archives fail on the first unreadable page, wherever the
+                # output stream position is — still the upload's fault, so 400 always.
+                raise InvalidRequest(_UNREADABLE_IMAGE_DETAIL) from exc
 
         download_name = output_name("compiled", original_filename, extension=".pdf")
         keep_output = True

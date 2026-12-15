@@ -315,6 +315,23 @@ def test_pdf_sign_legacy_and_placements_return_400_and_clean_tmp_on_bad_upload(
     assert _tmp_entries() - before_multi == set()
 
 
+def test_compress_target_size_passthrough_rejects_truncated_image(client) -> None:
+    """target_kb already-met returns the original bytes — but only after a decode check.
+
+    The truncated payload passes the header-only gate and is under the target size,
+    so without the pre-passthrough decode it would be returned untouched as 200.
+    """
+    payload = _make_truncated_image("JPEG")
+    before = _tmp_entries()
+    resp = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("photo.jpg", payload, "image/jpeg")},
+        data={"target_kb": "1000"},
+    )
+    assert resp.status_code == 400, resp.text
+    assert _tmp_entries() - before == set()
+
+
 def test_images_to_pdf_maps_img2pdf_read_error_to_400(client) -> None:
     """If a corrupt image passes trailer checks and fails inside img2pdf.convert, answer 400."""
     import img2pdf

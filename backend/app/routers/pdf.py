@@ -35,6 +35,7 @@ from app.tasks import (
     docx_to_pdf_task,
     extract_pdf_images_task,
     extract_text_task,
+    flatten_pdf_task,
     html_to_pdf_task,
     images_to_pdf_task,
     markdown_to_pdf_task,
@@ -96,6 +97,28 @@ def _artifact_sig_headers(artifact: object) -> dict[str, str]:
     if isinstance(metadata, dict):
         return signature_headers_for(bool(metadata.get("signatures_invalidated")))
     return {}
+
+
+@router.post("/flatten")
+def flatten_pdf(
+    file: UploadFile = File(...),
+    flatten_forms: bool = Form(True),
+    flatten_annotations: bool = Form(True),
+):
+    if not flatten_forms and not flatten_annotations:
+        raise InvalidRequest("Select at least one option to flatten (form fields or annotations).")
+
+    validate_pdf_upload(file)
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = flatten_pdf_task(
+        relative_path,
+        flatten_forms=flatten_forms,
+        flatten_annotations=flatten_annotations,
+        original_filename=file.filename,
+    )
+    headers = signature_headers_for(result.signatures_invalidated)
+    return file_response(result.output, result.download_name, headers=headers)
 
 
 @router.post("/redact/detect-pii")

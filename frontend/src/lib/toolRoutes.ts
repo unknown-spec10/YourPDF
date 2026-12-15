@@ -20,6 +20,7 @@ export const KNOWN_TOOL_ROUTES = [
   '/pdf-to-docx',
   '/redact',
   '/protect',
+  '/flatten',
   '/unlock',
   '/rotate',
   '/organize',

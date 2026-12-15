@@ -238,20 +238,32 @@ def _solid_animated_gif_bytes(width: int, height: int, n_frames: int) -> bytes:
     return buf.getvalue()
 
 
-def test_animated_gif_over_frame_budget_uses_streamed_fallback(client):
-    # 17 frames x 2000x2000 = 68 MP summed > 64 MP gate budget: extraction must be
-    # refused (no full materialization) while the streamed encode still succeeds.
+def test_animated_gif_over_total_pixel_budget_rejected_at_gate(client):
+    # 17 frames x 2000x2000 = 68 MP summed > 64 MP animated pixel budget: rejected at the
+    # upload gate with HTTP 400 before any multi-frame encoding runs.
     original = _solid_animated_gif_bytes(2000, 2000, n_frames=17)
     response = client.post(
         "/api/v1/image/compress",
         files={"file": ("big-anim.gif", original, "image/gif")},
         data={"quality": "40"},
     )
-    assert response.status_code == 200, response.text
-    assert response.headers["content-type"] == "image/gif"
-    assert len(response.content) <= len(original)
-    with Image.open(io.BytesIO(response.content)) as out:
-        assert getattr(out, "n_frames", 1) == 17
+    assert response.status_code == 400
+    assert "total pixels" in response.json()["detail"].lower()
+
+
+def test_encode_gif_bytes_uses_streamed_fallback_when_extraction_budget_exceeded(
+    tmp_path, monkeypatch
+):
+    from app.tasks import image_tasks
+
+    src = tmp_path / "anim.gif"
+    src.write_bytes(_solid_animated_gif_bytes(200, 150, n_frames=4))
+    monkeypatch.setattr(image_tasks, "MAX_GATE_DECODE_PIXELS", 100_000)
+    with Image.open(src) as img:
+        encoded = image_tasks._encode_gif_bytes(img, 128)
+    with Image.open(io.BytesIO(encoded)) as out:
+        assert out.format == "GIF"
+        assert getattr(out, "n_frames", 1) == 4
 
 
 def test_extract_gif_frames_raises_over_lowered_pixel_budget(tmp_path, monkeypatch):

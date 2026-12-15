@@ -56,6 +56,71 @@ MAX_COMPRESS_IMAGE_DIMENSION = 12_000
 # because decoding a 12 000 px image twice peaks at ~830 MB in the request process.
 MAX_GATE_DECODE_PIXELS = MAX_IMAGE_DIMENSION * MAX_IMAGE_DIMENSION
 
+# Animated images (WebP, GIF, APNG, etc.) can pack hundreds of megapixels across frames in a
+# tiny compressed upload. Bound frame count, per-frame dimensions (at MAX_IMAGE_DIMENSION
+# because animated images are not downscaled), and cumulative decoded pixels across all frames
+# so in-process light-lane encoding stays bounded.
+MAX_ANIMATED_FRAMES = 100
+MAX_ANIMATED_TOTAL_PIXELS = MAX_GATE_DECODE_PIXELS
+
+_HEIF_AVIF_EXTS = frozenset({".heic", ".heif", ".avif"})
+_HEIF_AVIF_FORMATS = frozenset({"HEIF", "AVIF"})
+
+
+def _is_heif_avif(image: Any, ext: str = "") -> bool:
+    """Return True when ``image`` is a HEIF/AVIF container (which only decodes frame 0)."""
+    fmt = getattr(image, "format", None)
+    if isinstance(fmt, str) and fmt.strip():
+        return fmt.strip().upper() in _HEIF_AVIF_FORMATS
+    return ext.lower() in _HEIF_AVIF_EXTS
+
+
+def _safe_frame_count(image: Any) -> int:
+    """Read ``n_frames`` defensively, falling back to 1 for missing or malformed values."""
+    raw = getattr(image, "n_frames", 1)
+    if isinstance(raw, bool) or raw is None:
+        return 1
+    try:
+        if isinstance(raw, float) and not math.isfinite(raw):
+            return 1
+        count = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return 1
+    return count if count >= 1 else 1
+
+
+def validate_animated_image_budget(
+    image: Any,
+    *,
+    ext: str = "",
+    max_dimension: int = MAX_IMAGE_DIMENSION,
+    max_frames: int = MAX_ANIMATED_FRAMES,
+    max_total_pixels: int = MAX_ANIMATED_TOTAL_PIXELS,
+) -> None:
+    """Reject non-HEIF/AVIF animated images that exceed frame, dimension, or total-pixel caps."""
+    if _is_heif_avif(image, ext):
+        return
+    n_frames = _safe_frame_count(image)
+    is_animated = n_frames > 1 or bool(getattr(image, "is_animated", False))
+    if not is_animated:
+        return
+    width, height = image.size
+    if width > max_dimension or height > max_dimension:
+        raise InvalidRequest(
+            f"Animated image dimensions must be at most {max_dimension} pixels on each side."
+        )
+    if max_frames > 0 and n_frames > max_frames:
+        raise InvalidRequest(
+            f"Animated image has {n_frames} frames, but the limit is {max_frames} frames."
+        )
+    total_pixels = max(0, int(width)) * max(0, int(height)) * n_frames
+    if max_total_pixels > 0 and total_pixels > max_total_pixels:
+        raise InvalidRequest(
+            f"Animated image total pixels ({total_pixels:,} across {n_frames} frames) exceeds "
+            f"the limit of {max_total_pixels:,} pixels."
+        )
+
+
 # Scan cleanup used by OCR. A4/Letter at 300 DPI is ~8.7 MP and Legal is ~10.7 MP, so 16 MP
 # leaves room for common page sizes without allowing the 64 MP an 8000x8000 source could create.
 MAX_ENHANCE_PIXELS = 16_000_000

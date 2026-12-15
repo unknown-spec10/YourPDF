@@ -14,7 +14,11 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from app.errors import DomainError, InvalidRequest
 from app.image_formats import register_image_formats
-from app.limits import MAX_GATE_DECODE_PIXELS, MAX_IMAGE_DIMENSION
+from app.limits import (
+    MAX_GATE_DECODE_PIXELS,
+    MAX_IMAGE_DIMENSION,
+    validate_animated_image_budget,
+)
 from app.notices import (
     IMAGE_ALREADY_OPTIMIZED,
     IMAGE_ALREADY_SMALLER,
@@ -366,6 +370,7 @@ def compress_image_task(
 
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
+            validate_animated_image_budget(img, ext=ext)
             if ext in [".jpg", ".jpeg"] and img.mode == "RGB":
                 # Decode oversized phone photos at a reduced DCT scale instead of allocating the
                 # full raster. No-op for images already inside the working size.
@@ -554,6 +559,8 @@ def compress_image_task(
             original_size=original_size,
             output_size=compressed_size,
         )
+    except DomainError:
+        raise
     except Exception as e:
         logger.error(f"Image compression failed: {e}")
         # The gate skips its full decode above MAX_GATE_DECODE_PIXELS, so a truncated or

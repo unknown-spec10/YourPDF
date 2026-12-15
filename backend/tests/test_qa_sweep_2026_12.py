@@ -635,6 +635,116 @@ def test_animated_webp_compression_keeps_every_frame(client: TestClient):
         assert getattr(out, "n_frames", 1) >= 3
 
 
+def _animated_webp_bytes(width: int, height: int, n_frames: int) -> bytes:
+    frames = [
+        Image.new("RGB", (width, height), color=((i * 11) % 256, (i * 23) % 256, (i * 37) % 256))
+        for i in range(n_frames)
+    ]
+    buf = io.BytesIO()
+    frames[0].save(
+        buf,
+        format="WEBP",
+        save_all=True,
+        append_images=frames[1:],
+        duration=50,
+        loop=0,
+    )
+    return buf.getvalue()
+
+
+def test_animated_webp_exceeding_frame_budget_is_400(client: TestClient):
+    from app.limits import MAX_ANIMATED_FRAMES
+
+    payload = _animated_webp_bytes(16, 16, MAX_ANIMATED_FRAMES + 1)
+    response = client.post(
+        "/api/v1/image/compress",
+        files=_file("many_frames.webp", payload, "image/webp"),
+        data={"quality": "75"},
+    )
+    assert response.status_code == 400
+    assert str(MAX_ANIMATED_FRAMES) in response.json()["detail"]
+
+
+def test_animated_webp_exceeding_total_pixel_budget_is_400(client: TestClient):
+    from app.limits import MAX_ANIMATED_TOTAL_PIXELS
+
+    # 20 frames x 2000x2000 = 80,000,000 pixels > 64,000,000 (each axis <= MAX_IMAGE_DIMENSION).
+    payload = _animated_webp_bytes(2000, 2000, 20)
+    assert 2000 * 2000 * 20 > MAX_ANIMATED_TOTAL_PIXELS
+    response = client.post(
+        "/api/v1/image/compress",
+        files=_file("huge_pixels.webp", payload, "image/webp"),
+        data={"quality": "75"},
+    )
+    assert response.status_code == 400
+    assert "total pixels" in response.json()["detail"].lower()
+
+
+def test_animated_webp_exceeding_max_image_dimension_is_400(client: TestClient):
+    from app.limits import MAX_IMAGE_DIMENSION
+
+    # 2 frames x 8100x1000 = 16.2 MP (under total pixel & frame caps, and under
+    # MAX_COMPRESS_IMAGE_DIMENSION, but over MAX_IMAGE_DIMENSION on width).
+    payload = _animated_webp_bytes(MAX_IMAGE_DIMENSION + 100, 1000, 2)
+    response = client.post(
+        "/api/v1/image/compress",
+        files=_file("wide_anim.webp", payload, "image/webp"),
+        data={"quality": "75"},
+    )
+    assert response.status_code == 400
+    assert str(MAX_IMAGE_DIMENSION) in response.json()["detail"]
+
+
+def test_animated_webp_20_frame_8100x1000_rejected_fast(client: TestClient):
+    # Verification scenario: 20 frames x 8100x1000 = 162,000,000 total pixels.
+    payload = _animated_webp_bytes(8100, 1000, 20)
+    response = client.post(
+        "/api/v1/image/compress",
+        files=_file("bomb.webp", payload, "image/webp"),
+        data={"quality": "75"},
+    )
+    assert response.status_code == 400
+
+
+def test_compress_image_task_enforces_animated_budget_defense_in_depth(tmp_path):
+    from app.errors import InvalidRequest
+    from app.tasks.image_tasks import compress_image_task
+
+    src = tmp_path / "bomb.webp"
+    src.write_bytes(_animated_webp_bytes(2000, 2000, 20))
+    with pytest.raises(InvalidRequest, match="total pixels"):
+        compress_image_task(str(src), quality=75, original_filename="bomb.webp")
+
+
+def test_animated_budget_excludes_heif_and_handles_malformed_n_frames():
+    from app.limits import validate_animated_image_budget
+
+    class _FakeImage:
+        def __init__(self, size, n_frames=1, is_animated=False, fmt=None):
+            self.size = size
+            self.n_frames = n_frames
+            self.is_animated = is_animated
+            self.format = fmt
+
+    # Multi-frame HEIF/AVIF (Live Photo) is excluded because only frame 0 is decoded.
+    validate_animated_image_budget(
+        _FakeImage((4000, 3000), n_frames=200, is_animated=True, fmt="HEIF"), ext=".heic"
+    )
+    validate_animated_image_budget(
+        _FakeImage((4000, 3000), n_frames=200, is_animated=True, fmt="AVIF"), ext=".avif"
+    )
+    # Single-frame oversized photo (<= 12,000 px) is not rejected by the animated budget.
+    validate_animated_image_budget(
+        _FakeImage((12000, 8000), n_frames=1, is_animated=False, fmt="JPEG"), ext=".jpg"
+    )
+    # Missing or malformed n_frames safely falls back to 1.
+    for bad_frames in (None, 0, -5, "bad", True, float("nan")):
+        validate_animated_image_budget(
+            _FakeImage((100, 100), n_frames=bad_frames, is_animated=False, fmt="WEBP"),
+            ext=".webp",
+        )
+
+
 def _drive_middleware(middleware_cls, path):
     from starlette.applications import Starlette
     from starlette.responses import PlainTextResponse

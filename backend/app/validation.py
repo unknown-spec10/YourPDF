@@ -20,6 +20,8 @@ from PIL import Image
 from app.errors import InvalidRequest
 from app.image_formats import register_image_formats
 from app.limits import (
+    MAX_ANIMATED_FRAMES,
+    MAX_ANIMATED_TOTAL_PIXELS,
     MAX_COMPRESS_IMAGE_DIMENSION,
     MAX_GATE_DECODE_PIXELS,
     MAX_IMAGE_DIMENSION,
@@ -27,6 +29,7 @@ from app.limits import (
     MAX_OFFICE_PART_MB,
     MAX_OFFICE_TOTAL_MB,
     UploadTooLarge,
+    validate_animated_image_budget,
     validate_file_size,
     validate_total_size,
 )
@@ -34,6 +37,8 @@ from app.svg_security import validate_svg_security
 from app.svg_size import svg_intrinsic_size
 
 __all__ = [
+    "MAX_ANIMATED_FRAMES",
+    "MAX_ANIMATED_TOTAL_PIXELS",
     "MAX_COMPRESS_IMAGE_DIMENSION",
     "MAX_IMAGE_DIMENSION",
     "validate_extension",
@@ -220,6 +225,11 @@ def validate_image_content(
                 raise InvalidRequest(
                     f"Image must be at most {max_pixels // 1_000_000} megapixels for this operation."
                 )
+            validate_animated_image_budget(
+                image,
+                ext=os.path.splitext(name)[1],
+                max_dimension=min(max_dimension, MAX_IMAGE_DIMENSION),
+            )
             if width * height <= MAX_GATE_DECODE_PIXELS:
                 image.load()
             # Above the budget the header is the proof: the task is the one full decode and

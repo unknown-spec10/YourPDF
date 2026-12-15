@@ -373,3 +373,199 @@ def test_convert_image_task_defense_in_depth_rejects_external_svg_href(tmp_path,
     )
     with pytest.raises(InvalidRequest):
         convert_image_task(str(svg_path), target_format)
+
+
+# --- Alpha matte compositing, quality control, GIF, and ICO output ---------------------
+
+
+def _transparent_png_bytes(mode: str = "RGBA", size: tuple[int, int] = (64, 64)) -> bytes:
+    """Create a PNG with transparent top-left and opaque blue bottom-right."""
+    buf = io.BytesIO()
+    if mode == "RGBA":
+        img = Image.new("RGBA", size, (0, 0, 0, 0))
+        for x in range(size[0] // 2, size[0]):
+            for y in range(size[1] // 2, size[1]):
+                img.putpixel((x, y), (0, 0, 255, 255))
+        img.save(buf, "PNG")
+    elif mode == "LA":
+        img = Image.new("LA", size, (0, 0))
+        for x in range(size[0] // 2, size[0]):
+            for y in range(size[1] // 2, size[1]):
+                img.putpixel((x, y), (128, 255))
+        img.save(buf, "PNG")
+    elif mode == "P":
+        # Palette index 0 is transparent, index 1 is opaque blue
+        img = Image.new("P", size, 0)
+        palette = [0, 0, 0, 0, 0, 255] + [0] * (768 - 6)
+        img.putpalette(palette)
+        for x in range(size[0] // 2, size[0]):
+            for y in range(size[1] // 2, size[1]):
+                img.putpixel((x, y), 1)
+        img.save(buf, "PNG", transparency=0)
+    else:
+        raise ValueError(f"Unsupported test mode: {mode}")
+    return buf.getvalue()
+
+
+def _transparent_svg_bytes(width: int = 40, height: int = 40) -> bytes:
+    # Transparent background with an opaque blue square in the bottom-right quadrant.
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">'
+        f'<rect x="{width // 2}" y="{height // 2}" width="{width // 2}" height="{height // 2}" fill="#0000ff"/>'
+        "</svg>"
+    ).encode("utf-8")
+
+
+@pytest.mark.parametrize("target_format", ["jpg", "bmp"])
+@pytest.mark.parametrize("mode", ["RGBA", "LA", "P"])
+def test_transparent_raster_to_opaque_formats_defaults_to_white_matte(client, target_format, mode):
+    png_bytes = _transparent_png_bytes(mode=mode)
+    r = client.post(
+        "/api/v1/image/convert",
+        files={"file": (f"alpha_{mode.lower()}.png", png_bytes, "image/png")},
+        data={"target_format": target_format},
+    )
+    assert r.status_code == 200, r.text
+    out = Image.open(io.BytesIO(r.content)).convert("RGB")
+    r_px, g_px, b_px = out.getpixel((2, 2))
+    # Default matte is white (allow small JPEG compression tolerance).
+    assert r_px >= 245 and g_px >= 245 and b_px >= 245, (target_format, mode, (r_px, g_px, b_px))
+
+
+@pytest.mark.parametrize("target_format", ["jpg", "bmp"])
+@pytest.mark.parametrize("bg_hex", ["#00ff00", "#0f0"])
+def test_transparent_raster_custom_matte_color(client, target_format, bg_hex):
+    png_bytes = _transparent_png_bytes(mode="RGBA")
+    r = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("logo.png", png_bytes, "image/png")},
+        data={"target_format": target_format, "background_color": bg_hex},
+    )
+    assert r.status_code == 200, r.text
+    out = Image.open(io.BytesIO(r.content)).convert("RGB")
+    r_px, g_px, b_px = out.getpixel((2, 2))
+    assert r_px <= 20 and g_px >= 235 and b_px <= 20, (target_format, bg_hex, (r_px, g_px, b_px))
+
+
+@pytest.mark.parametrize("target_format", ["jpg", "bmp"])
+def test_transparent_svg_matte_default_and_custom(client, target_format):
+    svg = _transparent_svg_bytes()
+    r_default = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("icon.svg", svg, "image/svg+xml")},
+        data={"target_format": target_format},
+    )
+    assert r_default.status_code == 200, r_default.text
+    px_default = Image.open(io.BytesIO(r_default.content)).convert("RGB").getpixel((4, 4))
+    assert all(c >= 245 for c in px_default), (target_format, px_default)
+
+    r_custom = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("icon.svg", svg, "image/svg+xml")},
+        data={"target_format": target_format, "background_color": "#ff0000"},
+    )
+    assert r_custom.status_code == 200, r_custom.text
+    r_px, g_px, b_px = Image.open(io.BytesIO(r_custom.content)).convert("RGB").getpixel((4, 4))
+    assert r_px >= 235 and g_px <= 20 and b_px <= 20, (target_format, (r_px, g_px, b_px))
+
+
+def test_invalid_background_color_returns_400(client):
+    r = client.post(
+        "/api/v1/image/convert",
+        files=_png_file(),
+        data={"target_format": "jpg", "background_color": "not-a-hex"},
+    )
+    assert r.status_code == 400
+
+
+@pytest.mark.parametrize("bad_quality", ["0", "101", "-5"])
+def test_quality_out_of_bounds_returns_400(client, bad_quality):
+    r = client.post(
+        "/api/v1/image/convert",
+        files=_png_file(),
+        data={"target_format": "jpg", "quality": bad_quality},
+    )
+    assert r.status_code == 400
+
+
+@pytest.mark.parametrize("target_format", ["jpg", "webp", "avif"])
+def test_quality_parameter_accepted_for_lossy_formats(client, target_format):
+    # Gradient image so quality difference actually affects encoded byte size.
+    img = Image.new("RGB", (128, 128))
+    for x in range(128):
+        for y in range(128):
+            img.putpixel((x, y), ((x * 2) % 256, (y * 2) % 256, (x + y) % 256))
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    raw_png = buf.getvalue()
+
+    r_low = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("grad.png", raw_png, "image/png")},
+        data={"target_format": target_format, "quality": "20"},
+    )
+    r_high = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("grad.png", raw_png, "image/png")},
+        data={"target_format": target_format, "quality": "95"},
+    )
+    assert r_low.status_code == 200, r_low.text
+    assert r_high.status_code == 200, r_high.text
+    assert len(r_low.content) < len(r_high.content)
+
+
+def test_gif_output_static_and_animated(client):
+    r_static = client.post(
+        "/api/v1/image/convert",
+        files=_png_file("photo.png", 32, 32),
+        data={"target_format": "gif"},
+    )
+    assert r_static.status_code == 200, r_static.text
+    assert r_static.headers["content-type"] == "image/gif"
+    out_static = Image.open(io.BytesIO(r_static.content))
+    assert out_static.format == "GIF"
+    assert out_static.size == (32, 32)
+
+    # Animated GIF input preserves multiple frames.
+    f1 = Image.new("RGB", (20, 20), (255, 0, 0))
+    f2 = Image.new("RGB", (20, 20), (0, 255, 0))
+    gif_buf = io.BytesIO()
+    f1.save(gif_buf, format="GIF", save_all=True, append_images=[f2], duration=100, loop=0)
+    r_anim = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("anim.gif", gif_buf.getvalue(), "image/gif")},
+        data={"target_format": "gif"},
+    )
+    assert r_anim.status_code == 200, r_anim.text
+    assert r_anim.headers["content-type"] == "image/gif"
+    out_anim = Image.open(io.BytesIO(r_anim.content))
+    assert getattr(out_anim, "n_frames", 1) == 2
+
+
+def test_ico_output_small_and_oversized_clamped(client):
+    r_small = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("icon.png", _transparent_png_bytes(size=(64, 48)), "image/png")},
+        data={"target_format": "ico"},
+    )
+    assert r_small.status_code == 200, r_small.text
+    assert r_small.headers["content-type"] == "image/x-icon"
+    out_small = Image.open(io.BytesIO(r_small.content))
+    assert out_small.format == "ICO"
+    assert out_small.size == (64, 48)
+
+    # Oversized input (>256 px) must be clamped to <=256 px without Pillow error.
+    big = Image.new("RGBA", (512, 256), (10, 20, 30, 255))
+    big_buf = io.BytesIO()
+    big.save(big_buf, "PNG")
+    r_big = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("big.png", big_buf.getvalue(), "image/png")},
+        data={"target_format": "ico"},
+    )
+    assert r_big.status_code == 200, r_big.text
+    assert r_big.headers["content-type"] == "image/x-icon"
+    out_big = Image.open(io.BytesIO(r_big.content))
+    assert out_big.format == "ICO"
+    assert max(out_big.size) <= 256
+    assert out_big.size == (256, 128)

@@ -262,6 +262,41 @@ describe('ImageSourcePreview', () => {
     expect(onDimensionsLoad).toHaveBeenCalledWith({ width: 4032, height: 3024 })
   })
 
+  it('shows the unavailable card when the server-preview image itself fails to load', async () => {
+    let urlCounter = 0
+    URL.createObjectURL = vi.fn(() => `blob:mock-${++urlCounter}`)
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'X-Original-Width': '4032',
+        'X-Original-Height': '3024',
+      }),
+      blob: async () => new Blob(['jpeg-bytes'], { type: 'image/jpeg' }),
+    } as unknown as Response)
+
+    const heicFile = new File([new Uint8Array([0, 0, 0, 24])], 'IMG_2048.heic', {
+      type: 'image/heic',
+    })
+
+    render(<ImageSourcePreview file={heicFile} />)
+
+    const initialImg = await screen.findByAltText('Source image preview')
+    fireEvent.error(initialImg)
+
+    const fallbackImg = await screen.findByAltText('Source image preview')
+    await waitFor(() => {
+      expect(fallbackImg.getAttribute('src')).toBe('blob:mock-2')
+    })
+
+    // The server-rendered preview itself is undecodable -> unavailable state.
+    fireEvent.error(fallbackImg)
+
+    expect(await screen.findByTestId('image-preview-fallback')).toBeInTheDocument()
+    expect(screen.queryByRole('img')).toBeNull()
+  })
+
   it('shows a non-broken fallback notice when server preview also fails and recovers on Retry preview', async () => {
     let urlCounter = 0
     URL.createObjectURL = vi.fn(() => `blob:retry-preview-${++urlCounter}`)

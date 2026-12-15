@@ -42,6 +42,8 @@ export interface UseImagePreviewResult {
   handleImageError: () => void
   /** Re-trigger `/api/v1/image/preview` for the active file without re-selecting it. */
   retry: () => void
+  /** False when retry is a no-op (server fallback disabled or no active file). */
+  canRetry: boolean
 }
 
 interface ServerPreviewState {
@@ -145,6 +147,8 @@ export function useImagePreview(
     setFallbackFor(file)
   }, [file, activeServer.status])
 
+  const canRetry = enableServerFallback && Boolean(file)
+
   const retry = useCallback(() => {
     if (!file || !enableServerFallback) return
     setFallbackFor(file)
@@ -244,6 +248,7 @@ export function useImagePreview(
       errorReason: undefined,
       handleImageError,
       retry,
+      canRetry,
     }
   }
 
@@ -262,6 +267,7 @@ export function useImagePreview(
           : activeServer.errorReason,
         handleImageError,
         retry,
+      canRetry,
       }
     }
     if (activeServer.status === 'ready' && activeServer.url) {
@@ -276,6 +282,7 @@ export function useImagePreview(
         errorReason: undefined,
         handleImageError,
         retry,
+      canRetry,
       }
     }
     return {
@@ -289,6 +296,7 @@ export function useImagePreview(
       errorReason: undefined,
       handleImageError,
       retry,
+      canRetry,
     }
   }
 
@@ -303,5 +311,6 @@ export function useImagePreview(
     errorReason: undefined,
     handleImageError,
     retry,
+    canRetry,
   }
 }

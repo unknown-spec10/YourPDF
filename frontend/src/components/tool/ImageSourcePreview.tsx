@@ -76,6 +76,7 @@ export default function ImageSourcePreview({
     formatLabel,
     handleImageError,
     retry,
+    canRetry,
   } = useImagePreview(file)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [naturalState, setNaturalState] = useState<{
@@ -265,14 +266,16 @@ export default function ImageSourcePreview({
               {[fileName, fileSize].filter(Boolean).join(' · ')}
             </p>
           )}
-          <button
-            type="button"
-            onClick={retry}
-            className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
-          >
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            Retry preview
-          </button>
+          {canRetry && (
+            <button
+              type="button"
+              onClick={retry}
+              className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Retry preview
+            </button>
+          )}
         </div>
       ) : renderedImage ? (
         renderedImage

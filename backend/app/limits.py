@@ -67,6 +67,13 @@ MAX_SCANNED_PAGES = 40
 # rejected before Poppler allocates multi-GB buffers.
 MAX_RENDER_PAGE_PIXELS = 25_000_000
 
+# Extracted-workbook shape caps for PDF-to-Excel: Excel's hard per-cell/sheet limits.
+# Extraction truncates at these instead of failing the whole conversion, keeping the
+# in-memory workbook bounded on adversarial table dimensions.
+MAX_EXCEL_CELL_CHARS = 32_767
+MAX_EXCEL_ROWS = 1_048_576
+MAX_EXCEL_COLS = 16_384
+
 
 def validate_enhance_pixels(
     width: int, height: int, *, max_pixels: int = MAX_ENHANCE_PIXELS

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from pypdf import PdfReader
 
+from app.config import settings
 from app.errors import DomainError, InvalidRequest
 from app.pdf_security import protect_pdf_bytes, unlock_pdf_bytes
 from app.tasks.common import FileArtifact, cleanup_paths
@@ -21,6 +22,7 @@ from app.tasks.pdf.compress import compress_pdf_task
 from app.tasks.pdf.encrypted import EncryptedPdf
 from app.tasks.pdf.enhance_scan.engine import enhance_scan_path
 from app.tasks.pdf.enhance_scan.spec import EnhanceOptions
+from app.tasks.pdf.flatten.engine import flatten_pdf
 from app.tasks.pdf.merge_split import merge_pdfs_task, split_pdf_task
 from app.tasks.pdf.ocr import ocr_pdf_task
 from app.tasks.pdf.transform import organize_pdf_task, rotate_pdf_task
@@ -223,6 +225,15 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
                 auto_rotate=auto_rotate,
             )
         )
+    if tool == "flatten":
+        output = flatten_pdf(
+            input_path,
+            flatten_forms=bool(options.get("flatten_forms", True)),
+            flatten_annotations=bool(options.get("flatten_annotations", True)),
+            max_pages=settings.max_source_pages,
+        )
+        assert isinstance(output, bytes)
+        return output
     # Unreachable: `validate_steps` rejects an unknown tool before this runs.
     raise InvalidRequest(f"Unsupported workflow step '{tool}'.")
 

@@ -38,12 +38,14 @@ MEDIA_TYPES: dict[str, str] = {
     ".tif": "image/tiff",
     ".tiff": "image/tiff",
     ".gif": "image/gif",
+    ".ico": "image/x-icon",
     ".svg": "image/svg+xml",
     ".txt": "text/plain",
     ".md": "text/markdown",
     ".zip": "application/zip",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
 
 DEFAULT_MEDIA_TYPE = "application/octet-stream"

@@ -8,7 +8,7 @@ import {
   networkErrorMessage,
   parseJobError,
 } from '@/lib/job-errors'
-import { buildUnlockHandoffHref, resolveReturnTool } from '@/lib/tools'
+import { buildRepairHandoffHref, buildUnlockHandoffHref, resolveReturnTool } from '@/lib/tools'
 import {
   MAX_TOTAL_UPLOAD_BYTES,
   exceedsUploadBudget,
@@ -190,5 +190,26 @@ describe('returnTo validation and unlock handoff href', () => {
     expect(resolveReturnTool('/unlock/')).toBeNull()
     expect(buildUnlockHandoffHref('/unlock')).toBe('/unlock')
     expect(buildUnlockHandoffHref('https://evil.example')).toBe('/unlock')
+  })
+
+  it('builds /repair handoff hrefs and parses CORRUPT_PDF error responses', async () => {
+    expect(buildRepairHandoffHref('/compress/')).toBe('/repair?returnTo=%2Fcompress')
+    expect(buildRepairHandoffHref('/repair')).toBe('/repair')
+    expect(buildRepairHandoffHref('https://evil.example')).toBe('/repair')
+    expect(resolveReturnTool('/repair', '/repair')).toBeNull()
+    expect(resolveReturnTool('/repair', '/unlock')?.href).toBe('/repair')
+
+    const response = {
+      status: 422,
+      json: async () => ({
+        detail: 'This file could not be read as a PDF. It may be corrupt or truncated.',
+        code: 'CORRUPT_PDF',
+      }),
+    } as unknown as Response
+
+    await expect(parseJobError(response)).resolves.toEqual({
+      message: 'This file could not be read as a PDF. It may be corrupt or truncated.',
+      code: 'CORRUPT_PDF',
+    })
   })
 })

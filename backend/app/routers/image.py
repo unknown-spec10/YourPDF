@@ -18,6 +18,7 @@ from app.tasks import (
     validate_image_watermark_font,
     watermark_image_task,
 )
+from app.tasks.watermark_spec import WATERMARK_POSITIONS
 from app.uploads import save_uploaded_image
 from app.validation import (
     MAX_COMPRESS_IMAGE_DIMENSION,
@@ -191,19 +192,6 @@ def rotate_image(file: UploadFile = File(...), angle: int = Form(...)):
     return file_response(rotate_image_task(relative_path, angle, original_filename=file.filename))
 
 
-WATERMARK_IMAGE_POSITIONS = {
-    "top-left",
-    "top-center",
-    "top-right",
-    "middle-left",
-    "center",
-    "middle-right",
-    "bottom-left",
-    "bottom-center",
-    "bottom-right",
-}
-
-
 @router.post("/image/watermark")
 def watermark_image(
     file: UploadFile = File(...),
@@ -260,7 +248,7 @@ def watermark_image(
         position = "center"
     validate_choice(
         position,
-        WATERMARK_IMAGE_POSITIONS,
+        WATERMARK_POSITIONS,
         "Invalid position specification.",
     )
 

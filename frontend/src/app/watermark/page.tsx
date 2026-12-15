@@ -3,8 +3,7 @@
 import { useState } from 'react'
 import { Type, ZoomIn } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
-import ResultCompare from '@/components/compare/ResultCompare'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import FormField from '@/components/tool/FormField'
 import SegmentedControl from '@/components/tool/SegmentedControl'
@@ -12,7 +11,7 @@ import WatermarkSettings from '@/components/tool/WatermarkSettings'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useWatermarkSettings } from '@/hooks/useWatermarkSettings'
 import { outputFileName } from '@/lib/filenames'
-import { formatBytes, formatPages, pluralize } from '@/lib/format'
+import { formatPages, pluralize } from '@/lib/format'
 import { submitJob } from '@/lib/api'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { parsePageSpec } from '@/lib/pageRanges'
@@ -25,7 +24,6 @@ import {
   type WatermarkMode,
   type WatermarkPosition,
 } from '@/lib/watermark'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
@@ -229,7 +227,6 @@ export default function WatermarkPage() {
   })
   const [layer, setLayer] = useState<WatermarkLayer>('over')
   const [pages, setPages] = useState('all')
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const fileUrl = useObjectUrl(file)
   // Page count is advisory: the server validates the real selection.
   const { pageCount: numPages } = usePdfPageCount(fileUrl, file)
@@ -250,7 +247,7 @@ export default function WatermarkPage() {
     : ''
 
   const job = useFileJob<WatermarkArgs>(watermarkSubmitter)
-  const { submit, reset, isDone, downloadUrl } = job
+  const { submit, reset } = job
 
   const [formError, setFormError] = useState<string | null>(null)
 
@@ -279,7 +276,6 @@ export default function WatermarkPage() {
     setLayer('over')
     setPages('all')
     setIsZoomOpen(false)
-    setIsPreviewOpen(false)
     reset()
   }
 
@@ -349,17 +345,9 @@ export default function WatermarkPage() {
         doneTitle="Watermark Added!"
         doneBody="Your watermarked PDF is ready. Click below to download."
         downloadLabel="Download PDF"
-        doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
-        doneCompare={
-          file && job.resultBlob ? (
-            <ResultCompare
-              beforeFile={file}
-              afterBlob={job.resultBlob}
-              beforeLabel={`Before • ${formatBytes(file.size)}`}
-              afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
-            />
-          ) : null
-        }
+        enablePdfPreview
+        previewFileName={outputFileName('watermarked', file?.name)}
+        enableResultCompare
         errorTitle="Watermarking Failed"
         settings={
           <WatermarkSettings
@@ -498,15 +486,6 @@ export default function WatermarkPage() {
           ),
         }}
       />
-
-      {isDone && downloadUrl && (
-        <PdfPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={downloadUrl ?? ''}
-          fileName={outputFileName('watermarked', file?.name)}
-        />
-      )}
 
       {/* Watermark Zoom Preview Modal */}
       <ZoomDialog

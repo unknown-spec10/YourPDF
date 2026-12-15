@@ -542,6 +542,13 @@ def test_gif_output_static_and_animated(client):
     assert getattr(out_anim, "n_frames", 1) == 2
 
 
+def _ico_entry_count(data: bytes) -> int:
+    import struct
+
+    _reserved, _type, count = struct.unpack("<HHH", data[:6])
+    return count
+
+
 def test_ico_output_small_and_oversized_clamped(client):
     r_small = client.post(
         "/api/v1/image/convert",
@@ -553,6 +560,8 @@ def test_ico_output_small_and_oversized_clamped(client):
     out_small = Image.open(io.BytesIO(r_small.content))
     assert out_small.format == "ICO"
     assert out_small.size == (64, 48)
+    # Multi-size set without upscaling: 64/48/32/16 max-side proportional entries.
+    assert _ico_entry_count(r_small.content) == 4
 
     # Oversized input (>256 px) must be clamped to <=256 px without Pillow error.
     big = Image.new("RGBA", (512, 256), (10, 20, 30, 255))
@@ -569,3 +578,5 @@ def test_ico_output_small_and_oversized_clamped(client):
     assert out_big.format == "ICO"
     assert max(out_big.size) <= 256
     assert out_big.size == (256, 128)
+    # Full standard ladder for a 256px-max source: 256/128/64/48/32/16 entries.
+    assert _ico_entry_count(r_big.content) == 6

@@ -6,8 +6,7 @@ import { FileCode2, Globe, Lock, UploadCloud, X } from 'lucide-react'
 import { marked } from 'marked'
 
 import ErrorBoundary from '@/components/ErrorBoundary'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
-import ToolShell, { PreviewAction, ToolShellResetButton } from '@/components/tool/ToolShell'
+import ToolShell, { ToolShellResetButton } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { submitJob } from '@/lib/api'
 import { formatBytes } from '@/lib/format'
@@ -392,7 +391,6 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
   const [allowRemoteImages, setAllowRemoteImages] = useState(false)
   const [pane, setPane] = useState<Pane>('editor')
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [previewOpen, setPreviewOpen] = useState(false)
 
   const isUrlMode = !isMarkdown && sourceMode === 'url'
   const urlValidationError = useMemo(() => (isUrlMode ? validateUrlInput(url) : null), [isUrlMode, url])
@@ -469,7 +467,6 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
       // "Start over" after a successful export returns to the workspace without deleting the
       // user's document or URL.
       setPane('editor')
-      setPreviewOpen(false)
       job.reset()
       return
     }
@@ -481,7 +478,6 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
     }
     setLoadError(null)
     setPane('editor')
-    setPreviewOpen(false)
     job.reset()
   }
 
@@ -861,8 +857,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
   const Icon = isMarkdown ? FileCode2 : Globe
 
   return (
-    <>
-      <ToolShell
+    <ToolShell
         icon={<Icon className="h-5 w-5" />}
         title={title}
         subtitle={subtitle}
@@ -901,7 +896,8 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         doneTitle="PDF ready!"
         doneBody="Your document is ready. Download it and check the page breaks before sharing."
         downloadLabel="Download PDF"
-        doneActions={<PreviewAction onClick={() => setPreviewOpen(true)} />}
+        enablePdfPreview
+        previewFileName={job.fileName ?? 'document.pdf'}
         errorTitle="Export failed"
         mobileSettingsLabel="Layout"
         settings={settings}
@@ -912,15 +908,5 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         }}
         escapeClears={false}
       />
-
-      {job.isDone && job.downloadUrl && (
-        <PdfPreviewModal
-          isOpen={previewOpen}
-          onClose={() => setPreviewOpen(false)}
-          pdfUrl={job.downloadUrl}
-          fileName={job.fileName ?? 'document.pdf'}
-        />
-      )}
-    </>
   )
 }

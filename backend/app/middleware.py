@@ -1138,6 +1138,18 @@ def _compress_gzip_buffer(data: bytes, compresslevel: int) -> bytes:
     return comp.compress(data) + comp.flush()
 
 
+def _start_gzip_stream(data: bytes, compresslevel: int) -> tuple[Any, bytes]:
+    comp = zlib.compressobj(compresslevel, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+    return comp, comp.compress(data)
+
+
+def _compress_gzip_chunk(compressor: Any, data: bytes, flush: bool) -> bytes:
+    out = compressor.compress(data) if data else b""
+    if flush:
+        out += compressor.flush()
+    return out
+
+
 class SelectiveGzipMiddleware:
     """Pure-ASGI selective gzip compression for dynamic text, JSON, and SVG responses.
 
@@ -1270,9 +1282,15 @@ class SelectiveGzipMiddleware:
 
             if compressing:
                 assert compressor is not None
-                out = compressor.compress(body) if body else b""
+                if not body and more_body:
+                    return
+                # Sequential awaits inside send(): at most one AnyIO thread is ever
+                # occupied per stream, and send() returning provides backpressure.
+                out = await anyio.to_thread.run_sync(
+                    _compress_gzip_chunk, compressor, body, not more_body
+                )
                 if not more_body:
-                    out += compressor.flush()
+                    compressor = None
                 if out or not more_body:
                     await send({"type": "http.response.body", "body": out, "more_body": more_body})
                 return
@@ -1289,8 +1307,7 @@ class SelectiveGzipMiddleware:
                     buffer.clear()
                     return
 
-                # Offload the (potentially large) first-buffer compression off the
-                # event loop; later chunks are inner-app sized and stay inline.
+                # Offload single-chunk compression off the event loop.
                 compressed = await anyio.to_thread.run_sync(
                     _compress_gzip_buffer, bytes(buffer), self.compresslevel
                 )
@@ -1303,11 +1320,11 @@ class SelectiveGzipMiddleware:
 
             if len(buffer) > self.minimum_size:
                 assert start_message is not None
-                compressor = zlib.compressobj(
-                    self.compresslevel, zlib.DEFLATED, 16 + zlib.MAX_WBITS
-                )
-                out = compressor.compress(bytes(buffer))
+                payload = bytes(buffer)
                 buffer.clear()
+                compressor, out = await anyio.to_thread.run_sync(
+                    _start_gzip_stream, payload, self.compresslevel
+                )
                 compressing = True
                 await send(_build_compressed_start(start_message, None))
                 if out:

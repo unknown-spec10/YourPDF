@@ -67,7 +67,13 @@ describe('ConvertImagePage validation, preview fallback, and completion copy', (
     vi.restoreAllMocks()
   })
 
-  it('renders a clean fallback card when a TIFF file fails browser decoding', async () => {
+  it('renders a clean fallback card when a TIFF file fails browser decoding and server preview', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      headers: new Headers(),
+    } as unknown as Response)
+
     render(<ConvertImagePage />)
     dropFiles([new File(['II*\0tiff'], 'scan.tiff', { type: 'image/tiff' })])
 
@@ -75,10 +81,10 @@ describe('ConvertImagePage validation, preview fallback, and completion copy', (
     fireEvent.error(img)
 
     expect(screen.queryByRole('img')).toBeNull()
-    expect(screen.getByTestId('image-preview-fallback')).toHaveTextContent(
-      /Preview unavailable in browser/i,
-    )
-    expect(screen.getByTestId('image-preview-fallback')).toHaveTextContent(/scan\.tiff/i)
+    const fallback = await screen.findByTestId('image-preview-fallback')
+    expect(fallback).toHaveTextContent(/Preview unavailable/i)
+    expect(fallback).toHaveTextContent(/scan\.tiff/i)
+    expect(screen.getByRole('button', { name: /Retry preview/i })).toBeInTheDocument()
   })
 
   it('hides Render width (px) when SVG target is selected and validates 64-8000 px inline', async () => {

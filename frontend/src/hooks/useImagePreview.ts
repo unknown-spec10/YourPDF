@@ -14,7 +14,16 @@ export interface UseImagePreviewOptions {
   enableServerFallback?: boolean
 }
 
+export type ImagePreviewStatus =
+  | 'idle'
+  | 'loading-native'
+  | 'loading-server'
+  | 'ready'
+  | 'unavailable'
+
 export interface UseImagePreviewResult {
+  /** Explicit preview lifecycle state. */
+  status: ImagePreviewStatus
   /** Object URL ready for `<img src>`, or `null` while loading / unavailable. */
   src: string | null
   /** True while creating an object URL or fetching a server-rendered preview. */
@@ -27,8 +36,12 @@ export interface UseImagePreviewResult {
   originalDimensions: ImageDimensions | null
   /** Human-readable format label (e.g. `HEIC`, `AVIF`) for fallback badges. */
   formatLabel: string
+  /** Optional diagnostic reason when `status === 'unavailable'`. */
+  errorReason?: string
   /** Attach to `<img onError={handleImageError} />`. */
   handleImageError: () => void
+  /** Re-trigger `/api/v1/image/preview` for the active file without re-selecting it. */
+  retry: () => void
 }
 
 interface ServerPreviewState {
@@ -36,6 +49,7 @@ interface ServerPreviewState {
   status: 'idle' | 'loading' | 'ready' | 'error'
   url: string | null
   originalDimensions: ImageDimensions | null
+  errorReason?: string
 }
 
 const MIME_TO_FALLBACK_FILENAME: Record<string, string> = {
@@ -97,30 +111,52 @@ export function useImagePreview(
   const { enableServerFallback = true } = options
   const nativeUrl = useObjectUrl(file)
   const [fallbackFor, setFallbackFor] = useState<Blob | null>(null)
+  const [retryCount, setRetryCount] = useState(0)
   const [serverState, setServerState] = useState<ServerPreviewState>({
     forFile: null,
     status: 'idle',
     url: null,
     originalDimensions: null,
+    errorReason: undefined,
   })
 
   const needsServerFallback = Boolean(file && fallbackFor === file)
-  const activeServer =
+  const activeServer: ServerPreviewState =
     serverState.forFile === file
       ? serverState
-      : { forFile: null, status: 'idle' as const, url: null, originalDimensions: null }
+      : { forFile: null, status: 'idle', url: null, originalDimensions: null, errorReason: undefined }
 
   const handleImageError = useCallback(() => {
     if (!file) return
     if (activeServer.status === 'ready') {
       // Even the server preview image failed to load — surface fallback card.
       setServerState((prev) =>
-        prev.forFile === file ? { ...prev, status: 'error', url: null } : prev,
+        prev.forFile === file
+          ? {
+              ...prev,
+              status: 'error',
+              url: null,
+              errorReason: 'Browser could not render server preview',
+            }
+          : prev,
       )
       return
     }
     setFallbackFor(file)
   }, [file, activeServer.status])
+
+  const retry = useCallback(() => {
+    if (!file || !enableServerFallback) return
+    setFallbackFor(file)
+    setServerState({
+      forFile: file,
+      status: 'loading',
+      url: null,
+      originalDimensions: null,
+      errorReason: undefined,
+    })
+    setRetryCount((count) => count + 1)
+  }, [file, enableServerFallback])
 
   useEffect(() => {
     if (!file || !needsServerFallback) return
@@ -138,6 +174,7 @@ export function useImagePreview(
         status: 'loading',
         url: null,
         originalDimensions: null,
+        errorReason: undefined,
       })
       try {
         const response = await withBusyRetry(() => {
@@ -166,16 +203,19 @@ export function useImagePreview(
           status: 'ready',
           url: createdUrl,
           originalDimensions: origW && origH ? { width: origW, height: origH } : null,
+          errorReason: undefined,
         })
       } catch (err) {
         if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
           return
         }
+        const errorReason = err instanceof Error ? err.message : 'Preview request failed'
         setServerState({
           forFile: file,
           status: 'error',
           url: null,
           originalDimensions: null,
+          errorReason,
         })
       }
     }
@@ -188,63 +228,80 @@ export function useImagePreview(
         URL.revokeObjectURL(createdUrl)
       }
     }
-  }, [file, needsServerFallback, enableServerFallback])
+  }, [file, needsServerFallback, enableServerFallback, retryCount])
 
   const formatLabel = formatLabelForBlob(file)
 
   if (!file) {
     return {
+      status: 'idle',
       src: null,
       isLoading: false,
       isFallbackUnavailable: false,
       isServerPreview: false,
       originalDimensions: null,
       formatLabel,
+      errorReason: undefined,
       handleImageError,
+      retry,
     }
   }
 
   if (needsServerFallback) {
     if (!enableServerFallback || activeServer.status === 'error') {
       return {
+        status: 'unavailable',
         src: null,
         isLoading: false,
         isFallbackUnavailable: true,
         isServerPreview: false,
         originalDimensions: null,
         formatLabel,
+        errorReason: !enableServerFallback
+          ? 'Server preview fallback is disabled'
+          : activeServer.errorReason,
         handleImageError,
+        retry,
       }
     }
     if (activeServer.status === 'ready' && activeServer.url) {
       return {
+        status: 'ready',
         src: activeServer.url,
         isLoading: false,
         isFallbackUnavailable: false,
         isServerPreview: true,
         originalDimensions: activeServer.originalDimensions,
         formatLabel,
+        errorReason: undefined,
         handleImageError,
+        retry,
       }
     }
     return {
+      status: 'loading-server',
       src: null,
       isLoading: true,
       isFallbackUnavailable: false,
       isServerPreview: false,
       originalDimensions: null,
       formatLabel,
+      errorReason: undefined,
       handleImageError,
+      retry,
     }
   }
 
   return {
+    status: nativeUrl ? 'ready' : 'loading-native',
     src: nativeUrl,
     isLoading: !nativeUrl,
     isFallbackUnavailable: false,
     isServerPreview: false,
     originalDimensions: null,
     formatLabel,
+    errorReason: undefined,
     handleImageError,
+    retry,
   }
 }

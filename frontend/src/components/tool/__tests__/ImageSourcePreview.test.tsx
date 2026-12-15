@@ -130,9 +130,15 @@ describe('ImageSourcePreview', () => {
     expect(onDimensionsLoad).not.toHaveBeenCalled()
   })
 
-  it('renders a centered fallback card when browser image decoding fails and resets on a new file', () => {
+  it('shows a loading state while server fallback is in flight, renders one tool-agnostic fallback card on failure, and resets on a new file', async () => {
     let urlSeq = 0
     URL.createObjectURL = vi.fn(() => `blob:source-preview-${++urlSeq}`)
+
+    let resolveFetch!: (value: Response) => void
+    const pendingFetch = new Promise<Response>((resolve) => {
+      resolveFetch = resolve
+    })
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(() => pendingFetch)
 
     const tiffFile = new File(['II*\0tiff-bytes'], 'scan.tiff', { type: 'image/tiff' })
     const { rerender } = render(<ImageSourcePreview file={tiffFile} />)
@@ -140,11 +146,24 @@ describe('ImageSourcePreview', () => {
     const img = screen.getByAltText('Source image preview')
     fireEvent.error(img)
 
+    // While /api/v1/image/preview is in flight: loading indicator only, never an error flash
     expect(screen.queryByRole('img')).toBeNull()
-    const fallback = screen.getByTestId('image-preview-fallback')
-    expect(fallback).toHaveTextContent(/Preview unavailable in browser/i)
-    expect(fallback).toHaveTextContent(/cannot preview this image format/i)
+    expect(screen.queryByTestId('image-preview-fallback')).toBeNull()
+    expect(screen.getByTestId('image-preview-loading')).toHaveTextContent('Loading preview…')
+
+    resolveFetch({
+      ok: false,
+      status: 400,
+      headers: new Headers(),
+    } as unknown as Response)
+
+    const fallback = await screen.findByTestId('image-preview-fallback')
+    expect(fallback).toHaveTextContent('Preview unavailable')
+    expect(fallback).toHaveTextContent(/ready to process/i)
+    expect(fallback).not.toHaveTextContent(/ready to convert/i)
+    expect(fallback).toHaveTextContent('TIFF')
     expect(fallback).toHaveTextContent(/scan\.tiff/i)
+    expect(screen.getByRole('button', { name: /Retry preview/i })).toBeInTheDocument()
 
     const pngFile = new File(['png-bytes'], 'photo.png', { type: 'image/png' })
     rerender(<ImageSourcePreview file={pngFile} />)
@@ -243,26 +262,49 @@ describe('ImageSourcePreview', () => {
     expect(onDimensionsLoad).toHaveBeenCalledWith({ width: 4032, height: 3024 })
   })
 
-  it('shows a non-broken fallback notice when server preview also fails', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
-      ok: false,
-      status: 400,
-      headers: new Headers(),
-    } as unknown as Response)
+  it('shows a non-broken fallback notice when server preview also fails and recovers on Retry preview', async () => {
+    let urlCounter = 0
+    URL.createObjectURL = vi.fn(() => `blob:retry-preview-${++urlCounter}`)
 
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        headers: new Headers(),
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'X-Original-Width': '3000',
+          'X-Original-Height': '2000',
+        }),
+        blob: async () => new Blob(['jpeg-bytes'], { type: 'image/jpeg' }),
+      } as unknown as Response)
+
+    const onDimensionsLoad = vi.fn()
     const heicFile = new File([new Uint8Array([1, 2, 3])], 'broken.heic', {
       type: 'image/heic',
     })
 
-    render(<ImageSourcePreview file={heicFile} />)
+    render(<ImageSourcePreview file={heicFile} onDimensionsLoad={onDimensionsLoad} />)
 
     const initialImg = await screen.findByAltText('Source image preview')
     fireEvent.error(initialImg)
 
-    expect(
-      await screen.findByText(/Preview unavailable in this browser/i),
-    ).toBeInTheDocument()
-    expect(screen.getByText('HEIC')).toBeInTheDocument()
+    const fallback = await screen.findByTestId('image-preview-fallback')
+    expect(fallback).toHaveTextContent('Preview unavailable')
+    expect(fallback).toHaveTextContent('HEIC')
+    expect(fallback).toHaveTextContent('broken.heic')
     expect(screen.queryByRole('img')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry preview/i }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+
+    const recoveredImg = await screen.findByAltText('Source image preview')
+    expect(recoveredImg).toHaveAttribute('src', 'blob:retry-preview-2')
+    fireEvent.load(recoveredImg)
+    expect(onDimensionsLoad).toHaveBeenCalledWith({ width: 3000, height: 2000 })
   })
 })

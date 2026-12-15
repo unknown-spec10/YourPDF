@@ -18,15 +18,13 @@ import {
   X,
 } from 'lucide-react'
 import FilePickerButton from '@/components/FilePickerButton'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
-import ResultCompare from '@/components/compare/ResultCompare'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
-import { formatBytes, formatPages, pluralize } from '@/lib/format'
+import { formatPages, pluralize } from '@/lib/format'
 import { pdfPageCount, submitJob, API_URL, apiKeyHeaders } from '@/lib/api'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
 import {
   CanvasPositionControls,
   useCanvasKeyboardMovement,
@@ -678,7 +676,6 @@ export default function SignPage() {
   const [repeatError, setRepeatError] = useState<string | null>(null)
   const [repeatNotice, setRepeatNotice] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
 
   const [todayStr] = useState(() =>
@@ -900,7 +897,7 @@ export default function SignPage() {
   }, [needsServerFallback, file, previewPage])
 
   const job = useFileJob<SignArgs>(signSubmitter)
-  const { isDone, submit, reset, downloadUrl } = job
+  const { submit, reset } = job
 
   const selectedField = fields.find((f) => f.id === selectedFieldId) ?? null
   const pageFields = fields.filter((f) => f.page === previewPage)
@@ -1304,7 +1301,6 @@ export default function SignPage() {
     setRepeatError(null)
     setRepeatNotice(null)
     setFormError(null)
-    setIsPreviewOpen(false)
     setMobileSettingsOpen(false)
   }
 
@@ -1362,8 +1358,7 @@ export default function SignPage() {
   ]
 
   return (
-    <>
-      <ToolShell
+    <ToolShell
         icon={<PenLine className="h-5 w-5" />}
         title="Sign PDF"
         subtitle="Draw, type, or upload a signature, place it, and stamp it onto your PDF."
@@ -1396,17 +1391,9 @@ export default function SignPage() {
         doneTitle="PDF Signed!"
         doneBody="Your signed PDF is ready. Preview it to verify placement, then download."
         downloadLabel="Download PDF"
-        doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
-        doneCompare={
-          file && job.resultBlob ? (
-            <ResultCompare
-              beforeFile={file}
-              afterBlob={job.resultBlob}
-              beforeLabel={`Before • ${formatBytes(file.size)}`}
-              afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
-            />
-          ) : null
-        }
+        enablePdfPreview
+        previewFileName={outputFileName('signed', file?.name)}
+        enableResultCompare
         errorTitle="Signing Failed"
         mobileSettingsLabel="Signatures"
         mobileSettingsOpen={mobileSettingsOpen}
@@ -2102,15 +2089,5 @@ export default function SignPage() {
           ),
         }}
       />
-
-      {isDone && downloadUrl && (
-        <PdfPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={downloadUrl ?? ''}
-          fileName={outputFileName('signed', file?.name)}
-        />
-      )}
-    </>
   )
 }

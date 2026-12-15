@@ -17,11 +17,13 @@ from app.tasks import (
     crop_image_task,
     preview_image_task,
     resize_image_task,
+    resolve_background_color,
     resolve_image_watermark_color,
     rotate_image_task,
     validate_image_watermark_font,
     watermark_image_task,
 )
+from app.tasks.watermark_spec import WATERMARK_POSITIONS
 from app.uploads import save_uploaded_image
 from app.validation import (
     MAX_COMPRESS_IMAGE_DIMENSION,
@@ -174,6 +176,8 @@ def convert_image(
     file: UploadFile = File(...),
     target_format: str = Form(...),
     render_width: int | None = Form(None),
+    quality: int | None = Form(None),
+    background_color: str = Form("#ffffff"),
 ):
     validate_file_size(file)
     validate_extension(
@@ -186,16 +190,35 @@ def convert_image(
         raise HTTPException(
             status_code=400, detail="Invalid render_width. Must be between 64 and 8000 pixels."
         )
+    if quality is not None and not (1 <= quality <= 100):
+        raise HTTPException(status_code=400, detail="Quality must be between 1 and 100.")
+    resolve_background_color(background_color)
     target_format = target_format.lower()
-    if target_format not in ["jpg", "jpeg", "png", "webp", "avif", "bmp", "tiff", "svg"]:
+    if target_format not in [
+        "jpg",
+        "jpeg",
+        "png",
+        "webp",
+        "avif",
+        "bmp",
+        "tiff",
+        "gif",
+        "ico",
+        "svg",
+    ]:
         raise HTTPException(
             status_code=400,
-            detail="Invalid target format. Supported: JPG, JPEG, PNG, WEBP, AVIF, BMP, TIFF, SVG.",
+            detail="Invalid target format. Supported: JPG, JPEG, PNG, WEBP, AVIF, BMP, TIFF, GIF, ICO, SVG.",
         )
     _, relative_path = save_uploaded_image(file, "convert")
     return file_response(
         convert_image_task(
-            relative_path, target_format, original_filename=file.filename, render_width=render_width
+            relative_path,
+            target_format,
+            original_filename=file.filename,
+            render_width=render_width,
+            quality=quality,
+            background_color=background_color,
         )
     )
 
@@ -210,19 +233,6 @@ def rotate_image(file: UploadFile = File(...), angle: int = Form(...)):
         )
     _, relative_path = save_uploaded_image(file, "rotate")
     return file_response(rotate_image_task(relative_path, angle, original_filename=file.filename))
-
-
-WATERMARK_IMAGE_POSITIONS = {
-    "top-left",
-    "top-center",
-    "top-right",
-    "middle-left",
-    "center",
-    "middle-right",
-    "bottom-left",
-    "bottom-center",
-    "bottom-right",
-}
 
 
 @router.post("/image/watermark")
@@ -281,7 +291,7 @@ def watermark_image(
         position = "center"
     validate_choice(
         position,
-        WATERMARK_IMAGE_POSITIONS,
+        WATERMARK_POSITIONS,
         "Invalid position specification.",
     )
 

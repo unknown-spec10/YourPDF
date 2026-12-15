@@ -29,6 +29,15 @@ from app.tasks.common import (
     resolve_path,
     write_text,
 )
+from app.tasks.image_decode import decode_bounded_rgba
+from app.tasks.watermark_spec import (
+    WATERMARK_FONTS,
+    WATERMARK_MARGIN,
+    parse_hex_rgb,
+    resolve_watermark_coords,
+    tile_centers,
+    validate_watermark_font,
+)
 
 logger = logging.getLogger(__name__)
 register_image_formats()
@@ -701,11 +710,118 @@ def crop_image_task(
             cleanup_paths(output_path)
 
 
+def _parse_hex_rgb(cleaned: str) -> tuple[int, int, int] | None:
+    """Parse a #RGB or #RRGGBB hex string into an (R, G, B) tuple, or return None."""
+    if len(cleaned) == 4 and cleaned.startswith("#"):
+        hex_part = cleaned[1:]
+        if all(c in "0123456789abcdefABCDEF" for c in hex_part):
+            expanded = "".join(ch * 2 for ch in hex_part)
+            return (int(expanded[0:2], 16), int(expanded[2:4], 16), int(expanded[4:6], 16))
+    if len(cleaned) == 7 and cleaned.startswith("#"):
+        hex_part = cleaned[1:]
+        if all(c in "0123456789abcdefABCDEF" for c in hex_part):
+            return (int(hex_part[0:2], 16), int(hex_part[2:4], 16), int(hex_part[4:6], 16))
+    return None
+
+
+def resolve_background_color(color: str) -> tuple[int, int, int]:
+    """Resolve a #RGB or #RRGGBB hex string to an RGB tuple for matte compositing."""
+    cleaned = (color or "").strip()
+    parsed = _parse_hex_rgb(cleaned)
+    if parsed is not None:
+        return parsed
+    raise InvalidRequest("Invalid background_color. Use a #RGB or #RRGGBB hex color.")
+
+
+def _composite_matte(img: Image.Image, matte_rgb: tuple[int, int, int]) -> Image.Image:
+    """Composite an alpha-bearing image onto a solid RGB matte canvas."""
+    rgba = img.convert("RGBA")
+    canvas = Image.new("RGBA", rgba.size, (*matte_rgb, 255))
+    return Image.alpha_composite(canvas, rgba).convert("RGB")
+
+
+def _save_converted_image(
+    img: Image.Image,
+    output_path: str,
+    pillow_format: str,
+    *,
+    quality: int | None,
+    matte_rgb: tuple[int, int, int],
+) -> None:
+    """Convert color mode safely and save an image to ``pillow_format``."""
+    if pillow_format == "jpeg":
+        if _has_alpha(img):
+            img = _composite_matte(img, matte_rgb)
+        elif img.mode not in ("RGB", "L", "CMYK"):
+            img = img.convert("RGB")
+        save_kwargs: dict = {"optimize": True}
+        if quality is not None:
+            save_kwargs["quality"] = quality
+        img.save(output_path, "JPEG", **save_kwargs)
+    elif pillow_format == "bmp":
+        if _has_alpha(img):
+            img = _composite_matte(img, matte_rgb)
+        elif img.mode not in ("RGB", "L", "1"):
+            img = img.convert("RGB")
+        img.save(output_path, "BMP")
+    elif pillow_format == "webp":
+        if img.mode == "P":
+            img = img.convert("RGBA" if "transparency" in img.info else "RGB")
+        save_kwargs = {"optimize": True}
+        if quality is not None:
+            save_kwargs["quality"] = quality
+        img.save(output_path, "WEBP", **save_kwargs)
+    elif pillow_format == "avif":
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGBA" if _has_alpha(img) else "RGB")
+        save_kwargs = {}
+        if quality is not None:
+            save_kwargs["quality"] = quality
+        img.save(output_path, "AVIF", **save_kwargs)
+    elif pillow_format == "gif":
+        if getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1:
+            img.save(output_path, "GIF", save_all=True)
+        else:
+            if img.mode not in ("RGB", "RGBA", "L", "P"):
+                img = img.convert("RGBA" if _has_alpha(img) else "RGB")
+            img.save(output_path, "GIF")
+    elif pillow_format == "ico":
+        out = img
+        if out.mode not in ("RGB", "RGBA"):
+            out = out.convert("RGBA" if _has_alpha(out) else "RGB")
+        if max(out.size) > 256:
+            out = out.copy()
+            out.thumbnail((256, 256), Image.Resampling.LANCZOS)
+        # Standard multi-size ICO: proportional entries at each standard max-side
+        # that fits the (clamped) source, plus the native size. Never upscales.
+        src_w, src_h = out.size
+        max_side = max(src_w, src_h)
+        ico_sizes: list[tuple[int, int]] = []
+        for target in (256, 128, 64, 48, 32, 16):
+            if target > max_side:
+                continue
+            entry = (
+                max(1, round(src_w * target / max_side)),
+                max(1, round(src_h * target / max_side)),
+            )
+            if entry not in ico_sizes:
+                ico_sizes.append(entry)
+        if out.size not in ico_sizes:
+            ico_sizes.append(out.size)
+        out.save(output_path, "ICO", sizes=ico_sizes)
+    else:
+        if img.mode == "P" and pillow_format not in ("png", "gif"):
+            img = img.convert("RGBA" if "transparency" in img.info else "RGB")
+        img.save(output_path, pillow_format.upper())
+
+
 def convert_image_task(
     file_path: str,
     target_format: str,
     original_filename: str | None = None,
     render_width: int | None = None,
+    quality: int | None = None,
+    background_color: str = "#ffffff",
 ) -> FileArtifact:
     """Convert an image to the target format and return a FileArtifact."""
     logger.info(f"Starting image conversion task for {file_path} to format {target_format}")
@@ -713,6 +829,10 @@ def convert_image_task(
     file_path = resolve_path(file_path)
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"Input file not found: {file_path}")
+
+    if quality is not None and not (1 <= quality <= 100):
+        raise InvalidRequest("Quality must be between 1 and 100.")
+    matte_rgb = resolve_background_color(background_color)
 
     target_format = target_format.lower()
     valid_formats = {
@@ -723,6 +843,8 @@ def convert_image_task(
         "avif": "avif",
         "bmp": "bmp",
         "tiff": "tiff",
+        "gif": "gif",
+        "ico": "ico",
         "svg": "svg",
     }
 
@@ -840,26 +962,24 @@ def convert_image_task(
                     detail="SVG could not be rendered. Check that the file is a valid SVG.",
                 )
             with Image.open(io.BytesIO(png_bytes)) as img:
-                if pillow_format == "jpeg" and img.mode not in ("RGB", "L", "CMYK"):
-                    img = img.convert("RGB")
-                elif pillow_format == "avif" and img.mode not in ("RGB", "RGBA"):
-                    img = img.convert("RGBA" if _has_alpha(img) else "RGB")
-                elif img.mode == "P" and pillow_format not in ("png", "gif"):
-                    img = img.convert("RGBA" if "transparency" in img.info else "RGB")
-
-                img.save(output_path, pillow_format.upper())
+                _save_converted_image(
+                    img,
+                    output_path,
+                    pillow_format,
+                    quality=quality,
+                    matte_rgb=matte_rgb,
+                )
         else:
             with Image.open(file_path) as img:
                 _select_primary_frame(img, input_ext)
                 img = _apply_exif_orientation(img, ext=input_ext)
-                if pillow_format == "jpeg" and img.mode not in ("RGB", "L", "CMYK"):
-                    img = img.convert("RGB")
-                elif pillow_format == "avif" and img.mode not in ("RGB", "RGBA"):
-                    img = img.convert("RGBA" if _has_alpha(img) else "RGB")
-                elif img.mode == "P" and pillow_format not in ("png", "gif"):
-                    img = img.convert("RGBA" if "transparency" in img.info else "RGB")
-
-                img.save(output_path, pillow_format.upper())
+                _save_converted_image(
+                    img,
+                    output_path,
+                    pillow_format,
+                    quality=quality,
+                    matte_rgb=matte_rgb,
+                )
 
         download_name = output_name("converted", original_filename, extension=out_ext)
         keep_output = True
@@ -924,7 +1044,6 @@ def rotate_image_task(
             cleanup_paths(output_path)
 
 
-_WATERMARK_MARGIN = 0.05
 _WATERMARK_REF_WIDTH = 612.0
 _MAX_LOGO_DECODE_SIDE = 2000
 _WATERMARK_COLORS = {
@@ -1036,7 +1155,7 @@ _WATERMARK_FONT_CANDIDATES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] =
     ),
 }
 
-IMAGE_WATERMARK_FONTS = frozenset(_WATERMARK_FONT_CANDIDATES)
+IMAGE_WATERMARK_FONTS = WATERMARK_FONTS
 
 
 def resolve_image_watermark_color(color: str) -> tuple[int, int, int]:
@@ -1045,27 +1164,15 @@ def resolve_image_watermark_color(color: str) -> tuple[int, int, int]:
     preset = _WATERMARK_COLORS.get(cleaned.lower())
     if preset is not None:
         return preset
-    if len(cleaned) == 4 and cleaned.startswith("#"):
-        hex_part = cleaned[1:]
-        if all(c in "0123456789abcdefABCDEF" for c in hex_part):
-            expanded = "".join(ch * 2 for ch in hex_part)
-            return (int(expanded[0:2], 16), int(expanded[2:4], 16), int(expanded[4:6], 16))
-    if len(cleaned) == 7 and cleaned.startswith("#"):
-        hex_part = cleaned[1:]
-        if all(c in "0123456789abcdefABCDEF" for c in hex_part):
-            return (int(hex_part[0:2], 16), int(hex_part[2:4], 16), int(hex_part[4:6], 16))
+    parsed = parse_hex_rgb(cleaned)
+    if parsed is not None:
+        return parsed
     raise InvalidRequest(
         "Invalid color. Choose red, green, blue, gray, black, white, or a #RGB/#RRGGBB hex color."
     )
 
 
-def validate_image_watermark_font(font_name: str) -> str:
-    """Validate that an image watermark font name is one of the 12 supported font keys."""
-    if font_name not in IMAGE_WATERMARK_FONTS:
-        raise InvalidRequest(
-            "Invalid font name. Choose one of: " + ", ".join(sorted(IMAGE_WATERMARK_FONTS)) + "."
-        )
-    return font_name
+validate_image_watermark_font = validate_watermark_font
 
 
 def _load_watermark_font(
@@ -1084,48 +1191,6 @@ def _load_watermark_font(
         return ImageFont.load_default(size=px_size)
     except TypeError:
         return ImageFont.load_default()
-
-
-def _resolve_image_watermark_coords(
-    position: str,
-    width: int,
-    height: int,
-    stamp_w: int,
-    stamp_h: int,
-) -> tuple[float, float]:
-    """Return the (cx, cy) draw center in Pillow top-left coordinates for the 9 grid anchors."""
-    margin_x = width * _WATERMARK_MARGIN
-    margin_y = height * _WATERMARK_MARGIN
-
-    if "left" in position:
-        cx = min(width / 2.0, margin_x + stamp_w / 2.0)
-    elif "right" in position:
-        cx = max(width / 2.0, width - margin_x - stamp_w / 2.0)
-    else:
-        cx = width / 2.0
-
-    if "top" in position:
-        cy = min(height / 2.0, margin_y + stamp_h / 2.0)
-    elif "bottom" in position:
-        cy = max(height / 2.0, height - margin_y - stamp_h / 2.0)
-    else:
-        cy = height / 2.0
-
-    return cx, cy
-
-
-def _tile_centers(
-    width: int, height: int, cols: int = 3, rows: int = 3
-) -> list[tuple[float, float]]:
-    cell_w = width / cols
-    cell_h = height / rows
-    centers: list[tuple[float, float]] = []
-    for row in range(rows):
-        cy = (row + 0.5) * cell_h
-        for col in range(cols):
-            cx = (col + 0.5) * cell_w
-            centers.append((cx, cy))
-    return centers
 
 
 def _composite_stamp(layer: Image.Image, stamp: Image.Image, cx: float, cy: float) -> None:
@@ -1158,31 +1223,12 @@ def _build_logo_stamp(
     rotation: int,
     tile: bool,
 ) -> Image.Image:
-    if not os.path.exists(resolved_image_path):
-        raise InvalidRequest("Watermark image is invalid or unreadable.")
-    try:
-        with Image.open(resolved_image_path) as logo_im:
-            # Bound decode memory BEFORE full-size RGBA operations (matching PDF watermark).
-            with contextlib.suppress(Exception):
-                logo_im.draft("RGB", (_MAX_LOGO_DECODE_SIDE, _MAX_LOGO_DECODE_SIDE))
-            logo_im.load()
-            src_w, src_h = logo_im.size
-            if src_w <= 0 or src_h <= 0:
-                raise ValueError("empty image")
-            logo_im.thumbnail(
-                (_MAX_LOGO_DECODE_SIDE, _MAX_LOGO_DECODE_SIDE),
-                Image.Resampling.LANCZOS,
-            )
-            oriented = _apply_exif_orientation(logo_im)
-            try:
-                logo_rgba = oriented.convert("RGBA")
-            finally:
-                if oriented is not logo_im:
-                    oriented.close()
-    except DomainError:
-        raise
-    except Exception:
-        raise InvalidRequest("Watermark image is invalid or unreadable.")
+    logo_rgba = decode_bounded_rgba(
+        resolved_image_path,
+        max_side=_MAX_LOGO_DECODE_SIDE,
+        error_detail="Watermark image is invalid or unreadable.",
+        skip_animated_exif=True,
+    )
 
     lw, lh = logo_rgba.size
     aspect = float(lh) / float(lw) if lw > 0 else 1.0
@@ -1198,7 +1244,7 @@ def _build_logo_stamp(
             stamp_h = max_h
             stamp_w = stamp_h / aspect if aspect > 0 else stamp_w
     else:
-        max_h = target_h * (1.0 - 2 * _WATERMARK_MARGIN)
+        max_h = target_h * (1.0 - 2 * WATERMARK_MARGIN)
         if stamp_h > max_h:
             stamp_h = max_h
             stamp_w = stamp_h / aspect if aspect > 0 else stamp_w
@@ -1268,8 +1314,8 @@ def _build_text_stamp(
         stamp.close()
         stamp = rotated
 
-    max_w = (target_w / 3.0) * 0.9 if tile else target_w * (1.0 - 2 * _WATERMARK_MARGIN)
-    max_h = (target_h / 3.0) * 0.9 if tile else target_h * (1.0 - 2 * _WATERMARK_MARGIN)
+    max_w = (target_w / 3.0) * 0.9 if tile else target_w * (1.0 - 2 * WATERMARK_MARGIN)
+    max_h = (target_h / 3.0) * 0.9 if tile else target_h * (1.0 - 2 * WATERMARK_MARGIN)
     sw, sh = stamp.size
     if sw > max_w or sh > max_h:
         scale = min(max_w / sw, max_h / sh)
@@ -1352,9 +1398,9 @@ def watermark_image_task(
 
             try:
                 centers = (
-                    _tile_centers(w, h)
+                    tile_centers(w, h)
                     if tile
-                    else [_resolve_image_watermark_coords(position, w, h, *stamp.size)]
+                    else [resolve_watermark_coords(position, w, h, *stamp.size, y_origin_top=True)]
                 )
                 for cx, cy in centers:
                     _composite_stamp(watermark_layer, stamp, cx, cy)

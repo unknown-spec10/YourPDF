@@ -48,8 +48,6 @@ function stubMobileViewport(matches: boolean) {
       onchange: null,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
       dispatchEvent: vi.fn(),
     })),
   )
@@ -335,8 +333,6 @@ describe('ToolShell preview-first mobile workspace', () => {
           if (query.includes('1023px')) listeners.push(cb)
         }),
         removeEventListener: vi.fn(),
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
         dispatchEvent: vi.fn(),
       })),
     )

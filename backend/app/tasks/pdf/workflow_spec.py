@@ -22,6 +22,7 @@ from app.tasks.pdf.ocr_languages import (
     validate_ocr_language,
     validate_ocr_mode,
     validate_ocr_output_format,
+    validate_ocr_preprocess_mode,
 )
 from app.tasks.pdf.pages_spec import validate_page_range_syntax
 
@@ -326,11 +327,7 @@ def _normalize_step(step: Any, index: int) -> dict:
         language = validate_ocr_language(raw_language)
         preprocess = parse_bool(options.get("preprocess"), "ocr.preprocess", False, strict=True)
         ocr_mode = validate_ocr_mode(options.get("ocr_mode"))
-        if preprocess and ocr_mode != "skip":
-            # Cleanup preserves digital pages untouched, so ocrmypdf must keep
-            # --skip-text after it (AGENTS.md trap): redo/force would destroy the
-            # preserved text layer's advantage and re-OCR digital pages.
-            _fail("ocr.ocr_mode must be 'skip' when ocr.preprocess is enabled in a workflow.")
+        validate_ocr_preprocess_mode(preprocess, ocr_mode)
         auto_rotate = parse_bool(options.get("auto_rotate"), "ocr.auto_rotate", False, strict=True)
         output_format = validate_ocr_output_format(options.get("output_format"))
         if output_format != "pdf":

@@ -129,6 +129,24 @@ const textBody = {
   ],
 }
 
+/** jsdom has no matchMedia; the shared tri-state hook resolves missing matchMedia to
+ * mobile, so desktop-sidebar tests stub a desktop viewport explicitly. */
+function stubDesktopViewport() {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: true,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  )
+}
+
 function selectFileAt(index: number, file: File) {
   const inputs = Array.from(
     document.querySelectorAll<HTMLInputElement>('input[type="file"]'),
@@ -538,6 +556,7 @@ describe('Compare page', () => {
   })
 
   it('filters searchable changes and jumps to the exact highlight box on click', async () => {
+    stubDesktopViewport()
     const richBody = {
       ...textBody,
       pairs: [
@@ -1016,6 +1035,7 @@ describe('Compare page', () => {
   })
 
   it('triggers zero PdfPageCanvas re-renders when typing in Search changes... or filtering', async () => {
+    stubDesktopViewport()
     const richBody = {
       ...textBody,
       pairs: [

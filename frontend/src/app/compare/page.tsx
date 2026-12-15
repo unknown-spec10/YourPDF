@@ -27,6 +27,7 @@ import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
 import ProgressBar from '@/components/ProgressBar'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
 import AlertBanner from '@/components/tool/AlertBanner'
 import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
@@ -528,7 +529,10 @@ export default function ComparePage() {
   const [visualLoading, setVisualLoading] = useState(false)
   const [visualError, setVisualError] = useState<string | null>(null)
   const [visualRetryCount, setVisualRetryCount] = useState(0)
-  const [isDesktop, setIsDesktop] = useState(false)
+  // Tri-state shared hook: null until first client measurement; `?? false` renders
+  // the mobile (sheet) branch as the safe default while unresolved.
+  const desktopQuery = useMediaQuery('(min-width: 1024px)')
+  const isDesktop = desktopQuery ?? false
   const [changesOpen, setChangesOpen] = useState(false)
   const [activeChange, setActiveChange] = useState<IndexedChange | null>(null)
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
@@ -871,40 +875,19 @@ export default function ComparePage() {
     if (next !== null) setActivePair(next)
   }, [activePair, result])
 
-  // Keep the initial server render deterministic before synchronizing desktop sidebar
-  // visibility with `(min-width: 1024px)` after mount.
+  // Initialize the changes sidebar from the first resolved breakpoint; crossing
+  // down to mobile closes the sheet (crossing back up does not reopen it).
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      setIsDesktop(true)
-      if (!changesInitializedRef.current) {
-        changesInitializedRef.current = true
-        setChangesOpen(true)
-      }
+    if (desktopQuery === null) return
+    if (!changesInitializedRef.current) {
+      changesInitializedRef.current = true
+      setChangesOpen(desktopQuery)
       return
     }
-    const mql = window.matchMedia('(min-width: 1024px)')
-    const syncDesktop = (matches: boolean) => {
-      setIsDesktop(matches)
-      if (!changesInitializedRef.current) {
-        changesInitializedRef.current = true
-        setChangesOpen(matches)
-      }
+    if (!desktopQuery) {
+      setChangesOpen(false)
     }
-    syncDesktop(mql.matches)
-
-    const onChange = (event: MediaQueryListEvent) => {
-      setIsDesktop(event.matches)
-      if (!event.matches) {
-        setChangesOpen(false)
-      }
-    }
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', onChange)
-      return () => mql.removeEventListener('change', onChange)
-    }
-    mql.addListener(onChange)
-    return () => mql.removeListener(onChange)
-  }, [])
+  }, [desktopQuery])
 
   // A file dropped on the Compare card is stashed before navigation; put it in the
   // Original slot. The user still has to choose the Modified file.

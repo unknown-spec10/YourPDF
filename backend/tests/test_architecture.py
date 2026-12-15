@@ -346,6 +346,15 @@ WORKER_BOUNDARIES = [
         [r"^\s*(from|import)\s+pikepdf\b", r"repair\.engine", r"repair import engine"],
     ),
     (
+        # PDF to DOCX runs PyMuPDF layout checks and pdf2docx inside pdf_docx_worker only.
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/text.py",
+        [
+            r"^\s*(from|import)\s+(pymupdf|fitz|pdf2docx)\b",
+            r"^\s*(from|import)\s+app\.workers\.pdf_docx_worker\b",
+        ],
+    ),
+    (
         # The workflow parent spawns a worker; the chain engine imports the other PDF tasks.
         "backend/app/routers/pdf.py",
         "backend/app/tasks/pdf/workflow.py",

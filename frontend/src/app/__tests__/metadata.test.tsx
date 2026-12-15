@@ -1,0 +1,180 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  submitJob: vi.fn(),
+  push: vi.fn(),
+}))
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return { ...actual, submitJob: mocks.submitJob }
+})
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mocks.push }),
+  usePathname: () => '/metadata',
+}))
+
+vi.mock('@/components/PdfPreviewModal', () => ({ default: () => <div /> }))
+
+import MetadataPage from '../metadata/page'
+
+const MOCK_INSPECT_PAYLOAD = {
+  num_pages: 12,
+  pdf_version: 'PDF 1.7',
+  title: 'Q3 2026 Board Financial Review',
+  author: 'J. Vance',
+  subject: 'Quarterly Performance',
+  keywords: 'draft, q3, internal',
+  creator: 'Microsoft Word for Mac',
+  producer: 'macOS Quartz PDFContext',
+  creation_date: 'D:20261012091422Z',
+  mod_date: 'D:20261014164005Z',
+  custom: {
+    Department: 'Corporate Finance',
+    DocumentID: 'FIN-2026-089',
+  },
+  has_xmp: true,
+  javascript: 1,
+  embedded_files: 2,
+  thumbnails: 12,
+  has_signatures: false,
+}
+
+function jsonResponse(body: unknown, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === 'content-type' ? 'application/json' : null,
+    },
+    json: async () => body,
+    blob: async () => new Blob(),
+  }
+}
+
+function pdfResponse(filename: string, notice?: string) {
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) => {
+        const lower = name.toLowerCase()
+        if (lower === 'content-type') return 'application/pdf'
+        if (lower === 'content-disposition') return `attachment; filename="${filename}"`
+        if (lower === 'x-job-notice') return notice ?? null
+        if (lower === 'x-job-code') return notice ? 'SIGNATURES_INVALIDATED' : null
+        return null
+      },
+    },
+    blob: async () => new Blob(['%PDF-1.7'], { type: 'application/pdf' }),
+    json: async () => ({}),
+  }
+}
+
+function uploadPdf(name = 'Q3_Board_Report.pdf') {
+  const file = new File(['%PDF-1.7'], name, { type: 'application/pdf' })
+  const dropzone = screen.getByRole('button', { name: /drop/i })
+  fireEvent.drop(dropzone, { dataTransfer: { files: [file], types: ['Files'] } })
+}
+
+describe('Edit Metadata page', () => {
+  beforeEach(() => {
+    mocks.submitJob.mockReset()
+    mocks.push.mockReset()
+    URL.createObjectURL = vi.fn(() => 'blob:mock-metadata')
+    URL.revokeObjectURL = vi.fn()
+  })
+
+  it('inspects uploaded PDF, displays audit summary and editable fields, and submits edited metadata', async () => {
+    mocks.submitJob
+      .mockResolvedValueOnce(jsonResponse(MOCK_INSPECT_PAYLOAD))
+      .mockResolvedValueOnce(pdfResponse('metadata_Q3_Board_Report.pdf'))
+
+    render(<MetadataPage />)
+    uploadPdf()
+
+    const authorInput = await screen.findByLabelText('Author')
+    expect(authorInput).toHaveValue('J. Vance')
+    expect(screen.getByText('2 detected')).toBeInTheDocument()
+    expect(screen.getByText('1 detected')).toBeInTheDocument()
+    expect(screen.getByText('12 detected')).toBeInTheDocument()
+
+    // Edit author and add a custom field
+    fireEvent.change(authorInput, { target: { value: 'Alex Rivera' } })
+    fireEvent.click(screen.getByRole('button', { name: /Add field/i }))
+
+    const newKeyInput = screen.getByLabelText('Custom metadata key 3')
+    const newValueInput = screen.getByLabelText('Custom metadata value 3')
+    fireEvent.change(newKeyInput, { target: { value: 'TrackingCode' } })
+    fireEvent.change(newValueInput, { target: { value: 'BOARD-42' } })
+
+    // Pending changes table reflects the live diff
+    expect(screen.getByText('Alex Rivera')).toBeInTheDocument()
+    expect(screen.getByText('TrackingCode')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply metadata changes' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(2))
+    const [applyEndpoint, applyForm] = mocks.submitJob.mock.calls[1]
+    expect(applyEndpoint).toBe('/api/v1/metadata/apply')
+    expect(applyForm.get('mode')).toBe('edit')
+    expect(JSON.parse(applyForm.get('standard_fields') as string).author).toBe('Alex Rivera')
+    expect(JSON.parse(applyForm.get('custom_fields') as string)).toEqual({
+      Department: 'Corporate Finance',
+      DocumentID: 'FIN-2026-089',
+      TrackingCode: 'BOARD-42',
+    })
+
+    expect(await screen.findByText('Metadata Updated!')).toBeInTheDocument()
+  })
+
+  it('switches to Scrub all mode and submits scrub request', async () => {
+    mocks.submitJob
+      .mockResolvedValueOnce(jsonResponse({ ...MOCK_INSPECT_PAYLOAD, has_signatures: true }))
+      .mockResolvedValueOnce(
+        pdfResponse(
+          'scrubbed_Q3_Board_Report.pdf',
+          'This PDF was digitally signed. Rewriting it invalidated the signature.',
+        ),
+      )
+
+    render(<MetadataPage />)
+    uploadPdf()
+
+    await screen.findByLabelText('Author')
+    expect(screen.getByText(/This PDF carries a digital signature/i)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Scrub all' }))
+    expect(screen.getByText('Permanent scrub')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Scrub metadata' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(2))
+    const [applyEndpoint, applyForm] = mocks.submitJob.mock.calls[1]
+    expect(applyEndpoint).toBe('/api/v1/metadata/apply')
+    expect(applyForm.get('mode')).toBe('scrub')
+
+    expect(await screen.findByText('Metadata Scrubbed!')).toBeInTheDocument()
+  })
+
+  it('surfaces ENCRYPTED_PDF error so ToolShell offers Unlock PDF handoff', async () => {
+    mocks.submitJob.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          detail: 'This PDF is password-protected. Unlock it first.',
+          code: 'ENCRYPTED_PDF',
+        },
+        422,
+      ),
+    )
+
+    render(<MetadataPage />)
+    uploadPdf('locked.pdf')
+
+    expect(await screen.findByText('Could Not Inspect PDF')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Unlock this PDF' })).toBeInTheDocument()
+  })
+})

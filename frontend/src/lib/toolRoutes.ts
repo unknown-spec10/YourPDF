@@ -21,6 +21,7 @@ export const KNOWN_TOOL_ROUTES = [
   '/pdf-to-xlsx',
   '/pdf-to-pptx',
   '/redact',
+  '/metadata',
   '/protect',
   '/flatten',
   '/unlock',

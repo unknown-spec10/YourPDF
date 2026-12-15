@@ -8,7 +8,6 @@ back as a ``Response``. ``extract_text`` is the exception: with
 with JSON.
 """
 
-import contextlib
 import io
 import logging
 import math
@@ -28,6 +27,7 @@ from app.tasks.common import (
     output_filename as output_name,
     resolve_path,
 )
+from app.tasks.image_decode import decode_bounded_rgba_png
 from app.tasks.pdf.annotate_spec import (
     PAGE_NUMBER_COLORS as PAGE_NUMBER_COLORS,
     PAGE_NUMBER_FONTS as PAGE_NUMBER_FONTS,
@@ -351,46 +351,12 @@ def watermark_pdf_task(
         image_bytes: bytes | None = None
         image_size: tuple[int, int] | None = None
         if resolved_image_path is not None:
-            if not os.path.exists(resolved_image_path):
-                raise InvalidRequest(
-                    status_code=400, detail="Watermark image is invalid or unreadable."
-                )
-            try:
-                from PIL import Image as PILImage, ImageOps as PILImageOps
-
-                with PILImage.open(resolved_image_path) as im:
-                    # Bound decode memory BEFORE full-size RGBA ops: an 8000x8000
-                    # PNG (router allows <=5MB at 8000px) fully decoded + converted
-                    # + split/merge held multiple ~256MB buffers at once on the
-                    # one-job-at-a-time instance. Draft-decode (JPEG) + thumbnail to
-                    # display relevance (<=2000px per side — the watermark never
-                    # renders larger than a page) before transposing EXIF / RGBA.
-                    with contextlib.suppress(Exception):
-                        im.draft("RGB", (2000, 2000))
-                    im.load()
-                    src_w, src_h = im.size
-                    if src_w <= 0 or src_h <= 0:
-                        raise ValueError("empty image")
-                    im.thumbnail((2000, 2000), PILImage.Resampling.LANCZOS)
-                    oriented = PILImageOps.exif_transpose(im)
-                    try:
-                        rgba = oriented.convert("RGBA")
-                    finally:
-                        if oriented is not im:
-                            oriented.close()
-                    # Scale alpha in place via the band (no split/merge copies).
-                    alpha = rgba.getchannel("A")
-                    rgba.putalpha(alpha.point(lambda p: int(round(p * float(opacity)))))
-                    png_buf = io.BytesIO()
-                    rgba.save(png_buf, format="PNG")
-                    image_bytes = png_buf.getvalue()
-                    image_size = rgba.size
-            except DomainError:
-                raise
-            except Exception:
-                raise InvalidRequest(
-                    status_code=400, detail="Watermark image is invalid or unreadable."
-                )
+            image_bytes, img_w, img_h = decode_bounded_rgba_png(
+                resolved_image_path,
+                error_detail="Watermark image is invalid or unreadable.",
+                opacity=opacity,
+            )
+            image_size = (img_w, img_h)
 
         reader = PdfReader(file_path)
         # pypdf raises deep inside page access for encrypted input, which surfaced as an opaque
@@ -632,34 +598,11 @@ def validate_sign_placements(
 
 def _load_rgba_png(image_path: str, max_side: int = MAX_SIGN_IMAGE_SIDE) -> tuple[bytes, int, int]:
     """Decode an image file with Pillow, bound its size, and return (rgba_png_bytes, width, height)."""
-    try:
-        from PIL import Image as PILImage, ImageOps as PILImageOps
-
-        with PILImage.open(image_path) as im:
-            with contextlib.suppress(Exception):
-                im.draft("RGB", (max_side, max_side))
-            im.load()
-            src_w, src_h = im.size
-            if src_w <= 0 or src_h <= 0:
-                raise ValueError("empty image")
-            im.thumbnail((max_side, max_side), PILImage.Resampling.LANCZOS)
-            oriented = PILImageOps.exif_transpose(im)
-            rgba = None
-            try:
-                rgba = oriented.convert("RGBA")
-                png_buf = io.BytesIO()
-                rgba.save(png_buf, format="PNG")
-                out_w, out_h = rgba.size
-                return png_buf.getvalue(), out_w, out_h
-            finally:
-                if rgba is not None and rgba is not oriented and rgba is not im:
-                    rgba.close()
-                if oriented is not im:
-                    oriented.close()
-    except DomainError:
-        raise
-    except Exception:
-        raise InvalidRequest(status_code=400, detail="Signature image is invalid or unreadable.")
+    return decode_bounded_rgba_png(
+        image_path,
+        max_side=max_side,
+        error_detail="Signature image is invalid or unreadable.",
+    )
 
 
 def _page_display_geometry(page) -> tuple[float, float, float, float, float]:

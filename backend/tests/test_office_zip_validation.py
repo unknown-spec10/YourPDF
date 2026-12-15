@@ -594,12 +594,11 @@ def test_corrupt_crc_xml_part_is_never_passed_to_lxml(monkeypatch):
         fake_crc=0xDEADBEEF,
         patch_local_header=True,
     )
-    fromstring_calls = 0
+    parsed_buffers: list[bytes] = []
     real_fromstring = validation.etree.fromstring
 
     def spy_fromstring(*args, **kwargs):
-        nonlocal fromstring_calls
-        fromstring_calls += 1
+        parsed_buffers.append(bytes(args[0]))
         return real_fromstring(*args, **kwargs)
 
     monkeypatch.setattr(validation.etree, "fromstring", spy_fromstring)
@@ -608,4 +607,6 @@ def test_corrupt_crc_xml_part_is_never_passed_to_lxml(monkeypatch):
     with pytest.raises(InvalidRequest, match="not a valid DOCX"):
         validate_office_content(upload, "docx")
     assert upload.file.tell() == 0
-    assert fromstring_calls == 0
+    # Other XML parts (e.g. [Content_Types].xml) may legitimately parse first,
+    # but the CRC-corrupt word/document.xml buffer ("<root/>") must never reach lxml.
+    assert b"<root/>" not in parsed_buffers

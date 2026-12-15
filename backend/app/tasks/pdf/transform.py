@@ -355,3 +355,198 @@ def organize_pdf_task(
         cleanup_paths(*resolved_paths)
         if not keep_output:
             cleanup_paths(output_path)
+
+
+_MIN_CROP_DIMENSION_PT = 18.0
+
+
+def validate_crop_bounds(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+) -> tuple[float, float, float, float]:
+    """Validate normalized visual crop bounds in ``[0, 1]`` with positive area."""
+    coords = (x0, y0, x1, y1)
+    for value in coords:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise InvalidRequest("Crop coordinates must be finite numbers between 0 and 1.")
+        if not math.isfinite(float(value)):
+            raise InvalidRequest("Crop coordinates must be finite numbers between 0 and 1.")
+
+    fx0, fy0, fx1, fy1 = float(x0), float(y0), float(x1), float(y1)
+    if (
+        fx0 < 0.0
+        or fx0 > 1.0
+        or fy0 < 0.0
+        or fy0 > 1.0
+        or fx1 < 0.0
+        or fx1 > 1.0
+        or fy1 < 0.0
+        or fy1 > 1.0
+    ):
+        raise InvalidRequest("Crop coordinates must be between 0 and 1.")
+    if fx0 >= fx1 or fy0 >= fy1:
+        raise InvalidRequest(
+            "Invalid crop area: right must be greater than left and bottom must be greater than top."
+        )
+    return fx0, fy0, fx1, fy1
+
+
+def _normalized_box_tuple(box) -> tuple[float, float, float, float]:
+    left = float(box.left)
+    bottom = float(box.bottom)
+    right = float(box.right)
+    top = float(box.top)
+    return (min(left, right), min(bottom, top), max(left, right), max(bottom, top))
+
+
+def _visual_crop_to_pdf_rect(
+    page,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+) -> RectangleObject:
+    """Map visual normalized bounds ``[x0, y0, x1, y1]`` (top-left origin) into PDF user space.
+
+    Respects the page's existing ``CropBox`` (clamped to ``MediaBox``) and ``/Rotate`` metadata
+    (0, 90, 180, 270 degrees clockwise). Enforces that the output rectangle stays inside
+    ``MediaBox`` and keeps at least ``_MIN_CROP_DIMENSION_PT`` points in width and height.
+    """
+    mb_x0, mb_y0, mb_x1, mb_y1 = _normalized_box_tuple(page.mediabox)
+    if "/CropBox" in page:
+        cb_x0, cb_y0, cb_x1, cb_y1 = _normalized_box_tuple(page.cropbox)
+        bx0 = max(mb_x0, cb_x0)
+        by0 = max(mb_y0, cb_y0)
+        bx1 = min(mb_x1, cb_x1)
+        by1 = min(mb_y1, cb_y1)
+        if bx1 <= bx0 or by1 <= by0:
+            bx0, by0, bx1, by1 = mb_x0, mb_y0, mb_x1, mb_y1
+    else:
+        bx0, by0, bx1, by1 = mb_x0, mb_y0, mb_x1, mb_y1
+
+    bw = bx1 - bx0
+    bh = by1 - by0
+    rot = int(page.rotation or 0) % 360
+
+    if rot == 90:
+        new_x0 = bx0 + y0 * bw
+        new_x1 = bx0 + y1 * bw
+        new_y0 = by0 + x0 * bh
+        new_y1 = by0 + x1 * bh
+    elif rot == 180:
+        new_x0 = bx1 - x1 * bw
+        new_x1 = bx1 - x0 * bw
+        new_y0 = by0 + y0 * bh
+        new_y1 = by0 + y1 * bh
+    elif rot == 270:
+        new_x0 = bx1 - y1 * bw
+        new_x1 = bx1 - y0 * bw
+        new_y0 = by1 - x1 * bh
+        new_y1 = by1 - x0 * bh
+    else:
+        new_x0 = bx0 + x0 * bw
+        new_x1 = bx0 + x1 * bw
+        new_y0 = by1 - y1 * bh
+        new_y1 = by1 - y0 * bh
+
+    # Clamp strictly inside MediaBox.
+    new_x0 = max(mb_x0, min(mb_x1, new_x0))
+    new_x1 = max(mb_x0, min(mb_x1, new_x1))
+    new_y0 = max(mb_y0, min(mb_y1, new_y0))
+    new_y1 = max(mb_y0, min(mb_y1, new_y1))
+
+    if (new_x1 - new_x0) < _MIN_CROP_DIMENSION_PT or (new_y1 - new_y0) < _MIN_CROP_DIMENSION_PT:
+        raise InvalidRequest(
+            f"Cropped area is too small. Keep at least {int(_MIN_CROP_DIMENSION_PT)} points "
+            "in both width and height."
+        )
+
+    return RectangleObject(
+        (
+            round(new_x0, 3),
+            round(new_y0, 3),
+            round(new_x1, 3),
+            round(new_y1, 3),
+        )
+    )
+
+
+def _clamp_box_to_rect(box, target: RectangleObject) -> RectangleObject:
+    tx0, ty0, tx1, ty1 = _normalized_box_tuple(target)
+    bx0, by0, bx1, by1 = _normalized_box_tuple(box)
+    cx0 = max(tx0, bx0)
+    cy0 = max(ty0, by0)
+    cx1 = min(tx1, bx1)
+    cy1 = min(ty1, by1)
+    if cx1 <= cx0 or cy1 <= cy0:
+        return RectangleObject((tx0, ty0, tx1, ty1))
+    return RectangleObject((round(cx0, 3), round(cy0, 3), round(cx1, 3), round(cy1, 3)))
+
+
+def crop_pdf_task(
+    file_path: str,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    pages: str = "all",
+    original_filename: str | None = None,
+) -> FileArtifact:
+    """Losslessly crop target PDF pages by updating their ``CropBox`` (and clamping print boxes)."""
+    logger.info("Starting PDF crop task for %s (pages=%s)", file_path, pages)
+
+    file_path = resolve_path(file_path)
+
+    if not os.path.exists(file_path):
+        raise FileNotFoundError(f"Input file not found: {file_path}")
+
+    output_dir = os.path.dirname(file_path)
+    output_filename = f"cropped_{uuid.uuid4()}.pdf"
+    output_path = os.path.join(output_dir, output_filename)
+    keep_output = False
+
+    try:
+        fx0, fy0, fx1, fy1 = validate_crop_bounds(x0, y0, x1, y1)
+        reader = require_pypdf_unlocked(
+            file_path,
+            "This PDF is password-protected. Unlock it first before cropping.",
+        )
+        total_pages = len(reader.pages)
+        validate_source_pages(total_pages)
+        target_indices = set(parse_page_selection(pages, total_pages))
+        signatures_invalidated = has_digital_signature_reader(reader, file_path)
+
+        writer = PdfWriter()
+        for idx, page in enumerate(reader.pages):
+            if idx in target_indices:
+                new_crop = _visual_crop_to_pdf_rect(page, fx0, fy0, fx1, fy1)
+                page.cropbox = new_crop
+                for key, attr in (
+                    ("/TrimBox", "trimbox"),
+                    ("/BleedBox", "bleedbox"),
+                    ("/ArtBox", "artbox"),
+                ):
+                    if key in page:
+                        setattr(page, attr, _clamp_box_to_rect(getattr(page, attr), new_crop))
+            writer.add_page(page)
+
+        with open(output_path, "wb") as f:
+            writer.write(f)
+
+        download_name = output_name("cropped", original_filename, extension=".pdf")
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+            metadata={"signatures_invalidated": signatures_invalidated},
+        )
+    except Exception as e:
+        logger.error(f"Crop task failed: {e}")
+        raise e
+    finally:
+        cleanup_paths(file_path)
+        if not keep_output:
+            cleanup_paths(output_path)

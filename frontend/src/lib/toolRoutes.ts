@@ -22,6 +22,7 @@ export const KNOWN_TOOL_ROUTES = [
   '/protect',
   '/unlock',
   '/rotate',
+  '/crop-pdf',
   '/organize',
   '/watermark',
   '/add-page-numbers',

@@ -340,6 +340,18 @@ export const PDF_TOOLS: Tool[] = [
     supportsMultiFile: true,
   },
   {
+    name: 'Crop PDF',
+    description: 'Trim margins and crop pages in your PDF without re-encoding text or vectors.',
+    href: '/crop-pdf',
+    suite: 'pdf',
+    tone: 'organize',
+    keywords: ['trim', 'margins', 'cropbox', 'borders', 'cut', 'frame', 'page size', 'scan'],
+    icon: Crop,
+    accepts: ['pdf'],
+    chainPriority: 8,
+    acceptsPdf: true,
+  },
+  {
     name: 'Organize PDF',
     description: 'Rearrange, delete, or reorder pages in your PDF document.',
     href: '/organize',

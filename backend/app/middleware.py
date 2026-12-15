@@ -641,6 +641,7 @@ API_ROUTE_LANES: dict[str, ApiLane] = {
     "/protect": LANE_LIGHT,
     "/unlock": LANE_LIGHT,
     "/rotate": LANE_LIGHT,
+    "/crop": LANE_LIGHT,
     "/merge": LANE_LIGHT,
     "/split": LANE_LIGHT,
     "/organize": LANE_LIGHT,

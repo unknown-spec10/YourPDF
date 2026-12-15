@@ -8,7 +8,6 @@ back as a ``Response``. ``extract_text`` is the exception: with
 with JSON.
 """
 
-import contextlib
 import io
 import logging
 import math
@@ -28,6 +27,7 @@ from app.tasks.common import (
     output_filename as output_name,
     resolve_path,
 )
+from app.tasks.image_decode import decode_bounded_rgba_png
 from app.tasks.pdf.annotate_spec import (
     PAGE_NUMBER_COLORS as PAGE_NUMBER_COLORS,
     PAGE_NUMBER_FONTS as PAGE_NUMBER_FONTS,
@@ -41,12 +41,18 @@ from app.tasks.pdf.annotate_spec import (
 )
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.pages_spec import _parse_watermark_pages
+from app.tasks.watermark_spec import (
+    WATERMARK_FONTS as WATERMARK_FONTS,
+    WATERMARK_MARGIN as WATERMARK_MARGIN,
+    parse_hex_color,
+    resolve_watermark_coords,
+    tile_centers,
+    validate_watermark_font as validate_watermark_font,
+)
 
 logger = logging.getLogger(__name__)
 
 
-# Fraction of the page kept clear around the rotated text box.
-WATERMARK_MARGIN = 0.05
 # Below this the mark is unreadable, so oversized text is allowed to clip instead.
 MIN_WATERMARK_FONT_SIZE = 6.0
 # Cap per-request overlay cache entries so a PDF with many distinct page sizes
@@ -57,26 +63,6 @@ MAX_OVERLAY_CACHE_ENTRIES = 64
 # watermark_pdf_task) so large uploads cannot allocate huge full-size RGBA buffers.
 MAX_SIGN_IMAGE_SIDE = 2000
 
-WATERMARK_FONTS = frozenset(
-    {
-        "Helvetica",
-        "Helvetica-Bold",
-        "Helvetica-Oblique",
-        "Helvetica-BoldOblique",
-        "Times-Roman",
-        "Times-Bold",
-        "Times-Italic",
-        "Times-BoldItalic",
-        "Courier",
-        "Courier-Bold",
-        "Courier-Oblique",
-        "Courier-BoldOblique",
-    }
-)
-
-_HEX_COLOR_3_RE = re.compile(r"^#[0-9a-fA-F]{3}$")
-_HEX_COLOR_6_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
-
 
 def resolve_watermark_color(color: str) -> str:
     """Resolve a preset watermark color name or #RGB/#RRGGBB hex string to #RRGGBB."""
@@ -84,22 +70,12 @@ def resolve_watermark_color(color: str) -> str:
     preset = WATERMARK_COLORS.get(cleaned.lower())
     if preset is not None:
         return preset
-    if _HEX_COLOR_3_RE.fullmatch(cleaned):
-        return ("#" + "".join(ch * 2 for ch in cleaned[1:])).upper()
-    if _HEX_COLOR_6_RE.fullmatch(cleaned):
-        return cleaned.upper()
+    parsed = parse_hex_color(cleaned)
+    if parsed is not None:
+        return parsed
     raise InvalidRequest(
         "Invalid color. Choose red, green, blue, gray, black, or a #RGB/#RRGGBB hex color."
     )
-
-
-def validate_watermark_font(font_name: str) -> str:
-    """Validate that a watermark font name is one of the 12 standard PDF Type 1 fonts."""
-    if font_name not in WATERMARK_FONTS:
-        raise InvalidRequest(
-            "Invalid font name. Choose one of: " + ", ".join(sorted(WATERMARK_FONTS)) + "."
-        )
-    return font_name
 
 
 def _watermark_font_size(text, font_size, width, height, rotation, font_name="Helvetica"):
@@ -125,49 +101,6 @@ def _watermark_font_size(text, font_size, width, height, rotation, font_name="He
     available_height = max(1.0, height * (1.0 - 2 * WATERMARK_MARGIN))
     scale = min(1.0, available_width / box_width, available_height / box_height)
     return max(MIN_WATERMARK_FONT_SIZE, round(font_size * scale, 2))
-
-
-def _resolve_watermark_coords(
-    position: str,
-    width: float,
-    height: float,
-    box_width: float,
-    box_height: float,
-) -> tuple[float, float]:
-    """Return the PDF (x, y) draw center for one of the 9 grid anchors."""
-    margin_x = width * WATERMARK_MARGIN
-    margin_y = height * WATERMARK_MARGIN
-
-    if "left" in position:
-        x = min(width / 2.0, margin_x + box_width / 2.0)
-    elif "right" in position:
-        x = max(width / 2.0, width - margin_x - box_width / 2.0)
-    else:
-        x = width / 2.0
-
-    if "top" in position:
-        y = max(height / 2.0, height - margin_y - box_height / 2.0)
-    elif "bottom" in position:
-        y = min(height / 2.0, margin_y + box_height / 2.0)
-    else:
-        y = height / 2.0
-
-    return x, y
-
-
-def _tile_centers(
-    width: float, height: float, cols: int = 3, rows: int = 3
-) -> list[tuple[float, float]]:
-    """Return evenly spaced grid centers for mosaic tiling."""
-    cell_w = width / cols
-    cell_h = height / rows
-    centers: list[tuple[float, float]] = []
-    for row in range(rows):
-        cy = (row + 0.5) * cell_h
-        for col in range(cols):
-            cx = (col + 0.5) * cell_w
-            centers.append((cx, cy))
-    return centers
 
 
 def create_watermark_pdf(
@@ -226,9 +159,11 @@ def create_watermark_pdf(
         box_w = img_w * cos_a + img_h * sin_a
         box_h = img_w * sin_a + img_h * cos_a
         centers = (
-            _tile_centers(width, height)
+            tile_centers(width, height)
             if tile
-            else [_resolve_watermark_coords(position, width, height, box_w, box_h)]
+            else [
+                resolve_watermark_coords(position, width, height, box_w, box_h, y_origin_top=False)
+            ]
         )
         img_reader = ImageReader(io.BytesIO(image_bytes))
         for cx, cy in centers:
@@ -257,9 +192,11 @@ def create_watermark_pdf(
         box_w = text_width * cos_a + text_height * sin_a
         box_h = text_width * sin_a + text_height * cos_a
         centers = (
-            _tile_centers(width, height)
+            tile_centers(width, height)
             if tile
-            else [_resolve_watermark_coords(position, width, height, box_w, box_h)]
+            else [
+                resolve_watermark_coords(position, width, height, box_w, box_h, y_origin_top=False)
+            ]
         )
         for cx, cy in centers:
             c.saveState()
@@ -414,46 +351,12 @@ def watermark_pdf_task(
         image_bytes: bytes | None = None
         image_size: tuple[int, int] | None = None
         if resolved_image_path is not None:
-            if not os.path.exists(resolved_image_path):
-                raise InvalidRequest(
-                    status_code=400, detail="Watermark image is invalid or unreadable."
-                )
-            try:
-                from PIL import Image as PILImage, ImageOps as PILImageOps
-
-                with PILImage.open(resolved_image_path) as im:
-                    # Bound decode memory BEFORE full-size RGBA ops: an 8000x8000
-                    # PNG (router allows <=5MB at 8000px) fully decoded + converted
-                    # + split/merge held multiple ~256MB buffers at once on the
-                    # one-job-at-a-time instance. Draft-decode (JPEG) + thumbnail to
-                    # display relevance (<=2000px per side — the watermark never
-                    # renders larger than a page) before transposing EXIF / RGBA.
-                    with contextlib.suppress(Exception):
-                        im.draft("RGB", (2000, 2000))
-                    im.load()
-                    src_w, src_h = im.size
-                    if src_w <= 0 or src_h <= 0:
-                        raise ValueError("empty image")
-                    im.thumbnail((2000, 2000), PILImage.Resampling.LANCZOS)
-                    oriented = PILImageOps.exif_transpose(im)
-                    try:
-                        rgba = oriented.convert("RGBA")
-                    finally:
-                        if oriented is not im:
-                            oriented.close()
-                    # Scale alpha in place via the band (no split/merge copies).
-                    alpha = rgba.getchannel("A")
-                    rgba.putalpha(alpha.point(lambda p: int(round(p * float(opacity)))))
-                    png_buf = io.BytesIO()
-                    rgba.save(png_buf, format="PNG")
-                    image_bytes = png_buf.getvalue()
-                    image_size = rgba.size
-            except DomainError:
-                raise
-            except Exception:
-                raise InvalidRequest(
-                    status_code=400, detail="Watermark image is invalid or unreadable."
-                )
+            image_bytes, img_w, img_h = decode_bounded_rgba_png(
+                resolved_image_path,
+                error_detail="Watermark image is invalid or unreadable.",
+                opacity=opacity,
+            )
+            image_size = (img_w, img_h)
 
         reader = PdfReader(file_path)
         # pypdf raises deep inside page access for encrypted input, which surfaced as an opaque
@@ -695,34 +598,11 @@ def validate_sign_placements(
 
 def _load_rgba_png(image_path: str, max_side: int = MAX_SIGN_IMAGE_SIDE) -> tuple[bytes, int, int]:
     """Decode an image file with Pillow, bound its size, and return (rgba_png_bytes, width, height)."""
-    try:
-        from PIL import Image as PILImage, ImageOps as PILImageOps
-
-        with PILImage.open(image_path) as im:
-            with contextlib.suppress(Exception):
-                im.draft("RGB", (max_side, max_side))
-            im.load()
-            src_w, src_h = im.size
-            if src_w <= 0 or src_h <= 0:
-                raise ValueError("empty image")
-            im.thumbnail((max_side, max_side), PILImage.Resampling.LANCZOS)
-            oriented = PILImageOps.exif_transpose(im)
-            rgba = None
-            try:
-                rgba = oriented.convert("RGBA")
-                png_buf = io.BytesIO()
-                rgba.save(png_buf, format="PNG")
-                out_w, out_h = rgba.size
-                return png_buf.getvalue(), out_w, out_h
-            finally:
-                if rgba is not None and rgba is not oriented and rgba is not im:
-                    rgba.close()
-                if oriented is not im:
-                    oriented.close()
-    except DomainError:
-        raise
-    except Exception:
-        raise InvalidRequest(status_code=400, detail="Signature image is invalid or unreadable.")
+    return decode_bounded_rgba_png(
+        image_path,
+        max_side=max_side,
+        error_detail="Signature image is invalid or unreadable.",
+    )
 
 
 def _page_display_geometry(page) -> tuple[float, float, float, float, float]:

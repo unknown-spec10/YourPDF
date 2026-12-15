@@ -38,6 +38,7 @@ MEDIA_TYPES: dict[str, str] = {
     ".tif": "image/tiff",
     ".tiff": "image/tiff",
     ".gif": "image/gif",
+    ".ico": "image/x-icon",
     ".svg": "image/svg+xml",
     ".txt": "text/plain",
     ".md": "text/markdown",

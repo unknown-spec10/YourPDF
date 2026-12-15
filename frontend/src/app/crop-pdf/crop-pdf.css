@@ -1,0 +1,11 @@
+/* Hide native number input spinners so narrow 2-column margin fields stay legible across browsers. */
+.crop-margin-input::-webkit-inner-spin-button,
+.crop-margin-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.crop-margin-input {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}

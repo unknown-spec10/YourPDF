@@ -129,7 +129,7 @@ describe('ToolsPage', () => {
 
     const heading = screen.getByRole('heading', { name: 'Tools', level: 1 })
     expect(heading).not.toHaveClass('sr-only')
-    expect(screen.getByText(/Drop a file onto any tool card/i)).toBeInTheDocument()
+    expect(screen.getByText(/Drop one or more files onto any tool card/i)).toBeInTheDocument()
 
     const compressCard = screen.getByRole('link', { name: /Compress PDF/i })
     expect(compressCard).not.toHaveClass('ring-2')

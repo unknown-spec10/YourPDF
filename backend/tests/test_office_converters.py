@@ -358,3 +358,86 @@ def test_pdf_to_pptx_rejects_invalid_mode_and_encrypted_pdf(client):
     )
     assert resp_enc.status_code == 422
     assert resp_enc.json().get("code") == "ENCRYPTED_PDF"
+
+
+def _make_mixed_table_and_text_pdf() -> bytes:
+    from reportlab.platypus import PageBreak, Paragraph
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=letter)
+    data = [
+        ["Region", "Revenue"],
+        ["North", "$1000"],
+    ]
+    table = Table(data)
+    table.setStyle(
+        TableStyle(
+            [
+                ("GRID", (0, 0), (-1, -1), 1, colors.black),
+                ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),
+            ]
+        )
+    )
+    doc.build(
+        [
+            table,
+            PageBreak(),
+            Paragraph(
+                "Quarterly narrative text without any table structure.",
+                __import__(
+                    "reportlab.lib.styles", fromlist=["getSampleStyleSheet"]
+                ).getSampleStyleSheet()["Normal"],
+            ),
+        ]
+    )
+    return buf.getvalue()
+
+
+def test_pdf_to_xlsx_mixed_table_and_text_pages_keep_text(client):
+    resp = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed.pdf", _make_mixed_table_and_text_pdf(), PDF_CT)},
+        data={"sheet_mode": "per_page"},
+    )
+    assert resp.status_code == 200, resp.text
+    wb = openpyxl.load_workbook(io.BytesIO(resp.content))
+    assert wb.sheetnames == ["Page 1", "Page 2 (text)"]
+    values = [
+        cell
+        for row in wb["Page 2 (text)"].iter_rows(values_only=True)
+        for cell in row
+        if cell is not None
+    ]
+    assert any("Quarterly narrative text" in str(v) for v in values)
+
+
+def test_pdf_to_pptx_editable_fallback_rasters_count_against_render_budget(tmp_path, monkeypatch):
+    from app.config import settings
+    from app.limits import RenderBudgetExceeded
+    from app.tasks.pdf.presentation import pdf_to_pptx_task
+
+    # Three vector-only pages (no text, no images): editable mode would rasterize
+    # all three as full-page fallbacks, which must count against the render budget.
+    pdf_buf = io.BytesIO()
+    c = canvas.Canvas(pdf_buf, pagesize=letter)
+    for _ in range(3):
+        c.rect(72, 500, 200, 100, stroke=1, fill=0)
+        c.showPage()
+    c.save()
+
+    src = tmp_path / "scans.pdf"
+    src.write_bytes(pdf_buf.getvalue())
+    monkeypatch.setattr(settings, "max_render_pages", 2)
+    with pytest.raises(RenderBudgetExceeded):
+        pdf_to_pptx_task(str(src), original_filename="scans.pdf", mode="editable")
+
+
+def test_clean_cell_truncates_and_prefixes_formula_leads():
+    from app.limits import MAX_EXCEL_CELL_CHARS
+    from app.tasks.pdf.spreadsheet import _clean_cell
+
+    assert len(_clean_cell("x" * (MAX_EXCEL_CELL_CHARS + 100))) == MAX_EXCEL_CELL_CHARS
+    assert _clean_cell("+1+1").startswith("'")
+    assert _clean_cell("@SUM(A1)").startswith("'")
+    assert _clean_cell("=1+1").startswith("'")
+    assert _clean_cell("-5") == "-5"

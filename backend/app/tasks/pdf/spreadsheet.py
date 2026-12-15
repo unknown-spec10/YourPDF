@@ -9,7 +9,12 @@ import uuid
 
 from app import notices
 from app.errors import DomainError, InvalidRequest
-from app.limits import validate_source_pages
+from app.limits import (
+    MAX_EXCEL_CELL_CHARS,
+    MAX_EXCEL_COLS,
+    MAX_EXCEL_ROWS,
+    validate_source_pages,
+)
 from app.tasks.artifacts import ArtifactResultBase
 from app.tasks.common import (
     FileArtifact,
@@ -48,18 +53,19 @@ def _clean_cell(value: object) -> str:
     if value is None:
         return ""
     text = _XML_ILLEGAL_CHARS_RE.sub("", str(value)).strip()
-    # Prevent unintended formula evaluation if an extracted cell starts with '='.
-    if text.startswith("="):
-        return f"'{text}"
-    return text
+    # Prevent unintended formula evaluation for extracted cells that look like
+    # formulas (=, +, @ prefixes; a leading '-' is left alone so negative numbers survive).
+    if text[:1] in ("=", "+", "@"):
+        text = f"'{text}"
+    return text[:MAX_EXCEL_CELL_CHARS]
 
 
 def _normalize_table(raw_table: list[list[object]]) -> list[list[str]]:
     rows: list[list[str]] = []
-    for raw_row in raw_table:
+    for raw_row in raw_table[:MAX_EXCEL_ROWS]:
         if not raw_row:
             continue
-        cleaned = [_clean_cell(cell) for cell in raw_row]
+        cleaned = [_clean_cell(cell) for cell in raw_row[:MAX_EXCEL_COLS]]
         if any(cleaned):
             rows.append(cleaned)
     return rows
@@ -89,6 +95,8 @@ def _write_table_rows(ws, rows: list[list[str]], *, bold_header: bool = True) ->
     start_row = ws.max_row + 1 if ws.max_row > 1 or ws.cell(1, 1).value is not None else 1
     for row_offset, row in enumerate(rows):
         target_row = start_row + row_offset
+        if target_row > MAX_EXCEL_ROWS:
+            break
         for col_idx, value in enumerate(row, start=1):
             cell = ws.cell(row=target_row, column=col_idx, value=value)
             if row_offset == 0 and header_font is not None:
@@ -169,7 +177,10 @@ def pdf_to_xlsx_task(
                                 if idx > 0:
                                     ws.append([])
                                 _write_table_rows(ws, rows, bold_header=True)
-                    elif tables_found == 0:
+                    else:
+                        # Collect text even when other pages have tables: mixed
+                        # documents keep their text-only pages as text content
+                        # instead of silently dropping them.
                         raw_text = page.extract_text() or ""
                         lines = [
                             cleaned
@@ -183,6 +194,18 @@ def pdf_to_xlsx_task(
 
         notice_code: str | None = None
         if tables_found > 0:
+            for page_num, lines in fallback_pages:
+                if resolved_mode == "single_sheet":
+                    assert combined_ws is not None
+                    if combined_ws.max_row > 1 or combined_ws.cell(1, 1).value is not None:
+                        combined_ws.append([])
+                    combined_ws.append([f"Page {page_num} (text)"])
+                    for line in lines:
+                        combined_ws.append([line])
+                else:
+                    ws = wb.create_sheet(title=f"Page {page_num} (text)")
+                    for line in lines:
+                        ws.append([line])
             if resolved_mode == "per_page" and created_table_sheets:
                 wb.remove(default_ws)
         elif fallback_pages:

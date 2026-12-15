@@ -370,3 +370,37 @@ def test_workflow_ocr_spec_rejects_non_skip_mode_with_preprocess(mode):
                 }
             ]
         )
+
+
+@pytest.mark.parametrize("mode", ["force", "redo"])
+def test_ocr_endpoint_rejects_preprocess_with_non_skip_mode(client: TestClient, mode):
+    response = client.post(
+        "/api/v1/ocr",
+        files={"file": ("scan.pdf", _pdf(), "application/pdf")},
+        data={"language": "eng", "preprocess": "true", "ocr_mode": mode},
+    )
+    assert response.status_code == 400
+    assert "must be 'skip'" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("mode", ["force", "redo"])
+def test_preprocess_ocr_task_rejects_non_skip_mode(mode, tmp_path):
+    src = tmp_path / "scan.pdf"
+    src.write_bytes(_pdf())
+
+    with pytest.raises(InvalidRequest, match="must be 'skip'") as excinfo:
+        ocr.preprocess_ocr_task(str(src), "eng", ocr_mode=mode)
+    assert excinfo.value.http_status == 400
+
+
+@pytest.mark.parametrize(
+    ("preprocess", "ocr_mode"),
+    [
+        (False, "skip"),
+        (False, "force"),
+        (False, "redo"),
+        (True, "skip"),
+    ],
+)
+def test_validate_ocr_preprocess_mode_allows_compatible_combinations(preprocess, ocr_mode):
+    ocr_languages.validate_ocr_preprocess_mode(preprocess, ocr_mode)

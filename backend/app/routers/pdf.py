@@ -31,10 +31,12 @@ from app.tasks import (
     compare_text_task,
     compare_visual_task,
     compress_pdf_task,
+    crop_pdf_task,
     detect_pii_task,
     docx_to_pdf_task,
     extract_pdf_images_task,
     extract_text_task,
+    flatten_pdf_task,
     html_to_pdf_task,
     images_to_pdf_task,
     markdown_to_pdf_task,
@@ -51,6 +53,7 @@ from app.tasks import (
     rotate_pdf_task,
     sign_pdf_task,
     split_pdf_task,
+    validate_crop_bounds,
     validate_page_number_options,
     validate_sign_placements,
     validate_watermark_font,
@@ -65,6 +68,7 @@ from app.tasks.pdf.ocr_languages import (
     validate_ocr_language,
     validate_ocr_mode,
     validate_ocr_output_format,
+    validate_ocr_preprocess_mode,
 )
 from app.tasks.pdf.redact.pii import parse_hex_color
 from app.tasks.pdf.redact.spec import parse_categories, parse_redactions
@@ -73,6 +77,7 @@ from app.tasks.pdf.workflow_spec import (
     validate_files_for_steps as validate_workflow_files,
     validate_steps as validate_workflow_steps,
 )
+from app.tasks.watermark_spec import WATERMARK_POSITIONS
 from app.uploads import save_multi_upload, save_upload_file, save_uploaded_image
 from app.validation import (
     validate_choice,
@@ -96,6 +101,28 @@ def _artifact_sig_headers(artifact: object) -> dict[str, str]:
     if isinstance(metadata, dict):
         return signature_headers_for(bool(metadata.get("signatures_invalidated")))
     return {}
+
+
+@router.post("/flatten")
+def flatten_pdf(
+    file: UploadFile = File(...),
+    flatten_forms: bool = Form(True),
+    flatten_annotations: bool = Form(True),
+):
+    if not flatten_forms and not flatten_annotations:
+        raise InvalidRequest("Select at least one option to flatten (form fields or annotations).")
+
+    validate_pdf_upload(file)
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = flatten_pdf_task(
+        relative_path,
+        flatten_forms=flatten_forms,
+        flatten_annotations=flatten_annotations,
+        original_filename=file.filename,
+    )
+    headers = signature_headers_for(result.signatures_invalidated)
+    return file_response(result.output, result.download_name, headers=headers)
 
 
 @router.post("/redact/detect-pii")
@@ -930,6 +957,34 @@ def rotate_pdf(
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
+@router.post("/crop")
+def crop_pdf(
+    file: UploadFile = File(...),
+    x0: float = Form(...),
+    y0: float = Form(...),
+    x1: float = Form(...),
+    y1: float = Form(...),
+    pages: str = Form("all"),
+):
+    validate_pdf_upload(file)
+    fx0, fy0, fx1, fy1 = validate_crop_bounds(x0, y0, x1, y1)
+    if not pages or not pages.strip():
+        raise InvalidRequest("Page selection must not be empty.")
+
+    relative_path = save_upload_file(file, ".pdf")
+
+    artifact = crop_pdf_task(
+        relative_path,
+        fx0,
+        fy0,
+        fx1,
+        fy1,
+        pages=pages,
+        original_filename=file.filename,
+    )
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+
 @router.post("/organize")
 def organize_pdf(
     file: UploadFile | None = File(None),
@@ -975,19 +1030,6 @@ def organize_pdf(
     relative_path = save_upload_file(uploads[0], ".pdf")
     artifact = organize_pdf_task(relative_path, page_order, original_filename=uploads[0].filename)
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
-
-
-WATERMARK_POSITIONS = {
-    "top-left",
-    "top-center",
-    "top-right",
-    "middle-left",
-    "center",
-    "middle-right",
-    "bottom-left",
-    "bottom-center",
-    "bottom-right",
-}
 
 
 @router.post("/watermark")
@@ -1272,6 +1314,7 @@ def ocr_pdf(
     resolved_auto_rotate = parse_bool(auto_rotate, "auto_rotate", False)
     resolved_output_format = validate_ocr_output_format(output_format)
     preprocess_scans = parse_bool(preprocess, "preprocess", False)
+    validate_ocr_preprocess_mode(preprocess_scans, resolved_ocr_mode)
     validate_pdf_upload(file)
 
     ocr_kwargs: dict[str, object] = {}

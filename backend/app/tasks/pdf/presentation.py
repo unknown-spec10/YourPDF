@@ -9,7 +9,11 @@ import re
 import uuid
 
 from app.errors import DomainError, InvalidRequest
-from app.limits import validate_render_budget, validate_source_pages
+from app.limits import (
+    validate_render_budget,
+    validate_render_page_pixels,
+    validate_source_pages,
+)
 from app.tasks.common import (
     FileArtifact,
     cleanup_paths,
@@ -38,6 +42,7 @@ def _clamp_slide_pt(value: float) -> float:
 
 
 def _add_page_as_image(page, slide, slide_width, slide_height, *, dpi: int = 150) -> None:
+    validate_render_page_pixels(page.rect.width, page.rect.height, dpi, page_number=page.number + 1)
     pix = page.get_pixmap(dpi=dpi, alpha=False)
     img_bytes = pix.tobytes("jpeg")
     slide.shapes.add_picture(
@@ -119,6 +124,17 @@ def pdf_to_pptx_task(
         if len(doc) == 0:
             raise InvalidRequest("This PDF has no pages to convert.")
 
+        if resolved_mode == "editable":
+            # Pages with neither text nor images fall back to full-page rasterization
+            # below — count them against the render budget up front so a long scanned
+            # document cannot rasterize unbounded pages in editable mode.
+            fallback_pages = sum(
+                1
+                for page in doc
+                if not page.get_text("text").strip() and len(page.get_images()) == 0
+            )
+            validate_render_budget(fallback_pages, unit="slides")
+
         prs = Presentation()
         first_rect = doc[0].rect
         slide_w_pt = _clamp_slide_pt(first_rect.width)
@@ -126,6 +142,7 @@ def pdf_to_pptx_task(
         prs.slide_width = Pt(slide_w_pt)
         prs.slide_height = Pt(slide_h_pt)
         blank_layout = prs.slide_layouts[6]
+        fallback_rasters = 0
 
         for page in doc:
             slide = prs.slides.add_slide(blank_layout)
@@ -233,6 +250,8 @@ def pdf_to_pptx_task(
 
             # 3. Fallback for vector-only or scanned pages so slides are never blank.
             if not placed_anything:
+                fallback_rasters += 1
+                validate_render_budget(fallback_rasters, unit="slides")
                 _add_page_as_image(page, slide, prs.slide_width, prs.slide_height)
 
         prs.save(output_path)

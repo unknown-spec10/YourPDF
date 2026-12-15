@@ -33,10 +33,8 @@ interface DropZoneProps {
   maxSize?: number // In bytes
   /** Overrides the default "N MB per request" caption; batch mode uses "30 MB per file". */
   sizeLimitLabel?: string
-  disabled?: boolean
   placeholderText?: string
   error?: string | null
-  headingLevel?: 'h2' | 'h3' | 'h4'
 }
 
 export default function DropZone({
@@ -50,20 +48,15 @@ export default function DropZone({
   // the app could explain it.
   maxSize = MAX_TOTAL_UPLOAD_BYTES,
   sizeLimitLabel,
-  disabled = false,
   placeholderText = 'Drop your PDF here',
   error = null,
-  headingLevel = 'h2',
 }: DropZoneProps) {
-  const Heading = headingLevel
   const messageId = useId()
   const [localError, setLocalError] = useState<string | null>(null)
   const limitLabel = sizeLimitLabel ?? `${maxSize / 1024 / 1024} MB per request`
 
   const onDrop = useCallback(
     (acceptedFiles: File[], rejectedFiles: FileRejection[]) => {
-      if (disabled) return
-
       if (acceptedFiles.length > 0) {
         if (multiple && onFilesAccepted) onFilesAccepted(acceptedFiles)
         else onFileAccepted(acceptedFiles[0])
@@ -95,7 +88,7 @@ export default function DropZone({
         setLocalError(null)
       }
     },
-    [onFileAccepted, onFilesAccepted, onFilesRejected, multiple, disabled, accept, limitLabel]
+    [onFileAccepted, onFilesAccepted, onFilesRejected, multiple, accept, limitLabel]
   )
 
   const { getRootProps, getInputProps, isDragActive, isDragReject } = useDropzone({
@@ -103,7 +96,6 @@ export default function DropZone({
     accept,
     maxSize,
     multiple,
-    disabled,
   })
 
   const shownError = localError ?? error
@@ -123,29 +115,23 @@ export default function DropZone({
     <div
       {...getRootProps({
         role: 'button',
-        tabIndex: disabled ? -1 : 0,
+        tabIndex: 0,
         'aria-label': placeholderText,
-        'aria-disabled': disabled,
+        'aria-disabled': false,
         'aria-describedby': hasError ? messageId : undefined,
       })}
-      className={`w-full rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
-        disabled ? 'cursor-not-allowed' : 'cursor-pointer'
-      }`}
+      className="w-full cursor-pointer rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
       {/* Explicit tabIndex -1: the root is the single tab stop regardless of
           react-dropzone's getInputProps defaults. */}
       <input {...getInputProps({ 'aria-label': placeholderText, tabIndex: -1 })} />
       <div
-        className={`flex flex-col items-center justify-center rounded-xl border border-dashed p-6 text-center transition-all duration-200 ease-out motion-reduce:transform-none motion-reduce:scale-100 motion-reduce:translate-y-0 motion-reduce:transition-none sm:p-10 ${
-          disabled
-            ? 'cursor-not-allowed opacity-50'
-            : 'hover:scale-[1.005] hover:-translate-y-px active:scale-[0.998]'
-        } ${
+        className={`flex flex-col items-center justify-center rounded-xl border border-dashed p-6 text-center transition-all duration-200 ease-out motion-reduce:transform-none motion-reduce:scale-100 motion-reduce:translate-y-0 motion-reduce:transition-none sm:p-10 hover:scale-[1.005] hover:-translate-y-px active:scale-[0.998] ${
           hasError
             ? 'border-danger bg-danger-subtle'
             : isDragActive
               ? 'border-[var(--accent-signal)] bg-accent-subtle'
-              : `border-input-border bg-surface ${disabled ? '' : 'hover:border-[var(--accent-signal)]'}`
+              : 'border-input-border bg-surface hover:border-[var(--accent-signal)]'
         }`}
         style={{ boxShadow: isDragActive ? 'var(--shadow-lg)' : 'var(--shadow-sm)' }}
       >
@@ -169,7 +155,7 @@ export default function DropZone({
           )}
         </div>
 
-        <Heading
+        <h2
           id={messageId}
           className="mt-4 text-[15px] font-semibold tracking-tight text-foreground"
           // A rejected file used to open a blocking alert. The same sentence is now announced
@@ -178,7 +164,7 @@ export default function DropZone({
           aria-live={hasError ? 'polite' : undefined}
         >
           {headingText}
-        </Heading>
+        </h2>
         <p className="mt-1 text-sm text-muted">or click to browse from your device</p>
         <p className="mt-3 font-mono text-xs tabular-nums text-muted">
           Maximum {limitLabel}

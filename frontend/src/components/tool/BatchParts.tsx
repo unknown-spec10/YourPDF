@@ -73,7 +73,6 @@ export function BatchItemRow({
   retryDisabled = false,
   unlockDisabled = false,
   undownloadedDoneCount = 0,
-  isDownloaded = false,
   onDownload,
   onRetry,
   onRemove,
@@ -90,8 +89,6 @@ export function BatchItemRow({
   unlockDisabled?: boolean
   /** Finished items not yet downloaded; warns before leaving the queue. */
   undownloadedDoneCount?: number
-  /** Whether this specific row's result has already been downloaded. */
-  isDownloaded?: boolean
   onDownload?: (id: string) => void
   onRetry?: (id: string) => void
   onRemove: (id: string) => void
@@ -108,7 +105,7 @@ export function BatchItemRow({
 
   const otherUndownloadedCount = Math.max(
     0,
-    undownloadedDoneCount - (item.status === 'done' && !isDownloaded ? 1 : 0),
+    undownloadedDoneCount - (item.status === 'done' ? 1 : 0),
   )
 
   const chainableTools = useMemo(() => {

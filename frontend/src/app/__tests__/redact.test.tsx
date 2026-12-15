@@ -1,5 +1,5 @@
 import React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   stashFile: vi.fn(),
   takeFile: vi.fn(),
   clearHandoff: vi.fn(),
+  scrollToPage: vi.fn(() => true),
   pageRenderCounts: new Map<number, number>(),
   capturedViewerProps: null as {
     mode?: string
@@ -81,6 +82,7 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
     onTextSelection,
     onDocumentLoaded,
     registerCommitTextSelection,
+    registerScrollToPage,
   }: {
     mode?: string
     renderOverlay?: (pageIndex: number, width: number, height: number) => React.ReactNode
@@ -95,6 +97,7 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
     onTextSelection?: (page: number, rects: { x0: number; y0: number; x1: number; y1: number }[]) => void
     onDocumentLoaded?: (pageCount: number) => void
     registerCommitTextSelection?: (commit: (() => boolean) | null) => void
+    registerScrollToPage?: (scrollToPage: ((pageIndex: number) => boolean) | null) => void
   }) => {
     mocks.capturedViewerProps = {
       mode,
@@ -108,6 +111,7 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
       onTextSelection?.(0, [{ x0: 0.2, y0: 0.2, x1: 0.4, y1: 0.3 }])
       return true
     })
+    registerScrollToPage?.(mocks.scrollToPage)
     return (
       <div>
         <button
@@ -670,5 +674,161 @@ describe('Redact page', () => {
     // Ctrl+Z does not restore boxes from the previous file
     fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
     expect(screen.getByText(/0\/500 boxes/)).toBeInTheDocument()
+  })
+
+  it('exposes contextual text-commit and selected-box actions in mobileQuickBar and opens sheet to Selected box on Edit', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    )
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function showModal() {
+        this.setAttribute('open', '')
+      }
+    }
+    if (!HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = function close() {
+        this.removeAttribute('open')
+        this.dispatchEvent(new Event('close'))
+      }
+    }
+    const scrollIntoViewSpy = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoViewSpy
+
+    render(<RedactPage />)
+    selectFile()
+
+    const quickBar = await screen.findByTestId('redact-mobile-quick-bar')
+    expect(within(quickBar).queryByTestId('redact-mobile-text-commit')).not.toBeInTheDocument()
+    expect(within(quickBar).queryByTestId('redact-mobile-box-actions')).not.toBeInTheDocument()
+
+    // Switch to Text mode: Redact selected text strip appears and commits text selection
+    fireEvent.click(within(quickBar).getByRole('button', { name: 'Text' }))
+    const textStrip = within(quickBar).getByTestId('redact-mobile-text-commit')
+    const commitBtn = within(textStrip).getByRole('button', { name: /Redact selected text/ })
+    fireEvent.click(commitBtn)
+
+    // Newly created box is selected: contextual selected-box bar appears above preview
+    const boxActions = within(quickBar).getByTestId('redact-mobile-box-actions')
+    expect(within(boxActions).getByText('Page 1 box selected')).toBeInTheDocument()
+    expect(screen.getByTestId('mobile-settings-sheet')).not.toHaveAttribute('open')
+
+    // Tapping Edit opens MobileSettingsSheet, scrolls Selected box into view, and focuses it
+    fireEvent.click(within(boxActions).getByRole('button', { name: 'Edit' }))
+    const sheet = screen.getByTestId('mobile-settings-sheet')
+    expect(sheet).toHaveAttribute('open')
+    const selectedSection = within(sheet).getByTestId('selected-box-section')
+    expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'start' })
+    expect(selectedSection).toHaveFocus()
+
+    // Close sheet and tap Remove in contextual bar: deletes box without opening sheet
+    fireEvent.click(within(sheet).getByRole('button', { name: /Close redaction tools/i }))
+    expect(sheet).not.toHaveAttribute('open')
+
+    fireEvent.click(within(boxActions).getByRole('button', { name: 'Remove' }))
+    expect(within(quickBar).queryByTestId('redact-mobile-box-actions')).not.toBeInTheDocument()
+    expect(sheet).not.toHaveAttribute('open')
+    expect(screen.getByRole('button', { name: /Apply Redaction/ })).toBeDisabled()
+  })
+
+  it('jumps to match page from Detected matches View button without toggling checkbox and closes mobile sheet', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query.includes('1023px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    )
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function showModal() {
+        this.setAttribute('open', '')
+      }
+    }
+    if (!HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = function close() {
+        this.removeAttribute('open')
+        this.dispatchEvent(new Event('close'))
+      }
+    }
+
+    mocks.submitJob.mockResolvedValueOnce(
+      jsonResponse({
+        page_count: 4,
+        scanned_pages: [],
+        truncated: false,
+        matches: [
+          {
+            id: 'm_0',
+            category: 'email',
+            preview: 'a@example.com',
+            page: 0,
+            rects: [[0.1, 0.1, 0.3, 0.2]],
+            bbox: [0.1, 0.1, 0.3, 0.2],
+          },
+          {
+            id: 'm_3',
+            category: 'phone',
+            preview: '555-***-1234',
+            page: 3,
+            rects: [[0.2, 0.3, 0.5, 0.4]],
+            bbox: [0.2, 0.3, 0.5, 0.4],
+          },
+        ],
+      }),
+    )
+
+    render(<RedactPage />)
+    selectFile()
+
+    const toolsBtn = await screen.findByRole('button', { name: 'Redaction tools' })
+    fireEvent.click(toolsBtn)
+    const sheet = screen.getByTestId('mobile-settings-sheet')
+    expect(sheet).toHaveAttribute('open')
+
+    fireEvent.click(within(sheet).getByRole('button', { name: /Scan for sensitive info/ }))
+    expect(await within(sheet).findByText('555-***-1234')).toBeInTheDocument()
+
+    const phoneCheckbox = within(sheet).getByLabelText(/phone · page 4/i) as HTMLInputElement
+    expect(phoneCheckbox.checked).toBe(true)
+
+    // Click View on page 4 match: closes mobile sheet, scrolls to page index 3, selects active box, does NOT uncheck
+    fireEvent.click(within(sheet).getByRole('button', { name: 'View phone match on page 4' }))
+    expect(sheet).not.toHaveAttribute('open')
+    expect(mocks.scrollToPage).toHaveBeenCalledWith(3)
+
+    // Contextual selected-box strip reflects Page 4 box selected
+    const quickBar = screen.getByTestId('redact-mobile-quick-bar')
+    expect(within(quickBar).getByText('Page 4 box selected')).toBeInTheDocument()
+
+    // Reopen sheet and verify checkbox stayed checked; uncheck it and verify View still jumps without re-checking
+    fireEvent.click(toolsBtn)
+    const phoneCheckboxAfter = within(sheet).getByLabelText(/phone · page 4/i) as HTMLInputElement
+    expect(phoneCheckboxAfter.checked).toBe(true)
+
+    fireEvent.click(phoneCheckboxAfter)
+    expect(phoneCheckboxAfter.checked).toBe(false)
+
+    mocks.scrollToPage.mockClear()
+    fireEvent.click(within(sheet).getByRole('button', { name: 'View phone match on page 4' }))
+    expect(sheet).not.toHaveAttribute('open')
+    expect(mocks.scrollToPage).toHaveBeenCalledWith(3)
+
+    fireEvent.click(toolsBtn)
+    expect((within(sheet).getByLabelText(/phone · page 4/i) as HTMLInputElement).checked).toBe(false)
   })
 })

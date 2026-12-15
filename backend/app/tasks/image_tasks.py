@@ -1401,13 +1401,9 @@ def watermark_image_task(
 
     keep_output = False
     try:
-        with Image.open(file_path) as img:
-            _select_primary_frame(img, ext)
-            img = _apply_exif_orientation(img, ext=ext)
-            source_had_alpha = _has_alpha(img)
-            w, h = img.size
-            watermark_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
 
+        def _composite_and_save(canvas: Image.Image, *, source_had_alpha: bool) -> None:
+            w, h = canvas.size
             if resolved_image_path is not None:
                 stamp = _build_logo_stamp(
                     resolved_image_path, w, h, image_scale, opacity, rotation, tile
@@ -1432,20 +1428,57 @@ def watermark_image_task(
                     else [resolve_watermark_coords(position, w, h, *stamp.size, y_origin_top=True)]
                 )
                 for cx, cy in centers:
-                    _composite_stamp(watermark_layer, stamp, cx, cy)
+                    _composite_stamp(canvas, stamp, cx, cy)
             finally:
                 stamp.close()
 
-            orig_rgba = img.convert("RGBA")
-            watermarked_img = Image.alpha_composite(orig_rgba, watermark_layer)
-
             if ext in [".jpg", ".jpeg"]:
-                watermarked_img.convert("RGB").save(output_path, "JPEG")
+                rgb_img = canvas.convert("RGB")
+                try:
+                    rgb_img.save(output_path, "JPEG")
+                finally:
+                    rgb_img.close()
             elif ext in (".heic", ".heif", ".avif"):
-                out_img = watermarked_img if source_had_alpha else watermarked_img.convert("RGB")
-                _save_image_for_ext(out_img, output_path, ext)
+                out_img = canvas if source_had_alpha else canvas.convert("RGB")
+                try:
+                    _save_image_for_ext(out_img, output_path, ext)
+                finally:
+                    if out_img is not canvas:
+                        out_img.close()
             else:
-                watermarked_img.save(output_path)
+                canvas.save(output_path)
+
+        oriented_img: Image.Image | None = None
+        source_had_alpha = False
+        with Image.open(file_path) as opened_img:
+            _select_primary_frame(opened_img, ext)
+            candidate = _apply_exif_orientation(opened_img, ext=ext)
+            source_had_alpha = _has_alpha(candidate)
+            if candidate is opened_img:
+                # Animated non-HEIF images are returned uncopied by _apply_exif_orientation;
+                # composite while opened_img is open and avoid closing the context handle twice.
+                canvas = opened_img if opened_img.mode == "RGBA" else opened_img.convert("RGBA")
+                try:
+                    _composite_and_save(canvas, source_had_alpha=source_had_alpha)
+                finally:
+                    if canvas is not opened_img:
+                        canvas.close()
+            else:
+                oriented_img = candidate
+
+        if oriented_img is not None:
+            canvas = oriented_img if oriented_img.mode == "RGBA" else None
+            try:
+                if canvas is None:
+                    canvas = oriented_img.convert("RGBA")
+                    oriented_img.close()
+                    oriented_img = None
+                _composite_and_save(canvas, source_had_alpha=source_had_alpha)
+            finally:
+                if oriented_img is not None and oriented_img is not canvas:
+                    oriented_img.close()
+                if canvas is not None:
+                    canvas.close()
 
         download_name = output_name("watermarked", original_filename, extension=ext)
         keep_output = True

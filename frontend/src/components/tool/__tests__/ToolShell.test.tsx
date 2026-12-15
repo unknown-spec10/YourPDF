@@ -553,6 +553,114 @@ describe('ToolShell batch post-run actions', () => {
     expect(mocks.push).toHaveBeenCalledWith('/add-page-numbers')
   })
 
+  it('guards chaining a downloaded row when another finished row remains undownloaded and navigates once both are downloaded', async () => {
+    let callIndex = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        callIndex += 1
+        return pdfResponse(`compressed_doc-${callIndex}.pdf`)
+      }),
+    )
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    renderShell()
+    dropFiles(makeFiles(2))
+    expect(await screen.findByText('doc-1.pdf')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+
+    // Download file A individually; file B remains undownloaded
+    fireEvent.click(screen.getByRole('link', { name: /Download compressed_doc-1\.pdf/i }))
+
+    // Chaining file A must still warn about 1 other undownloaded finished file
+    fireEvent.click(
+      screen.getByRole('button', { name: /Continue compressed_doc-1\.pdf with another tool/i }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+
+    expect(mocks.stashFile).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(
+        /1 other finished file has not been downloaded yet\. Leave this queue to open Sign PDF\?/i,
+      ),
+    ).toBeInTheDocument()
+
+    // Download file B too -> strip dismisses and chaining file A navigates immediately
+    fireEvent.click(screen.getByRole('link', { name: /Download compressed_doc-2\.pdf/i }))
+    expect(screen.queryByRole('button', { name: 'Continue anyway' })).toBeNull()
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Continue compressed_doc-1\.pdf with another tool/i }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledTimes(1))
+    expect(mocks.stashFile.mock.calls[0][0]).toBe('/sign')
+    expect(mocks.push).toHaveBeenCalledWith('/sign')
+
+    vi.restoreAllMocks()
+  })
+
+  it('guards Continue all with on a partial batch and only chains finished files after confirmation', async () => {
+    let callIndex = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        callIndex += 1
+        if (callIndex === 3) {
+          return {
+            ok: false,
+            status: 422,
+            headers: { get: () => 'application/json' },
+            json: async () => ({ detail: 'Could not compress this file.' }),
+            text: async () => JSON.stringify({ detail: 'Could not compress this file.' }),
+          }
+        }
+        return pdfResponse(`compressed_doc-${callIndex}.pdf`)
+      }),
+    )
+
+    renderShell()
+    dropFiles(makeFiles(3))
+    expect(await screen.findByText('doc-1.pdf')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 3 files' }))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+    expect(screen.getByText('Error')).toBeInTheDocument()
+
+    // Selecting Add Page Numbers from Continue all with opens inline confirmation strip
+    fireEvent.click(screen.getByRole('button', { name: /Continue all with/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+
+    expect(mocks.stashFiles).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(
+        /Only 2 finished files will continue to Add Page Numbers\. 1 failed file will be left behind\. Continue anyway\?/i,
+      ),
+    ).toBeInTheDocument()
+
+    // Clicking Stay keeps queue and object URLs intact
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
+    expect(screen.queryByRole('button', { name: 'Continue with 2 finished' })).toBeNull()
+    expect(screen.getByTestId('batch-queue').children).toHaveLength(3)
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+
+    // Confirming chains the 2 finished files
+    fireEvent.click(screen.getByRole('button', { name: /Continue all with/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with 2 finished' }))
+
+    await waitFor(() => expect(mocks.stashFiles).toHaveBeenCalledTimes(1))
+    const [targetRoute, stashedFiles] = mocks.stashFiles.mock.calls[0] as [string, File[]]
+    expect(targetRoute).toBe('/add-page-numbers')
+    expect(stashedFiles).toHaveLength(2)
+    expect(mocks.push).toHaveBeenCalledWith('/add-page-numbers')
+  })
+
   it('unpacks Split PDF ZIP results in ChainBar and hands off all extracted PDFs', async () => {
     mocks.pathname = '/split'
     const archived = zipSync({

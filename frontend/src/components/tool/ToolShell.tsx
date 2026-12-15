@@ -36,12 +36,12 @@ import { dedupeFilename, useBatchJob, type BatchConfig, type BatchItem } from '@
 import { useDirtyGuard, type DirtyGuardPrompt, type UseDirtyGuardResult } from '@/hooks/useDirtyGuard'
 import { useJobFocus } from '@/hooks/useJobFocus'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { formatBytes } from '@/lib/format'
 import { buildEditedFileName, outputFileName, splitFileName } from '@/lib/filenames'
 import { blobToFile, handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { clearHandoff, stashFile, takeFiles } from '@/lib/handoff'
 import {
-  buildUnlockHandoffHref,
   detectInputFile,
   getBatchChainableTools,
   normalizeToolRoute,
@@ -349,8 +349,6 @@ export default function ToolShell({
   const { isSubmitting, isDone, isError, submitError, downloadUrl, fileName, resultBlob, notice } = job
   const [shareStatus, setShareStatus] = useState<string | null>(null)
   const [fileNotice, setFileNotice] = useState<string | null>(null)
-  const [unlockBusy, setUnlockBusy] = useState<string | null>(null)
-  const [unlockError, setUnlockError] = useState<string | null>(null)
   const [batchChainError, setBatchChainError] = useState<string | null>(null)
   const [customStem, setCustomStem] = useState<{ key: string; value: string } | null>(null)
   const [uncontrolledMobileSettingsOpen, setUncontrolledMobileSettingsOpen] = useState(false)
@@ -464,6 +462,8 @@ export default function ToolShell({
         : ''
     : ''
   const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
+  const { unlockBusy, busyUnlockItemId, unlockError, clearUnlockError, handoffToUnlock } =
+    useToolHandoffs(route)
   const normalizedRoute = normalizeToolRoute(route)
   const isUnlockRoute = normalizedRoute === '/unlock'
   const unlockCandidateFile = selected.length === 1 ? selected[0] : null
@@ -473,8 +473,6 @@ export default function ToolShell({
     !isUnlockRoute &&
     Boolean(unlockCandidateFile)
   const unlockReturnTool = useMemo(() => resolveReturnTool(route), [route])
-  const busyUnlockItemId =
-    unlockBusy && unlockBusy.startsWith('batch:') ? unlockBusy.slice('batch:'.length) : null
   const fileKey = `${downloadUrl ?? ''}|${fileName ?? ''}`
   const { stem: defaultStem, extension } = useMemo(
     () =>
@@ -510,12 +508,12 @@ export default function ToolShell({
     batchJob.reset()
     setShareStatus(null)
     setFileNotice(null)
-    setUnlockError(null)
+    clearUnlockError()
     setBatchChainError(null)
     setCustomStem(null)
     void clearHandoff(route)
     onReset()
-  }, [dismissDirtyGuard, batchJob, route, onReset])
+  }, [dismissDirtyGuard, batchJob, clearUnlockError, route, onReset])
   const requestReset = useCallback(() => {
     if (batchJob.isRunning) {
       guardAction(
@@ -576,10 +574,10 @@ export default function ToolShell({
     [requestReset, guardAction],
   )
   const retry = useCallback(() => {
-    setUnlockError(null)
+    clearUnlockError()
     if (onRetry) onRetry()
     else reset()
-  }, [onRetry, reset])
+  }, [clearUnlockError, onRetry, reset])
   // Adjust settings must keep file+settings: default to the job's own reset,
   // never onRetry (several pages wire onRetry to file-clearing resets).
   const handleAdjustSettings = onAdjustSettings ?? job.reset ?? onRetry
@@ -926,30 +924,6 @@ export default function ToolShell({
       setChainBusy(null)
     }
   }
-
-  const handoffToUnlock = useCallback(
-    async (targetFile: File, busyKey = 'single') => {
-      if (targetFile.size > MAX_FILE_SIZE_BYTES) {
-        setUnlockError(
-          `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Unlock PDF and select it manually.`,
-        )
-        return
-      }
-      setUnlockBusy(busyKey)
-      setUnlockError(null)
-      try {
-        await stashFile('/unlock', targetFile)
-        router.push(buildUnlockHandoffHref(route))
-      } catch {
-        setUnlockError(
-          'Could not send this file to Unlock PDF — open Unlock PDF and upload it manually.',
-        )
-      } finally {
-        setUnlockBusy(null)
-      }
-    },
-    [route, router],
-  )
 
   const chainBatchItem = useCallback(
     async (item: BatchItem, target: string) => {

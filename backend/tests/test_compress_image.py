@@ -226,6 +226,45 @@ def test_compress_image_animated_gif_target_size_preserves_frames(client):
         assert getattr(out, "n_frames", 1) == 4
 
 
+def _solid_animated_gif_bytes(width: int, height: int, n_frames: int) -> bytes:
+    frames = [
+        Image.new("RGB", (width, height), (idx * 13 % 255, 40, 90)).convert(
+            "P", palette=Image.Palette.ADAPTIVE, colors=256
+        )
+        for idx in range(n_frames)
+    ]
+    buf = io.BytesIO()
+    frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:], duration=50, optimize=False)
+    return buf.getvalue()
+
+
+def test_animated_gif_over_frame_budget_uses_streamed_fallback(client):
+    # 17 frames x 2000x2000 = 68 MP summed > 64 MP gate budget: extraction must be
+    # refused (no full materialization) while the streamed encode still succeeds.
+    original = _solid_animated_gif_bytes(2000, 2000, n_frames=17)
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("big-anim.gif", original, "image/gif")},
+        data={"quality": "40"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "image/gif"
+    assert len(response.content) <= len(original)
+    with Image.open(io.BytesIO(response.content)) as out:
+        assert getattr(out, "n_frames", 1) == 17
+
+
+def test_extract_gif_frames_raises_over_lowered_pixel_budget(tmp_path, monkeypatch):
+    from app.tasks import image_tasks
+
+    src = tmp_path / "anim.gif"
+    src.write_bytes(_solid_animated_gif_bytes(200, 150, n_frames=4))
+    monkeypatch.setattr(image_tasks, "MAX_GATE_DECODE_PIXELS", 100_000)
+    with Image.open(src) as img:
+        with pytest.raises(image_tasks._GifFrameBudgetExceeded):
+            image_tasks._extract_gif_frames(img)
+
+
 def test_compress_image_task_already_optimized_gif(tmp_path):
     # Tiny 16x16 solid GIF cannot shrink further -> returns original with IMAGE_ALREADY_OPTIMIZED
     img = Image.new("P", (16, 16), 0)

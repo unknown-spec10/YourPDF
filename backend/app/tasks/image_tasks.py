@@ -174,8 +174,29 @@ def _encode_png_bytes(img: Image.Image, palette_colors: int | None) -> bytes:
     return buf.getvalue()
 
 
+# Animated-GIF extraction materializes a copy of every frame. The upload gate only
+# bounds the first frame, so summed frame pixels (and frame count) get their own
+# budget here — the same 64 MP decode budget the gate applies to a single frame.
+_MAX_GIF_FRAMES = 4096
+
+
+class _GifFrameBudgetExceeded(Exception):
+    """Raised when an animated GIF exceeds the frame-extraction budget."""
+
+
 def _extract_gif_frames(img: Image.Image) -> tuple[list[Image.Image], dict]:
-    """Read every frame and animation metadata from a GIF image."""
+    """Read every frame and animation metadata from a GIF image.
+
+    Raises ``_GifFrameBudgetExceeded`` before copying anything when the summed
+    frame pixels exceed ``MAX_GATE_DECODE_PIXELS`` or the frame count is absurd;
+    callers fall back to Pillow's streamed ``save_all`` encode for those.
+    """
+    n_frames = getattr(img, "n_frames", 1)
+    frame_pixels = img.width * img.height
+    if n_frames > _MAX_GIF_FRAMES or n_frames * frame_pixels > MAX_GATE_DECODE_PIXELS:
+        raise _GifFrameBudgetExceeded(
+            f"animated GIF has {n_frames} frames at {frame_pixels}px each"
+        )
     frames: list[Image.Image] = []
     durations: list[int] = []
     n_frames = getattr(img, "n_frames", 1)
@@ -216,7 +237,14 @@ def _encode_gif_bytes(
             img.seek(0)
             img.save(buf, "GIF", save_all=True, optimize=True)
             return buf.getvalue()
-        frames, save_meta = gif_frames if gif_frames is not None else _extract_gif_frames(img)
+        try:
+            frames, save_meta = gif_frames if gif_frames is not None else _extract_gif_frames(img)
+        except _GifFrameBudgetExceeded:
+            # Over the extraction budget: streamed encode without quantization
+            # rather than materializing every frame in the light lane.
+            img.seek(0)
+            img.save(buf, "GIF", save_all=True, optimize=True)
+            return buf.getvalue()
         quantized = [_quantize_gif_frame(frame, palette_colors) for frame in frames]
         quantized[0].save(buf, "GIF", append_images=quantized[1:], **save_meta)
         return buf.getvalue()
@@ -374,11 +402,12 @@ def compress_image_task(
                             best_meeting = candidate
                             break
                 elif ext == ".gif":
-                    gif_frames = (
-                        _extract_gif_frames(img)
-                        if getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1
-                        else None
-                    )
+                    gif_frames = None
+                    if getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1:
+                        try:
+                            gif_frames = _extract_gif_frames(img)
+                        except _GifFrameBudgetExceeded:
+                            gif_frames = None
                     # Try optimized original palette first, then progressively smaller palettes.
                     unquantized = _encode_gif_bytes(img, None, gif_frames=gif_frames)
                     smallest = unquantized

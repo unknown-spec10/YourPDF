@@ -14,6 +14,7 @@ import os
 import time
 import uuid
 import zipfile
+import zlib
 
 import img2pdf
 from pdf2image import convert_from_path
@@ -301,67 +302,144 @@ def _build_images_to_pdf_layout(page_size: str, orientation: str, margin: str):
     return img2pdf.get_layout_fun(pagesize=pagesize, border=border, auto_orient=auto_orient)
 
 
+_UNREADABLE_IMAGE_DETAIL = "This image could not be read. It may be corrupt or truncated."
+_JPEG_EOI_MARKER = b"\xff\xd9"
+_PNG_IEND_CHUNK = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+_TRAILER_TAIL_BYTES = 64
+_IMG2PDF_READ_ERRORS = (
+    img2pdf.ImageOpenError,
+    img2pdf.AlphaChannelError,
+    img2pdf.ExifOrientationError,
+    img2pdf.JpegColorspaceError,
+    img2pdf.NegativeDimensionError,
+    img2pdf.UnsupportedColorspaceError,
+    Image.UnidentifiedImageError,
+    Image.DecompressionBombError,
+    OSError,
+    SyntaxError,
+    ValueError,
+    EOFError,
+    zlib.error,
+)
+_IMAGE_DECODE_ERRORS = (
+    Image.UnidentifiedImageError,
+    Image.DecompressionBombError,
+    OSError,
+    SyntaxError,
+    EOFError,
+    zlib.error,
+)
+
+
+def _has_valid_passthrough_trailer(path: str, img_format: str) -> bool:
+    """Verify O(1) end-of-stream trailer markers for pass-through JPEG and PNG files.
+
+    ``img2pdf.convert`` embeds opaque JPEGs directly without decoding pixels, so a truncated
+    JPEG that passed header-only upload validation would otherwise produce a corrupt PDF.
+    Checking the JPEG EOI marker (``0xFFD9``) or PNG ``IEND`` chunk catches truncation in O(1)
+    I/O without decoding pixels.
+    """
+    try:
+        size = os.path.getsize(path)
+        if size <= 0:
+            return False
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - _TRAILER_TAIL_BYTES))
+            tail = fh.read(_TRAILER_TAIL_BYTES).rstrip(b"\x00")
+    except OSError:
+        return False
+
+    if img_format == "JPEG":
+        return tail.endswith(_JPEG_EOI_MARKER)
+    if img_format == "PNG":
+        return tail.endswith(_PNG_IEND_CHUNK)
+    return True
+
+
 def _prepare_image_for_img2pdf(path: str, tmp_dir: str) -> tuple[str, bool]:
     """Return ``(ready_path, was_normalized)`` for ``img2pdf.convert``.
 
     Opaque RGB or grayscale JPEG and PNG files are passed straight through without decoding or
-    re-encoding. Other supported raster formats (WebP, BMP, TIFF, GIF) and images with alpha
-    transparency are normalized via Pillow with ``MAX_IMAGE_DIMENSION`` enforced before decode.
+    re-encoding after verifying their end-of-stream trailer marker. Other supported raster
+    formats (WebP, BMP, TIFF, GIF, HEIC, AVIF) and images with alpha transparency are normalized
+    via Pillow with ``MAX_IMAGE_DIMENSION`` enforced before decode.
     """
-    with Image.open(path) as img:
-        width, height = img.size
-        if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
-            raise InvalidRequest(
-                f"Image dimensions must be at most {MAX_IMAGE_DIMENSION} pixels on each side."
-            )
-
-        is_animated = getattr(img, "is_animated", False)
-        has_transparency = img.mode in _ALPHA_MODES or "transparency" in img.info
-        if (
-            img.format in _DIRECT_IMG2PDF_FORMATS
-            and img.mode in _DIRECT_IMG2PDF_MODES
-            and not has_transparency
-            and not is_animated
-        ):
-            return path, False
-
-        if getattr(img, "n_frames", 1) > 1:
-            img.seek(0)
-
-        working: Image.Image = img
-        owned: list[Image.Image] = []
-        try:
-            if not is_animated:
-                transposed = ImageOps.exif_transpose(working)
-                if transposed is not working:
-                    owned.append(transposed)
-                    working = transposed
-
-            if working.width > MAX_IMAGE_DIMENSION or working.height > MAX_IMAGE_DIMENSION:
+    norm_path: str | None = None
+    try:
+        with Image.open(path) as img:
+            width, height = img.size
+            if width <= 0 or height <= 0:
+                raise InvalidRequest(_UNREADABLE_IMAGE_DETAIL)
+            if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
                 raise InvalidRequest(
                     f"Image dimensions must be at most {MAX_IMAGE_DIMENSION} pixels on each side."
                 )
 
-            if working.mode in _ALPHA_MODES or (
-                working.mode == "P" and "transparency" in working.info
-            ):
-                rgba = working.convert("RGBA")
-                owned.append(rgba)
-                background = Image.new("RGB", rgba.size, (255, 255, 255))
-                owned.append(background)
-                background.paste(rgba, mask=rgba.getchannel("A"))
-                working = background
-            elif working.mode not in _DIRECT_IMG2PDF_MODES:
-                converted = working.convert("RGB")
-                owned.append(converted)
-                working = converted
+            # Decode the primary frame up front (the upload gate is header-only):
+            # truncated/corrupt payloads fail here as 400, including on the
+            # direct-embed passthrough path below, where img2pdf never decodes.
+            img.load()
 
-            norm_path = os.path.join(tmp_dir, f"norm_{uuid.uuid4()}.png")
-            working.save(norm_path, format="PNG")
-            return norm_path, True
-        finally:
-            for extra in owned:
-                extra.close()
+            is_animated = getattr(img, "is_animated", False)
+            has_transparency = img.mode in _ALPHA_MODES or "transparency" in img.info
+            if (
+                img.format in _DIRECT_IMG2PDF_FORMATS
+                and img.mode in _DIRECT_IMG2PDF_MODES
+                and not has_transparency
+                and not is_animated
+            ):
+                if not _has_valid_passthrough_trailer(path, img.format):
+                    raise InvalidRequest(_UNREADABLE_IMAGE_DETAIL)
+                return path, False
+
+            if getattr(img, "n_frames", 1) > 1:
+                img.seek(0)
+
+            working: Image.Image = img
+            owned: list[Image.Image] = []
+            try:
+                if not is_animated:
+                    transposed = ImageOps.exif_transpose(working)
+                    if transposed is not working:
+                        owned.append(transposed)
+                        working = transposed
+
+                if working.width > MAX_IMAGE_DIMENSION or working.height > MAX_IMAGE_DIMENSION:
+                    raise InvalidRequest(
+                        f"Image dimensions must be at most {MAX_IMAGE_DIMENSION} pixels on each side."
+                    )
+
+                if working.mode in _ALPHA_MODES or (
+                    working.mode == "P" and "transparency" in working.info
+                ):
+                    rgba = working.convert("RGBA")
+                    owned.append(rgba)
+                    background = Image.new("RGB", rgba.size, (255, 255, 255))
+                    owned.append(background)
+                    background.paste(rgba, mask=rgba.getchannel("A"))
+                    working = background
+                elif working.mode not in _DIRECT_IMG2PDF_MODES:
+                    converted = working.convert("RGB")
+                    owned.append(converted)
+                    working = converted
+
+                norm_path = os.path.join(tmp_dir, f"norm_{uuid.uuid4()}.png")
+                working.save(norm_path, format="PNG")
+                return norm_path, True
+            finally:
+                for extra in owned:
+                    extra.close()
+    except DomainError:
+        raise
+    except Exception as exc:
+        # Decode failures are the upload's fault (400) wherever they surface —
+        # including lazily during convert/save after a partial normalized file
+        # exists. Anything else is a server error and propagates unchanged.
+        if isinstance(exc, _IMAGE_DECODE_ERRORS):
+            if norm_path is not None:
+                cleanup_paths(norm_path)
+            raise InvalidRequest(_UNREADABLE_IMAGE_DETAIL) from exc
+        raise
 
 
 def images_to_pdf_task(
@@ -404,12 +482,17 @@ def images_to_pdf_task(
             prepared_paths.append(ready_path)
 
         with open(output_path, "wb") as out_fh:
-            img2pdf.convert(
-                prepared_paths,
-                layout_fun=layout_fun,
-                rotation=img2pdf.Rotation.ifvalid,
-                outputstream=out_fh,
-            )
+            try:
+                img2pdf.convert(
+                    prepared_paths,
+                    layout_fun=layout_fun,
+                    rotation=img2pdf.Rotation.ifvalid,
+                    outputstream=out_fh,
+                )
+            except _IMG2PDF_READ_ERRORS as exc:
+                # Multi-file archives fail on the first unreadable page, wherever the
+                # output stream position is — still the upload's fault, so 400 always.
+                raise InvalidRequest(_UNREADABLE_IMAGE_DETAIL) from exc
 
         download_name = output_name("compiled", original_filename, extension=".pdf")
         keep_output = True

@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 import uuid
+import zlib
 from dataclasses import dataclass, field
 from typing import ClassVar
 
@@ -53,6 +54,53 @@ _PNG_PALETTE_CUTOFF = 80
 # Modes Pillow can reduce to a palette. LA/PA have no direct palette path, so they are widened
 # to RGBA first; anything else (I;16, F, …) keeps its pixels and only gets PNG optimisation.
 _PNG_PALETTE_MODES = {"P", "PA", "RGB", "RGBA", "L", "LA"}
+_UNREADABLE_IMAGE_DETAIL = "This image could not be read. It may be corrupt or truncated."
+
+
+_DECODE_ERROR_TYPES = (
+    Image.UnidentifiedImageError,
+    Image.DecompressionBombError,
+    OSError,
+    SyntaxError,
+    EOFError,
+    zlib.error,
+)
+
+
+def _raise_if_decode_error(
+    exc: Exception,
+    *,
+    detail: str = _UNREADABLE_IMAGE_DETAIL,
+) -> None:
+    """Re-raise ``DomainError`` unchanged; map pixel-decode failures to HTTP 400.
+
+    Because the upload gate performs header-only checks on raster images, a truncated or
+    corrupt payload can first fail when the task decodes pixels — at any point, including
+    lazily during ``save()`` after the output file exists. Specific decode exception types
+    are the upload's fault regardless of output existence; anything else (missing font,
+    disk failure, …) propagates unchanged as a server error instead of being masked as 400.
+    """
+    if isinstance(exc, DomainError):
+        raise exc
+    if isinstance(exc, _DECODE_ERROR_TYPES):
+        raise InvalidRequest(status_code=400, detail=detail) from exc
+    raise exc
+
+
+def _load_all_frames(img: Image.Image) -> None:
+    """Decode every frame so truncated/corrupt payloads fail here (as 400), not downstream.
+
+    Used before returning original bytes untouched on passthrough paths, where a
+    first-frame-only decode would let corrupt later frames through.
+    """
+    while True:
+        img.load()
+        if not getattr(img, "is_animated", False):
+            return
+        try:
+            img.seek(img.tell() + 1)
+        except EOFError:
+            return
 
 
 def _has_alpha(img: Image.Image) -> bool:
@@ -344,6 +392,11 @@ def compress_image_task(
                 original_size,
                 target_bytes,
             )
+            # Decode before returning the original bytes untouched so a truncated upload
+            # that passed the header-only gate fails with 400 instead of 200.
+            with Image.open(file_path) as verify_img:
+                _select_primary_frame(verify_img, ext)
+                _load_all_frames(verify_img)
             os.replace(file_path, output_path)
             keep_output = True
             return ImageCompressResult(
@@ -371,6 +424,7 @@ def compress_image_task(
                 # full raster. No-op for images already inside the working size.
                 img.draft("RGB", (MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION))
             img = _apply_exif_orientation(img, ext=ext)
+            img.load()
             is_animated_non_heif = ext not in _HEIF_AVIF_EXTS and getattr(img, "is_animated", False)
             if max(img.size) > MAX_IMAGE_DIMENSION and not is_animated_non_heif:
                 # The router admits larger photos for this tool only; clamp the output to the
@@ -556,15 +610,7 @@ def compress_image_task(
         )
     except Exception as e:
         logger.error(f"Image compression failed: {e}")
-        # The gate skips its full decode above MAX_GATE_DECODE_PIXELS, so a truncated or
-        # lying header can first fail here. That is the upload's fault: answer 400 while
-        # nothing has been written, and keep genuine infra errors (a failed save) as 500s.
-        if not os.path.exists(output_path):
-            raise InvalidRequest(
-                status_code=400,
-                detail="This image could not be read. It may be corrupt or truncated.",
-            ) from e
-        raise e
+        _raise_if_decode_error(e)
     finally:
         cleanup_paths(file_path)
         if not keep_output:
@@ -610,6 +656,7 @@ def resize_image_task(
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
             img = _apply_exif_orientation(img, ext=ext)
+            img.load()
             orig_w, orig_h = img.size
 
             if percentage is not None:
@@ -645,7 +692,11 @@ def resize_image_task(
                     if new_w == orig_w and new_h == orig_h:
                         skip_resize = True
 
-            if not skip_resize:
+            if skip_resize:
+                # Decode every frame before returning the original bytes untouched so a
+                # truncated upload that passed header checks fails with 400 instead of 200.
+                _load_all_frames(img)
+            else:
                 if not (1 <= new_w <= MAX_IMAGE_DIMENSION and 1 <= new_h <= MAX_IMAGE_DIMENSION):
                     raise InvalidRequest(
                         f"Resized dimensions must be between 1 and {MAX_IMAGE_DIMENSION} pixels on each side."
@@ -681,7 +732,7 @@ def resize_image_task(
         )
     except Exception as e:
         logger.error(f"Image resize failed: {e}")
-        raise e
+        _raise_if_decode_error(e)
     finally:
         cleanup_paths(file_path)
         if not keep_output:
@@ -712,6 +763,7 @@ def crop_image_task(
             # naturalHeight report the *oriented* dimensions, so the box the user drew on a
             # rotated phone photo only lines up with the pixels after the same transpose.
             img = _apply_exif_orientation(img, ext=ext)
+            img.load()
             orig_w, orig_h = img.size
 
             if x < 0 or y < 0 or x + width > orig_w or y + height > orig_h:
@@ -732,7 +784,7 @@ def crop_image_task(
         )
     except Exception as e:
         logger.error(f"Image crop failed: {e}")
-        raise e
+        _raise_if_decode_error(e)
     finally:
         cleanup_paths(file_path)
         if not keep_output:
@@ -902,6 +954,7 @@ def convert_image_task(
                 with Image.open(file_path) as img:
                     _select_primary_frame(img, input_ext)
                     img = _apply_exif_orientation(img, ext=input_ext)
+                    img.load()
                     if img.mode in ("RGBA", "LA", "PA"):
                         img = img.convert("RGBA")
                     elif img.mode == "P":
@@ -928,7 +981,7 @@ def convert_image_task(
             )
         except Exception as e:
             logger.error(f"Image conversion failed: {e}")
-            raise e
+            _raise_if_decode_error(e)
         finally:
             cleanup_paths(file_path)
             if not keep_output:
@@ -1002,6 +1055,7 @@ def convert_image_task(
             with Image.open(file_path) as img:
                 _select_primary_frame(img, input_ext)
                 img = _apply_exif_orientation(img, ext=input_ext)
+                img.load()
                 _save_converted_image(
                     img,
                     output_path,
@@ -1019,7 +1073,7 @@ def convert_image_task(
         )
     except Exception as e:
         logger.error(f"Image conversion failed: {e}")
-        raise e
+        _raise_if_decode_error(e)
     finally:
         cleanup_paths(file_path)
         if not keep_output:
@@ -1046,6 +1100,7 @@ def rotate_image_task(
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
             img = _apply_exif_orientation(img, ext=ext)
+            img.load()
             if angle == 90:
                 rotated_img = img.transpose(Image.Transpose.ROTATE_270)
             elif angle == 180:
@@ -1066,7 +1121,7 @@ def rotate_image_task(
         )
     except Exception as e:
         logger.error(f"Image rotation failed: {e}")
-        raise e
+        _raise_if_decode_error(e)
     finally:
         cleanup_paths(file_path)
         if not keep_output:
@@ -1453,6 +1508,7 @@ def watermark_image_task(
         with Image.open(file_path) as opened_img:
             _select_primary_frame(opened_img, ext)
             candidate = _apply_exif_orientation(opened_img, ext=ext)
+            candidate.load()
             source_had_alpha = _has_alpha(candidate)
             if candidate is opened_img:
                 # Animated non-HEIF images are returned uncopied by _apply_exif_orientation;
@@ -1489,7 +1545,7 @@ def watermark_image_task(
         )
     except Exception as e:
         logger.error(f"Image watermark failed: {e}")
-        raise e
+        _raise_if_decode_error(e)
     finally:
         cleanup_paths(file_path, resolved_image_path)
         if not keep_output:
@@ -1541,6 +1597,7 @@ def preview_image_task(
                 with contextlib.suppress(Exception):
                     img.draft("RGB", (max_side, max_side))
             img = _apply_exif_orientation(img, ext=ext)
+            img.load()
             if max(img.size) > max_side:
                 img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
 
@@ -1564,16 +1621,9 @@ def preview_image_task(
                 cleanup_paths=(output_path,),
             ),
         )
-    except InvalidRequest:
-        raise
     except Exception as e:
         logger.error("Image preview generation failed: %s", e)
-        if output_path is None or not os.path.exists(output_path):
-            raise InvalidRequest(
-                status_code=400,
-                detail="This image could not be read. It may be corrupt or truncated.",
-            ) from e
-        raise e
+        _raise_if_decode_error(e)
     finally:
         cleanup_paths(file_path)
         if not keep_output and output_path:

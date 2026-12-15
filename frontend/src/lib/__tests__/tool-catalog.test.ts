@@ -138,14 +138,15 @@ describe('tool catalog', () => {
     }
   })
 
-  it('chain targets cover all 19 PDF-accepting tools and exclude non-PDF inputs', () => {
+  it('chain targets cover all 20 PDF-accepting tools and exclude non-PDF inputs', () => {
     const hrefs = new Set(CHAIN_TARGETS.map((target) => target.href))
 
-    expect(CHAIN_TARGETS).toHaveLength(19)
+    expect(CHAIN_TARGETS).toHaveLength(20)
     expect(hrefs.has('/images-to-pdf')).toBe(false)
     expect(hrefs.has('/markdown-to-pdf')).toBe(false)
     expect(hrefs.has('/html-to-pdf')).toBe(false)
     expect(hrefs.has('/docx-to-pdf')).toBe(false)
+    expect(hrefs.has('/crop-pdf')).toBe(true)
     expect(hrefs.has('/flatten')).toBe(true)
     expect(hrefs.has('/sign')).toBe(true)
     expect(hrefs.has('/redact')).toBe(true)

@@ -23,6 +23,7 @@ export const KNOWN_TOOL_ROUTES = [
   '/flatten',
   '/unlock',
   '/rotate',
+  '/crop-pdf',
   '/organize',
   '/watermark',
   '/add-page-numbers',

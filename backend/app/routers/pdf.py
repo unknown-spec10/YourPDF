@@ -31,6 +31,7 @@ from app.tasks import (
     compare_text_task,
     compare_visual_task,
     compress_pdf_task,
+    crop_pdf_task,
     detect_pii_task,
     docx_to_pdf_task,
     extract_pdf_images_task,
@@ -50,6 +51,7 @@ from app.tasks import (
     rotate_pdf_task,
     sign_pdf_task,
     split_pdf_task,
+    validate_crop_bounds,
     validate_page_number_options,
     validate_sign_placements,
     validate_watermark_font,
@@ -902,6 +904,34 @@ def rotate_pdf(
         rotation,
         original_filename=file.filename,
         page_rotations=page_rotations,
+    )
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+
+@router.post("/crop")
+def crop_pdf(
+    file: UploadFile = File(...),
+    x0: float = Form(...),
+    y0: float = Form(...),
+    x1: float = Form(...),
+    y1: float = Form(...),
+    pages: str = Form("all"),
+):
+    validate_pdf_upload(file)
+    fx0, fy0, fx1, fy1 = validate_crop_bounds(x0, y0, x1, y1)
+    if not pages or not pages.strip():
+        raise InvalidRequest("Page selection must not be empty.")
+
+    relative_path = save_upload_file(file, ".pdf")
+
+    artifact = crop_pdf_task(
+        relative_path,
+        fx0,
+        fy0,
+        fx1,
+        fy1,
+        pages=pages,
+        original_filename=file.filename,
     )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 

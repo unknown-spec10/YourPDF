@@ -671,7 +671,7 @@ def sign_pdf_task(
     - Legacy single-signature mode (``placements is None``) for backward compatibility.
     - Multi-field per-page mode (``placements`` list + optional ``asset_paths``) supporting
       ``signature``, ``initials``, ``date``, ``text``, and ``checkmark`` fields rendered onto
-      one ReportLab overlay canvas per page.
+      a single batched ReportLab overlay canvas.
 
     ``cx``/``cy`` are the CENTER of each box as percentages of the page's DISPLAYED
     dimensions measured from the TOP-LEFT; ``width`` is the box width as a percentage of
@@ -729,16 +729,21 @@ def sign_pdf_task(
                 by_page.setdefault(p["page"] - 1, []).append(p)
 
             writer = PdfWriter()
+            overlay_buf = io.BytesIO()
+            c = canvas.Canvas(overlay_buf)
+            signed_pages: list[tuple[object, tuple[float, float, float, float, float]]] = []
             for idx, page in enumerate(reader.pages):
+                # Attach to writer first so inherited /CropBox and /Rotate are
+                # materialized before reading display geometry (and because pypdf 7
+                # requires writer-attached pages for overlay merges).
+                out_page = writer.add_page(page)
                 page_items = by_page.get(idx)
                 if not page_items:
-                    writer.add_page(page)
                     continue
 
-                rot_norm, x0, y0, disp_w, disp_h = _page_display_geometry(page)
-
-                overlay_buf = io.BytesIO()
-                c = canvas.Canvas(overlay_buf, pagesize=(disp_w, disp_h))
+                geom = _page_display_geometry(out_page)
+                _, _, _, disp_w, disp_h = geom
+                c.setPageSize((disp_w, disp_h))
 
                 for item in page_items:
                     x_center = item["cx"] / 100.0 * disp_w
@@ -783,16 +788,20 @@ def sign_pdf_task(
                     c.restoreState()
 
                 c.showPage()
+                signed_pages.append((out_page, geom))
+
+            if signed_pages:
                 c.save()
                 overlay_buf.seek(0)
-                overlay_page = PdfReader(overlay_buf).pages[0]
-
-                # Merge onto the writer-attached page (pypdf 7 removed
-                # replace_contents(), which merging onto a reader page used).
-                out_page = writer.add_page(page)
-                _merge_display_overlay(out_page, overlay_page, rot_norm, x0, y0, disp_w, disp_h)
-
-            decoded_assets.clear()
+                decoded_assets.clear()
+                overlay_reader = PdfReader(overlay_buf)
+                for (out_page, geom), overlay_page in zip(
+                    signed_pages, overlay_reader.pages, strict=True
+                ):
+                    rot_norm, x0, y0, disp_w, disp_h = geom
+                    _merge_display_overlay(out_page, overlay_page, rot_norm, x0, y0, disp_w, disp_h)
+            else:
+                decoded_assets.clear()
             with open(output_path, "wb") as f:
                 writer.write(f)
 

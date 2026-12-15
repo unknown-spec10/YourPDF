@@ -184,7 +184,7 @@ describe('Custom Workflows page', () => {
     expect(merge?.disabled).toBe(true)
   })
 
-  it('offers 10 workflow tools including Extract Pages and Organize Pages', async () => {
+  it('offers 11 workflow tools including Extract Pages, Organize Pages, and Flatten', async () => {
     render(<WorkflowsPage />)
 
     const add = screen.getByLabelText('Add step') as HTMLSelectElement
@@ -192,9 +192,10 @@ describe('Custom Workflows page', () => {
       .map((option) => option.value)
       .filter(Boolean)
 
-    expect(values).toHaveLength(10)
+    expect(values).toHaveLength(11)
     expect(values).toContain('split_range')
     expect(values).toContain('organize')
+    expect(values).toContain('flatten')
 
     fireEvent.change(add, { target: { value: 'split_range' } })
     fireEvent.change(add, { target: { value: 'organize' } })

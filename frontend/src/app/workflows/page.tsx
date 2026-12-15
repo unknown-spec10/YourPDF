@@ -132,6 +132,7 @@ const ADD_ORDER: WorkflowTool[] = [
   'watermark',
   'page_numbers',
   'ocr',
+  'flatten',
   'unlock',
   'protect',
 ]
@@ -396,6 +397,33 @@ function StepOptions({
           </select>
         )}
       </FormField>
+    )
+  }
+
+  if (step.tool === 'flatten') {
+    const flattenForms = step.options.flatten_forms !== false
+    const flattenAnnotations = step.options.flatten_annotations !== false
+    return (
+      <div className="flex flex-col gap-1.5">
+        <label className="flex items-center gap-2 text-[11px] text-foreground cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={flattenForms}
+            onChange={(event) => onChange('flatten_forms', event.target.checked)}
+            className="h-3.5 w-3.5 rounded border border-input-border bg-background accent-accent cursor-pointer"
+          />
+          <span>Flatten form fields</span>
+        </label>
+        <label className="flex items-center gap-2 text-[11px] text-foreground cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={flattenAnnotations}
+            onChange={(event) => onChange('flatten_annotations', event.target.checked)}
+            className="h-3.5 w-3.5 rounded border border-input-border bg-background accent-accent cursor-pointer"
+          />
+          <span>Flatten annotations &amp; comments</span>
+        </label>
+      </div>
     )
   }
 

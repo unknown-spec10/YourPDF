@@ -36,6 +36,7 @@ TOOLS = {
     "watermark",
     "page_numbers",
     "ocr",
+    "flatten",
     "unlock",
     "protect",
 }
@@ -352,6 +353,24 @@ def _normalize_step(step: Any, index: int) -> dict:
                 "remove_shadows": cleanup.remove_shadows,
                 "only_scanned_pages": cleanup.only_scanned_pages,
                 "dpi": cleanup.dpi,
+            },
+        }
+
+    if tool == "flatten":
+        _reject_unknown(options, {"flatten_forms", "flatten_annotations"}, tool)
+        flatten_forms = parse_bool(
+            options.get("flatten_forms"), "flatten.flatten_forms", True, strict=True
+        )
+        flatten_annotations = parse_bool(
+            options.get("flatten_annotations"), "flatten.flatten_annotations", True, strict=True
+        )
+        if not flatten_forms and not flatten_annotations:
+            _fail("flatten requires flatten_forms or flatten_annotations to be enabled.")
+        return {
+            "tool": tool,
+            "options": {
+                "flatten_forms": flatten_forms,
+                "flatten_annotations": flatten_annotations,
             },
         }
 

@@ -16,6 +16,7 @@ export type WorkflowTool =
   | 'watermark'
   | 'page_numbers'
   | 'ocr'
+  | 'flatten'
   | 'unlock'
   | 'protect'
 
@@ -44,6 +45,7 @@ export const TOOL_LABELS: Record<WorkflowTool, string> = {
   watermark: 'Watermark',
   page_numbers: 'Page Numbers',
   ocr: 'OCR',
+  flatten: 'Flatten',
   unlock: 'Unlock',
   protect: 'Protect',
 }
@@ -195,6 +197,8 @@ function defaultOptions(tool: WorkflowTool): WorkflowStep['options'] {
       return { position: 'bottom-center' }
     case 'ocr':
       return { language: 'eng', preprocess: true }
+    case 'flatten':
+      return { flatten_forms: true, flatten_annotations: true }
     case 'unlock':
     case 'protect':
       return { password: '' }
@@ -405,6 +409,16 @@ export function validateSteps(steps: WorkflowStep[]): string | null {
         ) {
           return `OCR cleanup DPI must be a whole number between ${OCR_ENHANCE_DPI_MIN} and ${OCR_ENHANCE_DPI_MAX}.`
         }
+      }
+    }
+    if (step.tool === 'flatten') {
+      const flattenForms = step.options.flatten_forms ?? true
+      const flattenAnnotations = step.options.flatten_annotations ?? true
+      if (typeof flattenForms !== 'boolean' || typeof flattenAnnotations !== 'boolean') {
+        return 'Flatten options must be true or false.'
+      }
+      if (!flattenForms && !flattenAnnotations) {
+        return 'Flatten needs Form fields or Annotations enabled.'
       }
     }
     if (step.tool === 'protect' && step.options.permissions_flag !== undefined) {

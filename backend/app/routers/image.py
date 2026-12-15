@@ -4,7 +4,12 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from app.errors import InvalidRequest
 from app.http_io import file_response
-from app.limits import MAX_GATE_DECODE_PIXELS, validate_total_size
+from app.limits import (
+    MAX_GATE_DECODE_PIXELS,
+    TARGET_KB_MAX,
+    TARGET_KB_MIN,
+    validate_total_size,
+)
 from app.notices import headers as notice_headers
 from app.tasks import (
     compress_image_task,
@@ -35,24 +40,62 @@ from app.validation import (
 router = APIRouter()
 
 
+COMPRESS_IMAGE_EXTENSIONS = (
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp",
+    ".heic",
+    ".heif",
+    ".avif",
+    ".gif",
+)
+
+
 @router.post("/image/compress")
-def compress_image(file: UploadFile = File(...), quality: int = Form(75)):
-    validate_image_file(file)
+def compress_image(
+    file: UploadFile = File(...),
+    quality: int = Form(75),
+    target_kb: int | None = Form(None),
+):
+    validate_file_size(file)
+    validate_extension(
+        file.filename or "",
+        COMPRESS_IMAGE_EXTENSIONS,
+        "Only JPG, JPEG, PNG, WEBP, HEIC, HEIF, AVIF, and GIF image files are supported.",
+    )
     # Compression accepts photos above the normal working size and downscales them; every
     # other tool needs the stricter gate because its output geometry follows the input.
     validate_image_content(file, max_dimension=MAX_COMPRESS_IMAGE_DIMENSION)
     if not (1 <= quality <= 100):
         raise HTTPException(status_code=400, detail="Quality must be between 1 and 100.")
+    if target_kb is not None and not (TARGET_KB_MIN <= target_kb <= TARGET_KB_MAX):
+        raise InvalidRequest(
+            f"Target size must be between {TARGET_KB_MIN} KB and {TARGET_KB_MAX} KB."
+        )
     _, relative_path = save_uploaded_image(file, "compress")
-    result = compress_image_task(relative_path, quality, original_filename=file.filename)
+    result = compress_image_task(
+        relative_path,
+        quality,
+        original_filename=file.filename,
+        target_kb=target_kb,
+    )
+    headers = {
+        **notice_headers(result.notice_code),
+        "X-Original-Bytes": str(result.original_size),
+        "X-Compressed-Bytes": str(result.output_size),
+    }
+    if result.target_bytes is not None:
+        headers.update(
+            {
+                "X-Target-Bytes": str(result.target_bytes),
+                "X-Target-Reached": "true" if result.target_reached else "false",
+            }
+        )
     return file_response(
         result.output,
         result.download_name,
-        headers={
-            **notice_headers(result.notice_code),
-            "X-Original-Bytes": str(result.original_size),
-            "X-Compressed-Bytes": str(result.output_size),
-        },
+        headers=headers,
     )
 
 

@@ -15,7 +15,12 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from app.errors import DomainError, InvalidRequest
 from app.image_formats import register_image_formats
 from app.limits import MAX_GATE_DECODE_PIXELS, MAX_IMAGE_DIMENSION
-from app.notices import IMAGE_ALREADY_OPTIMIZED, IMAGE_ALREADY_SMALLER
+from app.notices import (
+    IMAGE_ALREADY_OPTIMIZED,
+    IMAGE_ALREADY_SMALLER,
+    TARGET_ALREADY_MET,
+    TARGET_NOT_REACHED,
+)
 from app.tasks.artifacts import ArtifactResultMixin
 from app.tasks.common import (
     FileArtifact,
@@ -112,6 +117,147 @@ def _save_image_for_ext(
         img.save(output_path)
 
 
+_TARGET_LOSSY_EXTS = frozenset({".jpg", ".jpeg", ".webp", ".heic", ".heif", ".avif"})
+_TARGET_PALETTE_SIZES = (256, 128, 64, 32, 16)
+_COMPRESS_ALLOWED_EXTS = (
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp",
+    ".heic",
+    ".heif",
+    ".avif",
+    ".gif",
+)
+
+
+def _encode_lossy_bytes(img: Image.Image, ext: str, quality: int) -> bytes:
+    """Encode a lossy image (JPEG, WEBP, HEIC/HEIF, AVIF) into memory at ``quality``."""
+    buf = io.BytesIO()
+    if ext in (".jpg", ".jpeg"):
+        out = img if img.mode in ("RGB", "L", "CMYK") else img.convert("RGB")
+        out.save(buf, "JPEG", quality=quality, optimize=True)
+    elif ext == ".webp":
+        save_options: dict = {"quality": quality, "optimize": True}
+        if getattr(img, "is_animated", False):
+            img.seek(0)
+            save_options["save_all"] = True
+        img.save(buf, "WEBP", **save_options)
+    elif ext in (".heic", ".heif"):
+        out = img
+        if out.mode not in ("RGB", "RGBA", "L"):
+            out = out.convert("RGBA" if _has_alpha(out) else "RGB")
+        out.save(buf, "HEIF", quality=quality)
+    elif ext == ".avif":
+        out = img
+        if out.mode not in ("RGB", "RGBA"):
+            out = out.convert("RGBA" if _has_alpha(out) else "RGB")
+        out.save(buf, "AVIF", quality=quality)
+    return buf.getvalue()
+
+
+def _encode_png_bytes(img: Image.Image, palette_colors: int | None) -> bytes:
+    """Encode a PNG into memory, optionally reducing to an indexed palette."""
+    buf = io.BytesIO()
+    out = img
+    if (
+        palette_colors is not None
+        and img.mode in _PNG_PALETTE_MODES
+        and not getattr(img, "is_animated", False)
+    ):
+        palette_source = img.convert("RGBA") if img.mode in ("LA", "PA") else img
+        try:
+            out = palette_source.quantize(colors=palette_colors)
+        except ValueError:
+            logger.warning("PNG palette reduction skipped for mode %s", img.mode)
+    out.save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+# Animated-GIF extraction materializes a copy of every frame. The upload gate only
+# bounds the first frame, so summed frame pixels (and frame count) get their own
+# budget here — the same 64 MP decode budget the gate applies to a single frame.
+_MAX_GIF_FRAMES = 4096
+
+
+class _GifFrameBudgetExceeded(Exception):
+    """Raised when an animated GIF exceeds the frame-extraction budget."""
+
+
+def _extract_gif_frames(img: Image.Image) -> tuple[list[Image.Image], dict]:
+    """Read every frame and animation metadata from a GIF image.
+
+    Raises ``_GifFrameBudgetExceeded`` before copying anything when the summed
+    frame pixels exceed ``MAX_GATE_DECODE_PIXELS`` or the frame count is absurd;
+    callers fall back to Pillow's streamed ``save_all`` encode for those.
+    """
+    n_frames = getattr(img, "n_frames", 1)
+    frame_pixels = img.width * img.height
+    if n_frames > _MAX_GIF_FRAMES or n_frames * frame_pixels > MAX_GATE_DECODE_PIXELS:
+        raise _GifFrameBudgetExceeded(
+            f"animated GIF has {n_frames} frames at {frame_pixels}px each"
+        )
+    frames: list[Image.Image] = []
+    durations: list[int] = []
+    n_frames = getattr(img, "n_frames", 1)
+    default_duration = int(img.info.get("duration", 100))
+    for idx in range(n_frames):
+        img.seek(idx)
+        frame = img.copy()
+        frames.append(frame)
+        durations.append(int(frame.info.get("duration", default_duration)))
+    img.seek(0)
+    save_meta: dict = {
+        "save_all": True,
+        "optimize": True,
+        "duration": durations,
+        "loop": img.info.get("loop", 0),
+    }
+    if "disposal" in img.info:
+        save_meta["disposal"] = img.info["disposal"]
+    return frames, save_meta
+
+
+def _quantize_gif_frame(frame: Image.Image, colors: int) -> Image.Image:
+    src = frame.convert("RGBA" if _has_alpha(frame) else "RGB")
+    return src.quantize(colors=colors)
+
+
+def _encode_gif_bytes(
+    img: Image.Image,
+    palette_colors: int | None,
+    *,
+    gif_frames: tuple[list[Image.Image], dict] | None = None,
+) -> bytes:
+    """Encode a static or animated GIF into memory with optimization and optional quantization."""
+    buf = io.BytesIO()
+    is_animated = getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1
+    if is_animated:
+        if palette_colors is None:
+            img.seek(0)
+            img.save(buf, "GIF", save_all=True, optimize=True)
+            return buf.getvalue()
+        try:
+            frames, save_meta = gif_frames if gif_frames is not None else _extract_gif_frames(img)
+        except _GifFrameBudgetExceeded:
+            # Over the extraction budget: streamed encode without quantization
+            # rather than materializing every frame in the light lane.
+            img.seek(0)
+            img.save(buf, "GIF", save_all=True, optimize=True)
+            return buf.getvalue()
+        quantized = [_quantize_gif_frame(frame, palette_colors) for frame in frames]
+        quantized[0].save(buf, "GIF", append_images=quantized[1:], **save_meta)
+        return buf.getvalue()
+
+    if palette_colors is None:
+        img.save(buf, "GIF", save_all=True, optimize=True)
+        return buf.getvalue()
+
+    quantized_static = _quantize_gif_frame(img, palette_colors)
+    quantized_static.save(buf, "GIF", save_all=True, optimize=True)
+    return buf.getvalue()
+
+
 @dataclass(frozen=True)
 class ImageCompressResult(ArtifactResultMixin):
     """Compressed file artifact plus the size facts the router reports back."""
@@ -123,6 +269,8 @@ class ImageCompressResult(ArtifactResultMixin):
     output_size: int
     notice_code: str | None = None
     already_optimized: bool = False
+    target_bytes: int | None = None
+    target_reached: bool | None = None
     artifact: FileArtifact | None = None
     _data: bytes | None = field(default=None, repr=False)
 
@@ -134,6 +282,8 @@ class ImageCompressResult(ArtifactResultMixin):
         output_size: int,
         notice_code: str | None = None,
         already_optimized: bool = False,
+        target_bytes: int | None = None,
+        target_reached: bool | None = None,
         artifact: FileArtifact | None = None,
         data: bytes | None = None,
     ) -> None:
@@ -142,31 +292,45 @@ class ImageCompressResult(ArtifactResultMixin):
         object.__setattr__(self, "output_size", output_size)
         object.__setattr__(self, "notice_code", notice_code)
         object.__setattr__(self, "already_optimized", already_optimized)
+        object.__setattr__(self, "target_bytes", target_bytes)
+        object.__setattr__(self, "target_reached", target_reached)
         object.__setattr__(self, "artifact", artifact)
         object.__setattr__(self, "_data", data)
 
 
 def compress_image_task(
-    file_path: str, quality: int, original_filename: str | None = None
+    file_path: str,
+    quality: int,
+    original_filename: str | None = None,
+    target_kb: int | None = None,
 ) -> ImageCompressResult:
-    """Compress an image (JPEG, PNG, WEBP), never returning a larger file than the input.
+    """Compress an image (JPEG, PNG, WEBP, HEIC, AVIF, GIF), never returning a larger file.
 
     Re-encoding is not guaranteed to shrink: a PNG that is already palette-optimised grows when
     it is expanded to RGBA, and a JPEG re-encoded above its source quality grows as well. When
     the encoder cannot beat the upload, the original bytes are returned with
     ``IMAGE_ALREADY_OPTIMIZED`` so the UI never claims a compression that did not happen.
+
+    When ``target_kb`` is provided, searches quality levels (for lossy formats) or palette sizes
+    (for PNG/GIF) to find the highest-fidelity result at or below ``target_kb * 1024`` bytes.
     """
-    logger.info(f"Starting image compression task for {file_path} with quality={quality}")
+    logger.info(
+        "Starting image compression task for %s with quality=%s target_kb=%s",
+        file_path,
+        quality,
+        target_kb,
+    )
 
     file_path = resolve_path(file_path)
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"Input file not found: {file_path}")
 
     ext = os.path.splitext(file_path)[1].lower()
-    if ext not in [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".avif"]:
+    if ext not in _COMPRESS_ALLOWED_EXTS:
         raise ValueError(f"Unsupported image format: {ext}")
 
     original_size = os.path.getsize(file_path)
+    target_bytes = target_kb * 1024 if target_kb is not None else None
     download_name = output_name("compressed", original_filename, extension=ext)
     output_filename = f"compressed_{uuid.uuid4()}{ext}"
     output_dir = os.path.dirname(file_path)
@@ -174,6 +338,32 @@ def compress_image_task(
 
     keep_output = False
     try:
+        if target_bytes is not None and original_size <= target_bytes:
+            logger.info(
+                "Image already at or below target size (%s <= %s bytes); returning original.",
+                original_size,
+                target_bytes,
+            )
+            os.replace(file_path, output_path)
+            keep_output = True
+            return ImageCompressResult(
+                artifact=FileArtifact(
+                    path=output_path,
+                    download_name=download_name,
+                    cleanup_paths=(output_path,),
+                ),
+                download_name=download_name,
+                original_size=original_size,
+                output_size=original_size,
+                notice_code=TARGET_ALREADY_MET,
+                already_optimized=True,
+                target_bytes=target_bytes,
+                target_reached=True,
+            )
+
+        replace_with_original = False
+        target_fallback_result: ImageCompressResult | None = None
+
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
             if ext in [".jpg", ".jpeg"] and img.mode == "RGB":
@@ -186,7 +376,88 @@ def compress_image_task(
                 # The router admits larger photos for this tool only; clamp the output to the
                 # normal working size so the result is genuinely smaller.
                 img.thumbnail((MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION), Image.Resampling.LANCZOS)
-            if ext in [".jpg", ".jpeg"]:
+
+            if target_bytes is not None:
+                best_meeting: bytes | None = None
+                smallest: bytes | None = None
+
+                if ext in _TARGET_LOSSY_EXTS:
+                    lo, hi = 1, 95
+                    while lo <= hi:
+                        mid = (lo + hi) // 2
+                        candidate = _encode_lossy_bytes(img, ext, mid)
+                        if smallest is None or len(candidate) < len(smallest):
+                            smallest = candidate
+                        if len(candidate) <= target_bytes:
+                            best_meeting = candidate
+                            lo = mid + 1
+                        else:
+                            hi = mid - 1
+                elif ext == ".png":
+                    for colors in _TARGET_PALETTE_SIZES:
+                        candidate = _encode_png_bytes(img, colors)
+                        if smallest is None or len(candidate) < len(smallest):
+                            smallest = candidate
+                        if len(candidate) <= target_bytes:
+                            best_meeting = candidate
+                            break
+                elif ext == ".gif":
+                    gif_frames = None
+                    if getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1:
+                        try:
+                            gif_frames = _extract_gif_frames(img)
+                        except _GifFrameBudgetExceeded:
+                            gif_frames = None
+                    # Try optimized original palette first, then progressively smaller palettes.
+                    unquantized = _encode_gif_bytes(img, None, gif_frames=gif_frames)
+                    smallest = unquantized
+                    if len(unquantized) <= target_bytes:
+                        best_meeting = unquantized
+                    else:
+                        for colors in _TARGET_PALETTE_SIZES:
+                            candidate = _encode_gif_bytes(img, colors, gif_frames=gif_frames)
+                            if len(candidate) < len(smallest):
+                                smallest = candidate
+                            if len(candidate) <= target_bytes:
+                                best_meeting = candidate
+                                break
+
+                if best_meeting is not None:
+                    with open(output_path, "wb") as out_file:
+                        out_file.write(best_meeting)
+                    keep_output = True
+                    target_fallback_result = ImageCompressResult(
+                        artifact=FileArtifact(
+                            path=output_path,
+                            download_name=download_name,
+                            cleanup_paths=(output_path,),
+                        ),
+                        download_name=download_name,
+                        original_size=original_size,
+                        output_size=len(best_meeting),
+                        target_bytes=target_bytes,
+                        target_reached=True,
+                    )
+                elif smallest is not None and len(smallest) < original_size:
+                    with open(output_path, "wb") as out_file:
+                        out_file.write(smallest)
+                    keep_output = True
+                    target_fallback_result = ImageCompressResult(
+                        artifact=FileArtifact(
+                            path=output_path,
+                            download_name=download_name,
+                            cleanup_paths=(output_path,),
+                        ),
+                        download_name=download_name,
+                        original_size=original_size,
+                        output_size=len(smallest),
+                        notice_code=TARGET_NOT_REACHED,
+                        target_bytes=target_bytes,
+                        target_reached=False,
+                    )
+                else:
+                    replace_with_original = True
+            elif ext in [".jpg", ".jpeg"]:
                 if img.mode not in ("RGB", "L", "CMYK"):
                     img = img.convert("RGB")
                 img.save(output_path, "JPEG", quality=quality, optimize=True)
@@ -216,6 +487,39 @@ def compress_image_task(
                         # failing the request; PNG optimisation still applies.
                         logger.warning("PNG palette reduction skipped for mode %s", img.mode)
                 img.save(output_path, "PNG", optimize=True)
+            elif ext == ".gif":
+                palette_colors = (
+                    (128 if quality < 50 else 256) if quality < _PNG_PALETTE_CUTOFF else None
+                )
+                optimized = _encode_gif_bytes(img, None)
+                best_gif = optimized
+                if palette_colors is not None:
+                    quantized_gif = _encode_gif_bytes(img, palette_colors)
+                    if len(quantized_gif) < len(best_gif):
+                        best_gif = quantized_gif
+                with open(output_path, "wb") as out_file:
+                    out_file.write(best_gif)
+
+        if target_fallback_result is not None:
+            return target_fallback_result
+
+        if replace_with_original:
+            os.replace(file_path, output_path)
+            keep_output = True
+            return ImageCompressResult(
+                artifact=FileArtifact(
+                    path=output_path,
+                    download_name=download_name,
+                    cleanup_paths=(output_path,),
+                ),
+                download_name=download_name,
+                original_size=original_size,
+                output_size=original_size,
+                notice_code=TARGET_NOT_REACHED,
+                already_optimized=True,
+                target_bytes=target_bytes,
+                target_reached=False,
+            )
 
         compressed_size = os.path.getsize(output_path)
         if compressed_size >= original_size:

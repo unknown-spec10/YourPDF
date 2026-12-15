@@ -182,13 +182,6 @@ export interface ToolShellProps {
   errorTitle: string
   /** Clears the job but keeps the file, so "Try again" does not cost another upload. */
   onRetry?: () => void
-  /**
-   * "Adjust settings" on the success screen: reset the job result while keeping the
-   * selected file AND current settings. Defaults to `job.reset()` — deliberately NOT
-   * `onRetry`, because several pages pass an onRetry that clears files/settings
-   * (merge/redact/sign/split/watermark), which would turn Adjust into "Start over".
-   */
-  onAdjustSettings?: () => void
   /** Opt in to Esc-to-clear; disabled by default so a stray Escape cannot wipe active work. */
   escapeClears?: boolean
   /**
@@ -340,7 +333,6 @@ export default function ToolShell({
   doneContent,
   errorTitle,
   onRetry,
-  onAdjustSettings,
   escapeClears = false,
   hasUnsavedChanges = false,
   onEscapeOverlay,
@@ -580,7 +572,7 @@ export default function ToolShell({
   }, [clearUnlockError, onRetry, reset])
   // Adjust settings must keep file+settings: default to the job's own reset,
   // never onRetry (several pages wire onRetry to file-clearing resets).
-  const handleAdjustSettings = onAdjustSettings ?? job.reset ?? onRetry
+  const handleAdjustSettings = job.reset ?? onRetry
 
   const acceptedExtensions = useMemo(() => {
     const values = Object.values(accept ?? { 'application/pdf': ['.pdf'] }).flat()
@@ -1595,7 +1587,7 @@ export default function ToolShell({
                     </button>
                   )}
                   {doneActions}
-                  {(onAdjustSettings || onRetry) && (
+                  {onRetry && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1780,14 +1772,14 @@ export function ToolShellResetButton({
 }
 
 /** Small helper pages use for the "Preview PDF" action in the success state. */
-export function PreviewAction({ onClick, label = 'Preview PDF' }: { onClick: () => void; label?: string }) {
+export function PreviewAction({ onClick }: { onClick: () => void }) {
   return (
     <button
       onClick={onClick}
       className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
     >
       <Eye className="h-4 w-4" />
-      <span>{label}</span>
+      <span>Preview PDF</span>
     </button>
   )
 }

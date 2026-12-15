@@ -4,11 +4,6 @@ import { useEffect, useState } from 'react'
 import { cancelActiveJob } from '@/lib/api'
 
 interface ProgressBarProps {
-  /**
-   * Omit (or pass null) for an indeterminate job. A tool request is one synchronous POST with no
-   * progress channel, so every page used to hardcode 50% — a bar that never moved.
-   */
-  progress?: number | null
   message: string
   /** Optional cancel handler for callers managing their own AbortController. Falls back to cancelActiveJob(). */
   onCancel?: () => void
@@ -22,9 +17,7 @@ interface ProgressBarProps {
  * previous version was three animated divs with a hand-maintained `aria-valuenow`, which was
  * simultaneously wrong (it claimed 50%) and invisible to the accessibility tree when it changed.
  */
-export default function ProgressBar({ progress, message, onCancel }: ProgressBarProps) {
-  const determinate = typeof progress === 'number'
-  const clamped = determinate ? Math.max(0, Math.min(100, progress)) : undefined
+export default function ProgressBar({ message, onCancel }: ProgressBarProps) {
   const [elapsed, setElapsed] = useState(0)
 
   useEffect(() => {
@@ -35,19 +28,7 @@ export default function ProgressBar({ progress, message, onCancel }: ProgressBar
 
   return (
     <div className="flex w-full items-center gap-3 py-4">
-      {determinate ? (
-        // Determinate path stays deliberately plain: accent-color only, no custom bar styling,
-        // so the UA keeps drawing it (custom pseudo-element styling would replace it entirely).
-        <progress
-          className="h-1.5 w-full"
-          style={{ accentColor: 'var(--accent)' }}
-          value={clamped}
-          max={100}
-          aria-label={message}
-        />
-      ) : (
-        <progress className="spinner shrink-0" aria-label={message} />
-      )}
+      <progress className="spinner shrink-0" aria-label={message} />
 
       {/* Live announcements are owned by the parent's persistent LiveStatusRegion so busy
           messages are never announced twice when ProgressBar mounts. */}
@@ -55,7 +36,7 @@ export default function ProgressBar({ progress, message, onCancel }: ProgressBar
         {message}
       </span>
 
-      {!determinate && elapsed >= 5 && (
+      {elapsed >= 5 && (
         // aria-hidden: a per-second counter inside a live region would chatter.
         <span aria-hidden="true" className="shrink-0 font-mono text-xs tabular-nums text-foreground">
           {elapsed}s

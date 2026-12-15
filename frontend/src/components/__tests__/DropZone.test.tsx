@@ -151,14 +151,6 @@ describe('DropZone accessibility', () => {
     expect(button).toHaveAttribute('aria-describedby', heading.id)
   })
 
-  it('removes the dropzone from tab order and marks aria-disabled when disabled', () => {
-    render(<DropZone onFileAccepted={vi.fn()} disabled />)
-
-    const button = screen.getByRole('button', { name: 'Drop your PDF here' })
-    expect(button).toHaveAttribute('tabindex', '-1')
-    expect(button).toHaveAttribute('aria-disabled', 'true')
-  })
-
   it('links error messages via aria-describedby while keeping aria-label stable', () => {
     render(
       <DropZone

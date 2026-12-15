@@ -396,3 +396,310 @@ def test_load_watermark_font_falls_back_when_truetype_missing(monkeypatch):
     monkeypatch.setattr(image_tasks.ImageFont, "truetype", _fail_system_truetype)
     font = image_tasks._load_watermark_font(24, "Times-BoldItalic")
     assert font is not None
+
+
+def _reference_full_canvas_watermark(
+    input_path: Path,
+    *,
+    ext: str,
+    text: str = "",
+    color: str = "gray",
+    opacity: float = 0.3,
+    position: str = "center",
+    image_path: Path | None = None,
+    rotation: int = 0,
+    font_size: int = 48,
+    font_name: str = "Helvetica-Bold",
+    image_scale: float = 0.25,
+    tile: bool = False,
+) -> bytes:
+    """Reference implementation using a full-frame transparent layer + Image.alpha_composite."""
+    from app.tasks import image_tasks
+    from app.tasks.watermark_spec import resolve_watermark_coords, tile_centers
+
+    with Image.open(input_path) as img:
+        image_tasks._select_primary_frame(img, ext)
+        img = image_tasks._apply_exif_orientation(img, ext=ext)
+        source_had_alpha = image_tasks._has_alpha(img)
+        w, h = img.size
+        watermark_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        if image_path is not None:
+            stamp = image_tasks._build_logo_stamp(
+                str(image_path), w, h, image_scale, opacity, rotation, tile
+            )
+        else:
+            stamp = image_tasks._build_text_stamp(
+                text, color, opacity, font_size, rotation, w, h, tile, font_name=font_name
+            )
+        try:
+            centers = (
+                tile_centers(w, h)
+                if tile
+                else [resolve_watermark_coords(position, w, h, *stamp.size, y_origin_top=True)]
+            )
+            for cx, cy in centers:
+                image_tasks._composite_stamp(watermark_layer, stamp, cx, cy)
+        finally:
+            stamp.close()
+
+        orig_rgba = img.convert("RGBA")
+        watermarked_img = Image.alpha_composite(orig_rgba, watermark_layer)
+
+        buf = io.BytesIO()
+        if ext in (".jpg", ".jpeg"):
+            watermarked_img.convert("RGB").save(buf, "JPEG")
+        elif ext in (".heic", ".heif", ".avif"):
+            out_img = watermarked_img if source_had_alpha else watermarked_img.convert("RGB")
+            fmt = "AVIF" if ext == ".avif" else "HEIF"
+            out_img.save(buf, fmt)
+        else:
+            fmt = {".png": "PNG", ".webp": "WEBP"}.get(ext, "PNG")
+            watermarked_img.save(buf, fmt)
+        return buf.getvalue()
+
+
+def _max_channel_diff(a: Image.Image, b: Image.Image) -> int:
+    assert a.size == b.size
+    assert a.mode == b.mode
+    diff = ImageChops.difference(a, b)
+    extrema = diff.getextrema()
+    if isinstance(extrema[0], tuple):
+        return max(hi for _, hi in extrema)
+    return int(extrema[1])
+
+
+@pytest.mark.parametrize(
+    ("mode", "ext", "fmt", "tile", "use_logo", "rotation"),
+    [
+        ("RGB", ".jpg", "JPEG", False, False, -30),
+        ("RGB", ".png", "PNG", False, False, 0),
+        ("RGBA", ".png", "PNG", False, False, -45),
+        ("RGBA", ".png", "PNG", True, False, -30),
+        ("RGB", ".webp", "WEBP", False, False, 15),
+        ("RGBA", ".webp", "WEBP", True, False, -20),
+        ("RGBA", ".png", "PNG", False, True, 35),
+        ("RGBA", ".png", "PNG", True, True, 45),
+        ("RGB", ".jpg", "JPEG", True, True, -30),
+    ],
+)
+def test_watermark_image_in_place_matches_full_canvas_reference(
+    mode: str,
+    ext: str,
+    fmt: str,
+    tile: bool,
+    use_logo: bool,
+    rotation: int,
+):
+    from app.tasks.image_tasks import watermark_image_task
+
+    work_dir = Path(tmp_root()) / "test_wm_equiv"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    src_path = work_dir / f"src_{mode}_{fmt}_{tile}_{use_logo}{ext}"
+    ref_src_path = work_dir / f"ref_src_{mode}_{fmt}_{tile}_{use_logo}{ext}"
+
+    color = (40, 80, 120, 180) if mode == "RGBA" else (40, 80, 120)
+    base_img = Image.new(mode, (360, 240), color)
+    base_img.save(src_path, format=fmt)
+    base_img.save(ref_src_path, format=fmt)
+    base_img.close()
+
+    logo_path: Path | None = None
+    ref_logo_path: Path | None = None
+    if use_logo:
+        logo_path = work_dir / f"logo_{mode}_{fmt}_{tile}.png"
+        ref_logo_path = work_dir / f"ref_logo_{mode}_{fmt}_{tile}.png"
+        logo_img = Image.new("RGBA", (90, 60), (220, 60, 30, 190))
+        logo_img.save(logo_path, format="PNG")
+        logo_img.save(ref_logo_path, format="PNG")
+        logo_img.close()
+
+    try:
+        ref_bytes = _reference_full_canvas_watermark(
+            ref_src_path,
+            ext=ext,
+            text="" if use_logo else "EQUIVALENCE",
+            color="#1E3A8A",
+            opacity=0.45,
+            position="bottom-right",
+            image_path=ref_logo_path,
+            rotation=rotation,
+            font_size=42,
+            image_scale=0.3,
+            tile=tile,
+        )
+
+        artifact = watermark_image_task(
+            str(src_path),
+            text="" if use_logo else "EQUIVALENCE",
+            color="#1E3A8A",
+            opacity=0.45,
+            position="bottom-right",
+            image_path=str(logo_path) if logo_path is not None else None,
+            rotation=rotation,
+            font_size=42,
+            image_scale=0.3,
+            tile=tile,
+        )
+        try:
+            with (
+                Image.open(artifact.path) as actual_img,
+                Image.open(io.BytesIO(ref_bytes)) as expected_img,
+            ):
+                # Rotated logo tiles can slightly overlap after expand=True, allowing at most
+                # a 1-bit rounding difference from associative Porter-Duff compositing.
+                max_allowed = 1 if (use_logo and tile and rotation % 360 != 0) else 0
+                assert _max_channel_diff(actual_img, expected_img) <= max_allowed
+        finally:
+            Path(artifact.path).unlink(missing_ok=True)
+    finally:
+        ref_src_path.unlink(missing_ok=True)
+        if ref_logo_path is not None:
+            ref_logo_path.unlink(missing_ok=True)
+
+
+def test_watermark_image_in_place_preserves_exif_orientation_and_icc_profile():
+    from app.tasks.image_tasks import watermark_image_task
+
+    work_dir = Path(tmp_root()) / "test_wm_meta"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1) EXIF orientation tag 274 = 6 (90 deg CW): 300x200 stored becomes 200x300 baked
+    exif_src = work_dir / "exif_orient6.jpg"
+    exif_ref_src = work_dir / "exif_orient6_ref.jpg"
+    img = Image.new("RGB", (300, 200), (25, 50, 90))
+    exif = Image.Exif()
+    exif[274] = 6
+    img.save(exif_src, format="JPEG", exif=exif.tobytes())
+    img.save(exif_ref_src, format="JPEG", exif=exif.tobytes())
+    img.close()
+
+    # 2) Embedded icc_profile metadata on RGBA PNG
+    icc_bytes = b"fake-icc-profile-payload"
+    icc_src = work_dir / "icc_rgba.png"
+    icc_ref_src = work_dir / "icc_rgba_ref.png"
+    icc_img = Image.new("RGBA", (240, 160), (15, 35, 55, 210))
+    icc_img.save(icc_src, format="PNG", icc_profile=icc_bytes)
+    icc_img.save(icc_ref_src, format="PNG", icc_profile=icc_bytes)
+    icc_img.close()
+
+    try:
+        ref_exif = _reference_full_canvas_watermark(
+            exif_ref_src, ext=".jpg", text="ORIENTED", opacity=0.5, rotation=-15
+        )
+        exif_artifact = watermark_image_task(
+            str(exif_src), text="ORIENTED", opacity=0.5, rotation=-15
+        )
+        try:
+            with (
+                Image.open(exif_artifact.path) as actual_exif,
+                Image.open(io.BytesIO(ref_exif)) as expected_exif,
+            ):
+                assert actual_exif.size == (200, 300)
+                assert actual_exif.getexif().get(274) in (None, 1)
+                assert _max_channel_diff(actual_exif, expected_exif) == 0
+        finally:
+            Path(exif_artifact.path).unlink(missing_ok=True)
+
+        ref_icc = _reference_full_canvas_watermark(
+            icc_ref_src, ext=".png", text="PROFILE", opacity=0.5, tile=True
+        )
+        icc_artifact = watermark_image_task(str(icc_src), text="PROFILE", opacity=0.5, tile=True)
+        try:
+            with (
+                Image.open(icc_artifact.path) as actual_icc,
+                Image.open(io.BytesIO(ref_icc)) as expected_icc,
+            ):
+                assert actual_icc.info.get("icc_profile") == expected_icc.info.get("icc_profile")
+                assert _max_channel_diff(actual_icc, expected_icc) == 0
+        finally:
+            Path(icc_artifact.path).unlink(missing_ok=True)
+    finally:
+        exif_ref_src.unlink(missing_ok=True)
+        icc_ref_src.unlink(missing_ok=True)
+
+
+def test_watermark_image_does_not_allocate_full_frame_layer_or_call_full_alpha_composite(
+    monkeypatch,
+):
+    from app.tasks import image_tasks
+
+    canvas_size = (640, 480)
+    work_dir = Path(tmp_root()) / "test_wm_spy"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    src_path = work_dir / "spy_input.png"
+    Image.new("RGBA", canvas_size, (10, 20, 30, 255)).save(src_path, format="PNG")
+
+    new_sizes: list[tuple[int, int]] = []
+    alpha_composite_sizes: list[tuple[int, int]] = []
+    real_new = image_tasks.Image.new
+    real_alpha_composite = image_tasks.Image.alpha_composite
+
+    def _spy_new(mode, size, *args, **kwargs):
+        new_sizes.append(tuple(size))
+        return real_new(mode, size, *args, **kwargs)
+
+    def _spy_alpha_composite(im1, im2):
+        alpha_composite_sizes.append(tuple(im1.size))
+        return real_alpha_composite(im1, im2)
+
+    monkeypatch.setattr(image_tasks.Image, "new", _spy_new)
+    monkeypatch.setattr(image_tasks.Image, "alpha_composite", _spy_alpha_composite)
+
+    artifact = image_tasks.watermark_image_task(
+        str(src_path),
+        text="NO FULL LAYER",
+        opacity=0.4,
+        rotation=-30,
+        tile=True,
+    )
+    try:
+        assert canvas_size not in new_sizes
+        assert alpha_composite_sizes, "Expected clipped stamp compositing to run"
+        assert canvas_size not in alpha_composite_sizes
+        assert all(w < canvas_size[0] and h < canvas_size[1] for w, h in alpha_composite_sizes)
+        with Image.open(artifact.path) as out:
+            assert out.size == canvas_size
+    finally:
+        Path(artifact.path).unlink(missing_ok=True)
+
+
+def test_watermark_image_rgba_does_not_double_close_opened_handle(monkeypatch):
+    from app.tasks import image_tasks
+
+    work_dir = Path(tmp_root()) / "test_wm_close"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    # Animated RGBA WebP causes _apply_exif_orientation to return opened_img directly.
+    anim_path = work_dir / "anim_rgba.webp"
+    frames = [
+        Image.new("RGBA", (120, 90), (20, 40, 60, 200)),
+        Image.new("RGBA", (120, 90), (60, 40, 20, 200)),
+    ]
+    frames[0].save(anim_path, format="WEBP", save_all=True, append_images=frames[1:], duration=100)
+    for f in frames:
+        f.close()
+
+    manual_close_count = 0
+    real_open = image_tasks.Image.open
+
+    def _tracked_open(fp, *args, **kwargs):
+        opened = real_open(fp, *args, **kwargs)
+        orig_close = opened.close
+
+        def _counted_close():
+            nonlocal manual_close_count
+            manual_close_count += 1
+            return orig_close()
+
+        opened.close = _counted_close
+        return opened
+
+    monkeypatch.setattr(image_tasks.Image, "open", _tracked_open)
+
+    artifact = image_tasks.watermark_image_task(str(anim_path), text="ONCE", opacity=0.5)
+    try:
+        # Context manager owns closing opened_img; watermark_image_task must not close it manually.
+        assert manual_close_count == 0
+        with Image.open(artifact.path) as out:
+            assert out.size == (120, 90)
+    finally:
+        Path(artifact.path).unlink(missing_ok=True)

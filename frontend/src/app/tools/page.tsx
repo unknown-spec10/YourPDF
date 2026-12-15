@@ -1,9 +1,11 @@
 'use client'
 
-import { Suspense, useMemo, useState } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import AppLink from '@/components/AppLink'
-import { stashFile } from '@/lib/handoff'
+import AlertBanner from '@/components/tool/AlertBanner'
+import { stashFile, stashFiles } from '@/lib/handoff'
+import { MAX_BATCH_FILES, MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 import {
   IMAGE_TOOLS,
   OFFICE_TOOLS,
@@ -22,6 +24,16 @@ import { ArrowRight, File, FileUp, Image as ImageIcon, Presentation, Search, X }
 
 type Category = 'all' | ToolSuite
 
+interface DropNotice {
+  tone: 'warning' | 'danger'
+  message: string
+  action?: {
+    label: string
+    tool: Tool
+    files: File[]
+  }
+}
+
 const CATEGORY_LABEL: Record<ToolCategory, string> = { pdf: 'PDF', image: 'image', office: 'Office' }
 
 function parseCategoryParam(value: string | null): Category {
@@ -30,6 +42,56 @@ function parseCategoryParam(value: string | null): Category {
     return normalized
   }
   return 'all'
+}
+
+function hasDraggedFiles(dataTransfer: DataTransfer | null | undefined): boolean {
+  if (!dataTransfer) return false
+  if (Array.from(dataTransfer.types ?? []).includes('Files')) return true
+  if (dataTransfer.files && dataTransfer.files.length > 0) return true
+  return false
+}
+
+function getDragFileCount(dataTransfer: DataTransfer | null | undefined): number {
+  if (!dataTransfer) return 0
+  const items = dataTransfer.items
+  if (items && items.length > 0) {
+    let fileItemCount = 0
+    for (let index = 0; index < items.length; index += 1) {
+      if (items[index]?.kind === 'file') fileItemCount += 1
+    }
+    return fileItemCount > 0 ? fileItemCount : items.length
+  }
+  if (dataTransfer.files && dataTransfer.files.length > 0) {
+    return dataTransfer.files.length
+  }
+  return hasDraggedFiles(dataTransfer) ? 1 : 0
+}
+
+function getToolMaxDropFiles(tool: Tool): number {
+  if (tool.accepts.length === 0) return 0
+  if (tool.href === '/compare') return 2
+  if (tool.supportsMultiFile) return MAX_BATCH_FILES
+  return 1
+}
+
+function getToolLimitBadge(tool: Tool): string {
+  const maxFiles = getToolMaxDropFiles(tool)
+  if (maxFiles === 0) return 'Paste text only'
+  if (maxFiles === 1) return '1 file max'
+  if (maxFiles === 2) return 'Up to 2 files'
+  return `Max ${maxFiles} files`
+}
+
+function getHoverDropLabel(tool: Tool, fileCount: number): string {
+  const count = Math.max(1, fileCount)
+  if (tool.href === '/compare' && count === 2) {
+    return 'Drop 2 files to compare'
+  }
+  return count === 1 ? 'Drop 1 file to open' : `Drop ${count} files to open`
+}
+
+function findOversizedFiles(files: File[]): File[] {
+  return files.filter((file) => file.size > MAX_FILE_SIZE_BYTES)
 }
 
 const CATEGORIES: {
@@ -62,11 +124,45 @@ function ToolsCatalogContent({
   const [prevInitialQuery, setPrevInitialQuery] = useState(initialQuery)
   const [query, setQuery] = useState(initialQuery)
   const [dropTarget, setDropTarget] = useState<string | null>(null)
+  const [dragFileCount, setDragFileCount] = useState(0)
+  const [dropNotice, setDropNotice] = useState<DropNotice | null>(null)
 
   if (initialQuery !== prevInitialQuery) {
     setPrevInitialQuery(initialQuery)
     setQuery(initialQuery)
   }
+
+  // Track active file drags across the page so constrained cards show limit tags
+  // during drag-over and reset cleanly if the user cancels or drags outside the window.
+  useEffect(() => {
+    const clearDrag = () => {
+      setDropTarget(null)
+      setDragFileCount(0)
+    }
+
+    const onWindowDragOver = (event: DragEvent) => {
+      if (!hasDraggedFiles(event.dataTransfer)) return
+      const count = getDragFileCount(event.dataTransfer)
+      if (count > 0) setDragFileCount(count)
+    }
+
+    const onWindowDragLeave = (event: DragEvent) => {
+      if (event.relatedTarget === null || (event.clientX === 0 && event.clientY === 0)) {
+        clearDrag()
+      }
+    }
+
+    window.addEventListener('dragover', onWindowDragOver)
+    window.addEventListener('dragleave', onWindowDragLeave)
+    window.addEventListener('drop', clearDrag)
+    window.addEventListener('dragend', clearDrag)
+    return () => {
+      window.removeEventListener('dragover', onWindowDragOver)
+      window.removeEventListener('dragleave', onWindowDragLeave)
+      window.removeEventListener('drop', clearDrag)
+      window.removeEventListener('dragend', clearDrag)
+    }
+  }, [])
 
   const trimmedQuery = query.trim()
   const isSearching = trimmedQuery.length > 0
@@ -110,57 +206,178 @@ function ToolsCatalogContent({
     onCategoryChange(next)
   }
 
+  const stashAndNavigate = useCallback(
+    async (tool: Tool, files: File[]) => {
+      const oversized = findOversizedFiles(files)
+      if (oversized.length > 0) {
+        const previewNames = oversized
+          .slice(0, 2)
+          .map((file) => `“${file.name}”`)
+          .join(', ')
+        const extraCount = oversized.length > 2 ? ` and ${oversized.length - 2} more` : ''
+        setDropNotice({
+          tone: 'danger',
+          message:
+            oversized.length === 1
+              ? `${previewNames} exceeds the ${MAX_FILE_SIZE_MB} MB per-file limit for ${tool.name}.`
+              : `${previewNames}${extraCount} exceed the ${MAX_FILE_SIZE_MB} MB per-file limit for ${tool.name}.`,
+        })
+        return
+      }
+
+      try {
+        if (tool.supportsMultiFile || tool.href === '/compare') {
+          await stashFiles(tool.href, files)
+        } else {
+          await stashFile(tool.href, files[0])
+        }
+        setDropNotice(null)
+        onDropNavigate?.(tool.href)
+      } catch {
+        setDropNotice({
+          tone: 'danger',
+          message: `Could not hand off your ${files.length === 1 ? 'file' : 'files'} to ${tool.name}. Browser storage may be full or unavailable — open the tool and add them directly.`,
+        })
+      }
+    },
+    [onDropNavigate],
+  )
+
+  const handleCardDrop = useCallback(
+    async (tool: Tool, files: File[]) => {
+      if (files.length === 0) return
+
+      const maxFiles = getToolMaxDropFiles(tool)
+
+      if (maxFiles === 0) {
+        setDropNotice({
+          tone: 'warning',
+          message: `${tool.name} accepts pasted or typed content instead of file drops.`,
+        })
+        return
+      }
+
+      if (maxFiles === 1 && files.length > 1) {
+        setDropNotice({
+          tone: 'warning',
+          message: `${tool.name} accepts 1 file at a time — you dropped ${files.length} files.`,
+          action: {
+            label: 'Open first file',
+            tool,
+            files: [files[0]],
+          },
+        })
+        return
+      }
+
+      if (maxFiles === 2 && files.length > 2) {
+        setDropNotice({
+          tone: 'warning',
+          message: `${tool.name} compares up to 2 files at a time — you dropped ${files.length} files.`,
+          action: {
+            label: 'Open first 2 files',
+            tool,
+            files: files.slice(0, 2),
+          },
+        })
+        return
+      }
+
+      if (files.length > maxFiles) {
+        setDropNotice({
+          tone: 'danger',
+          message: `You dropped ${files.length} files, which exceeds the ${MAX_BATCH_FILES}-file limit for ${tool.name}. Drop ${MAX_BATCH_FILES} or fewer files to continue.`,
+        })
+        return
+      }
+
+      await stashAndNavigate(tool, files)
+    },
+    [stashAndNavigate],
+  )
+
   const renderToolCard = (tool: Tool) => {
     const Icon = tool.icon
     const CardHeading = useFlatGrid ? 'h2' : 'h3'
+    const maxFiles = getToolMaxDropFiles(tool)
+    const isHovered = dropTarget === tool.href
+    const activeCount = dragFileCount > 0 ? dragFileCount : isHovered ? 1 : 0
+    const isDragging = activeCount > 0
+    const exceedsLimit = isDragging && (maxFiles === 0 || activeCount > maxFiles)
+    const showHoverAcceptBadge = isHovered && !exceedsLimit
+    const showLimitBadge = exceedsLimit
+
+    const cardStateClass = isHovered
+      ? exceedsLimit
+        ? 'border-warning bg-surface-2 ring-2 ring-warning/60'
+        : 'border-[var(--accent-signal)] bg-surface-2 ring-2 ring-ring'
+      : 'border-border'
+
     return (
       <div key={tool.href}>
         <AppLink
           href={tool.href}
-          // Drop a file straight on the card: it is stashed in IndexedDB and picked up
+          // Drop files straight on the card: they are stashed in IndexedDB and picked up
           // by the destination page, so the user skips the empty upload state.
           onDragOver={(event) => {
-            if (!event.dataTransfer.types.includes('Files')) return
+            if (!hasDraggedFiles(event.dataTransfer)) return
             event.preventDefault()
+            const count = getDragFileCount(event.dataTransfer)
+            if (count > 0) setDragFileCount(count)
             setDropTarget(tool.href)
           }}
-          onDragLeave={() => setDropTarget(null)}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setDropTarget((current) => (current === tool.href ? null : current))
+            }
+          }}
           onDrop={async (event) => {
-            const dropped = event.dataTransfer.files?.[0]
-            if (!dropped) return
+            const droppedFiles = Array.from(event.dataTransfer.files ?? [])
+            if (droppedFiles.length === 0) return
             event.preventDefault()
             setDropTarget(null)
-            await stashFile(tool.href, dropped)
-            onDropNavigate?.(tool.href)
+            setDragFileCount(0)
+            await handleCardDrop(tool, droppedFiles)
           }}
-          className={`group flex h-full flex-col rounded-2xl border bg-surface p-4 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--accent-signal)] hover:shadow-lg ${
-            dropTarget === tool.href
-              ? 'border-[var(--accent-signal)] bg-surface-2 ring-2 ring-ring'
-              : 'border-border'
-          }`}
+          className={`group flex h-full min-h-[132px] flex-col justify-between rounded-2xl border bg-surface p-4 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--accent-signal)] hover:shadow-lg motion-reduce:transition-none motion-reduce:hover:translate-y-0 ${cardStateClass}`}
         >
-          {/* Icon and name share a line: the stacked version made every card ~45px
-              taller, which pushed the fourth row below the fold at 1440x900. */}
-          <div className="flex items-center gap-2.5">
-            <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150 tone-${tool.tone}`}>
-              <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
-            </div>
-            <CardHeading className="flex min-w-0 flex-1 items-center gap-1.5 text-[14px] font-semibold tracking-tight text-foreground">
-              <span className="truncate">{tool.name}</span>
-              {!showSuiteBadge && (
-                <ArrowRight className="card-arrow h-3.5 w-3.5 shrink-0 -translate-x-1 text-accent opacity-0 transition-all duration-200 group-hover:translate-x-0 group-hover:opacity-100 motion-reduce:transition-none" aria-hidden="true" />
+          <div>
+            {/* Icon and name share a line: the stacked version made every card ~45px
+                taller, which pushed the fourth row below the fold at 1440x900. */}
+            <div className="flex items-center gap-2.5">
+              <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150 tone-${tool.tone}`}>
+                <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
+              </div>
+              <CardHeading className="flex min-w-0 flex-1 items-center gap-1.5 text-[14px] font-semibold tracking-tight text-foreground">
+                <span className="truncate">{tool.name}</span>
+                {!showSuiteBadge && (
+                  <ArrowRight className="card-arrow h-3.5 w-3.5 shrink-0 -translate-x-1 text-accent opacity-0 transition-all duration-200 group-hover:translate-x-0 group-hover:opacity-100 motion-reduce:transition-none" aria-hidden="true" />
+                )}
+              </CardHeading>
+              {showSuiteBadge && (
+                <span className="shrink-0 rounded-full border border-border bg-surface-2 px-1.5 py-0.5 text-[10.5px] font-medium text-muted">
+                  {SUITE_LABELS[tool.suite]}
+                </span>
               )}
-            </CardHeading>
-            {showSuiteBadge && (
-              <span className="shrink-0 rounded-full border border-border bg-surface-2 px-1.5 py-0.5 text-[10.5px] font-medium text-muted">
-                {SUITE_LABELS[tool.suite]}
-              </span>
-            )}
+            </div>
+
+            <p className="mt-2 line-clamp-2 text-[13px] leading-snug text-muted">
+              {tool.description}
+            </p>
           </div>
 
-          <p className="mt-2 line-clamp-2 text-[13px] leading-snug text-muted">
-            {tool.description}
-          </p>
+          <div className="mt-2 flex min-h-6 items-center">
+            {showHoverAcceptBadge ? (
+              <span className="mx-auto inline-flex items-center gap-1.5 rounded-full bg-accent px-3 py-0.5 text-[11.5px] font-semibold text-accent-foreground shadow-sm">
+                <FileUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{getHoverDropLabel(tool, activeCount)}</span>
+              </span>
+            ) : showLimitBadge ? (
+              <span className="inline-flex items-center rounded-full border border-warning/30 bg-warning-subtle px-2.5 py-0.5 text-[11px] font-medium text-warning">
+                {getToolLimitBadge(tool)}
+              </span>
+            ) : null}
+          </div>
         </AppLink>
       </div>
     )
@@ -179,7 +396,7 @@ function ToolsCatalogContent({
 
         <p className="inline-flex w-fit items-center gap-2 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-medium text-muted">
           <FileUp className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-          <span>Tip: Drop a file onto any tool card to jump straight in</span>
+          <span>Tip: Drop one or more files onto any tool card to jump straight in</span>
         </p>
       </div>
 
@@ -251,6 +468,31 @@ function ToolsCatalogContent({
                 ? `Showing ${displayedTools.length} tools across all suites`
                 : `Showing ${displayedTools.length} ${CATEGORY_LABEL[activeCategory]} ${displayedTools.length === 1 ? 'tool' : 'tools'}`}
           </p>
+
+          {dropNotice && (
+            <AlertBanner
+              tone={dropNotice.tone}
+              className="mb-5 items-center"
+              onDismiss={() => setDropNotice(null)}
+            >
+              <span className="flex flex-wrap items-center justify-between gap-2">
+                <span>{dropNotice.message}</span>
+                {dropNotice.action && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const action = dropNotice.action
+                      if (!action) return
+                      void stashAndNavigate(action.tool, action.files)
+                    }}
+                    className="inline-flex items-center rounded-md border border-current/30 bg-surface px-2.5 py-1 text-xs font-semibold text-foreground transition-colors hover:bg-surface-2 cursor-pointer"
+                  >
+                    {dropNotice.action.label}
+                  </button>
+                )}
+              </span>
+            </AlertBanner>
+          )}
 
           <div key={isSearching ? 'search' : activeCategory} className="animate-panel-fade">
             {displayedTools.length === 0 ? (

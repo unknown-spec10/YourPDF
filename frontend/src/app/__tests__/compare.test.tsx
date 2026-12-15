@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
   takeFile: vi.fn(),
+  takeFiles: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
   usePdfDocument: vi.fn(),
@@ -15,6 +16,8 @@ vi.mock('@/lib/handoff', () => ({
   stashFiles: vi.fn().mockResolvedValue(undefined),
   takeFile: mocks.takeFile,
   takeFiles: async (path: string) => {
+    const multi = await mocks.takeFiles(path)
+    if (Array.isArray(multi)) return multi
     const file = await mocks.takeFile(path)
     return file ? [file] : []
   },
@@ -141,6 +144,7 @@ describe('Compare page', () => {
     vi.clearAllMocks()
     mocks.usePdfDocument.mockReturnValue({ doc: {}, pageCount: 3, error: null, loading: false })
     mocks.takeFile.mockResolvedValue(null)
+    mocks.takeFiles.mockResolvedValue(undefined)
     mocks.submitJob.mockImplementation((endpoint: string) => {
       if (endpoint.includes('/compare/visual')) {
         return Promise.resolve(imageResponse())
@@ -1243,5 +1247,17 @@ describe('Compare page', () => {
     expect(signals[1].aborted).toBe(true)
     expect(screen.getByRole('button', { name: /Compare PDFs/ })).toBeDisabled()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('loads both Original and Modified slots when takeFiles returns two PDFs on mount', async () => {
+    const fileA = new File(['%PDF-1.4'], 'v1-contract.pdf', { type: 'application/pdf' })
+    const fileB = new File(['%PDF-1.4'], 'v2-contract.pdf', { type: 'application/pdf' })
+    mocks.takeFiles.mockResolvedValueOnce([fileA, fileB])
+
+    render(<ComparePage />)
+
+    expect(await screen.findByText('v1-contract.pdf')).toBeInTheDocument()
+    expect(await screen.findByText('v2-contract.pdf')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Compare PDFs/ })).toBeEnabled()
   })
 })

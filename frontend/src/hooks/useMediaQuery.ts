@@ -23,13 +23,8 @@ export function useMediaQuery(query: string): boolean | null {
     const update = () => setMatches(mql.matches)
     update()
 
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', update)
-      return () => mql.removeEventListener('change', update)
-    }
-    // Fallback for older Safari
-    mql.addListener(update)
-    return () => mql.removeListener(update)
+    mql.addEventListener('change', update)
+    return () => mql.removeEventListener('change', update)
   }, [query])
 
   return matches

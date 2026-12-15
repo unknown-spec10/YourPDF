@@ -14,16 +14,11 @@ _REGISTERED = False
 
 
 def register_image_formats() -> None:
-    """Register HEIF/HEIC (and legacy AVIF when present) openers with Pillow once."""
+    """Register HEIF/HEIC openers with Pillow once."""
     global _REGISTERED
     if _REGISTERED:
         return
     pillow_heif.register_heif_opener()
-    # Pillow >= 11.3 ships native AVIF support via libavif and pillow-heif >= 1.0
-    # removed register_avif_opener; call it only when present on older versions.
-    register_avif = getattr(pillow_heif, "register_avif_opener", None)
-    if callable(register_avif):
-        register_avif()
     _REGISTERED = True
 
 

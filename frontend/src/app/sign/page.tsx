@@ -1064,8 +1064,10 @@ export default function SignPage() {
   }, [announce, canRedo])
 
   useEffect(() => {
-    if (!file || isDone) return
+    if (!file || job.isDone) return
     const onKeyDown = (event: KeyboardEvent) => {
+      // While the signature studio is open, Ctrl+Z belongs to the drawing surface.
+      if (studioOpen) return
       if (isEditableElement(event.target)) return
       if (!(event.ctrlKey || event.metaKey)) return
       const key = event.key.toLowerCase()
@@ -1083,7 +1085,7 @@ export default function SignPage() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [file, isDone, handleUndo, handleRedo])
+  }, [file, job.isDone, studioOpen, handleUndo, handleRedo])
 
   const handleSaveAsset = async (dataUrl: string, label: string, color: InkColorHex) => {
     try {
@@ -2181,7 +2183,7 @@ export default function SignPage() {
                 fieldsByPage.length === 0 ? (
                   <p className="text-xs text-muted">No fields placed yet.</p>
                 ) : (
-                  <div className="flex flex-col gap-3">
+                  <div className="flex max-h-96 flex-col gap-3 overflow-y-auto pr-1">
                     {fieldsByPage.map(([pageNum, pageItems]) => {
                       const isCurrentPage = pageNum === previewPage
                       return (

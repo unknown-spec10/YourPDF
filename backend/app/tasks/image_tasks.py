@@ -24,6 +24,7 @@ from app.tasks.common import (
     resolve_path,
     write_text,
 )
+from app.tasks.image_decode import decode_bounded_rgba
 
 logger = logging.getLogger(__name__)
 register_image_formats()
@@ -883,31 +884,12 @@ def _build_logo_stamp(
     rotation: int,
     tile: bool,
 ) -> Image.Image:
-    if not os.path.exists(resolved_image_path):
-        raise InvalidRequest("Watermark image is invalid or unreadable.")
-    try:
-        with Image.open(resolved_image_path) as logo_im:
-            # Bound decode memory BEFORE full-size RGBA operations (matching PDF watermark).
-            with contextlib.suppress(Exception):
-                logo_im.draft("RGB", (_MAX_LOGO_DECODE_SIDE, _MAX_LOGO_DECODE_SIDE))
-            logo_im.load()
-            src_w, src_h = logo_im.size
-            if src_w <= 0 or src_h <= 0:
-                raise ValueError("empty image")
-            logo_im.thumbnail(
-                (_MAX_LOGO_DECODE_SIDE, _MAX_LOGO_DECODE_SIDE),
-                Image.Resampling.LANCZOS,
-            )
-            oriented = _apply_exif_orientation(logo_im)
-            try:
-                logo_rgba = oriented.convert("RGBA")
-            finally:
-                if oriented is not logo_im:
-                    oriented.close()
-    except DomainError:
-        raise
-    except Exception:
-        raise InvalidRequest("Watermark image is invalid or unreadable.")
+    logo_rgba = decode_bounded_rgba(
+        resolved_image_path,
+        max_side=_MAX_LOGO_DECODE_SIDE,
+        error_detail="Watermark image is invalid or unreadable.",
+        skip_animated_exif=True,
+    )
 
     lw, lh = logo_rgba.size
     aspect = float(lh) / float(lw) if lw > 0 else 1.0

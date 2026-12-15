@@ -212,12 +212,12 @@ def markdown_css(
     footer_text: str | None = None,
     show_page_numbers: bool = False,
 ) -> str:
-    """Preset + defensive rules + page geometry, with user CSS last.
+    """Defensive rules + preset + page geometry, with user CSS last.
 
     If the Markdown embeds raw HTML with its own ``@page`` rule, the caller passes that CSS
     in ``user_css`` and the default rule is omitted.
     """
-    parts = [PRESET_CSS[preset_name], BASE_CSS]
+    parts = [BASE_CSS, PRESET_CSS[preset_name]]
     parts.append(
         page_rule(
             size,

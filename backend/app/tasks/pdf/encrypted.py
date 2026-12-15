@@ -50,7 +50,9 @@ def require_pypdf_unlocked(file_path: str, message: str):
         reader = PdfReader(file_path)
     except Exception:
         raise InvalidRequest(
-            "This file could not be read as a PDF. It may be corrupt or truncated."
+            "This file could not be read as a PDF. It may be corrupt or truncated.",
+            status_code=422,
+            code="CORRUPT_PDF",
         )
     if reader.is_encrypted:
         raise InvalidRequest(message, status_code=422, code="ENCRYPTED_PDF")

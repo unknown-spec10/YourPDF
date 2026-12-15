@@ -14,6 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import anyio
 import pytest
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
@@ -25,8 +26,14 @@ from starlette.testclient import TestClient as StarletteClient
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
-from app.http_io import file_response  # noqa: E402
-from app.middleware import SelectiveGzipMiddleware, negotiate_encoding  # noqa: E402
+from app.http_io import STREAM_CHUNK_SIZE, file_response  # noqa: E402
+from app.middleware import (  # noqa: E402
+    SelectiveGzipMiddleware,
+    _compress_gzip_chunk,
+    _start_gzip_stream,
+    negotiate_encoding,
+)
+from app.tasks.common import FileArtifact  # noqa: E402
 from web.serve import (  # noqa: E402
     PrecompressedStaticFiles,
     RscPrefetchRewriteMiddleware,
@@ -1012,6 +1019,213 @@ def test_selective_gzip_streams_large_text_without_adding_content_length():
     assert "content-length" not in headers
     assert len(body) < len(raw_text) * 0.5
     assert gzip.decompress(body) == raw_text
+
+
+def test_selective_gzip_streams_text_offloads_every_chunk_to_worker_threads(monkeypatch):
+    """Multi-chunk text/plain streaming offloads stream init, every chunk, and flush via AnyIO."""
+    chunks = [f"chunk-{i}: " + ("extracted text payload " * 35) + "\n" for i in range(5)]
+    raw_chunks = [c.encode("utf-8") for c in chunks]
+    raw_text = b"".join(raw_chunks)
+    assert all(len(c) > 500 for c in raw_chunks)
+
+    calls: list[tuple[object, tuple]] = []
+    real_run_sync = anyio.to_thread.run_sync
+
+    async def spy_run_sync(func, *args, **kwargs):
+        calls.append((func, args))
+        return await real_run_sync(func, *args, **kwargs)
+
+    monkeypatch.setattr(anyio.to_thread, "run_sync", spy_run_sync)
+
+    async def stream_text(request):
+        return StreamingResponse(iter(raw_chunks), media_type="text/plain")
+
+    inner = Starlette(routes=[Route("/stream-text", stream_text)])
+    wrapped = SelectiveGzipMiddleware(inner)
+
+    status, headers, body = _asgi_request(
+        wrapped,
+        "/stream-text",
+        headers=[(b"accept-encoding", b"gzip")],
+    )
+    assert status == 200
+    assert headers["content-encoding"] == "gzip"
+    assert "content-length" not in headers
+    assert gzip.decompress(body) == raw_text
+
+    # Fails if streaming compression runs inline on the event loop.
+    gzip_calls = [
+        (func, args) for func, args in calls if func in (_start_gzip_stream, _compress_gzip_chunk)
+    ]
+    assert len(gzip_calls) == len(raw_chunks) + 1  # init + 4 chunks + final flush frame
+    assert gzip_calls[0][0] is _start_gzip_stream
+    assert gzip_calls[0][1][0] == raw_chunks[0]
+    for idx, (func, args) in enumerate(gzip_calls[1:-1], start=1):
+        assert func is _compress_gzip_chunk
+        assert args[1] == raw_chunks[idx]
+        assert args[2] is False
+    assert gzip_calls[-1][0] is _compress_gzip_chunk
+    assert gzip_calls[-1][1][1] == b""
+    assert gzip_calls[-1][1][2] is True
+
+
+@pytest.mark.parametrize("final_chunk", [b"", b"final trailing text payload\n"])
+def test_selective_gzip_skips_empty_intermediate_chunks_and_flushes_final_chunk(
+    monkeypatch, final_chunk
+):
+    """Empty intermediate chunks skip worker-thread hops while final more_body=False flushes."""
+    first = b"A" * 600
+    middle = b"B" * 400
+    expected = first + middle + final_chunk
+
+    calls: list[tuple[object, tuple]] = []
+    real_run_sync = anyio.to_thread.run_sync
+
+    async def spy_run_sync(func, *args, **kwargs):
+        calls.append((func, args))
+        return await real_run_sync(func, *args, **kwargs)
+
+    monkeypatch.setattr(anyio.to_thread, "run_sync", spy_run_sync)
+
+    async def raw_stream_app(scope, receive, send):
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"text/plain")],
+            }
+        )
+        await send({"type": "http.response.body", "body": first, "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": True})
+        await send({"type": "http.response.body", "body": middle, "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": True})
+        await send({"type": "http.response.body", "body": final_chunk, "more_body": False})
+
+    wrapped = SelectiveGzipMiddleware(raw_stream_app)
+    status, headers, body = _asgi_request(
+        wrapped,
+        "/raw-stream",
+        headers=[(b"accept-encoding", b"gzip")],
+    )
+    assert status == 200
+    assert headers["content-encoding"] == "gzip"
+    assert "content-length" not in headers
+    assert gzip.decompress(body) == expected
+
+    # Exactly 3 worker-thread calls: init (first), middle, final flush (empty intermediates skipped).
+    gzip_calls = [
+        (func, args) for func, args in calls if func in (_start_gzip_stream, _compress_gzip_chunk)
+    ]
+    assert len(gzip_calls) == 3
+    assert gzip_calls[0][0] is _start_gzip_stream
+    assert gzip_calls[0][1][0] == first
+    assert gzip_calls[1][0] is _compress_gzip_chunk
+    assert gzip_calls[1][1][1] == middle
+    assert gzip_calls[1][1][2] is False
+    assert gzip_calls[2][0] is _compress_gzip_chunk
+    assert gzip_calls[2][1][1] == final_chunk
+    assert gzip_calls[2][1][2] is True
+
+
+def test_selective_gzip_streams_svg_file_response_offloaded(monkeypatch):
+    """Multi-chunk image/svg+xml file_response compresses off the event loop without Content-Length."""
+    svg_body = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        + ('<path d="M0 0 L10 10 L20 0 Z" fill="#123456"/>' * 3500)
+        + "</svg>"
+    ).encode("utf-8")
+    assert len(svg_body) > STREAM_CHUNK_SIZE * 2
+
+    calls: list[object] = []
+    real_run_sync = anyio.to_thread.run_sync
+
+    async def spy_run_sync(func, *args, **kwargs):
+        calls.append(func)
+        return await real_run_sync(func, *args, **kwargs)
+
+    monkeypatch.setattr(anyio.to_thread, "run_sync", spy_run_sync)
+
+    async def download_svg(request):
+        return file_response(svg_body, "converted_vector.svg")
+
+    inner = Starlette(routes=[Route("/download-svg", download_svg)])
+    wrapped = SelectiveGzipMiddleware(inner)
+
+    status, headers, body = _asgi_request(
+        wrapped,
+        "/download-svg",
+        headers=[(b"accept-encoding", b"gzip")],
+    )
+    assert status == 200
+    assert headers["content-encoding"] == "gzip"
+    assert "accept-encoding" in headers["vary"].lower()
+    assert headers["content-type"].startswith("image/svg+xml")
+    assert "content-length" not in headers
+    assert len(body) < len(svg_body) * 0.2
+    assert gzip.decompress(body) == svg_body
+
+    gzip_funcs = [f for f in calls if f in (_start_gzip_stream, _compress_gzip_chunk)]
+    assert gzip_funcs[0] is _start_gzip_stream
+    assert len(gzip_funcs) >= 4
+    assert all(f is _compress_gzip_chunk for f in gzip_funcs[1:])
+
+
+def test_selective_gzip_mid_stream_disconnect_cleans_up_file_artifact(tmp_path):
+    """Client disconnect during offloaded streaming gzip runs _GuaranteedBackgroundStreamingResponse cleanup."""
+    work_dir = tmp_path / "gzip_disconnect_dir"
+    work_dir.mkdir()
+    out_file = work_dir / "extracted.txt"
+    out_file.write_bytes(b"Extracted document text line for gzip streaming.\n" * 4000)
+    assert out_file.stat().st_size > STREAM_CHUNK_SIZE * 2
+
+    artifact = FileArtifact(
+        path=str(out_file),
+        download_name="extracted.txt",
+        cleanup_paths=(str(work_dir),),
+    )
+
+    async def download_txt(request):
+        return file_response(artifact)
+
+    inner = Starlette(routes=[Route("/download-txt", download_txt)])
+    wrapped = SelectiveGzipMiddleware(inner)
+
+    async def _run_and_disconnect() -> None:
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/download-txt",
+            "raw_path": b"/download-txt",
+            "query_string": b"",
+            "headers": [(b"accept-encoding", b"gzip")],
+            "client": ("127.0.0.1", 12345),
+            "server": ("testserver", 80),
+        }
+        never = asyncio.Event()
+
+        async def receive():
+            await never.wait()
+            return {"type": "http.disconnect"}
+
+        body_frames = 0
+
+        async def send(message):
+            nonlocal body_frames
+            if message["type"] == "http.response.body":
+                body_frames += 1
+                if body_frames == 1:
+                    raise OSError("simulated client disconnect mid-stream")
+
+        await wrapped(scope, receive, send)
+
+    with pytest.raises((OSError, ExceptionGroup)):
+        asyncio.run(_run_and_disconnect())
+
+    assert not out_file.exists()
+    assert not work_dir.exists()
 
 
 def test_health_endpoint_stays_uncompressed():

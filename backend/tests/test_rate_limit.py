@@ -4,6 +4,7 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.datastructures import Headers
 
 from app import rate_limit
 from app.routers import pdf as pdf_router
@@ -159,6 +160,55 @@ def test_forwarded_for_falls_back_when_rightmost_entry_is_empty(monkeypatch):
     assert rate_limit.client_key(Request()) == "10.0.0.1"
 
 
+def test_forwarded_for_joins_multiple_header_lines(monkeypatch):
+    """Duplicate X-Forwarded-For headers must be joined in order; rightmost entry wins."""
+    monkeypatch.setattr(rate_limit.settings, "trusted_proxies", "*")
+
+    for i in range(1, 5):
+
+        class Request:
+            headers = Headers(
+                raw=[
+                    (b"x-forwarded-for", f"198.51.100.{i}".encode("latin-1")),
+                    (b"x-forwarded-for", b"192.0.2.1"),
+                ]
+            )
+            client = type("Client", (), {"host": "10.0.0.1"})()
+
+        assert rate_limit.client_key(Request()) == "192.0.2.1"
+
+    class MultiValueRequest:
+        headers = Headers(
+            raw=[
+                (b"x-forwarded-for", b"198.51.100.1, 198.51.100.2"),
+                (b"x-forwarded-for", b"203.0.113.5, 192.0.2.1"),
+            ]
+        )
+        client = type("Client", (), {"host": "10.0.0.1"})()
+
+    assert rate_limit.client_key(MultiValueRequest()) == "192.0.2.1"
+
+
+@pytest.mark.parametrize(
+    "second_header",
+    [b"", b"   ", b"192.0.2.1, ", b","],
+)
+def test_forwarded_for_multiple_headers_falls_back_on_empty_last_entry(monkeypatch, second_header):
+    """An empty or trailing-comma final X-Forwarded-For header falls back to peer, not header 1."""
+    monkeypatch.setattr(rate_limit.settings, "trusted_proxies", "*")
+
+    class Request:
+        headers = Headers(
+            raw=[
+                (b"x-forwarded-for", b"198.51.100.1"),
+                (b"x-forwarded-for", second_header),
+            ]
+        )
+        client = type("Client", (), {"host": "10.0.0.1"})()
+
+    assert rate_limit.client_key(Request()) == "10.0.0.1"
+
+
 @pytest.mark.parametrize(
     ("trusted_proxies", "peer_host"),
     [
@@ -226,6 +276,36 @@ def test_keys_are_independent(client: TestClient, monkeypatch):
         _attempt(client, headers={"X-Forwarded-For": "203.0.113.9"})
     assert _attempt(client, headers={"X-Forwarded-For": "203.0.113.9"}).status_code == 429
     assert _attempt(client, headers={"X-Forwarded-For": "198.51.100.7"}).status_code == 400
+
+
+def test_duplicate_xff_headers_cannot_bypass_unlock_rate_limit(client: TestClient, monkeypatch):
+    """Rotating a first X-Forwarded-For header must not bypass rate limiting on /api/v1/unlock."""
+    monkeypatch.setattr(rate_limit.settings, "trusted_proxies", "*")
+    pdf_bytes = _protected_pdf()
+
+    for i in range(1, rate_limit.MAX_FAILURES + 1):
+        resp = client.post(
+            "/api/v1/unlock",
+            files={"file": ("protected.pdf", pdf_bytes, "application/pdf")},
+            data={"password": "wrong"},
+            headers=[
+                ("X-Forwarded-For", f"198.51.100.{i}"),
+                ("X-Forwarded-For", "192.0.2.1"),
+            ],
+        )
+        assert resp.status_code == 400, f"attempt {i}: {resp.text}"
+
+    limited = client.post(
+        "/api/v1/unlock",
+        files={"file": ("protected.pdf", pdf_bytes, "application/pdf")},
+        data={"password": "wrong"},
+        headers=[
+            ("X-Forwarded-For", "198.51.100.99"),
+            ("X-Forwarded-For", "192.0.2.1"),
+        ],
+    )
+    assert limited.status_code == 429
+    assert "Wait a minute" in limited.json()["detail"]
 
 
 def test_concurrent_rate_limit_updates_are_thread_safe():

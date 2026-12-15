@@ -38,13 +38,19 @@ httpx>=0.27.0
 # Dynamic PDF Canvas Generation
 reportlab>=4.2.0
 
-# Word & PowerPoint utilities
+# Word, Excel & PowerPoint utilities
 python-docx>=1.1.2
 python-pptx>=0.6.23
+pdfplumber>=0.11,<1
+openpyxl>=3.1,<4
 # Direct use by the Office upload gate's OOXML XML parsing. Currently a transitive
 # dependency of ocrmypdf, but validation imports it itself, so keep the pin explicit
 # (same reasoning as pymupdf/numpy/opencv above); the lock pins the exact version.
 lxml>=5.0,<7
+# Direct use by PDF repair stage 1 (libqpdf rebuild in a worker). Currently a transitive
+# dependency of ocrmypdf, but repair imports it itself, so keep the pin explicit; the
+# lock pins the exact version.
+pikepdf>=10,<11
 resvg-py>=0.5.0
 # Linear-time regex engine for untrusted custom PII patterns (prevents ReDoS).
 google-re2>=1.1,<2

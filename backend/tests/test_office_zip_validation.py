@@ -508,3 +508,105 @@ def test_merge_docx_rejects_nine_50mb_docs_exceeding_default_400mb_budget(client
     resp = client.post("/api/v1/office/merge-docx", files=files)
     assert resp.status_code == 400
     assert "400 MB" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "factory"),
+    [("docx", _make_valid_docx), ("pptx", _make_valid_pptx)],
+)
+def test_validate_office_content_opens_zip_once_and_reuses_one_xml_parser(
+    monkeypatch, kind, factory
+):
+    payload = factory()
+    real_zipfile = zipfile.ZipFile
+    real_xml_parser = validation.etree.XMLParser
+    zip_opens = 0
+    member_opens = 0
+    parser_creations = 0
+
+    class SpyZipFile(real_zipfile):
+        def __init__(self, *args, **kwargs):
+            nonlocal zip_opens
+            zip_opens += 1
+            super().__init__(*args, **kwargs)
+
+        def open(self, *args, **kwargs):
+            nonlocal member_opens
+            member_opens += 1
+            return super().open(*args, **kwargs)
+
+    def spy_xml_parser(*args, **kwargs):
+        nonlocal parser_creations
+        parser_creations += 1
+        return real_xml_parser(*args, **kwargs)
+
+    monkeypatch.setattr(validation.zipfile, "ZipFile", SpyZipFile)
+    monkeypatch.setattr(validation.etree, "XMLParser", spy_xml_parser)
+
+    upload = _upload(payload, f"sample.{kind}")
+    verified_bytes, entry_count = validate_office_content(upload, kind)
+
+    assert verified_bytes > 0
+    assert entry_count > 1
+    assert upload.file.tell() == 0
+    assert zip_opens == 1
+    assert member_opens == 0
+    assert parser_creations == 1
+
+
+def test_validate_office_batch_opens_each_zip_once_and_shares_one_xml_parser(monkeypatch):
+    payload = _make_valid_docx()
+    real_zipfile = zipfile.ZipFile
+    real_xml_parser = validation.etree.XMLParser
+    zip_opens = 0
+    parser_creations = 0
+
+    class SpyZipFile(real_zipfile):
+        def __init__(self, *args, **kwargs):
+            nonlocal zip_opens
+            zip_opens += 1
+            super().__init__(*args, **kwargs)
+
+    def spy_xml_parser(*args, **kwargs):
+        nonlocal parser_creations
+        parser_creations += 1
+        return real_xml_parser(*args, **kwargs)
+
+    monkeypatch.setattr(validation.zipfile, "ZipFile", SpyZipFile)
+    monkeypatch.setattr(validation.etree, "XMLParser", spy_xml_parser)
+
+    uploads = [_upload(payload, f"doc_{i}.docx") for i in range(3)]
+    total_bytes, total_entries = validation.validate_office_batch(uploads, "docx")
+
+    assert total_bytes > 0
+    assert total_entries > 0
+    assert all(u.file.tell() == 0 for u in uploads)
+    assert zip_opens == 3
+    assert parser_creations == 1
+
+
+def test_corrupt_crc_xml_part_is_never_passed_to_lxml(monkeypatch):
+    raw = _build_ooxml_zip([])
+    spoofed = _spoof_entry_headers(
+        raw,
+        "word/document.xml",
+        fake_size=len(b"<root/>"),
+        fake_crc=0xDEADBEEF,
+        patch_local_header=True,
+    )
+    parsed_buffers: list[bytes] = []
+    real_fromstring = validation.etree.fromstring
+
+    def spy_fromstring(*args, **kwargs):
+        parsed_buffers.append(bytes(args[0]))
+        return real_fromstring(*args, **kwargs)
+
+    monkeypatch.setattr(validation.etree, "fromstring", spy_fromstring)
+
+    upload = _upload(spoofed, "bad_crc.docx")
+    with pytest.raises(InvalidRequest, match="not a valid DOCX"):
+        validate_office_content(upload, "docx")
+    assert upload.file.tell() == 0
+    # Other XML parts (e.g. [Content_Types].xml) may legitimately parse first,
+    # but the CRC-corrupt word/document.xml buffer ("<root/>") must never reach lxml.
+    assert b"<root/>" not in parsed_buffers

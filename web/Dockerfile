@@ -77,6 +77,7 @@ RUN TESS_PKGS=$(for lang in $TESSERACT_LANGS; do printf 'tesseract-ocr-%s ' "$(p
       $TESS_PKGS \
       libreoffice-writer-nogui \
       libreoffice-impress-nogui \
+      libreoffice-calc-nogui \
       fonts-liberation \
       fonts-dejavu-core \
       fontconfig \

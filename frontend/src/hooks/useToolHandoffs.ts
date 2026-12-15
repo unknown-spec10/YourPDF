@@ -6,7 +6,7 @@ import { useCallback, useState } from 'react'
 import { handoffResultFile } from '@/lib/chainHandoff'
 import { stashFile } from '@/lib/handoff'
 import { MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
-import { buildUnlockHandoffHref } from '@/lib/tools'
+import { buildRepairHandoffHref, buildUnlockHandoffHref } from '@/lib/tools'
 
 export interface ChainResultFileOptions {
   target: string
@@ -29,6 +29,10 @@ export interface UseToolHandoffsResult {
   unlockError: string | null
   clearUnlockError: () => void
   handoffToUnlock: (targetFile: File, busyKey?: string) => Promise<void>
+  repairBusy: string | null
+  repairError: string | null
+  clearRepairError: () => void
+  handoffToRepair: (targetFile: File, busyKey?: string) => Promise<void>
   chainBusy: string | null
   chainError: string | null
   clearChainError: () => void
@@ -45,11 +49,17 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
   const router = useRouter()
   const [unlockBusy, setUnlockBusy] = useState<string | null>(null)
   const [unlockError, setUnlockError] = useState<string | null>(null)
+  const [repairBusy, setRepairBusy] = useState<string | null>(null)
+  const [repairError, setRepairError] = useState<string | null>(null)
   const [chainBusy, setChainBusy] = useState<string | null>(null)
   const [chainError, setChainError] = useState<string | null>(null)
 
   const clearUnlockError = useCallback(() => {
     setUnlockError(null)
+  }, [])
+
+  const clearRepairError = useCallback(() => {
+    setRepairError(null)
   }, [])
 
   const clearChainError = useCallback(() => {
@@ -75,6 +85,30 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
         )
       } finally {
         setUnlockBusy(null)
+      }
+    },
+    [route, router],
+  )
+
+  const handoffToRepair = useCallback(
+    async (targetFile: File, busyKey = 'single') => {
+      if (targetFile.size > MAX_FILE_SIZE_BYTES) {
+        setRepairError(
+          `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Repair PDF and select it manually.`,
+        )
+        return
+      }
+      setRepairBusy(busyKey)
+      setRepairError(null)
+      try {
+        await stashFile('/repair', targetFile)
+        router.push(buildRepairHandoffHref(route))
+      } catch {
+        setRepairError(
+          'Could not send this file to Repair PDF — open Repair PDF and upload it manually.',
+        )
+      } finally {
+        setRepairBusy(null)
       }
     },
     [route, router],
@@ -124,6 +158,10 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
     unlockError,
     clearUnlockError,
     handoffToUnlock,
+    repairBusy,
+    repairError,
+    clearRepairError,
+    handoffToRepair,
     chainBusy,
     chainError,
     clearChainError,

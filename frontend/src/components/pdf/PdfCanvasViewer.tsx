@@ -91,6 +91,7 @@ interface PdfCanvasViewerProps {
   onDocumentLoaded?: (pageCount: number) => void
   ariaLabel?: string
   registerCommitTextSelection?: (commit: (() => boolean) | null) => void
+  registerScrollToPage?: (scrollToPage: ((pageIndex: number) => boolean) | null) => void
   className?: string
 }
 
@@ -414,11 +415,13 @@ export default function PdfCanvasViewer({
   onDocumentLoaded,
   ariaLabel,
   registerCommitTextSelection,
+  registerScrollToPage,
   className = '',
 }: PdfCanvasViewerProps) {
   const { doc, pageCount, error, loading } = usePdfDocument(file, onDocumentLoaded)
   const regionLabel =
     ariaLabel ?? (file.name ? `PDF document viewer: ${file.name}` : 'PDF document viewer')
+  const scrollRegionRef = useRef<HTMLDivElement>(null)
   const pageCommittersRef = useRef(new Map<number, () => boolean>())
 
   const handleRegisterPageCommit = useCallback(
@@ -446,12 +449,39 @@ export default function PdfCanvasViewer({
     }
   }, [registerCommitTextSelection])
 
+  useEffect(() => {
+    if (!registerScrollToPage) return
+    registerScrollToPage((pageIndex: number) => {
+      if (!Number.isInteger(pageIndex) || pageIndex < 0) return false
+      const container = scrollRegionRef.current
+      if (!container) return false
+      const target = container.querySelector<HTMLElement>(`[data-page-index="${pageIndex}"]`)
+      if (!target) return false
+      if (typeof target.scrollIntoView === 'function') {
+        const prefersReducedMotion =
+          typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        target.scrollIntoView({
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+          block: 'start',
+          inline: 'nearest',
+        })
+      }
+      return true
+    })
+    return () => {
+      registerScrollToPage(null)
+    }
+  }, [registerScrollToPage])
+
   const changeZoom = (delta: number) => {
     onZoomChange?.(Math.max(0.5, Math.min(2.5, Number((zoom + delta).toFixed(2)))))
   }
 
   return (
     <ScrollableRegion
+      ref={scrollRegionRef}
       variant="custom"
       aria-label={regionLabel}
       className={`relative min-h-[280px] min-w-0 overflow-x-auto ${className}`}

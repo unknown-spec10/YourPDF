@@ -15,6 +15,7 @@ import {
   serializeRecipeJson,
   stripSecrets,
   validateSteps,
+  validateStepsDetailed,
   workflowBatchConcurrency,
   workflowShareUrl,
   type WorkflowRecipe,
@@ -408,5 +409,66 @@ describe('workflow sharing and persistence', () => {
     expect(
       validateSteps([{ ...makeStep('protect'), options: { password: 'legacy-pw' } }]),
     ).toBeNull()
+  })
+
+  it('returns per-step field error maps from validateStepsDetailed and enforces page-range syntax', () => {
+    const split = { ...makeStep('split_range'), id: 's1', options: { pages: '5-2' } }
+    const wm = { ...makeStep('watermark'), id: 's2', options: { text: 'DRAFT', pages: '-3' } }
+    const nums = { ...makeStep('page_numbers'), id: 's3', options: { pages: 'abc' } }
+
+    const result = validateStepsDetailed([split, wm, nums])
+    expect(result.workflowError).toBeNull()
+    expect(result.stepErrors['s1']?.pages).toBe("Start page exceeds end page in '5-2'.")
+    expect(result.stepErrors['s2']).toBeUndefined()
+    expect(result.stepErrors['s3']?.pages).toMatch(/could not parse 'abc'/i)
+    expect(Object.keys(result.stepErrors)).toEqual(['s1', 's3'])
+    expect(result.firstError).toBe(result.stepErrors['s1']?.pages)
+    expect(validateSteps([split, wm, nums])).toBe(result.firstError)
+
+    // Open-start '-3' is rejected on split_range and organize, accepted on watermark and page_numbers
+    expect(
+      validateStepsDetailed([{ ...makeStep('split_range'), id: 'a', options: { pages: '-3' } }])
+        .stepErrors['a']?.pages,
+    ).toBeTruthy()
+    expect(
+      validateStepsDetailed([{ ...makeStep('organize'), id: 'b', options: { page_order: '-3' } }])
+        .stepErrors['b']?.page_order,
+    ).toBeTruthy()
+    expect(
+      validateStepsDetailed([{ ...makeStep('page_numbers'), id: 'c', options: { pages: '-3' } }])
+        .firstError,
+    ).toBeNull()
+  })
+
+  it('validates unlock and protect passwords only when includePasswords is true', () => {
+    const unlock = { ...makeStep('unlock'), id: 'u1', options: {} }
+    const protect = {
+      ...makeStep('protect'),
+      id: 'p1',
+      options: { password: 'same', owner_password: 'same' },
+    }
+
+    // Saved/shared recipes never require passwords
+    expect(validateSteps([unlock])).toBeNull()
+    expect(validateStepsDetailed([unlock]).firstError).toBeNull()
+
+    // Live run validation flags missing unlock password and matching protect passwords
+    const unlockRes = validateStepsDetailed([unlock], { includePasswords: true })
+    expect(unlockRes.stepErrors['u1']?.password).toBe('Unlock needs a password.')
+
+    const protectRes = validateStepsDetailed([protect], { includePasswords: true })
+    expect(protectRes.stepErrors['p1']?.owner_password).toBe(
+      'Open password and permissions password must be different.',
+    )
+
+    const restrictedNoOwner = {
+      ...makeStep('protect'),
+      id: 'p2',
+      options: { password: 'open', permissions_flag: 0 },
+    }
+    const restrictedRes = validateStepsDetailed([restrictedNoOwner], { includePasswords: true })
+    expect(restrictedRes.stepErrors['p2']?.owner_password).toBe(
+      'Protect needs a permissions password when restricting permissions.',
+    )
   })
 })

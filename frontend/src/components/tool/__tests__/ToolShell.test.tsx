@@ -2023,3 +2023,58 @@ describe('ToolShell batch resilience guards', () => {
     expect(screen.getByText('Persistent error')).toBeInTheDocument()
   })
 })
+
+describe('ToolShell dropzone copy and inline batch limits', () => {
+  it('preserves custom dropzoneText and dropzoneHint on batch-enabled tools and surfaces batch limits in the footer', () => {
+    const prompt = 'Drop your image here (JPG, PNG, WEBP, HEIC, or AVIF)'
+    const hint =
+      'Balanced mode keeps visual quality while shrinking the file. Max compression is best for sharing.'
+
+    renderShell({
+      dropzoneText: prompt,
+      dropzoneHint: hint,
+    })
+
+    expect(screen.getByRole('heading', { level: 2, name: prompt })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: prompt })).toHaveAttribute('aria-label', prompt)
+    expect(screen.getByText('1 to 20 files · Maximum 30 MB per file')).toBeInTheDocument()
+    expect(screen.getByText(hint)).toBeInTheDocument()
+    expect(screen.queryByText(/Drop 2-20 files here for batch mode/i)).toBeNull()
+    expect(screen.queryByText(/One file keeps the single-file flow/i)).toBeNull()
+  })
+
+  it('uses the default PDF prompt while still showing dropzoneHint and batch limits when dropzoneText is omitted', () => {
+    const hint =
+      'Enter the current password to decrypt. If the PDF only restricts editing or printing, it opens without one.'
+
+    renderShell({
+      dropzoneText: undefined,
+      dropzoneHint: hint,
+    })
+
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Drop your PDF here' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Drop your PDF here' })).toHaveAttribute(
+      'aria-label',
+      'Drop your PDF here',
+    )
+    expect(screen.getByText('1 to 20 files · Maximum 30 MB per file')).toBeInTheDocument()
+    expect(screen.getByText(hint)).toBeInTheDocument()
+  })
+
+  it('keeps the per-request footer label on non-batch tools', () => {
+    renderShell({
+      supportsBatch: false,
+      batch: undefined,
+      dropzoneText: 'Drop your PDFs here',
+      dropzoneHint: 'Combine multiple PDFs in order.',
+    })
+
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Drop your PDFs here' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Maximum 30 MB per request')).toBeInTheDocument()
+    expect(screen.getByText('Combine multiple PDFs in order.')).toBeInTheDocument()
+  })
+})

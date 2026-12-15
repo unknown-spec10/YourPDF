@@ -1184,7 +1184,7 @@ export default function ToolShell({
 
   return (
     <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={isActive}>
-      <ToolShellGuardContext.Provider value={guardContextValue}>
+      <ToolShellGuardContext value={guardContextValue}>
       <LiveStatusRegion politeness="polite" message={politeStatusMessage} />
       <div ref={shellRef} className="min-w-0">
         {!isActive && !isDone && !isError && !isSubmitting && (
@@ -1205,26 +1205,16 @@ export default function ToolShell({
               onFilesAccepted={batchEnabled ? addIncoming : addFiles}
               onFilesRejected={rejectFiles}
               multiple={isMulti || batchEnabled}
+              batchEnabled={batchEnabled}
               accept={accept}
-              placeholderText={
-                batchEnabled
-                  ? `Drop 2-${MAX_BATCH_FILES} files here for batch mode`
-                  : dropzoneText
-              }
+              placeholderText={dropzoneText}
               maxSize={batchEnabled ? MAX_FILE_SIZE_BYTES : undefined}
               sizeLimitLabel={
                 batchEnabled ? `${MAX_FILE_SIZE_MB} MB per file` : undefined
               }
               error={fileNotice}
             />
-            {batchEnabled ? (
-              <p className="text-center text-xs text-muted">
-                Up to {MAX_BATCH_FILES} files ({MAX_FILE_SIZE_MB} MB each). One file keeps the
-                single-file flow.
-              </p>
-            ) : (
-              dropzoneHint && <p className="text-center text-xs text-muted">{dropzoneHint}</p>
-            )}
+            {dropzoneHint && <p className="text-center text-xs text-muted">{dropzoneHint}</p>}
           </div>
         )}
 
@@ -1778,7 +1768,7 @@ export default function ToolShell({
           )}
         </div>
       </div>
-      </ToolShellGuardContext.Provider>
+      </ToolShellGuardContext>
       <ConfirmDialog {...dirtyDialogProps} />
     </ToolPageLayout>
   )

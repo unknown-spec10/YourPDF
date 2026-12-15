@@ -16,7 +16,7 @@ import re
 import uuid
 
 from pypdf import PdfReader, PdfWriter, Transformation
-from pypdf.generic import RectangleObject
+from pypdf.generic import NameObject, RectangleObject
 
 from app.errors import InvalidRequest
 from app.limits import validate_source_pages
@@ -422,7 +422,12 @@ def _visual_crop_to_pdf_rect(
         bx1 = min(mb_x1, cb_x1)
         by1 = min(mb_y1, cb_y1)
         if bx1 <= bx0 or by1 <= by0:
-            bx0, by0, bx1, by1 = mb_x0, mb_y0, mb_x1, mb_y1
+            # Disjoint existing CropBox: widening to the MediaBox would expose area the
+            # cropbox-aware preview never showed. Refuse instead of silently widening.
+            raise InvalidRequest(
+                "This PDF has an invalid CropBox that does not intersect its MediaBox "
+                "and cannot be cropped."
+            )
     else:
         bx0, by0, bx1, by1 = mb_x0, mb_y0, mb_x1, mb_y1
 
@@ -473,7 +478,9 @@ def _visual_crop_to_pdf_rect(
     )
 
 
-def _clamp_box_to_rect(box, target: RectangleObject) -> RectangleObject:
+def _clamp_box_to_rect(box, target: RectangleObject) -> RectangleObject | None:
+    """Intersect ``box`` with ``target``; None when disjoint (caller drops the box
+    rather than expanding it to the whole crop)."""
     tx0, ty0, tx1, ty1 = _normalized_box_tuple(target)
     bx0, by0, bx1, by1 = _normalized_box_tuple(box)
     cx0 = max(tx0, bx0)
@@ -481,7 +488,7 @@ def _clamp_box_to_rect(box, target: RectangleObject) -> RectangleObject:
     cx1 = min(tx1, bx1)
     cy1 = min(ty1, by1)
     if cx1 <= cx0 or cy1 <= cy0:
-        return RectangleObject((tx0, ty0, tx1, ty1))
+        return None
     return RectangleObject((round(cx0, 3), round(cy0, 3), round(cx1, 3), round(cy1, 3)))
 
 
@@ -529,7 +536,13 @@ def crop_pdf_task(
                     ("/ArtBox", "artbox"),
                 ):
                     if key in page:
-                        setattr(page, attr, _clamp_box_to_rect(getattr(page, attr), new_crop))
+                        clamped = _clamp_box_to_rect(getattr(page, attr), new_crop)
+                        if clamped is None:
+                            # Wholly outside the new crop: drop the print box rather
+                            # than expanding it to the whole crop rectangle.
+                            page.pop(NameObject(key), None)
+                        else:
+                            setattr(page, attr, clamped)
             writer.add_page(page)
 
         with open(output_path, "wb") as f:

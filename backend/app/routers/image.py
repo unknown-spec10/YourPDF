@@ -4,7 +4,12 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from app.errors import InvalidRequest
 from app.http_io import file_response
-from app.limits import MAX_GATE_DECODE_PIXELS, validate_total_size
+from app.limits import (
+    MAX_GATE_DECODE_PIXELS,
+    TARGET_KB_MAX,
+    TARGET_KB_MIN,
+    validate_total_size,
+)
 from app.notices import headers as notice_headers
 from app.tasks import (
     compress_image_task,
@@ -12,11 +17,13 @@ from app.tasks import (
     crop_image_task,
     preview_image_task,
     resize_image_task,
+    resolve_background_color,
     resolve_image_watermark_color,
     rotate_image_task,
     validate_image_watermark_font,
     watermark_image_task,
 )
+from app.tasks.watermark_spec import WATERMARK_POSITIONS
 from app.uploads import save_uploaded_image
 from app.validation import (
     MAX_COMPRESS_IMAGE_DIMENSION,
@@ -33,24 +40,62 @@ from app.validation import (
 router = APIRouter()
 
 
+COMPRESS_IMAGE_EXTENSIONS = (
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp",
+    ".heic",
+    ".heif",
+    ".avif",
+    ".gif",
+)
+
+
 @router.post("/image/compress")
-def compress_image(file: UploadFile = File(...), quality: int = Form(75)):
-    validate_image_file(file)
+def compress_image(
+    file: UploadFile = File(...),
+    quality: int = Form(75),
+    target_kb: int | None = Form(None),
+):
+    validate_file_size(file)
+    validate_extension(
+        file.filename or "",
+        COMPRESS_IMAGE_EXTENSIONS,
+        "Only JPG, JPEG, PNG, WEBP, HEIC, HEIF, AVIF, and GIF image files are supported.",
+    )
     # Compression accepts photos above the normal working size and downscales them; every
     # other tool needs the stricter gate because its output geometry follows the input.
     validate_image_content(file, max_dimension=MAX_COMPRESS_IMAGE_DIMENSION)
     if not (1 <= quality <= 100):
         raise HTTPException(status_code=400, detail="Quality must be between 1 and 100.")
+    if target_kb is not None and not (TARGET_KB_MIN <= target_kb <= TARGET_KB_MAX):
+        raise InvalidRequest(
+            f"Target size must be between {TARGET_KB_MIN} KB and {TARGET_KB_MAX} KB."
+        )
     _, relative_path = save_uploaded_image(file, "compress")
-    result = compress_image_task(relative_path, quality, original_filename=file.filename)
+    result = compress_image_task(
+        relative_path,
+        quality,
+        original_filename=file.filename,
+        target_kb=target_kb,
+    )
+    headers = {
+        **notice_headers(result.notice_code),
+        "X-Original-Bytes": str(result.original_size),
+        "X-Compressed-Bytes": str(result.output_size),
+    }
+    if result.target_bytes is not None:
+        headers.update(
+            {
+                "X-Target-Bytes": str(result.target_bytes),
+                "X-Target-Reached": "true" if result.target_reached else "false",
+            }
+        )
     return file_response(
         result.output,
         result.download_name,
-        headers={
-            **notice_headers(result.notice_code),
-            "X-Original-Bytes": str(result.original_size),
-            "X-Compressed-Bytes": str(result.output_size),
-        },
+        headers=headers,
     )
 
 
@@ -131,6 +176,8 @@ def convert_image(
     file: UploadFile = File(...),
     target_format: str = Form(...),
     render_width: int | None = Form(None),
+    quality: int | None = Form(None),
+    background_color: str = Form("#ffffff"),
 ):
     validate_file_size(file)
     validate_extension(
@@ -143,16 +190,35 @@ def convert_image(
         raise HTTPException(
             status_code=400, detail="Invalid render_width. Must be between 64 and 8000 pixels."
         )
+    if quality is not None and not (1 <= quality <= 100):
+        raise HTTPException(status_code=400, detail="Quality must be between 1 and 100.")
+    resolve_background_color(background_color)
     target_format = target_format.lower()
-    if target_format not in ["jpg", "jpeg", "png", "webp", "avif", "bmp", "tiff", "svg"]:
+    if target_format not in [
+        "jpg",
+        "jpeg",
+        "png",
+        "webp",
+        "avif",
+        "bmp",
+        "tiff",
+        "gif",
+        "ico",
+        "svg",
+    ]:
         raise HTTPException(
             status_code=400,
-            detail="Invalid target format. Supported: JPG, JPEG, PNG, WEBP, AVIF, BMP, TIFF, SVG.",
+            detail="Invalid target format. Supported: JPG, JPEG, PNG, WEBP, AVIF, BMP, TIFF, GIF, ICO, SVG.",
         )
     _, relative_path = save_uploaded_image(file, "convert")
     return file_response(
         convert_image_task(
-            relative_path, target_format, original_filename=file.filename, render_width=render_width
+            relative_path,
+            target_format,
+            original_filename=file.filename,
+            render_width=render_width,
+            quality=quality,
+            background_color=background_color,
         )
     )
 
@@ -167,19 +233,6 @@ def rotate_image(file: UploadFile = File(...), angle: int = Form(...)):
         )
     _, relative_path = save_uploaded_image(file, "rotate")
     return file_response(rotate_image_task(relative_path, angle, original_filename=file.filename))
-
-
-WATERMARK_IMAGE_POSITIONS = {
-    "top-left",
-    "top-center",
-    "top-right",
-    "middle-left",
-    "center",
-    "middle-right",
-    "bottom-left",
-    "bottom-center",
-    "bottom-right",
-}
 
 
 @router.post("/image/watermark")
@@ -238,7 +291,7 @@ def watermark_image(
         position = "center"
     validate_choice(
         position,
-        WATERMARK_IMAGE_POSITIONS,
+        WATERMARK_POSITIONS,
         "Invalid position specification.",
     )
 

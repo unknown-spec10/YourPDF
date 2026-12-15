@@ -186,6 +186,29 @@ def test_crop_rejects_too_small_box_below_18pt():
         _run_task(_make_pdf([(600, 800)]), 0.49, 0.1, 0.51, 0.9)
 
 
+def test_crop_rejects_disjoint_existing_cropbox():
+    # Existing CropBox entirely outside the MediaBox: refuse rather than silently
+    # widening the crop to the full MediaBox (preview is cropbox-aware).
+    pdf = _make_pdf([(600, 800)], cropbox=(700, 900, 900, 1200))
+    with pytest.raises(InvalidRequest, match="invalid CropBox"):
+        _run_task(pdf, 0.1, 0.1, 0.9, 0.9)
+
+
+def test_crop_drops_disjoint_trimbox_instead_of_expanding():
+    # TrimBox wholly outside the new crop is dropped, not expanded to the crop rect.
+    pdf = _make_pdf(
+        [(600, 800)],
+        trimbox=(0, 0, 50, 50),
+        artbox=(150, 200, 450, 600),
+    )
+    data, _ = _run_task(pdf, 0.25, 0.25, 0.75, 0.75)
+    reader = PdfReader(io.BytesIO(data))
+    page = reader.pages[0]
+    assert "/TrimBox" not in page
+    # ArtBox inside the new crop is preserved.
+    assert _box_tuple(page.artbox) == pytest.approx((150.0, 200.0, 450.0, 600.0), abs=0.01)
+
+
 def test_crop_rejects_encrypted_pdf():
     with pytest.raises(InvalidRequest) as exc_info:
         _run_task(_make_encrypted_pdf(), 0.1, 0.1, 0.9, 0.9)

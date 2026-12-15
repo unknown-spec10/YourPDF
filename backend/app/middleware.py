@@ -340,13 +340,9 @@ _BUSY_BODY = b'{"detail":"Server is busy processing another document. Please ret
 _PAYLOAD_TOO_LARGE_BODY = b'{"detail":"Request body exceeds the maximum upload size."}'
 _UPLOAD_TIMEOUT_BODY = b'{"detail":"Upload timed out while receiving request body."}'
 _STAGING_HEADROOM_MB = 2
-_HEAVY_STAGING_HEADROOM_MB = _STAGING_HEADROOM_MB
 _DEFAULT_UPLOAD_CHUNK_TIMEOUT_SEC = 30.0
 _DEFAULT_UPLOAD_TOTAL_TIMEOUT_SEC = 120.0
 _DEFAULT_SPOOL_MAX_SIZE = 1024 * 1024
-_DEFAULT_HEAVY_UPLOAD_CHUNK_TIMEOUT_SEC = _DEFAULT_UPLOAD_CHUNK_TIMEOUT_SEC
-_DEFAULT_HEAVY_UPLOAD_TOTAL_TIMEOUT_SEC = _DEFAULT_UPLOAD_TOTAL_TIMEOUT_SEC
-_DEFAULT_HEAVY_SPOOL_MAX_SIZE = _DEFAULT_SPOOL_MAX_SIZE
 _SPOOL_WRITE_BUFFER_SIZE = 256 * 1024
 _REPLAY_CHUNK_SIZE = 256 * 1024
 
@@ -552,9 +548,6 @@ def _should_stage_body(scope: Scope) -> bool:
     return http_version.startswith(("2", "3"))
 
 
-_should_stage_heavy_body = _should_stage_body
-
-
 class _AdmissionGate:
     """Single-loop, bounded-FIFO, timed concurrency gate."""
 
@@ -630,6 +623,7 @@ API_ROUTE_LANES: dict[str, ApiLane] = {
     "/compare/visual": LANE_HEAVY,
     "/redact/detect-pii": LANE_HEAVY,
     "/redact/apply": LANE_HEAVY,
+    "/flatten": LANE_HEAVY,
     "/workflow/run": LANE_HEAVY,
     "/office/merge-docx": LANE_HEAVY,
     "/office/docx-to-images": LANE_HEAVY,
@@ -825,11 +819,6 @@ class ApiConcurrencyMiddleware:
             None if light_max_body_bytes is None else max(0, int(light_max_body_bytes))
         )
         self.light_spool_max_size = max(0, int(light_spool_max_size))
-
-        # Legacy attribute aliases pointing to the heavy lane.
-        self.max_concurrent = self.max_concurrent_heavy
-        self.max_queued = self.max_queued_heavy
-        self.acquire_timeout_sec = self.heavy_acquire_timeout_sec
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._heavy_gate: _AdmissionGate | None = None

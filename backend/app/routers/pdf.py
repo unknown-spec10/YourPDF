@@ -36,6 +36,7 @@ from app.tasks import (
     docx_to_pdf_task,
     extract_pdf_images_task,
     extract_text_task,
+    flatten_pdf_task,
     html_to_pdf_task,
     images_to_pdf_task,
     markdown_to_pdf_task,
@@ -65,6 +66,7 @@ from app.tasks.pdf.ocr_languages import (
     validate_ocr_language,
     validate_ocr_mode,
     validate_ocr_output_format,
+    validate_ocr_preprocess_mode,
 )
 from app.tasks.pdf.redact.pii import parse_hex_color
 from app.tasks.pdf.redact.spec import parse_categories, parse_redactions
@@ -73,6 +75,7 @@ from app.tasks.pdf.workflow_spec import (
     validate_files_for_steps as validate_workflow_files,
     validate_steps as validate_workflow_steps,
 )
+from app.tasks.watermark_spec import WATERMARK_POSITIONS
 from app.uploads import save_multi_upload, save_upload_file, save_uploaded_image
 from app.validation import (
     validate_choice,
@@ -96,6 +99,28 @@ def _artifact_sig_headers(artifact: object) -> dict[str, str]:
     if isinstance(metadata, dict):
         return signature_headers_for(bool(metadata.get("signatures_invalidated")))
     return {}
+
+
+@router.post("/flatten")
+def flatten_pdf(
+    file: UploadFile = File(...),
+    flatten_forms: bool = Form(True),
+    flatten_annotations: bool = Form(True),
+):
+    if not flatten_forms and not flatten_annotations:
+        raise InvalidRequest("Select at least one option to flatten (form fields or annotations).")
+
+    validate_pdf_upload(file)
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = flatten_pdf_task(
+        relative_path,
+        flatten_forms=flatten_forms,
+        flatten_annotations=flatten_annotations,
+        original_filename=file.filename,
+    )
+    headers = signature_headers_for(result.signatures_invalidated)
+    return file_response(result.output, result.download_name, headers=headers)
 
 
 @router.post("/redact/detect-pii")
@@ -958,19 +983,6 @@ def organize_pdf(
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
-WATERMARK_POSITIONS = {
-    "top-left",
-    "top-center",
-    "top-right",
-    "middle-left",
-    "center",
-    "middle-right",
-    "bottom-left",
-    "bottom-center",
-    "bottom-right",
-}
-
-
 @router.post("/watermark")
 def watermark_pdf(
     file: UploadFile = File(...),
@@ -1253,6 +1265,7 @@ def ocr_pdf(
     resolved_auto_rotate = parse_bool(auto_rotate, "auto_rotate", False)
     resolved_output_format = validate_ocr_output_format(output_format)
     preprocess_scans = parse_bool(preprocess, "preprocess", False)
+    validate_ocr_preprocess_mode(preprocess_scans, resolved_ocr_mode)
     validate_pdf_upload(file)
 
     ocr_kwargs: dict[str, object] = {}

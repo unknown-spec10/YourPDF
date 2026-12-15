@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useRef } from 'react'
-import type { ReactNode, RefObject } from 'react'
+import type { ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { useNativeDialog } from '@/hooks/useNativeDialog'
 
@@ -10,8 +10,6 @@ interface ZoomDialogProps {
   onClose: () => void
   title: string
   subtitle?: string
-  /** Optional fallback element to focus if the triggering tile was removed before close. */
-  returnFocusRef?: RefObject<HTMLElement | null>
   children: ReactNode
 }
 
@@ -29,7 +27,6 @@ export default function ZoomDialog({
   onClose,
   title,
   subtitle,
-  returnFocusRef,
   children,
 }: ZoomDialogProps) {
   const closeButtonRef = useRef<HTMLButtonElement>(null)
@@ -49,7 +46,6 @@ export default function ZoomDialog({
       open,
       onClose,
       initialFocusRef: closeButtonRef,
-      returnFocusRef,
       focusOrder: 'previous-first',
       resolveFallbackFocus,
     })

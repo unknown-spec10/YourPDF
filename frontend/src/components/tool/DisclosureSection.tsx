@@ -7,6 +7,7 @@ export interface DisclosureSectionProps {
   onToggle: () => void
   label: React.ReactNode
   icon?: React.ReactNode
+  errorCount?: number
   collapsedSummary?: React.ReactNode
   className?: string
   buttonClassName?: string
@@ -23,6 +24,7 @@ export default function DisclosureSection({
   onToggle,
   label,
   icon,
+  errorCount,
   collapsedSummary,
   className,
   buttonClassName = 'inline-flex items-center gap-2 text-[13px] font-semibold text-muted hover:text-foreground transition-colors cursor-pointer',
@@ -30,6 +32,7 @@ export default function DisclosureSection({
   children,
 }: DisclosureSectionProps) {
   const panelId = useId()
+  const showErrorBadge = !open && typeof errorCount === 'number' && errorCount > 0
 
   return (
     <div className={className}>
@@ -43,7 +46,16 @@ export default function DisclosureSection({
         onClick={onToggle}
         className={buttonClassName}
       >
-        {icon}
+        {showErrorBadge ? (
+          <span className="inline-flex shrink-0 items-center gap-1.5">
+            <span className="rounded-full border border-danger/40 bg-danger-subtle px-2 py-0.5 text-[10px] font-semibold text-danger tabular-nums">
+              {errorCount} {errorCount === 1 ? 'issue' : 'issues'}
+            </span>
+            {icon}
+          </span>
+        ) : (
+          icon
+        )}
         <span>{label}</span>
       </button>
 

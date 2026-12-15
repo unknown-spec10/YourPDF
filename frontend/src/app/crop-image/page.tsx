@@ -1,8 +1,9 @@
 'use client'
 
 import { useState, useRef } from 'react'
-import { Crop as CropIcon, Image as ImageIcon } from 'lucide-react'
+import { Crop as CropIcon, ImageOff, Loader2, RefreshCw } from 'lucide-react'
 import ReactCrop, { type Crop } from 'react-image-crop'
+import FilePickerButton from '@/components/FilePickerButton'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -134,12 +135,14 @@ const cropImageSubmitter = ({ file, x, y, width, height }: CropImageArgs) =>
 export default function CropImagePage() {
   const [file, setFile] = useState<File | null>(null)
   const {
+    status: previewStatus,
     src: imgSrc,
-    isFallbackUnavailable,
     originalDimensions,
     formatLabel,
     handleImageError,
+    retry: retryPreview,
   } = useImagePreview(file)
+  const isPreviewUnavailable = previewStatus === 'unavailable'
   const [crop, setCrop] = useState<Crop>({
     unit: '%',
     x: 10,
@@ -312,7 +315,9 @@ export default function CropImagePage() {
       fileMeta={
         hasDimensions
           ? `${naturalDimensions.width} × ${naturalDimensions.height} px`
-          : 'reading…'
+          : isPreviewUnavailable
+            ? 'Dimensions unavailable'
+            : 'reading…'
       }
       job={job}
       onSubmit={handleSubmit}
@@ -341,7 +346,9 @@ export default function CropImagePage() {
             <p className="font-mono text-xs tabular-nums text-muted">
               {hasDimensions
                 ? `${naturalDimensions.width} × ${naturalDimensions.height} px source`
-                : 'Reading dimensions…'}
+                : isPreviewUnavailable
+                  ? 'Dimensions unavailable'
+                  : 'Reading dimensions…'}
             </p>
           </div>
 
@@ -425,7 +432,9 @@ export default function CropImagePage() {
           </div>
 
           <p className="text-xs text-muted leading-relaxed">
-            Adjust with the fields, buttons, or preview handles. The output keeps full-resolution detail.
+            {isPreviewUnavailable
+              ? 'Crop Image needs image dimensions to set pixel bounds. Retry the preview or choose a different file.'
+              : 'Adjust with the fields, buttons, or preview handles. The output keeps full-resolution detail.'}
           </p>
         </div>
       }
@@ -439,9 +448,11 @@ export default function CropImagePage() {
           <ScrollableRegion
             variant="image"
             aria-label="Image crop preview"
-            className="flex justify-center items-start bg-background rounded-lg border border-border p-4"
+            className={`flex justify-center bg-background rounded-lg border border-border p-4 ${
+              previewStatus === 'ready' && imgSrc ? 'items-start' : 'items-center min-h-[320px]'
+            }`}
           >
-            {imgSrc ? (
+            {previewStatus === 'ready' && imgSrc ? (
               <ReactCrop
                 crop={crop}
                 onChange={(pixelCrop, percentCrop) => {
@@ -459,16 +470,56 @@ export default function CropImagePage() {
                   className="max-h-[48vh] lg:max-h-[62vh] object-contain select-none"
                 />
               </ReactCrop>
-            ) : isFallbackUnavailable ? (
-              <div className="flex flex-col items-center self-center text-center text-xs text-muted p-6 gap-1.5">
-                <ImageIcon className="h-7 w-7 text-muted/50" aria-hidden="true" />
-                <span className="font-mono text-[11px] uppercase tracking-wide text-foreground">
+            ) : isPreviewUnavailable ? (
+              <div
+                role="status"
+                data-testid="crop-preview-fallback"
+                className="flex w-full max-w-md flex-col items-center rounded-xl border border-border bg-surface p-6 text-center sm:p-8"
+              >
+                <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full border border-border bg-surface-2 text-muted">
+                  <ImageOff className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <span className="font-mono text-xs uppercase tracking-wider text-muted">
                   {formatLabel}
                 </span>
-                <span>Preview unavailable in this browser.</span>
+                <h3 className="mt-1 text-base font-semibold text-foreground">
+                  Preview unavailable
+                </h3>
+                <p className="mt-2 text-sm text-muted">
+                  We could not load a preview for this file in your browser.
+                </p>
+                {file && (
+                  <div className="mt-4 max-w-full truncate rounded-lg border border-border bg-background px-3 py-1.5 font-mono text-xs tabular-nums text-muted">
+                    {file.name} · {formatBytes(file.size)}
+                  </div>
+                )}
+                <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={retryPreview}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    Retry preview
+                  </button>
+                  <FilePickerButton
+                    accept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif"
+                    onFilesSelected={(next) => {
+                      if (next[0]) handleFileAccepted(next[0])
+                    }}
+                    className="inline-flex items-center rounded-lg border border-border bg-surface-2 px-4 py-2 text-xs font-semibold text-foreground hover:bg-border/40 transition-colors cursor-pointer"
+                  >
+                    Replace image
+                  </FilePickerButton>
+                </div>
               </div>
             ) : (
-              <div className="flex flex-col items-center self-center text-xs text-muted p-6">
+              <div
+                role="status"
+                data-testid="crop-preview-loading"
+                className="flex flex-col items-center gap-2 p-6 text-xs text-muted"
+              >
+                <Loader2 className="h-6 w-6 animate-spin text-muted" aria-hidden="true" />
                 <span>Loading preview…</span>
               </div>
             )}

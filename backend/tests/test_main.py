@@ -993,7 +993,7 @@ def test_image_invalid_extension(client):
     assert response.status_code == 400
     assert (
         response.json()["detail"]
-        == "Only JPG, JPEG, PNG, WEBP, HEIC, HEIF, and AVIF image files are supported."
+        == "Only JPG, JPEG, PNG, WEBP, HEIC, HEIF, AVIF, and GIF image files are supported."
     )
 
 

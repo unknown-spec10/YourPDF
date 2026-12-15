@@ -26,6 +26,7 @@ click==8.5.0
 cryptography==50.0.2
 cssselect2==0.10.1
 defusedxml==0.7.1
+et-xmlfile==2.0.0
 fastapi==0.136.3
 fire==0.7.1
 fonttools==4.63.0
@@ -45,10 +46,12 @@ nh3==0.2.22
 numpy==2.4.6
 ocrmypdf==17.13.0
 opencv-python-headless==4.13.0.92
+openpyxl==3.1.5
 packaging==26.2
 pdf2docx==0.5.13
 pdf2image==1.17.0
 pdfminer.six==20260107
+pdfplumber==0.11.10
 pikepdf==10.18.1
 pillow==12.2.0
 pillow-heif==1.8.1

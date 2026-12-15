@@ -48,4 +48,36 @@ describe('DisclosureSection', () => {
     expect(content.parentElement).toHaveAttribute('id', panelId!)
     expect(screen.queryByText('Medium (150 DPI)')).not.toBeInTheDocument()
   })
+
+  it('renders an issue badge only when collapsed with errorCount > 0', () => {
+    const onToggle = vi.fn()
+    const { rerender } = render(
+      <DisclosureSection open={false} onToggle={onToggle} label="Advanced options" errorCount={0}>
+        <p>Panel content</p>
+      </DisclosureSection>,
+    )
+
+    expect(screen.queryByText(/issue/i)).not.toBeInTheDocument()
+
+    rerender(
+      <DisclosureSection open={false} onToggle={onToggle} label="Advanced options" errorCount={1}>
+        <p>Panel content</p>
+      </DisclosureSection>,
+    )
+    expect(screen.getByText('1 issue')).toBeInTheDocument()
+
+    rerender(
+      <DisclosureSection open={false} onToggle={onToggle} label="Advanced options" errorCount={2}>
+        <p>Panel content</p>
+      </DisclosureSection>,
+    )
+    expect(screen.getByText('2 issues')).toBeInTheDocument()
+
+    rerender(
+      <DisclosureSection open={true} onToggle={onToggle} label="Advanced options" errorCount={2}>
+        <p>Panel content</p>
+      </DisclosureSection>,
+    )
+    expect(screen.queryByText('2 issues')).not.toBeInTheDocument()
+  })
 })

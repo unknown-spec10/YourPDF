@@ -20,6 +20,7 @@ export interface FormFieldProps {
   className?: string
   labelClassName?: string
   hintClassName?: string
+  errorClassName?: string
   children: (props: FormFieldControlProps) => React.ReactNode
 }
 
@@ -40,6 +41,7 @@ export default function FormField({
   className,
   labelClassName,
   hintClassName = 'text-xs text-muted leading-relaxed',
+  errorClassName = 'text-xs text-danger leading-relaxed',
   children,
 }: FormFieldProps) {
   const generatedId = useId()
@@ -95,7 +97,7 @@ export default function FormField({
         </p>
       )}
       {error && (
-        <p id={errorId} className="text-xs text-danger leading-relaxed">
+        <p id={errorId} className={errorClassName}>
           {error}
         </p>
       )}

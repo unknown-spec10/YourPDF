@@ -145,6 +145,10 @@ export default function RotatePage() {
   const [batchRotation, setBatchRotation] = useState<number>(90)
   const [batchCustomAngle, setBatchCustomAngle] = useState<number>(0)
   const [orientations, setOrientations] = useState<Record<number, PageOrientation>>({})
+  const [orientationScanState, setOrientationScanState] = useState<
+    'idle' | 'scanning' | 'ready' | 'failed'
+  >('idle')
+  const [orientationScanRetry, setOrientationScanRetry] = useState(0)
   const scannedDocRef = useRef<PDFDocumentProxy | null>(null)
   const [windowIndex, setWindowIndex] = useState(0)
   const [zoomPage, setZoomPage] = useState<number | null>(null)
@@ -168,6 +172,7 @@ export default function RotatePage() {
   useEffect(() => {
     scannedDocRef.current = null
     setOrientations({})
+    setOrientationScanState('idle')
   }, [doc, pageCount])
 
   // Lazily inspect page viewports with bounded concurrency only when Portrait/Landscape is selected.
@@ -175,6 +180,7 @@ export default function RotatePage() {
     if (!doc || pageCount <= 0 || !needsOrientations) return
     if (scannedDocRef.current === doc) return
 
+    setOrientationScanState('scanning')
     let cancelled = false
     let failed = false
     const inspect = async () => {
@@ -195,6 +201,8 @@ export default function RotatePage() {
               const viewport = pdfPage.getViewport({ scale: 1 })
               detected[pageNum] = viewport.width > viewport.height ? 'landscape' : 'portrait'
             } finally {
+              // Safe on proxies shared with thumbnails: pdf.js defers cleanup while
+              // render tasks are active and retries once they finish.
               pdfPage.cleanup?.()
             }
           } catch (error) {
@@ -209,24 +217,34 @@ export default function RotatePage() {
       if (!cancelled) {
         scannedDocRef.current = doc
         setOrientations(detected)
+        setOrientationScanState('ready')
       }
     }
     void inspect().catch(() => {
       if (!cancelled) {
         scannedDocRef.current = null
         setOrientations({})
+        setOrientationScanState('failed')
       }
     })
     return () => {
       cancelled = true
     }
-  }, [doc, pageCount, needsOrientations])
+  }, [doc, pageCount, needsOrientations, orientationScanRetry])
+
+  // Targeted (Portrait/Landscape) actions stay unavailable until the deferred
+  // orientation scan for the current document has completed — targets computed
+  // from an unscanned/failed document would silently rotate the wrong pages.
+  const orientationsReady = !needsOrientations || orientationScanState === 'ready'
 
   const effectiveAngleFor = (pageNum: number): number =>
     normalizeAngle((pageBaseRotations[pageNum] ?? 0) + (pageCustomRotations[pageNum] ?? 0))
 
   const targetPages = useMemo(() => {
     if (pageCount <= 0) return []
+    // Until the scan is ready there are no known targets — never fall back to
+    // guessing 'portrait' for unscanned pages.
+    if (applyTarget !== 'all' && orientationScanState !== 'ready') return []
     const pages: number[] = []
     for (let p = 1; p <= pageCount; p++) {
       if (applyTarget === 'all') {
@@ -237,7 +255,7 @@ export default function RotatePage() {
       }
     }
     return pages
-  }, [pageCount, applyTarget, orientations])
+  }, [pageCount, applyTarget, orientations, orientationScanState])
 
   const nonZeroPageRotations = useMemo(() => {
     const map: Record<string, number> = {}
@@ -254,6 +272,7 @@ export default function RotatePage() {
 
   const rotatedCount = Object.keys(nonZeroPageRotations).length
   const isSingleFile = Boolean(file)
+  const presetDisabled = isSingleFile && (pageCount === 0 || !orientationsReady)
   // Batch mode mirrors single-file: presets add to a base angle, the custom
   // slider is a fine-tune offset on top. Effective 0/360 is a no-op submission.
   const effectiveBatchRotation = normalizeAngle(batchRotation + batchCustomAngle)
@@ -287,7 +306,7 @@ export default function RotatePage() {
       setBatchRotation((prev) => normalizeAngle(prev + delta))
       return
     }
-    if (targetPages.length === 0) return
+    if (!orientationsReady || targetPages.length === 0) return
     setPageBaseRotations((prev) => {
       const next = { ...prev }
       for (const p of targetPages) {
@@ -298,6 +317,7 @@ export default function RotatePage() {
   }
 
   const applyCustomAngleValue = (nextValue: number | '') => {
+    if (isSingleFile && !orientationsReady) return
     setCustomAngle(nextValue)
     const numeric = nextValue === '' ? 0 : nextValue
     if (!isSingleFile) {
@@ -512,6 +532,25 @@ export default function RotatePage() {
                       )
                     })}
                   </div>
+                  {needsOrientations && orientationScanState === 'scanning' && (
+                    <p className="mt-2 text-xs text-muted">Detecting page orientations…</p>
+                  )}
+                  {needsOrientations && orientationScanState === 'failed' && (
+                    <AlertBanner tone="warning" className="mt-2">
+                      Couldn’t detect page orientations for this document, so Portrait/Landscape
+                      targeting is paused.{' '}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          scannedDocRef.current = null
+                          setOrientationScanRetry((retry) => retry + 1)
+                        }}
+                        className="font-semibold underline underline-offset-2 hover:text-accent-hover"
+                      >
+                        Retry detection
+                      </button>
+                    </AlertBanner>
+                  )}
                 </div>
               ) : (
                 <div className="flex items-center justify-between text-xs">
@@ -527,7 +566,7 @@ export default function RotatePage() {
                 <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
-                    disabled={isSingleFile && pageCount === 0}
+                    disabled={presetDisabled}
                     onClick={() => applyPreset(-90)}
                     className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-lg border border-border bg-background hover:bg-surface-2 text-xs font-medium text-foreground disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
                   >
@@ -536,7 +575,7 @@ export default function RotatePage() {
                   </button>
                   <button
                     type="button"
-                    disabled={isSingleFile && pageCount === 0}
+                    disabled={presetDisabled}
                     onClick={() => applyPreset(90)}
                     className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-lg border border-border bg-background hover:bg-surface-2 text-xs font-medium text-foreground disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
                   >
@@ -545,7 +584,7 @@ export default function RotatePage() {
                   </button>
                   <button
                     type="button"
-                    disabled={isSingleFile && pageCount === 0}
+                    disabled={presetDisabled}
                     onClick={() => applyPreset(180)}
                     className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-lg border border-border bg-background hover:bg-surface-2 text-xs font-medium text-foreground disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
                   >
@@ -571,7 +610,7 @@ export default function RotatePage() {
                       max={45}
                       step={0.5}
                       value={customAngle}
-                      disabled={isSingleFile && pageCount === 0}
+                      disabled={presetDisabled}
                       onChange={(event) => {
                         const raw = event.target.value
                         if (raw === '') {
@@ -598,7 +637,7 @@ export default function RotatePage() {
                   max={45}
                   step={0.5}
                   value={customAngle === '' ? 0 : customAngle}
-                  disabled={isSingleFile && pageCount === 0}
+                  disabled={presetDisabled}
                   onChange={(event) => applyCustomAngleValue(Number(event.target.value))}
                   aria-label="Custom rotation angle slider"
                   className="w-full min-w-0 accent-[var(--accent)] cursor-pointer"

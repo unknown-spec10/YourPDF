@@ -12,6 +12,7 @@ from app.tasks.pdf.pages_spec import (
     _parse_merge_pages_spec,
     _parse_watermark_pages,
     parse_page_selection,
+    validate_page_range_syntax,
 )
 
 
@@ -533,3 +534,47 @@ def test_source_page_cap_enforcement_across_parsers(monkeypatch):
     # _parse_merge_pages_spec does not enforce source_page_cap()
     assert _parse_merge_pages_spec("1, 1, 1, 1", 5, 0) == [0, 0, 0, 0]
     assert _parse_merge_pages_spec("all", 5, 0) == [0, 1, 2, 3, 4]
+
+
+@pytest.mark.parametrize(
+    ("spec", "allow_open_start"),
+    [
+        ("all", False),
+        ("ALL", True),
+        ("1", False),
+        ("1, 3-5, 8-", False),
+        ("1, 3-5, 8-", True),
+        ("-3", True),
+        ("-3, 5, 7-", True),
+        ("2-2", False),
+    ],
+)
+def test_validate_page_range_syntax_accepts_valid_specs(spec: str, allow_open_start: bool):
+    assert validate_page_range_syntax(spec, allow_open_start=allow_open_start) == spec.strip()
+
+
+@pytest.mark.parametrize(
+    ("spec", "allow_open_start", "fragment"),
+    [
+        ("", False, "no pages selected"),
+        ("   ", True, "no pages selected"),
+        (",", False, "no pages selected"),
+        ("abc", False, "could not parse 'abc'"),
+        ("1-x", False, "could not parse range '1-x'"),
+        ("5-2", False, "start page 5 exceeds end page 2"),
+        ("1--3", False, "could not parse range '1--3'"),
+        ("0", False, "page numbers must be >= 1"),
+        ("0-3", True, "page numbers must be >= 1"),
+        ("-", False, "could not parse '-'"),
+        ("-", True, "could not parse range '-'"),
+        ("-3", False, "could not parse '-3'"),
+        ("-0", True, "page numbers must be >= 1"),
+    ],
+)
+def test_validate_page_range_syntax_rejects_malformed_specs(
+    spec: str, allow_open_start: bool, fragment: str
+):
+    with pytest.raises(InvalidRequest) as exc_info:
+        validate_page_range_syntax(spec, allow_open_start=allow_open_start)
+    assert exc_info.value.http_status == 400
+    assert fragment in exc_info.value.detail

@@ -23,6 +23,7 @@ from app.tasks.pdf.ocr_languages import (
     validate_ocr_mode,
     validate_ocr_output_format,
 )
+from app.tasks.pdf.pages_spec import validate_page_range_syntax
 
 MAX_STEPS = 5
 MAX_STEPS_JSON = 20_000
@@ -103,11 +104,13 @@ def _normalize_step(step: Any, index: int) -> dict:
     if tool == "split_range":
         _reject_unknown(options, {"pages"}, tool)
         pages = _string(options.get("pages"), "split_range.pages", maximum=200)
+        validate_page_range_syntax(pages, allow_open_start=False)
         return {"tool": tool, "options": {"pages": pages}}
 
     if tool == "organize":
         _reject_unknown(options, {"page_order"}, tool)
         page_order = _string(options.get("page_order"), "organize.page_order", maximum=500)
+        validate_page_range_syntax(page_order, allow_open_start=False)
         return {"tool": tool, "options": {"page_order": page_order}}
 
     if tool == "compress":
@@ -165,6 +168,8 @@ def _normalize_step(step: Any, index: int) -> dict:
             layer=_string(options.get("layer"), "watermark.layer", maximum=10, default="over"),
         )
         tile = parse_bool(options.get("tile"), "watermark.tile", False, strict=True)
+        pages = _string(options.get("pages"), "watermark.pages", maximum=200, default="all")
+        validate_page_range_syntax(pages, allow_open_start=True)
         return {
             "tool": tool,
             "options": {
@@ -191,9 +196,7 @@ def _normalize_step(step: Any, index: int) -> dict:
                     maximum=200,
                     integer=True,
                 ),
-                "pages": _string(
-                    options.get("pages"), "watermark.pages", maximum=200, default="all"
-                ),
+                "pages": pages,
                 "position": position,
                 "tile": tile,
                 "layer": layer,
@@ -224,6 +227,7 @@ def _normalize_step(step: Any, index: int) -> dict:
             default="bottom-center",
         )
         pages = _string(options.get("pages"), "page_numbers.pages", maximum=200, default="all")
+        validate_page_range_syntax(pages, allow_open_start=True)
         skip_first = _number(
             options.get("skip_first", 0),
             "page_numbers.skip_first",

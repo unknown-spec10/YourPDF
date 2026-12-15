@@ -91,6 +91,72 @@ export const CLEANUP_MODE_OPTIONS: ReadonlyArray<{
 
 export const ENHANCE_DPI_OPTIONS: readonly EnhanceDpi[] = [150, 200, 300]
 
+export interface OcrOptionState {
+  ocrMode: OcrMode
+  preprocess: boolean
+}
+
+export type OcrOptionAutoSwitchReason =
+  | 'preprocess_disabled_for_mode'
+  | 'mode_reset_for_preprocess'
+  | null
+
+export interface OcrOptionTransitionResult extends OcrOptionState {
+  autoSwitchReason: OcrOptionAutoSwitchReason
+  notice: string | null
+}
+
+/**
+ * Transition OCR mode while enforcing mutual exclusivity with scan cleanup (`preprocess`).
+ * Scan cleanup preserves digital pages untouched, so non-skip modes (`force` / `redo`)
+ * automatically disable `preprocess`.
+ */
+export function transitionOcrMode(
+  current: OcrOptionState,
+  nextMode: OcrMode,
+): OcrOptionTransitionResult {
+  if (nextMode !== 'skip' && current.preprocess) {
+    const modeLabel =
+      OCR_MODE_OPTIONS.find((option) => option.value === nextMode)?.label ?? nextMode
+    return {
+      ocrMode: nextMode,
+      preprocess: false,
+      autoSwitchReason: 'preprocess_disabled_for_mode',
+      notice: `Turned off automatically for ${modeLabel}. Switch to Skip text to clean scans while keeping digital pages untouched.`,
+    }
+  }
+  return {
+    ocrMode: nextMode,
+    preprocess: nextMode === 'skip' ? current.preprocess : false,
+    autoSwitchReason: null,
+    notice: null,
+  }
+}
+
+/**
+ * Transition scan cleanup (`preprocess`) while enforcing mutual exclusivity with non-skip
+ * OCR modes. Enabling `preprocess` while `force` or `redo` is active resets `ocrMode` to `'skip'`.
+ */
+export function transitionOcrPreprocess(
+  current: OcrOptionState,
+  nextPreprocess: boolean,
+): OcrOptionTransitionResult {
+  if (nextPreprocess && current.ocrMode !== 'skip') {
+    return {
+      ocrMode: 'skip',
+      preprocess: true,
+      autoSwitchReason: 'mode_reset_for_preprocess',
+      notice: 'Switched OCR Mode to Skip text so scan cleanup can keep digital pages untouched.',
+    }
+  }
+  return {
+    ocrMode: current.ocrMode,
+    preprocess: nextPreprocess,
+    autoSwitchReason: null,
+    notice: null,
+  }
+}
+
 export function parseLanguageCodes(value: string): string[] {
   const seen = new Set<string>()
   const codes: string[] = []

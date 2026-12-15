@@ -456,7 +456,7 @@ export default function MetadataPage() {
       <ToolShell
         icon={<SlidersHorizontal className="h-5 w-5" />}
         title="Edit Metadata"
-        subtitle="Inspect, edit, or permanently scrub hidden PDF properties and active content."
+        subtitle="Inspect and edit document properties, or scrub metadata, embedded files, thumbnails, and JavaScript actions."
         file={file}
         onFileAccepted={handleFileAccepted}
         onReset={handleReset}

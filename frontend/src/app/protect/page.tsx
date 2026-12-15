@@ -2,12 +2,11 @@
 
 import { useState } from 'react'
 import { CheckCircle2, ChevronDown, Eye, EyeOff, Key, Lock, ShieldCheck } from 'lucide-react'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import DisclosureSection from '@/components/tool/DisclosureSection'
 import FormField from '@/components/tool/FormField'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
@@ -121,7 +120,6 @@ export default function ProtectPage() {
   const [permissions, setPermissions] = useState<PermissionState>({ ...DEFAULT_PERMISSIONS })
 
   const [showPreviewPassword, setShowPreviewPassword] = useState(false)
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const fileUrl = useObjectUrl(file)
 
   const job = useFileJob<ProtectArgs>(protectSubmitter)
@@ -183,7 +181,6 @@ export default function ProtectPage() {
     setShowConfirmOwnerPassword(false)
     setPermissions({ ...DEFAULT_PERMISSIONS })
     setShowPreviewPassword(false)
-    setIsPreviewOpen(false)
     job.reset()
   }
 
@@ -225,8 +222,7 @@ export default function ProtectPage() {
   })()
 
   return (
-    <>
-      <ToolShell
+    <ToolShell
         icon={<Lock className="h-5 w-5" />}
         title="Protect PDF"
         subtitle="Add a strong password to encrypt and secure your PDF document."
@@ -260,7 +256,8 @@ export default function ProtectPage() {
         doneTitle="PDF Encrypted!"
         doneBody="Your secured PDF file is ready. Click below to download."
         downloadLabel="Download Encrypted PDF"
-        doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
+        enablePdfPreview
+        previewFileName={downloadFileName}
         errorTitle="Encryption Failed"
         settings={
           <>
@@ -583,15 +580,5 @@ export default function ProtectPage() {
           ),
         }}
       />
-
-      {job.isDone && job.downloadUrl && (
-        <PdfPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={job.downloadUrl}
-          fileName={downloadFileName}
-        />
-      )}
-    </>
   )
 }

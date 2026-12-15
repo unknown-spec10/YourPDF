@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { RefreshCw } from 'lucide-react'
+import { Pipette, RefreshCw } from 'lucide-react'
 import ImageResultCompare from '@/components/compare/ImageResultCompare'
 import ImageSourcePreview from '@/components/tool/ImageSourcePreview'
 import ToolShell from '@/components/tool/ToolShell'
@@ -12,29 +12,67 @@ import { LIGHT_BATCH_CONCURRENCY, MAX_IMAGE_DIMENSION } from '@/lib/limits'
 import { CONVERT_IMAGE_ACCEPT } from '@/lib/uploads'
 
 const MIN_SVG_RENDER_WIDTH = 64
+const DEFAULT_QUALITY = 85
+const DEFAULT_BACKGROUND_COLOR = '#FFFFFF'
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/
 
-type ConvertImageArgs = { file: File; target_format: ImageFormat; render_width?: string }
+const BACKGROUND_PRESETS = [
+  { label: 'White', value: '#FFFFFF' },
+  { label: 'Black', value: '#000000' },
+  { label: 'Light gray', value: '#E5E5E5' },
+] as const
 
-const convertImageSubmitter = ({ file, target_format, render_width }: ConvertImageArgs) =>
-  submitJob(
-    '/api/v1/image/convert',
-    buildSingleFileFormData(
-      file,
-      render_width ? { target_format, render_width } : { target_format },
-    ),
-  )
+const QUALITY_PRESETS = [
+  { label: 'Normal (75)', value: 75 },
+  { label: 'High (90)', value: 90 },
+] as const
 
-type ImageFormat = 'png' | 'jpg' | 'webp' | 'avif' | 'bmp' | 'tiff' | 'svg'
+function expandHexColor(hex: string): string {
+  const trimmed = hex.trim()
+  if (trimmed.length === 4) {
+    const [, r, g, b] = trimmed
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase()
+  }
+  return trimmed.toUpperCase()
+}
+
+type ConvertImageArgs = {
+  file: File
+  target_format: ImageFormat
+  render_width?: string
+  quality?: string
+  background_color?: string
+}
+
+const convertImageSubmitter = ({
+  file,
+  target_format,
+  render_width,
+  quality,
+  background_color,
+}: ConvertImageArgs) => {
+  const fields: Record<string, string> = { target_format }
+  if (render_width) fields.render_width = render_width
+  if (quality) fields.quality = quality
+  if (background_color) fields.background_color = background_color
+  return submitJob('/api/v1/image/convert', buildSingleFileFormData(file, fields))
+}
+
+type ImageFormat = 'png' | 'jpg' | 'webp' | 'avif' | 'bmp' | 'tiff' | 'gif' | 'ico' | 'svg'
 
 export default function ConvertImagePage() {
   const [file, setFile] = useState<File | null>(null)
   const [targetFormat, setTargetFormat] = useState<ImageFormat>('png')
   const [renderWidth, setRenderWidth] = useState<string>('')
+  const [backgroundColor, setBackgroundColor] = useState<string>(DEFAULT_BACKGROUND_COLOR)
+  const [quality, setQuality] = useState<number>(DEFAULT_QUALITY)
 
   const job = useFileJob<ConvertImageArgs>(convertImageSubmitter)
 
   const isSvg = file?.name.toLowerCase().endsWith('.svg') ?? false
   const showSvgRenderWidth = targetFormat !== 'svg' && (!file || isSvg)
+  const showBackgroundColor = targetFormat === 'jpg' || targetFormat === 'bmp'
+  const showQuality = targetFormat === 'jpg' || targetFormat === 'webp' || targetFormat === 'avif'
 
   const trimmedWidth = renderWidth.trim()
   let renderWidthError: string | null = null
@@ -49,39 +87,53 @@ export default function ConvertImagePage() {
     }
   }
 
+  const trimmedBg = backgroundColor.trim()
+  const isBgValid = HEX_COLOR_RE.test(trimmedBg)
+  const backgroundColorError =
+    showBackgroundColor && !isBgValid ? 'Enter a valid #RGB or #RRGGBB hex color.' : null
+  const normalizedBgHex = isBgValid ? expandHexColor(trimmedBg) : DEFAULT_BACKGROUND_COLOR
+
   const handleSubmit = async () => {
-    if (!file || renderWidthError) return
-    await job.submit(
-      targetFormat !== 'svg' && isSvg && trimmedWidth !== ''
-        ? { file, target_format: targetFormat, render_width: trimmedWidth }
-        : { file, target_format: targetFormat },
-    )
+    if (!file || renderWidthError || backgroundColorError) return
+    await job.submit({
+      file,
+      target_format: targetFormat,
+      ...(targetFormat !== 'svg' && isSvg && trimmedWidth !== ''
+        ? { render_width: trimmedWidth }
+        : {}),
+      ...(showQuality ? { quality: String(quality) } : {}),
+      ...(showBackgroundColor ? { background_color: normalizedBgHex } : {}),
+    })
   }
 
   const handleReset = () => {
     setFile(null)
     setRenderWidth('')
+    setBackgroundColor(DEFAULT_BACKGROUND_COLOR)
+    setQuality(DEFAULT_QUALITY)
     job.reset()
   }
 
   const formats: { value: ImageFormat; label: string; desc: string }[] = [
-    { value: 'png', label: 'PNG', desc: 'Lossless compression, preserves transparency. Best for graphics.' },
-    { value: 'jpg', label: 'JPG/JPEG', desc: 'Lossy compression. Best for photos and web pages.' },
-    { value: 'webp', label: 'WEBP', desc: 'Modern web format. Exceptional compression and quality.' },
-    { value: 'avif', label: 'AVIF', desc: 'Next-gen web format. Smallest file sizes with high visual quality.' },
-    { value: 'bmp', label: 'BMP', desc: 'Bitmap image format. Uncompressed raw graphic file.' },
-    { value: 'tiff', label: 'TIFF', desc: 'Tagged Image File. High-quality format used in printing/graphics.' },
-    { value: 'svg', label: 'SVG', desc: 'Image embedded losslessly inside an SVG wrapper. Editable in vector design tools.' },
+    { value: 'png', label: 'PNG', desc: 'Lossless' },
+    { value: 'jpg', label: 'JPG/JPEG', desc: 'Compact' },
+    { value: 'webp', label: 'WEBP', desc: 'Modern web' },
+    { value: 'avif', label: 'AVIF', desc: 'Smallest' },
+    { value: 'bmp', label: 'BMP', desc: 'Uncompressed' },
+    { value: 'tiff', label: 'TIFF', desc: 'Print ready' },
+    { value: 'gif', label: 'GIF', desc: '256 colors' },
+    { value: 'ico', label: 'ICO', desc: 'App icon' },
+    { value: 'svg', label: 'SVG', desc: 'Vector' },
   ]
 
   return (
     <ToolShell
       icon={<RefreshCw className="h-5 w-5" />}
       title="Convert Image"
-      subtitle="Convert HEIC, HEIF, AVIF, JPG, PNG, WEBP, BMP, TIFF, GIF, or SVG to PNG, JPG, WEBP, AVIF, BMP, TIFF, or SVG in one click."
+      subtitle="Convert HEIC, HEIF, AVIF, JPG, PNG, WEBP, BMP, TIFF, GIF, or SVG to PNG, JPG, WEBP, AVIF, BMP, TIFF, GIF, ICO, or SVG in one click."
       accept={CONVERT_IMAGE_ACCEPT}
       dropzoneText="Drop your image file here to convert"
-      dropzoneHint="Pick the output format on the next step. Transparency is preserved for PNG, WEBP, and AVIF."
+      dropzoneHint="Pick the output format on the next step. Transparency is preserved for PNG, WEBP, AVIF, GIF, and ICO, or composited onto a background color for JPG and BMP."
       replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif,.bmp,.tif,.tiff,.gif,.svg"
       file={file}
       onFileAccepted={setFile}
@@ -90,12 +142,17 @@ export default function ConvertImagePage() {
         endpoint: '/api/v1/image/convert',
         buildFormData: (forFile) => {
           const isSvgFile = forFile.name.toLowerCase().endsWith('.svg')
-          return buildSingleFileFormData(
-            forFile,
-            targetFormat !== 'svg' && isSvgFile && trimmedWidth !== ''
-              ? { target_format: targetFormat, render_width: trimmedWidth }
-              : { target_format: targetFormat },
-          )
+          const fields: Record<string, string> = { target_format: targetFormat }
+          if (targetFormat !== 'svg' && isSvgFile && trimmedWidth !== '') {
+            fields.render_width = trimmedWidth
+          }
+          if (showQuality) {
+            fields.quality = String(quality)
+          }
+          if (showBackgroundColor) {
+            fields.background_color = normalizedBgHex
+          }
+          return buildSingleFileFormData(forFile, fields)
         },
         concurrency: LIGHT_BATCH_CONCURRENCY,
         operation: 'converted',
@@ -105,7 +162,7 @@ export default function ConvertImagePage() {
       fileMeta={`to ${targetFormat.toUpperCase()}`}
       job={job}
       onSubmit={handleSubmit}
-      submitDisabled={Boolean(renderWidthError)}
+      submitDisabled={Boolean(renderWidthError || backgroundColorError)}
       submitLabel={`Convert to ${targetFormat.toUpperCase()}`}
       busyMessage="Converting image format..."
       doneTitle="Conversion complete"
@@ -142,33 +199,131 @@ export default function ConvertImagePage() {
         <>
           <div className="flex flex-col gap-2">
             <span className="text-[13px] font-semibold">Output format</span>
-            <div className="flex flex-col gap-2">
+            <div className="grid grid-cols-3 gap-2">
               {formats.map((fmt) => (
                 <button
                   key={fmt.value}
                   type="button"
                   onClick={() => setTargetFormat(fmt.value)}
                   aria-pressed={targetFormat === fmt.value}
-                  className={`flex flex-col p-3 rounded-lg text-left border transition-colors cursor-pointer ${
+                  className={`flex flex-col p-2.5 rounded-lg text-left border transition-colors cursor-pointer min-w-0 ${
                     targetFormat === fmt.value
                       ? 'border-accent bg-accent/10'
                       : 'border-border hover:border-accent/50'
                   }`}
                 >
-                  <span className="flex items-center justify-between gap-2">
-                    <span className="text-[13px] font-semibold">{fmt.label}</span>
-                    {targetFormat === fmt.value && (
-                      <span className="h-2 w-2 rounded-full bg-accent shrink-0" />
-                    )}
-                  </span>
-                  <span className="text-xs text-muted mt-0.5 leading-relaxed">{fmt.desc}</span>
+                  <span className="text-[13px] font-semibold leading-tight">{fmt.label}</span>
+                  <span className="block truncate text-xs text-muted mt-0.5">{fmt.desc}</span>
                 </button>
               ))}
             </div>
           </div>
 
+          {showBackgroundColor && (
+            <div className="flex flex-col gap-2 pt-3 border-t border-border min-w-0">
+              <label htmlFor="background-color-hex" className="text-[13px] font-semibold">
+                Background color
+              </label>
+              <div className="flex items-center gap-2">
+                {BACKGROUND_PRESETS.map((preset) => {
+                  const isActive = isBgValid && normalizedBgHex === preset.value
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      aria-label={preset.label}
+                      aria-pressed={isActive}
+                      onClick={() => setBackgroundColor(preset.value)}
+                      style={{ backgroundColor: preset.value }}
+                      className={`h-8 w-8 shrink-0 rounded-lg border border-border transition-all cursor-pointer ${
+                        isActive ? 'ring-2 ring-accent ring-offset-2 ring-offset-surface' : ''
+                      }`}
+                    />
+                  )
+                })}
+                <label
+                  className="relative flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-background text-muted hover:border-accent/50 hover:text-foreground transition-colors"
+                  title="Custom color"
+                >
+                  <Pipette className="h-4 w-4" aria-hidden="true" />
+                  <input
+                    type="color"
+                    aria-label="Custom background color"
+                    value={normalizedBgHex.toLowerCase()}
+                    onChange={(e) => setBackgroundColor(e.target.value.toUpperCase())}
+                    className="sr-only"
+                  />
+                </label>
+                <input
+                  id="background-color-hex"
+                  type="text"
+                  maxLength={7}
+                  value={backgroundColor}
+                  onChange={(e) => setBackgroundColor(e.target.value)}
+                  aria-invalid={Boolean(backgroundColorError) || undefined}
+                  aria-describedby={
+                    backgroundColorError
+                      ? 'background-color-error background-color-hint'
+                      : 'background-color-hint'
+                  }
+                  className={`flex-1 min-w-0 h-8 px-2.5 rounded-lg border bg-background text-foreground font-mono text-[13px] tabular-nums focus:outline-none transition-colors ${
+                    backgroundColorError
+                      ? 'border-danger focus:border-danger'
+                      : 'border-input-border focus:border-accent'
+                  }`}
+                />
+              </div>
+              {backgroundColorError && (
+                <p id="background-color-error" role="alert" className="text-xs font-medium text-danger">
+                  {backgroundColorError}
+                </p>
+              )}
+              <p id="background-color-hint" className="text-xs text-muted leading-relaxed">
+                Fills transparent areas when exporting to JPG or BMP. Defaults to white.
+              </p>
+            </div>
+          )}
+
+          {showQuality && (
+            <div className="flex flex-col gap-2 pt-3 border-t border-border min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="convert-quality" className="text-[13px] font-semibold">
+                  Quality
+                </label>
+                <span className="font-mono text-xs tabular-nums text-accent-text">{quality}%</span>
+              </div>
+              <input
+                id="convert-quality"
+                type="range"
+                min={1}
+                max={100}
+                value={quality}
+                onChange={(e) => setQuality(Number(e.target.value))}
+                aria-label="Image quality"
+                className="w-full accent-accent cursor-pointer"
+              />
+              <div className="flex items-center gap-2">
+                {QUALITY_PRESETS.map((preset) => (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    aria-pressed={quality === preset.value}
+                    onClick={() => setQuality(preset.value)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-mono border transition-colors cursor-pointer ${
+                      quality === preset.value
+                        ? 'bg-accent/10 border-accent text-accent-text'
+                        : 'border-border text-muted hover:text-foreground hover:border-accent/50'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {showSvgRenderWidth && (
-            <div className="flex flex-col gap-1.5 min-w-0">
+            <div className="flex flex-col gap-1.5 pt-3 border-t border-border min-w-0">
               <label htmlFor="svg-render-width" className="text-[13px] font-semibold">
                 Render width (px)
               </label>
@@ -210,7 +365,14 @@ export default function ConvertImagePage() {
       preview={{
         title: 'Source preview',
         aside: `to ${targetFormat.toUpperCase()}`,
-        children: <ImageSourcePreview file={file} />,
+        children: (
+          <ImageSourcePreview
+            file={file}
+            imgStyle={
+              showBackgroundColor && isBgValid ? { backgroundColor: normalizedBgHex } : undefined
+            }
+          />
+        ),
       }}
     />
   )

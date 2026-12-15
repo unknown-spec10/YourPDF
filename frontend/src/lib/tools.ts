@@ -7,6 +7,7 @@ import {
   FileImage,
   FileOutput,
   FilePlus2,
+  FileSpreadsheet,
   FileText,
   GitCompareArrows,
   Globe,
@@ -15,6 +16,7 @@ import {
   Highlighter,
   Image as ImageIcon,
   Layers,
+  Layers2,
   Lock,
   Maximize,
   Minimize2,
@@ -26,6 +28,7 @@ import {
   ScrollText,
   Shrink,
   SlidersHorizontal,
+  Table2,
   Type,
   Unlock,
   Workflow,
@@ -36,7 +39,7 @@ export type ToolSuite = 'pdf' | 'image' | 'office'
 
 export type ToolTone = 'organize' | 'optimize' | 'convert' | 'security'
 
-export type InputCategory = 'pdf' | 'image' | 'docx' | 'pptx'
+export type InputCategory = 'pdf' | 'image' | 'docx' | 'pptx' | 'xlsx'
 
 export type ToolCategory = 'pdf' | 'image' | 'office'
 
@@ -290,6 +293,32 @@ export const PDF_TOOLS: Tool[] = [
     supportsMultiFile: true,
   },
   {
+    name: 'PDF to Excel',
+    description: 'Extract PDF tables into editable Excel spreadsheets (.xlsx).',
+    href: '/pdf-to-xlsx',
+    suite: 'pdf',
+    tone: 'convert',
+    keywords: ['xlsx', 'xls', 'excel', 'spreadsheet', 'table', 'tables', 'csv', 'extract', 'convert'],
+    icon: Table2,
+    accepts: ['pdf'],
+    chainPriority: 11,
+    acceptsPdf: true,
+    supportsMultiFile: true,
+  },
+  {
+    name: 'PDF to PPT',
+    description: 'Convert PDF presentations into editable PowerPoint (.pptx) slides.',
+    href: '/pdf-to-pptx',
+    suite: 'pdf',
+    tone: 'convert',
+    keywords: ['pptx', 'ppt', 'powerpoint', 'slides', 'presentation', 'deck', 'convert'],
+    icon: Presentation,
+    accepts: ['pdf'],
+    chainPriority: 11,
+    acceptsPdf: true,
+    supportsMultiFile: true,
+  },
+  {
     name: 'True Redact',
     description: 'Permanently remove text, images, form fields, and hidden metadata.',
     href: '/redact',
@@ -338,6 +367,19 @@ export const PDF_TOOLS: Tool[] = [
     supportsMultiFile: true,
   },
   {
+    name: 'Flatten PDF',
+    description: 'Lock filled form fields and annotations into static page content.',
+    href: '/flatten',
+    suite: 'pdf',
+    tone: 'security',
+    keywords: ['flatten', 'lock', 'forms', 'acroform', 'annotations', 'comments', 'static', 'bake'],
+    icon: Layers2,
+    accepts: ['pdf'],
+    chainPriority: 7,
+    acceptsPdf: true,
+    supportsMultiFile: true,
+  },
+  {
     name: 'Unlock PDF',
     description: 'Remove password protection and security restrictions from your PDF.',
     href: '/unlock',
@@ -362,6 +404,18 @@ export const PDF_TOOLS: Tool[] = [
     chainPriority: 9,
     acceptsPdf: true,
     supportsMultiFile: true,
+  },
+  {
+    name: 'Crop PDF',
+    description: 'Trim margins and crop pages in your PDF without re-encoding text or vectors.',
+    href: '/crop-pdf',
+    suite: 'pdf',
+    tone: 'organize',
+    keywords: ['trim', 'margins', 'cropbox', 'borders', 'cut', 'frame', 'page size', 'scan'],
+    icon: Crop,
+    accepts: ['pdf'],
+    chainPriority: 8,
+    acceptsPdf: true,
   },
   {
     name: 'Organize PDF',
@@ -474,7 +528,7 @@ export const IMAGE_TOOLS: Tool[] = [
     href: '/convert-image',
     suite: 'image',
     tone: 'convert',
-    keywords: ['png', 'jpg', 'jpeg', 'webp', 'heic', 'heif', 'avif', 'iphone', 'bmp', 'tiff', 'svg', 'format', 'photo'],
+    keywords: ['png', 'jpg', 'jpeg', 'webp', 'heic', 'heif', 'avif', 'iphone', 'bmp', 'tiff', 'gif', 'ico', 'svg', 'format', 'photo'],
     icon: RefreshCw,
     accepts: ['image'],
     acceptedMimeTypes: CONVERT_IMAGE_MIMES,
@@ -544,6 +598,18 @@ export const OFFICE_TOOLS: Tool[] = [
     icon: ImageIcon,
     accepts: ['docx'],
     chainPriority: 2,
+    supportsMultiFile: true,
+  },
+  {
+    name: 'Excel to PDF',
+    description: 'Convert Excel spreadsheets (.xlsx) into high-quality PDF files.',
+    href: '/xlsx-to-pdf',
+    suite: 'office',
+    tone: 'convert',
+    keywords: ['xlsx', 'xls', 'excel', 'spreadsheet', 'workbook', 'sheet', 'convert', 'pdf'],
+    icon: FileSpreadsheet,
+    accepts: ['xlsx'],
+    chainPriority: 1,
     supportsMultiFile: true,
   },
   {
@@ -665,6 +731,7 @@ export function groupToolsByTone(tools: Tool[]): ToolSection[] {
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 const EXTENSION_TO_MIME: Record<string, string> = {
   '.pdf': 'application/pdf',
@@ -682,6 +749,7 @@ const EXTENSION_TO_MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.docx': DOCX_MIME,
   '.pptx': PPTX_MIME,
+  '.xlsx': XLSX_MIME,
 }
 
 const MIME_ALIASES: Record<string, string> = {
@@ -718,6 +786,9 @@ export function detectInputFile(
   }
   if (normalizedMime === PPTX_MIME) {
     return { category: 'pptx', mimeType: PPTX_MIME }
+  }
+  if (normalizedMime === XLSX_MIME) {
+    return { category: 'xlsx', mimeType: XLSX_MIME }
   }
   return null
 }
@@ -916,7 +987,7 @@ export const HOMEPAGE_SUITES: HomepageSuite[] = [
     id: 'office',
     title: 'Office Suite',
     shortLabel: 'Office',
-    description: 'Merge and convert Word and PowerPoint files.',
+    description: 'Merge and convert Word, Excel, and PowerPoint files.',
     href: '/tools?category=office',
     toolCount: OFFICE_TOOLS.length,
     featuredTools: pickTools(OFFICE_TOOLS, [

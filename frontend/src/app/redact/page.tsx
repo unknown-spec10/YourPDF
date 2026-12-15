@@ -16,12 +16,11 @@ import {
   Plus,
   Redo2,
   ScanSearch,
+  Trash2,
   Undo2,
   X,
 } from 'lucide-react'
 
-import PdfPreviewModal from '@/components/PdfPreviewModal'
-import ResultCompare from '@/components/compare/ResultCompare'
 import {
   CanvasPositionControls,
   MIN_RECT_SIZE,
@@ -36,12 +35,11 @@ import {
 } from '@/components/pdf/CanvasPositionControls'
 import type { RectCorner } from '@/components/pdf/CanvasPositionControls'
 import type { NormalizedRect, PdfViewerMode } from '@/components/pdf/PdfCanvasViewer'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
-import { formatBytes } from '@/lib/format'
 import { stashFile } from '@/lib/handoff'
 
 // PDF.js and its viewer CSS are ~600 KB. The editor only exists after a file is chosen, so the
@@ -592,12 +590,16 @@ export default function RedactPage() {
   const [useRegex, setUseRegex] = useState(false)
   const [stripMetadata, setStripMetadata] = useState(true)
   const [fillColor, setFillColor] = useState('#000000')
-  const [previewOpen, setPreviewOpen] = useState(false)
+  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
   const boxCounter = useRef(0)
   const boxCountRef = useRef(boxes.present.length)
   const boxElementRefs = useRef(new Map<string, HTMLDivElement>())
   const pendingFocusBoxIdRef = useRef<string | null>(null)
   const commitTextSelectionRef = useRef<(() => boolean) | null>(null)
+  const scrollToPageRef = useRef<((pageIndex: number) => boolean) | null>(null)
+  const selectedBoxSectionRef = useRef<HTMLDivElement>(null)
+  const focusSelectedBoxOnOpenRef = useRef(false)
+  const pendingJumpPageRef = useRef<number | null>(null)
   const { announcement: liveStatus, announce } = useCanvasLiveAnnouncement(250)
 
   const job = useFileJob<ApplyArgs>(applySubmitter)
@@ -765,12 +767,67 @@ export default function RedactPage() {
     commitTextSelectionRef.current = commit
   }, [])
 
+  const handleRegisterScrollToPage = useCallback(
+    (scrollToPage: ((pageIndex: number) => boolean) | null) => {
+      scrollToPageRef.current = scrollToPage
+    },
+    [],
+  )
+
   const handleCommitSelectedText = useCallback(() => {
     const committed = commitTextSelectionRef.current?.() ?? false
     if (!committed) {
       announce('No text selected. Highlight text on a page first.')
     }
   }, [announce])
+
+  const focusSelectedBoxSection = useCallback(() => {
+    const section = selectedBoxSectionRef.current
+    if (!section) return
+    if (typeof section.scrollIntoView === 'function') {
+      section.scrollIntoView({ block: 'start' })
+    }
+    section.focus()
+  }, [])
+
+  const handleEditSelectedBoxMobile = useCallback(() => {
+    if (mobileSettingsOpen) {
+      focusSelectedBoxSection()
+      return
+    }
+    focusSelectedBoxOnOpenRef.current = true
+    setMobileSettingsOpen(true)
+  }, [mobileSettingsOpen, focusSelectedBoxSection])
+
+  useEffect(() => {
+    if (!mobileSettingsOpen || !focusSelectedBoxOnOpenRef.current) return
+    focusSelectedBoxOnOpenRef.current = false
+    focusSelectedBoxSection()
+  }, [mobileSettingsOpen, focusSelectedBoxSection])
+
+  useEffect(() => {
+    if (mobileSettingsOpen || pendingJumpPageRef.current === null) return
+    const targetPage = pendingJumpPageRef.current
+    pendingJumpPageRef.current = null
+    scrollToPageRef.current?.(targetPage)
+  }, [mobileSettingsOpen])
+
+  const handleJumpToMatch = useCallback(
+    (match: PiiMatch) => {
+      const activeBox = boxes.present.find((box) => box.matchId === match.id)
+      if (activeBox) {
+        dispatch({ type: 'select', id: activeBox.id })
+      }
+      if (mobileSettingsOpen) {
+        pendingJumpPageRef.current = match.page
+        setMobileSettingsOpen(false)
+      } else {
+        scrollToPageRef.current?.(match.page)
+      }
+      announce(`Jumped to ${match.category} match on page ${match.page + 1}`)
+    },
+    [announce, boxes.present, mobileSettingsOpen],
+  )
 
   const toggleMatch = (match: PiiMatch) => {
     if (matchIds.has(match.id)) {
@@ -889,7 +946,9 @@ export default function RedactPage() {
     setTimedOut(false)
     setDetectError(null)
     setHasDetected(false)
-    setPreviewOpen(false)
+    setMobileSettingsOpen(false)
+    focusSelectedBoxOnOpenRef.current = false
+    pendingJumpPageRef.current = null
     boxCountRef.current = 0
     dispatch({ type: 'reset' })
     job.reset()
@@ -961,8 +1020,7 @@ export default function RedactPage() {
   )
 
   return (
-    <>
-      <ToolShell
+    <ToolShell
         icon={<Highlighter className="h-5 w-5" />}
         title="True Redact"
         subtitle="Permanently remove text, images, links, form fields, and hidden metadata."
@@ -977,6 +1035,9 @@ export default function RedactPage() {
           setTimedOut(false)
           setDetectError(null)
           setHasDetected(false)
+          setMobileSettingsOpen(false)
+          focusSelectedBoxOnOpenRef.current = false
+          pendingJumpPageRef.current = null
           boxCountRef.current = 0
           dispatch({ type: 'reset' })
         }}
@@ -996,17 +1057,9 @@ export default function RedactPage() {
         doneTitle="Redaction complete"
         doneBody="The redacted PDF is ready. Download it and verify the result."
         downloadLabel="Download redacted PDF"
-        doneActions={<PreviewAction onClick={() => setPreviewOpen(true)} />}
-        doneCompare={
-          file && job.resultBlob ? (
-            <ResultCompare
-              beforeFile={file}
-              afterBlob={job.resultBlob}
-              beforeLabel={`Before • ${formatBytes(file.size)}`}
-              afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
-            />
-          ) : null
-        }
+        enablePdfPreview
+        previewFileName={job.fileName ?? 'redacted.pdf'}
+        enableResultCompare
         errorTitle="Redaction failed"
         dropzoneHint="Up to 300 pages. Detected sensitive information is review-only until you apply the redactions."
         onSubmit={() => void handleApply()}
@@ -1014,61 +1067,109 @@ export default function RedactPage() {
         submitDisabled={!boxes.present.length || job.isSubmitting}
         submitHint={`${boxes.present.length}/500 boxes · irreversible`}
         mobileSettingsLabel="Redaction tools"
+        mobileSettingsOpen={mobileSettingsOpen}
+        onMobileSettingsOpenChange={setMobileSettingsOpen}
         mobileQuickBar={
-          <div
-            data-testid="redact-mobile-quick-bar"
-            className="flex items-center justify-between gap-2 py-0.5"
-          >
-            <div
-              role="group"
-              aria-label="Selection mode"
-              className="flex items-center gap-1 rounded-full border border-card-border bg-surface p-1"
-            >
-              {(
-                [
-                  ['idle', 'Pan'],
-                  ['draw', 'Draw'],
-                  ['select-text', 'Text'],
-                ] as const
-              ).map(([value, label]) => {
-                const active = mode === value
-                return (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setMode(value)}
-                    className={`inline-flex min-h-8 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                      active
-                        ? 'border-accent bg-accent/15 text-accent-text'
-                        : 'border-transparent text-muted hover:text-foreground'
+          <div data-testid="redact-mobile-quick-bar" className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2 py-0.5">
+              <div
+                role="group"
+                aria-label="Selection mode"
+                className="flex items-center gap-1 rounded-full border border-card-border bg-surface p-1"
+              >
+                {(
+                  [
+                    ['idle', 'Pan'],
+                    ['draw', 'Draw'],
+                    ['select-text', 'Text'],
+                  ] as const
+                ).map(([value, label]) => {
+                  const active = mode === value
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setMode(value)}
+                      className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                        active
+                          ? 'border-accent bg-accent/15 text-accent-text'
+                          : 'border-transparent text-muted hover:text-foreground'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => dispatch({ type: 'undo' })}
+                  disabled={!boxes.past.length}
+                  className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-card-border bg-surface text-foreground transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
+                  aria-label="Undo"
+                >
+                  <Undo2 className="h-4 w-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dispatch({ type: 'redo' })}
+                  disabled={!boxes.future.length}
+                  className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-card-border bg-surface text-foreground transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
+                  aria-label="Redo"
+                >
+                  <Redo2 className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+            {(mode === 'select-text' || selectedBox) && (
+              <div className="overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm">
+                {mode === 'select-text' && (
+                  <div data-testid="redact-mobile-text-commit" className="p-2.5">
+                    <button
+                      type="button"
+                      onClick={handleCommitSelectedText}
+                      className="inline-flex min-h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-accent bg-accent/15 px-3 py-2 text-xs font-semibold text-accent-text transition-colors hover:bg-accent/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      <Check className="h-4 w-4" aria-hidden="true" />
+                      <span>Redact selected text</span>
+                    </button>
+                  </div>
+                )}
+                {selectedBox && (
+                  <div
+                    role="group"
+                    aria-label={`Page ${selectedBox.page + 1} box actions`}
+                    data-testid="redact-mobile-box-actions"
+                    className={`flex items-center justify-between gap-2 px-3 py-2 ${
+                      mode === 'select-text' ? 'border-t border-border bg-surface-2/40' : ''
                     }`}
                   >
-                    {label}
-                  </button>
-                )
-              })}
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => dispatch({ type: 'undo' })}
-                disabled={!boxes.past.length}
-                className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-card-border bg-surface text-foreground transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
-                aria-label="Undo"
-              >
-                <Undo2 className="h-4 w-4" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => dispatch({ type: 'redo' })}
-                disabled={!boxes.future.length}
-                className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-card-border bg-surface text-foreground transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
-                aria-label="Redo"
-              >
-                <Redo2 className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
+                    <span className="min-w-0 truncate text-xs font-medium text-muted">
+                      Page {selectedBox.page + 1} box selected
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleEditSelectedBoxMobile}
+                        className="inline-flex h-9 min-w-9 cursor-pointer items-center justify-center rounded-full border border-border bg-surface-2 px-3 text-xs font-medium text-foreground transition-colors hover:bg-border/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveBox(selectedBox.id)}
+                        className="inline-flex h-9 min-w-9 cursor-pointer items-center justify-center gap-1 rounded-full border border-danger/30 bg-danger-subtle px-3 text-xs font-medium text-danger transition-colors hover:bg-danger/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Remove</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         }
         settings={
@@ -1131,7 +1232,12 @@ export default function RedactPage() {
             </div>
 
             {selectedBox && (
-              <div className="rounded-xl border border-border bg-surface p-3">
+              <div
+                ref={selectedBoxSectionRef}
+                tabIndex={-1}
+                data-testid="selected-box-section"
+                className="rounded-xl border border-border bg-surface p-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <p className="text-[13px] font-semibold">Selected box</p>
                   <button
@@ -1377,23 +1483,33 @@ export default function RedactPage() {
                 </div>
                 <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
                   {matches.map((match) => (
-                    <label
+                    <div
                       key={match.id}
-                      className="flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-background px-2 py-1.5"
+                      className="flex items-center gap-2 rounded-lg border border-border bg-background px-2 py-1.5"
                     >
-                      <input
-                        type="checkbox"
-                        checked={matchIds.has(match.id)}
-                        onChange={() => toggleMatch(match)}
-                        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--accent-signal)]"
-                      />
-                      <span className="min-w-0">
-                        <span className="block truncate font-mono text-[10px] uppercase text-muted">
-                          {match.category} · page {match.page + 1}
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 py-0.5">
+                        <input
+                          type="checkbox"
+                          checked={matchIds.has(match.id)}
+                          onChange={() => toggleMatch(match)}
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent-signal)]"
+                        />
+                        <span className="min-w-0">
+                          <span className="block truncate font-mono text-[10px] uppercase text-muted">
+                            {match.category} · page {match.page + 1}
+                          </span>
+                          <span className="block truncate text-[11px] text-foreground">{match.preview}</span>
                         </span>
-                        <span className="block truncate text-[11px] text-foreground">{match.preview}</span>
-                      </span>
-                    </label>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => handleJumpToMatch(match)}
+                        aria-label={`View ${match.category} match on page ${match.page + 1}`}
+                        className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border bg-surface px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        View
+                      </button>
+                    </div>
                   ))}
                 </div>
               </div>
@@ -1469,6 +1585,7 @@ export default function RedactPage() {
                 onTextSelection={handleTextSelection}
                 onDocumentLoaded={handleDocumentLoaded}
                 registerCommitTextSelection={handleRegisterCommitTextSelection}
+                registerScrollToPage={handleRegisterScrollToPage}
               />
               <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
                 {liveStatus}
@@ -1477,15 +1594,5 @@ export default function RedactPage() {
           ),
         }}
       />
-
-      {job.isDone && job.downloadUrl && (
-        <PdfPreviewModal
-          isOpen={previewOpen}
-          onClose={() => setPreviewOpen(false)}
-          pdfUrl={job.downloadUrl}
-          fileName={job.fileName ?? 'redacted.pdf'}
-        />
-      )}
-    </>
   )
 }

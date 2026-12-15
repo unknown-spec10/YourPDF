@@ -34,6 +34,7 @@ from app.tasks.pdf.ocr_languages import (
     validate_ocr_language,
     validate_ocr_mode,
     validate_ocr_output_format,
+    validate_ocr_preprocess_mode,
 )
 
 logger = logging.getLogger(__name__)
@@ -345,6 +346,7 @@ def preprocess_ocr_task(
 
     language = validate_ocr_language(language)
     mode = validate_ocr_mode(ocr_mode)
+    validate_ocr_preprocess_mode(True, mode)
     fmt = validate_ocr_output_format(output_format)
     ensure_ocr_languages(language)
 

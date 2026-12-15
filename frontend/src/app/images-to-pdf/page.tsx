@@ -2,10 +2,9 @@
 
 import { useCallback, useState } from 'react'
 import { FileImage, GripVertical } from 'lucide-react'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
 import OrderedListToolbar, { compareFileNames } from '@/components/tool/OrderedListToolbar'
 import ReorderControls from '@/components/tool/ReorderControls'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import { useDragReorder } from '@/hooks/useDragReorder'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrlMap } from '@/hooks/useObjectUrlMap'
@@ -53,7 +52,6 @@ export default function ImagesToPdfPage() {
   const [orientation, setOrientation] = useState<Orientation>('auto')
   const [margin, setMargin] = useState<Margin>('none')
   const [failedPreviews, setFailedPreviews] = useState<Record<string, true>>({})
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const previewUrls = useObjectUrlMap(files, (_, index) => fileEntries[index]?.key ?? String(index))
   const { dragIndex, dragOverIndex, getItemProps } = useDragReorder(moveFile)
@@ -85,8 +83,7 @@ export default function ImagesToPdfPage() {
   }
 
   return (
-    <>
-      <ToolShell
+    <ToolShell
         icon={<FileImage className="h-5 w-5" />}
         title="Images to PDF"
         subtitle="Convert PNG, JPG, WebP, HEIC, AVIF, BMP, TIFF, and GIF images into a single PDF document."
@@ -108,7 +105,8 @@ export default function ImagesToPdfPage() {
         doneTitle="PDF Created!"
         doneBody="Your compiled PDF file is ready. Click below to download."
         downloadLabel="Download PDF"
-        doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
+        enablePdfPreview
+        previewFileName={outputFileName('compiled', files[0]?.name)}
         errorTitle="Compilation Failed"
         settings={
           <div className="flex flex-col gap-3">
@@ -255,15 +253,5 @@ export default function ImagesToPdfPage() {
           ),
         }}
       />
-
-      {job.isDone && job.downloadUrl && (
-        <PdfPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={job.downloadUrl}
-          fileName={outputFileName('compiled', files[0]?.name)}
-        />
-      )}
-    </>
   )
 }

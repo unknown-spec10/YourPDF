@@ -295,3 +295,76 @@ def test_signed_pdf_emits_signature_invalidation_headers(client):
     assert apply_res.status_code == 200, apply_res.text
     assert apply_res.headers.get(CODE_HEADER.lower()) == SIGNATURES_INVALIDATED
     assert apply_res.headers.get(NOTICE_HEADER.lower())
+
+
+def _nested_js_pdf_bytes() -> bytes:
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=400)
+    page.insert_text((72, 100), "hello")
+    annot = page.add_text_annot((100, 100), "note")
+    js_xref = doc.get_new_xref()
+    doc.update_object(js_xref, "<</S /JavaScript /JS (app.alert('annot');)>>")
+    doc.xref_set_key(annot.xref, "A", f"{js_xref} 0 R")
+    doc.xref_set_key(page.xref, "AA", "<</O <</S /JavaScript /JS (app.alert('page');)>>>>")
+    buf = io.BytesIO()
+    doc.save(buf)
+    doc.close()
+    return buf.getvalue()
+
+
+def test_inspect_counts_and_scrub_removes_nested_javascript_actions(client):
+    raw = _nested_js_pdf_bytes()
+    inspect_res = client.post(
+        "/api/v1/metadata/inspect",
+        files={"file": ("nested.pdf", raw, "application/pdf")},
+    )
+    assert inspect_res.status_code == 200, inspect_res.text
+    assert inspect_res.json()["javascript"] >= 2
+
+    scrub_res = client.post(
+        "/api/v1/metadata/apply",
+        files={"file": ("nested.pdf", raw, "application/pdf")},
+        data={"mode": "scrub"},
+    )
+    assert scrub_res.status_code == 200, scrub_res.text
+
+    reinspect = client.post(
+        "/api/v1/metadata/inspect",
+        files={"file": ("scrubbed_nested.pdf", scrub_res.content, "application/pdf")},
+    )
+    assert reinspect.status_code == 200, reinspect.text
+    assert reinspect.json()["javascript"] == 0
+
+
+def test_edit_syncs_xmp_when_not_clearing(client):
+    updated_standard = {
+        "title": "Synced Title & <Co>",
+        "author": "Alex Rivera",
+        "subject": "Quarterly Performance",
+        "keywords": "finance, board, confidential",
+        "creator": "Word for Mac",
+        "producer": "Quartz PDFContext",
+        "creation_date": "D:20261012091422Z",
+        "mod_date": "D:20261015100000Z",
+    }
+    apply_res = client.post(
+        "/api/v1/metadata/apply",
+        files={"file": ("report.pdf", _rich_pdf_bytes(), "application/pdf")},
+        data={
+            "mode": "edit",
+            "standard_fields": json.dumps(updated_standard),
+            "custom_fields": json.dumps({}),
+            "clear_xmp": "false",
+        },
+    )
+    assert apply_res.status_code == 200, apply_res.text
+
+    doc = pymupdf.open(stream=apply_res.content, filetype="pdf")
+    try:
+        xmp = doc.get_xml_metadata() or ""
+    finally:
+        doc.close()
+    # XMP readers must see the edited title (XML-escaped), not the stale dc:title.
+    assert "Synced Title &amp; &lt;Co&gt;" in xmp
+    assert ">Q3 Board Review<" not in xmp
+    assert "Alex Rivera" in xmp

@@ -10,6 +10,7 @@ from app.tasks import (
     merge_pptx_task,
     pptx_to_images_task,
     pptx_to_pdf_task,
+    xlsx_to_pdf_task,
 )
 from app.uploads import save_multi_upload, save_upload_file
 from app.validation import (
@@ -87,6 +88,16 @@ def docx_to_images(
             quality=quality,
         )
     )
+
+
+@router.post("/office/xlsx-to-pdf")
+def xlsx_to_pdf(file: UploadFile = File(...)):
+    _validate_single_office_upload(file, ".xlsx", "XLSX")
+    validate_office_content(file, "xlsx")
+
+    relative_path = save_upload_file(file, ".xlsx")
+
+    return file_response(xlsx_to_pdf_task(relative_path, original_filename=file.filename))
 
 
 @router.post("/office/pptx-to-pdf")

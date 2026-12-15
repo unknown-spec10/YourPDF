@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => ({
   stashFiles: vi.fn(),
   clearHandoff: vi.fn(),
   failZip: false,
+  failUnzip: false,
+  unzipCalls: 0,
+  unzipSyncCalls: 0,
 }))
 
 vi.mock('next/navigation', () => ({
@@ -45,9 +48,29 @@ vi.mock('fflate', async (importOriginal) => {
       }
       return actual.zipSync(...args)
     },
+    unzip: (...args: Parameters<typeof actual.unzip>) => {
+      mocks.unzipCalls += 1
+      if (mocks.failUnzip) {
+        const cb = args[args.length - 1] as (
+          err: Error | null,
+          data: Record<string, Uint8Array>,
+        ) => void
+        cb(new Error('fflate async unzip failure'), {})
+        return () => {}
+      }
+      return actual.unzip(...args)
+    },
+    unzipSync: (...args: Parameters<typeof actual.unzipSync>) => {
+      mocks.unzipSyncCalls += 1
+      if (mocks.failUnzip) {
+        throw new Error('fflate sync unzip failure')
+      }
+      return actual.unzipSync(...args)
+    },
   }
 })
 
+import ImageResultGallery from '../ImageResultGallery'
 import ToolShell, { ToolShellResetButton } from '../ToolShell'
 
 // Shared defaults for describes that don't set their own: takeFile must
@@ -60,6 +83,9 @@ beforeEach(() => {
   mocks.stashFiles.mockResolvedValue(undefined)
   mocks.clearHandoff.mockResolvedValue(undefined)
   mocks.failZip = false
+  mocks.failUnzip = false
+  mocks.unzipCalls = 0
+  mocks.unzipSyncCalls = 0
 })
 
 function pdfResponse(name = 'compressed_doc.pdf') {
@@ -661,7 +687,7 @@ describe('ToolShell batch post-run actions', () => {
     expect(mocks.push).toHaveBeenCalledWith('/add-page-numbers')
   })
 
-  it('unpacks Split PDF ZIP results in ChainBar and hands off all extracted PDFs', async () => {
+  it('unpacks Split PDF ZIP results in ChainBar lazily on click and hands off all extracted PDFs', async () => {
     mocks.pathname = '/split'
     const archived = zipSync({
       'part-1.pdf': new Uint8Array([37, 80, 68, 70, 45, 49]),
@@ -685,13 +711,100 @@ describe('ToolShell batch post-run actions', () => {
     })
 
     expect(await screen.findByText('Continue with all 3 files')).toBeInTheDocument()
+    // Header-only inspection must not trigger full ZIP decompression while the user only views/downloads.
+    expect(mocks.unzipCalls).toBe(0)
+    expect(mocks.unzipSyncCalls).toBe(0)
+
     fireEvent.click(screen.getByRole('button', { name: 'Compress' }))
 
     await waitFor(() => expect(mocks.stashFiles).toHaveBeenCalledTimes(1))
+    expect(mocks.unzipCalls + mocks.unzipSyncCalls).toBe(1)
     const [targetRoute, stashedFiles] = mocks.stashFiles.mock.calls[0] as [string, File[]]
     expect(targetRoute).toBe('/compress')
     expect(stashedFiles.map((f) => f.name)).toEqual(['part-1.pdf', 'part-2.pdf', 'part-3.pdf'])
     expect(mocks.push).toHaveBeenCalledWith('/compress')
+  })
+
+  it('shares a single fflate.unzip pass across ImageResultGallery preview and ChainBar handoff', async () => {
+    mocks.pathname = '/pdf-to-images'
+    const archived = zipSync({
+      'page_1.png': new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]),
+      'page_2.png': new Uint8Array([137, 80, 78, 71, 5, 6, 7, 8]),
+      'page_3.png': new Uint8Array([137, 80, 78, 71, 9, 10, 11, 12]),
+    })
+    const copy = new Uint8Array(archived.byteLength)
+    copy.set(archived)
+    const zipBlob = new Blob([copy], { type: 'application/zip' })
+
+    renderShell({
+      supportsBatch: false,
+      file: new File(['%PDF-1.4'], 'slides.pdf', { type: 'application/pdf' }),
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:images-zip',
+        fileName: 'images_slides.zip',
+        resultBlob: zipBlob,
+      },
+      doneMedia: (
+        <ImageResultGallery
+          blob={zipBlob}
+          fileName="images_slides.zip"
+          downloadUrl="blob:images-zip"
+          mode="pages"
+        />
+      ),
+    })
+
+    expect(await screen.findByTestId('image-result-gallery')).toBeInTheDocument()
+    expect(await screen.findByText('Continue with all 3 files')).toBeInTheDocument()
+    expect(mocks.unzipCalls + mocks.unzipSyncCalls).toBe(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Images to PDF' }))
+
+    await waitFor(() => expect(mocks.stashFiles).toHaveBeenCalledTimes(1))
+    // Chaining must reuse cached unpacked entries from ImageResultGallery without a second unzip.
+    expect(mocks.unzipCalls + mocks.unzipSyncCalls).toBe(1)
+    const [targetRoute, stashedFiles] = mocks.stashFiles.mock.calls[0] as [string, File[]]
+    expect(targetRoute).toBe('/images-to-pdf')
+    expect(stashedFiles.map((f) => f.name)).toEqual(['page_1.png', 'page_2.png', 'page_3.png'])
+    expect(mocks.push).toHaveBeenCalledWith('/images-to-pdf')
+  })
+
+  it('surfaces an inline status message if on-demand ZIP unpacking fails during chainTo', async () => {
+    mocks.pathname = '/split'
+    const archived = zipSync({
+      'part-1.pdf': new Uint8Array([37, 80, 68, 70, 45, 49]),
+      'part-2.pdf': new Uint8Array([37, 80, 68, 70, 45, 50]),
+    })
+    const copy = new Uint8Array(archived.byteLength)
+    copy.set(archived)
+    const zipBlob = new Blob([copy], { type: 'application/zip' })
+
+    renderShell({
+      supportsBatch: false,
+      file: new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' }),
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:split-zip',
+        fileName: 'split_report.zip',
+        resultBlob: zipBlob,
+      },
+    })
+
+    expect(await screen.findByText('Continue with all 2 files')).toBeInTheDocument()
+
+    mocks.failUnzip = true
+    fireEvent.click(screen.getByRole('button', { name: 'Compress' }))
+
+    expect(
+      await screen.findByText(
+        /Could not prepare these files for the next tool — download the ZIP and open them manually\./i,
+      ),
+    ).toBeInTheDocument()
+    expect(mocks.stashFiles).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
   })
 
   it('routes multi-file mount handoff into batch mode on batch-enabled tools and onFilesAccepted on multi-file tools', async () => {

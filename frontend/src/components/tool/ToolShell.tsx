@@ -58,7 +58,13 @@ import {
   fitToBudget,
   totalBytes,
 } from '@/lib/limits'
-import { inferZipEntryMime, isZipBlob, unpackZipEntries, zipEntryBaseName } from '@/lib/zipUnpack'
+import {
+  inferZipEntryMime,
+  inspectZipManifest,
+  isZipBlob,
+  unpackZipEntries,
+  zipEntryBaseName,
+} from '@/lib/zipUnpack'
 
 /**
  * Everything a tool page renders except its own controls.
@@ -789,9 +795,9 @@ export default function ToolShell({
     setZipChainState({ status: 'unpacking' })
 
     void (async () => {
-      // Chainable-only filtering and the entry cap run on entry headers before any
-      // decompression, so a hostile archive cannot expand unboundedly first.
-      const unpacked = await unpackZipEntries(resultBlob, {
+      // Inspect only ZIP Central Directory headers so ChainBar renders without decompressing
+      // archive payloads until the user clicks a target tool.
+      const manifest = await inspectZipManifest(resultBlob, {
         maxBytes: MAX_CLIENT_UNZIP_BYTES,
         maxEntries: MAX_BATCH_FILES,
         filterEntry: (path) =>
@@ -799,22 +805,22 @@ export default function ToolShell({
       })
       if (cancelled) return
 
-      if (!unpacked.ok) {
+      if (!manifest.ok) {
         setZipChainState({
           status: 'unavailable',
           reason:
-            unpacked.reason === 'too-many-entries'
+            manifest.reason === 'too-many-entries'
               ? `This ZIP archive contains more than ${MAX_BATCH_FILES} chainable files, which exceeds the ${MAX_BATCH_FILES}-file batch handoff limit. Download the ZIP first to process them in smaller batches.`
-              : unpacked.reason === 'compressed-too-large' ||
-                  unpacked.reason === 'uncompressed-too-large'
+              : manifest.reason === 'compressed-too-large' ||
+                  manifest.reason === 'uncompressed-too-large'
                 ? 'This ZIP archive expands beyond the 50 MB in-browser unpacking limit. Download the ZIP first to open files in another tool.'
                 : 'Could not inspect this ZIP archive in your browser. Download the ZIP first to open files in another tool.',
         })
         return
       }
 
-      const chainableEntries = unpacked.entries
-      const skippedCount = unpacked.skippedCount
+      const chainableEntries = manifest.entries
+      const skippedCount = manifest.skippedCount
 
       if (chainableEntries.length === 0) {
         // Download-only fallback when an archive contains no chainable files.
@@ -830,19 +836,20 @@ export default function ToolShell({
       }
 
       const usedNames = new Set<string>()
-      const extractedFiles = chainableEntries.map((entry) => {
-        const uniqueName = dedupeFilename(entry.name, usedNames)
-        return new File([entry.bytes], uniqueName, { type: entry.mimeType })
-      })
+      const chainableFiles = chainableEntries.map((entry) => ({
+        name: dedupeFilename(entry.name, usedNames),
+        type: entry.mimeType,
+        size: entry.size,
+      }))
 
-      if (extractedFiles.length > 1) {
+      if (chainableFiles.length > 1) {
         const compatible = getBatchChainableTools({
           route,
-          files: extractedFiles.map((extracted) => ({
+          files: chainableFiles.map((extracted) => ({
             mimeType: extracted.type,
             fileName: extracted.name,
           })),
-          totalBytes: extractedFiles.reduce((sum, file) => sum + file.size, 0),
+          totalBytes: chainableFiles.reduce((sum, file) => sum + file.size, 0),
         }).all
         if (compatible.length === 0) {
           setZipChainState({
@@ -854,7 +861,7 @@ export default function ToolShell({
         }
       }
 
-      setZipChainState({ status: 'ready', files: extractedFiles, skippedCount })
+      setZipChainState({ status: 'ready', files: chainableFiles, skippedCount })
     })()
 
     return () => {
@@ -887,7 +894,41 @@ export default function ToolShell({
     setShareStatus(null)
     try {
       if (zipChainState?.status === 'ready') {
-        const handed = await handoffResultFiles(target, zipChainState.files, (href) =>
+        if (!resultBlob) {
+          setShareStatus(
+            'Could not prepare these files for the next tool — download the ZIP and open them manually.',
+          )
+          return
+        }
+        const unpacked = await unpackZipEntries(resultBlob, {
+          maxBytes: MAX_CLIENT_UNZIP_BYTES,
+          maxEntries: MAX_BATCH_FILES,
+          filterEntry: (path) =>
+            detectInputFile(inferZipEntryMime(path), zipEntryBaseName(path)) !== null,
+        })
+        if (!unpacked.ok) {
+          setShareStatus(
+            unpacked.reason === 'compressed-too-large' ||
+              unpacked.reason === 'uncompressed-too-large'
+              ? 'This ZIP archive expands beyond the 50 MB in-browser unpacking limit — download the ZIP and open them manually.'
+              : unpacked.reason === 'too-many-entries'
+                ? `These files exceed the handoff limit (max ${MAX_BATCH_FILES} files, ${MAX_FILE_SIZE_MB} MB each) — download the ZIP and open them manually.`
+                : 'Could not prepare these files for the next tool — download the ZIP and open them manually.',
+          )
+          return
+        }
+        const usedNames = new Set<string>()
+        const extractedFiles = unpacked.entries.map((entry) => {
+          const uniqueName = dedupeFilename(entry.name, usedNames)
+          return new File([entry.bytes], uniqueName, { type: entry.mimeType })
+        })
+        if (extractedFiles.length === 0) {
+          setShareStatus(
+            'Could not prepare these files for the next tool — download the ZIP and open them manually.',
+          )
+          return
+        }
+        const handed = await handoffResultFiles(target, extractedFiles, (href) =>
           router.push(href),
         )
         if (!handed) {

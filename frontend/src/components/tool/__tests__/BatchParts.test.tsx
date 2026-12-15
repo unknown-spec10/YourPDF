@@ -369,6 +369,7 @@ describe('BatchItemRow unlock handoff', () => {
           item={doneItem}
           route="/compress"
           undownloadedDoneCount={4}
+          isDownloaded={false}
           onRemove={vi.fn()}
           onChain={onChain}
         />

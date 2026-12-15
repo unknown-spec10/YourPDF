@@ -99,7 +99,9 @@ def extract_text_task(
         # so log it and answer with user-facing copy instead of leaking it into a 500.
         logger.exception("Text extraction could not read the uploaded PDF")
         raise InvalidRequest(
-            "This PDF could not be read. It may be corrupt or password-protected."
+            "This PDF could not be read. It may be corrupt or password-protected.",
+            status_code=422,
+            code="CORRUPT_PDF",
         ) from e
     finally:
         cleanup_paths(file_path)

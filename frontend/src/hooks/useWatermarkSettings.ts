@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react'
 import type { ChangeEvent, Dispatch, RefObject, SetStateAction } from 'react'
-import { useImagePreview } from '@/hooks/useImagePreview'
+import { useImagePreview, type ImagePreviewStatus } from '@/hooks/useImagePreview'
 import {
   validateWatermarkImage,
   type BaseWatermarkArgs,
@@ -59,6 +59,10 @@ export interface UseWatermarkSettingsReturn {
   /** Submit/preview color: normalized hex when entered, otherwise the preset name. */
   effectiveColor: string
   imageUrl: string | null
+  imagePreviewStatus: ImagePreviewStatus
+  isImagePreviewLoading: boolean
+  isImagePreviewUnavailable: boolean
+  imagePreviewFormatLabel: string
   imageInputRef: RefObject<HTMLInputElement | null>
   hasWatermarkContent: boolean
   /** True when any setting deviates from its default (drives dirty-state guards). */
@@ -68,6 +72,8 @@ export interface UseWatermarkSettingsReturn {
   handleRemoveImage: () => void
   /** Wire to logo `<img onError>` so HEIC/AVIF logos fall back to a server preview. */
   handleImagePreviewError: () => void
+  /** Re-trigger `/api/v1/image/preview` for the selected logo without re-selecting it. */
+  retryImagePreview: () => void
   resetWatermark: () => void
 }
 
@@ -210,6 +216,10 @@ export function useWatermarkSettings({
     isHexValid,
     effectiveColor,
     imageUrl,
+    imagePreviewStatus: logoPreview.status,
+    isImagePreviewLoading: logoPreview.isLoading,
+    isImagePreviewUnavailable: logoPreview.isFallbackUnavailable,
+    imagePreviewFormatLabel: logoPreview.formatLabel,
     imageInputRef,
     hasWatermarkContent,
     isModified,
@@ -217,6 +227,7 @@ export function useWatermarkSettings({
     handleImageChange,
     handleRemoveImage,
     handleImagePreviewError: logoPreview.handleImageError,
+    retryImagePreview: logoPreview.retry,
     resetWatermark,
   }
 }

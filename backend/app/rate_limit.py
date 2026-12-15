@@ -83,10 +83,17 @@ def client_key(request) -> str:
     peer_host = request.client.host if (request.client and request.client.host) else None
     peer = peer_host or "unknown"
     if _is_trusted_proxy(peer_host):
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            # Each proxy appends the address it received from, so the rightmost entry is the
-            # one added closest to us; earlier entries are client-controlled.
+        headers = request.headers
+        if hasattr(headers, "getlist"):
+            forwarded_values = headers.getlist("x-forwarded-for")
+        else:
+            raw_forwarded = headers.get("x-forwarded-for")
+            forwarded_values = [raw_forwarded] if raw_forwarded is not None else []
+        if forwarded_values:
+            # RFC 9110 allows a proxy to append its entry as an additional header line rather
+            # than extending the existing one. Join all lines in order so the rightmost entry
+            # is always the one added closest to us; earlier entries are client-controlled.
+            forwarded = ",".join(forwarded_values)
             candidate = forwarded.split(",")[-1].strip()[:64]
             if candidate:
                 return candidate

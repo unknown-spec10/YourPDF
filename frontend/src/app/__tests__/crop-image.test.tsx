@@ -505,4 +505,91 @@ describe('CropImagePage single-pointer controls', () => {
     expect(widthInput).toHaveValue(640)
     expect(submitButton).not.toBeDisabled()
   })
+
+  it('shows Dimensions unavailable and recovery actions when HEIC server preview fails, and recovers on Retry preview', async () => {
+    let urlCounter = 0
+    URL.createObjectURL = vi.fn(() => `blob:crop-server-${++urlCounter}`)
+
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        headers: new Headers(),
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'X-Original-Width': '4032',
+          'X-Original-Height': '3024',
+        }),
+        blob: async () => new Blob(['jpeg-bytes'], { type: 'image/jpeg' }),
+      } as unknown as Response)
+
+    render(<CropImagePage />)
+    const heicFile = new File([new Uint8Array([0, 0, 0, 24])], 'IMG_4821.HEIC', {
+      type: 'image/heic',
+    })
+    const input = document.querySelector('input[type="file"]') as HTMLElement
+    fireEvent.drop(input, { dataTransfer: { files: [heicFile], types: ['Files'] } })
+
+    const initialImg = await screen.findByAltText('Source image to crop')
+    fireEvent.error(initialImg)
+
+    const fallback = await screen.findByTestId('crop-preview-fallback')
+    expect(fallback).toHaveTextContent('HEIC')
+    expect(fallback).toHaveTextContent('Preview unavailable')
+    expect(fallback).toHaveTextContent('IMG_4821.HEIC')
+    expect(screen.queryByText('reading…')).toBeNull()
+    expect(screen.queryByText('Reading dimensions…')).toBeNull()
+    expect(screen.getAllByText(/Dimensions unavailable/i).length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByRole('button', { name: /Retry preview/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Replace image/i })).toBeInTheDocument()
+
+    // Click Retry preview -> recovers and loads server preview
+    fireEvent.click(screen.getByRole('button', { name: /Retry preview/i }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+
+    const recoveredImg = (await screen.findByAltText('Source image to crop')) as HTMLImageElement
+    fireEvent.load(recoveredImg)
+
+    await screen.findByText('4032 × 3024 px source')
+    expect(screen.getByLabelText('X (px)')).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: /Crop and save image/ })).not.toBeDisabled()
+  })
+
+  it('replaces the image from the recovery card Replace image button', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      headers: new Headers(),
+    } as unknown as Response)
+
+    render(<CropImagePage />)
+    const heicFile = new File([new Uint8Array([0, 0, 0, 24])], 'broken.heic', {
+      type: 'image/heic',
+    })
+    const dropInput = document.querySelector('input[type="file"]') as HTMLElement
+    fireEvent.drop(dropInput, { dataTransfer: { files: [heicFile], types: ['Files'] } })
+
+    const initialImg = await screen.findByAltText('Source image to crop')
+    fireEvent.error(initialImg)
+
+    const fallback = await screen.findByTestId('crop-preview-fallback')
+    const replaceInput = fallback.querySelector('input[type="file"]') as HTMLInputElement
+    expect(replaceInput).not.toBeNull()
+
+    const replacementFile = new File(['png-bytes'], 'replacement.png', { type: 'image/png' })
+    fireEvent.change(replaceInput, { target: { files: [replacementFile] } })
+
+    expect(screen.queryByTestId('crop-preview-fallback')).toBeNull()
+    expect(await screen.findByText('replacement.png')).toBeInTheDocument()
+    const nextImg = (await screen.findByAltText('Source image to crop')) as HTMLImageElement
+    Object.defineProperty(nextImg, 'naturalWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(nextImg, 'naturalHeight', { configurable: true, value: 500 })
+    fireEvent.load(nextImg)
+
+    await screen.findByText('1000 × 500 px source')
+  })
 })

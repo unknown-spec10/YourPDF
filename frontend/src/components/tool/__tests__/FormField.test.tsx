@@ -71,4 +71,24 @@ describe('FormField', () => {
     expect(input).toBeInTheDocument()
     expect(label).toHaveClass('sr-only')
   })
+
+  it('preserves the control DOM node when inline error state toggles', () => {
+    const { rerender } = render(
+      <FormField label="Pages" layout="inline">
+        {(fieldProps) => <input {...fieldProps} type="text" />}
+      </FormField>,
+    )
+
+    const before = screen.getByLabelText('Pages')
+    rerender(
+      <FormField label="Pages" layout="inline" error="Invalid range.">
+        {(fieldProps) => <input {...fieldProps} type="text" />}
+      </FormField>,
+    )
+    const after = screen.getByLabelText('Pages')
+
+    expect(after).toBe(before)
+    expect(after).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText('Invalid range.')).toBeInTheDocument()
+  })
 })

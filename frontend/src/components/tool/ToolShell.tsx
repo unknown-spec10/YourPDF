@@ -18,13 +18,16 @@ import {
   Share2,
   SlidersHorizontal,
   Unlock,
+  Wrench,
   X,
 } from 'lucide-react'
 
 import DropZone, { type RejectedFile } from '@/components/DropZone'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
+import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
+import ResultCompare from '@/components/compare/ResultCompare'
 import AlertBanner from '@/components/tool/AlertBanner'
 import BatchWorkspace from '@/components/tool/BatchWorkspace'
 import ChainBar, { type ZipChainState } from '@/components/tool/ChainBar'
@@ -131,6 +134,8 @@ export interface ToolShellProps {
   validationError?: string | null
 
   // Workspace
+  /** Optional slim context strip rendered above the active workspace (e.g. returnTo handoff notice). */
+  contextBanner?: ReactNode
   settings?: ReactNode
   preview?: { title: string; aside?: ReactNode; children: ReactNode }
   /**
@@ -166,6 +171,13 @@ export interface ToolShellProps {
   doneBody: ReactNode
   downloadLabel: string
   doneActions?: ReactNode
+  /** Opt in to the built-in "Preview PDF" button and PdfPreviewModal lightbox on the success screen. */
+  enablePdfPreview?: boolean
+  /**
+   * Optional filename passed to `PdfPreviewModal` when `enablePdfPreview` is true.
+   * Falls back to `resolvedFileName` (the user-editable output filename) when omitted.
+   */
+  previewFileName?: string
   /** Media to show in the success card — a result image, for the image tools. */
   doneMedia?: ReactNode
   /**
@@ -174,6 +186,11 @@ export interface ToolShellProps {
    * in the page, so this never triggers another upload.
    */
   doneCompare?: ReactNode
+  /**
+   * Opt in to the standard PDF `<ResultCompare>` toggle on the success screen when `doneCompare`
+   * is unset and both `file` and `job.resultBlob` exist.
+   */
+  enableResultCompare?: boolean
   /**
    * Replaces the whole success card. For a tool that answers with something other than a file
    * (extract-text returns JSON), there is no download CTA to render and the page owns the result.
@@ -315,6 +332,7 @@ export default function ToolShell({
   submitDisabled = false,
   submitHint,
   validationError,
+  contextBanner,
   settings,
   preview,
   mobileQuickBar,
@@ -328,8 +346,11 @@ export default function ToolShell({
   doneBody,
   downloadLabel,
   doneActions,
+  enablePdfPreview = false,
+  previewFileName,
   doneMedia,
   doneCompare,
+  enableResultCompare = false,
   doneContent,
   errorTitle,
   onRetry,
@@ -343,6 +364,7 @@ export default function ToolShell({
   const [fileNotice, setFileNotice] = useState<string | null>(null)
   const [batchChainError, setBatchChainError] = useState<string | null>(null)
   const [customStem, setCustomStem] = useState<{ key: string; value: string } | null>(null)
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [uncontrolledMobileSettingsOpen, setUncontrolledMobileSettingsOpen] = useState(false)
   const isMobileSettingsControlled = controlledMobileSettingsOpen !== undefined
   const mobileSettingsOpen = isMobileSettingsControlled
@@ -425,6 +447,13 @@ export default function ToolShell({
   }, [mediaResolved, useMobilePreviewFirst, isWorkspace, mobileSettingsOpen, setMobileSettingsOpen])
 
   const hasDoneView = isDone && Boolean(doneContent || downloadUrl)
+  const canShowPdfPreview = Boolean(enablePdfPreview && isDone && !doneContent && downloadUrl)
+
+  useEffect(() => {
+    if (!canShowPdfPreview) {
+      setIsPreviewOpen(false)
+    }
+  }, [canShowPdfPreview])
   const shellRef = useRef<HTMLDivElement>(null)
   const dropzoneRef = useRef<HTMLDivElement>(null)
   const workspaceRef = useRef<HTMLDivElement>(null)
@@ -454,17 +483,34 @@ export default function ToolShell({
         : ''
     : ''
   const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
-  const { unlockBusy, busyUnlockItemId, unlockError, clearUnlockError, handoffToUnlock } =
-    useToolHandoffs(route)
+  const {
+    unlockBusy,
+    busyUnlockItemId,
+    unlockError,
+    clearUnlockError,
+    handoffToUnlock,
+    repairBusy,
+    repairError,
+    clearRepairError,
+    handoffToRepair,
+  } = useToolHandoffs(route)
   const normalizedRoute = normalizeToolRoute(route)
   const isUnlockRoute = normalizedRoute === '/unlock'
+  const isRepairRoute = normalizedRoute === '/repair'
   const unlockCandidateFile = selected.length === 1 ? selected[0] : null
   const canUnlockHandoff =
     showError &&
     job.errorCode === 'ENCRYPTED_PDF' &&
     !isUnlockRoute &&
     Boolean(unlockCandidateFile)
+  const canRepairHandoff =
+    showError &&
+    job.errorCode === 'CORRUPT_PDF' &&
+    !isRepairRoute &&
+    Boolean(unlockCandidateFile)
+  const hasErrorHandoff = canUnlockHandoff || canRepairHandoff
   const unlockReturnTool = useMemo(() => resolveReturnTool(route), [route])
+  const repairReturnTool = useMemo(() => resolveReturnTool(route, '/repair'), [route])
   const fileKey = `${downloadUrl ?? ''}|${fileName ?? ''}`
   const { stem: defaultStem, extension } = useMemo(
     () =>
@@ -501,11 +547,13 @@ export default function ToolShell({
     setShareStatus(null)
     setFileNotice(null)
     clearUnlockError()
+    clearRepairError()
     setBatchChainError(null)
     setCustomStem(null)
+    setIsPreviewOpen(false)
     void clearHandoff(route)
     onReset()
-  }, [dismissDirtyGuard, batchJob, clearUnlockError, route, onReset])
+  }, [dismissDirtyGuard, batchJob, clearUnlockError, clearRepairError, route, onReset])
   const requestReset = useCallback(() => {
     if (batchJob.isRunning) {
       guardAction(
@@ -572,7 +620,22 @@ export default function ToolShell({
   }, [clearUnlockError, onRetry, reset])
   // Adjust settings must keep file+settings: default to the job's own reset,
   // never onRetry (several pages wire onRetry to file-clearing resets).
-  const handleAdjustSettings = job.reset ?? onRetry
+  const handleAdjustSettings = useCallback(() => {
+    setShareStatus(null)
+    setIsPreviewOpen(false)
+    ;(job.reset ?? onRetry)?.()
+  }, [job.reset, onRetry])
+
+  const resolvedDoneCompare =
+    doneCompare ??
+    (enableResultCompare && file && resultBlob ? (
+      <ResultCompare
+        beforeFile={file}
+        afterBlob={resultBlob}
+        beforeLabel={`Before • ${formatBytes(file.size)}`}
+        afterLabel={`After • ${formatBytes(resultBlob.size)}`}
+      />
+    ) : null)
 
   const acceptedExtensions = useMemo(() => {
     const values = Object.values(accept ?? { 'application/pdf': ['.pdf'] }).flat()
@@ -1227,6 +1290,8 @@ export default function ToolShell({
               useMobilePreviewFirst ? 'pb-24 lg:pb-0' : ''
             }`}
           >
+            {contextBanner}
+
             {/* Selected file(s) */}
             {!editorMode && !hideFileBar && (
             <div className="flex items-center gap-3 min-w-0 rounded-xl border border-card-border bg-surface px-3 py-2.5 shadow-sm">
@@ -1532,7 +1597,7 @@ export default function ToolShell({
                     </AlertBanner>
                   )}
                 </div>
-                {doneCompare && (
+                {resolvedDoneCompare && (
                   <div className="w-full max-w-4xl min-w-0">
                     <ErrorBoundary
                       resetKeys={[route, downloadUrl, fileResetKey]}
@@ -1540,7 +1605,7 @@ export default function ToolShell({
                       fallbackDescription="The before-and-after preview could not render in your browser."
                       fallbackNote="Your processed file is still ready to download below."
                     >
-                      {doneCompare}
+                      {resolvedDoneCompare}
                     </ErrorBoundary>
                   </div>
                 )}
@@ -1587,13 +1652,11 @@ export default function ToolShell({
                     </button>
                   )}
                   {doneActions}
+                  {enablePdfPreview && <PreviewAction onClick={() => setIsPreviewOpen(true)} />}
                   {onRetry && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setShareStatus(null)
-                        handleAdjustSettings?.()
-                      }}
+                      onClick={handleAdjustSettings}
                       className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-5 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer"
                     >
                       <SlidersHorizontal className="h-4 w-4 text-muted" aria-hidden="true" />
@@ -1684,6 +1747,24 @@ export default function ToolShell({
               <Lock className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
             </div>
           )}
+          {showError && canRepairHandoff && unlockCandidateFile && (
+            <div className="w-full max-w-md mt-1 rounded-xl border border-card-border bg-surface px-4 py-3 flex items-center justify-between gap-3 text-left shadow-sm">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-2 text-muted">
+                  <FileText className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-foreground">
+                    {unlockCandidateFile.name}
+                  </p>
+                  <p className="mt-0.5 font-mono text-xs tabular-nums text-muted">
+                    {formatBytes(unlockCandidateFile.size)} · Damaged or unreadable PDF
+                  </p>
+                </div>
+              </div>
+              <Wrench className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
+            </div>
+          )}
           {showError && (
             <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-center gap-2.5 sm:gap-3 mt-2">
               {canUnlockHandoff && unlockCandidateFile && (
@@ -1697,11 +1778,22 @@ export default function ToolShell({
                   <span>{unlockBusy === 'single' ? 'Opening Unlock PDF...' : 'Unlock this PDF'}</span>
                 </button>
               )}
+              {canRepairHandoff && unlockCandidateFile && (
+                <button
+                  type="button"
+                  disabled={repairBusy !== null}
+                  onClick={() => void handoffToRepair(unlockCandidateFile, 'single')}
+                  className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent text-accent-foreground px-6 text-sm font-semibold hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <Wrench className="h-4 w-4" aria-hidden="true" />
+                  <span>{repairBusy === 'single' ? 'Opening Repair PDF...' : 'Repair PDF'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={retry}
                 className={
-                  canUnlockHandoff
+                  hasErrorHandoff
                     ? 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-5 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer'
                     : 'inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent text-accent-foreground px-6 text-sm font-semibold hover:bg-accent-hover transition-colors cursor-pointer'
                 }
@@ -1713,7 +1805,7 @@ export default function ToolShell({
                 type="button"
                 onClick={reset}
                 className={
-                  canUnlockHandoff
+                  hasErrorHandoff
                     ? 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border/70 px-5 text-sm font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors cursor-pointer'
                     : 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer'
                 }
@@ -1729,13 +1821,31 @@ export default function ToolShell({
                 : 'Your file opens in Unlock PDF so you can remove the password.'}
             </p>
           )}
+          {showError && canRepairHandoff && (
+            <p className="text-xs text-muted max-w-md">
+              {repairReturnTool
+                ? `Your file opens in Repair PDF and returns to ${repairReturnTool.name} once repaired.`
+                : 'Your file opens in Repair PDF so you can rebuild its structure.'}
+            </p>
+          )}
           {showError && unlockError && (
             <AlertBanner className="w-full max-w-md text-left">{unlockError}</AlertBanner>
+          )}
+          {showError && repairError && (
+            <AlertBanner className="w-full max-w-md text-left">{repairError}</AlertBanner>
           )}
         </div>
       </div>
       </ToolShellGuardContext>
       <ConfirmDialog {...dirtyDialogProps} />
+      {canShowPdfPreview && downloadUrl && (
+        <PdfPreviewModal
+          isOpen={isPreviewOpen}
+          onClose={() => setIsPreviewOpen(false)}
+          pdfUrl={downloadUrl}
+          fileName={previewFileName ?? resolvedFileName}
+        />
+      )}
     </ToolPageLayout>
   )
 }

@@ -13,13 +13,12 @@ import {
   Unlock,
   ZoomIn,
 } from 'lucide-react'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
 import { PREVIEW_TILE_LIMIT, ScrollableRegion } from '@/components/tool/PreviewPane'
 import { PreviewTriggerButton } from '@/components/tool/PreviewTriggerButton'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
@@ -145,7 +144,6 @@ export default function RotatePage() {
   const [orientations, setOrientations] = useState<Record<number, PageOrientation>>({})
   const [windowIndex, setWindowIndex] = useState(0)
   const [zoomPage, setZoomPage] = useState<number | null>(null)
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [unlockBusy, setUnlockBusy] = useState(false)
   const [unlockError, setUnlockError] = useState<string | null>(null)
 
@@ -300,7 +298,6 @@ export default function RotatePage() {
     setOrientations({})
     setWindowIndex(0)
     setZoomPage(null)
-    setIsPreviewOpen(false)
     setUnlockBusy(false)
     setUnlockError(null)
     job.reset()
@@ -334,7 +331,6 @@ export default function RotatePage() {
     setOrientations({})
     setWindowIndex(0)
     setZoomPage(null)
-    setIsPreviewOpen(false)
     job.reset()
   }
 
@@ -349,7 +345,6 @@ export default function RotatePage() {
     setOrientations({})
     setWindowIndex(0)
     setZoomPage(null)
-    setIsPreviewOpen(false)
     setUnlockBusy(false)
     setUnlockError(null)
     job.reset()
@@ -427,7 +422,8 @@ export default function RotatePage() {
         doneTitle="PDF Rotated!"
         doneBody="Your pages have been rotated. Click below to download."
         downloadLabel="Download Rotated PDF"
-        doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
+        enablePdfPreview
+        previewFileName={outputFileName('rotated', file?.name)}
         errorTitle="Rotation Failed"
         settings={
           <div className="flex flex-col gap-2.5 min-w-0">
@@ -754,15 +750,6 @@ export default function RotatePage() {
           ),
         }}
       />
-
-      {job.isDone && job.downloadUrl && (
-        <PdfPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={job.downloadUrl}
-          fileName={outputFileName('rotated', file?.name)}
-        />
-      )}
 
       <ZoomDialog
         open={zoomPage !== null && Boolean(fileUrl)}

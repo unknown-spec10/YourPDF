@@ -71,6 +71,7 @@ from app.tasks.pdf.workflow_spec import (
     validate_files_for_steps as validate_workflow_files,
     validate_steps as validate_workflow_steps,
 )
+from app.tasks.watermark_spec import WATERMARK_POSITIONS
 from app.uploads import save_multi_upload, save_upload_file, save_uploaded_image
 from app.validation import (
     validate_choice,
@@ -926,19 +927,6 @@ def organize_pdf(
     relative_path = save_upload_file(uploads[0], ".pdf")
     artifact = organize_pdf_task(relative_path, page_order, original_filename=uploads[0].filename)
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
-
-
-WATERMARK_POSITIONS = {
-    "top-left",
-    "top-center",
-    "top-right",
-    "middle-left",
-    "center",
-    "middle-right",
-    "bottom-left",
-    "bottom-center",
-    "bottom-right",
-}
 
 
 @router.post("/watermark")

@@ -25,6 +25,14 @@ from app.tasks.common import (
     write_text,
 )
 from app.tasks.image_decode import decode_bounded_rgba
+from app.tasks.watermark_spec import (
+    WATERMARK_FONTS,
+    WATERMARK_MARGIN,
+    parse_hex_rgb,
+    resolve_watermark_coords,
+    tile_centers,
+    validate_watermark_font,
+)
 
 logger = logging.getLogger(__name__)
 register_image_formats()
@@ -650,7 +658,6 @@ def rotate_image_task(
             cleanup_paths(output_path)
 
 
-_WATERMARK_MARGIN = 0.05
 _WATERMARK_REF_WIDTH = 612.0
 _MAX_LOGO_DECODE_SIDE = 2000
 _WATERMARK_COLORS = {
@@ -762,7 +769,7 @@ _WATERMARK_FONT_CANDIDATES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] =
     ),
 }
 
-IMAGE_WATERMARK_FONTS = frozenset(_WATERMARK_FONT_CANDIDATES)
+IMAGE_WATERMARK_FONTS = WATERMARK_FONTS
 
 
 def resolve_image_watermark_color(color: str) -> tuple[int, int, int]:
@@ -771,27 +778,15 @@ def resolve_image_watermark_color(color: str) -> tuple[int, int, int]:
     preset = _WATERMARK_COLORS.get(cleaned.lower())
     if preset is not None:
         return preset
-    if len(cleaned) == 4 and cleaned.startswith("#"):
-        hex_part = cleaned[1:]
-        if all(c in "0123456789abcdefABCDEF" for c in hex_part):
-            expanded = "".join(ch * 2 for ch in hex_part)
-            return (int(expanded[0:2], 16), int(expanded[2:4], 16), int(expanded[4:6], 16))
-    if len(cleaned) == 7 and cleaned.startswith("#"):
-        hex_part = cleaned[1:]
-        if all(c in "0123456789abcdefABCDEF" for c in hex_part):
-            return (int(hex_part[0:2], 16), int(hex_part[2:4], 16), int(hex_part[4:6], 16))
+    parsed = parse_hex_rgb(cleaned)
+    if parsed is not None:
+        return parsed
     raise InvalidRequest(
         "Invalid color. Choose red, green, blue, gray, black, white, or a #RGB/#RRGGBB hex color."
     )
 
 
-def validate_image_watermark_font(font_name: str) -> str:
-    """Validate that an image watermark font name is one of the 12 supported font keys."""
-    if font_name not in IMAGE_WATERMARK_FONTS:
-        raise InvalidRequest(
-            "Invalid font name. Choose one of: " + ", ".join(sorted(IMAGE_WATERMARK_FONTS)) + "."
-        )
-    return font_name
+validate_image_watermark_font = validate_watermark_font
 
 
 def _load_watermark_font(
@@ -810,48 +805,6 @@ def _load_watermark_font(
         return ImageFont.load_default(size=px_size)
     except TypeError:
         return ImageFont.load_default()
-
-
-def _resolve_image_watermark_coords(
-    position: str,
-    width: int,
-    height: int,
-    stamp_w: int,
-    stamp_h: int,
-) -> tuple[float, float]:
-    """Return the (cx, cy) draw center in Pillow top-left coordinates for the 9 grid anchors."""
-    margin_x = width * _WATERMARK_MARGIN
-    margin_y = height * _WATERMARK_MARGIN
-
-    if "left" in position:
-        cx = min(width / 2.0, margin_x + stamp_w / 2.0)
-    elif "right" in position:
-        cx = max(width / 2.0, width - margin_x - stamp_w / 2.0)
-    else:
-        cx = width / 2.0
-
-    if "top" in position:
-        cy = min(height / 2.0, margin_y + stamp_h / 2.0)
-    elif "bottom" in position:
-        cy = max(height / 2.0, height - margin_y - stamp_h / 2.0)
-    else:
-        cy = height / 2.0
-
-    return cx, cy
-
-
-def _tile_centers(
-    width: int, height: int, cols: int = 3, rows: int = 3
-) -> list[tuple[float, float]]:
-    cell_w = width / cols
-    cell_h = height / rows
-    centers: list[tuple[float, float]] = []
-    for row in range(rows):
-        cy = (row + 0.5) * cell_h
-        for col in range(cols):
-            cx = (col + 0.5) * cell_w
-            centers.append((cx, cy))
-    return centers
 
 
 def _composite_stamp(layer: Image.Image, stamp: Image.Image, cx: float, cy: float) -> None:
@@ -905,7 +858,7 @@ def _build_logo_stamp(
             stamp_h = max_h
             stamp_w = stamp_h / aspect if aspect > 0 else stamp_w
     else:
-        max_h = target_h * (1.0 - 2 * _WATERMARK_MARGIN)
+        max_h = target_h * (1.0 - 2 * WATERMARK_MARGIN)
         if stamp_h > max_h:
             stamp_h = max_h
             stamp_w = stamp_h / aspect if aspect > 0 else stamp_w
@@ -975,8 +928,8 @@ def _build_text_stamp(
         stamp.close()
         stamp = rotated
 
-    max_w = (target_w / 3.0) * 0.9 if tile else target_w * (1.0 - 2 * _WATERMARK_MARGIN)
-    max_h = (target_h / 3.0) * 0.9 if tile else target_h * (1.0 - 2 * _WATERMARK_MARGIN)
+    max_w = (target_w / 3.0) * 0.9 if tile else target_w * (1.0 - 2 * WATERMARK_MARGIN)
+    max_h = (target_h / 3.0) * 0.9 if tile else target_h * (1.0 - 2 * WATERMARK_MARGIN)
     sw, sh = stamp.size
     if sw > max_w or sh > max_h:
         scale = min(max_w / sw, max_h / sh)
@@ -1059,9 +1012,9 @@ def watermark_image_task(
 
             try:
                 centers = (
-                    _tile_centers(w, h)
+                    tile_centers(w, h)
                     if tile
-                    else [_resolve_image_watermark_coords(position, w, h, *stamp.size)]
+                    else [resolve_watermark_coords(position, w, h, *stamp.size, y_origin_top=True)]
                 )
                 for cx, cy in centers:
                     _composite_stamp(watermark_layer, stamp, cx, cy)

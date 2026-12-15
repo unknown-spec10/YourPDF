@@ -41,12 +41,18 @@ from app.tasks.pdf.annotate_spec import (
 )
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.pages_spec import _parse_watermark_pages
+from app.tasks.watermark_spec import (
+    WATERMARK_FONTS as WATERMARK_FONTS,
+    WATERMARK_MARGIN as WATERMARK_MARGIN,
+    parse_hex_color,
+    resolve_watermark_coords,
+    tile_centers,
+    validate_watermark_font as validate_watermark_font,
+)
 
 logger = logging.getLogger(__name__)
 
 
-# Fraction of the page kept clear around the rotated text box.
-WATERMARK_MARGIN = 0.05
 # Below this the mark is unreadable, so oversized text is allowed to clip instead.
 MIN_WATERMARK_FONT_SIZE = 6.0
 # Cap per-request overlay cache entries so a PDF with many distinct page sizes
@@ -57,26 +63,6 @@ MAX_OVERLAY_CACHE_ENTRIES = 64
 # watermark_pdf_task) so large uploads cannot allocate huge full-size RGBA buffers.
 MAX_SIGN_IMAGE_SIDE = 2000
 
-WATERMARK_FONTS = frozenset(
-    {
-        "Helvetica",
-        "Helvetica-Bold",
-        "Helvetica-Oblique",
-        "Helvetica-BoldOblique",
-        "Times-Roman",
-        "Times-Bold",
-        "Times-Italic",
-        "Times-BoldItalic",
-        "Courier",
-        "Courier-Bold",
-        "Courier-Oblique",
-        "Courier-BoldOblique",
-    }
-)
-
-_HEX_COLOR_3_RE = re.compile(r"^#[0-9a-fA-F]{3}$")
-_HEX_COLOR_6_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
-
 
 def resolve_watermark_color(color: str) -> str:
     """Resolve a preset watermark color name or #RGB/#RRGGBB hex string to #RRGGBB."""
@@ -84,22 +70,12 @@ def resolve_watermark_color(color: str) -> str:
     preset = WATERMARK_COLORS.get(cleaned.lower())
     if preset is not None:
         return preset
-    if _HEX_COLOR_3_RE.fullmatch(cleaned):
-        return ("#" + "".join(ch * 2 for ch in cleaned[1:])).upper()
-    if _HEX_COLOR_6_RE.fullmatch(cleaned):
-        return cleaned.upper()
+    parsed = parse_hex_color(cleaned)
+    if parsed is not None:
+        return parsed
     raise InvalidRequest(
         "Invalid color. Choose red, green, blue, gray, black, or a #RGB/#RRGGBB hex color."
     )
-
-
-def validate_watermark_font(font_name: str) -> str:
-    """Validate that a watermark font name is one of the 12 standard PDF Type 1 fonts."""
-    if font_name not in WATERMARK_FONTS:
-        raise InvalidRequest(
-            "Invalid font name. Choose one of: " + ", ".join(sorted(WATERMARK_FONTS)) + "."
-        )
-    return font_name
 
 
 def _watermark_font_size(text, font_size, width, height, rotation, font_name="Helvetica"):
@@ -125,49 +101,6 @@ def _watermark_font_size(text, font_size, width, height, rotation, font_name="He
     available_height = max(1.0, height * (1.0 - 2 * WATERMARK_MARGIN))
     scale = min(1.0, available_width / box_width, available_height / box_height)
     return max(MIN_WATERMARK_FONT_SIZE, round(font_size * scale, 2))
-
-
-def _resolve_watermark_coords(
-    position: str,
-    width: float,
-    height: float,
-    box_width: float,
-    box_height: float,
-) -> tuple[float, float]:
-    """Return the PDF (x, y) draw center for one of the 9 grid anchors."""
-    margin_x = width * WATERMARK_MARGIN
-    margin_y = height * WATERMARK_MARGIN
-
-    if "left" in position:
-        x = min(width / 2.0, margin_x + box_width / 2.0)
-    elif "right" in position:
-        x = max(width / 2.0, width - margin_x - box_width / 2.0)
-    else:
-        x = width / 2.0
-
-    if "top" in position:
-        y = max(height / 2.0, height - margin_y - box_height / 2.0)
-    elif "bottom" in position:
-        y = min(height / 2.0, margin_y + box_height / 2.0)
-    else:
-        y = height / 2.0
-
-    return x, y
-
-
-def _tile_centers(
-    width: float, height: float, cols: int = 3, rows: int = 3
-) -> list[tuple[float, float]]:
-    """Return evenly spaced grid centers for mosaic tiling."""
-    cell_w = width / cols
-    cell_h = height / rows
-    centers: list[tuple[float, float]] = []
-    for row in range(rows):
-        cy = (row + 0.5) * cell_h
-        for col in range(cols):
-            cx = (col + 0.5) * cell_w
-            centers.append((cx, cy))
-    return centers
 
 
 def create_watermark_pdf(
@@ -226,9 +159,11 @@ def create_watermark_pdf(
         box_w = img_w * cos_a + img_h * sin_a
         box_h = img_w * sin_a + img_h * cos_a
         centers = (
-            _tile_centers(width, height)
+            tile_centers(width, height)
             if tile
-            else [_resolve_watermark_coords(position, width, height, box_w, box_h)]
+            else [
+                resolve_watermark_coords(position, width, height, box_w, box_h, y_origin_top=False)
+            ]
         )
         img_reader = ImageReader(io.BytesIO(image_bytes))
         for cx, cy in centers:
@@ -257,9 +192,11 @@ def create_watermark_pdf(
         box_w = text_width * cos_a + text_height * sin_a
         box_h = text_width * sin_a + text_height * cos_a
         centers = (
-            _tile_centers(width, height)
+            tile_centers(width, height)
             if tile
-            else [_resolve_watermark_coords(position, width, height, box_w, box_h)]
+            else [
+                resolve_watermark_coords(position, width, height, box_w, box_h, y_origin_top=False)
+            ]
         )
         for cx, cy in centers:
             c.saveState()

@@ -32,6 +32,7 @@ import {
   Type,
   Unlock,
   Workflow,
+  Wrench,
 } from 'lucide-react'
 import { MAX_TOTAL_UPLOAD_BYTES } from '@/lib/limits'
 
@@ -174,6 +175,19 @@ export const PDF_TOOLS: Tool[] = [
     icon: Minimize2,
     accepts: ['pdf'],
     chainPriority: 1,
+    acceptsPdf: true,
+    supportsMultiFile: true,
+  },
+  {
+    name: 'Repair PDF',
+    description: 'Recover content and rebuild structure from damaged or corrupt PDF files.',
+    href: '/repair',
+    suite: 'pdf',
+    tone: 'optimize',
+    keywords: ['repair', 'fix', 'corrupt', 'recover', 'damaged', 'broken', 'rebuild'],
+    icon: Wrench,
+    accepts: ['pdf'],
+    chainPriority: 19,
     acceptsPdf: true,
     supportsMultiFile: true,
   },
@@ -665,11 +679,14 @@ export function normalizeToolRoute(route: string): string {
 }
 
 /**
- * Validate a `returnTo` route against the known internal tool catalog, excluding `/unlock`
- * itself. Rejects external URLs, protocol-relative paths, query strings, hashes, and unknown
- * routes to prevent open redirects.
+ * Validate a `returnTo` route against the known internal tool catalog, excluding `excludeRoute`
+ * (defaults to `/unlock`). Rejects external URLs, protocol-relative paths, query strings,
+ * hashes, and unknown routes to prevent open redirects.
  */
-export function resolveReturnTool(returnTo: string | null | undefined): Tool | null {
+export function resolveReturnTool(
+  returnTo: string | null | undefined,
+  excludeRoute = '/unlock',
+): Tool | null {
   if (!returnTo) return null
   const trimmed = returnTo.trim()
   if (
@@ -682,16 +699,23 @@ export function resolveReturnTool(returnTo: string | null | undefined): Tool | n
     return null
   }
   const normalized = normalizeToolRoute(trimmed)
-  if (normalized === '/unlock') return null
+  if (normalized === normalizeToolRoute(excludeRoute)) return null
   if (normalized === WORKFLOWS_CHAIN_TOOL.href) return WORKFLOWS_CHAIN_TOOL
   return TOOLS.find((tool) => tool.href === normalized) ?? null
 }
 
 /** Build the `/unlock` handoff URL, attaching `returnTo` only for valid internal tool routes. */
 export function buildUnlockHandoffHref(returnToRoute: string): string {
-  const tool = resolveReturnTool(returnToRoute)
+  const tool = resolveReturnTool(returnToRoute, '/unlock')
   if (!tool) return '/unlock'
   return `/unlock?returnTo=${encodeURIComponent(tool.href)}`
+}
+
+/** Build the `/repair` handoff URL, attaching `returnTo` only for valid internal tool routes. */
+export function buildRepairHandoffHref(returnToRoute: string): string {
+  const tool = resolveReturnTool(returnToRoute, '/repair')
+  if (!tool) return '/repair'
+  return `/repair?returnTo=${encodeURIComponent(tool.href)}`
 }
 
 export interface ToolSection {

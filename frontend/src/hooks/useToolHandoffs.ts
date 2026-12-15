@@ -1,0 +1,132 @@
+'use client'
+
+import { useRouter } from 'next/navigation'
+import { useCallback, useState } from 'react'
+
+import { handoffResultFile } from '@/lib/chainHandoff'
+import { stashFile } from '@/lib/handoff'
+import { MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
+import { buildUnlockHandoffHref } from '@/lib/tools'
+
+export interface ChainResultFileOptions {
+  target: string
+  blob: Blob | null | undefined
+  fileName: string | null | undefined
+  busyKey?: string
+  fallbackName?: string
+  tooLargeMessage?: string
+  errorMessage?: string
+}
+
+const DEFAULT_TOO_LARGE_MESSAGE =
+  'This result is too large for another tool (30 MB limit). Download it and open it there manually.'
+const DEFAULT_CHAIN_ERROR_MESSAGE =
+  'Could not prepare this result for the next tool. Download it and open it there manually.'
+
+export interface UseToolHandoffsResult {
+  unlockBusy: string | null
+  busyUnlockItemId: string | null
+  unlockError: string | null
+  clearUnlockError: () => void
+  handoffToUnlock: (targetFile: File, busyKey?: string) => Promise<void>
+  chainBusy: string | null
+  chainError: string | null
+  clearChainError: () => void
+  chainResultFile: (options: ChainResultFileOptions) => Promise<boolean>
+}
+
+/**
+ * Shared unlock handoff and single-result chaining state for tool pages.
+ *
+ * Encapsulates size validation, IndexedDB stashing, navigation, busy keys,
+ * and error strings so `ToolShell` and `Custom Workflows` share one implementation.
+ */
+export function useToolHandoffs(route: string): UseToolHandoffsResult {
+  const router = useRouter()
+  const [unlockBusy, setUnlockBusy] = useState<string | null>(null)
+  const [unlockError, setUnlockError] = useState<string | null>(null)
+  const [chainBusy, setChainBusy] = useState<string | null>(null)
+  const [chainError, setChainError] = useState<string | null>(null)
+
+  const clearUnlockError = useCallback(() => {
+    setUnlockError(null)
+  }, [])
+
+  const clearChainError = useCallback(() => {
+    setChainError(null)
+  }, [])
+
+  const handoffToUnlock = useCallback(
+    async (targetFile: File, busyKey = 'single') => {
+      if (targetFile.size > MAX_FILE_SIZE_BYTES) {
+        setUnlockError(
+          `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Unlock PDF and select it manually.`,
+        )
+        return
+      }
+      setUnlockBusy(busyKey)
+      setUnlockError(null)
+      try {
+        await stashFile('/unlock', targetFile)
+        router.push(buildUnlockHandoffHref(route))
+      } catch {
+        setUnlockError(
+          'Could not send this file to Unlock PDF — open Unlock PDF and upload it manually.',
+        )
+      } finally {
+        setUnlockBusy(null)
+      }
+    },
+    [route, router],
+  )
+
+  const chainResultFile = useCallback(
+    async ({
+      target,
+      blob,
+      fileName,
+      busyKey,
+      fallbackName = 'yourpdf-result.pdf',
+      tooLargeMessage = DEFAULT_TOO_LARGE_MESSAGE,
+      errorMessage = DEFAULT_CHAIN_ERROR_MESSAGE,
+    }: ChainResultFileOptions): Promise<boolean> => {
+      setChainBusy(busyKey ?? target)
+      setChainError(null)
+      try {
+        const handed = await handoffResultFile(
+          target,
+          blob,
+          fileName,
+          (href) => router.push(href),
+          fallbackName,
+        )
+        if (!handed) {
+          setChainError(tooLargeMessage)
+        }
+        return handed
+      } catch {
+        // IndexedDB quota/unavailable: surface instead of failing silently.
+        setChainError(errorMessage)
+        return false
+      } finally {
+        setChainBusy(null)
+      }
+    },
+    [router],
+  )
+
+  const busyUnlockItemId =
+    unlockBusy && unlockBusy.startsWith('batch:') ? unlockBusy.slice('batch:'.length) : null
+
+  return {
+    unlockBusy,
+    busyUnlockItemId,
+    unlockError,
+    clearUnlockError,
+    handoffToUnlock,
+    chainBusy,
+    chainError,
+    clearChainError,
+    chainResultFile,
+  }
+}

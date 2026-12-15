@@ -336,4 +336,33 @@ describe('ToolsPage multi-file catalog handoff and drag feedback', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/Could not hand off your files/i)
     expect(navigationState.push).not.toHaveBeenCalled()
   })
+
+  it('rejects wrong-type drops at the catalog without stashing or navigating', async () => {
+    render(<ToolsPage />)
+    const mergeCard = screen.getByRole('link', { name: /Merge PDF/i })
+
+    const pngs = [
+      new File(['png'], 'photo-1.png', { type: 'image/png' }),
+      new File(['png'], 'photo-2.png', { type: 'image/png' }),
+    ]
+    fireEvent.drop(mergeCard, { dataTransfer: { files: pngs } })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/can't be opened by Merge PDF/i)
+    expect(handoffMocks.stashFiles).not.toHaveBeenCalled()
+    expect(handoffMocks.stashFile).not.toHaveBeenCalled()
+    expect(navigationState.push).not.toHaveBeenCalled()
+  })
+
+  it('rejects aggregate over-cap drops for aggregate tools without stashing', async () => {
+    render(<ToolsPage />)
+    const mergeCard = screen.getByRole('link', { name: /Merge PDF/i })
+
+    const sixteenMb = 16 * 1024 * 1024
+    const files = [makePdf('big-1.pdf', sixteenMb), makePdf('big-2.pdf', sixteenMb)]
+    fireEvent.drop(mergeCard, { dataTransfer: { files } })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/over the 30 MB limit/i)
+    expect(handoffMocks.stashFiles).not.toHaveBeenCalled()
+    expect(navigationState.push).not.toHaveBeenCalled()
+  })
 })

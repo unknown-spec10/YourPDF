@@ -432,8 +432,6 @@ describe('OrganizePage visual organizer', () => {
         onchange: null,
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
         dispatchEvent: vi.fn(),
       })),
     )
@@ -476,8 +474,6 @@ describe('OrganizePage visual organizer', () => {
         onchange: null,
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
         dispatchEvent: vi.fn(),
       })),
     )
@@ -565,8 +561,6 @@ describe('OrganizePage visual organizer', () => {
         onchange: null,
         addEventListener: entry.addEventListener,
         removeEventListener: entry.removeEventListener,
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
         dispatchEvent: vi.fn(),
       }
     })

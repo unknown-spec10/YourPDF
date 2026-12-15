@@ -5,14 +5,21 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import AppLink from '@/components/AppLink'
 import AlertBanner from '@/components/tool/AlertBanner'
 import { stashFile, stashFiles } from '@/lib/handoff'
-import { MAX_BATCH_FILES, MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 import {
+  MAX_BATCH_FILES,
+  MAX_FILE_SIZE_BYTES,
+  MAX_FILE_SIZE_MB,
+  MAX_TOTAL_UPLOAD_BYTES,
+} from '@/lib/limits'
+import {
+  AGGREGATE_TOOL_HREFS,
   IMAGE_TOOLS,
   OFFICE_TOOLS,
   PDF_TOOLS,
   SUITE_LABELS,
   TOOL_COUNT,
   TOOLS,
+  detectInputFile,
   groupToolsByTone,
   searchTools,
   type Tool,
@@ -74,6 +81,28 @@ function getToolMaxDropFiles(tool: Tool): number {
   return 1
 }
 
+/** Catalog-side type gate (same rules as getBatchChainableTools): the dropped file must
+ * detect to a category the tool accepts, within any acceptedMimeTypes restriction. */
+function toolAcceptsFile(tool: Tool, file: File): boolean {
+  const detected = detectInputFile(file.type, file.name)
+  if (!detected) return false
+  if (!tool.accepts.includes(detected.category)) return false
+  if (tool.acceptedMimeTypes && !tool.acceptedMimeTypes.includes(detected.mimeType)) return false
+  return true
+}
+
+/** Dragover-time approximation from DataTransferItem types only (filenames are not
+ * available pre-drop in most browsers). Unknown/empty MIME never blocks hover feedback;
+ * the drop handler re-validates against the real files. */
+function toolAcceptsMime(tool: Tool, mimeType: string): boolean {
+  if (!mimeType) return true
+  const detected = detectInputFile(mimeType, '')
+  if (!detected) return true
+  if (!tool.accepts.includes(detected.category)) return false
+  if (tool.acceptedMimeTypes && !tool.acceptedMimeTypes.includes(detected.mimeType)) return false
+  return true
+}
+
 function getToolLimitBadge(tool: Tool): string {
   const maxFiles = getToolMaxDropFiles(tool)
   if (maxFiles === 0) return 'Paste text only'
@@ -125,6 +154,7 @@ function ToolsCatalogContent({
   const [query, setQuery] = useState(initialQuery)
   const [dropTarget, setDropTarget] = useState<string | null>(null)
   const [dragFileCount, setDragFileCount] = useState(0)
+  const [dragIncompatible, setDragIncompatible] = useState(false)
   const [dropNotice, setDropNotice] = useState<DropNotice | null>(null)
 
   if (initialQuery !== prevInitialQuery) {
@@ -138,6 +168,7 @@ function ToolsCatalogContent({
     const clearDrag = () => {
       setDropTarget(null)
       setDragFileCount(0)
+      setDragIncompatible(false)
     }
 
     const onWindowDragOver = (event: DragEvent) => {
@@ -225,6 +256,19 @@ function ToolsCatalogContent({
         return
       }
 
+      // Aggregate-cap tools share one 30 MB request budget at the destination;
+      // checked after the per-file limit so a single oversized file reports that first.
+      if (AGGREGATE_TOOL_HREFS.has(tool.href)) {
+        const totalBytes = files.reduce((sum, file) => sum + file.size, 0)
+        if (totalBytes > MAX_TOTAL_UPLOAD_BYTES) {
+          setDropNotice({
+            tone: 'danger',
+            message: `These files total ${Math.ceil(totalBytes / (1024 * 1024))} MB, over the 30 MB limit for a single ${tool.name} request. Drop fewer or smaller files.`,
+          })
+          return
+        }
+      }
+
       try {
         if (tool.supportsMultiFile || tool.href === '/compare') {
           await stashFiles(tool.href, files)
@@ -291,6 +335,22 @@ function ToolsCatalogContent({
         return
       }
 
+      // Type gate at the catalog: never stash+navigate files the destination would
+      // reject (the single-use handoff would otherwise be consumed by the attempt).
+      const incompatible = files.filter((file) => !toolAcceptsFile(tool, file))
+      if (incompatible.length > 0) {
+        const previewNames = incompatible
+          .slice(0, 2)
+          .map((file) => `“${file.name}”`)
+          .join(', ')
+        const extraCount = incompatible.length > 2 ? ` and ${incompatible.length - 2} more` : ''
+        setDropNotice({
+          tone: 'warning',
+          message: `${previewNames}${extraCount} can't be opened by ${tool.name}. Nothing was handed off — drop a file type ${tool.name} accepts.`,
+        })
+        return
+      }
+
       await stashAndNavigate(tool, files)
     },
     [stashAndNavigate],
@@ -304,11 +364,13 @@ function ToolsCatalogContent({
     const activeCount = dragFileCount > 0 ? dragFileCount : isHovered ? 1 : 0
     const isDragging = activeCount > 0
     const exceedsLimit = isDragging && (maxFiles === 0 || activeCount > maxFiles)
-    const showHoverAcceptBadge = isHovered && !exceedsLimit
-    const showLimitBadge = exceedsLimit
+    const showIncompatibleBadge = isHovered && dragIncompatible
+    const blocked = exceedsLimit || showIncompatibleBadge
+    const showHoverAcceptBadge = isHovered && !blocked
+    const showLimitBadge = blocked
 
     const cardStateClass = isHovered
-      ? exceedsLimit
+      ? blocked
         ? 'border-warning bg-surface-2 ring-2 ring-warning/60'
         : 'border-[var(--accent-signal)] bg-surface-2 ring-2 ring-ring'
       : 'border-border'
@@ -324,11 +386,23 @@ function ToolsCatalogContent({
             event.preventDefault()
             const count = getDragFileCount(event.dataTransfer)
             if (count > 0) setDragFileCount(count)
+            const items = event.dataTransfer.items
+            if (items && items.length > 0) {
+              const fileTypes: string[] = []
+              for (let index = 0; index < items.length; index += 1) {
+                const item = items[index]
+                if (item?.kind === 'file') fileTypes.push(item.type)
+              }
+              setDragIncompatible(
+                fileTypes.length > 0 && fileTypes.some((type) => !toolAcceptsMime(tool, type)),
+              )
+            }
             setDropTarget(tool.href)
           }}
           onDragLeave={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
               setDropTarget((current) => (current === tool.href ? null : current))
+              setDragIncompatible(false)
             }
           }}
           onDrop={async (event) => {
@@ -337,6 +411,7 @@ function ToolsCatalogContent({
             event.preventDefault()
             setDropTarget(null)
             setDragFileCount(0)
+            setDragIncompatible(false)
             await handleCardDrop(tool, droppedFiles)
           }}
           className={`group flex h-full min-h-[132px] flex-col justify-between rounded-2xl border bg-surface p-4 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--accent-signal)] hover:shadow-lg motion-reduce:transition-none motion-reduce:hover:translate-y-0 ${cardStateClass}`}
@@ -374,7 +449,9 @@ function ToolsCatalogContent({
               </span>
             ) : showLimitBadge ? (
               <span className="inline-flex items-center rounded-full border border-warning/30 bg-warning-subtle px-2.5 py-0.5 text-[11px] font-medium text-warning">
-                {getToolLimitBadge(tool)}
+                {showIncompatibleBadge && !exceedsLimit
+                  ? 'Not compatible'
+                  : getToolLimitBadge(tool)}
               </span>
             ) : null}
           </div>

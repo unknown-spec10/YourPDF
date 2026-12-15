@@ -24,7 +24,9 @@ import {
 import DropZone, { type RejectedFile } from '@/components/DropZone'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
+import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
+import ResultCompare from '@/components/compare/ResultCompare'
 import AlertBanner from '@/components/tool/AlertBanner'
 import BatchWorkspace from '@/components/tool/BatchWorkspace'
 import ChainBar, { type ZipChainState } from '@/components/tool/ChainBar'
@@ -36,12 +38,12 @@ import { dedupeFilename, useBatchJob, type BatchConfig, type BatchItem } from '@
 import { useDirtyGuard, type DirtyGuardPrompt, type UseDirtyGuardResult } from '@/hooks/useDirtyGuard'
 import { useJobFocus } from '@/hooks/useJobFocus'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { formatBytes } from '@/lib/format'
 import { buildEditedFileName, outputFileName, splitFileName } from '@/lib/filenames'
 import { blobToFile, handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { clearHandoff, stashFile, takeFiles } from '@/lib/handoff'
 import {
-  buildUnlockHandoffHref,
   detectInputFile,
   getBatchChainableTools,
   normalizeToolRoute,
@@ -166,6 +168,13 @@ export interface ToolShellProps {
   doneBody: ReactNode
   downloadLabel: string
   doneActions?: ReactNode
+  /** Opt in to the built-in "Preview PDF" button and PdfPreviewModal lightbox on the success screen. */
+  enablePdfPreview?: boolean
+  /**
+   * Optional filename passed to `PdfPreviewModal` when `enablePdfPreview` is true.
+   * Falls back to `resolvedFileName` (the user-editable output filename) when omitted.
+   */
+  previewFileName?: string
   /** Media to show in the success card — a result image, for the image tools. */
   doneMedia?: ReactNode
   /**
@@ -175,6 +184,11 @@ export interface ToolShellProps {
    */
   doneCompare?: ReactNode
   /**
+   * Opt in to the standard PDF `<ResultCompare>` toggle on the success screen when `doneCompare`
+   * is unset and both `file` and `job.resultBlob` exist.
+   */
+  enableResultCompare?: boolean
+  /**
    * Replaces the whole success card. For a tool that answers with something other than a file
    * (extract-text returns JSON), there is no download CTA to render and the page owns the result.
    */
@@ -182,13 +196,6 @@ export interface ToolShellProps {
   errorTitle: string
   /** Clears the job but keeps the file, so "Try again" does not cost another upload. */
   onRetry?: () => void
-  /**
-   * "Adjust settings" on the success screen: reset the job result while keeping the
-   * selected file AND current settings. Defaults to `job.reset()` — deliberately NOT
-   * `onRetry`, because several pages pass an onRetry that clears files/settings
-   * (merge/redact/sign/split/watermark), which would turn Adjust into "Start over".
-   */
-  onAdjustSettings?: () => void
   /** Opt in to Esc-to-clear; disabled by default so a stray Escape cannot wipe active work. */
   escapeClears?: boolean
   /**
@@ -335,12 +342,14 @@ export default function ToolShell({
   doneBody,
   downloadLabel,
   doneActions,
+  enablePdfPreview = false,
+  previewFileName,
   doneMedia,
   doneCompare,
+  enableResultCompare = false,
   doneContent,
   errorTitle,
   onRetry,
-  onAdjustSettings,
   escapeClears = false,
   hasUnsavedChanges = false,
   onEscapeOverlay,
@@ -349,10 +358,9 @@ export default function ToolShell({
   const { isSubmitting, isDone, isError, submitError, downloadUrl, fileName, resultBlob, notice } = job
   const [shareStatus, setShareStatus] = useState<string | null>(null)
   const [fileNotice, setFileNotice] = useState<string | null>(null)
-  const [unlockBusy, setUnlockBusy] = useState<string | null>(null)
-  const [unlockError, setUnlockError] = useState<string | null>(null)
   const [batchChainError, setBatchChainError] = useState<string | null>(null)
   const [customStem, setCustomStem] = useState<{ key: string; value: string } | null>(null)
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [uncontrolledMobileSettingsOpen, setUncontrolledMobileSettingsOpen] = useState(false)
   const isMobileSettingsControlled = controlledMobileSettingsOpen !== undefined
   const mobileSettingsOpen = isMobileSettingsControlled
@@ -435,6 +443,13 @@ export default function ToolShell({
   }, [mediaResolved, useMobilePreviewFirst, isWorkspace, mobileSettingsOpen, setMobileSettingsOpen])
 
   const hasDoneView = isDone && Boolean(doneContent || downloadUrl)
+  const canShowPdfPreview = Boolean(enablePdfPreview && isDone && !doneContent && downloadUrl)
+
+  useEffect(() => {
+    if (!canShowPdfPreview) {
+      setIsPreviewOpen(false)
+    }
+  }, [canShowPdfPreview])
   const shellRef = useRef<HTMLDivElement>(null)
   const dropzoneRef = useRef<HTMLDivElement>(null)
   const workspaceRef = useRef<HTMLDivElement>(null)
@@ -464,6 +479,8 @@ export default function ToolShell({
         : ''
     : ''
   const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
+  const { unlockBusy, busyUnlockItemId, unlockError, clearUnlockError, handoffToUnlock } =
+    useToolHandoffs(route)
   const normalizedRoute = normalizeToolRoute(route)
   const isUnlockRoute = normalizedRoute === '/unlock'
   const unlockCandidateFile = selected.length === 1 ? selected[0] : null
@@ -473,8 +490,6 @@ export default function ToolShell({
     !isUnlockRoute &&
     Boolean(unlockCandidateFile)
   const unlockReturnTool = useMemo(() => resolveReturnTool(route), [route])
-  const busyUnlockItemId =
-    unlockBusy && unlockBusy.startsWith('batch:') ? unlockBusy.slice('batch:'.length) : null
   const fileKey = `${downloadUrl ?? ''}|${fileName ?? ''}`
   const { stem: defaultStem, extension } = useMemo(
     () =>
@@ -510,12 +525,13 @@ export default function ToolShell({
     batchJob.reset()
     setShareStatus(null)
     setFileNotice(null)
-    setUnlockError(null)
+    clearUnlockError()
     setBatchChainError(null)
     setCustomStem(null)
+    setIsPreviewOpen(false)
     void clearHandoff(route)
     onReset()
-  }, [dismissDirtyGuard, batchJob, route, onReset])
+  }, [dismissDirtyGuard, batchJob, clearUnlockError, route, onReset])
   const requestReset = useCallback(() => {
     if (batchJob.isRunning) {
       guardAction(
@@ -576,13 +592,28 @@ export default function ToolShell({
     [requestReset, guardAction],
   )
   const retry = useCallback(() => {
-    setUnlockError(null)
+    clearUnlockError()
     if (onRetry) onRetry()
     else reset()
-  }, [onRetry, reset])
+  }, [clearUnlockError, onRetry, reset])
   // Adjust settings must keep file+settings: default to the job's own reset,
   // never onRetry (several pages wire onRetry to file-clearing resets).
-  const handleAdjustSettings = onAdjustSettings ?? job.reset ?? onRetry
+  const handleAdjustSettings = useCallback(() => {
+    setShareStatus(null)
+    setIsPreviewOpen(false)
+    ;(job.reset ?? onRetry)?.()
+  }, [job.reset, onRetry])
+
+  const resolvedDoneCompare =
+    doneCompare ??
+    (enableResultCompare && file && resultBlob ? (
+      <ResultCompare
+        beforeFile={file}
+        afterBlob={resultBlob}
+        beforeLabel={`Before • ${formatBytes(file.size)}`}
+        afterLabel={`After • ${formatBytes(resultBlob.size)}`}
+      />
+    ) : null)
 
   const acceptedExtensions = useMemo(() => {
     const values = Object.values(accept ?? { 'application/pdf': ['.pdf'] }).flat()
@@ -927,30 +958,6 @@ export default function ToolShell({
     }
   }
 
-  const handoffToUnlock = useCallback(
-    async (targetFile: File, busyKey = 'single') => {
-      if (targetFile.size > MAX_FILE_SIZE_BYTES) {
-        setUnlockError(
-          `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Unlock PDF and select it manually.`,
-        )
-        return
-      }
-      setUnlockBusy(busyKey)
-      setUnlockError(null)
-      try {
-        await stashFile('/unlock', targetFile)
-        router.push(buildUnlockHandoffHref(route))
-      } catch {
-        setUnlockError(
-          'Could not send this file to Unlock PDF — open Unlock PDF and upload it manually.',
-        )
-      } finally {
-        setUnlockBusy(null)
-      }
-    },
-    [route, router],
-  )
-
   const chainBatchItem = useCallback(
     async (item: BatchItem, target: string) => {
       if (!item.resultBlob || item.resultBlob.size > MAX_FILE_SIZE_BYTES) return
@@ -1184,7 +1191,7 @@ export default function ToolShell({
 
   return (
     <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={isActive}>
-      <ToolShellGuardContext.Provider value={guardContextValue}>
+      <ToolShellGuardContext value={guardContextValue}>
       <LiveStatusRegion politeness="polite" message={politeStatusMessage} />
       <div ref={shellRef} className="min-w-0">
         {!isActive && !isDone && !isError && !isSubmitting && (
@@ -1205,26 +1212,16 @@ export default function ToolShell({
               onFilesAccepted={batchEnabled ? addIncoming : addFiles}
               onFilesRejected={rejectFiles}
               multiple={isMulti || batchEnabled}
+              batchEnabled={batchEnabled}
               accept={accept}
-              placeholderText={
-                batchEnabled
-                  ? `Drop 2-${MAX_BATCH_FILES} files here for batch mode`
-                  : dropzoneText
-              }
+              placeholderText={dropzoneText}
               maxSize={batchEnabled ? MAX_FILE_SIZE_BYTES : undefined}
               sizeLimitLabel={
                 batchEnabled ? `${MAX_FILE_SIZE_MB} MB per file` : undefined
               }
               error={fileNotice}
             />
-            {batchEnabled ? (
-              <p className="text-center text-xs text-muted">
-                Up to {MAX_BATCH_FILES} files ({MAX_FILE_SIZE_MB} MB each). One file keeps the
-                single-file flow.
-              </p>
-            ) : (
-              dropzoneHint && <p className="text-center text-xs text-muted">{dropzoneHint}</p>
-            )}
+            {dropzoneHint && <p className="text-center text-xs text-muted">{dropzoneHint}</p>}
           </div>
         )}
 
@@ -1576,7 +1573,7 @@ export default function ToolShell({
                     </AlertBanner>
                   )}
                 </div>
-                {doneCompare && (
+                {resolvedDoneCompare && (
                   <div className="w-full max-w-4xl min-w-0">
                     <ErrorBoundary
                       resetKeys={[route, downloadUrl, fileResetKey]}
@@ -1584,7 +1581,7 @@ export default function ToolShell({
                       fallbackDescription="The before-and-after preview could not render in your browser."
                       fallbackNote="Your processed file is still ready to download below."
                     >
-                      {doneCompare}
+                      {resolvedDoneCompare}
                     </ErrorBoundary>
                   </div>
                 )}
@@ -1631,13 +1628,11 @@ export default function ToolShell({
                     </button>
                   )}
                   {doneActions}
-                  {(onAdjustSettings || onRetry) && (
+                  {enablePdfPreview && <PreviewAction onClick={() => setIsPreviewOpen(true)} />}
+                  {onRetry && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setShareStatus(null)
-                        handleAdjustSettings?.()
-                      }}
+                      onClick={handleAdjustSettings}
                       className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-5 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer"
                     >
                       <SlidersHorizontal className="h-4 w-4 text-muted" aria-hidden="true" />
@@ -1778,8 +1773,16 @@ export default function ToolShell({
           )}
         </div>
       </div>
-      </ToolShellGuardContext.Provider>
+      </ToolShellGuardContext>
       <ConfirmDialog {...dirtyDialogProps} />
+      {canShowPdfPreview && downloadUrl && (
+        <PdfPreviewModal
+          isOpen={isPreviewOpen}
+          onClose={() => setIsPreviewOpen(false)}
+          pdfUrl={downloadUrl}
+          fileName={previewFileName ?? resolvedFileName}
+        />
+      )}
     </ToolPageLayout>
   )
 }
@@ -1816,14 +1819,14 @@ export function ToolShellResetButton({
 }
 
 /** Small helper pages use for the "Preview PDF" action in the success state. */
-export function PreviewAction({ onClick, label = 'Preview PDF' }: { onClick: () => void; label?: string }) {
+export function PreviewAction({ onClick }: { onClick: () => void }) {
   return (
     <button
       onClick={onClick}
       className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
     >
       <Eye className="h-4 w-4" />
-      <span>{label}</span>
+      <span>Preview PDF</span>
     </button>
   )
 }

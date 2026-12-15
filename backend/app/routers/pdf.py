@@ -63,6 +63,7 @@ from app.tasks.pdf.ocr_languages import (
     validate_ocr_language,
     validate_ocr_mode,
     validate_ocr_output_format,
+    validate_ocr_preprocess_mode,
 )
 from app.tasks.pdf.redact.pii import parse_hex_color
 from app.tasks.pdf.redact.spec import parse_categories, parse_redactions
@@ -1211,6 +1212,7 @@ def ocr_pdf(
     resolved_auto_rotate = parse_bool(auto_rotate, "auto_rotate", False)
     resolved_output_format = validate_ocr_output_format(output_format)
     preprocess_scans = parse_bool(preprocess, "preprocess", False)
+    validate_ocr_preprocess_mode(preprocess_scans, resolved_ocr_mode)
     validate_pdf_upload(file)
 
     ocr_kwargs: dict[str, object] = {}

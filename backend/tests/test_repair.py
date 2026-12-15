@@ -59,7 +59,7 @@ def test_repair_stage1_pikepdf_fixes_broken_xref(client):
 def test_repair_stage2_ghostscript_fallback_sets_deep_rebuild_notice(client):
     valid_pdf = _make_pdf_bytes(pages=1)
     with patch(
-        "app.tasks.pdf.repair._repair_stage1_pikepdf",
+        "app.tasks.pdf.repair.task._run_repair_worker",
         side_effect=RuntimeError("simulated pikepdf structural failure"),
     ):
         response = client.post(
@@ -76,15 +76,25 @@ def test_repair_stage2_ghostscript_fallback_sets_deep_rebuild_notice(client):
 
 
 def test_repair_deep_mode_uses_ghostscript_and_sets_notice(client):
+    from contextlib import contextmanager
+
     damaged = _corrupt_xref_pdf_bytes()
-    with patch("app.tasks.pdf.repair._repair_stage1_pikepdf") as stage1_mock:
+    worker_ops: list[str] = []
+
+    @contextmanager
+    def fake_worker_session(request):
+        worker_ops.append(str(request.get("op")))
+        yield object()
+
+    with patch("app.tasks.pdf.repair.task._run_repair_worker", side_effect=fake_worker_session):
         response = client.post(
             "/api/v1/repair",
             files={"file": ("deep.pdf", damaged, "application/pdf")},
             data={"mode": "deep"},
         )
 
-    stage1_mock.assert_not_called()
+    # Deep mode only runs the encrypted pre-check in the worker, never stage-1 repair.
+    assert worker_ops == ["check_encrypted"]
     assert response.status_code == 200
     assert response.headers.get(notices.CODE_HEADER) == notices.REPAIR_DEEP_REBUILD
     reader = PdfReader(io.BytesIO(response.content))
@@ -93,7 +103,7 @@ def test_repair_deep_mode_uses_ghostscript_and_sets_notice(client):
 
 def test_repair_signed_pdf_emits_signature_invalidation_notice(client):
     valid_pdf = _make_pdf_bytes(pages=1)
-    with patch("app.tasks.pdf.repair.has_digital_signature", return_value=True):
+    with patch("app.tasks.pdf.repair.task.has_digital_signature", return_value=True):
         stage1_res = client.post(
             "/api/v1/repair",
             files={"file": ("signed.pdf", valid_pdf, "application/pdf")},
@@ -182,7 +192,7 @@ def test_repair_cleans_up_temp_files_on_timeout(client):
     valid_pdf = _make_pdf_bytes(pages=1)
     before = set(os.listdir(tmp_root())) if os.path.exists(tmp_root()) else set()
     with patch(
-        "app.tasks.pdf.repair.run_tool",
+        "app.tasks.pdf.repair.task.run_tool",
         side_effect=subprocess.TimeoutExpired(cmd=["gs"], timeout=1),
     ):
         response = client.post(
@@ -191,7 +201,8 @@ def test_repair_cleans_up_temp_files_on_timeout(client):
             data={"mode": "deep"},
         )
 
-    assert response.status_code == 400
+    # Ghostscript timeouts map to 504, matching the LibreOffice timeout precedent.
+    assert response.status_code == 504
     assert "timed out" in response.json()["detail"].lower()
     after = set(os.listdir(tmp_root())) if os.path.exists(tmp_root()) else set()
     leaked = [name for name in (after - before) if name.endswith(".pdf")]

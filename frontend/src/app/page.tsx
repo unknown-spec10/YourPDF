@@ -52,7 +52,7 @@ export default function Home() {
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [isSearchOpen])
 
-  const handleSearchSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+  const handleSearchSubmit = (event: React.SubmitEvent<HTMLFormElement>) => {
     event.preventDefault()
     setIsSearchOpen(false)
     if (trimmedQuery.length === 0) {

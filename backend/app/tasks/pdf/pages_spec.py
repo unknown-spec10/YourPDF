@@ -171,6 +171,106 @@ def _parse_page_range_spec(
     return result
 
 
+def validate_page_range_syntax(
+    pages: str,
+    *,
+    allow_open_start: bool = False,
+) -> str:
+    """Validate page-range syntax without knowing the document's page count.
+
+    Enforces the exact same grammar rules as ``_parse_page_range_spec`` (and
+    ``frontend/src/lib/pageRanges.ts`` with ``total = null``) so workflow steps
+    reject malformed specs before files are saved or workers are spawned.
+    """
+    if not isinstance(pages, str):
+        raise InvalidRequest(
+            status_code=400,
+            detail="Invalid pages specification: must be a string like '1-3, 5' or 'all'.",
+        )
+    if len(pages) > MAX_PAGES_SPEC_CHARS:
+        raise InvalidRequest(
+            status_code=400,
+            detail="Invalid pages specification: "
+            f"input is too long (the limit is {MAX_PAGES_SPEC_CHARS} characters).",
+        )
+    s = pages.strip()
+    if not s:
+        raise InvalidRequest(
+            status_code=400,
+            detail="Invalid pages specification: no pages selected. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        )
+    if s.lower() == "all":
+        return s
+
+    has_part = False
+    for part in s.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        is_range = "-" in part and (allow_open_start or not part.startswith("-"))
+        if is_range:
+            if part.count("-") != 1:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}': could not parse range "
+                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
+                )
+            start_str, end_str = part.split("-", 1)
+            start_str = start_str.strip()
+            end_str = end_str.strip()
+            if not start_str and not end_str:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}': could not parse range "
+                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
+                )
+            try:
+                start = 1 if not start_str else _page_number(start_str)
+                end = None if not end_str else _page_number(end_str)
+            except ValueError:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}': could not parse range "
+                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
+                )
+            if start < 1 or (end is not None and end < 1):
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}': page numbers must be >= 1.",
+                )
+            if end is not None and start > end:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}': start page {start} exceeds "
+                    f"end page {end} in range '{part}'.",
+                )
+            has_part = True
+        else:
+            try:
+                p = _page_number(part)
+            except ValueError:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}': could not parse '{part}'. "
+                    "Expected formats like '1-3', '5', '3-' or 'all'.",
+                )
+            if p < 1:
+                raise InvalidRequest(
+                    status_code=400,
+                    detail=f"Invalid pages specification '{pages}': page numbers must be >= 1.",
+                )
+            has_part = True
+
+    if not has_part:
+        raise InvalidRequest(
+            status_code=400,
+            detail=f"Invalid pages specification '{pages}': no pages selected. "
+            "Expected formats like '1-3', '5', '3-' or 'all'.",
+        )
+    return s
+
+
 def parse_page_selection(pages: str, total_pages: int) -> list[int]:
     """Parse a 1-based page selection into zero-based indices.
 

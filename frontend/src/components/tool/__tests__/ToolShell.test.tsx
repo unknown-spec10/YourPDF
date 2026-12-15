@@ -27,6 +27,55 @@ vi.mock('@/lib/handoff', () => ({
   clearHandoff: mocks.clearHandoff,
 }))
 
+vi.mock('@/components/PdfPreviewModal', () => ({
+  default: ({
+    isOpen,
+    onClose,
+    pdfUrl,
+    fileName,
+  }: {
+    isOpen: boolean
+    onClose: () => void
+    pdfUrl: string
+    fileName?: string
+  }) => (
+    <div
+      data-testid="pdf-preview-modal"
+      data-open={String(isOpen)}
+      data-url={pdfUrl}
+      data-filename={fileName}
+    >
+      <button type="button" onClick={onClose}>
+        Close preview modal
+      </button>
+    </div>
+  ),
+}))
+
+vi.mock('@/components/compare/ResultCompare', () => ({
+  default: ({
+    beforeFile,
+    afterBlob,
+    beforeLabel,
+    afterLabel,
+  }: {
+    beforeFile: File
+    afterBlob: Blob
+    beforeLabel?: string
+    afterLabel?: string
+  }) => (
+    <div
+      data-testid="result-compare"
+      data-before-name={beforeFile.name}
+      data-after-size={String(afterBlob.size)}
+      data-before-label={beforeLabel}
+      data-after-label={afterLabel}
+    >
+      Compare before / after
+    </div>
+  ),
+}))
+
 vi.mock('fflate', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fflate')>()
   return {
@@ -545,6 +594,114 @@ describe('ToolShell batch post-run actions', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Continue all with/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+
+    await waitFor(() => expect(mocks.stashFiles).toHaveBeenCalledTimes(1))
+    const [targetRoute, stashedFiles] = mocks.stashFiles.mock.calls[0] as [string, File[]]
+    expect(targetRoute).toBe('/add-page-numbers')
+    expect(stashedFiles).toHaveLength(2)
+    expect(mocks.push).toHaveBeenCalledWith('/add-page-numbers')
+  })
+
+  it('guards chaining a downloaded row when another finished row remains undownloaded and navigates once both are downloaded', async () => {
+    let callIndex = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        callIndex += 1
+        return pdfResponse(`compressed_doc-${callIndex}.pdf`)
+      }),
+    )
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    renderShell()
+    dropFiles(makeFiles(2))
+    expect(await screen.findByText('doc-1.pdf')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+
+    // Download file A individually; file B remains undownloaded
+    fireEvent.click(screen.getByRole('link', { name: /Download compressed_doc-1\.pdf/i }))
+
+    // Chaining file A must still warn about 1 other undownloaded finished file
+    fireEvent.click(
+      screen.getByRole('button', { name: /Continue compressed_doc-1\.pdf with another tool/i }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+
+    expect(mocks.stashFile).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(
+        /1 other finished file has not been downloaded yet\. Leave this queue to open Sign PDF\?/i,
+      ),
+    ).toBeInTheDocument()
+
+    // Download file B too -> strip dismisses and chaining file A navigates immediately
+    fireEvent.click(screen.getByRole('link', { name: /Download compressed_doc-2\.pdf/i }))
+    expect(screen.queryByRole('button', { name: 'Continue anyway' })).toBeNull()
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Continue compressed_doc-1\.pdf with another tool/i }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledTimes(1))
+    expect(mocks.stashFile.mock.calls[0][0]).toBe('/sign')
+    expect(mocks.push).toHaveBeenCalledWith('/sign')
+
+    vi.restoreAllMocks()
+  })
+
+  it('guards Continue all with on a partial batch and only chains finished files after confirmation', async () => {
+    let callIndex = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        callIndex += 1
+        if (callIndex === 3) {
+          return {
+            ok: false,
+            status: 422,
+            headers: { get: () => 'application/json' },
+            json: async () => ({ detail: 'Could not compress this file.' }),
+            text: async () => JSON.stringify({ detail: 'Could not compress this file.' }),
+          }
+        }
+        return pdfResponse(`compressed_doc-${callIndex}.pdf`)
+      }),
+    )
+
+    renderShell()
+    dropFiles(makeFiles(3))
+    expect(await screen.findByText('doc-1.pdf')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Process 3 files' }))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+    expect(screen.getByText('Error')).toBeInTheDocument()
+
+    // Selecting Add Page Numbers from Continue all with opens inline confirmation strip
+    fireEvent.click(screen.getByRole('button', { name: /Continue all with/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+
+    expect(mocks.stashFiles).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(
+        /Only 2 finished files will continue to Add Page Numbers\. 1 failed file will be left behind\. Continue anyway\?/i,
+      ),
+    ).toBeInTheDocument()
+
+    // Clicking Stay keeps queue and object URLs intact
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
+    expect(screen.queryByRole('button', { name: 'Continue with 2 finished' })).toBeNull()
+    expect(screen.getByTestId('batch-queue').children).toHaveLength(3)
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+
+    // Confirming chains the 2 finished files
+    fireEvent.click(screen.getByRole('button', { name: /Continue all with/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with 2 finished' }))
 
     await waitFor(() => expect(mocks.stashFiles).toHaveBeenCalledTimes(1))
     const [targetRoute, stashedFiles] = mocks.stashFiles.mock.calls[0] as [string, File[]]
@@ -1975,5 +2132,261 @@ describe('ToolShell batch resilience guards', () => {
 
     await waitFor(() => expect(screen.getByText('Done')).toBeInTheDocument())
     expect(screen.getByText('Persistent error')).toBeInTheDocument()
+  })
+})
+
+describe('ToolShell built-in PDF preview and result compare', () => {
+  const sampleFile = new File([new Uint8Array(2048)], 'report.pdf', { type: 'application/pdf' })
+  const sampleBlob = new Blob([new Uint8Array(1024)], { type: 'application/pdf' })
+  const doneJob = {
+    ...baseJob,
+    isDone: true,
+    downloadUrl: 'blob:done-pdf',
+    resultBlob: sampleBlob,
+    fileName: 'processed_report.pdf',
+  }
+
+  it('opens and closes PdfPreviewModal via the built-in Preview PDF button', () => {
+    renderShell({
+      file: sampleFile,
+      job: doneJob,
+      enablePdfPreview: true,
+      previewFileName: 'numbered_report.pdf',
+    })
+
+    const modal = screen.getByTestId('pdf-preview-modal')
+    expect(modal).toHaveAttribute('data-open', 'false')
+    expect(modal).toHaveAttribute('data-url', 'blob:done-pdf')
+    expect(modal).toHaveAttribute('data-filename', 'numbered_report.pdf')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close preview modal' }))
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+  })
+
+  it('falls back to resolvedFileName (including edits) when previewFileName is omitted', () => {
+    renderShell({
+      file: sampleFile,
+      job: doneJob,
+      enablePdfPreview: true,
+    })
+
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute(
+      'data-filename',
+      'processed_report.pdf',
+    )
+
+    fireEvent.change(screen.getByLabelText('Output filename'), {
+      target: { value: 'custom-name' },
+    })
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute(
+      'data-filename',
+      'custom-name.pdf',
+    )
+  })
+
+  it('renders custom doneActions immediately before the built-in Preview PDF button', () => {
+    renderShell({
+      file: sampleFile,
+      job: doneJob,
+      enablePdfPreview: true,
+      doneActions: <button type="button">Continue in Compress PDF</button>,
+    })
+
+    const customButton = screen.getByRole('button', { name: 'Continue in Compress PDF' })
+    const previewButton = screen.getByRole('button', { name: 'Preview PDF' })
+    expect(
+      customButton.compareDocumentPosition(previewButton) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
+  it('gates preview button and modal on enablePdfPreview, isDone, downloadUrl, and !doneContent', () => {
+    const { rerender } = renderShell({
+      file: sampleFile,
+      job: doneJob,
+      enablePdfPreview: false,
+    })
+    expect(screen.queryByRole('button', { name: 'Preview PDF' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+
+    const baseProps = {
+      icon: <span />,
+      title: 'Compress PDF',
+      subtitle: 'Reduce size',
+      file: sampleFile,
+      onFileAccepted: vi.fn(),
+      onReset: vi.fn(),
+      onSubmit: vi.fn(),
+      submitLabel: 'Compress PDF',
+      busyMessage: 'Compressing...',
+      doneTitle: 'Done',
+      doneBody: 'Ready',
+      downloadLabel: 'Download PDF',
+      errorTitle: 'Failed',
+    }
+
+    // Open the modal, then toggle enablePdfPreview to false and back to true: must stay closed
+    rerender(<ToolShell {...baseProps} job={doneJob} enablePdfPreview />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+
+    rerender(<ToolShell {...baseProps} job={doneJob} enablePdfPreview={false} />)
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+
+    rerender(<ToolShell {...baseProps} job={doneJob} enablePdfPreview />)
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+
+    // Missing downloadUrl hides modal
+    rerender(
+      <ToolShell
+        {...baseProps}
+        job={{ ...doneJob, downloadUrl: null }}
+        enablePdfPreview
+      />,
+    )
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+
+    // Custom doneContent hides modal
+    rerender(
+      <ToolShell
+        {...baseProps}
+        job={doneJob}
+        doneContent={<div>Custom result</div>}
+        enablePdfPreview
+      />,
+    )
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+  })
+
+  it('closes an open preview modal on Start over and Adjust settings', () => {
+    const onReset = vi.fn()
+    // onAdjustSettings was removed (#208); Adjust settings now falls back to
+    // job.reset ?? onRetry, and the mock job has no reset, so onRetry fires.
+    const onRetryAdjust = vi.fn()
+    renderShell({
+      file: sampleFile,
+      job: doneJob,
+      onReset,
+      onRetry: onRetryAdjust,
+      enablePdfPreview: true,
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Adjust settings' }))
+    expect(onRetryAdjust).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    expect(onReset).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+  })
+
+  it('renders built-in ResultCompare when enableResultCompare is true and doneCompare is unset', () => {
+    renderShell({
+      file: sampleFile,
+      job: doneJob,
+      enableResultCompare: true,
+    })
+
+    const compare = screen.getByTestId('result-compare')
+    expect(compare).toHaveAttribute('data-before-name', 'report.pdf')
+    expect(compare).toHaveAttribute('data-after-size', '1024')
+    expect(compare).toHaveAttribute('data-before-label', 'Before • 2 KB')
+    expect(compare).toHaveAttribute('data-after-label', 'After • 1 KB')
+  })
+
+  it('respects explicit doneCompare over enableResultCompare and skips when file/blob missing', () => {
+    const { rerender } = renderShell({
+      file: sampleFile,
+      job: doneJob,
+      enableResultCompare: true,
+      doneCompare: <div data-testid="custom-compare">Custom</div>,
+    })
+
+    expect(screen.getByTestId('custom-compare')).toBeInTheDocument()
+    expect(screen.queryByTestId('result-compare')).not.toBeInTheDocument()
+
+    rerender(
+      <ToolShell
+        icon={<span />}
+        title="Compress PDF"
+        subtitle="Reduce size"
+        file={null}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        job={doneJob}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        busyMessage="Compressing..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+        enableResultCompare
+      />,
+    )
+    expect(screen.queryByTestId('result-compare')).not.toBeInTheDocument()
+  })
+})
+
+describe('ToolShell dropzone copy and inline batch limits', () => {
+  it('preserves custom dropzoneText and dropzoneHint on batch-enabled tools and surfaces batch limits in the footer', () => {
+    const prompt = 'Drop your image here (JPG, PNG, WEBP, HEIC, or AVIF)'
+    const hint =
+      'Balanced mode keeps visual quality while shrinking the file. Max compression is best for sharing.'
+
+    renderShell({
+      dropzoneText: prompt,
+      dropzoneHint: hint,
+    })
+
+    expect(screen.getByRole('heading', { level: 2, name: prompt })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: prompt })).toHaveAttribute('aria-label', prompt)
+    expect(screen.getByText('1 to 20 files · Maximum 30 MB per file')).toBeInTheDocument()
+    expect(screen.getByText(hint)).toBeInTheDocument()
+    expect(screen.queryByText(/Drop 2-20 files here for batch mode/i)).toBeNull()
+    expect(screen.queryByText(/One file keeps the single-file flow/i)).toBeNull()
+  })
+
+  it('uses the default PDF prompt while still showing dropzoneHint and batch limits when dropzoneText is omitted', () => {
+    const hint =
+      'Enter the current password to decrypt. If the PDF only restricts editing or printing, it opens without one.'
+
+    renderShell({
+      dropzoneText: undefined,
+      dropzoneHint: hint,
+    })
+
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Drop your PDF here' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Drop your PDF here' })).toHaveAttribute(
+      'aria-label',
+      'Drop your PDF here',
+    )
+    expect(screen.getByText('1 to 20 files · Maximum 30 MB per file')).toBeInTheDocument()
+    expect(screen.getByText(hint)).toBeInTheDocument()
+  })
+
+  it('keeps the per-request footer label on non-batch tools', () => {
+    renderShell({
+      supportsBatch: false,
+      batch: undefined,
+      dropzoneText: 'Drop your PDFs here',
+      dropzoneHint: 'Combine multiple PDFs in order.',
+    })
+
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Drop your PDFs here' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Maximum 30 MB per request')).toBeInTheDocument()
+    expect(screen.getByText('Combine multiple PDFs in order.')).toBeInTheDocument()
   })
 })

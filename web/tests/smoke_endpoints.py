@@ -38,6 +38,7 @@ PNG = "image/png"
 JPG = "image/jpeg"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 # --- capability probes ----------------------------------------------------------------
@@ -233,6 +234,22 @@ def make_heic_bytes() -> bytes:
     return buf.getvalue()
 
 
+def make_xlsx_bytes() -> bytes:
+    """In-memory XLSX fixture for the Excel-to-PDF smoke check."""
+    from io import BytesIO
+
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Smoke"
+    ws.append(["Item", "Value"])
+    ws.append(["Alpha", 42])
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 # protect/unlock are a dependent pair — the second consumes the first's output — so they run
 # outside the CASES table. Declared here so the coverage test can still see them.
 PAIRED_PATHS = ("/api/v1/protect", "/api/v1/unlock")
@@ -259,6 +276,7 @@ def build_cases(pdf: bytes) -> list[Case]:
         ("files", "a.pptx", load("sample.pptx"), PPTX),
         ("files", "b.pptx", load("sample2.pptx"), PPTX),
     ]
+    xlsx_file = [("file", "sample.xlsx", make_xlsx_bytes(), XLSX)]
     jpg_file = [("file", "sample.jpg", load("sample.jpg"), JPG)]
     png_file = [("file", "sample.png", load("sample.png"), PNG)]
     heic_file = [
@@ -406,6 +424,20 @@ def build_cases(pdf: bytes) -> list[Case]:
             requires=("weasyprint",),
         ),
         Case("pdf/pdf-to-docx", "/api/v1/pdf-to-docx", pdf_file, expect_type="wordprocessingml"),
+        Case(
+            "pdf/pdf-to-xlsx",
+            "/api/v1/pdf-to-xlsx",
+            pdf_file,
+            {"sheet_mode": "per_page"},
+            expect_type="spreadsheetml",
+        ),
+        Case(
+            "pdf/pdf-to-pptx",
+            "/api/v1/pdf-to-pptx",
+            pdf_file,
+            {"mode": "editable"},
+            expect_type="presentationml",
+        ),
         Case(
             "pdf/pdf-to-docx (clean scan)",
             "/api/v1/pdf-to-docx",
@@ -581,6 +613,13 @@ def build_cases(pdf: bytes) -> list[Case]:
             {"format": "png", "dpi": "100", "pages": "1"},
             expect_type="image/",
             requires=("soffice", "poppler"),
+        ),
+        Case(
+            "office/xlsx-to-pdf",
+            "/api/v1/office/xlsx-to-pdf",
+            xlsx_file,
+            expect_type=PDF,
+            requires=("soffice",),
         ),
         Case(
             "office/pptx-to-pdf",

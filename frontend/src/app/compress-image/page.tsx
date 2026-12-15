@@ -15,25 +15,72 @@ import {
   type CompressionPresetId,
 } from '@/lib/compressionPresets'
 import { formatBytes } from '@/lib/format'
-import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
-import { IMAGE_ACCEPT } from '@/lib/uploads'
+import { LIGHT_BATCH_CONCURRENCY, TARGET_KB_MAX, TARGET_KB_MIN } from '@/lib/limits'
+import { COMPRESS_IMAGE_ACCEPT } from '@/lib/uploads'
 
-type CompressImageArgs = { file: File; quality: number }
+type CompressImageMode = 'preset' | 'custom' | 'target'
 
-const compressImageSubmitter = ({ file, quality }: CompressImageArgs) =>
-  submitJob('/api/v1/image/compress', buildSingleFileFormData(file, { quality }))
+type CompressImageArgs = {
+  file: File
+  quality?: number
+  targetKb?: number
+}
+
+function buildCompressImageFormData({ file, quality, targetKb }: CompressImageArgs) {
+  return buildSingleFileFormData(
+    file,
+    targetKb !== undefined ? { target_kb: targetKb } : { quality: quality ?? 70 },
+  )
+}
+
+const compressImageSubmitter = (args: CompressImageArgs) =>
+  submitJob('/api/v1/image/compress', buildCompressImageFormData(args))
+
+const TARGET_PRESETS_KB = [100, 200, 500, 1024] as const
 
 export default function CompressImagePage() {
   const [file, setFile] = useState<File | null>(null)
+  const [mode, setMode] = useState<CompressImageMode>('preset')
   const [presetId, setPresetId] = useState<CompressionPresetId>(DEFAULT_COMPRESSION_PRESET)
+  const [customQuality, setCustomQuality] = useState(75)
+  const [targetKb, setTargetKb] = useState('100')
 
   const job = useFileJob<CompressImageArgs>(compressImageSubmitter)
   const preset = getCompressionPreset(presetId)
+  const isTarget = mode === 'target'
+  const isCustom = mode === 'custom'
+  const targetKbValue = Number(targetKb)
+  const targetValid =
+    /^[0-9]+$/.test(targetKb) && targetKbValue >= TARGET_KB_MIN && targetKbValue <= TARGET_KB_MAX
+
+  const alreadyOptimized = job.noticeCode === 'IMAGE_ALREADY_OPTIMIZED'
+  const targetNotReached = job.noticeCode === 'TARGET_NOT_REACHED'
+  const targetAlreadyMet = job.noticeCode === 'TARGET_ALREADY_MET'
+
+  const sizeDelta =
+    file && job.resultBlob
+      ? `${formatBytes(file.size)} \u2192 ${formatBytes(job.resultBlob.size)}`
+      : null
+
+  const fileMeta = isTarget
+    ? targetValid
+      ? `Target ≤ ${targetKbValue >= 1024 && targetKbValue % 1024 === 0 ? `${targetKbValue / 1024} MB` : `${targetKb} KB`}`
+      : 'Target size'
+    : isCustom
+      ? `Quality ${customQuality}%`
+      : `${preset.label} · ${preset.imageSubtitle}`
+
+  const buildRequestArgs = (forFile: File): CompressImageArgs => {
+    if (isTarget) return { file: forFile, targetKb: targetKbValue }
+    if (isCustom) return { file: forFile, quality: customQuality }
+    return { file: forFile, quality: preset.imageQuality }
+  }
 
   const handleSubmit = async () => {
     if (!file) return
+    if (isTarget && !targetValid) return
 
-    await job.submit({ file, quality: preset.imageQuality })
+    await job.submit(buildRequestArgs(file))
   }
 
   const handleReset = () => {
@@ -45,18 +92,18 @@ export default function CompressImagePage() {
     <ToolShell
       icon={<ImageIcon className="h-5 w-5" />}
       title="Compress Image"
-      subtitle="Reduce image file size for JPG, PNG, WEBP, HEIC, and AVIF while preserving quality."
-      accept={IMAGE_ACCEPT}
-      dropzoneText="Drop your image here (JPG, PNG, WEBP, HEIC, or AVIF)"
-      dropzoneHint="Balanced mode keeps visual quality while shrinking the file. Max compression is best for sharing."
-      replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif"
+      subtitle="Reduce image file size for JPG, PNG, WEBP, HEIC, AVIF, and GIF while preserving quality."
+      accept={COMPRESS_IMAGE_ACCEPT}
+      dropzoneText="Drop your image here (JPG, PNG, WEBP, HEIC, AVIF, or GIF)"
+      dropzoneHint="Pick a preset, dial in a custom quality from 1 to 100, or set a target file size in KB."
+      replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif,.gif"
       file={file}
       onFileAccepted={setFile}
+      fileMeta={fileMeta}
       supportsBatch
       batch={{
         endpoint: '/api/v1/image/compress',
-        buildFormData: (forFile) =>
-          buildSingleFileFormData(forFile, { quality: preset.imageQuality }),
+        buildFormData: (forFile) => buildCompressImageFormData(buildRequestArgs(forFile)),
         concurrency: LIGHT_BATCH_CONCURRENCY,
         operation: 'compressed',
       }}
@@ -64,10 +111,44 @@ export default function CompressImagePage() {
       onRetry={job.reset}
       job={job}
       onSubmit={handleSubmit}
-      submitLabel="Compress image"
-      busyMessage="Compressing image..."
-      doneTitle="Compression complete"
-      doneBody="Your compressed image is ready. Preview it below, then download."
+      submitLabel={isTarget ? 'Compress to target' : 'Compress image'}
+      submitDisabled={isTarget && !targetValid}
+      validationError={
+        isTarget && !targetValid
+          ? `Target size must be between ${TARGET_KB_MIN} and ${TARGET_KB_MAX} KB.`
+          : undefined
+      }
+      busyMessage={isTarget ? 'Compressing to target size...' : 'Compressing image...'}
+      doneTitle={
+        isTarget
+          ? targetNotReached
+            ? 'Best Effort Result'
+            : targetAlreadyMet
+              ? 'Already Under Target'
+              : 'Target Reached!'
+          : alreadyOptimized
+            ? 'Already Optimized'
+            : 'Compression complete'
+      }
+      doneBody={
+        <>
+          {isTarget
+            ? targetNotReached
+              ? `The image could not be reduced to ${targetKb} KB. The smallest result we could produce is below.`
+              : targetAlreadyMet
+                ? `This image is already at or below ${targetKb} KB, so the original file was returned.`
+                : `The compressed image meets your ${targetKb} KB target.`
+            : alreadyOptimized
+              ? 'Compression would have made this image larger, so the original file was returned.'
+              : 'Your compressed image is ready. Preview it below, then download.'}
+          {sizeDelta ? (
+            <span className="mt-2 block font-mono text-xs tabular-nums text-muted">
+              {sizeDelta}
+              {isTarget ? ` · target ${targetKb} KB` : ''}
+            </span>
+          ) : null}
+        </>
+      }
       downloadLabel="Download image"
       doneCompare={
         <ImageResultCompare
@@ -78,28 +159,121 @@ export default function CompressImagePage() {
       }
       errorTitle="Processing failed"
       settings={
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-3">
           <SegmentedControl
-            label="Compression level"
-            options={COMPRESSION_PRESETS.map((item) => ({
-              value: item.id,
-              label: item.label,
-              description: item.imageSubtitle,
-            }))}
-            value={presetId}
-            onChange={setPresetId}
-            groupClassName="grid grid-cols-3 lg:grid-cols-1 gap-2"
+            label="Compression mode"
+            options={[
+              { value: 'preset', label: 'Preset' },
+              { value: 'custom', label: 'Custom quality' },
+              { value: 'target', label: 'Target size' },
+            ]}
+            value={mode}
+            onChange={setMode}
+            groupClassName="grid grid-cols-3 gap-1.5"
             optionClassName={(selected) =>
-              `rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+              `py-2 px-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                 selected
-                  ? 'border-accent bg-accent/10 text-foreground'
+                  ? 'bg-accent/10 border-accent text-accent-text'
                   : 'border-border hover:border-accent/50'
               }`
             }
-            optionLabelClassName="block text-[13px] font-semibold"
-            descriptionClassName="block text-xs text-muted font-normal mt-0.5"
           />
-          <p className="text-xs text-muted leading-relaxed">{preset.imageDescription}</p>
+
+          {isTarget ? (
+            <div className="flex flex-col gap-2.5 rounded-xl bg-background border border-border p-3">
+              <label htmlFor="target-kb" className="text-[13px] font-semibold">
+                Target size (KB)
+              </label>
+              <input
+                id="target-kb"
+                type="number"
+                min={TARGET_KB_MIN}
+                max={TARGET_KB_MAX}
+                value={targetKb}
+                onChange={(event) => setTargetKb(event.target.value)}
+                className="w-full h-11 px-3.5 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm tabular-nums"
+              />
+              <div className="grid grid-cols-4 gap-2">
+                {TARGET_PRESETS_KB.map((kb) => (
+                  <button
+                    key={kb}
+                    type="button"
+                    onClick={() => setTargetKb(String(kb))}
+                    aria-pressed={targetKbValue === kb}
+                    className={`py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer tabular-nums ${
+                      targetKbValue === kb
+                        ? 'bg-accent/10 border-accent text-accent-text'
+                        : 'border-border hover:border-accent/50'
+                    }`}
+                  >
+                    {kb >= 1024 ? '1 MB' : `${kb} KB`}
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-muted leading-relaxed">
+                We search quality levels to produce the sharpest image at or below your target size.
+              </p>
+              {!targetValid && (
+                <p className="text-xs text-danger leading-relaxed">
+                  Target must be between {TARGET_KB_MIN} and {TARGET_KB_MAX} KB.
+                </p>
+              )}
+            </div>
+          ) : isCustom ? (
+            <div className="flex flex-col gap-2.5 rounded-xl bg-background border border-border p-3">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="custom-quality" className="text-[13px] font-semibold">
+                  Quality
+                </label>
+                <span className="font-mono text-xs font-semibold tabular-nums text-accent-text">
+                  {customQuality}%
+                </span>
+              </div>
+              <input
+                id="custom-quality"
+                type="range"
+                min={1}
+                max={100}
+                step={1}
+                value={customQuality}
+                onChange={(event) => setCustomQuality(Number(event.target.value))}
+                className="w-full accent-accent cursor-pointer"
+              />
+              <div className="flex items-center justify-between text-[11px] text-muted tabular-nums">
+                <span>1 · Smallest</span>
+                <span>50</span>
+                <span>100 · Highest</span>
+              </div>
+              <p className="text-xs text-muted leading-relaxed">
+                Higher values preserve more detail; lower values shrink the file further. PNG and
+                GIF images use palette optimization at lower quality levels.
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <SegmentedControl
+                label="Compression level"
+                options={COMPRESSION_PRESETS.map((item) => ({
+                  value: item.id,
+                  label: item.label,
+                  description: item.imageSubtitle,
+                }))}
+                value={presetId}
+                onChange={setPresetId}
+                groupClassName="grid grid-cols-3 lg:grid-cols-1 gap-2"
+                optionClassName={(selected) =>
+                  `rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                    selected
+                      ? 'border-accent bg-accent/10 text-foreground'
+                      : 'border-border hover:border-accent/50'
+                  }`
+                }
+                optionLabelClassName="block text-[13px] font-semibold"
+                descriptionClassName="block text-xs text-muted font-normal mt-0.5"
+              />
+              <p className="text-xs text-muted leading-relaxed">{preset.imageDescription}</p>
+            </div>
+          )}
         </div>
       }
       preview={{

@@ -27,16 +27,20 @@ from app.pdf_signatures import signature_headers_bytes, signature_headers_for
 from app.tasks import (
     MAX_SIGN_ASSETS,
     add_page_numbers_task,
+    apply_metadata_task,
     apply_redaction_task,
     compare_text_task,
     compare_visual_task,
     compress_pdf_task,
+    crop_pdf_task,
     detect_pii_task,
     docx_to_pdf_task,
     extract_pdf_images_task,
     extract_text_task,
+    flatten_pdf_task,
     html_to_pdf_task,
     images_to_pdf_task,
+    inspect_metadata_task,
     markdown_to_pdf_task,
     merge_pdfs_task,
     ocr_pdf_task,
@@ -44,12 +48,15 @@ from app.tasks import (
     pdf_to_docx_task,
     pdf_to_images_task,
     pdf_to_markdown_task,
+    pdf_to_pptx_task,
+    pdf_to_xlsx_task,
     preprocess_ocr_task,
     repair_pdf_task,
     resolve_watermark_color,
     rotate_pdf_task,
     sign_pdf_task,
     split_pdf_task,
+    validate_crop_bounds,
     validate_page_number_options,
     validate_sign_placements,
     validate_watermark_font,
@@ -59,11 +66,13 @@ from app.tasks import (
 from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
 from app.tasks.pdf.markdown.warnings import notice_for
+from app.tasks.pdf.metadata.spec import parse_metadata_request
 from app.tasks.pdf.ocr_languages import (
     list_ocr_languages_payload,
     validate_ocr_language,
     validate_ocr_mode,
     validate_ocr_output_format,
+    validate_ocr_preprocess_mode,
 )
 from app.tasks.pdf.redact.pii import parse_hex_color
 from app.tasks.pdf.redact.spec import parse_categories, parse_redactions
@@ -72,6 +81,7 @@ from app.tasks.pdf.workflow_spec import (
     validate_files_for_steps as validate_workflow_files,
     validate_steps as validate_workflow_steps,
 )
+from app.tasks.watermark_spec import WATERMARK_POSITIONS
 from app.uploads import save_multi_upload, save_upload_file, save_uploaded_image
 from app.validation import (
     validate_choice,
@@ -95,6 +105,28 @@ def _artifact_sig_headers(artifact: object) -> dict[str, str]:
     if isinstance(metadata, dict):
         return signature_headers_for(bool(metadata.get("signatures_invalidated")))
     return {}
+
+
+@router.post("/flatten")
+def flatten_pdf(
+    file: UploadFile = File(...),
+    flatten_forms: bool = Form(True),
+    flatten_annotations: bool = Form(True),
+):
+    if not flatten_forms and not flatten_annotations:
+        raise InvalidRequest("Select at least one option to flatten (form fields or annotations).")
+
+    validate_pdf_upload(file)
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = flatten_pdf_task(
+        relative_path,
+        flatten_forms=flatten_forms,
+        flatten_annotations=flatten_annotations,
+        original_filename=file.filename,
+    )
+    headers = signature_headers_for(result.signatures_invalidated)
+    return file_response(result.output, result.download_name, headers=headers)
 
 
 @router.post("/redact/detect-pii")
@@ -162,6 +194,62 @@ def redact_apply(
         redactions=parsed_redactions,
         strip_metadata=strip_metadata,
         fill_color=fill_color,
+        original_filename=file.filename,
+    )
+    headers = signature_headers_for(result.signatures_invalidated)
+    return file_response(result.output, result.download_name, headers=headers)
+
+
+@router.post("/metadata/inspect")
+def metadata_inspect(file: UploadFile = File(...)):
+    validate_pdf_upload(file)
+    relative_path = save_upload_file(file, ".pdf")
+    result = inspect_metadata_task(relative_path)
+    return JSONResponse(
+        content={
+            "num_pages": result.num_pages,
+            "pdf_version": result.pdf_version,
+            "title": result.title,
+            "author": result.author,
+            "subject": result.subject,
+            "keywords": result.keywords,
+            "creator": result.creator,
+            "producer": result.producer,
+            "creation_date": result.creation_date,
+            "mod_date": result.mod_date,
+            "custom": result.custom,
+            "has_xmp": result.has_xmp,
+            "javascript": result.javascript,
+            "embedded_files": result.embedded_files,
+            "thumbnails": result.thumbnails,
+            "has_signatures": result.has_signatures,
+        }
+    )
+
+
+@router.post("/metadata/apply")
+def metadata_apply(
+    file: UploadFile = File(...),
+    mode: str = Form("edit"),
+    standard_fields: str = Form("{}"),
+    custom_fields: str = Form("{}"),
+    clear_xmp: bool = Form(False),
+):
+    spec = parse_metadata_request(
+        mode=mode,
+        standard_fields=standard_fields,
+        custom_fields=custom_fields,
+        clear_xmp=clear_xmp,
+    )
+    validate_pdf_upload(file)
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = apply_metadata_task(
+        relative_path,
+        mode=spec.mode,
+        standard_fields=spec.standard_fields,
+        custom_fields=spec.custom_fields,
+        clear_xmp=spec.clear_xmp,
         original_filename=file.filename,
     )
     headers = signature_headers_for(result.signatures_invalidated)
@@ -747,6 +835,53 @@ def pdf_to_docx(
     return file_response(result.output, result.download_name, headers=headers)
 
 
+@router.post("/pdf-to-xlsx")
+def pdf_to_xlsx(
+    file: UploadFile = File(...),
+    sheet_mode: str = Form("per_page"),
+):
+    validate_pdf_upload(file)
+    resolved_mode = sheet_mode.strip().lower()
+    validate_choice(
+        resolved_mode,
+        {"per_page", "single_sheet"},
+        "Invalid sheet mode. Choose per_page or single_sheet.",
+    )
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = pdf_to_xlsx_task(
+        relative_path,
+        original_filename=file.filename,
+        sheet_mode=resolved_mode,
+    )
+    headers: dict[str, str] = {"X-Tables-Found": str(result.tables_found)}
+    if result.notice_code:
+        headers.update(notices.headers(result.notice_code))
+    return file_response(result.output, result.download_name, headers=headers)
+
+
+@router.post("/pdf-to-pptx")
+def pdf_to_pptx(
+    file: UploadFile = File(...),
+    mode: str = Form("editable"),
+):
+    validate_pdf_upload(file)
+    resolved_mode = mode.strip().lower()
+    validate_choice(
+        resolved_mode,
+        {"editable", "images"},
+        "Invalid conversion mode. Choose editable or images.",
+    )
+
+    relative_path = save_upload_file(file, ".pdf")
+    artifact = pdf_to_pptx_task(
+        relative_path,
+        original_filename=file.filename,
+        mode=resolved_mode,
+    )
+    return file_response(artifact)
+
+
 @router.post("/docx-to-pdf")
 def docx_to_pdf(file: UploadFile = File(...)):
     validate_file_size(file)
@@ -882,6 +1017,34 @@ def rotate_pdf(
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
+@router.post("/crop")
+def crop_pdf(
+    file: UploadFile = File(...),
+    x0: float = Form(...),
+    y0: float = Form(...),
+    x1: float = Form(...),
+    y1: float = Form(...),
+    pages: str = Form("all"),
+):
+    validate_pdf_upload(file)
+    fx0, fy0, fx1, fy1 = validate_crop_bounds(x0, y0, x1, y1)
+    if not pages or not pages.strip():
+        raise InvalidRequest("Page selection must not be empty.")
+
+    relative_path = save_upload_file(file, ".pdf")
+
+    artifact = crop_pdf_task(
+        relative_path,
+        fx0,
+        fy0,
+        fx1,
+        fy1,
+        pages=pages,
+        original_filename=file.filename,
+    )
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+
 @router.post("/organize")
 def organize_pdf(
     file: UploadFile | None = File(None),
@@ -927,19 +1090,6 @@ def organize_pdf(
     relative_path = save_upload_file(uploads[0], ".pdf")
     artifact = organize_pdf_task(relative_path, page_order, original_filename=uploads[0].filename)
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
-
-
-WATERMARK_POSITIONS = {
-    "top-left",
-    "top-center",
-    "top-right",
-    "middle-left",
-    "center",
-    "middle-right",
-    "bottom-left",
-    "bottom-center",
-    "bottom-right",
-}
 
 
 @router.post("/watermark")
@@ -1224,6 +1374,7 @@ def ocr_pdf(
     resolved_auto_rotate = parse_bool(auto_rotate, "auto_rotate", False)
     resolved_output_format = validate_ocr_output_format(output_format)
     preprocess_scans = parse_bool(preprocess, "preprocess", False)
+    validate_ocr_preprocess_mode(preprocess_scans, resolved_ocr_mode)
     validate_pdf_upload(file)
 
     ocr_kwargs: dict[str, object] = {}

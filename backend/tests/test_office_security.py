@@ -158,6 +158,27 @@ def test_valid_pptx_with_embedded_image_and_hyperlink_passes():
     validate_office_content(_make_upload(buf.getvalue(), "valid.pptx"), "pptx")
 
 
+_SAFE_INLINE_SVG = (
+    b'<?xml version="1.0" encoding="UTF-8"?>'
+    b'<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" '
+    b'"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">'
+    b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+    b'width="16" height="16">'
+    b'<defs><rect id="box" width="8" height="8" fill="#123456"/></defs>'
+    b'<use href="#box"/>'
+    b'<image xlink:href="data:image/png;base64,iVBORw0KGgo=" width="4" height="4"/>'
+    b"</svg>"
+)
+
+
+def test_valid_docx_and_pptx_with_safe_embedded_svg_pass():
+    docx_data = _patch_zip(_base_docx_bytes(), {"word/media/icon.svg": _SAFE_INLINE_SVG})
+    validate_office_content(_make_upload(docx_data, "safe-svg.docx"), "docx")
+
+    pptx_data = _patch_zip(_base_pptx_bytes(), {"ppt/media/icon.svg": _SAFE_INLINE_SVG})
+    validate_office_content(_make_upload(pptx_data, "safe-svg.pptx"), "pptx")
+
+
 # --- External non-hyperlink relationships are rejected ---------------------------------
 
 
@@ -363,6 +384,121 @@ def test_xxe_doctype_in_ooxml_rejected():
         validate_office_content(_make_upload(data, "xxe.docx"), "docx")
 
 
+# --- altChunk, aFChunk, embedded HTML/RTF, embedded SVG, and all-XML DTD checks --------
+
+
+@pytest.mark.parametrize(
+    ("rel_type", "target_mode_attr"),
+    [
+        (f"{R_NS}/aFChunk", ""),
+        (f"{R_NS}/aFChunk", ' TargetMode="External"'),
+        ("http://purl.oclc.org/ooxml/officeDocument/relationships/aFChunk", ""),
+        (
+            "http://purl.oclc.org/ooxml/officeDocument/relationships/aFChunk",
+            ' TargetMode="External"',
+        ),
+    ],
+)
+def test_docx_afchunk_relationship_rejected(rel_type, target_mode_attr):
+    data = _append_rel(
+        _base_docx_bytes(),
+        "word/_rels/document.xml.rels",
+        f'<Relationship Id="rId99" Type="{rel_type}" Target="chunk.bin"{target_mode_attr}/>',
+    )
+    with pytest.raises(InvalidRequest, match="external resource links"):
+        validate_office_content(_make_upload(data, "afchunk.docx"), "docx")
+
+
+@pytest.mark.parametrize("part", ["word/document.xml", "word/header1.xml"])
+def test_docx_altchunk_element_rejected(part):
+    data = _append_word_body(
+        _base_docx_bytes(),
+        f'<w:altChunk xmlns:r="{R_NS}" r:id="rId99"/>',
+        part=part,
+    )
+    with pytest.raises(InvalidRequest, match="external resource links"):
+        validate_office_content(_make_upload(data, "altchunk.docx"), "docx")
+
+
+@pytest.mark.parametrize("kind", ["docx", "pptx"])
+@pytest.mark.parametrize(
+    "part_name",
+    [
+        "word/chunk.html",
+        "word/chunk.htm",
+        "word/chunk.xhtml",
+        "word/chunk.mht",
+        "word/chunk.mhtml",
+        "word/chunk.rtf",
+        "media/PAYLOAD.HTML",
+        "./custom/note.RTF",
+    ],
+)
+def test_embedded_html_or_rtf_part_rejected(kind, part_name):
+    base = _base_docx_bytes() if kind == "docx" else _base_pptx_bytes()
+    payload = b"<html><body><img src='http://127.0.0.1/ssrf'/></body></html>"
+    data = _patch_zip(base, {part_name: payload})
+    with pytest.raises(InvalidRequest, match="external resource links"):
+        validate_office_content(_make_upload(data, f"embedded.{kind}"), kind)
+
+
+@pytest.mark.parametrize("kind", ["docx", "pptx"])
+@pytest.mark.parametrize(
+    "svg_bytes",
+    [
+        (
+            b'<svg xmlns="http://www.w3.org/2000/svg">'
+            b'<image href="file:///etc/passwd" width="10" height="10"/>'
+            b"</svg>"
+        ),
+        (
+            b'<svg xmlns="http://www.w3.org/2000/svg">'
+            b'<image href="http://127.0.0.1:8000/ssrf.png" width="10" height="10"/>'
+            b"</svg>"
+        ),
+        (
+            b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+            b'<image xlink:href="file:///etc/passwd" width="10" height="10"/>'
+            b"</svg>"
+        ),
+        (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<!DOCTYPE svg [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>'
+            b'<svg xmlns="http://www.w3.org/2000/svg"><text>&xxe;</text></svg>'
+        ),
+        b"<svg><unclosed>",
+    ],
+)
+def test_embedded_svg_external_href_or_dtd_rejected(kind, svg_bytes):
+    base = _base_docx_bytes() if kind == "docx" else _base_pptx_bytes()
+    svg_path = "word/media/evil.svg" if kind == "docx" else "ppt/media/evil.svg"
+    data = _patch_zip(base, {svg_path: svg_bytes})
+    with pytest.raises(InvalidRequest):
+        validate_office_content(_make_upload(data, f"evil-svg.{kind}"), kind)
+
+
+@pytest.mark.parametrize("kind", ["docx", "pptx"])
+@pytest.mark.parametrize(
+    "xml_part", ["[Content_Types].xml", "docProps/core.xml", "customXml/item1.xml"]
+)
+def test_non_document_xml_part_dtd_rejected(kind, xml_part):
+    base = _base_docx_bytes() if kind == "docx" else _base_pptx_bytes()
+    dtd_xml = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<!DOCTYPE root [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>'
+        b"<root>&xxe;</root>"
+    )
+    data = _patch_zip(base, {xml_part: dtd_xml})
+    with pytest.raises(InvalidRequest):
+        validate_office_content(_make_upload(data, f"dtd.{kind}"), kind)
+
+
+def test_non_document_xml_part_malformed_rejected():
+    data = _patch_zip(_base_docx_bytes(), {"customXml/item1.xml": b"<custom><unclosed>"})
+    with pytest.raises(InvalidRequest):
+        validate_office_content(_make_upload(data, "bad-custom.docx"), "docx")
+
+
 # --- All Office conversion endpoints reject external links with HTTP 400 ---------------
 
 
@@ -404,6 +540,111 @@ def test_office_conversion_endpoints_reject_external_links_before_libreoffice(
 
     assert response.status_code == 400
     assert "external resource links" in response.json()["detail"].lower()
+    mock_convert.assert_not_called()
+
+
+@pytest.mark.parametrize("endpoint", ["/api/v1/docx-to-pdf", "/api/v1/office/docx-to-images"])
+@pytest.mark.parametrize("vector", ["altchunk_elem", "afchunk_rel", "html_part", "rtf_part"])
+def test_docx_endpoints_reject_altchunk_html_and_rtf_before_libreoffice(client, endpoint, vector):
+    base = _base_docx_bytes()
+    if vector == "altchunk_elem":
+        payload = _append_word_body(base, f'<w:altChunk xmlns:r="{R_NS}" r:id="rId99"/>')
+    elif vector == "afchunk_rel":
+        payload = _append_rel(
+            base,
+            "word/_rels/document.xml.rels",
+            f'<Relationship Id="rId99" Type="{R_NS}/aFChunk" Target="chunk.bin"/>',
+        )
+    elif vector == "html_part":
+        payload = _patch_zip(base, {"word/chunk.html": b"<html><body>hi</body></html>"})
+    else:
+        payload = _patch_zip(base, {"word/chunk.rtf": b"{\\rtf1 hi}"})
+
+    with patch("app.tasks.libreoffice.convert_office_to_pdf") as mock_convert:
+        response = client.post(endpoint, files={"file": ("evil.docx", payload, DOCX_CT)})
+
+    assert response.status_code == 400
+    assert "external resource links" in response.json()["detail"].lower()
+    mock_convert.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "kind"),
+    [
+        ("/api/v1/docx-to-pdf", "docx"),
+        ("/api/v1/office/docx-to-images", "docx"),
+        ("/api/v1/office/pptx-to-pdf", "pptx"),
+        ("/api/v1/office/pptx-to-images", "pptx"),
+    ],
+)
+@pytest.mark.parametrize(
+    "vector",
+    ["svg_file_href", "svg_http_href", "svg_dtd", "custom_xml_dtd", "content_types_dtd"],
+)
+def test_office_endpoints_reject_embedded_svg_and_xml_dtd_before_libreoffice(
+    client, endpoint, kind, vector
+):
+    base = _base_docx_bytes() if kind == "docx" else _base_pptx_bytes()
+    svg_path = "word/media/evil.svg" if kind == "docx" else "ppt/media/evil.svg"
+    if vector == "svg_file_href":
+        payload = _patch_zip(
+            base,
+            {
+                svg_path: (
+                    b'<svg xmlns="http://www.w3.org/2000/svg">'
+                    b'<image href="file:///etc/passwd" width="10" height="10"/></svg>'
+                )
+            },
+        )
+    elif vector == "svg_http_href":
+        payload = _patch_zip(
+            base,
+            {
+                svg_path: (
+                    b'<svg xmlns="http://www.w3.org/2000/svg">'
+                    b'<image href="http://127.0.0.1:8000/ssrf.png" width="10" height="10"/></svg>'
+                )
+            },
+        )
+    elif vector == "svg_dtd":
+        payload = _patch_zip(
+            base,
+            {
+                svg_path: (
+                    b'<?xml version="1.0" encoding="UTF-8"?>'
+                    b'<!DOCTYPE svg [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>'
+                    b'<svg xmlns="http://www.w3.org/2000/svg"><text>&xxe;</text></svg>'
+                )
+            },
+        )
+    elif vector == "custom_xml_dtd":
+        payload = _patch_zip(
+            base,
+            {
+                "customXml/item1.xml": (
+                    b'<?xml version="1.0" encoding="UTF-8"?>'
+                    b'<!DOCTYPE custom [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>'
+                    b"<custom>&xxe;</custom>"
+                )
+            },
+        )
+    else:
+        payload = _patch_zip(
+            base,
+            {
+                "[Content_Types].xml": (
+                    b'<?xml version="1.0" encoding="UTF-8"?>'
+                    b'<!DOCTYPE Types [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>'
+                    b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'
+                )
+            },
+        )
+
+    ct = DOCX_CT if kind == "docx" else PPTX_CT
+    with patch("app.tasks.libreoffice.convert_office_to_pdf") as mock_convert:
+        response = client.post(endpoint, files={"file": (f"evil.{kind}", payload, ct)})
+
+    assert response.status_code == 400
     mock_convert.assert_not_called()
 
 

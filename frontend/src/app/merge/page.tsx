@@ -3,7 +3,7 @@
 import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Layers, Plus, ZoomIn, FileText, ArrowLeftRight, ListOrdered, ArrowUpDown, GripVertical } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
 import OrderedListToolbar, { compareFileNames } from '@/components/tool/OrderedListToolbar'
 import ReorderControls from '@/components/tool/ReorderControls'
@@ -17,7 +17,6 @@ import { outputFileName } from '@/lib/filenames'
 import { parsePageSpec } from '@/lib/pageRanges'
 import { formatBytes, formatPages } from '@/lib/format'
 import { MAX_MERGE_PLAN_BLOCKS, MAX_MERGE_PLAN_PAGES } from '@/lib/limits'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfPageCounts } from '@/components/pdf/usePdfDocument'
 import { PREVIEW_TILE_LIMIT, PreviewOverflowTile } from '@/components/tool/PreviewPane'
@@ -73,7 +72,6 @@ export default function MergePage() {
   const [mode, setMode] = useState<MergeMode>('simple')
   const [addBookmarks, setAddBookmarks] = useState(false)
   const [hasEditedPlan, setHasEditedPlan] = useState(false)
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [focusedBlockInputId, setFocusedBlockInputId] = useState<string | null>(null)
   const fileKeys = useMemo(() => fileEntries.map((entry) => entry.key), [fileEntries])
   // URLs follow the file list by key; the hook revokes a departed file's URL and everything
@@ -455,7 +453,8 @@ export default function MergePage() {
         doneTitle="Merge Completed!"
         doneBody="Your combined PDF file is ready. Click below to download."
         downloadLabel="Download PDF"
-        doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
+        enablePdfPreview
+        previewFileName={outputFileName('merged', files[0]?.name)}
         errorTitle="Merge Failed"
         workspace={
               <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,440px)_minmax(0,1fr)] gap-4 sm:gap-6 lg:items-start">
@@ -918,15 +917,6 @@ export default function MergePage() {
               </div>
         }
       />
-
-      {job.isDone && job.downloadUrl && (
-        <PdfPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={job.downloadUrl}
-          fileName={outputFileName('merged', files[0]?.name)}
-        />
-      )}
 
       {/* Click-to-zoom source page modal */}
       <ZoomDialog

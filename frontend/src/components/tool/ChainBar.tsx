@@ -41,6 +41,7 @@ const CATEGORY_COPY_LABEL: Record<InputCategory, string> = {
   image: 'image',
   docx: 'Word',
   pptx: 'PowerPoint',
+  xlsx: 'Excel',
 }
 
 interface ChainBarProps {

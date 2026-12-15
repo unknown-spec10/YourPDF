@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 
@@ -21,7 +21,7 @@ vi.mock('pdfjs-dist', () => ({
 }))
 
 import * as pdfjsModule from '@/lib/pdfjs'
-import { PdfPageCanvas } from '../PdfCanvasViewer'
+import PdfCanvasViewer, { PdfPageCanvas } from '../PdfCanvasViewer'
 
 function createMockDoc(): PDFDocumentProxy {
   return {
@@ -373,5 +373,474 @@ describe('PdfPageCanvas lazy TextLayer, HiDPI pixel caps, and memoization', () =
     expect((PdfPageCanvas as unknown as { $$typeof?: symbol }).$$typeof).toBe(
       Symbol.for('react.memo'),
     )
+  })
+
+  it('exposes registerScrollToPage to scroll the matching page into view and cleans up on unmount', async () => {
+    const mockDoc = {
+      numPages: 3,
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: () => ({ width: 500, height: 800, scale: 1 }),
+        render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+        getTextContent: () => Promise.resolve({ items: [] }),
+      }),
+    } as unknown as PDFDocumentProxy
+
+    vi.spyOn(pdfjsModule, 'loadPdfjs').mockResolvedValue({
+      getDocument: () => ({
+        promise: Promise.resolve(mockDoc),
+        destroy: vi.fn().mockResolvedValue(undefined),
+      }),
+    } as unknown as Awaited<ReturnType<typeof pdfjsModule.loadPdfjs>>)
+
+    const registered = { current: null as ((pageIndex: number) => boolean) | null }
+    const registerScrollToPage = vi.fn((fn: ((pageIndex: number) => boolean) | null) => {
+      registered.current = fn
+    })
+    const file = new File(['%PDF-1.4'], 'multi.pdf', { type: 'application/pdf' })
+    file.arrayBuffer = vi.fn().mockResolvedValue(new ArrayBuffer(8))
+
+    const { container, unmount } = render(
+      <PdfCanvasViewer
+        file={file}
+        mode="idle"
+        registerScrollToPage={registerScrollToPage}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-page-index="2"]')).not.toBeNull()
+    })
+
+    const page3 = container.querySelector('[data-page-index="2"]') as HTMLElement
+    const scrollIntoView = vi.fn()
+    page3.scrollIntoView = scrollIntoView
+
+    expect(registered.current).not.toBeNull()
+    expect(registered.current?.(2)).toBe(true)
+    expect(scrollIntoView).toHaveBeenCalledWith({
+      behavior: 'smooth',
+      block: 'start',
+      inline: 'nearest',
+    })
+    expect(registered.current?.(99)).toBe(false)
+    expect(registered.current?.(-1)).toBe(false)
+
+    unmount()
+    expect(registerScrollToPage).toHaveBeenLastCalledWith(null)
+  })
+})
+
+describe('PdfPageCanvas shared bidirectional visibility and offscreen eviction', () => {
+  const originalIO = globalThis.IntersectionObserver
+  const originalDpr = window.devicePixelRatio
+
+  interface MockObserverRecord {
+    callback: IntersectionObserverCallback
+    options?: IntersectionObserverInit
+    observed: Set<Element>
+    unobserve: ReturnType<typeof vi.fn<(target: Element) => void>>
+    disconnect: ReturnType<typeof vi.fn<() => void>>
+  }
+
+  let observerRecords: MockObserverRecord[] = []
+
+  function installControllableIO() {
+    observerRecords = []
+    class ControllableIntersectionObserver {
+      private record: MockObserverRecord
+
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        const record: MockObserverRecord = {
+          callback,
+          options,
+          observed: new Set(),
+          unobserve: vi.fn((target: Element) => {
+            record.observed.delete(target)
+          }),
+          disconnect: vi.fn(() => {
+            record.observed.clear()
+          }),
+        }
+        this.record = record
+        observerRecords.push(record)
+      }
+
+      observe(target: Element) {
+        this.record.observed.add(target)
+      }
+
+      unobserve(target: Element) {
+        this.record.unobserve(target)
+      }
+
+      disconnect() {
+        this.record.disconnect()
+      }
+
+      takeRecords() {
+        return []
+      }
+    }
+
+    globalThis.IntersectionObserver =
+      ControllableIntersectionObserver as unknown as typeof IntersectionObserver
+
+    const trigger = (updates: Array<[Element, boolean]>) => {
+      act(() => {
+        for (const record of observerRecords) {
+          const matching = updates
+            .filter(([target]) => record.observed.has(target))
+            .map(
+              ([target, isIntersecting]) =>
+                ({ target, isIntersecting }) as IntersectionObserverEntry,
+            )
+          if (matching.length > 0) {
+            record.callback(matching, {} as IntersectionObserver)
+          }
+        }
+      })
+    }
+
+    return { trigger }
+  }
+
+  beforeEach(() => {
+    pdfMocks.textLayerCtor.mockClear()
+    pdfMocks.textLayerRender.mockClear()
+    pdfMocks.textLayerCancel.mockClear()
+    Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true })
+  })
+
+  afterEach(() => {
+    globalThis.IntersectionObserver = originalIO
+    Object.defineProperty(window, 'devicePixelRatio', {
+      value: originalDpr,
+      configurable: true,
+    })
+    vi.restoreAllMocks()
+  })
+
+  it('evicts canvas backing store, cancels active work without logging cancellation errors, and clears textLayer when scrolled offscreen', async () => {
+    const { trigger } = installControllableIO()
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    let rejectRender!: (err: unknown) => void
+    const renderCancel = vi.fn(() => {
+      rejectRender({ name: 'RenderingCancelledException' })
+    })
+    const pageRender = vi.fn(
+      () =>
+        ({
+          promise: new Promise<void>((_resolve, reject) => {
+            rejectRender = reject
+          }),
+          cancel: renderCancel,
+        }) as unknown,
+    )
+    const getTextContent = vi.fn().mockResolvedValue({ items: [{ str: 'Secret' }] })
+    const doc = {
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 595 * scale,
+          height: 842 * scale,
+          scale,
+        }),
+        render: pageRender,
+        getTextContent,
+      }),
+    } as unknown as PDFDocumentProxy
+
+    const { container } = render(
+      <PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="select-text" />,
+    )
+
+    const root = container.querySelector('[data-page-index="0"]') as HTMLElement
+    const canvas = container.querySelector('canvas') as HTMLCanvasElement
+    const textLayer = container.querySelector('.textLayer') as HTMLDivElement
+
+    // Initially offscreen: canvas backing store is 0x0 and no PDF.js calls made
+    expect(canvas.width).toBe(0)
+    expect(canvas.height).toBe(0)
+    expect(doc.getPage).not.toHaveBeenCalled()
+
+    // Scroll into view
+    trigger([[root, true]])
+    await waitFor(() => expect(pageRender).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(pdfMocks.textLayerRender).toHaveBeenCalledTimes(1))
+    expect(canvas.width).toBeGreaterThan(0)
+    expect(canvas.height).toBeGreaterThan(0)
+
+    textLayer.appendChild(document.createElement('span'))
+    expect(textLayer.childNodes.length).toBe(1)
+
+    // Scroll offscreen while render task is still active
+    trigger([[root, false]])
+
+    await waitFor(() => expect(renderCancel).toHaveBeenCalledTimes(1))
+    expect(pdfMocks.textLayerCancel).toHaveBeenCalledTimes(1)
+    expect(canvas.width).toBe(0)
+    expect(canvas.height).toBe(0)
+    expect(textLayer.childNodes.length).toBe(0)
+
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(errorSpy).not.toHaveBeenCalled()
+  })
+
+  it('cancels cleanly when scrolling offscreen before doc.getPage resolves', async () => {
+    const { trigger } = installControllableIO()
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const pageRender = vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() }))
+
+    let resolveGetPage!: (page: unknown) => void
+    const doc = {
+      getPage: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveGetPage = resolve
+          }),
+      ),
+    } as unknown as PDFDocumentProxy
+
+    const { container } = render(<PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="idle" />)
+    const root = container.querySelector('[data-page-index="0"]') as HTMLElement
+    const canvas = container.querySelector('canvas') as HTMLCanvasElement
+
+    trigger([[root, true]])
+    await waitFor(() => expect(doc.getPage).toHaveBeenCalledTimes(1))
+
+    // Scroll offscreen before getPage resolves
+    trigger([[root, false]])
+
+    resolveGetPage({
+      getViewport: ({ scale }: { scale: number }) => ({
+        width: 500 * scale,
+        height: 700 * scale,
+        scale,
+      }),
+      render: pageRender,
+      getTextContent: vi.fn().mockResolvedValue({ items: [] }),
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(pageRender).not.toHaveBeenCalled()
+    expect(canvas.width).toBe(0)
+    expect(canvas.height).toBe(0)
+    expect(errorSpy).not.toHaveBeenCalled()
+  })
+
+  it('invokes doc.getPage, page.render, and getTextContent only for intersecting pages on scale or mode change', async () => {
+    const { trigger } = installControllableIO()
+    const pageRender = vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() }))
+    const getTextContent = vi.fn().mockResolvedValue({ items: [{ str: 'Line' }] })
+    const doc = {
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 595 * scale,
+          height: 842 * scale,
+          scale,
+        }),
+        render: pageRender,
+        getTextContent,
+      }),
+    } as unknown as PDFDocumentProxy
+
+    const { container, rerender } = render(
+      <>
+        <PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="idle" />
+        <PdfPageCanvas doc={doc} pageIndex={1} scale={1} mode="idle" />
+      </>,
+    )
+
+    const root0 = container.querySelector('[data-page-index="0"]') as HTMLElement
+    const root1 = container.querySelector('[data-page-index="1"]') as HTMLElement
+
+    // Both pages become visible initially
+    trigger([
+      [root0, true],
+      [root1, true],
+    ])
+    await waitFor(() => expect(pageRender).toHaveBeenCalledTimes(2))
+
+    // Page 1 scrolls offscreen; only page 0 remains visible
+    trigger([[root1, false]])
+    const canvas1 = root1.querySelector('canvas') as HTMLCanvasElement
+    expect(canvas1.width).toBe(0)
+    expect(canvas1.height).toBe(0)
+
+    ;(doc.getPage as ReturnType<typeof vi.fn>).mockClear()
+    pageRender.mockClear()
+    getTextContent.mockClear()
+
+    // Switch to select-text and zoom to 1.5x
+    rerender(
+      <>
+        <PdfPageCanvas doc={doc} pageIndex={0} scale={1.5} mode="select-text" />
+        <PdfPageCanvas doc={doc} pageIndex={1} scale={1.5} mode="select-text" />
+      </>,
+    )
+
+    await waitFor(() => expect(pageRender).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(getTextContent).toHaveBeenCalledTimes(1))
+    expect(doc.getPage).toHaveBeenCalledTimes(2)
+    expect(doc.getPage).toHaveBeenNthCalledWith(1, 1)
+    expect(doc.getPage).toHaveBeenNthCalledWith(2, 1)
+  })
+
+  it('re-renders canvas and TextLayer on re-entry while preserving scaled container dimensions across offscreen zoom', async () => {
+    const { trigger } = installControllableIO()
+    const pageRender = vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() }))
+    const getTextContent = vi.fn().mockResolvedValue({ items: [{ str: 'Hello' }] })
+    const doc = {
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 612 * scale,
+          height: 792 * scale,
+          scale,
+        }),
+        render: pageRender,
+        getTextContent,
+      }),
+    } as unknown as PDFDocumentProxy
+
+    const { container, rerender } = render(
+      <PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="select-text" />,
+    )
+
+    const root = container.querySelector('[data-page-index="0"]') as HTMLElement
+    const canvas = root.querySelector('canvas') as HTMLCanvasElement
+
+    // Intersect and learn actual US Letter baseSize (612 x 792)
+    trigger([[root, true]])
+    await waitFor(() => expect(pageRender).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(pdfMocks.textLayerRender).toHaveBeenCalledTimes(1))
+    expect(root.style.width).toBe('612px')
+    expect(root.style.aspectRatio).toBe('612 / 792')
+
+    // Scroll offscreen
+    trigger([[root, false]])
+    expect(canvas.width).toBe(0)
+    expect(canvas.height).toBe(0)
+
+    // Zoom to 1.5x while offscreen: container dimensions must scale immediately without rendering
+    rerender(<PdfPageCanvas doc={doc} pageIndex={0} scale={1.5} mode="select-text" />)
+    expect(root.style.width).toBe(`${612 * 1.5}px`)
+    expect(root.style.aspectRatio).toBe(`${612 * 1.5} / ${792 * 1.5}`)
+    expect(pageRender).toHaveBeenCalledTimes(1)
+
+    // Scroll back into view: re-renders canvas and TextLayer at 1.5x
+    trigger([[root, true]])
+    await waitFor(() => expect(pageRender).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(pdfMocks.textLayerRender).toHaveBeenCalledTimes(2))
+    expect(canvas.width).toBeGreaterThan(0)
+    expect(canvas.height).toBeGreaterThan(0)
+    expect(root.style.width).toBe(`${612 * 1.5}px`)
+  })
+
+  it('shares a single IntersectionObserver across multiple pages and disconnects only after all unmount', () => {
+    installControllableIO()
+    const doc = createMockDoc()
+
+    const { rerender, unmount } = render(
+      <>
+        <PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="idle" />
+        <PdfPageCanvas doc={doc} pageIndex={1} scale={1} mode="idle" />
+        <PdfPageCanvas doc={doc} pageIndex={2} scale={1} mode="idle" />
+      </>,
+    )
+
+    expect(observerRecords).toHaveLength(1)
+    expect(observerRecords[0].options).toEqual({ rootMargin: '800px 0px 800px 0px' })
+    expect(observerRecords[0].observed.size).toBe(3)
+    expect(observerRecords[0].disconnect).not.toHaveBeenCalled()
+
+    // Unmount one page: observer stays connected with 2 remaining targets
+    rerender(
+      <>
+        <PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="idle" />
+        <PdfPageCanvas doc={doc} pageIndex={1} scale={1} mode="idle" />
+      </>,
+    )
+    expect(observerRecords[0].unobserve).toHaveBeenCalledTimes(1)
+    expect(observerRecords[0].observed.size).toBe(2)
+    expect(observerRecords[0].disconnect).not.toHaveBeenCalled()
+
+    // Unmount remaining pages: observer disconnects
+    unmount()
+    expect(observerRecords[0].unobserve).toHaveBeenCalledTimes(3)
+    expect(observerRecords[0].disconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it('50-page harness: bounds zoom work and retained canvas bytes to the 4 visible pages in select-text mode', async () => {
+    const { trigger } = installControllableIO()
+    const totalPages = 50
+    const visiblePages = 4
+
+    const pageRender = vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() }))
+    const getTextContent = vi.fn().mockResolvedValue({ items: [{ str: 'Sample' }] })
+    const doc = {
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 595 * scale,
+          height: 842 * scale,
+          scale,
+        }),
+        render: pageRender,
+        getTextContent,
+      }),
+    } as unknown as PDFDocumentProxy
+
+    const renderPages = (scale: number) => (
+      <>
+        {Array.from({ length: totalPages }, (_, index) => (
+          <PdfPageCanvas
+            key={index}
+            doc={doc}
+            pageIndex={index}
+            scale={scale}
+            mode="select-text"
+          />
+        ))}
+      </>
+    )
+
+    const { container, rerender } = render(renderPages(1))
+    const roots = Array.from(container.querySelectorAll('[data-page-index]')) as HTMLElement[]
+    expect(roots).toHaveLength(totalPages)
+
+    // 1. Intersect all 50 pages (simulates user scrolling through the entire 50-page document)
+    trigger(roots.map((root) => [root, true]))
+    await waitFor(() => expect(pageRender).toHaveBeenCalledTimes(totalPages))
+    await waitFor(() => expect(getTextContent).toHaveBeenCalledTimes(totalPages))
+
+    // 2. Leave only 4 pages visible (indices 0..3) and move the other 46 offscreen
+    trigger(roots.slice(visiblePages).map((root) => [root, false]))
+
+    // 3. Reset call counters and change scale in select-text mode
+    ;(doc.getPage as ReturnType<typeof vi.fn>).mockClear()
+    pageRender.mockClear()
+    getTextContent.mockClear()
+
+    rerender(renderPages(1.5))
+    await waitFor(() => expect(pageRender).toHaveBeenCalledTimes(visiblePages))
+    await waitFor(() => expect(getTextContent).toHaveBeenCalledTimes(visiblePages))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    const canvases = Array.from(container.querySelectorAll('canvas')) as HTMLCanvasElement[]
+    const totalCanvasBytes = canvases.reduce(
+      (sum, canvas) => sum + canvas.width * canvas.height * 4,
+      0,
+    )
+    const offscreenCanvasBytes = canvases
+      .slice(visiblePages)
+      .reduce((sum, canvas) => sum + canvas.width * canvas.height * 4, 0)
+    const singleVisibleCanvasBytes = canvases[0].width * canvases[0].height * 4
+
+    expect(observerRecords).toHaveLength(1)
+    expect(doc.getPage).toHaveBeenCalledTimes(visiblePages * 2)
+    expect(pageRender).toHaveBeenCalledTimes(visiblePages)
+    expect(getTextContent).toHaveBeenCalledTimes(visiblePages)
+    expect(offscreenCanvasBytes).toBe(0)
+    expect(singleVisibleCanvasBytes).toBeGreaterThan(0)
+    expect(totalCanvasBytes).toBe(singleVisibleCanvasBytes * visiblePages)
   })
 })

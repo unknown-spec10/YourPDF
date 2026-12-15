@@ -105,6 +105,60 @@ def _docx_text(data: bytes) -> str:
     return "\n".join(p.text for p in Document(io.BytesIO(data)).paragraphs)
 
 
+def _make_docx_bytes(text: str | None = "OCR output") -> bytes:
+    from docx import Document
+
+    buf = io.BytesIO()
+    document = Document()
+    if text:
+        document.add_paragraph(text)
+    document.save(buf)
+    return buf.getvalue()
+
+
+def _install_fake_convert_worker(
+    monkeypatch,
+    *,
+    docx_text: str | None = "OCR output",
+    seen: dict | None = None,
+):
+    """Stub only the ``convert`` worker action so OCR/preprocess orchestration tests stay fast."""
+    import tempfile
+    from pathlib import Path
+
+    from app.tasks.pdf import text as text_tasks
+    from app.workers import pdf_docx_worker
+    from app.workers.runner import WorkerRun
+
+    def fake_worker(module, request, **kwargs):
+        assert module == "app.workers.pdf_docx_worker"
+        action = request.get("action")
+        if action == "layout":
+            layout = pdf_docx_worker.classify_pdf_text_layout(
+                str(request["input_path"]),
+                validate_images=bool(request.get("validate_images", False)),
+            )
+            return WorkerRun(payload={"version": 1, "ok": True, "layout": layout})
+        if action == "validate_images":
+            pdf_docx_worker._open_and_validate_images(str(request["input_path"]))
+            return WorkerRun(payload={"version": 1, "ok": True, "validated": True})
+        if action == "convert":
+            if seen is not None:
+                seen["converter_ocr"] = request.get("converter_ocr")
+                seen["convert_input_path"] = request.get("input_path")
+            work_dir = Path(tempfile.mkdtemp(prefix="test_docx_worker_"))
+            out_path = work_dir / "output.docx"
+            out_path.write_bytes(_make_docx_bytes(docx_text))
+            return WorkerRun(
+                payload={"version": 1, "ok": True, "artifacts": {"docx": "output.docx"}},
+                file_paths={"docx": out_path},
+                work_dir=work_dir,
+            )
+        raise AssertionError(f"Unexpected worker action: {action!r}")
+
+    monkeypatch.setattr(text_tasks, "run_json_worker", fake_worker)
+
+
 def _post(client, pdf_bytes: bytes, name: str = "doc.pdf", data=None):
     return client.post(
         "/api/pdf-to-docx",
@@ -233,31 +287,19 @@ def test_preprocess_passes_lossless_flag_to_ocr(tmp_path, monkeypatch):
         seen["ocr_mode"] = ocr_mode
         Path(output_path).write_bytes(_make_digital_pdf("OCR output"))
 
-    class FakeConverter:
-        def __init__(self, source):
-            self.source = source
-
-        def convert(self, output_path, **kwargs):
-            from docx import Document
-
-            document = Document()
-            document.add_paragraph("OCR output")
-            document.save(output_path)
-
-        def close(self):
-            pass
-
     monkeypatch.setattr(enhance_task, "enhance_scan_task", fake_enhance)
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
-    monkeypatch.setattr(text_tasks, "Converter", FakeConverter)
+    _install_fake_convert_worker(monkeypatch, docx_text="OCR output")
 
     result = text_tasks.pdf_to_docx_task(str(scan_path), preprocess=True)
-
-    assert result.cleanup_applied is True
-    assert result.pages_processed == 1
-    assert seen["lossless"] is True
-    assert seen["language"] == "eng"
-    assert seen["ocr_mode"] == "skip"
+    try:
+        assert result.cleanup_applied is True
+        assert result.pages_processed == 1
+        assert seen["lossless"] is True
+        assert seen["language"] == "eng"
+        assert seen["ocr_mode"] == "skip"
+    finally:
+        result.cleanup()
 
 
 def test_cleanup_limit_falls_back_to_original(tmp_path, monkeypatch):
@@ -280,30 +322,18 @@ def test_cleanup_limit_falls_back_to_original(tmp_path, monkeypatch):
         seen["ocr_mode"] = ocr_mode
         Path(output_path).write_bytes(_make_digital_pdf("OCR output"))
 
-    class FakeConverter:
-        def __init__(self, source):
-            self.source = source
-
-        def convert(self, output_path, **kwargs):
-            from docx import Document
-
-            document = Document()
-            document.add_paragraph("OCR output")
-            document.save(output_path)
-
-        def close(self):
-            pass
-
     monkeypatch.setattr(enhance_task, "enhance_scan_task", fake_enhance)
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
-    monkeypatch.setattr(text_tasks, "Converter", FakeConverter)
+    _install_fake_convert_worker(monkeypatch, docx_text="OCR output")
 
     result = text_tasks.pdf_to_docx_task(str(scan_path))
-
-    assert result.cleanup_skipped is True
-    assert result.cleanup_applied is False
-    assert Path(seen["input"]).resolve() == scan_path.resolve()
-    assert seen["lossless"] is False
+    try:
+        assert result.cleanup_skipped is True
+        assert result.cleanup_applied is False
+        assert Path(seen["input"]).resolve() == scan_path.resolve()
+        assert seen["lossless"] is False
+    finally:
+        result.cleanup()
 
 
 def test_cleanup_skipped_emits_notice(client, monkeypatch):
@@ -413,7 +443,7 @@ def test_mixed_pdf_auto_mode_runs_skip_ocr_with_language(client, monkeypatch):
     """In auto mode, mixed PDFs run _run_ocrmypdf with ocr_mode=skip and requested language."""
     from pathlib import Path
 
-    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
+    from app.tasks.pdf import ocr as ocr_tasks
 
     seen = {}
 
@@ -423,23 +453,8 @@ def test_mixed_pdf_auto_mode_runs_skip_ocr_with_language(client, monkeypatch):
         seen["ocr_mode"] = ocr_mode
         Path(output_path).write_bytes(_make_digital_pdf("Digital and OCR text"))
 
-    class FakeConverter:
-        def __init__(self, source):
-            self.source = source
-
-        def convert(self, output_path, **kwargs):
-            from docx import Document
-
-            seen["converter_ocr"] = kwargs.get("ocr")
-            document = Document()
-            document.add_paragraph("Digital and OCR text")
-            document.save(output_path)
-
-        def close(self):
-            pass
-
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
-    monkeypatch.setattr(text_tasks, "Converter", FakeConverter)
+    _install_fake_convert_worker(monkeypatch, docx_text="Digital and OCR text", seen=seen)
 
     response = _post(
         client,
@@ -460,7 +475,7 @@ def test_always_mode_forces_ocr_on_digital_pdf(client, monkeypatch):
     """In always mode, OCR runs with ocr_mode=force even on a digital PDF."""
     from pathlib import Path
 
-    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
+    from app.tasks.pdf import ocr as ocr_tasks
 
     seen = {}
 
@@ -469,23 +484,8 @@ def test_always_mode_forces_ocr_on_digital_pdf(client, monkeypatch):
         seen["ocr_mode"] = ocr_mode
         Path(output_path).write_bytes(_make_digital_pdf("Forced OCR output"))
 
-    class FakeConverter:
-        def __init__(self, source):
-            self.source = source
-
-        def convert(self, output_path, **kwargs):
-            from docx import Document
-
-            seen["converter_ocr"] = kwargs.get("ocr")
-            document = Document()
-            document.add_paragraph("Forced OCR output")
-            document.save(output_path)
-
-        def close(self):
-            pass
-
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
-    monkeypatch.setattr(text_tasks, "Converter", FakeConverter)
+    _install_fake_convert_worker(monkeypatch, docx_text="Forced OCR output", seen=seen)
 
     response = _post(
         client,
@@ -506,7 +506,7 @@ def test_mixed_auto_with_preprocess_runs_cleanup_then_ocr(client, monkeypatch):
     from pathlib import Path
 
     import app.tasks.pdf.enhance_scan.task as enhance_task
-    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
+    from app.tasks.pdf import ocr as ocr_tasks
     from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
 
     seen = {}
@@ -527,23 +527,9 @@ def test_mixed_auto_with_preprocess_runs_cleanup_then_ocr(client, monkeypatch):
         seen["ocr_mode"] = ocr_mode
         Path(output_path).write_bytes(_make_digital_pdf("Digital and OCR text"))
 
-    class FakeConverter:
-        def __init__(self, source):
-            self.source = source
-
-        def convert(self, output_path, **kwargs):
-            from docx import Document
-
-            document = Document()
-            document.add_paragraph("Digital and OCR text")
-            document.save(output_path)
-
-        def close(self):
-            pass
-
     monkeypatch.setattr(enhance_task, "enhance_scan_task", fake_enhance)
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
-    monkeypatch.setattr(text_tasks, "Converter", FakeConverter)
+    _install_fake_convert_worker(monkeypatch, docx_text="Digital and OCR text")
 
     response = _post(
         client,
@@ -565,7 +551,7 @@ def test_always_with_preprocess_on_digital_pdf_runs_cleanup_then_forced_ocr(clie
     from pathlib import Path
 
     import app.tasks.pdf.enhance_scan.task as enhance_task
-    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
+    from app.tasks.pdf import ocr as ocr_tasks
     from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
 
     seen = {}
@@ -586,23 +572,9 @@ def test_always_with_preprocess_on_digital_pdf_runs_cleanup_then_forced_ocr(clie
         seen["ocr_mode"] = ocr_mode
         Path(output_path).write_bytes(_make_digital_pdf("Forced OCR output"))
 
-    class FakeConverter:
-        def __init__(self, source):
-            self.source = source
-
-        def convert(self, output_path, **kwargs):
-            from docx import Document
-
-            document = Document()
-            document.add_paragraph("Forced OCR output")
-            document.save(output_path)
-
-        def close(self):
-            pass
-
     monkeypatch.setattr(enhance_task, "enhance_scan_task", fake_enhance)
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
-    monkeypatch.setattr(text_tasks, "Converter", FakeConverter)
+    _install_fake_convert_worker(monkeypatch, docx_text="Forced OCR output")
 
     response = _post(
         client,
@@ -639,25 +611,13 @@ def test_always_mode_422_detail_says_ocr_ran(client, monkeypatch):
     """Forced OCR that yields no text gets the mode-aware 422 detail, not the scan advice."""
     from pathlib import Path
 
-    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
+    from app.tasks.pdf import ocr as ocr_tasks
 
     def fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
         Path(output_path).write_bytes(_make_digital_pdf("anything"))
 
-    class EmptyConverter:
-        def __init__(self, source):
-            self.source = source
-
-        def convert(self, output_path, **kwargs):
-            from docx import Document
-
-            Document().save(output_path)
-
-        def close(self):
-            pass
-
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
-    monkeypatch.setattr(text_tasks, "Converter", EmptyConverter)
+    _install_fake_convert_worker(monkeypatch, docx_text=None)
 
     response = _post(
         client,
@@ -732,23 +692,9 @@ def test_always_mode_skips_pdf_text_layout(tmp_path, monkeypatch):
         assert ocr_mode == "force"
         Path(output_path).write_bytes(_make_digital_pdf("Forced OCR output"))
 
-    class FakeConverter:
-        def __init__(self, src):
-            self.src = src
-
-        def convert(self, output_path, **kwargs):
-            from docx import Document
-
-            doc = Document()
-            doc.add_paragraph("Forced OCR output")
-            doc.save(output_path)
-
-        def close(self):
-            pass
-
     monkeypatch.setattr(text_tasks, "_pdf_text_layout", fail_layout)
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
-    monkeypatch.setattr(text_tasks, "Converter", FakeConverter)
+    _install_fake_convert_worker(monkeypatch, docx_text="Forced OCR output")
 
     result = text_tasks.pdf_to_docx_task(
         str(source),
@@ -765,7 +711,7 @@ def test_always_mode_skips_pdf_text_layout(tmp_path, monkeypatch):
 def test_pdf_text_layout_exits_early_on_mixed_pdf(tmp_path, monkeypatch):
     import pymupdf
 
-    from app.tasks.pdf import text as text_tasks
+    from app.workers import pdf_docx_worker
 
     pdf_path = tmp_path / "mixed_many.pdf"
     doc = pymupdf.open()
@@ -781,16 +727,16 @@ def test_pdf_text_layout_exits_early_on_mixed_pdf(tmp_path, monkeypatch):
     finally:
         doc.close()
 
-    real_flags = text_tasks._page_text_flags
+    real_flags = pdf_docx_worker.page_text_flags
     inspected: list[int] = []
 
     def tracking_flags(page):
         inspected.append(page.number)
         return real_flags(page)
 
-    monkeypatch.setattr(text_tasks, "_page_text_flags", tracking_flags)
+    monkeypatch.setattr(pdf_docx_worker, "page_text_flags", tracking_flags)
 
-    assert text_tasks._pdf_text_layout(str(pdf_path)) == "mixed"
+    assert pdf_docx_worker.classify_pdf_text_layout(str(pdf_path)) == "mixed"
     assert inspected == [0, 1]
 
 
@@ -820,3 +766,168 @@ def test_pdf_text_layout_preserves_all_classifications(tmp_path):
     finally:
         doc.close()
     assert text_tasks._pdf_text_layout(str(ocr_path)) == "ocr"
+
+
+def _make_pdf_with_embedded_image(width: int, height: int) -> bytes:
+    """Create a 1-page PDF with text and an embedded PNG XObject of the given dimensions."""
+    import pymupdf
+    from PIL import Image
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (width, height), color=(240, 240, 240)).save(img_buf, format="PNG")
+    img_bytes = img_buf.getvalue()
+
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), "YourPDF boundary verification marker", fontsize=12)
+        page.insert_image(pymupdf.Rect(72, 120, 540, 140), stream=img_bytes)
+        return doc.tobytes()
+    finally:
+        doc.close()
+
+
+def _make_oversized_mediabox_pdf(width_pt: float = 40_000, height_pt: float = 40_000) -> bytes:
+    """Create a 1-page PDF whose MediaBox exceeds MAX_RENDER_PAGE_PIXELS at 150 DPI."""
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=width_pt, height=height_pt)
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("ocr_mode", ["off", "auto", "always"])
+def test_v1_rejects_oversized_embedded_image_xobject(client, ocr_mode):
+    """An 8001x10 embedded image XObject (> MAX_IMAGE_DIMENSION=8000) must fail with HTTP 400."""
+    pdf_bytes = _make_pdf_with_embedded_image(8001, 10)
+
+    response = client.post(
+        "/api/v1/pdf-to-docx",
+        files={"file": ("oversized.pdf", pdf_bytes, "application/pdf")},
+        data={"ocr_mode": ocr_mode, "preprocess": "false"},
+    )
+
+    assert response.status_code == 400, response.text
+    assert "8000" in response.json()["detail"]
+
+
+def test_v1_rejects_oversized_mediabox_before_worker(client, monkeypatch):
+    """Oversized /MediaBox pages must fail with HTTP 400 before spawning the worker."""
+    from app.tasks.pdf import text as text_tasks
+
+    def fail_if_worker_called(*args, **kwargs):
+        raise AssertionError("Worker must not be spawned for oversized MediaBox pages")
+
+    monkeypatch.setattr(text_tasks, "run_json_worker", fail_if_worker_called)
+
+    response = client.post(
+        "/api/v1/pdf-to-docx",
+        files={"file": ("huge_page.pdf", _make_oversized_mediabox_pdf(), "application/pdf")},
+        data={"ocr_mode": "off"},
+    )
+
+    assert response.status_code == 400, response.text
+    assert "pixels" in response.json()["detail"].lower()
+
+
+def test_v1_valid_control_pdf_returns_200(client):
+    """A valid PDF with text and an image within limits converts cleanly via the worker."""
+    pdf_bytes = _make_pdf_with_embedded_image(400, 40)
+
+    response = client.post(
+        "/api/v1/pdf-to-docx",
+        files={"file": ("control.pdf", pdf_bytes, "application/pdf")},
+        data={"ocr_mode": "off"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert "YourPDF boundary verification marker" in _docx_text(response.content)
+
+
+def test_v1_worker_timeout_propagates_as_504(client, monkeypatch):
+    """A WorkerTimeout from pdf_docx_worker must propagate as HTTP 504."""
+    from app.tasks.pdf import text as text_tasks
+    from app.workers.runner import WorkerTimeout
+
+    def raise_timeout(*args, **kwargs):
+        raise WorkerTimeout(
+            "Processing timed out, the file may be too complex.",
+            code="PROCESSING_TIMEOUT",
+        )
+
+    monkeypatch.setattr(text_tasks, "run_json_worker", raise_timeout)
+
+    response = client.post(
+        "/api/v1/pdf-to-docx",
+        files={"file": ("slow.pdf", _make_digital_pdf(), "application/pdf")},
+        data={"ocr_mode": "off"},
+    )
+
+    assert response.status_code == 504, response.text
+    assert response.json()["code"] == "PROCESSING_TIMEOUT"
+
+
+def test_post_ocr_oversized_image_is_rejected_by_convert_worker(client, monkeypatch):
+    """When OCR runs, the post-OCR PDF must also be checked for oversized embedded images."""
+    from pathlib import Path
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def fake_ocr_emitting_oversized_image(
+        input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"
+    ):
+        Path(output_path).write_bytes(_make_pdf_with_embedded_image(8001, 10))
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr_emitting_oversized_image)
+
+    response = client.post(
+        "/api/v1/pdf-to-docx",
+        files={"file": ("valid.pdf", _make_digital_pdf(), "application/pdf")},
+        data={"ocr_mode": "always", "preprocess": "false"},
+    )
+
+    assert response.status_code == 400, response.text
+    assert "8000" in response.json()["detail"]
+
+
+def test_worker_temp_dir_cleaned_up_on_422_empty_docx(tmp_path, monkeypatch):
+    """When _docx_has_text fails with 422, the worker temp dir and output.docx are removed."""
+    import tempfile
+    from pathlib import Path
+
+    from app.errors import InvalidRequest
+    from app.tasks.pdf import text as text_tasks
+    from app.workers.runner import WorkerRun
+
+    created_dirs: list[Path] = []
+
+    def fake_worker(module, request, **kwargs):
+        action = request.get("action")
+        if action == "layout":
+            return WorkerRun(payload={"version": 1, "ok": True, "layout": "digital"})
+        if action == "convert":
+            work_dir = Path(tempfile.mkdtemp(prefix="test_docx_cleanup_"))
+            created_dirs.append(work_dir)
+            out_path = work_dir / "output.docx"
+            out_path.write_bytes(_make_docx_bytes(None))
+            return WorkerRun(
+                payload={"version": 1, "ok": True, "artifacts": {"docx": "output.docx"}},
+                file_paths={"docx": out_path},
+                work_dir=work_dir,
+            )
+        raise AssertionError(f"Unexpected action: {action!r}")
+
+    monkeypatch.setattr(text_tasks, "run_json_worker", fake_worker)
+
+    source = tmp_path / "digital.pdf"
+    source.write_bytes(_make_digital_pdf())
+
+    with pytest.raises(InvalidRequest) as exc_info:
+        text_tasks.pdf_to_docx_task(str(source), ocr_mode="off")
+
+    assert exc_info.value.http_status == 422
+    assert len(created_dirs) == 1
+    assert not created_dirs[0].exists()
+    assert not source.exists()

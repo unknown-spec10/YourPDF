@@ -136,6 +136,7 @@ def test_media_types_cover_every_output_extension():
         ".zip",
         ".docx",
         ".pptx",
+        ".xlsx",
     }
     assert expected <= set(MEDIA_TYPES)
 
@@ -281,6 +282,11 @@ WORKER_BOUNDARIES = [
     ),
     (
         "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/metadata/task.py",
+        [r"^\s*(from|import)\s+(pymupdf|fitz)\b", r"metadata\.engine", r"metadata import engine"],
+    ),
+    (
+        "backend/app/routers/pdf.py",
         "backend/app/tasks/pdf/compare/task.py",
         [
             r"^\s*(from|import)\s+(pymupdf|fitz|numpy)\b",
@@ -329,6 +335,26 @@ WORKER_BOUNDARIES = [
         ],
     ),
     (
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/flatten/task.py",
+        [r"^\s*(from|import)\s+(pymupdf|fitz)\b", r"flatten\.engine", r"flatten import engine"],
+    ),
+    (
+        # Repair stage 1 runs libqpdf on adversarial input inside the worker only.
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/repair/task.py",
+        [r"^\s*(from|import)\s+pikepdf\b", r"repair\.engine", r"repair import engine"],
+    ),
+    (
+        # PDF to DOCX runs PyMuPDF layout checks and pdf2docx inside pdf_docx_worker only.
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/text.py",
+        [
+            r"^\s*(from|import)\s+(pymupdf|fitz|pdf2docx)\b",
+            r"^\s*(from|import)\s+app\.workers\.pdf_docx_worker\b",
+        ],
+    ),
+    (
         # The workflow parent spawns a worker; the chain engine imports the other PDF tasks.
         "backend/app/routers/pdf.py",
         "backend/app/tasks/pdf/workflow.py",
@@ -336,6 +362,8 @@ WORKER_BOUNDARIES = [
             r"app\.tasks\.pdf\.(compress|merge_split|ocr|transform|annotate)\b",
             r"app\.tasks\.pdf\.workflow_engine",
             r"enhance_scan\.engine",
+            r"flatten\.engine",
+            r"repair\.engine",
         ],
     ),
 ]

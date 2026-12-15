@@ -96,6 +96,40 @@ def test_validate_image_content_rejects_invalid_header() -> None:
     assert upload.file.tell() == 0
 
 
+@pytest.mark.parametrize(
+    ("fmt", "filename"),
+    [("JPEG", "photo.jpg"), ("PNG", "graphic.png")],
+)
+def test_validate_image_content_rejects_truncated_jpeg_png_by_trailer(
+    fmt: str, filename: str
+) -> None:
+    """Truncated JPEG/PNG lack their EOI/IEND trailer on every Pillow build.
+
+    ``img.load()`` alone is not a reliable truncation oracle (some libjpeg builds
+    decode a half-truncated JPEG with filled-in data instead of raising), so the
+    gate checks the end-of-stream marker directly.
+    """
+    upload = UploadFile(file=io.BytesIO(_make_truncated_image(fmt)), filename=filename)
+    with pytest.raises(InvalidRequest) as exc_info:
+        validate_image_content(upload)
+    assert exc_info.value.http_status == 400
+    assert upload.file.tell() == 0
+
+
+@pytest.mark.parametrize(
+    ("fmt", "filename"),
+    [("JPEG", "photo.jpg"), ("PNG", "graphic.png")],
+)
+def test_validate_image_content_accepts_valid_and_zero_padded_jpeg_png(
+    fmt: str, filename: str
+) -> None:
+    valid = _make_textured_image(fmt, size=(64, 48))
+    for payload in (valid, valid + b"\x00\x00\x00"):
+        upload = UploadFile(file=io.BytesIO(payload), filename=filename)
+        validate_image_content(upload)
+        assert upload.file.tell() == 0
+
+
 @pytest.mark.parametrize("size", [(0, 100), (100, 0), (-1, 50)])
 def test_validate_image_content_rejects_non_positive_dimensions(
     monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]

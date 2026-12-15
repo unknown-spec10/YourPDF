@@ -168,6 +168,32 @@ def validate_image_file(file: UploadFile) -> None:
         )
 
 
+_JPEG_EOI_MARKER = b"\xff\xd9"
+_PNG_IEND_CHUNK = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+_TRAILER_TAIL_BYTES = 64
+
+
+def _has_valid_image_trailer(stream, fmt: str) -> bool:
+    """O(1) end-of-stream check for JPEG/PNG payloads.
+
+    ``img.load()`` is not a reliable truncation oracle: depending on the Pillow/libjpeg
+    build, a half-truncated JPEG or PNG decodes with filled-in missing data instead of
+    raising. The EOI/IEND markers, by contrast, are absent from every truncated stream
+    on every build.
+    """
+    markers = {"JPEG": _JPEG_EOI_MARKER, "PNG": _PNG_IEND_CHUNK}
+    marker = markers.get(fmt)
+    if marker is None:
+        return True
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    if size <= 0:
+        return False
+    stream.seek(max(0, size - _TRAILER_TAIL_BYTES))
+    tail = stream.read(_TRAILER_TAIL_BYTES).rstrip(b"\x00")
+    return tail.endswith(marker)
+
+
 def validate_image_content(
     file: UploadFile,
     *,
@@ -180,7 +206,8 @@ def validate_image_content(
     SVG uploads run full XML security and intrinsic-size checks before resvg ever sees them.
     Raster uploads read only headers via ``Image.open()`` (which enforces Pillow's
     ``Image.MAX_IMAGE_PIXELS`` decompression-bomb guard) and check positive dimensions,
-    ``max_dimension``, and ``max_pixels``; full pixel decoding happens once in the downstream task,
+    ``max_dimension``, and ``max_pixels``, plus an O(1) JPEG/PNG trailer check (see
+    ``_has_valid_image_trailer``); full pixel decoding happens once in the downstream task,
     which maps decode or truncation failures to ``InvalidRequest`` (HTTP 400).
     """
     name = (file.filename or "").lower()
@@ -211,6 +238,7 @@ def validate_image_content(
     try:
         file.file.seek(0)
         with Image.open(file.file) as image:
+            fmt = getattr(image, "format", None)
             width, height = image.size
             if width <= 0 or height <= 0:
                 raise InvalidRequest(IMAGE_CONTENT_DETAIL)
@@ -222,6 +250,8 @@ def validate_image_content(
                 raise InvalidRequest(
                     f"Image must be at most {max_pixels // 1_000_000} megapixels for this operation."
                 )
+        if fmt is not None and not _has_valid_image_trailer(file.file, fmt):
+            raise InvalidRequest(IMAGE_CONTENT_DETAIL)
     except InvalidRequest:
         raise
     except Exception:

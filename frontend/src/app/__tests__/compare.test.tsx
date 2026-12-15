@@ -172,11 +172,11 @@ describe('Compare page', () => {
     expect((form as FormData).get('page_offset')).toBe('0')
     expect((form as FormData).get('page_limit')).toBe('50')
 
-    expect(screen.getByText('1 / 3')).toBeInTheDocument()
+    expect(screen.getByText('Page 1 / 3')).toBeInTheDocument()
     expect(screen.getByText(/Page exists only in the Modified PDF/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Next change' }))
-    expect(screen.getByText('2 / 3')).toBeInTheDocument()
+    expect(screen.getByText('Page 2 / 3')).toBeInTheDocument()
   })
 
   it('switches to a lazy visual diff and shows the changed percentage', async () => {
@@ -278,16 +278,19 @@ describe('Compare page', () => {
     expect(addedSummary.querySelector('.diff-overlay-added[aria-hidden="true"]')).toBeTruthy()
     expect(removedSummary.querySelector('.diff-overlay-removed[aria-hidden="true"]')).toBeTruthy()
 
-    // Per-pair status headers expose status, page labels, and diff counts as
-    // readable text. Pair rows are plain divs (no per-pair landmark): a named
-    // <section> per pair would flood landmark navigation on long documents.
+    // Per-pair cards are semantic <article> containers whose header PreviewTriggerButton
+    // exposes status, page labels, and diff counts without wrapping the canvas grid.
     const changedPair = container.querySelector('[data-pair-index="1"]')
     expect(changedPair).toBeTruthy()
-    expect(changedPair!.tagName).toBe('BUTTON')
+    expect(changedPair!.tagName).toBe('ARTICLE')
     expect(changedPair).toHaveTextContent('Changed')
     expect(changedPair).toHaveTextContent('Page 2 vs Page 2')
     expect(changedPair).toHaveTextContent('1 removed')
     expect(changedPair).toHaveTextContent('1 added')
+
+    const headerTrigger = changedPair!.querySelector('button[aria-pressed]')
+    expect(headerTrigger).toBeTruthy()
+    expect(headerTrigger!.querySelector('[data-testid="page-1"]')).toBeNull()
 
     const insertedPair = container.querySelector('[data-pair-index="2"]')
     expect(insertedPair).toHaveTextContent('Page added in Modified PDF')
@@ -408,7 +411,7 @@ describe('Compare page', () => {
     fireEvent.click(secondRow)
     expect(firstRow).toHaveAttribute('aria-pressed', 'false')
     expect(secondRow).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByText('2 / 3')).toBeInTheDocument()
+    expect(screen.getByText('Page 2 / 3')).toBeInTheDocument()
   })
 
   it('uses ToolPageLayout with idle max-w-3xl and activates workspace when result loads', async () => {
@@ -592,7 +595,7 @@ describe('Compare page', () => {
     fireEvent.click(screen.getByRole('button', { name: /five \(5\) years/ }))
 
     expect(screen.getByRole('button', { name: /Text Diff/ })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByText('2 / 3')).toBeInTheDocument()
+    expect(screen.getByText('Page 2 / 3')).toBeInTheDocument()
 
     const activeDiff = container.querySelector('[data-active-diff="true"]')
     expect(activeDiff).toBeTruthy()
@@ -897,10 +900,11 @@ describe('Compare page', () => {
 
     // First Next change jumps to pair 50 (index 49); second crosses the 50-pair boundary to offset 50.
     fireEvent.click(screen.getByRole('button', { name: 'Next change' }))
-    expect(screen.getByText('50 / 50')).toBeInTheDocument()
+    expect(screen.getByText('Page 50 / 60')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Next change' }))
     expect(await screen.findByText('Pairs 51–60 of 60')).toBeInTheDocument()
+    expect(screen.getByText('Page 51 / 60')).toBeInTheDocument()
     expect(screen.getByText('Window 50 notice')).toBeInTheDocument()
 
     const textCallsAfterForward = mocks.submitJob.mock.calls.filter((call) =>
@@ -1243,5 +1247,167 @@ describe('Compare page', () => {
     expect(signals[1].aborted).toBe(true)
     expect(screen.getByRole('button', { name: /Compare PDFs/ })).toBeDisabled()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('uses stacked responsive canvas grids with inline mobile side labels and hides the top header bar below sm', async () => {
+    const { container } = render(<ComparePage />)
+
+    selectFileAt(0, new File(['%PDF-1.4'], 'contract-v1.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'contract-v2.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    await screen.findAllByTestId('page-0')
+
+    // Top two-column filename header is hidden below sm and grid at sm+.
+    const topBar = container.querySelector('.hidden.shrink-0.grid-cols-2.sm\\:grid')
+    expect(topBar).not.toBeNull()
+    expect(topBar).toHaveTextContent('Original · contract-v1.pdf')
+    expect(topBar).toHaveTextContent('Modified · contract-v2.pdf')
+
+    // Each pair card is an <article> whose canvas grid stacks below sm (grid-cols-1 sm:grid-cols-2)
+    // and is a sibling of the header PreviewTriggerButton, with sm:hidden inline side labels.
+    const firstCard = container.querySelector('article[data-pair-index="0"]')
+    expect(firstCard).not.toBeNull()
+    const triggerButton = firstCard!.querySelector('button[aria-pressed="true"]')
+    expect(triggerButton).not.toBeNull()
+
+    const canvasGrid = firstCard!.querySelector('.grid.grid-cols-1.sm\\:grid-cols-2')
+    expect(canvasGrid).not.toBeNull()
+    expect(triggerButton!.contains(canvasGrid)).toBe(false)
+
+    const inlineLabels = Array.from(canvasGrid!.querySelectorAll('p.sm\\:hidden')).map(
+      (el) => el.textContent,
+    )
+    expect(inlineLabels).toEqual(['Original · contract-v1.pdf', 'Modified · contract-v2.pdf'])
+  })
+
+  it('closes changes by default below lg, opens them in MobileSettingsSheet, and closes after selecting a change', async () => {
+    const richBody = {
+      ...textBody,
+      pairs: [
+        { page_a: 0, page_b: 0, status: 'same', diffs_a: [], diffs_b: [], changes: [] },
+        {
+          page_a: 1,
+          page_b: 1,
+          status: 'changed',
+          diffs_a: [[0.1, 0.1, 0.2, 0.2]],
+          diffs_b: [[0.1, 0.1, 0.25, 0.2]],
+          changes: [
+            { kind: 'removed', text: 'Net 30 days', page_a: 1, page_b: 1, rect_index: 0 },
+            { kind: 'added', text: 'Net 45 days', page_a: 1, page_b: 1, rect_index: 0 },
+          ],
+        },
+        { page_a: null, page_b: 2, status: 'inserted', diffs_a: [], diffs_b: [], changes: [] },
+      ],
+    }
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint.includes('/compare/visual')) return Promise.resolve(imageResponse())
+      return Promise.resolve(jsonResponse(richBody))
+    })
+
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    )
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function showModal() {
+        this.setAttribute('open', '')
+      }
+    }
+    if (!HTMLDialogElement.prototype.close) {
+      HTMLDialogElement.prototype.close = function close() {
+        this.removeAttribute('open')
+        this.dispatchEvent(new Event('close'))
+      }
+    }
+
+    try {
+      render(<ComparePage />)
+      selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+      selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+      fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+      await screen.findByText('+2 added')
+
+      // Closed by default below lg: no docked complementary sidebar and sheet is closed.
+      expect(screen.queryByRole('complementary', { name: 'Changes panel' })).not.toBeInTheDocument()
+      const changesButton = screen.getByRole('button', { name: /Changes \(2\)/ })
+      expect(changesButton).toHaveAttribute('aria-expanded', 'false')
+      expect(screen.queryByText('Net 45 days')).not.toBeInTheDocument()
+
+      // Tapping Changes (2) opens MobileSettingsSheet.
+      fireEvent.click(changesButton)
+      expect(changesButton).toHaveAttribute('aria-expanded', 'true')
+      const sheet = screen.getByTestId('mobile-settings-sheet')
+      expect(sheet).toHaveAttribute('open')
+      expect(screen.getByText('Net 45 days')).toBeInTheDocument()
+
+      // Selecting a change activates that pair and closes the sheet.
+      fireEvent.click(screen.getByRole('button', { name: /Net 45 days/ }))
+      expect(screen.getByText('Page 2 / 3')).toBeInTheDocument()
+      expect(changesButton).toHaveAttribute('aria-expanded', 'false')
+      expect(sheet).not.toHaveAttribute('open')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('disables Previous change and Next change at document boundaries and on timed_out windows', async () => {
+    render(<ComparePage />)
+    selectFileAt(0, new File(['%PDF-1.4'], 'old.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('+2 added')
+
+    const prevBtn = screen.getByRole('button', { name: 'Previous change' })
+    const nextBtn = screen.getByRole('button', { name: 'Next change' })
+
+    // Pair 0 is unchanged and offset is 0 -> Previous change disabled, Next change enabled.
+    expect(screen.getByText('Page 1 / 3')).toBeInTheDocument()
+    expect(prevBtn).toBeDisabled()
+    expect(nextBtn).toBeEnabled()
+
+    // Pair 1 is first change (pair 0 is 'same') -> Previous change still disabled, Next change enabled.
+    fireEvent.click(nextBtn)
+    expect(screen.getByText('Page 2 / 3')).toBeInTheDocument()
+    expect(prevBtn).toBeDisabled()
+    expect(nextBtn).toBeEnabled()
+
+    // Pair 2 is last change (has_more is false) -> Previous change enabled, Next change disabled.
+    fireEvent.click(nextBtn)
+    expect(screen.getByText('Page 3 / 3')).toBeInTheDocument()
+    expect(prevBtn).toBeEnabled()
+    expect(nextBtn).toBeDisabled()
+
+    // Timed-out window with has_more=true still disables Next change when no later change is in current pairs.
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint.includes('/compare/visual')) return Promise.resolve(imageResponse())
+      return Promise.resolve(
+        jsonResponse({
+          ...textBody,
+          total_pairs: 100,
+          has_more: true,
+          timed_out: true,
+          pairs: [{ page_a: 0, page_b: 0, status: 'same', diffs_a: [], diffs_b: [] }],
+        }),
+      )
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    selectFileAt(0, new File(['%PDF-1.4'], 'old2.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'new2.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+    await screen.findByText('Page 1 / 100')
+
+    expect(screen.getByRole('button', { name: 'Previous change' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Next change' })).toBeDisabled()
   })
 })

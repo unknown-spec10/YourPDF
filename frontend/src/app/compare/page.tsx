@@ -28,6 +28,7 @@ import FilePickerButton from '@/components/FilePickerButton'
 import ProgressBar from '@/components/ProgressBar'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
+import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { PreviewTriggerButton } from '@/components/tool/PreviewTriggerButton'
@@ -301,11 +302,13 @@ function CompareChangesSidebar({
   activeChangeId,
   onSelectChange,
   onClose,
+  embedded = false,
 }: {
   allChanges: IndexedChange[]
   activeChangeId: string | null
   onSelectChange: (item: IndexedChange) => void
   onClose: () => void
+  embedded?: boolean
 }) {
   const [changeFilter, setChangeFilter] = useState<ChangeFilter>('all')
   const [changeQuery, setChangeQuery] = useState('')
@@ -329,10 +332,161 @@ function CompareChangesSidebar({
     })
   }, [allChanges, changeFilter, changeQuery])
 
+  const controls = (
+    <>
+      <div className="relative mb-2.5">
+        <Search
+          className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+          aria-hidden="true"
+        />
+        <input
+          type="search"
+          value={changeQuery}
+          onChange={(event) => setChangeQuery(event.target.value)}
+          aria-label="Search changes"
+          placeholder="Search changes..."
+          className="h-8 w-full rounded-lg border border-input-border bg-background pr-3 pl-8 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+        />
+      </div>
+
+      <div
+        role="group"
+        aria-label="Filter changes by type"
+        className="grid grid-cols-3 gap-0.5 rounded-lg border border-border bg-background p-0.5"
+      >
+        <button
+          type="button"
+          aria-pressed={changeFilter === 'all'}
+          onClick={() => setChangeFilter('all')}
+          className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+            changeFilter === 'all'
+              ? 'bg-surface-2 text-foreground'
+              : 'text-muted hover:text-foreground'
+          }`}
+        >
+          All {allChanges.length}
+        </button>
+        <button
+          type="button"
+          aria-pressed={changeFilter === 'added'}
+          onClick={() => setChangeFilter('added')}
+          className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+            changeFilter === 'added'
+              ? 'bg-surface-2 text-foreground'
+              : 'text-muted hover:text-foreground'
+          }`}
+        >
+          Additions {addedChangeCount}
+        </button>
+        <button
+          type="button"
+          aria-pressed={changeFilter === 'removed'}
+          onClick={() => setChangeFilter('removed')}
+          className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+            changeFilter === 'removed'
+              ? 'bg-surface-2 text-foreground'
+              : 'text-muted hover:text-foreground'
+          }`}
+        >
+          Deletions {removedChangeCount}
+        </button>
+      </div>
+    </>
+  )
+
+  const changeList =
+    allChanges.length === 0 ? (
+      <p className="px-2 py-6 text-center text-xs text-muted">
+        No text changes in this page window.
+      </p>
+    ) : filteredChanges.length === 0 ? (
+      <div className="flex flex-col items-center gap-2 px-2 py-6 text-center">
+        <p className="text-xs text-muted">No matching changes.</p>
+        <button
+          type="button"
+          onClick={() => {
+            setChangeQuery('')
+            setChangeFilter('all')
+          }}
+          className="rounded-lg border border-border px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-surface-2"
+        >
+          Clear filter
+        </button>
+      </div>
+    ) : (
+      <>
+        {filteredChanges.slice(0, CHANGE_RENDER_LIMIT).map((item) => {
+          const isSelected = activeChangeId === item.id
+          const pageNum =
+            item.kind === 'removed'
+              ? item.page_a ?? item.page_b
+              : item.page_b ?? item.page_a
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-pressed={isSelected}
+              onClick={() => onSelectChange(item)}
+              className={`relative w-full overflow-hidden rounded-lg border p-2.5 pl-3.5 text-left transition-colors ${
+                isSelected
+                  ? 'border-accent bg-surface-2 ring-1 ring-accent/50'
+                  : 'border-border bg-background/60 hover:bg-surface-2'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`absolute top-0 bottom-0 left-0 w-[3px] ${
+                  item.kind === 'added' ? 'bg-success' : 'bg-danger'
+                }`}
+              />
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <span
+                  className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                    item.kind === 'added'
+                      ? 'bg-success-subtle text-success'
+                      : 'bg-danger-subtle text-danger'
+                  }`}
+                >
+                  {item.kind === 'added' ? '+ Added' : '- Removed'}
+                </span>
+                {pageNum != null && (
+                  <span
+                    className={`font-mono text-[10px] tabular-nums ${
+                      isSelected ? 'font-semibold text-accent-text' : 'text-muted'
+                    }`}
+                  >
+                    p{pageNum + 1}
+                  </span>
+                )}
+              </div>
+              <p className="line-clamp-2 text-xs text-foreground">
+                {item.text || '(formatting change)'}
+              </p>
+            </button>
+          )
+        })}
+        {filteredChanges.length > CHANGE_RENDER_LIMIT ? (
+          <p className="px-2 py-3 text-center text-[11px] text-muted">
+            Showing first {CHANGE_RENDER_LIMIT} of {filteredChanges.length} changes —
+            refine your search to narrow the list.
+          </p>
+        ) : null}
+      </>
+    )
+
+  if (embedded) {
+    return (
+      <div className="flex flex-col gap-3">
+        <div>{controls}</div>
+        <div className="space-y-2">{changeList}</div>
+      </div>
+    )
+  }
+
   return (
     <aside
       aria-label="Changes panel"
-      className="flex max-h-[340px] w-full shrink-0 flex-col rounded-xl border border-card-border bg-surface shadow-sm lg:max-h-none lg:w-[320px] xl:w-[350px]"
+      className="flex min-h-0 w-full shrink-0 flex-col rounded-xl border border-card-border bg-surface shadow-sm lg:w-[320px] xl:w-[350px]"
     >
       <div className="border-b border-border px-3.5 pt-3 pb-2.5">
         <div className="mb-2.5 flex items-center justify-between gap-2">
@@ -351,146 +505,10 @@ function CompareChangesSidebar({
             </button>
           </div>
         </div>
-
-        <div className="relative mb-2.5">
-          <Search
-            className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={changeQuery}
-            onChange={(event) => setChangeQuery(event.target.value)}
-            aria-label="Search changes"
-            placeholder="Search changes..."
-            className="h-8 w-full rounded-lg border border-input-border bg-background pr-3 pl-8 text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
-          />
-        </div>
-
-        <div
-          role="group"
-          aria-label="Filter changes by type"
-          className="grid grid-cols-3 gap-0.5 rounded-lg border border-border bg-background p-0.5"
-        >
-          <button
-            type="button"
-            aria-pressed={changeFilter === 'all'}
-            onClick={() => setChangeFilter('all')}
-            className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
-              changeFilter === 'all'
-                ? 'bg-surface-2 text-foreground'
-                : 'text-muted hover:text-foreground'
-            }`}
-          >
-            All {allChanges.length}
-          </button>
-          <button
-            type="button"
-            aria-pressed={changeFilter === 'added'}
-            onClick={() => setChangeFilter('added')}
-            className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
-              changeFilter === 'added'
-                ? 'bg-surface-2 text-foreground'
-                : 'text-muted hover:text-foreground'
-            }`}
-          >
-            Additions {addedChangeCount}
-          </button>
-          <button
-            type="button"
-            aria-pressed={changeFilter === 'removed'}
-            onClick={() => setChangeFilter('removed')}
-            className={`rounded-md py-1 text-[11px] font-semibold tabular-nums transition-colors ${
-              changeFilter === 'removed'
-                ? 'bg-surface-2 text-foreground'
-                : 'text-muted hover:text-foreground'
-            }`}
-          >
-            Deletions {removedChangeCount}
-          </button>
-        </div>
+        {controls}
       </div>
 
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
-        {allChanges.length === 0 ? (
-          <p className="px-2 py-6 text-center text-xs text-muted">
-            No text changes in this page window.
-          </p>
-        ) : filteredChanges.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 px-2 py-6 text-center">
-            <p className="text-xs text-muted">No matching changes.</p>
-            <button
-              type="button"
-              onClick={() => {
-                setChangeQuery('')
-                setChangeFilter('all')
-              }}
-              className="rounded-lg border border-border px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-surface-2"
-            >
-              Clear filter
-            </button>
-          </div>
-        ) : (
-          <>
-            {filteredChanges.slice(0, CHANGE_RENDER_LIMIT).map((item) => {
-              const isSelected = activeChangeId === item.id
-              const pageNum =
-                item.kind === 'removed'
-                  ? item.page_a ?? item.page_b
-                  : item.page_b ?? item.page_a
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={isSelected}
-                  onClick={() => onSelectChange(item)}
-                  className={`relative w-full overflow-hidden rounded-lg border p-2.5 pl-3.5 text-left transition-colors ${
-                    isSelected
-                      ? 'border-accent bg-surface-2 ring-1 ring-accent/50'
-                      : 'border-border bg-background/60 hover:bg-surface-2'
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`absolute top-0 bottom-0 left-0 w-[3px] ${
-                      item.kind === 'added' ? 'bg-success' : 'bg-danger'
-                    }`}
-                  />
-                  <div className="mb-1 flex items-center justify-between gap-2">
-                    <span
-                      className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                        item.kind === 'added'
-                          ? 'bg-success-subtle text-success'
-                          : 'bg-danger-subtle text-danger'
-                      }`}
-                    >
-                      {item.kind === 'added' ? '+ Added' : '- Removed'}
-                    </span>
-                    {pageNum != null && (
-                      <span
-                        className={`font-mono text-[10px] tabular-nums ${
-                          isSelected ? 'font-semibold text-accent-text' : 'text-muted'
-                        }`}
-                      >
-                        p{pageNum + 1}
-                      </span>
-                    )}
-                  </div>
-                  <p className="line-clamp-2 text-xs text-foreground">
-                    {item.text || '(formatting change)'}
-                  </p>
-                </button>
-              )
-            })}
-            {filteredChanges.length > CHANGE_RENDER_LIMIT ? (
-              <p className="px-2 py-3 text-center text-[11px] text-muted">
-                Showing first {CHANGE_RENDER_LIMIT} of {filteredChanges.length} changes —
-                refine your search to narrow the list.
-              </p>
-            ) : null}
-          </>
-        )}
-      </div>
+      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">{changeList}</div>
     </aside>
   )
 }
@@ -510,7 +528,8 @@ export default function ComparePage() {
   const [visualLoading, setVisualLoading] = useState(false)
   const [visualError, setVisualError] = useState<string | null>(null)
   const [visualRetryCount, setVisualRetryCount] = useState(0)
-  const [changesOpen, setChangesOpen] = useState(true)
+  const [isDesktop, setIsDesktop] = useState(false)
+  const [changesOpen, setChangesOpen] = useState(false)
   const [activeChange, setActiveChange] = useState<IndexedChange | null>(null)
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
   const scrollerRef = useRef<HTMLDivElement>(null)
@@ -519,6 +538,8 @@ export default function ComparePage() {
   const compareAbortRef = useRef<AbortController | null>(null)
   const sessionIdRef = useRef(0)
   const exportMenuRef = useRef<HTMLDivElement>(null)
+  const changesTriggerRef = useRef<HTMLButtonElement>(null)
+  const changesInitializedRef = useRef(false)
 
   const getVisualCache = useCallback(() => {
     visualCacheRef.current ??= new VisualDiffCache(DEFAULT_VISUAL_CACHE_LIMIT)
@@ -653,11 +674,17 @@ export default function ComparePage() {
     resetComparison()
   }, [fileA, fileB, resetComparison])
 
-  const handleSelectChange = useCallback((item: IndexedChange) => {
-    setActiveChange(item)
-    setActivePair(item.pairIndex)
-    setMode((current) => (current === 'text' ? current : 'text'))
-  }, [])
+  const handleSelectChange = useCallback(
+    (item: IndexedChange) => {
+      setActiveChange(item)
+      setActivePair(item.pairIndex)
+      setMode((current) => (current === 'text' ? current : 'text'))
+      if (!isDesktop) {
+        setChangesOpen(false)
+      }
+    },
+    [isDesktop],
+  )
 
   const handleDownloadVisualPng = useCallback(() => {
     if (!visual || !active || active.page_a == null || active.page_b == null) return
@@ -843,6 +870,41 @@ export default function ComparePage() {
       comparableIndex(result.pairs, activePair - 1, -1)
     if (next !== null) setActivePair(next)
   }, [activePair, result])
+
+  // Keep the initial server render deterministic before synchronizing desktop sidebar
+  // visibility with `(min-width: 1024px)` after mount.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      setIsDesktop(true)
+      if (!changesInitializedRef.current) {
+        changesInitializedRef.current = true
+        setChangesOpen(true)
+      }
+      return
+    }
+    const mql = window.matchMedia('(min-width: 1024px)')
+    const syncDesktop = (matches: boolean) => {
+      setIsDesktop(matches)
+      if (!changesInitializedRef.current) {
+        changesInitializedRef.current = true
+        setChangesOpen(matches)
+      }
+    }
+    syncDesktop(mql.matches)
+
+    const onChange = (event: MediaQueryListEvent) => {
+      setIsDesktop(event.matches)
+      if (!event.matches) {
+        setChangesOpen(false)
+      }
+    }
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onChange)
+      return () => mql.removeEventListener('change', onChange)
+    }
+    mql.addListener(onChange)
+    return () => mql.removeListener(onChange)
+  }, [])
 
   // A file dropped on the Compare card is stashed before navigation; put it in the
   // Original slot. The user still has to choose the Modified file.
@@ -1034,6 +1096,18 @@ export default function ComparePage() {
     if (next !== null) setActivePair(next)
   }, [mode, active, activePair, pairs])
 
+  const hasPreviousChange = Boolean(
+    result &&
+      (changeIndex(pairs, activePair - 1, -1) !== null ||
+        (!result.timed_out && pairs.length > 0 && result.page_offset > 0)),
+  )
+
+  const hasNextChange = Boolean(
+    result &&
+      (changeIndex(pairs, activePair + 1, 1) !== null ||
+        (!result.timed_out && pairs.length > 0 && result.has_more)),
+  )
+
   const jobNotice =
     notice ??
     (result?.timed_out
@@ -1183,21 +1257,22 @@ export default function ComparePage() {
                     aria-label="Previous change"
                     title="Previous change"
                     onClick={() => void goChange(-1)}
-                    disabled={loading}
-                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-border hover:bg-surface-2 disabled:opacity-40"
+                    disabled={loading || !hasPreviousChange}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface-2/60 text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" />
                   </button>
-                  <span className="min-w-[72px] text-center font-mono text-[10px] tabular-nums text-muted">
-                    {activePair + 1} / {pairs.length || 0}
+                  <span className="min-w-[84px] text-center font-mono text-xs tabular-nums text-foreground">
+                    Page {pairs.length ? result.page_offset + activePair + 1 : 0} /{' '}
+                    {result.total_pairs}
                   </span>
                   <button
                     type="button"
                     aria-label="Next change"
                     title="Next change"
                     onClick={() => void goChange(1)}
-                    disabled={loading}
-                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-border hover:bg-surface-2 disabled:opacity-40"
+                    disabled={loading || !hasNextChange}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
@@ -1316,6 +1391,7 @@ export default function ComparePage() {
 
             <div className="ml-auto flex flex-wrap items-center gap-2">
               <button
+                ref={changesTriggerRef}
                 type="button"
                 aria-expanded={changesOpen}
                 onClick={() => setChangesOpen((open) => !open)}
@@ -1396,7 +1472,7 @@ export default function ComparePage() {
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
               {mode === 'text' ? (
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-              <div className="mb-2 grid shrink-0 grid-cols-2 gap-2 text-[11px] font-semibold">
+              <div className="mb-2 hidden shrink-0 grid-cols-2 gap-2 text-[11px] font-semibold sm:grid">
                 <span className="truncate text-muted">Original · {fileA?.name}</span>
                 <span className="truncate text-muted">Modified · {fileB?.name}</span>
               </div>
@@ -1406,7 +1482,7 @@ export default function ComparePage() {
                 aria-label="Side-by-side text diff pages"
                 className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-xl border border-card-border bg-surface-2/40 p-2"
               >
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-3">
                   {pairs.map((pair, index) => {
                     const unavailable = hasUnavailableTextCounts(
                       pair,
@@ -1431,104 +1507,114 @@ export default function ComparePage() {
                         fallbackNote="Retry this pair, or switch to Visual Diff for server-rendered pages."
                         fallbackClassName="min-h-[220px]"
                       >
-                    <PreviewTriggerButton
-                      key={`${index}-${pair.page_a}-${pair.page_b}`}
-                      data-pair-index={index}
-                      aria-label={pairLabel}
-                      aria-pressed={index === activePair}
-                      onClick={() => setActivePair(index)}
-                      className={`w-full rounded-lg p-1 transition-shadow ${
-                        index === activePair ? 'ring-2 ring-ring' : ''
-                      }`}
-                    >
-                      <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-semibold ${pairStatusBadgeClass(
-                              pair.status,
-                            )}`}
+                        <article
+                          data-pair-index={index}
+                          className={`space-y-3 rounded-xl border bg-surface p-3 transition-shadow ${
+                            index === activePair
+                              ? 'border-accent ring-1 ring-ring'
+                              : 'border-border'
+                          }`}
+                        >
+                          <PreviewTriggerButton
+                            aria-label={pairLabel}
+                            aria-pressed={index === activePair}
+                            onClick={() => setActivePair(index)}
+                            className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border-b border-border/60 pb-2 text-xs transition-colors hover:bg-surface-2/50"
                           >
-                            {pairStatusLabel(pair.status)}
-                          </span>
-                          <span className="font-medium text-foreground">
-                            {pairPageLabel(pair)}
-                          </span>
-                          <div className="flex flex-1 flex-wrap items-center gap-2">
-                            <span aria-hidden="true" className="text-muted">
-                              •
-                            </span>
-                            {pair.status === 'inserted' ? (
-                              <span className="font-medium text-success">
-                                Page added in Modified PDF
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-semibold ${pairStatusBadgeClass(
+                                  pair.status,
+                                )}`}
+                              >
+                                {pairStatusLabel(pair.status)}
                               </span>
-                            ) : pair.status === 'deleted' ? (
-                              <span className="font-medium text-danger">
-                                Page removed from Original PDF
+                              <span className="font-medium tabular-nums text-foreground">
+                                {pairPageLabel(pair)}
                               </span>
-                            ) : unavailable ? (
-                              <span className="text-muted">
-                                {result.truncated
-                                  ? 'Text diff counts unavailable (truncated)'
-                                  : 'Text diff counts unavailable'}
-                              </span>
-                            ) : (
-                              <>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {pair.status === 'inserted' ? (
+                                <span className="font-medium text-success">
+                                  Page added in Modified PDF
+                                </span>
+                              ) : pair.status === 'deleted' ? (
                                 <span className="font-medium text-danger">
-                                  {pair.diffs_a.length} removed
+                                  Page removed from Original PDF
                                 </span>
-                                <span className="ml-auto font-medium text-success">
-                                  {pair.diffs_b.length} added
+                              ) : unavailable ? (
+                                <span className="text-muted">
+                                  {result.truncated
+                                    ? 'Text diff counts unavailable (truncated)'
+                                    : 'Text diff counts unavailable'}
                                 </span>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div className="min-w-0 overflow-x-auto">
-                            {pair.page_a != null ? (
-                              documentA.doc ? (
-                                <PdfPageCanvas
-                                  doc={documentA.doc}
-                                  pageIndex={pair.page_a}
-                                  scale={zoom}
-                                  mode="idle"
-                                  renderOverlay={renderOverlayA}
-                                />
                               ) : (
-                                <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
-                                  Loading original PDF…
-                                </div>
-                              )
-                            ) : (
-                              <div className="mb-4 flex h-full min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
-                                Page exists only in the Modified PDF
+                                <>
+                                  <span className="rounded bg-danger-subtle px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-danger">
+                                    {pair.diffs_a.length} removed
+                                  </span>
+                                  <span className="rounded bg-success-subtle px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-success">
+                                    {pair.diffs_b.length} added
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </PreviewTriggerButton>
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-2">
+                            <div className="min-w-0 space-y-1.5">
+                              <p className="truncate font-mono text-[11px] font-semibold text-muted sm:hidden">
+                                Original{fileA?.name ? ` · ${fileA.name}` : ''}
+                              </p>
+                              <div className="min-w-0 overflow-x-auto">
+                                {pair.page_a != null ? (
+                                  documentA.doc ? (
+                                    <PdfPageCanvas
+                                      doc={documentA.doc}
+                                      pageIndex={pair.page_a}
+                                      scale={zoom}
+                                      mode="idle"
+                                      renderOverlay={renderOverlayA}
+                                    />
+                                  ) : (
+                                    <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                                      Loading original PDF…
+                                    </div>
+                                  )
+                                ) : (
+                                  <div className="mb-4 flex h-full min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                                    Page exists only in the Modified PDF
+                                  </div>
+                                )}
                               </div>
-                            )}
-                          </div>
-                          <div className="min-w-0 overflow-x-auto">
-                            {pair.page_b != null ? (
-                              documentB.doc ? (
-                                <PdfPageCanvas
-                                  doc={documentB.doc}
-                                  pageIndex={pair.page_b}
-                                  scale={zoom}
-                                  mode="idle"
-                                  renderOverlay={renderOverlayB}
-                                />
-                              ) : (
-                                <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
-                                  Loading modified PDF…
-                                </div>
-                              )
-                            ) : (
-                              <div className="mb-4 flex h-full min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
-                                Page exists only in the Original PDF
+                            </div>
+                            <div className="min-w-0 space-y-1.5">
+                              <p className="truncate font-mono text-[11px] font-semibold text-muted sm:hidden">
+                                Modified{fileB?.name ? ` · ${fileB.name}` : ''}
+                              </p>
+                              <div className="min-w-0 overflow-x-auto">
+                                {pair.page_b != null ? (
+                                  documentB.doc ? (
+                                    <PdfPageCanvas
+                                      doc={documentB.doc}
+                                      pageIndex={pair.page_b}
+                                      scale={zoom}
+                                      mode="idle"
+                                      renderOverlay={renderOverlayB}
+                                    />
+                                  ) : (
+                                    <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                                      Loading modified PDF…
+                                    </div>
+                                  )
+                                ) : (
+                                  <div className="mb-4 flex h-full min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
+                                    Page exists only in the Original PDF
+                                  </div>
+                                )}
                               </div>
-                            )}
+                            </div>
                           </div>
-                        </div>
-                      </div>
-                    </PreviewTriggerButton>
+                        </article>
                       </ErrorBoundary>
                     )
                   })}
@@ -1665,13 +1751,30 @@ export default function ComparePage() {
           )}
             </div>
 
-            {changesOpen && (
-              <CompareChangesSidebar
-                allChanges={allChanges}
-                activeChangeId={activeChange?.id ?? null}
-                onSelectChange={handleSelectChange}
+            {isDesktop ? (
+              changesOpen && (
+                <CompareChangesSidebar
+                  allChanges={allChanges}
+                  activeChangeId={activeChange?.id ?? null}
+                  onSelectChange={handleSelectChange}
+                  onClose={handleCloseChanges}
+                />
+              )
+            ) : (
+              <MobileSettingsSheet
+                open={changesOpen}
                 onClose={handleCloseChanges}
-              />
+                title={`Changes (${allChanges.length})`}
+                returnFocusRef={changesTriggerRef}
+              >
+                <CompareChangesSidebar
+                  allChanges={allChanges}
+                  activeChangeId={activeChange?.id ?? null}
+                  onSelectChange={handleSelectChange}
+                  onClose={handleCloseChanges}
+                  embedded
+                />
+              </MobileSettingsSheet>
             )}
           </div>
         </div>

@@ -238,6 +238,13 @@ _ALLOWED_EXTERNAL_REL_TYPES = frozenset(
         "http://purl.oclc.org/ooxml/officedocument/relationships/hyperlink",
     }
 )
+_FORBIDDEN_REL_TYPES = frozenset(
+    {
+        "http://schemas.openxmlformats.org/officedocument/2006/relationships/afchunk",
+        "http://purl.oclc.org/ooxml/officedocument/relationships/afchunk",
+    }
+)
+_FORBIDDEN_OFFICE_PART_EXTS = (".html", ".htm", ".xhtml", ".mht", ".mhtml", ".rtf")
 _SAFE_HYPERLINK_SCHEMES = frozenset({"http", "https", "mailto"})
 _EXTERNAL_LINK_ATTRS = frozenset(
     {
@@ -287,6 +294,9 @@ def _validate_ooxml_rels(raw: bytes, detail: str) -> None:
         rel_type = (elem.get("Type") or "").strip().lower()
         target = (elem.get("Target") or "").strip()
 
+        if rel_type in _FORBIDDEN_REL_TYPES:
+            raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+
         if any(ord(ch) < 32 for ch in target):
             raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
 
@@ -318,7 +328,7 @@ def _check_field_instruction(instruction: str) -> None:
         raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
 
 
-_FORBIDDEN_SPREADSHEET_TAGS = frozenset({"ddeLink", "oleLink", "externalBook", "webPr"})
+_FORBIDDEN_OOXML_TAGS = frozenset({"altChunk", "ddeLink", "oleLink", "externalBook", "webPr"})
 
 
 def _validate_ooxml_xml_part(raw: bytes, detail: str) -> None:
@@ -334,7 +344,7 @@ def _validate_ooxml_xml_part(raw: bytes, detail: str) -> None:
                 raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
 
         local = _xml_localname(elem.tag)
-        if local in _FORBIDDEN_SPREADSHEET_TAGS:
+        if local in _FORBIDDEN_OOXML_TAGS:
             raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
         if local == "fldSimple":
             for attr_name, attr_val in elem.attrib.items():
@@ -633,11 +643,13 @@ def validate_office_content(
                 norm_name = posixpath.normpath(info.filename.replace("\\", "/").lstrip("/").lower())
                 while norm_name.startswith("../"):
                     norm_name = norm_name[3:]
+                if norm_name.endswith(_FORBIDDEN_OFFICE_PART_EXTS):
+                    raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
                 is_rels = norm_name.endswith(".rels")
-                is_doc_xml = norm_name.startswith(("word/", "ppt/", "xl/")) and norm_name.endswith(
-                    ".xml"
-                )
-                if not is_rels and not is_doc_xml:
+                is_xml = norm_name.endswith(".xml")
+                is_doc_xml = is_xml and norm_name.startswith(("word/", "ppt/", "xl/"))
+                is_svg = norm_name.endswith(".svg")
+                if not (is_rels or is_xml or is_svg):
                     continue
                 raw = _read_zip_part_bounded(
                     archive,
@@ -649,8 +661,12 @@ def validate_office_content(
                 remaining_bytes -= len(raw)
                 if is_rels:
                     _validate_ooxml_rels(raw, detail)
-                else:
+                elif is_doc_xml:
                     _validate_ooxml_xml_part(raw, detail)
+                elif is_xml:
+                    _parse_ooxml_xml(raw, detail)
+                elif is_svg:
+                    validate_svg_security(raw)
         return verified_bytes, entry_count
     except InvalidRequest:
         raise

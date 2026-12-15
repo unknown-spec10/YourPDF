@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import { Image as ImageIcon, ImageOff } from 'lucide-react'
+import { Image as ImageIcon, ImageOff, Loader2, RefreshCw } from 'lucide-react'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { useImagePreview } from '@/hooks/useImagePreview'
 import { formatBytes } from '@/lib/format'
@@ -70,17 +70,15 @@ export default function ImageSourcePreview({
   onDimensionsLoad,
 }: ImageSourcePreviewProps) {
   const {
+    status,
     src: imgSrc,
-    isFallbackUnavailable,
-    isServerPreview,
     originalDimensions,
     formatLabel,
     handleImageError,
+    retry,
+    canRetry,
   } = useImagePreview(file)
   const containerRef = useRef<HTMLDivElement | null>(null)
-  // Keyed on the failed *file*, not the src string: the preview hook nulls/changes
-  // src across the server-fallback lifecycle, which must not hide the error state.
-  const [failedFile, setFailedFile] = useState<Blob | null>(null)
   const [naturalState, setNaturalState] = useState<{
     src: string
     width: number
@@ -88,7 +86,6 @@ export default function ImageSourcePreview({
   } | null>(null)
   const [containerBox, setContainerBox] = useState<{ width: number; height: number } | null>(null)
 
-  const hasError = Boolean(file && failedFile === file && !isServerPreview)
   const naturalDims =
     imgSrc && naturalState && naturalState.src === imgSrc
       ? { width: naturalState.width, height: naturalState.height }
@@ -175,7 +172,7 @@ export default function ImageSourcePreview({
     : imgStyle
 
   const imageElement =
-    imgSrc && !hasError ? (
+    status === 'ready' && imgSrc ? (
       // eslint-disable-next-line @next/next/no-img-element
       <img
         src={imgSrc}
@@ -193,10 +190,7 @@ export default function ImageSourcePreview({
             onDimensionsLoad?.({ width: naturalWidth, height: naturalHeight })
           }
         }}
-        onError={() => {
-          setFailedFile(file ?? null)
-          handleImageError()
-        }}
+        onError={handleImageError}
       />
     ) : null
 
@@ -250,51 +244,52 @@ export default function ImageSourcePreview({
       aria-label={ariaLabel}
       className="flex items-center justify-center bg-background rounded-lg border border-border p-3"
     >
-      {hasError ? (
+      {status === 'unavailable' ? (
         <div
           role="status"
           data-testid="image-preview-fallback"
-          className="flex max-w-sm flex-col items-center gap-2 rounded-lg border border-border bg-surface px-5 py-6 text-center"
+          className="flex max-w-sm flex-col items-center gap-2 rounded-xl border border-border bg-surface px-6 py-6 text-center"
         >
-          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-surface-2 text-muted">
+          <div className="flex h-11 w-11 items-center justify-center rounded-full border border-border bg-surface-2 text-muted">
             <ImageOff className="h-5 w-5" aria-hidden="true" />
           </div>
-          <p className="text-sm font-semibold text-foreground">Preview unavailable in browser</p>
+          <span className="font-mono text-[11px] uppercase tracking-wider text-muted">
+            {formatLabel}
+          </span>
+          <p className="text-sm font-semibold text-foreground">Preview unavailable</p>
           <p className="text-xs leading-relaxed text-muted">
-            Your browser cannot preview this image format, but your file is loaded and ready to
-            convert.
+            We could not load a preview for this file in your browser. Your file is loaded and ready
+            to process.
           </p>
           {(fileName || fileSize) && (
-            <p className="mt-1 max-w-full truncate rounded-md border border-border bg-background px-2.5 py-1 font-mono text-[11px] text-muted">
+            <p className="mt-1 max-w-full truncate rounded-md border border-border bg-background px-2.5 py-1 font-mono text-[11px] tabular-nums text-muted">
               {[fileName, fileSize].filter(Boolean).join(' · ')}
             </p>
           )}
-          {isFallbackUnavailable && (
-            <>
-              <span className="font-mono text-[11px] uppercase tracking-wide text-foreground">
-                {formatLabel}
-              </span>
-              <p className="text-xs leading-relaxed text-muted">
-                Preview unavailable in this browser — your image will still process normally.
-              </p>
-            </>
+          {canRetry && (
+            <button
+              type="button"
+              onClick={retry}
+              className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Retry preview
+            </button>
           )}
         </div>
       ) : renderedImage ? (
         renderedImage
-      ) : isFallbackUnavailable ? (
-        <div className="flex flex-col items-center text-center text-xs text-muted p-6 gap-1.5">
-          <ImageIcon className="h-7 w-7 text-muted/50" aria-hidden="true" />
-          <span className="font-mono text-[11px] uppercase tracking-wide text-foreground">
-            {formatLabel}
-          </span>
-          <span>
-            Preview unavailable in this browser — your image will still process normally.
-          </span>
-        </div>
       ) : (
-        <div className="flex flex-col items-center text-xs text-muted p-6">
-          <ImageIcon className="h-7 w-7 text-muted/40 mb-2" aria-hidden="true" />
+        <div
+          role="status"
+          data-testid="image-preview-loading"
+          className="flex flex-col items-center gap-2 p-6 text-xs text-muted"
+        >
+          {status === 'loading-server' ? (
+            <Loader2 className="h-6 w-6 animate-spin text-muted" aria-hidden="true" />
+          ) : (
+            <ImageIcon className="h-7 w-7 text-muted/40" aria-hidden="true" />
+          )}
           <span>Loading preview…</span>
         </div>
       )}

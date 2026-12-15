@@ -3,7 +3,12 @@ import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { CONVERT_IMAGE_ACCEPT, IMAGE_ACCEPT, IMAGES_TO_PDF_ACCEPT } from '../uploads'
+import {
+  COMPRESS_IMAGE_ACCEPT,
+  CONVERT_IMAGE_ACCEPT,
+  IMAGE_ACCEPT,
+  IMAGES_TO_PDF_ACCEPT,
+} from '../uploads'
 
 /**
  * The picker's accept map and the API's allowlist must be the same set.
@@ -46,6 +51,11 @@ describe('upload accept maps match the backend', () => {
   it('IMAGE_ACCEPT covers the formats validate_image_file allows', () => {
     const allowed = listExtensions(read('validation.py'), 'if ext not in [')
     expect(acceptExtensions(IMAGE_ACCEPT)).toEqual(allowed)
+  })
+
+  it('COMPRESS_IMAGE_ACCEPT covers the formats the compress-image route allows', () => {
+    const allowed = tupleExtensions(read('routers/image.py'), 'COMPRESS_IMAGE_EXTENSIONS = (')
+    expect(acceptExtensions(COMPRESS_IMAGE_ACCEPT)).toEqual(allowed)
   })
 
   it('CONVERT_IMAGE_ACCEPT covers the formats the convert route allows', () => {

@@ -20,8 +20,6 @@ import {
   X,
 } from 'lucide-react'
 
-import PdfPreviewModal from '@/components/PdfPreviewModal'
-import ResultCompare from '@/components/compare/ResultCompare'
 import {
   CanvasPositionControls,
   MIN_RECT_SIZE,
@@ -36,12 +34,11 @@ import {
 } from '@/components/pdf/CanvasPositionControls'
 import type { RectCorner } from '@/components/pdf/CanvasPositionControls'
 import type { NormalizedRect, PdfViewerMode } from '@/components/pdf/PdfCanvasViewer'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
-import { formatBytes } from '@/lib/format'
 import { stashFile } from '@/lib/handoff'
 
 // PDF.js and its viewer CSS are ~600 KB. The editor only exists after a file is chosen, so the
@@ -592,7 +589,6 @@ export default function RedactPage() {
   const [useRegex, setUseRegex] = useState(false)
   const [stripMetadata, setStripMetadata] = useState(true)
   const [fillColor, setFillColor] = useState('#000000')
-  const [previewOpen, setPreviewOpen] = useState(false)
   const boxCounter = useRef(0)
   const boxCountRef = useRef(boxes.present.length)
   const boxElementRefs = useRef(new Map<string, HTMLDivElement>())
@@ -889,7 +885,6 @@ export default function RedactPage() {
     setTimedOut(false)
     setDetectError(null)
     setHasDetected(false)
-    setPreviewOpen(false)
     boxCountRef.current = 0
     dispatch({ type: 'reset' })
     job.reset()
@@ -961,8 +956,7 @@ export default function RedactPage() {
   )
 
   return (
-    <>
-      <ToolShell
+    <ToolShell
         icon={<Highlighter className="h-5 w-5" />}
         title="True Redact"
         subtitle="Permanently remove text, images, links, form fields, and hidden metadata."
@@ -996,17 +990,9 @@ export default function RedactPage() {
         doneTitle="Redaction complete"
         doneBody="The redacted PDF is ready. Download it and verify the result."
         downloadLabel="Download redacted PDF"
-        doneActions={<PreviewAction onClick={() => setPreviewOpen(true)} />}
-        doneCompare={
-          file && job.resultBlob ? (
-            <ResultCompare
-              beforeFile={file}
-              afterBlob={job.resultBlob}
-              beforeLabel={`Before • ${formatBytes(file.size)}`}
-              afterLabel={`After • ${formatBytes(job.resultBlob.size)}`}
-            />
-          ) : null
-        }
+        enablePdfPreview
+        previewFileName={job.fileName ?? 'redacted.pdf'}
+        enableResultCompare
         errorTitle="Redaction failed"
         dropzoneHint="Up to 300 pages. Detected sensitive information is review-only until you apply the redactions."
         onSubmit={() => void handleApply()}
@@ -1477,15 +1463,5 @@ export default function RedactPage() {
           ),
         }}
       />
-
-      {job.isDone && job.downloadUrl && (
-        <PdfPreviewModal
-          isOpen={previewOpen}
-          onClose={() => setPreviewOpen(false)}
-          pdfUrl={job.downloadUrl}
-          fileName={job.fileName ?? 'redacted.pdf'}
-        />
-      )}
-    </>
   )
 }

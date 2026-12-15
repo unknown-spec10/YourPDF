@@ -14,6 +14,12 @@ export const IMAGE_ACCEPT: Accept = {
   'image/avif': ['.avif'],
 }
 
+/** Compress-image accepts standard raster formats plus static and animated GIF. */
+export const COMPRESS_IMAGE_ACCEPT: Accept = {
+  ...IMAGE_ACCEPT,
+  'image/gif': ['.gif'],
+}
+
 /** Convert-image additionally accepts the other formats `convert_image_task` supports. */
 export const CONVERT_IMAGE_ACCEPT: Accept = {
   'image/jpeg': ['.jpg', '.jpeg'],

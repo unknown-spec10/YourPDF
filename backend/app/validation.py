@@ -267,16 +267,25 @@ def _xml_localname(tag: str) -> str:
     return tag
 
 
-def _parse_ooxml_xml(raw: bytes, detail: str) -> etree._Element:
-    parser = etree.XMLParser(
+def _make_ooxml_xml_parser() -> etree.XMLParser:
+    return etree.XMLParser(
         resolve_entities=False,
         no_network=True,
         load_dtd=False,
         dtd_validation=False,
         huge_tree=False,
     )
+
+
+def _parse_ooxml_xml(
+    raw: bytes | bytearray,
+    detail: str,
+    *,
+    parser: etree.XMLParser | None = None,
+) -> etree._Element:
+    active_parser = parser if parser is not None else _make_ooxml_xml_parser()
     try:
-        root = etree.fromstring(raw, parser=parser)
+        root = etree.fromstring(raw, parser=active_parser)
     except etree.XMLSyntaxError:
         raise InvalidRequest(detail)
     docinfo = root.getroottree().docinfo
@@ -285,8 +294,13 @@ def _parse_ooxml_xml(raw: bytes, detail: str) -> etree._Element:
     return root
 
 
-def _validate_ooxml_rels(raw: bytes, detail: str) -> None:
-    root = _parse_ooxml_xml(raw, detail)
+def _validate_ooxml_rels(
+    raw: bytes | bytearray,
+    detail: str,
+    *,
+    parser: etree.XMLParser | None = None,
+) -> None:
+    root = _parse_ooxml_xml(raw, detail, parser=parser)
     for elem in root.iter():
         if not isinstance(elem.tag, str) or _xml_localname(elem.tag) != "Relationship":
             continue
@@ -331,8 +345,13 @@ def _check_field_instruction(instruction: str) -> None:
 _FORBIDDEN_OOXML_TAGS = frozenset({"altChunk", "ddeLink", "oleLink", "externalBook", "webPr"})
 
 
-def _validate_ooxml_xml_part(raw: bytes, detail: str) -> None:
-    root = _parse_ooxml_xml(raw, detail)
+def _validate_ooxml_xml_part(
+    raw: bytes | bytearray,
+    detail: str,
+    *,
+    parser: etree.XMLParser | None = None,
+) -> None:
+    root = _parse_ooxml_xml(raw, detail, parser=parser)
     field_stack: list[list[str]] = []
 
     for elem in root.iter():
@@ -374,30 +393,6 @@ def _validate_ooxml_xml_part(raw: bytes, detail: str) -> None:
         _check_field_instruction("".join(field_stack.pop()))
 
 
-def _read_zip_part_bounded(
-    archive: zipfile.ZipFile,
-    info: zipfile.ZipInfo,
-    *,
-    max_part_bytes: int,
-    remaining_total_bytes: int,
-    kind: str,
-) -> bytes:
-    limit = min(max_part_bytes, remaining_total_bytes)
-    with archive.open(info, "r") as stream:
-        data = stream.read(limit + 1)
-    if len(data) > max_part_bytes:
-        raise InvalidRequest(
-            f"Part '{info.filename}' of this {kind.upper()} would unpack to more "
-            f"than {MAX_OFFICE_PART_MB} MB and was refused."
-        )
-    if len(data) > remaining_total_bytes:
-        raise InvalidRequest(
-            f"Part '{info.filename}' would push the combined contents of this "
-            f"{kind.upper()} over the {MAX_OFFICE_TOTAL_MB} MB unpack limit and was refused."
-        )
-    return data
-
-
 _ZIP_STREAM_CHUNK_SIZE = 64 * 1024
 _LOCAL_FILE_HEADER_STRUCT = struct.Struct("<4sHHHHHIIIHH")
 _ZIP_ENCRYPTED_FLAG = 0x1
@@ -421,6 +416,7 @@ def _verify_office_zip_entries(
     detail: str,
     max_total_bytes: int | None = None,
     max_entries: int | None = None,
+    xml_parser: etree.XMLParser | None = None,
 ) -> tuple[int, int]:
     """Verify every ZIP entry by streaming its raw compressed data in bounded chunks.
 
@@ -429,7 +425,8 @@ def _verify_office_zip_entries(
     therefore hide a >200 MB deflate stream behind a tiny declared size and matching prefix
     CRC-32. Reading from each local file header directly and decompressing with a bounded
     ``zlib.decompressobj`` enforces the real byte caps, deflate EOF, size, and CRC-32 in
-    O(chunk size) memory.
+    O(chunk size) memory for non-XML entries, while buffering only verified OOXML ``.rels``
+    and ``word/*.xml``/``ppt/*.xml``/``xl/*.xml`` parts one at a time for immediate XML inspection.
     """
     max_part_bytes = MAX_OFFICE_PART_MB * 1024 * 1024
     effective_max_total_bytes = (
@@ -510,6 +507,25 @@ def _verify_office_zip_entries(
             f"{MAX_OFFICE_TOTAL_MB} MB unpack limit and were refused."
         )
 
+        is_rels = False
+        is_doc_xml = False
+        is_xml = False
+        is_svg = False
+        if not info.is_dir():
+            # Normalize dotted/duplicate segments so spellings like
+            # "./word/header1.xml" or "word//header1.xml" cannot dodge the
+            # word//ppt//xl/ prefix check after package readers resolve them.
+            norm_name = posixpath.normpath(info.filename.replace("\\", "/").lstrip("/").lower())
+            while norm_name.startswith("../"):
+                norm_name = norm_name[3:]
+            if norm_name.endswith(_FORBIDDEN_OFFICE_PART_EXTS):
+                raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
+            is_rels = norm_name.endswith(".rels")
+            is_xml = norm_name.endswith(".xml")
+            is_doc_xml = is_xml and norm_name.startswith(("word/", "ppt/", "xl/"))
+            is_svg = norm_name.endswith(".svg")
+        part_buffer = bytearray() if (is_rels or is_xml or is_svg) else None
+
         entry_bytes = 0
         crc = 0
         remaining = info.compress_size
@@ -529,6 +545,8 @@ def _verify_office_zip_entries(
                 if total_bytes > effective_max_total_bytes:
                     raise InvalidRequest(total_too_large)
                 crc = zlib.crc32(chunk, crc)
+                if part_buffer is not None:
+                    part_buffer.extend(chunk)
         else:
             decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
             while remaining > 0:
@@ -550,6 +568,8 @@ def _verify_office_zip_entries(
                         if total_bytes > effective_max_total_bytes:
                             raise InvalidRequest(total_too_large)
                         crc = zlib.crc32(out, crc)
+                        if part_buffer is not None:
+                            part_buffer.extend(out)
                     if decompressor.eof:
                         if decompressor.unused_data:
                             raise InvalidRequest(detail)
@@ -567,6 +587,19 @@ def _verify_office_zip_entries(
         if (crc & 0xFFFFFFFF) != info.CRC:
             raise InvalidRequest(detail)
 
+        if part_buffer is not None:
+            if xml_parser is None:
+                xml_parser = _make_ooxml_xml_parser()
+            if is_rels:
+                _validate_ooxml_rels(part_buffer, detail, parser=xml_parser)
+            elif is_doc_xml:
+                _validate_ooxml_xml_part(part_buffer, detail, parser=xml_parser)
+            elif is_xml:
+                _parse_ooxml_xml(part_buffer, detail, parser=xml_parser)
+            elif is_svg:
+                validate_svg_security(bytes(part_buffer))
+            part_buffer = None
+
     return total_bytes, len(infos)
 
 
@@ -576,6 +609,7 @@ def validate_office_content(
     *,
     max_total_bytes: int | None = None,
     max_entries: int | None = None,
+    _xml_parser: etree.XMLParser | None = None,
 ) -> tuple[int, int]:
     """Reject a file that merely has a .docx/.pptx/.xlsx extension before a native tool sees it.
 
@@ -600,9 +634,6 @@ def validate_office_content(
     effective_max_entries = MAX_OFFICE_ENTRIES if max_entries is None else max_entries
     try:
         file.file.seek(0)
-        if not zipfile.is_zipfile(file.file):
-            raise InvalidRequest(detail)
-        file.file.seek(0)
         with zipfile.ZipFile(file.file) as archive:
             infos = archive.infolist()
             if len(infos) > effective_max_entries:
@@ -623,51 +654,15 @@ def validate_office_content(
             names = {info.filename for info in infos}
             if "[Content_Types].xml" not in names or main_part not in names:
                 raise InvalidRequest(detail)
-        verified_bytes, entry_count = _verify_office_zip_entries(
+        return _verify_office_zip_entries(
             file.file,
             infos,
             kind=kind,
             detail=detail,
             max_total_bytes=effective_max_total_bytes,
             max_entries=effective_max_entries,
+            xml_parser=_xml_parser,
         )
-        file.file.seek(0)
-        with zipfile.ZipFile(file.file) as archive:
-            remaining_bytes = effective_max_total_bytes
-            for info in archive.infolist():
-                if info.is_dir():
-                    continue
-                # Normalize dotted/duplicate segments so spellings like
-                # "./word/header1.xml" or "word//header1.xml" cannot dodge the
-                # word//ppt/ prefix check after package readers resolve them.
-                norm_name = posixpath.normpath(info.filename.replace("\\", "/").lstrip("/").lower())
-                while norm_name.startswith("../"):
-                    norm_name = norm_name[3:]
-                if norm_name.endswith(_FORBIDDEN_OFFICE_PART_EXTS):
-                    raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
-                is_rels = norm_name.endswith(".rels")
-                is_xml = norm_name.endswith(".xml")
-                is_doc_xml = is_xml and norm_name.startswith(("word/", "ppt/", "xl/"))
-                is_svg = norm_name.endswith(".svg")
-                if not (is_rels or is_xml or is_svg):
-                    continue
-                raw = _read_zip_part_bounded(
-                    archive,
-                    info,
-                    max_part_bytes=max_part_bytes,
-                    remaining_total_bytes=remaining_bytes,
-                    kind=kind,
-                )
-                remaining_bytes -= len(raw)
-                if is_rels:
-                    _validate_ooxml_rels(raw, detail)
-                elif is_doc_xml:
-                    _validate_ooxml_xml_part(raw, detail)
-                elif is_xml:
-                    _parse_ooxml_xml(raw, detail)
-                elif is_svg:
-                    validate_svg_security(raw)
-        return verified_bytes, entry_count
     except InvalidRequest:
         raise
     except Exception:
@@ -682,6 +677,7 @@ def validate_office_batch(files: list[UploadFile], kind: str) -> tuple[int, int]
     remaining_entries = MAX_OFFICE_ENTRIES
     total_bytes = 0
     total_entries = 0
+    xml_parser = _make_ooxml_xml_parser() if files else None
 
     for file in files:
         file_bytes, file_entries = validate_office_content(
@@ -689,6 +685,7 @@ def validate_office_batch(files: list[UploadFile], kind: str) -> tuple[int, int]
             kind,
             max_total_bytes=remaining_bytes,
             max_entries=remaining_entries,
+            _xml_parser=xml_parser,
         )
         total_bytes += file_bytes
         total_entries += file_entries

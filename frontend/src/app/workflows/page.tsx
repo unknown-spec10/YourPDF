@@ -1,6 +1,5 @@
 'use client'
 
-import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent } from 'react'
 import {
   AlertTriangle,
@@ -30,7 +29,7 @@ import FilePickerButton from '@/components/FilePickerButton'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
 import AlertBanner from '@/components/tool/AlertBanner'
-import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
+import BatchQueuePanel from '@/components/tool/BatchQueuePanel'
 import ChainBar from '@/components/tool/ChainBar'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import DisclosureSection from '@/components/tool/DisclosureSection'
@@ -38,18 +37,17 @@ import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import FormField from '@/components/tool/FormField'
 import { useBatchJob, type BatchItem } from '@/hooks/useBatchJob'
+import { useBatchZipStem } from '@/hooks/useBatchZipStem'
 import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useJobFocus } from '@/hooks/useJobFocus'
+import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { submitJob } from '@/lib/api'
 import { COMPRESSION_PRESETS } from '@/lib/compressionPresets'
-import { handoffResultFile } from '@/lib/chainHandoff'
-import { buildEditedFileName, sanitizeFileStem } from '@/lib/filenames'
-import { stashFile, takeFile } from '@/lib/handoff'
-import { buildUnlockHandoffHref } from '@/lib/tools'
+import { buildEditedFileName } from '@/lib/filenames'
+import { takeFile } from '@/lib/handoff'
 import {
   MAX_BATCH_FILES,
-  MAX_FILE_SIZE_BYTES,
   MAX_FILE_SIZE_MB,
   MAX_TOTAL_UPLOAD_BYTES,
   MAX_TOTAL_UPLOAD_MB,
@@ -1160,7 +1158,6 @@ function recipeSignature(recipeName: string, recipeSteps: WorkflowStep[]): strin
 }
 
 export default function WorkflowsPage() {
-  const router = useRouter()
   const { languages: ocrLanguages, maxLanguages: maxOcrLanguages } = useOcrLanguages()
   const [steps, setSteps] = useState<WorkflowStep[]>([])
   const [name, setName] = useState('')
@@ -1172,16 +1169,29 @@ export default function WorkflowsPage() {
   const [shared, setShared] = useState<WorkflowRecipe | null>(null)
   const [builderNotice, setBuilderNotice] = useState<FeedbackNotice | null>(null)
   const [uploadNotice, setUploadNotice] = useState<FeedbackNotice | null>(null)
-  const [chainNotice, setChainNotice] = useState<FeedbackNotice | null>(null)
   const [previewOpen, setPreviewOpen] = useState(false)
-  const [chainBusy, setChainBusy] = useState<string | null>(null)
-  const [batchChainBusy, setBatchChainBusy] = useState<string | null>(null)
-  const [unlockBusy, setUnlockBusy] = useState<string | null>(null)
-  const [unlockError, setUnlockError] = useState<string | null>(null)
-  const [customZipStem, setCustomZipStem] = useState<{ key: string; value: string } | null>(null)
   const [stepDragIndex, setStepDragIndex] = useState<number | null>(null)
   const [stepDragOverIndex, setStepDragOverIndex] = useState<number | null>(null)
   const [focusedStepInputId, setFocusedStepInputId] = useState<string | null>(null)
+
+  const {
+    unlockBusy,
+    busyUnlockItemId,
+    unlockError,
+    clearUnlockError,
+    handoffToUnlock,
+    chainBusy,
+    chainError,
+    clearChainError,
+    chainResultFile,
+  } = useToolHandoffs('/workflows')
+  const chainNotice: FeedbackNotice | null = chainError
+    ? { tone: 'danger', text: chainError }
+    : null
+  const { zipStem, resolvedZipName, setZipStem } = useBatchZipStem({
+    rawStem: name.trim(),
+    fallbackStem: 'workflow_batch',
+  })
 
   const job = useFileJob<RunArgs>(submitter)
   const buildBatchFormData = useCallback(
@@ -1266,14 +1276,6 @@ export default function WorkflowsPage() {
     (overBudget
       ? `These files total ${formatBytes(totalSize)}, over the ${MAX_TOTAL_UPLOAD_MB} MB limit.`
       : null)
-
-  const defaultZipStem = useMemo(
-    () => sanitizeFileStem(name.trim() || 'workflow_batch', 'workflow_batch'),
-    [name],
-  )
-  const currentZipStem =
-    customZipStem && customZipStem.key === defaultZipStem ? customZipStem.value : defaultZipStem
-  const resolvedZipName = buildEditedFileName(currentZipStem, '.zip', defaultZipStem)
 
   const recipes = useMemo(
     () => [...BUILTIN_RECIPES, ...customRecipes],
@@ -1410,7 +1412,7 @@ export default function WorkflowsPage() {
     setShared(null)
     setBuilderNotice(null)
     setUploadNotice(null)
-    setChainNotice(null)
+    clearChainError()
     job.reset()
     if (window.location.hash) {
       window.history.replaceState(null, '', window.location.pathname)
@@ -1781,41 +1783,17 @@ export default function WorkflowsPage() {
       return
     }
     setUploadNotice(null)
-    setChainNotice(null)
-    setUnlockError(null)
+    clearChainError()
+    clearUnlockError()
     void job.submit({ files, steps })
   }
-
-  const handoffToUnlock = useCallback(
-    async (targetFile: File, busyKey = 'single') => {
-      if (targetFile.size > MAX_FILE_SIZE_BYTES) {
-        setUnlockError(
-          `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Unlock PDF and select it manually.`,
-        )
-        return
-      }
-      setUnlockBusy(busyKey)
-      setUnlockError(null)
-      try {
-        await stashFile('/unlock', targetFile)
-        router.push(buildUnlockHandoffHref('/workflows'))
-      } catch {
-        setUnlockError(
-          'Could not send this file to Unlock PDF — open Unlock PDF and upload it manually.',
-        )
-      } finally {
-        setUnlockBusy(null)
-      }
-    },
-    [router],
-  )
 
   const clearBatch = useCallback(() => {
     batchJob.reset()
     setUploadNotice(null)
-    setChainNotice(null)
-    setUnlockError(null)
-  }, [batchJob])
+    clearChainError()
+    clearUnlockError()
+  }, [batchJob, clearChainError, clearUnlockError])
 
   const requestClearBatch = useCallback(() => {
     if (!batchJob.hasUnprotectedResults) {
@@ -1847,66 +1825,33 @@ export default function WorkflowsPage() {
     guardAction,
   ])
 
-  const handleBatchChain = async (item: BatchItem, target: string) => {
-    const key = `${item.id}:${target}`
-    setBatchChainBusy(key)
-    setChainNotice(null)
-    try {
-      const handed = await handoffResultFile(
+  const handleBatchChain = useCallback(
+    (item: BatchItem, target: string) =>
+      chainResultFile({
         target,
-        item.resultBlob ?? null,
-        item.downloadName ?? item.file.name,
-        (href) => router.push(href),
-        'workflow.pdf',
-      )
-      if (!handed) {
-        setChainNotice({
-          tone: 'danger',
-          text: 'This result is too large for another tool (30 MB limit). Download it and open it there manually.',
-        })
-      }
-    } catch {
-      setChainNotice({
-        tone: 'danger',
-        text: 'Could not prepare this result for the next tool. Download it and open it there manually.',
-      })
-    } finally {
-      setBatchChainBusy(null)
-    }
-  }
+        blob: item.resultBlob ?? null,
+        fileName: item.downloadName ?? item.file.name,
+        busyKey: `${item.id}:${target}`,
+        fallbackName: 'workflow.pdf',
+      }),
+    [chainResultFile],
+  )
 
-  const chainTo = async (target: string) => {
-    setChainBusy(target)
-    setChainNotice(null)
-    try {
-      const handed = await handoffResultFile(
+  const chainTo = useCallback(
+    (target: string) =>
+      chainResultFile({
         target,
-        job.resultBlob,
-        job.fileName,
-        (href) => router.push(href),
-        'workflow.pdf',
-      )
-      if (!handed) {
-        setChainNotice({
-          tone: 'danger',
-          text: 'This result is too large for another tool (30 MB limit). Download it and open it there manually.',
-        })
-      }
-    } catch {
-      // IndexedDB quota/unavailable: surface instead of failing silently.
-      setChainNotice({
-        tone: 'danger',
-        text: 'Could not prepare this result for the next tool. Download it and open it there manually.',
-      })
-    } finally {
-      setChainBusy(null)
-    }
-  }
+        blob: job.resultBlob,
+        fileName: job.fileName,
+        fallbackName: 'workflow.pdf',
+      }),
+    [chainResultFile, job.fileName, job.resultBlob],
+  )
 
   const startOver = () => {
     setFiles([])
     setUploadNotice(null)
-    setChainNotice(null)
+    clearChainError()
     setPreviewOpen(false)
     job.reset()
     batchJob.reset()
@@ -1935,7 +1880,7 @@ export default function WorkflowsPage() {
     setShared(null)
     setBuilderNotice(null)
     setUploadNotice(null)
-    setChainNotice(null)
+    clearChainError()
     setPreviewOpen(false)
     job.reset()
     batchJob.reset()
@@ -2200,8 +2145,6 @@ export default function WorkflowsPage() {
     </div>
   )
 
-  const batchNoticeCount = batchJob.items.filter((item) => Boolean(item.notice)).length
-
   const inputPanel = isBatchMode ? (
     <div
       ref={workspaceRef}
@@ -2226,99 +2169,60 @@ export default function WorkflowsPage() {
         </div>
       </div>
 
-      <BatchToolbar
-        summary={batchJob.summary}
-        noticeCount={batchNoticeCount}
-        isRunning={batchJob.isRunning}
-        isZipping={batchJob.isZipping}
+      <BatchQueuePanel
+        batchJob={batchJob}
         canStart={!batchRunError}
         disabledReason={batchRunError}
-        zipStem={currentZipStem}
-        onZipStemChange={(value) => setCustomZipStem({ key: defaultZipStem, value })}
-        onStart={() => void batchJob.start()}
-        onCancel={batchJob.cancel}
-        onRetryFailed={() => void batchJob.retryFailed()}
-        onRerunAll={() => void batchJob.rerunAll()}
-        onDownloadAll={() => void batchJob.downloadAllZip(resolvedZipName)}
+        zipStem={zipStem}
+        onZipStemChange={setZipStem}
+        resolvedZipName={resolvedZipName}
         onClear={requestClearBatch}
-      />
-
-      {batchJob.zipError ? (
-        <AlertBanner onDismiss={batchJob.clearZipError}>{batchJob.zipError}</AlertBanner>
-      ) : null}
-      {unlockError ? (
-        <AlertBanner onDismiss={() => setUnlockError(null)}>{unlockError}</AlertBanner>
-      ) : null}
-
-      <LiveStatusRegion politeness="polite" visuallyHidden={!batchJob.addMessage}>
-        {batchJob.addMessage ? (
-          <p className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-[11px] text-warning">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{batchJob.addMessage}</span>
-          </p>
-        ) : null}
-      </LiveStatusRegion>
-
-      <div className="overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
-          <div className="flex items-center gap-2">
-            <p className="text-[13px] font-semibold">Batch queue</p>
-            <span className="font-mono text-[10px] text-muted tabular-nums">
-              {formatBytes(batchTotalSize)} total
+        onRemove={batchJob.removeFile}
+        route="/workflows"
+        busyChainKey={chainBusy}
+        busyUnlockItemId={busyUnlockItemId}
+        onChainItem={(batchItem, href) => void handleBatchChain(batchItem, href)}
+        onUnlockItem={(batchItem) =>
+          void handoffToUnlock(batchItem.file, `batch:${batchItem.id}`)
+        }
+        unlockError={unlockError}
+        onDismissUnlockError={clearUnlockError}
+        listClassName="flex max-h-[60vh] flex-col gap-2 overflow-y-auto p-3"
+        queueHeader={
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
+            <div className="flex items-center gap-2">
+              <p className="text-[13px] font-semibold">Batch queue</p>
+              <span className="font-mono text-[10px] text-muted tabular-nums">
+                {formatBytes(batchTotalSize)} total
+              </span>
+            </div>
+            <span className="font-mono text-[10px] text-muted">
+              Up to {MAX_FILE_SIZE_MB} MB per file · {MAX_BATCH_FILES} files max
             </span>
           </div>
-          <span className="font-mono text-[10px] text-muted">
-            Up to {MAX_FILE_SIZE_MB} MB per file · {MAX_BATCH_FILES} files max
-          </span>
-        </div>
-        <ul data-testid="batch-queue" className="flex max-h-[60vh] flex-col gap-2 overflow-y-auto p-3">
-          {batchJob.items.map((item) => {
-            const prefix = `${item.id}:`
-            const busyTarget =
-              batchChainBusy && batchChainBusy.startsWith(prefix)
-                ? batchChainBusy.slice(prefix.length)
-                : null
-            return (
-              <BatchItemRow
-                key={item.id}
-                item={item}
-                route="/workflows"
-                busyChainTarget={busyTarget}
-                isUnlocking={unlockBusy === `batch:${item.id}`}
-                retryDisabled={batchJob.isRunning}
-                unlockDisabled={batchJob.isRunning}
-                undownloadedDoneCount={batchJob.undownloadedDoneCount}
-                onDownload={(id) => batchJob.markDownloaded([id])}
-                onRetry={(id) => void batchJob.retryItem(id)}
-                onRemove={batchJob.removeFile}
-                onChain={(batchItem, href) => void handleBatchChain(batchItem, href)}
-                onUnlock={(batchItem) =>
-                  void handoffToUnlock(batchItem.file, `batch:${batchItem.id}`)
-                }
-              />
-            )
-          })}
-        </ul>
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-background/50 px-3.5 py-2.5">
-          <FilePickerButton
-            accept="application/pdf,.pdf"
-            multiple
-            disabled={batchJob.isRunning}
-            onFilesSelected={(incoming) => batchJob.addFiles(incoming)}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold transition-colors ${
-              batchJob.isRunning
-                ? 'cursor-not-allowed opacity-50'
-                : 'cursor-pointer hover:bg-surface-2'
-            }`}
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Add more PDFs</span>
-          </FilePickerButton>
-          <span className="text-[10px] text-muted">
-            One request per file. Concurrency: {batchConcurrency}.
-          </span>
-        </div>
-      </div>
+        }
+        queueFooter={
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-background/50 px-3.5 py-2.5">
+            <FilePickerButton
+              accept="application/pdf,.pdf"
+              multiple
+              disabled={batchJob.isRunning}
+              onFilesSelected={(incoming) => batchJob.addFiles(incoming)}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold transition-colors ${
+                batchJob.isRunning
+                  ? 'cursor-not-allowed opacity-50'
+                  : 'cursor-pointer hover:bg-surface-2'
+              }`}
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add more PDFs</span>
+            </FilePickerButton>
+            <span className="text-[10px] text-muted">
+              One request per file. Concurrency: {batchConcurrency}.
+            </span>
+          </div>
+        }
+      />
 
       <NoticeCallout notice={chainNotice} />
     </div>
@@ -2534,7 +2438,7 @@ export default function WorkflowsPage() {
         </div>
       )}
       {job.isError && unlockError && (
-        <AlertBanner onDismiss={() => setUnlockError(null)}>{unlockError}</AlertBanner>
+        <AlertBanner onDismiss={clearUnlockError}>{unlockError}</AlertBanner>
       )}
     </div>
   )

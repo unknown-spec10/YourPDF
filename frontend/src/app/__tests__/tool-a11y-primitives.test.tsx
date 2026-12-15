@@ -220,6 +220,57 @@ describe('Tool page accessibility primitives', () => {
     }
   })
 
+  it('supports Custom quality slider and Target size mode on /compress-image', async () => {
+    mocks.submitJob.mockResolvedValue(okBinaryResponse('image/gif', 'compressed_anim.gif'))
+
+    const { unmount } = render(<CompressImagePage />)
+    dropImage('anim.gif')
+
+    const modeGroup = await screen.findByRole('group', { name: 'Compression mode' })
+    fireEvent.click(within(modeGroup).getByRole('button', { name: 'Custom quality' }))
+
+    const slider = screen.getByLabelText('Quality')
+    fireEvent.change(slider, { target: { value: '62' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Compress image' }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    expect((mocks.submitJob.mock.calls[0][1] as FormData).get('quality')).toBe('62')
+    expect((mocks.submitJob.mock.calls[0][1] as FormData).get('target_kb')).toBeNull()
+    unmount()
+
+    mocks.submitJob.mockClear()
+    mocks.submitJob.mockResolvedValue(
+      new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/jpeg',
+          'Content-Disposition': 'attachment; filename="compressed_photo.jpg"',
+          'X-Job-Code': 'TARGET_NOT_REACHED',
+          'X-Job-Notice': 'The target size could not be reached; the closest result is returned.',
+        },
+      }),
+    )
+
+    render(<CompressImagePage />)
+    dropImage('photo.jpg')
+
+    const targetModeGroup = await screen.findByRole('group', { name: 'Compression mode' })
+    fireEvent.click(within(targetModeGroup).getByRole('button', { name: 'Target size' }))
+
+    const targetInput = screen.getByLabelText('Target size (KB)')
+    fireEvent.change(targetInput, { target: { value: '5' } })
+    expect(screen.getByRole('button', { name: 'Compress to target' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: '200 KB' }))
+    expect(targetInput).toHaveValue(200)
+    expect(screen.getByRole('button', { name: 'Compress to target' })).toBeEnabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compress to target' }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    expect((mocks.submitJob.mock.calls[0][1] as FormData).get('target_kb')).toBe('200')
+    expect((mocks.submitJob.mock.calls[0][1] as FormData).get('quality')).toBeNull()
+    expect(await screen.findByText('Best Effort Result')).toBeInTheDocument()
+  })
+
   it('wires mode toggles, inputs, selects, and contextual icon buttons on /merge', async () => {
     render(<MergePage />)
     dropPdfs(['alpha.pdf', 'beta.pdf'])

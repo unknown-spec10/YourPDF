@@ -29,6 +29,50 @@ const PAGE_CANVAS_RENDER_OPTIONS = {
   pixelCapAxis: 'both',
 } as const
 
+const PAGE_VISIBILITY_ROOT_MARGIN = '800px 0px 800px 0px'
+
+interface SharedVisibilityObserver {
+  observer: IntersectionObserver
+  callbacks: Map<Element, (isIntersecting: boolean) => void>
+}
+
+const sharedVisibilityObservers = new Map<string, SharedVisibilityObserver>()
+
+function observePageVisibility(
+  element: Element,
+  rootMargin: string,
+  onChange: (isIntersecting: boolean) => void,
+): () => void {
+  let entry = sharedVisibilityObservers.get(rootMargin)
+  if (!entry) {
+    const callbacks = new Map<Element, (isIntersecting: boolean) => void>()
+    const observer = new IntersectionObserver(
+      (ioEntries) => {
+        for (const ioEntry of ioEntries) {
+          callbacks.get(ioEntry.target)?.(ioEntry.isIntersecting)
+        }
+      },
+      { rootMargin },
+    )
+    entry = { observer, callbacks }
+    sharedVisibilityObservers.set(rootMargin, entry)
+  }
+
+  entry.callbacks.set(element, onChange)
+  entry.observer.observe(element)
+
+  return () => {
+    entry.callbacks.delete(element)
+    entry.observer.unobserve(element)
+    if (entry.callbacks.size === 0) {
+      entry.observer.disconnect()
+      if (sharedVisibilityObservers.get(rootMargin) === entry) {
+        sharedVisibilityObservers.delete(rootMargin)
+      }
+    }
+  }
+}
+
 interface PdfCanvasViewerProps {
   file: File
   mode: PdfViewerMode
@@ -47,6 +91,7 @@ interface PdfCanvasViewerProps {
   onDocumentLoaded?: (pageCount: number) => void
   ariaLabel?: string
   registerCommitTextSelection?: (commit: (() => boolean) | null) => void
+  registerScrollToPage?: (scrollToPage: ((pageIndex: number) => boolean) | null) => void
   className?: string
 }
 
@@ -115,7 +160,8 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const textRef = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(false)
-  const [size, setSize] = useState({ width: 595, height: 842 })
+  const [baseSize, setBaseSize] = useState({ width: 595, height: 842 })
+  const size = { width: baseSize.width * scale, height: baseSize.height * scale }
   const [draft, setDraft] = useState<NormalizedRect | null>(null)
   const drawing = useRef<{ x: number; y: number } | null>(null)
 
@@ -126,31 +172,37 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
       setVisible(true)
       return
     }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) setVisible(true)
-      },
-      // Two-page overscan; pages stay mounted once rendered.
-      { rootMargin: '800px 0px 800px 0px' },
-    )
-    observer.observe(node)
-    return () => observer.disconnect()
+    // Two-page overscan; track visibility bidirectionally via one shared observer
+    // so offscreen canvases and TextLayers are evicted when scrolled out of range.
+    return observePageVisibility(node, PAGE_VISIBILITY_ROOT_MARGIN, setVisible)
   }, [])
 
   useEffect(() => {
-    if (!visible) return
+    const canvas = canvasRef.current
+    if (!visible) {
+      if (canvas) {
+        canvas.width = 0
+        canvas.height = 0
+      }
+      return
+    }
     let cancelled = false
     let renderTask: RenderTask | null = null
 
     const render = async () => {
       const page: PDFPageProxy = await doc.getPage(pageIndex + 1)
       if (cancelled) return
+      const baseViewport = page.getViewport({ scale: 1 })
+      setBaseSize((prev) =>
+        prev.width === baseViewport.width && prev.height === baseViewport.height
+          ? prev
+          : { width: baseViewport.width, height: baseViewport.height },
+      )
       const viewport = page.getViewport({ scale })
-      const canvas = canvasRef.current
-      if (!canvas) return
+      const currentCanvas = canvasRef.current
+      if (!currentCanvas) return
 
-      setSize({ width: viewport.width, height: viewport.height })
-      renderTask = renderPdfPageToCanvas(page, canvas, viewport, PAGE_CANVAS_RENDER_OPTIONS)
+      renderTask = renderPdfPageToCanvas(page, currentCanvas, viewport, PAGE_CANVAS_RENDER_OPTIONS)
       if (!renderTask) return
       await renderTask.promise
     }
@@ -164,6 +216,8 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     return () => {
       cancelled = true
       renderTask?.cancel()
+      // No zeroing here: dep changes (e.g. zoom) would flash a blank canvas, and
+      // eviction zeroing already happens in the !visible branch above.
     }
   }, [doc, pageIndex, scale, visible])
 
@@ -359,11 +413,13 @@ export default function PdfCanvasViewer({
   onDocumentLoaded,
   ariaLabel,
   registerCommitTextSelection,
+  registerScrollToPage,
   className = '',
 }: PdfCanvasViewerProps) {
   const { doc, pageCount, error, loading } = usePdfDocument(file, onDocumentLoaded)
   const regionLabel =
     ariaLabel ?? (file.name ? `PDF document viewer: ${file.name}` : 'PDF document viewer')
+  const scrollRegionRef = useRef<HTMLDivElement>(null)
   const pageCommittersRef = useRef(new Map<number, () => boolean>())
 
   const handleRegisterPageCommit = useCallback(
@@ -391,12 +447,39 @@ export default function PdfCanvasViewer({
     }
   }, [registerCommitTextSelection])
 
+  useEffect(() => {
+    if (!registerScrollToPage) return
+    registerScrollToPage((pageIndex: number) => {
+      if (!Number.isInteger(pageIndex) || pageIndex < 0) return false
+      const container = scrollRegionRef.current
+      if (!container) return false
+      const target = container.querySelector<HTMLElement>(`[data-page-index="${pageIndex}"]`)
+      if (!target) return false
+      if (typeof target.scrollIntoView === 'function') {
+        const prefersReducedMotion =
+          typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        target.scrollIntoView({
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+          block: 'start',
+          inline: 'nearest',
+        })
+      }
+      return true
+    })
+    return () => {
+      registerScrollToPage(null)
+    }
+  }, [registerScrollToPage])
+
   const changeZoom = (delta: number) => {
     onZoomChange?.(Math.max(0.5, Math.min(2.5, Number((zoom + delta).toFixed(2)))))
   }
 
   return (
     <ScrollableRegion
+      ref={scrollRegionRef}
       variant="custom"
       aria-label={regionLabel}
       className={`relative min-h-[280px] min-w-0 overflow-x-auto ${className}`}

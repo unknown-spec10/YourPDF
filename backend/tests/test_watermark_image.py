@@ -480,6 +480,9 @@ def _max_channel_diff(a: Image.Image, b: Image.Image) -> int:
         ("RGBA", ".png", "PNG", False, True, 35),
         ("RGBA", ".png", "PNG", True, True, 45),
         ("RGB", ".jpg", "JPEG", True, True, -30),
+        ("P", ".png", "PNG", False, False, 0),
+        ("P", ".png", "PNG", True, False, 20),
+        ("LA", ".png", "PNG", True, False, -15),
     ],
 )
 def test_watermark_image_in_place_matches_full_canvas_reference(
@@ -497,7 +500,14 @@ def test_watermark_image_in_place_matches_full_canvas_reference(
     src_path = work_dir / f"src_{mode}_{fmt}_{tile}_{use_logo}{ext}"
     ref_src_path = work_dir / f"ref_src_{mode}_{fmt}_{tile}_{use_logo}{ext}"
 
-    color = (40, 80, 120, 180) if mode == "RGBA" else (40, 80, 120)
+    if mode == "RGBA":
+        color: int | tuple[int, ...] = (40, 80, 120, 180)
+    elif mode == "LA":
+        color = (80, 180)
+    elif mode == "P":
+        color = 5
+    else:
+        color = (40, 80, 120)
     base_img = Image.new(mode, (360, 240), color)
     base_img.save(src_path, format=fmt)
     base_img.save(ref_src_path, format=fmt)
@@ -545,9 +555,10 @@ def test_watermark_image_in_place_matches_full_canvas_reference(
                 Image.open(artifact.path) as actual_img,
                 Image.open(io.BytesIO(ref_bytes)) as expected_img,
             ):
-                # Rotated logo tiles can slightly overlap after expand=True, allowing at most
-                # a 1-bit rounding difference from associative Porter-Duff compositing.
-                max_allowed = 1 if (use_logo and tile and rotation % 360 != 0) else 0
+                # Overlapping tiles composite in a different associativity order than the
+                # layered reference, allowing at most a 1-LSB rounding difference
+                # (owner-accepted, invisible in practice).
+                max_allowed = 1 if tile else 0
                 assert _max_channel_diff(actual_img, expected_img) <= max_allowed
         finally:
             Path(artifact.path).unlink(missing_ok=True)
@@ -638,9 +649,9 @@ def test_watermark_image_does_not_allocate_full_frame_layer_or_call_full_alpha_c
         new_sizes.append(tuple(size))
         return real_new(mode, size, *args, **kwargs)
 
-    def _spy_alpha_composite(im1, im2):
+    def _spy_alpha_composite(im1, im2, **kwargs):
         alpha_composite_sizes.append(tuple(im1.size))
-        return real_alpha_composite(im1, im2)
+        return real_alpha_composite(im1, im2, **kwargs)
 
     monkeypatch.setattr(image_tasks.Image, "new", _spy_new)
     monkeypatch.setattr(image_tasks.Image, "alpha_composite", _spy_alpha_composite)

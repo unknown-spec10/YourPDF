@@ -15,12 +15,18 @@ import {
   type Tool,
 } from '@/lib/tools'
 
+export interface ZipChainFileMetadata {
+  name: string
+  type: string
+  size: number
+}
+
 export type ZipChainState =
   | { status: 'unpacking' }
   | {
       status: 'ready'
-      /** Chainable files unpacked from the ZIP archive. */
-      files: File[]
+      /** Lightweight metadata for chainable files inspected from the ZIP archive. */
+      files: ZipChainFileMetadata[]
       /** Number of non-chainable entries skipped (e.g. `.md` files in PDF to Markdown ZIPs). */
       skippedCount: number
     }
@@ -35,6 +41,7 @@ const CATEGORY_COPY_LABEL: Record<InputCategory, string> = {
   image: 'image',
   docx: 'Word',
   pptx: 'PowerPoint',
+  xlsx: 'Excel',
 }
 
 interface ChainBarProps {

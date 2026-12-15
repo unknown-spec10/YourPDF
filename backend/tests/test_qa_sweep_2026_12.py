@@ -299,7 +299,8 @@ def test_pdf_to_images_answers_400_for_corrupt_bytes(client: TestClient):
         files=_file(content=b"%PDF-1.4\nnot really a pdf"),
         data={"format": "png", "dpi": "72", "pages": "1"},
     )
-    assert response.status_code == 400
+    assert response.status_code == 422
+    assert response.json()["code"] == "CORRUPT_PDF"
 
 
 def test_compress_refuses_unreadable_input(client: TestClient):
@@ -308,7 +309,8 @@ def test_compress_refuses_unreadable_input(client: TestClient):
         files=_file(content=b"%PDF-1.4\nnot really a pdf"),
         data={"quality": "medium"},
     )
-    assert response.status_code == 400
+    assert response.status_code == 422
+    assert response.json()["code"] == "CORRUPT_PDF"
     assert "corrupt" in response.json()["detail"].lower()
 
 

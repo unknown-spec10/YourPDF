@@ -7,6 +7,7 @@ import {
   FileImage,
   FileOutput,
   FilePlus2,
+  FileSpreadsheet,
   FileText,
   GitCompareArrows,
   Globe,
@@ -15,6 +16,7 @@ import {
   Highlighter,
   Image as ImageIcon,
   Layers,
+  Layers2,
   Lock,
   Maximize,
   Minimize2,
@@ -25,9 +27,12 @@ import {
   Scissors,
   ScrollText,
   Shrink,
+  SlidersHorizontal,
+  Table2,
   Type,
   Unlock,
   Workflow,
+  Wrench,
 } from 'lucide-react'
 import { MAX_TOTAL_UPLOAD_BYTES } from '@/lib/limits'
 
@@ -35,7 +40,7 @@ export type ToolSuite = 'pdf' | 'image' | 'office'
 
 export type ToolTone = 'organize' | 'optimize' | 'convert' | 'security'
 
-export type InputCategory = 'pdf' | 'image' | 'docx' | 'pptx'
+export type InputCategory = 'pdf' | 'image' | 'docx' | 'pptx' | 'xlsx'
 
 export type ToolCategory = 'pdf' | 'image' | 'office'
 
@@ -174,6 +179,19 @@ export const PDF_TOOLS: Tool[] = [
     supportsMultiFile: true,
   },
   {
+    name: 'Repair PDF',
+    description: 'Recover content and rebuild structure from damaged or corrupt PDF files.',
+    href: '/repair',
+    suite: 'pdf',
+    tone: 'optimize',
+    keywords: ['repair', 'fix', 'corrupt', 'recover', 'damaged', 'broken', 'rebuild'],
+    icon: Wrench,
+    accepts: ['pdf'],
+    chainPriority: 19,
+    acceptsPdf: true,
+    supportsMultiFile: true,
+  },
+  {
     name: 'PDF to Images',
     description: 'Convert PDF pages or extract embedded images as PNG, JPG, or WebP.',
     href: '/pdf-to-images',
@@ -289,6 +307,32 @@ export const PDF_TOOLS: Tool[] = [
     supportsMultiFile: true,
   },
   {
+    name: 'PDF to Excel',
+    description: 'Extract PDF tables into editable Excel spreadsheets (.xlsx).',
+    href: '/pdf-to-xlsx',
+    suite: 'pdf',
+    tone: 'convert',
+    keywords: ['xlsx', 'xls', 'excel', 'spreadsheet', 'table', 'tables', 'csv', 'extract', 'convert'],
+    icon: Table2,
+    accepts: ['pdf'],
+    chainPriority: 11,
+    acceptsPdf: true,
+    supportsMultiFile: true,
+  },
+  {
+    name: 'PDF to PPT',
+    description: 'Convert PDF presentations into editable PowerPoint (.pptx) slides.',
+    href: '/pdf-to-pptx',
+    suite: 'pdf',
+    tone: 'convert',
+    keywords: ['pptx', 'ppt', 'powerpoint', 'slides', 'presentation', 'deck', 'convert'],
+    icon: Presentation,
+    accepts: ['pdf'],
+    chainPriority: 11,
+    acceptsPdf: true,
+    supportsMultiFile: true,
+  },
+  {
     name: 'True Redact',
     description: 'Permanently remove text, images, form fields, and hidden metadata.',
     href: '/redact',
@@ -301,6 +345,29 @@ export const PDF_TOOLS: Tool[] = [
     acceptsPdf: true,
   },
   {
+    name: 'Edit Metadata',
+    description: 'Inspect, edit, or permanently scrub hidden PDF properties and active content.',
+    href: '/metadata',
+    suite: 'pdf',
+    tone: 'security',
+    keywords: [
+      'metadata',
+      'properties',
+      'exif',
+      'xmp',
+      'sanitize',
+      'scrub',
+      'clean',
+      'author',
+      'title',
+      'privacy',
+    ],
+    icon: SlidersHorizontal,
+    accepts: ['pdf'],
+    chainPriority: 6,
+    acceptsPdf: true,
+  },
+  {
     name: 'Protect PDF',
     description: 'Add a password to encrypt and secure your PDF document.',
     href: '/protect',
@@ -310,6 +377,19 @@ export const PDF_TOOLS: Tool[] = [
     icon: Lock,
     accepts: ['pdf'],
     chainPriority: 3,
+    acceptsPdf: true,
+    supportsMultiFile: true,
+  },
+  {
+    name: 'Flatten PDF',
+    description: 'Lock filled form fields and annotations into static page content.',
+    href: '/flatten',
+    suite: 'pdf',
+    tone: 'security',
+    keywords: ['flatten', 'lock', 'forms', 'acroform', 'annotations', 'comments', 'static', 'bake'],
+    icon: Layers2,
+    accepts: ['pdf'],
+    chainPriority: 7,
     acceptsPdf: true,
     supportsMultiFile: true,
   },
@@ -338,6 +418,18 @@ export const PDF_TOOLS: Tool[] = [
     chainPriority: 9,
     acceptsPdf: true,
     supportsMultiFile: true,
+  },
+  {
+    name: 'Crop PDF',
+    description: 'Trim margins and crop pages in your PDF without re-encoding text or vectors.',
+    href: '/crop-pdf',
+    suite: 'pdf',
+    tone: 'organize',
+    keywords: ['trim', 'margins', 'cropbox', 'borders', 'cut', 'frame', 'page size', 'scan'],
+    icon: Crop,
+    accepts: ['pdf'],
+    chainPriority: 8,
+    acceptsPdf: true,
   },
   {
     name: 'Organize PDF',
@@ -450,7 +542,7 @@ export const IMAGE_TOOLS: Tool[] = [
     href: '/convert-image',
     suite: 'image',
     tone: 'convert',
-    keywords: ['png', 'jpg', 'jpeg', 'webp', 'heic', 'heif', 'avif', 'iphone', 'bmp', 'tiff', 'svg', 'format', 'photo'],
+    keywords: ['png', 'jpg', 'jpeg', 'webp', 'heic', 'heif', 'avif', 'iphone', 'bmp', 'tiff', 'gif', 'ico', 'svg', 'format', 'photo'],
     icon: RefreshCw,
     accepts: ['image'],
     acceptedMimeTypes: CONVERT_IMAGE_MIMES,
@@ -523,6 +615,18 @@ export const OFFICE_TOOLS: Tool[] = [
     supportsMultiFile: true,
   },
   {
+    name: 'Excel to PDF',
+    description: 'Convert Excel spreadsheets (.xlsx) into high-quality PDF files.',
+    href: '/xlsx-to-pdf',
+    suite: 'office',
+    tone: 'convert',
+    keywords: ['xlsx', 'xls', 'excel', 'spreadsheet', 'workbook', 'sheet', 'convert', 'pdf'],
+    icon: FileSpreadsheet,
+    accepts: ['xlsx'],
+    chainPriority: 1,
+    supportsMultiFile: true,
+  },
+  {
     name: 'PPT to PDF',
     description: 'Convert PowerPoint presentations (.pptx) into high-quality PDF files.',
     href: '/pptx-to-pdf',
@@ -575,11 +679,14 @@ export function normalizeToolRoute(route: string): string {
 }
 
 /**
- * Validate a `returnTo` route against the known internal tool catalog, excluding `/unlock`
- * itself. Rejects external URLs, protocol-relative paths, query strings, hashes, and unknown
- * routes to prevent open redirects.
+ * Validate a `returnTo` route against the known internal tool catalog, excluding `excludeRoute`
+ * (defaults to `/unlock`). Rejects external URLs, protocol-relative paths, query strings,
+ * hashes, and unknown routes to prevent open redirects.
  */
-export function resolveReturnTool(returnTo: string | null | undefined): Tool | null {
+export function resolveReturnTool(
+  returnTo: string | null | undefined,
+  excludeRoute = '/unlock',
+): Tool | null {
   if (!returnTo) return null
   const trimmed = returnTo.trim()
   if (
@@ -592,16 +699,23 @@ export function resolveReturnTool(returnTo: string | null | undefined): Tool | n
     return null
   }
   const normalized = normalizeToolRoute(trimmed)
-  if (normalized === '/unlock') return null
+  if (normalized === normalizeToolRoute(excludeRoute)) return null
   if (normalized === WORKFLOWS_CHAIN_TOOL.href) return WORKFLOWS_CHAIN_TOOL
   return TOOLS.find((tool) => tool.href === normalized) ?? null
 }
 
 /** Build the `/unlock` handoff URL, attaching `returnTo` only for valid internal tool routes. */
 export function buildUnlockHandoffHref(returnToRoute: string): string {
-  const tool = resolveReturnTool(returnToRoute)
+  const tool = resolveReturnTool(returnToRoute, '/unlock')
   if (!tool) return '/unlock'
   return `/unlock?returnTo=${encodeURIComponent(tool.href)}`
+}
+
+/** Build the `/repair` handoff URL, attaching `returnTo` only for valid internal tool routes. */
+export function buildRepairHandoffHref(returnToRoute: string): string {
+  const tool = resolveReturnTool(returnToRoute, '/repair')
+  if (!tool) return '/repair'
+  return `/repair?returnTo=${encodeURIComponent(tool.href)}`
 }
 
 export interface ToolSection {
@@ -641,6 +755,7 @@ export function groupToolsByTone(tools: Tool[]): ToolSection[] {
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 const EXTENSION_TO_MIME: Record<string, string> = {
   '.pdf': 'application/pdf',
@@ -658,6 +773,7 @@ const EXTENSION_TO_MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.docx': DOCX_MIME,
   '.pptx': PPTX_MIME,
+  '.xlsx': XLSX_MIME,
 }
 
 const MIME_ALIASES: Record<string, string> = {
@@ -694,6 +810,9 @@ export function detectInputFile(
   }
   if (normalizedMime === PPTX_MIME) {
     return { category: 'pptx', mimeType: PPTX_MIME }
+  }
+  if (normalizedMime === XLSX_MIME) {
+    return { category: 'xlsx', mimeType: XLSX_MIME }
   }
   return null
 }
@@ -892,7 +1011,7 @@ export const HOMEPAGE_SUITES: HomepageSuite[] = [
     id: 'office',
     title: 'Office Suite',
     shortLabel: 'Office',
-    description: 'Merge and convert Word and PowerPoint files.',
+    description: 'Merge and convert Word, Excel, and PowerPoint files.',
     href: '/tools?category=office',
     toolCount: OFFICE_TOOLS.length,
     featuredTools: pickTools(OFFICE_TOOLS, [

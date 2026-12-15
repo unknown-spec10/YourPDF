@@ -42,7 +42,7 @@ def test_extract_text_corrupt_upload_without_pdf_header_is_a_400(client):
     assert "not a valid PDF" in response.json()["detail"]
 
 
-def test_extract_text_malformed_pdf_is_a_400(client):
+def test_extract_text_malformed_pdf_is_a_422_corrupt_pdf(client):
     """This one passes the magic check, so the task itself must classify the pypdf failure."""
     response = client.post(
         "/api/extract-text",
@@ -50,8 +50,10 @@ def test_extract_text_malformed_pdf_is_a_400(client):
         data={"export_txt": "false"},
     )
 
-    assert response.status_code == 400
-    detail = response.json()["detail"]
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "CORRUPT_PDF"
+    detail = body["detail"]
     assert detail == CORRUPT_DETAIL
     # The library message and any temp path stay in the server log.
     assert "pypdf" not in detail

@@ -989,3 +989,244 @@ def test_sign_multi_placement_reuses_image_reader_per_asset(client, monkeypatch)
     )
     assert response.status_code == 200
     assert image_reader_calls == 1
+
+
+def _unique_image_xobject_ids(pdf_bytes: bytes) -> set[tuple[int, int]]:
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    seen: set[tuple[int, int]] = set()
+    for page in reader.pages:
+        resources = page.get("/Resources")
+        if not resources:
+            continue
+        xobjects = resources.get_object().get("/XObject")
+        if not xobjects:
+            continue
+        for ref in xobjects.get_object().values():
+            obj = ref.get_object()
+            if obj.get("/Subtype") == "/Image":
+                if hasattr(ref, "idnum"):
+                    seen.add((ref.idnum, ref.generation))
+                smask = obj.get("/SMask")
+                if smask is not None and hasattr(smask, "idnum"):
+                    seen.add((smask.idnum, smask.generation))
+    return seen
+
+
+def test_sign_multi_placement_batches_single_canvas_and_shares_image_xobjects(client, monkeypatch):
+    import json
+
+    from reportlab.pdfgen import canvas as rl_canvas
+
+    pdf = _make_pdf_bytes(4)
+    before = [_content_len(p) for p in PdfReader(io.BytesIO(pdf)).pages]
+    sig_bytes = _make_sig_bytes((300, 100))
+
+    canvas_calls = 0
+    orig_canvas = rl_canvas.Canvas
+
+    class SpyCanvas(orig_canvas):
+        def __init__(self, *args, **kwargs):
+            nonlocal canvas_calls
+            canvas_calls += 1
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(rl_canvas, "Canvas", SpyCanvas)
+
+    # Sign pages 1, 2, and 4 (leaving page 3 unsigned to exercise sparse signing).
+    placements = [
+        {
+            "type": "signature",
+            "page": 1,
+            "cx": 30.0,
+            "cy": 30.0,
+            "width": 20.0,
+            "asset_index": 0,
+        },
+        {
+            "type": "signature",
+            "page": 2,
+            "cx": 50.0,
+            "cy": 50.0,
+            "width": 20.0,
+            "asset_index": 0,
+        },
+        {
+            "type": "signature",
+            "page": 4,
+            "cx": 70.0,
+            "cy": 70.0,
+            "width": 20.0,
+            "asset_index": 0,
+        },
+    ]
+    files = [
+        ("file", ("doc.pdf", pdf, "application/pdf")),
+        ("assets", ("sig.png", sig_bytes, "image/png")),
+    ]
+    response = client.post(
+        "/api/v1/sign",
+        files=files,
+        data={"placements": json.dumps(placements)},
+    )
+    assert response.status_code == 200
+    assert canvas_calls == 1
+
+    # One shared RGBA asset embeds at most 2 unique Image XObjects (image + /SMask).
+    image_xobjs = _unique_image_xobject_ids(response.content)
+    assert 1 <= len(image_xobjs) <= 2
+
+    out_reader = PdfReader(io.BytesIO(response.content))
+    assert len(out_reader.pages) == 4
+    assert _content_len(out_reader.pages[0]) > before[0]
+    assert _content_len(out_reader.pages[1]) > before[1]
+    assert _content_len(out_reader.pages[2]) == before[2]
+    assert _content_len(out_reader.pages[3]) > before[3]
+
+
+def test_sign_multi_placement_xobject_counts_for_multiple_assets_and_text_only(client):
+    import json
+
+    pdf = _make_pdf_bytes(3)
+    sig1 = _make_sig_bytes((300, 100))
+    sig2 = _make_sig_bytes((200, 120))
+
+    # Text-only and checkmark-only placements should embed 0 Image XObjects.
+    text_only = [
+        {"type": "text", "page": 1, "cx": 40.0, "cy": 40.0, "font_size": 12.0, "text": "Approved"},
+        {"type": "checkmark", "page": 2, "cx": 60.0, "cy": 60.0, "width": 5.0},
+    ]
+    resp_text = client.post(
+        "/api/v1/sign",
+        files=[("file", ("doc.pdf", pdf, "application/pdf"))],
+        data={"placements": json.dumps(text_only)},
+    )
+    assert resp_text.status_code == 200
+    assert len(_unique_image_xobject_ids(resp_text.content)) == 0
+
+    # Two distinct RGBA assets across 3 pages should embed at most 4 unique Image XObjects.
+    two_assets = [
+        {"type": "signature", "page": 1, "cx": 30.0, "cy": 30.0, "width": 20.0, "asset_index": 0},
+        {"type": "initials", "page": 1, "cx": 70.0, "cy": 30.0, "width": 15.0, "asset_index": 1},
+        {"type": "signature", "page": 2, "cx": 30.0, "cy": 50.0, "width": 20.0, "asset_index": 0},
+        {"type": "initials", "page": 3, "cx": 70.0, "cy": 70.0, "width": 15.0, "asset_index": 1},
+    ]
+    resp_two = client.post(
+        "/api/v1/sign",
+        files=[
+            ("file", ("doc.pdf", pdf, "application/pdf")),
+            ("assets", ("sig1.png", sig1, "image/png")),
+            ("assets", ("sig2.png", sig2, "image/png")),
+        ],
+        data={"placements": json.dumps(two_assets)},
+    )
+    assert resp_two.status_code == 200
+    xobjs = _unique_image_xobject_ids(resp_two.content)
+    assert 2 <= len(xobjs) <= 4
+
+
+def test_sign_multi_placement_mixed_page_sizes_rotations_and_inherited_cropbox(client):
+    import json
+
+    import fitz
+    from PIL import Image
+    from pypdf.generic import NameObject, NumberObject
+    from reportlab.pdfgen import canvas as rl_canvas
+
+    # Build a 4-page PDF with mixed page sizes, /Rotate (0, 90, 270),
+    # and inherited /CropBox + /Rotate on page 4.
+    raw_buf = io.BytesIO()
+    c = rl_canvas.Canvas(raw_buf)
+    for w, h in [(400, 600), (500, 300), (450, 700), (600, 800)]:
+        c.setPageSize((w, h))
+        c.showPage()
+    c.save()
+
+    src_reader = PdfReader(io.BytesIO(raw_buf.getvalue()))
+    writer = PdfWriter()
+    p1 = writer.add_page(src_reader.pages[0])
+    p2 = writer.add_page(src_reader.pages[1])
+    p3 = writer.add_page(src_reader.pages[2])
+    p4 = writer.add_page(src_reader.pages[3])
+
+    # Explicit CropBox + Rotate on pages 1-3; page 4 inherits from /Pages.
+    p1[NameObject("/CropBox")] = ArrayObject(
+        [NumberObject(0), NumberObject(0), NumberObject(400), NumberObject(600)]
+    )
+    p1[NameObject("/Rotate")] = NumberObject(0)
+
+    p2[NameObject("/CropBox")] = ArrayObject(
+        [NumberObject(0), NumberObject(0), NumberObject(500), NumberObject(300)]
+    )
+    p2[NameObject("/Rotate")] = NumberObject(90)
+
+    p3[NameObject("/CropBox")] = ArrayObject(
+        [NumberObject(0), NumberObject(0), NumberObject(450), NumberObject(700)]
+    )
+    p3[NameObject("/Rotate")] = NumberObject(270)
+
+    pages_node = writer._pages.get_object()
+    pages_node[NameObject("/CropBox")] = ArrayObject(
+        [NumberObject(50), NumberObject(100), NumberObject(550), NumberObject(700)]
+    )
+    pages_node[NameObject("/Rotate")] = NumberObject(90)
+    for key in ("/CropBox", "/Rotate"):
+        if key in p4:
+            del p4[key]
+
+    pdf_buf = io.BytesIO()
+    writer.write(pdf_buf)
+
+    red_sig_buf = io.BytesIO()
+    Image.new("RGBA", (100, 40), (255, 0, 0, 255)).save(red_sig_buf, format="PNG")
+    red_sig = red_sig_buf.getvalue()
+
+    placements = [
+        {"type": "signature", "page": 1, "cx": 25.0, "cy": 25.0, "width": 20.0, "asset_index": 0},
+        {"type": "signature", "page": 2, "cx": 75.0, "cy": 25.0, "width": 20.0, "asset_index": 0},
+        {"type": "signature", "page": 3, "cx": 25.0, "cy": 75.0, "width": 20.0, "asset_index": 0},
+        {"type": "signature", "page": 4, "cx": 25.0, "cy": 25.0, "width": 20.0, "asset_index": 0},
+    ]
+    response = client.post(
+        "/api/v1/sign",
+        files=[
+            ("file", ("mixed.pdf", pdf_buf.getvalue(), "application/pdf")),
+            ("assets", ("sig.png", red_sig, "image/png")),
+        ],
+        data={"placements": json.dumps(placements)},
+    )
+    assert response.status_code == 200
+
+    # Expected displayed (w, h, cx, cy) for each page:
+    # Page 1: 400x600 (rot 0) -> (100, 150)
+    # Page 2: 300x500 (rot 90) -> (225, 125)
+    # Page 3: 700x450 (rot 270) -> (175, 337.5)
+    # Page 4: inherited 500x600 cropbox + rot 90 => 600x500 -> (150, 125)
+    expected = [
+        (400, 600, 100.0, 150.0),
+        (300, 500, 225.0, 125.0),
+        (700, 450, 175.0, 337.5),
+        (600, 500, 150.0, 125.0),
+    ]
+
+    doc = fitz.open(stream=response.content, filetype="pdf")
+    try:
+        assert len(doc) == 4
+        for idx, (exp_w, exp_h, exp_cx, exp_cy) in enumerate(expected):
+            pix = doc[idx].get_pixmap(dpi=72)
+            img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+            assert (img.width, img.height) == (exp_w, exp_h)
+            xs: list[int] = []
+            ys: list[int] = []
+            for y in range(img.height):
+                for x in range(img.width):
+                    r, g, b = img.getpixel((x, y))
+                    if r > 180 and g < 100 and b < 100:
+                        xs.append(x)
+                        ys.append(y)
+            assert xs, f"Expected red overlay pixels on page {idx + 1}"
+            cx = sum(xs) / len(xs)
+            cy = sum(ys) / len(ys)
+            assert abs(cx - exp_cx) < 3.0, f"Page {idx + 1} cx={cx} != {exp_cx}"
+            assert abs(cy - exp_cy) < 3.0, f"Page {idx + 1} cy={cy} != {exp_cy}"
+    finally:
+        doc.close()

@@ -605,3 +605,56 @@ def test_annotate_spec_is_pure_leaf_module():
     assert "reportlab" not in imported
     assert "fastapi" not in imported
     assert "starlette" not in imported
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        _steps({"tool": "split_range", "options": {"pages": "abc"}}),
+        _steps({"tool": "split_range", "options": {"pages": "5-2"}}),
+        _steps({"tool": "split_range", "options": {"pages": "-3"}}),
+        _steps({"tool": "organize", "options": {"page_order": "1--3"}}),
+        _steps({"tool": "organize", "options": {"page_order": "-3"}}),
+        _steps({"tool": "watermark", "options": {"text": "X", "pages": "5-2"}}),
+        _steps({"tool": "watermark", "options": {"text": "X", "pages": "abc"}}),
+        _steps({"tool": "page_numbers", "options": {"pages": "0"}}),
+        _steps({"tool": "page_numbers", "options": {"pages": "-"}}),
+    ],
+)
+def test_workflow_run_rejects_malformed_page_specs_before_upload_or_worker(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, steps: str
+):
+    from app.routers import pdf as pdf_router
+
+    def _fail_upload(*args, **kwargs):
+        raise AssertionError("save_multi_upload must not be called for invalid step specs")
+
+    def _fail_worker(*args, **kwargs):
+        raise AssertionError("workflow_task must not be spawned for invalid step specs")
+
+    monkeypatch.setattr(pdf_router, "save_multi_upload", _fail_upload)
+    monkeypatch.setattr(pdf_router, "workflow_task", _fail_worker)
+
+    response = _post(client, steps, _one(_pdf("sample", pages=3)))
+    assert response.status_code == 400, response.text
+
+
+def test_workflow_run_accepts_open_start_pages_for_watermark_and_page_numbers(client: TestClient):
+    response = _post(
+        client,
+        _steps(
+            {"tool": "watermark", "options": {"text": "FRONT", "pages": "-2"}},
+            {"tool": "page_numbers", "options": {"pages": "-2", "position": "bottom-center"}},
+        ),
+        _one(_pdf("doc", pages=3)),
+    )
+
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 3
+    assert "FRONT" in reader.pages[0].extract_text()
+    assert "FRONT" in reader.pages[1].extract_text()
+    assert "FRONT" not in reader.pages[2].extract_text()
+    assert "Page 1 of 2" in reader.pages[0].extract_text()
+    assert "Page 2 of 2" in reader.pages[1].extract_text()
+    assert "Page " not in reader.pages[2].extract_text()

@@ -8,18 +8,19 @@ back as a ``Response``. ``extract_text`` is the exception: with
 with JSON.
 """
 
+import io
 import logging
 import os
 import shutil
 import subprocess
 import uuid
 
-from pdf2docx import Converter
 from pypdf import PdfReader
 
+from app.config import settings
 from app.errors import DomainError, InvalidRequest
-from app.limits import validate_source_pages
-from app.tasks.artifacts import ArtifactResultBase
+from app.limits import validate_pdf_page_pixels, validate_source_pages
+from app.tasks.artifacts import ArtifactResultBase, run_worker_session
 from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
     FileArtifact,
@@ -33,6 +34,7 @@ from app.tasks.pdf import ocr as ocr_tasks
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.ocr_languages import validate_ocr_language
 from app.tasks.pdf.textlayer import page_is_scanned as _page_is_scanned, page_text_flags
+from app.workers.runner import run_json_worker
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +101,9 @@ def extract_text_task(
         # so log it and answer with user-facing copy instead of leaking it into a 500.
         logger.exception("Text extraction could not read the uploaded PDF")
         raise InvalidRequest(
-            "This PDF could not be read. It may be corrupt or password-protected."
+            "This PDF could not be read. It may be corrupt or password-protected.",
+            status_code=422,
+            code="CORRUPT_PDF",
         ) from e
     finally:
         cleanup_paths(file_path)
@@ -152,45 +156,50 @@ def page_is_scanned(page) -> bool:
     return _page_is_scanned(page)
 
 
-def _pdf_text_layout(file_path: str) -> str:
+_DOCX_PAGE_BUDGET_DPI = 150
+_PDF_DOCX_WORKER = "app.workers.pdf_docx_worker"
+
+
+def _pdf_text_layout(file_path: str, *, validate_images: bool = False) -> str:
     """Classify a PDF's text layer as ``digital``, ``ocr``, ``scan`` or ``mixed``.
 
-    Every page with displayed (non-invisible) text is ``digital``; a page with only
-    invisible text has an OCR layer; a page with neither is a raw scan.
+    Runs inside ``app.workers.pdf_docx_worker`` so PyMuPDF stays out of the main FastAPI process.
     """
-    import pymupdf
-
-    try:
-        with pymupdf.open(file_path) as doc:
-            total = doc.page_count
-            displayed = 0
-            not_displayed = 0
-            hidden = 0
-            for page in doc:
-                page_displayed, page_hidden = _page_text_flags(page)
-                if page_displayed:
-                    displayed += 1
-                else:
-                    not_displayed += 1
-                hidden += page_hidden
-                if displayed and not_displayed:
-                    return "mixed"
-    except Exception as e:
-        logger.warning(f"Could not inspect the text layer of {file_path}: {e}")
-        return "digital"
-
-    if total == 0 or displayed == total:
-        return "digital"
-    if displayed == 0:
-        return "ocr" if hidden else "scan"
-    return "mixed"
+    with run_worker_session(
+        _PDF_DOCX_WORKER,
+        {
+            "version": 1,
+            "action": "layout",
+            "input_path": file_path,
+            "validate_images": validate_images,
+        },
+        timeout_sec=settings.heavy_task_timeout_sec,
+        worker=run_json_worker,
+    ) as session:
+        return str(session.payload.get("layout") or "digital")
 
 
-def _docx_has_text(file_path: str) -> bool:
+def _validate_pdf_embedded_images(file_path: str) -> None:
+    """Validate all embedded image XObjects in ``file_path`` inside the worker process."""
+    with run_worker_session(
+        _PDF_DOCX_WORKER,
+        {
+            "version": 1,
+            "action": "validate_images",
+            "input_path": file_path,
+        },
+        timeout_sec=settings.heavy_task_timeout_sec,
+        worker=run_json_worker,
+    ):
+        pass
+
+
+def _docx_has_text(source: str | os.PathLike[str] | bytes) -> bool:
     from docx import Document
     from docx.oxml.ns import qn
 
-    body = Document(file_path).element.body
+    doc_source = io.BytesIO(source) if isinstance(source, bytes) else source
+    body = Document(doc_source).element.body
     return any(t.text.strip() for t in body.iter(qn("w:t")) if t.text)
 
 
@@ -231,12 +240,9 @@ def pdf_to_docx_task(
     reader = require_pypdf_unlocked(file_path, "Unlock this PDF before converting it to Word.")
 
     output_dir = os.path.dirname(file_path)
-    output_filename = f"converted_{uuid.uuid4()}.docx"
-    output_path = os.path.join(output_dir, output_filename)
     ocr_path = None
     enhanced_path = None
     enhanced_artifact = None
-    keep_output = False
     cleanup_applied = False
     enhance_mode = None
     pages_processed = 0
@@ -253,7 +259,14 @@ def pdf_to_docx_task(
                 "This file could not be read as a PDF. It may be corrupt or truncated."
             )
         validate_source_pages(page_count)
-        layout = None if resolved_ocr_mode == "always" else _pdf_text_layout(file_path)
+        for idx, page in enumerate(reader.pages):
+            validate_pdf_page_pixels(page, _DOCX_PAGE_BUDGET_DPI, page_number=idx + 1)
+
+        if resolved_ocr_mode == "always":
+            layout = None
+            _validate_pdf_embedded_images(file_path)
+        else:
+            layout = _pdf_text_layout(file_path, validate_images=True)
         ocr_applied = False
         notice = None
         source_path = file_path
@@ -346,40 +359,51 @@ def pdf_to_docx_task(
                 "Some pages had no readable text, so they are kept as page images in the Word file."
             )
 
-        cv = Converter(source_path)
-        try:
-            cv.convert(output_path, start=0, end=None, ocr=converter_ocr)
-        finally:
-            cv.close()
-
-        if not _docx_has_text(output_path):
-            if ocr_applied:
-                detail = (
-                    "OCR ran on this PDF but produced no readable text. "
-                    "Try a clearer scan, or a different OCR language."
-                )
-            else:
-                detail = (
-                    "This PDF looks like a scan and we could not read any text from it. "
-                    "Try a clearer scan, or run it through the OCR tool first."
-                )
-            raise InvalidRequest(status_code=422, detail=detail)
-
         download_name = output_name("converted", original_filename, extension=".docx")
-        keep_output = True
-        return PdfToDocxResult(
-            artifact=FileArtifact(path=output_path, download_name=download_name),
-            download_name=download_name,
-            ocr_applied=ocr_applied,
-            notice=notice,
-            cleanup_applied=cleanup_applied,
-            enhance_mode=enhance_mode,
-            pages_processed=pages_processed,
-            pages_skipped_digital=pages_skipped_digital,
-            max_deskew_deg=max_deskew_deg,
-            signatures_invalidated=signatures_invalidated,
-            cleanup_skipped=cleanup_skipped,
-        )
+        with run_worker_session(
+            _PDF_DOCX_WORKER,
+            {
+                "version": 1,
+                "action": "convert",
+                "input_path": source_path,
+                "converter_ocr": converter_ocr,
+            },
+            timeout_sec=settings.heavy_task_timeout_sec,
+            worker=run_json_worker,
+        ) as session:
+            output = session.take_artifact(
+                "docx",
+                download_name=download_name,
+                missing_error="The PDF to DOCX worker returned no document.",
+            )
+            docx_source = output.path if isinstance(output, FileArtifact) else output
+            assert docx_source is not None
+            if not _docx_has_text(docx_source):
+                if ocr_applied:
+                    detail = (
+                        "OCR ran on this PDF but produced no readable text. "
+                        "Try a clearer scan, or a different OCR language."
+                    )
+                else:
+                    detail = (
+                        "This PDF looks like a scan and we could not read any text from it. "
+                        "Try a clearer scan, or run it through the OCR tool first."
+                    )
+                raise InvalidRequest(status_code=422, detail=detail)
+
+            return PdfToDocxResult(
+                output,
+                download_name=download_name,
+                ocr_applied=ocr_applied,
+                notice=notice,
+                cleanup_applied=cleanup_applied,
+                enhance_mode=enhance_mode,
+                pages_processed=pages_processed,
+                pages_skipped_digital=pages_skipped_digital,
+                max_deskew_deg=max_deskew_deg,
+                signatures_invalidated=signatures_invalidated,
+                cleanup_skipped=cleanup_skipped,
+            )
     except DomainError:
         raise
     except Exception as e:
@@ -389,8 +413,6 @@ def pdf_to_docx_task(
         if enhanced_artifact is not None:
             enhanced_artifact.cleanup()
         cleanup_paths(file_path, ocr_path, enhanced_path)
-        if not keep_output:
-            cleanup_paths(output_path)
 
 
 def docx_to_pdf_task(file_path: str, original_filename: str | None = None) -> FileArtifact:

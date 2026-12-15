@@ -241,3 +241,469 @@ describe('RotatePage single-file batch escalation', () => {
     expect(screen.getByRole('button', { name: 'Process 2 files' })).not.toBeDisabled()
   })
 })
+
+type Deferred<T> = {
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (reason?: unknown) => void
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+type MockPdfPage = {
+  getViewport: () => { width: number; height: number }
+  cleanup: ReturnType<typeof vi.fn>
+}
+
+describe('RotatePage deferred parallel orientation scan', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.pathname = '/rotate'
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.stashFile.mockResolvedValue(undefined)
+    mocks.clearHandoff.mockResolvedValue(undefined)
+    URL.createObjectURL = vi.fn(() => 'blob:rotate-scan')
+    URL.revokeObjectURL = vi.fn()
+  })
+
+  it('makes zero doc.getPage calls when loading a PDF in default all mode', async () => {
+    const getPage = vi.fn(async () => ({
+      getViewport: () => ({ width: 600, height: 800 }),
+      cleanup: vi.fn(),
+    }))
+    const doc = { getPage }
+    mocks.usePdfDocument.mockImplementation((url: unknown) => ({
+      doc: url ? doc : null,
+      pageCount: url ? 10 : 0,
+      error: null,
+      isEncrypted: false,
+      loading: false,
+    }))
+
+    render(<RotatePage />)
+    dropPdf(new File(['%PDF-1.4'], 'sample.pdf', { type: 'application/pdf' }))
+
+    expect(await screen.findByText('sample.pdf')).toBeInTheDocument()
+    expect(await screen.findByTestId('pdf-page-1')).toBeInTheDocument()
+    await Promise.resolve()
+
+    expect(getPage).not.toHaveBeenCalled()
+
+    // Rotating in default 'all' mode should also avoid orientation scans
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate Right' }))
+    expect(screen.getByRole('button', { name: 'Zoom Page 1 preview (90°)' })).toBeInTheDocument()
+    expect(getPage).not.toHaveBeenCalled()
+  })
+
+  it('scans once on Portrait/Landscape selection, calls cleanup() per page, and caches across switches', async () => {
+    const cleanupSpies: Array<ReturnType<typeof vi.fn>> = []
+    const getPage = vi.fn(async (pageNum: number) => {
+      const cleanup = vi.fn()
+      cleanupSpies.push(cleanup)
+      return {
+        // Pages 1, 3 are portrait; pages 2, 4 are landscape
+        getViewport: () =>
+          pageNum % 2 === 0 ? { width: 800, height: 600 } : { width: 600, height: 800 },
+        cleanup,
+      }
+    })
+    const doc = { getPage }
+    mocks.usePdfDocument.mockImplementation((url: unknown) => ({
+      doc: url ? doc : null,
+      pageCount: url ? 4 : 0,
+      error: null,
+      isEncrypted: false,
+      loading: false,
+    }))
+
+    render(<RotatePage />)
+    dropPdf(new File(['%PDF-1.4'], 'mixed.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByTestId('pdf-page-1')).toBeInTheDocument()
+    expect(getPage).not.toHaveBeenCalled()
+
+    // Select Landscape -> triggers a single scan across all 4 pages
+    fireEvent.click(screen.getByRole('button', { name: 'Landscape' }))
+
+    await waitFor(() => {
+      expect(getPage).toHaveBeenCalledTimes(4)
+      expect(cleanupSpies).toHaveLength(4)
+      for (const spy of cleanupSpies) {
+        expect(spy).toHaveBeenCalledTimes(1)
+      }
+    })
+
+    // Rotate Right in Landscape mode should only rotate pages 2 and 4
+    await waitFor(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Rotate Right' }))
+      expect(screen.getByRole('button', { name: 'Zoom Page 2 preview (90°)' })).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Zoom Page 1 preview (0°)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Zoom Page 3 preview (0°)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Zoom Page 4 preview (90°)' })).toBeInTheDocument()
+
+    // Switching All -> Portrait -> Landscape should reuse cached orientations without rescanning
+    fireEvent.click(screen.getByRole('button', { name: 'All' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Portrait' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate Left' }))
+    expect(screen.getByRole('button', { name: 'Zoom Page 1 preview (270°)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Zoom Page 2 preview (90°)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Zoom Page 3 preview (270°)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Zoom Page 4 preview (90°)' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Landscape' }))
+    await Promise.resolve()
+    expect(getPage).toHaveBeenCalledTimes(4)
+  })
+
+  it('bounds concurrency to 6 and finishes without restarting when switching Portrait to Landscape mid-scan', async () => {
+    const deferredByPage = new Map<number, Deferred<MockPdfPage>>()
+    let active = 0
+    let maxActive = 0
+    const cleanups: Array<ReturnType<typeof vi.fn>> = []
+
+    const getPage = vi.fn((pageNum: number) => {
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      const deferred = createDeferred<MockPdfPage>()
+      deferredByPage.set(pageNum, deferred)
+      return deferred.promise
+    })
+    const doc = { getPage }
+    mocks.usePdfDocument.mockImplementation((url: unknown) => ({
+      doc: url ? doc : null,
+      pageCount: url ? 12 : 0,
+      error: null,
+      isEncrypted: false,
+      loading: false,
+    }))
+
+    render(<RotatePage />)
+    dropPdf(new File(['%PDF-1.4'], 'twelve.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByTestId('pdf-page-1')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Portrait' }))
+
+    await waitFor(() => {
+      expect(getPage).toHaveBeenCalledTimes(6)
+    })
+    expect(maxActive).toBe(6)
+
+    // Switching directly from Portrait to Landscape keeps needsOrientations true without restarting
+    fireEvent.click(screen.getByRole('button', { name: 'Landscape' }))
+    await Promise.resolve()
+    expect(getPage).toHaveBeenCalledTimes(6)
+
+    // Resolve first wave (pages 1..6) -> launches pages 7..12
+    for (let p = 1; p <= 6; p++) {
+      const cleanup = vi.fn()
+      cleanups.push(cleanup)
+      active -= 1
+      deferredByPage.get(p)!.resolve({
+        getViewport: () => ({ width: 800, height: 600 }),
+        cleanup,
+      })
+    }
+
+    await waitFor(() => {
+      expect(getPage).toHaveBeenCalledTimes(12)
+    })
+    expect(maxActive).toBe(6)
+
+    // Resolve second wave (pages 7..12)
+    for (let p = 7; p <= 12; p++) {
+      const cleanup = vi.fn()
+      cleanups.push(cleanup)
+      active -= 1
+      deferredByPage.get(p)!.resolve({
+        getViewport: () => ({ width: 800, height: 600 }),
+        cleanup,
+      })
+    }
+
+    await waitFor(() => {
+      expect(cleanups).toHaveLength(12)
+      for (const cleanup of cleanups) {
+        expect(cleanup).toHaveBeenCalledTimes(1)
+      }
+    })
+    expect(getPage).toHaveBeenCalledTimes(12)
+    expect(maxActive).toBe(6)
+  })
+
+  it('cancels in-flight orientation scans on unmount and cleans up already-fetched pages', async () => {
+    const deferredByPage = new Map<number, Deferred<MockPdfPage>>()
+    const getPage = vi.fn((pageNum: number) => {
+      const deferred = createDeferred<MockPdfPage>()
+      deferredByPage.set(pageNum, deferred)
+      return deferred.promise
+    })
+    const doc = { getPage }
+    mocks.usePdfDocument.mockImplementation((url: unknown) => ({
+      doc: url ? doc : null,
+      pageCount: url ? 12 : 0,
+      error: null,
+      isEncrypted: false,
+      loading: false,
+    }))
+
+    const { unmount } = render(<RotatePage />)
+    dropPdf(new File(['%PDF-1.4'], 'cancel-unmount.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByTestId('pdf-page-1')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Portrait' }))
+    await waitFor(() => {
+      expect(getPage).toHaveBeenCalledTimes(6)
+    })
+
+    unmount()
+
+    const cleanups: Array<ReturnType<typeof vi.fn>> = []
+    for (let p = 1; p <= 6; p++) {
+      const cleanup = vi.fn()
+      cleanups.push(cleanup)
+      deferredByPage.get(p)!.resolve({
+        getViewport: () => ({ width: 600, height: 800 }),
+        cleanup,
+      })
+    }
+
+    await waitFor(() => {
+      for (const cleanup of cleanups) {
+        expect(cleanup).toHaveBeenCalledTimes(1)
+      }
+    })
+    expect(getPage).toHaveBeenCalledTimes(6)
+  })
+
+  it('cancels in-flight scans when replacing the file or returning to all mode', async () => {
+    const deferredByPage = new Map<number, Deferred<MockPdfPage>>()
+    const getPage1 = vi.fn((pageNum: number) => {
+      const deferred = createDeferred<MockPdfPage>()
+      deferredByPage.set(pageNum, deferred)
+      return deferred.promise
+    })
+    const getPage2 = vi.fn(async () => ({
+      getViewport: () => ({ width: 800, height: 600 }),
+      cleanup: vi.fn(),
+    }))
+    const doc1 = { getPage: getPage1 }
+    const doc2 = { getPage: getPage2 }
+
+    let urlSeq = 0
+    URL.createObjectURL = vi.fn(() => `blob:rotate-file-${++urlSeq}`)
+
+    mocks.usePdfDocument.mockImplementation((url: unknown) => {
+      if (url === 'blob:rotate-file-1') {
+        return { doc: doc1, pageCount: 12, error: null, isEncrypted: false, loading: false }
+      }
+      if (url === 'blob:rotate-file-2') {
+        return { doc: doc2, pageCount: 3, error: null, isEncrypted: false, loading: false }
+      }
+      return { doc: null, pageCount: 0, error: null, isEncrypted: false, loading: false }
+    })
+
+    render(<RotatePage />)
+    dropPdf(new File(['%PDF-1.4'], 'first.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByText('first.pdf')).toBeInTheDocument()
+
+    // Start scan in Portrait, then return to All mid-scan
+    fireEvent.click(screen.getByRole('button', { name: 'Portrait' }))
+    await waitFor(() => {
+      expect(getPage1).toHaveBeenCalledTimes(6)
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'All' }))
+    for (let p = 1; p <= 6; p++) {
+      deferredByPage.get(p)!.resolve({
+        getViewport: () => ({ width: 600, height: 800 }),
+        cleanup: vi.fn(),
+      })
+    }
+    await Promise.resolve()
+    expect(getPage1).toHaveBeenCalledTimes(6)
+
+    // Restart scan in Portrait, then replace the file mid-scan
+    deferredByPage.clear()
+    fireEvent.click(screen.getByRole('button', { name: 'Portrait' }))
+    await waitFor(() => {
+      expect(getPage1).toHaveBeenCalledTimes(12)
+    })
+
+    // Remove current file and drop a replacement PDF
+    fireEvent.click(screen.getByRole('button', { name: /Remove/i }))
+    dropPdf(new File(['%PDF-1.4'], 'second.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByText('second.pdf')).toBeInTheDocument()
+
+    for (let p = 1; p <= 6; p++) {
+      deferredByPage.get(p)?.resolve({
+        getViewport: () => ({ width: 600, height: 800 }),
+        cleanup: vi.fn(),
+      })
+    }
+    await Promise.resolve()
+
+    // Old doc did not fetch pages 7..12 after replacement, and new doc has 0 calls in 'all' mode
+    expect(getPage1).toHaveBeenCalledTimes(12)
+    expect(getPage2).not.toHaveBeenCalled()
+
+    // Selecting Landscape scans the replacement document once
+    fireEvent.click(screen.getByRole('button', { name: 'Landscape' }))
+    await waitFor(() => {
+      expect(getPage2).toHaveBeenCalledTimes(3)
+    })
+  })
+
+  it('surfaces orientation scan failure, blocks targeted actions, and recovers on retry', async () => {
+    let shouldFail = true
+    const getPage = vi.fn(async (pageNum: number) => {
+      if (shouldFail && pageNum === 2) {
+        throw new Error('PDF worker failure')
+      }
+      return {
+        getViewport: () => ({ width: 800, height: 600 }),
+        cleanup: vi.fn(),
+      }
+    })
+    const doc = { getPage }
+    mocks.usePdfDocument.mockImplementation((url: unknown) => ({
+      doc: url ? doc : null,
+      pageCount: url ? 4 : 0,
+      error: null,
+      isEncrypted: false,
+      loading: false,
+    }))
+
+    render(<RotatePage />)
+    dropPdf(new File(['%PDF-1.4'], 'flaky.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByTestId('pdf-page-1')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Landscape' }))
+    // The failure is surfaced; targeted presets stay disabled (never guess targets).
+    expect(await screen.findByText(/targeting is paused/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rotate Right' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate Right' }))
+    expect(screen.getByRole('button', { name: 'Zoom Page 1 preview (0°)' })).toBeInTheDocument()
+
+    // Retry with the worker healthy again: scan completes and Landscape targets work.
+    shouldFail = false
+    fireEvent.click(screen.getByRole('button', { name: 'Retry detection' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Rotate Right' })).not.toBeDisabled()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate Right' }))
+    expect(screen.getByRole('button', { name: 'Zoom Page 1 preview (90°)' })).toBeInTheDocument()
+  })
+
+  it('blocks batch presets while the deferred orientation scan is in flight', async () => {
+    const deferredByPage = new Map<number, Deferred<MockPdfPage>>()
+    const getPage = vi.fn((pageNum: number) => {
+      const deferred = createDeferred<MockPdfPage>()
+      deferredByPage.set(pageNum, deferred)
+      return deferred.promise
+    })
+    const doc = { getPage }
+    mocks.usePdfDocument.mockImplementation((url: unknown) => ({
+      doc: url ? doc : null,
+      pageCount: url ? 3 : 0,
+      error: null,
+      isEncrypted: false,
+      loading: false,
+    }))
+
+    render(<RotatePage />)
+    dropPdf(new File(['%PDF-1.4'], 'deferred.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByTestId('pdf-page-1')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Portrait' }))
+    await waitFor(() => {
+      expect(getPage).toHaveBeenCalledTimes(3)
+    })
+    expect(screen.getByText(/Detecting page orientations/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rotate Right' })).toBeDisabled()
+
+    // Even a dispatched click must not bake rotations for unscanned pages.
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate Right' }))
+    expect(screen.getByRole('button', { name: 'Zoom Page 1 preview (0°)' })).toBeInTheDocument()
+
+    for (let p = 1; p <= 3; p++) {
+      deferredByPage.get(p)!.resolve({
+        getViewport: () => ({ width: 600, height: 800 }),
+        cleanup: vi.fn(),
+      })
+    }
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Rotate Right' })).not.toBeDisabled()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate Right' }))
+    expect(screen.getByRole('button', { name: 'Zoom Page 1 preview (90°)' })).toBeInTheDocument()
+  })
+
+  it('benchmark: 300-page PDF makes 0 initial getPage calls and scans in bounded parallel time', async () => {
+    const PAGE_COUNT = 300
+    const WORKER_LATENCY_MS = 2
+    let active = 0
+    let maxActive = 0
+    let cleanupCalls = 0
+
+    const getPage = vi.fn(async (pageNum: number) => {
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      await new Promise((resolve) => setTimeout(resolve, WORKER_LATENCY_MS))
+      active -= 1
+      return {
+        getViewport: () =>
+          pageNum % 2 === 0 ? { width: 800, height: 600 } : { width: 600, height: 800 },
+        cleanup: () => {
+          cleanupCalls += 1
+        },
+      }
+    })
+    const doc = { getPage }
+    mocks.usePdfDocument.mockImplementation((url: unknown) => ({
+      doc: url ? doc : null,
+      pageCount: url ? PAGE_COUNT : 0,
+      error: null,
+      isEncrypted: false,
+      loading: false,
+    }))
+
+    render(<RotatePage />)
+    dropPdf(new File(['%PDF-1.4'], 'large-300.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByText('large-300.pdf')).toBeInTheDocument()
+    await Promise.resolve()
+
+    // Initial load in 'all' mode: 0 getPage calls (vs 300 previously)
+    expect(getPage).toHaveBeenCalledTimes(0)
+
+    // Lazy parallel scan when selecting Portrait
+    const scanStart = performance.now()
+    fireEvent.click(screen.getByRole('button', { name: 'Portrait' }))
+
+    await waitFor(
+      () => {
+        expect(cleanupCalls).toBe(PAGE_COUNT)
+      },
+      { timeout: 5000 },
+    )
+    const scanWallMs = performance.now() - scanStart
+
+    expect(getPage).toHaveBeenCalledTimes(PAGE_COUNT)
+    expect(maxActive).toBeLessThanOrEqual(6)
+    expect(maxActive).toBeGreaterThan(1)
+    // Sequential 300 * 2ms = 600ms+ floor; 6-way parallel completes in ~100-200ms
+    // on an idle machine. The wall-clock bound is deliberately loose — timer
+    // granularity on a loaded box dominates (parallelism itself is proven by
+    // maxActive above); this only guards against a sequential-scan regression
+    // on any reasonably responsive machine.
+    expect(scanWallMs).toBeLessThan(3000)
+  })
+})
+

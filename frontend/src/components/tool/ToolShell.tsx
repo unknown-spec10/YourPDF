@@ -18,6 +18,7 @@ import {
   Share2,
   SlidersHorizontal,
   Unlock,
+  Wrench,
   X,
 } from 'lucide-react'
 
@@ -60,7 +61,13 @@ import {
   fitToBudget,
   totalBytes,
 } from '@/lib/limits'
-import { inferZipEntryMime, isZipBlob, unpackZipEntries, zipEntryBaseName } from '@/lib/zipUnpack'
+import {
+  inferZipEntryMime,
+  inspectZipManifest,
+  isZipBlob,
+  unpackZipEntries,
+  zipEntryBaseName,
+} from '@/lib/zipUnpack'
 
 /**
  * Everything a tool page renders except its own controls.
@@ -133,6 +140,8 @@ export interface ToolShellProps {
   validationError?: string | null
 
   // Workspace
+  /** Optional slim context strip rendered above the active workspace (e.g. returnTo handoff notice). */
+  contextBanner?: ReactNode
   settings?: ReactNode
   preview?: { title: string; aside?: ReactNode; children: ReactNode }
   /**
@@ -329,6 +338,7 @@ export default function ToolShell({
   submitDisabled = false,
   submitHint,
   validationError,
+  contextBanner,
   settings,
   preview,
   mobileQuickBar,
@@ -479,17 +489,34 @@ export default function ToolShell({
         : ''
     : ''
   const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
-  const { unlockBusy, busyUnlockItemId, unlockError, clearUnlockError, handoffToUnlock } =
-    useToolHandoffs(route)
+  const {
+    unlockBusy,
+    busyUnlockItemId,
+    unlockError,
+    clearUnlockError,
+    handoffToUnlock,
+    repairBusy,
+    repairError,
+    clearRepairError,
+    handoffToRepair,
+  } = useToolHandoffs(route)
   const normalizedRoute = normalizeToolRoute(route)
   const isUnlockRoute = normalizedRoute === '/unlock'
+  const isRepairRoute = normalizedRoute === '/repair'
   const unlockCandidateFile = selected.length === 1 ? selected[0] : null
   const canUnlockHandoff =
     showError &&
     job.errorCode === 'ENCRYPTED_PDF' &&
     !isUnlockRoute &&
     Boolean(unlockCandidateFile)
+  const canRepairHandoff =
+    showError &&
+    job.errorCode === 'CORRUPT_PDF' &&
+    !isRepairRoute &&
+    Boolean(unlockCandidateFile)
+  const hasErrorHandoff = canUnlockHandoff || canRepairHandoff
   const unlockReturnTool = useMemo(() => resolveReturnTool(route), [route])
+  const repairReturnTool = useMemo(() => resolveReturnTool(route, '/repair'), [route])
   const fileKey = `${downloadUrl ?? ''}|${fileName ?? ''}`
   const { stem: defaultStem, extension } = useMemo(
     () =>
@@ -526,12 +553,13 @@ export default function ToolShell({
     setShareStatus(null)
     setFileNotice(null)
     clearUnlockError()
+    clearRepairError()
     setBatchChainError(null)
     setCustomStem(null)
     setIsPreviewOpen(false)
     void clearHandoff(route)
     onReset()
-  }, [dismissDirtyGuard, batchJob, clearUnlockError, route, onReset])
+  }, [dismissDirtyGuard, batchJob, clearUnlockError, clearRepairError, route, onReset])
   const requestReset = useCallback(() => {
     if (batchJob.isRunning) {
       guardAction(
@@ -830,9 +858,9 @@ export default function ToolShell({
     setZipChainState({ status: 'unpacking' })
 
     void (async () => {
-      // Chainable-only filtering and the entry cap run on entry headers before any
-      // decompression, so a hostile archive cannot expand unboundedly first.
-      const unpacked = await unpackZipEntries(resultBlob, {
+      // Inspect only ZIP Central Directory headers so ChainBar renders without decompressing
+      // archive payloads until the user clicks a target tool.
+      const manifest = await inspectZipManifest(resultBlob, {
         maxBytes: MAX_CLIENT_UNZIP_BYTES,
         maxEntries: MAX_BATCH_FILES,
         filterEntry: (path) =>
@@ -840,22 +868,22 @@ export default function ToolShell({
       })
       if (cancelled) return
 
-      if (!unpacked.ok) {
+      if (!manifest.ok) {
         setZipChainState({
           status: 'unavailable',
           reason:
-            unpacked.reason === 'too-many-entries'
+            manifest.reason === 'too-many-entries'
               ? `This ZIP archive contains more than ${MAX_BATCH_FILES} chainable files, which exceeds the ${MAX_BATCH_FILES}-file batch handoff limit. Download the ZIP first to process them in smaller batches.`
-              : unpacked.reason === 'compressed-too-large' ||
-                  unpacked.reason === 'uncompressed-too-large'
+              : manifest.reason === 'compressed-too-large' ||
+                  manifest.reason === 'uncompressed-too-large'
                 ? 'This ZIP archive expands beyond the 50 MB in-browser unpacking limit. Download the ZIP first to open files in another tool.'
                 : 'Could not inspect this ZIP archive in your browser. Download the ZIP first to open files in another tool.',
         })
         return
       }
 
-      const chainableEntries = unpacked.entries
-      const skippedCount = unpacked.skippedCount
+      const chainableEntries = manifest.entries
+      const skippedCount = manifest.skippedCount
 
       if (chainableEntries.length === 0) {
         // Download-only fallback when an archive contains no chainable files.
@@ -871,19 +899,20 @@ export default function ToolShell({
       }
 
       const usedNames = new Set<string>()
-      const extractedFiles = chainableEntries.map((entry) => {
-        const uniqueName = dedupeFilename(entry.name, usedNames)
-        return new File([entry.bytes], uniqueName, { type: entry.mimeType })
-      })
+      const chainableFiles = chainableEntries.map((entry) => ({
+        name: dedupeFilename(entry.name, usedNames),
+        type: entry.mimeType,
+        size: entry.size,
+      }))
 
-      if (extractedFiles.length > 1) {
+      if (chainableFiles.length > 1) {
         const compatible = getBatchChainableTools({
           route,
-          files: extractedFiles.map((extracted) => ({
+          files: chainableFiles.map((extracted) => ({
             mimeType: extracted.type,
             fileName: extracted.name,
           })),
-          totalBytes: extractedFiles.reduce((sum, file) => sum + file.size, 0),
+          totalBytes: chainableFiles.reduce((sum, file) => sum + file.size, 0),
         }).all
         if (compatible.length === 0) {
           setZipChainState({
@@ -895,7 +924,7 @@ export default function ToolShell({
         }
       }
 
-      setZipChainState({ status: 'ready', files: extractedFiles, skippedCount })
+      setZipChainState({ status: 'ready', files: chainableFiles, skippedCount })
     })()
 
     return () => {
@@ -928,7 +957,41 @@ export default function ToolShell({
     setShareStatus(null)
     try {
       if (zipChainState?.status === 'ready') {
-        const handed = await handoffResultFiles(target, zipChainState.files, (href) =>
+        if (!resultBlob) {
+          setShareStatus(
+            'Could not prepare these files for the next tool — download the ZIP and open them manually.',
+          )
+          return
+        }
+        const unpacked = await unpackZipEntries(resultBlob, {
+          maxBytes: MAX_CLIENT_UNZIP_BYTES,
+          maxEntries: MAX_BATCH_FILES,
+          filterEntry: (path) =>
+            detectInputFile(inferZipEntryMime(path), zipEntryBaseName(path)) !== null,
+        })
+        if (!unpacked.ok) {
+          setShareStatus(
+            unpacked.reason === 'compressed-too-large' ||
+              unpacked.reason === 'uncompressed-too-large'
+              ? 'This ZIP archive expands beyond the 50 MB in-browser unpacking limit — download the ZIP and open them manually.'
+              : unpacked.reason === 'too-many-entries'
+                ? `These files exceed the handoff limit (max ${MAX_BATCH_FILES} files, ${MAX_FILE_SIZE_MB} MB each) — download the ZIP and open them manually.`
+                : 'Could not prepare these files for the next tool — download the ZIP and open them manually.',
+          )
+          return
+        }
+        const usedNames = new Set<string>()
+        const extractedFiles = unpacked.entries.map((entry) => {
+          const uniqueName = dedupeFilename(entry.name, usedNames)
+          return new File([entry.bytes], uniqueName, { type: entry.mimeType })
+        })
+        if (extractedFiles.length === 0) {
+          setShareStatus(
+            'Could not prepare these files for the next tool — download the ZIP and open them manually.',
+          )
+          return
+        }
+        const handed = await handoffResultFiles(target, extractedFiles, (href) =>
           router.push(href),
         )
         if (!handed) {
@@ -1268,6 +1331,8 @@ export default function ToolShell({
               useMobilePreviewFirst ? 'pb-24 lg:pb-0' : ''
             }`}
           >
+            {contextBanner}
+
             {/* Selected file(s) */}
             {!editorMode && !hideFileBar && (
             <div className="flex items-center gap-3 min-w-0 rounded-xl border border-card-border bg-surface px-3 py-2.5 shadow-sm">
@@ -1723,6 +1788,24 @@ export default function ToolShell({
               <Lock className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
             </div>
           )}
+          {showError && canRepairHandoff && unlockCandidateFile && (
+            <div className="w-full max-w-md mt-1 rounded-xl border border-card-border bg-surface px-4 py-3 flex items-center justify-between gap-3 text-left shadow-sm">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-2 text-muted">
+                  <FileText className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-foreground">
+                    {unlockCandidateFile.name}
+                  </p>
+                  <p className="mt-0.5 font-mono text-xs tabular-nums text-muted">
+                    {formatBytes(unlockCandidateFile.size)} · Damaged or unreadable PDF
+                  </p>
+                </div>
+              </div>
+              <Wrench className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
+            </div>
+          )}
           {showError && (
             <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-center gap-2.5 sm:gap-3 mt-2">
               {canUnlockHandoff && unlockCandidateFile && (
@@ -1736,11 +1819,22 @@ export default function ToolShell({
                   <span>{unlockBusy === 'single' ? 'Opening Unlock PDF...' : 'Unlock this PDF'}</span>
                 </button>
               )}
+              {canRepairHandoff && unlockCandidateFile && (
+                <button
+                  type="button"
+                  disabled={repairBusy !== null}
+                  onClick={() => void handoffToRepair(unlockCandidateFile, 'single')}
+                  className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent text-accent-foreground px-6 text-sm font-semibold hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <Wrench className="h-4 w-4" aria-hidden="true" />
+                  <span>{repairBusy === 'single' ? 'Opening Repair PDF...' : 'Repair PDF'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={retry}
                 className={
-                  canUnlockHandoff
+                  hasErrorHandoff
                     ? 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-5 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer'
                     : 'inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent text-accent-foreground px-6 text-sm font-semibold hover:bg-accent-hover transition-colors cursor-pointer'
                 }
@@ -1752,7 +1846,7 @@ export default function ToolShell({
                 type="button"
                 onClick={reset}
                 className={
-                  canUnlockHandoff
+                  hasErrorHandoff
                     ? 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border/70 px-5 text-sm font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors cursor-pointer'
                     : 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer'
                 }
@@ -1768,8 +1862,18 @@ export default function ToolShell({
                 : 'Your file opens in Unlock PDF so you can remove the password.'}
             </p>
           )}
+          {showError && canRepairHandoff && (
+            <p className="text-xs text-muted max-w-md">
+              {repairReturnTool
+                ? `Your file opens in Repair PDF and returns to ${repairReturnTool.name} once repaired.`
+                : 'Your file opens in Repair PDF so you can rebuild its structure.'}
+            </p>
+          )}
           {showError && unlockError && (
             <AlertBanner className="w-full max-w-md text-left">{unlockError}</AlertBanner>
+          )}
+          {showError && repairError && (
+            <AlertBanner className="w-full max-w-md text-left">{repairError}</AlertBanner>
           )}
         </div>
       </div>

@@ -66,8 +66,11 @@ import {
   OCR_MODE_OPTIONS,
   formatLanguageCodes,
   parseLanguageCodes,
+  transitionOcrMode,
+  transitionOcrPreprocess,
   useOcrLanguages,
   type OcrLanguageOption,
+  type OcrMode,
 } from '@/lib/ocr'
 import {
   ALL_PROTECT_PERMISSIONS_FLAG,
@@ -1540,17 +1543,34 @@ export default function WorkflowsPage() {
           }
         }
         if (step.tool === 'ocr') {
-          if (key === 'ocr_mode' && value !== 'skip') {
-            // Scan cleanup preserves digital pages, so non-skip modes cannot combine with preprocess.
+          const currentMode = String(step.options.ocr_mode ?? 'skip') as OcrMode
+          const currentPreprocess = Boolean(step.options.preprocess ?? false)
+          if (key === 'ocr_mode') {
+            const next = transitionOcrMode(
+              { ocrMode: currentMode, preprocess: currentPreprocess },
+              String(value) as OcrMode,
+            )
             return {
               ...step,
-              options: { ...step.options, ocr_mode: value, preprocess: false },
+              options: {
+                ...step.options,
+                ocr_mode: next.ocrMode,
+                preprocess: next.preprocess,
+              },
             }
           }
-          if (key === 'preprocess' && value === true && step.options.ocr_mode && step.options.ocr_mode !== 'skip') {
+          if (key === 'preprocess') {
+            const next = transitionOcrPreprocess(
+              { ocrMode: currentMode, preprocess: currentPreprocess },
+              Boolean(value),
+            )
             return {
               ...step,
-              options: { ...step.options, preprocess: true, ocr_mode: 'skip' },
+              options: {
+                ...step.options,
+                ocr_mode: next.ocrMode,
+                preprocess: next.preprocess,
+              },
             }
           }
         }

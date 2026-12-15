@@ -1184,7 +1184,7 @@ export default function ToolShell({
 
   return (
     <ToolPageLayout icon={icon} title={title} subtitle={subtitle} active={isActive}>
-      <ToolShellGuardContext.Provider value={guardContextValue}>
+      <ToolShellGuardContext value={guardContextValue}>
       <LiveStatusRegion politeness="polite" message={politeStatusMessage} />
       <div ref={shellRef} className="min-w-0">
         {!isActive && !isDone && !isError && !isSubmitting && (
@@ -1768,7 +1768,7 @@ export default function ToolShell({
           )}
         </div>
       </div>
-      </ToolShellGuardContext.Provider>
+      </ToolShellGuardContext>
       <ConfirmDialog {...dirtyDialogProps} />
     </ToolPageLayout>
   )

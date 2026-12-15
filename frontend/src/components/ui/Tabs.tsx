@@ -49,7 +49,7 @@ export function Tabs<T extends string = string>({
     panelId: (tabValue) => `${baseId}-panel-${tabValue}`,
   }
 
-  return <TabsContext.Provider value={ctx}>{children}</TabsContext.Provider>
+  return <TabsContext value={ctx}>{children}</TabsContext>
 }
 
 export interface TabListProps extends HTMLAttributes<HTMLDivElement> {

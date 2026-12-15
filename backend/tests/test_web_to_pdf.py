@@ -87,6 +87,27 @@ def test_markdown_raw_html_is_sanitized():
     assert "<h1>Safe</h1>" in html
 
 
+@pytest.mark.parametrize("preset_name", ["minimal", "github", "academic"])
+def test_render_markdown_emits_preset_css_after_base_css(preset_name: str):
+    from app.tasks.pdf.web_to_pdf import presets
+
+    user_rule = "body { color: #224466; }"
+    html = render_markdown(
+        f"<style>{user_rule}</style>\n\n# Heading\n\nParagraph text.",
+        page_size="A4",
+        orientation="portrait",
+        margins="normal",
+        preset=preset_name,
+    )
+
+    base_idx = html.index(presets.BASE_CSS)
+    preset_idx = html.index(presets.PRESET_CSS[preset_name])
+    page_idx = html.index("@page { size: A4 portrait; margin: 20mm; }")
+    user_idx = html.index(user_rule)
+
+    assert base_idx < preset_idx < page_idx < user_idx
+
+
 def test_page_geometry_is_injected():
     html = render_html(
         "<h1>Geometry</h1>",

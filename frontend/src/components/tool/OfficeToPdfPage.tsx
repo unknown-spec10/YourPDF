@@ -2,8 +2,7 @@
 
 import type { ReactNode } from 'react'
 import { useCallback, useMemo, useState } from 'react'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import type { BatchConfig } from '@/hooks/useBatchJob'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
@@ -49,7 +48,6 @@ export default function OfficeToPdfPage({
   fallbackPreviewCaption,
 }: OfficeToPdfPageProps) {
   const [file, setFile] = useState<File | null>(null)
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
 
   const accept = useMemo(() => ({ [mimeType]: [extension] }), [mimeType, extension])
 
@@ -80,13 +78,11 @@ export default function OfficeToPdfPage({
 
   const handleReset = () => {
     setFile(null)
-    setIsPreviewOpen(false)
     job.reset()
   }
 
   return (
-    <>
-      <ToolShell
+    <ToolShell
         icon={icon}
         title={title}
         subtitle={subtitle}
@@ -108,7 +104,8 @@ export default function OfficeToPdfPage({
         doneTitle="Conversion Done!"
         doneBody={doneBody}
         downloadLabel="Download PDF"
-        doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
+        enablePdfPreview
+        previewFileName={outputFileName('converted', file?.name)}
         errorTitle="Conversion Failed"
         settings={<p className="text-xs text-muted leading-relaxed">{settingsNote}</p>}
         preview={{
@@ -136,15 +133,5 @@ export default function OfficeToPdfPage({
           ),
         }}
       />
-
-      {job.isDone && job.downloadUrl && (
-        <PdfPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={job.downloadUrl}
-          fileName={outputFileName('converted', file?.name)}
-        />
-      )}
-    </>
   )
 }

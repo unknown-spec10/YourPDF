@@ -3,8 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ArrowRight, Eye, EyeOff, Key, Unlock } from 'lucide-react'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
@@ -23,7 +22,6 @@ export default function UnlockPage() {
   const [file, setFile] = useState<File | null>(null)
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [returnTool, setReturnTool] = useState<Tool | null>(null)
   const [isReturning, setIsReturning] = useState(false)
   const [returnError, setReturnError] = useState<string | null>(null)
@@ -80,14 +78,12 @@ export default function UnlockPage() {
     setFile(null)
     setPassword('')
     setShowPassword(false)
-    setIsPreviewOpen(false)
     setReturnError(null)
     job.reset()
   }
 
   return (
-    <>
-      <ToolShell
+    <ToolShell
         icon={<Unlock className="h-5 w-5" />}
         title="Unlock PDF"
         subtitle="Remove passwords, encryption, and security locks from your PDF document."
@@ -125,23 +121,22 @@ export default function UnlockPage() {
         }
         downloadLabel="Download Unlocked PDF"
         doneActions={
-          <>
-            {returnTool && job.resultBlob && (
-              <button
-                type="button"
-                disabled={isReturning}
-                onClick={() => void handleReturnToTool()}
-                className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent px-6 text-sm font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
-              >
-                <span>
-                  {isReturning ? `Opening ${returnTool.name}...` : `Continue in ${returnTool.name}`}
-                </span>
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </button>
-            )}
-            <PreviewAction onClick={() => setIsPreviewOpen(true)} />
-          </>
+          returnTool && job.resultBlob ? (
+            <button
+              type="button"
+              disabled={isReturning}
+              onClick={() => void handleReturnToTool()}
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent px-6 text-sm font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <span>
+                {isReturning ? `Opening ${returnTool.name}...` : `Continue in ${returnTool.name}`}
+              </span>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </button>
+          ) : undefined
         }
+        enablePdfPreview
+        previewFileName={downloadFileName}
         errorTitle="Decryption Failed"
         settings={
           <>
@@ -202,15 +197,5 @@ export default function UnlockPage() {
           ),
         }}
       />
-
-      {job.isDone && job.downloadUrl && (
-        <PdfPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={job.downloadUrl}
-          fileName={downloadFileName}
-        />
-      )}
-    </>
   )
 }

@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { ChevronDown, ChevronUp, Eye } from 'lucide-react'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
@@ -16,6 +17,8 @@ import {
   OCR_OUTPUT_FORMAT_OPTIONS,
   formatLanguageCodes,
   formatLanguageLabels,
+  transitionOcrMode,
+  transitionOcrPreprocess,
   useOcrLanguages,
   type EnhanceCleanupMode,
   type EnhanceDpi,
@@ -76,6 +79,7 @@ export default function OcrPage() {
   const [ocrMode, setOcrMode] = useState<OcrMode>('skip')
   const [outputFormat, setOutputFormat] = useState<OcrOutputFormat>('pdf')
   const [preprocess, setPreprocess] = useState(true)
+  const [autoSwitchNotice, setAutoSwitchNotice] = useState<string | null>(null)
   const [scanOptionsOpen, setScanOptionsOpen] = useState(false)
   const [cleanupMode, setCleanupMode] = useState<EnhanceCleanupMode>('ocr_clean')
   const [autoRotate, setAutoRotate] = useState(false)
@@ -112,12 +116,27 @@ export default function OcrPage() {
     })
   }
 
+  const handleOcrModeChange = (nextMode: OcrMode) => {
+    const next = transitionOcrMode({ ocrMode, preprocess }, nextMode)
+    setOcrMode(next.ocrMode)
+    setPreprocess(next.preprocess)
+    setAutoSwitchNotice(next.notice)
+  }
+
+  const handlePreprocessChange = (nextPreprocess: boolean) => {
+    const next = transitionOcrPreprocess({ ocrMode, preprocess }, nextPreprocess)
+    setOcrMode(next.ocrMode)
+    setPreprocess(next.preprocess)
+    setAutoSwitchNotice(next.notice)
+  }
+
   const handleReset = () => {
     setFile(null)
     setSelectedLanguages(['eng'])
     setOcrMode('skip')
     setOutputFormat('pdf')
     setPreprocess(true)
+    setAutoSwitchNotice(null)
     setScanOptionsOpen(false)
     setCleanupMode('ocr_clean')
     setAutoRotate(false)
@@ -216,7 +235,7 @@ export default function OcrPage() {
                       key={option.value}
                       type='button'
                       aria-pressed={active}
-                      onClick={() => setOcrMode(option.value)}
+                      onClick={() => handleOcrModeChange(option.value)}
                       className={`rounded-md px-2 py-1.5 text-xs transition-colors focus:outline-none focus:ring-2 focus:ring-ring ${
                         active
                           ? 'bg-accent font-semibold text-accent-foreground shadow-sm'
@@ -232,6 +251,22 @@ export default function OcrPage() {
                 {activeOcrMode.description}
               </p>
             </div>
+
+            <label className='flex items-start gap-2.5 cursor-pointer'>
+              <input
+                type='checkbox'
+                aria-label='Auto-rotate pages'
+                checked={autoRotate}
+                onChange={(event) => setAutoRotate(event.target.checked)}
+                className='mt-0.5 h-4 w-4 rounded accent-accent'
+              />
+              <span className='flex flex-col gap-0.5'>
+                <span className='text-xs font-semibold text-foreground'>Auto-rotate pages</span>
+                <span className='text-[11px] leading-relaxed text-muted'>
+                  Detect and fix sideways or upside-down pages.
+                </span>
+              </span>
+            </label>
 
             <div className='flex flex-col gap-1.5'>
               <span className='text-xs font-semibold uppercase tracking-wider text-muted'>
@@ -264,36 +299,43 @@ export default function OcrPage() {
             </div>
 
             <div className='rounded-lg border border-border bg-surface p-3.5 space-y-3'>
-              <label className='flex items-center gap-2.5 cursor-pointer'>
-                <input
-                  type='checkbox'
-                  aria-label='Clean up scans before OCR'
-                  checked={preprocess}
-                  onChange={(event) => setPreprocess(event.target.checked)}
-                  className='h-4 w-4 rounded accent-accent'
-                />
-                <span className='inline-flex items-center gap-1.5 text-xs font-semibold text-foreground'>
-                  Clean up scans before OCR
-                  <span
-                    role='img'
-                    aria-label='Scan cleanup straightens crooked pages, removes phone-camera shadows, and leaves digital pages untouched. It changes scanned pages to clean grayscale, so turn it off if you need the original scan appearance.'
-                    title='Straightens crooked pages, removes phone-camera shadows, and leaves digital pages untouched. It changes scanned pages to clean grayscale, so turn it off if you need the original scan appearance.'
-                    className='inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-border text-[10px] font-bold text-muted'
-                  >
-                    ?
+              <div className='space-y-1.5'>
+                <label className='flex items-center gap-2.5 cursor-pointer'>
+                  <input
+                    type='checkbox'
+                    aria-label='Clean up scans before OCR'
+                    checked={preprocess}
+                    onChange={(event) => handlePreprocessChange(event.target.checked)}
+                    className='h-4 w-4 rounded accent-accent'
+                  />
+                  <span className='inline-flex items-center gap-1.5 text-xs font-semibold text-foreground'>
+                    Clean up scans before OCR
+                    <span
+                      role='img'
+                      aria-label='Scan cleanup straightens crooked pages, removes phone-camera shadows, and leaves digital pages untouched. It changes scanned pages to clean grayscale, so turn it off if you need the original scan appearance.'
+                      title='Straightens crooked pages, removes phone-camera shadows, and leaves digital pages untouched. It changes scanned pages to clean grayscale, so turn it off if you need the original scan appearance.'
+                      className='inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-border text-[10px] font-bold text-muted'
+                    >
+                      ?
+                    </span>
                   </span>
-                </span>
-              </label>
+                </label>
+                <LiveStatusRegion
+                  visuallyHidden={!autoSwitchNotice}
+                  message={autoSwitchNotice}
+                  className={autoSwitchNotice ? 'pl-6 text-[11px] leading-relaxed text-muted' : undefined}
+                />
+              </div>
 
               <div className='border-t border-border pt-2.5'>
                 <button
                   type='button'
                   aria-expanded={scanOptionsOpen}
-                  aria-controls='ocr-scan-rotation-options'
+                  aria-controls={scanOptionsOpen ? 'ocr-scan-cleanup-options' : undefined}
                   onClick={() => setScanOptionsOpen((prev) => !prev)}
                   className='flex w-full items-center justify-between text-xs font-medium text-foreground hover:text-accent focus:outline-none focus:ring-2 focus:ring-ring rounded'
                 >
-                  <span>Scan &amp; rotation options</span>
+                  <span>Scan cleanup options</span>
                   {scanOptionsOpen ? (
                     <ChevronUp className='h-3.5 w-3.5 text-muted' />
                   ) : (
@@ -302,7 +344,12 @@ export default function OcrPage() {
                 </button>
 
                 {scanOptionsOpen && (
-                  <div id='ocr-scan-rotation-options' className='mt-3 space-y-3'>
+                  <div id='ocr-scan-cleanup-options' className='mt-3 space-y-3'>
+                    {!preprocess && (
+                      <p className='text-[11px] leading-relaxed text-muted'>
+                        Enable scan cleanup above (in Skip text mode) to apply these settings.
+                      </p>
+                    )}
                     <div>
                       <label
                         htmlFor='ocr-cleanup-mode'
@@ -329,17 +376,6 @@ export default function OcrPage() {
                     </div>
 
                     <div className='space-y-2 pt-0.5'>
-                      <label className='flex items-center gap-2 cursor-pointer'>
-                        <input
-                          type='checkbox'
-                          aria-label='Auto-rotate pages'
-                          checked={autoRotate}
-                          onChange={(event) => setAutoRotate(event.target.checked)}
-                          className='h-3.5 w-3.5 rounded accent-accent'
-                        />
-                        <span className='text-xs text-foreground'>Auto-rotate pages</span>
-                      </label>
-
                       <label
                         className={`flex items-center gap-2 ${
                           preprocess ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'

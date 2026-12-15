@@ -1,0 +1,183 @@
+'use client'
+
+import type { ReactNode } from 'react'
+import { AlertTriangle } from 'lucide-react'
+
+import AlertBanner from '@/components/tool/AlertBanner'
+import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
+import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
+import type { BatchItem, BatchJob } from '@/hooks/useBatchJob'
+import type { Tool } from '@/lib/tools'
+
+export interface BatchQueuePanelProps {
+  batchJob: BatchJob
+  canStart: boolean
+  disabledReason?: string | null
+  zipStem: string
+  onZipStemChange: (value: string) => void
+  resolvedZipName: string
+  onClear: () => void
+  onRemove: (id: string) => void
+  route?: string
+  /** Optional batch-wide chaining targets for `BatchToolbar`. */
+  chainableTools?: Tool[]
+  busyChainAllTarget?: string | null
+  onChainAll?: (href: string) => void
+  /** Per-row chaining/unlock state. */
+  busyChainKey?: string | null
+  busyUnlockItemId?: string | null
+  onChainItem?: (item: BatchItem, href: string) => void
+  onUnlockItem?: (item: BatchItem) => void
+  /** Alert banners rendered between the toolbar and queue card. */
+  validationError?: string | null
+  fileNotice?: string | null
+  chainError?: string | null
+  onDismissChainError?: () => void
+  unlockError?: string | null
+  onDismissUnlockError?: () => void
+  /** Optional left sidebar column; when provided, renders the two-column grid layout. */
+  sidebar?: ReactNode
+  /** Optional custom queue card header; defaults to "Batch queue" + file count. */
+  queueHeader?: ReactNode
+  /** Optional queue card footer rendered below the item list. */
+  queueFooter?: ReactNode
+  /** Override className for the scrollable `<ul data-testid="batch-queue">` element. */
+  listClassName?: string
+}
+
+/**
+ * Composable batch queue UI shared by `BatchWorkspace` and Custom Workflows.
+ *
+ * Owns `BatchToolbar`, alert banners, the `LiveStatusRegion` for `batchJob.addMessage`,
+ * and the `BatchItemRow` queue card, with optional `sidebar`, `queueHeader`, and
+ * `queueFooter` slots so each caller preserves its exact layout.
+ */
+export default function BatchQueuePanel({
+  batchJob,
+  canStart,
+  disabledReason = null,
+  zipStem,
+  onZipStemChange,
+  resolvedZipName,
+  onClear,
+  onRemove,
+  route = '',
+  chainableTools,
+  busyChainAllTarget = null,
+  onChainAll,
+  busyChainKey = null,
+  busyUnlockItemId = null,
+  onChainItem,
+  onUnlockItem,
+  validationError = null,
+  fileNotice = null,
+  chainError = null,
+  onDismissChainError,
+  unlockError = null,
+  onDismissUnlockError,
+  sidebar,
+  queueHeader,
+  queueFooter,
+  listClassName = 'flex max-h-[62vh] flex-col gap-2 overflow-y-auto p-3',
+}: BatchQueuePanelProps) {
+  const noticeCount = batchJob.items.filter((item) => Boolean(item.notice)).length
+
+  const queueCard = (
+    <div
+      className={`${
+        sidebar ? 'order-2 min-w-0 ' : ''
+      }overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm`}
+    >
+      {queueHeader ?? (
+        <div className="flex items-center justify-between gap-3 border-b border-border px-3.5 py-3">
+          <span className="text-[13px] font-semibold">Batch queue</span>
+          <span className="shrink-0 font-mono text-xs tabular-nums text-muted">
+            {batchJob.summary.total} file{batchJob.summary.total === 1 ? '' : 's'}
+          </span>
+        </div>
+      )}
+      <ul data-testid="batch-queue" className={listClassName}>
+        {batchJob.items.map((item) => {
+          const prefix = `${item.id}:`
+          const busyTarget =
+            busyChainKey && busyChainKey.startsWith(prefix)
+              ? busyChainKey.slice(prefix.length)
+              : null
+          return (
+            <BatchItemRow
+              key={item.id}
+              item={item}
+              route={route}
+              busyChainTarget={busyTarget}
+              isUnlocking={busyUnlockItemId === item.id}
+              retryDisabled={batchJob.isRunning}
+              unlockDisabled={batchJob.isRunning}
+              undownloadedDoneCount={batchJob.undownloadedDoneCount}
+              isDownloaded={batchJob.downloadedIds.has(item.id)}
+              onDownload={(id) => batchJob.markDownloaded([id])}
+              onRetry={(id) => void batchJob.retryItem(id)}
+              onRemove={onRemove}
+              onChain={onChainItem}
+              onUnlock={onUnlockItem}
+            />
+          )
+        })}
+      </ul>
+      {queueFooter}
+    </div>
+  )
+
+  return (
+    <>
+      <BatchToolbar
+        summary={batchJob.summary}
+        noticeCount={noticeCount}
+        isRunning={batchJob.isRunning}
+        isZipping={batchJob.isZipping}
+        canStart={canStart}
+        disabledReason={disabledReason}
+        zipStem={zipStem}
+        onZipStemChange={onZipStemChange}
+        chainableTools={chainableTools}
+        busyChainTarget={busyChainAllTarget}
+        onChainAll={onChainAll}
+        onStart={() => void batchJob.start()}
+        onCancel={batchJob.cancel}
+        onRetryFailed={() => void batchJob.retryFailed()}
+        onRerunAll={() => void batchJob.rerunAll()}
+        onDownloadAll={() => void batchJob.downloadAllZip(resolvedZipName)}
+        onClear={onClear}
+      />
+
+      {validationError ? <AlertBanner>{validationError}</AlertBanner> : null}
+      {fileNotice ? <AlertBanner>{fileNotice}</AlertBanner> : null}
+      {batchJob.zipError ? (
+        <AlertBanner onDismiss={batchJob.clearZipError}>{batchJob.zipError}</AlertBanner>
+      ) : null}
+      {chainError ? (
+        <AlertBanner onDismiss={onDismissChainError}>{chainError}</AlertBanner>
+      ) : null}
+      {unlockError ? (
+        <AlertBanner onDismiss={onDismissUnlockError}>{unlockError}</AlertBanner>
+      ) : null}
+
+      <LiveStatusRegion politeness="polite" visuallyHidden={!batchJob.addMessage}>
+        {batchJob.addMessage ? (
+          <p className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-[11px] text-warning">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{batchJob.addMessage}</span>
+          </p>
+        ) : null}
+      </LiveStatusRegion>
+
+      {sidebar ? (
+        <div className="grid min-w-0 grid-cols-1 items-start gap-4 sm:gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
+          {sidebar}
+          {queueCard}
+        </div>
+      ) : (
+        queueCard
+      )}
+    </>
+  )
+}

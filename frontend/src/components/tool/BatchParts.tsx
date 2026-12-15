@@ -108,6 +108,12 @@ export function BatchItemRow({
     undownloadedDoneCount - (item.status === 'done' ? 1 : 0),
   )
 
+  useEffect(() => {
+    if (otherUndownloadedCount === 0) {
+      setPendingChainTool(null)
+    }
+  }, [otherUndownloadedCount])
+
   const chainableTools = useMemo(() => {
     if (
       item.status !== 'done' ||
@@ -290,7 +296,7 @@ export function BatchItemRow({
             <p className="min-w-0 flex-1">
               {otherUndownloadedCount} other finished{' '}
               {otherUndownloadedCount === 1 ? 'file has' : 'files have'} not been downloaded yet.
-              Leave this queue?
+              Leave this queue to open {pendingChainTool.name}?
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -408,6 +414,19 @@ export function BatchItemRow({
   )
 }
 
+function formatLeftBehindBreakdown(failed: number, queued: number, cancelled: number): string {
+  const parts: { count: number; label: string }[] = []
+  if (failed > 0) parts.push({ count: failed, label: `${failed} failed` })
+  if (queued > 0) parts.push({ count: queued, label: `${queued} queued` })
+  if (cancelled > 0) parts.push({ count: cancelled, label: `${cancelled} cancelled` })
+  if (parts.length === 0) return ''
+
+  const noun = parts[parts.length - 1].count === 1 ? 'file' : 'files'
+  if (parts.length === 1) return `${parts[0].label} ${noun}`
+  if (parts.length === 2) return `${parts[0].label} and ${parts[1].label} ${noun}`
+  return `${parts[0].label}, ${parts[1].label}, and ${parts[2].label} ${noun}`
+}
+
 export function BatchToolbar({
   summary,
   noticeCount = 0,
@@ -447,9 +466,21 @@ export function BatchToolbar({
 }) {
   const [chainOpen, setChainOpen] = useState(false)
   const [chainQuery, setChainQuery] = useState('')
+  const [pendingChainAllTool, setPendingChainAllTool] = useState<{
+    href: string
+    name: string
+  } | null>(null)
   const chainContainerRef = useRef<HTMLDivElement>(null)
   const chainSearchRef = useRef<HTMLInputElement>(null)
   const chainToggleRef = useRef<HTMLButtonElement>(null)
+
+  const leftBehindCount = summary.failed + summary.queued + summary.cancelled
+
+  useEffect(() => {
+    if (isRunning || summary.total === 0 || summary.done === 0 || leftBehindCount === 0) {
+      setPendingChainAllTool(null)
+    }
+  }, [isRunning, summary.total, summary.done, leftBehindCount])
 
   const groupedChainTools = useMemo(
     () => groupToolsByTone(searchTools(chainQuery, chainableTools)),
@@ -672,7 +703,15 @@ export function BatchToolbar({
                                         onClick={() => {
                                           setChainOpen(false)
                                           setChainQuery('')
-                                          onChainAll(tool.href)
+                                          if (leftBehindCount > 0) {
+                                            setPendingChainAllTool({
+                                              href: tool.href,
+                                              name: tool.name,
+                                            })
+                                          } else {
+                                            setPendingChainAllTool(null)
+                                            onChainAll(tool.href)
+                                          }
                                         }}
                                         className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-surface-2 disabled:opacity-50 cursor-pointer"
                                       >
@@ -708,6 +747,44 @@ export function BatchToolbar({
           </button>
         </div>
       </div>
+      {pendingChainAllTool &&
+      onChainAll &&
+      !isRunning &&
+      summary.done > 0 &&
+      leftBehindCount > 0 ? (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/40 bg-accent-subtle px-3 py-2 text-[11px] text-foreground">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-accent-text" aria-hidden="true" />
+            <p className="min-w-0 flex-1">
+              Only {summary.done} finished {summary.done === 1 ? 'file' : 'files'} will continue to{' '}
+              {pendingChainAllTool.name}.{' '}
+              {formatLeftBehindBreakdown(summary.failed, summary.queued, summary.cancelled)} will be
+              left behind. Continue anyway?
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busyChainTarget !== null}
+              onClick={() => {
+                const target = pendingChainAllTool.href
+                setPendingChainAllTool(null)
+                onChainAll(target)
+              }}
+              className="inline-flex h-6 items-center rounded-md bg-accent px-2.5 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+            >
+              Continue with {summary.done} finished
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingChainAllTool(null)}
+              className="inline-flex h-6 items-center rounded-md border border-border px-2.5 text-[11px] font-semibold text-muted transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
+            >
+              Stay
+            </button>
+          </div>
+        </div>
+      ) : null}
       {disabledReason ? (
         <p className="mt-2 text-[11px] leading-relaxed text-warning">{disabledReason}</p>
       ) : null}

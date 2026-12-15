@@ -3,7 +3,7 @@
 import { useCallback, useId, useState } from 'react'
 import { useDropzone, type Accept, type FileRejection } from 'react-dropzone'
 import { UploadCloud, AlertCircle } from 'lucide-react'
-import { MAX_TOTAL_UPLOAD_BYTES } from '@/lib/limits'
+import { MAX_BATCH_FILES, MAX_FILE_SIZE_MB, MAX_TOTAL_UPLOAD_BYTES } from '@/lib/limits'
 
 export type FileRejectionReason = 'too-large' | 'invalid-type' | 'other'
 
@@ -29,6 +29,8 @@ interface DropZoneProps {
   /** Files refused by `accept`/`maxSize`, even when other files in the same drop were accepted. */
   onFilesRejected?: (rejections: RejectedFile[]) => void
   multiple?: boolean
+  /** Displays batch file capacity alongside the per-file size limit in the footer. */
+  batchEnabled?: boolean
   accept?: Accept
   maxSize?: number // In bytes
   /** Overrides the default "N MB per request" caption; batch mode uses "30 MB per file". */
@@ -42,6 +44,7 @@ export default function DropZone({
   onFilesAccepted,
   onFilesRejected,
   multiple = false,
+  batchEnabled = false,
   accept = { 'application/pdf': ['.pdf'] },
   // Defaults to the service budget rather than a rounder number: the old 50 MB default let a
   // user pick a file the service refuses, and the refusal came from the hosting layer before
@@ -53,7 +56,14 @@ export default function DropZone({
 }: DropZoneProps) {
   const messageId = useId()
   const [localError, setLocalError] = useState<string | null>(null)
-  const limitLabel = sizeLimitLabel ?? `${maxSize / 1024 / 1024} MB per request`
+  const limitLabel =
+    sizeLimitLabel ??
+    (batchEnabled
+      ? `${MAX_FILE_SIZE_MB} MB per file`
+      : `${maxSize / 1024 / 1024} MB per request`)
+  const footerLimitText = batchEnabled
+    ? `1 to ${MAX_BATCH_FILES} files · Maximum ${limitLabel}`
+    : `Maximum ${limitLabel}`
 
   const onDrop = useCallback(
     (acceptedFiles: File[], rejectedFiles: FileRejection[]) => {
@@ -167,7 +177,7 @@ export default function DropZone({
         </h2>
         <p className="mt-1 text-sm text-muted">or click to browse from your device</p>
         <p className="mt-3 font-mono text-xs tabular-nums text-muted">
-          Maximum {limitLabel}
+          {footerLimitText}
         </p>
       </div>
     </div>

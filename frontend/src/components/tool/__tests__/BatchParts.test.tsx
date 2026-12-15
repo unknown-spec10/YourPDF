@@ -69,6 +69,154 @@ describe('BatchToolbar', () => {
     expect(onChainAll).toHaveBeenCalledWith('/add-page-numbers')
     expect(screen.queryByRole('dialog', { name: 'Continue all with' })).toBeNull()
   })
+
+  it('guards Continue all with when failed, queued, or cancelled items remain and lets the user stay or continue', () => {
+    const onChainAll = vi.fn()
+    const chainableTools = getBatchChainableTools({
+      route: '/compress',
+      files: [
+        { mimeType: 'application/pdf', fileName: 'a.pdf' },
+        { mimeType: 'application/pdf', fileName: 'b.pdf' },
+      ],
+    }).all
+
+    renderToolbar({
+      summary: { total: 4, done: 2, failed: 1, queued: 1, processing: 0, cancelled: 0 },
+      chainableTools,
+      onChainAll,
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue all with/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+
+    expect(onChainAll).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(
+        /Only 2 finished files will continue to Add Page Numbers\. 1 failed and 1 queued file will be left behind\. Continue anyway\?/i,
+      ),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
+    expect(screen.queryByRole('button', { name: 'Continue with 2 finished' })).toBeNull()
+    expect(onChainAll).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue all with/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with 2 finished' }))
+
+    expect(onChainAll).toHaveBeenCalledWith('/add-page-numbers')
+    expect(screen.queryByRole('button', { name: 'Continue with 2 finished' })).toBeNull()
+  })
+
+  it('formats singular finished count and all three left-behind categories accurately', () => {
+    const onChainAll = vi.fn()
+    const chainableTools = getBatchChainableTools({
+      route: '/compress',
+      files: [{ mimeType: 'application/pdf', fileName: 'a.pdf' }],
+    }).all
+
+    renderToolbar({
+      summary: { total: 5, done: 1, failed: 1, queued: 1, processing: 0, cancelled: 2 },
+      chainableTools,
+      onChainAll,
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue all with/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+
+    expect(
+      screen.getByText(
+        /Only 1 finished file will continue to Add Page Numbers\. 1 failed, 1 queued, and 2 cancelled files will be left behind\. Continue anyway\?/i,
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue with 1 finished' })).toBeInTheDocument()
+  })
+
+  it('clears pending bulk-chain confirmation when the batch starts running, resets, or finishes remaining items', () => {
+    const onChainAll = vi.fn()
+    const chainableTools = getBatchChainableTools({
+      route: '/compress',
+      files: [
+        { mimeType: 'application/pdf', fileName: 'a.pdf' },
+        { mimeType: 'application/pdf', fileName: 'b.pdf' },
+      ],
+    }).all
+
+    const baseProps = {
+      isRunning: false,
+      isZipping: false,
+      canStart: true,
+      chainableTools,
+      onChainAll,
+      onStart: vi.fn(),
+      onCancel: vi.fn(),
+      onRetryFailed: vi.fn(),
+      onDownloadAll: vi.fn(),
+      onClear: vi.fn(),
+    }
+
+    const { rerender } = render(
+      <BatchToolbar
+        {...baseProps}
+        summary={{ total: 3, done: 2, failed: 1, queued: 0, processing: 0, cancelled: 0 }}
+      />,
+    )
+
+    // 1. Trigger confirmation, then start running -> clears and stays cleared if retry fails again
+    fireEvent.click(screen.getByRole('button', { name: /Continue all with/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+    expect(screen.getByRole('button', { name: 'Continue with 2 finished' })).toBeInTheDocument()
+
+    rerender(
+      <BatchToolbar
+        {...baseProps}
+        isRunning
+        summary={{ total: 3, done: 2, failed: 0, queued: 0, processing: 1, cancelled: 0 }}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: 'Continue with 2 finished' })).toBeNull()
+
+    rerender(
+      <BatchToolbar
+        {...baseProps}
+        isRunning={false}
+        summary={{ total: 3, done: 2, failed: 1, queued: 0, processing: 0, cancelled: 0 }}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: 'Continue with 2 finished' })).toBeNull()
+
+    // 2. Trigger confirmation, then all remaining items finish/are removed -> clears
+    fireEvent.click(screen.getByRole('button', { name: /Continue all with/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+    expect(screen.getByRole('button', { name: 'Continue with 2 finished' })).toBeInTheDocument()
+
+    rerender(
+      <BatchToolbar
+        {...baseProps}
+        summary={{ total: 2, done: 2, failed: 0, queued: 0, processing: 0, cancelled: 0 }}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: 'Continue with 2 finished' })).toBeNull()
+
+    // 3. Trigger confirmation, then reset (total: 0) -> clears
+    rerender(
+      <BatchToolbar
+        {...baseProps}
+        summary={{ total: 3, done: 2, failed: 0, queued: 1, processing: 0, cancelled: 0 }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Continue all with/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+    expect(screen.getByRole('button', { name: 'Continue with 2 finished' })).toBeInTheDocument()
+
+    rerender(
+      <BatchToolbar
+        {...baseProps}
+        summary={{ total: 0, done: 0, failed: 0, queued: 0, processing: 0, cancelled: 0 }}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: 'Continue with 2 finished' })).toBeNull()
+  })
 })
 
 describe('BatchItemRow unlock handoff', () => {
@@ -232,7 +380,9 @@ describe('BatchItemRow unlock handoff', () => {
 
     expect(onChain).not.toHaveBeenCalled()
     expect(
-      screen.getByText(/3 other finished files have not been downloaded yet\. Leave this queue\?/i),
+      screen.getByText(
+        /3 other finished files have not been downloaded yet\. Leave this queue to open Sign PDF\?/i,
+      ),
     ).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
@@ -241,6 +391,60 @@ describe('BatchItemRow unlock handoff', () => {
     fireEvent.click(screen.getByRole('button', { name: /Continue compressed_q2\.pdf with another tool/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
     fireEvent.click(screen.getByRole('button', { name: 'Continue anyway' }))
+    expect(onChain).toHaveBeenCalledWith(doneItem, '/sign')
+  })
+
+  it('does not subtract a downloaded row from undownloadedDoneCount and skips guard when none remain', () => {
+    const onChain = vi.fn()
+    const doneItem: BatchItem = {
+      id: 'done-3',
+      file: lockedFile,
+      status: 'done',
+      downloadUrl: 'blob:done-3',
+      downloadName: 'compressed_a.pdf',
+      resultBlob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+    }
+
+    const { rerender } = render(
+      <ul>
+        <BatchItemRow
+          item={doneItem}
+          route="/compress"
+          undownloadedDoneCount={1}
+          isDownloaded
+          onRemove={vi.fn()}
+          onChain={onChain}
+        />
+      </ul>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue compressed_a\.pdf with another tool/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+
+    expect(onChain).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(
+        /1 other finished file has not been downloaded yet\. Leave this queue to open Sign PDF\?/i,
+      ),
+    ).toBeInTheDocument()
+
+    // Once all finished files are downloaded, Continue navigates immediately
+    rerender(
+      <ul>
+        <BatchItemRow
+          item={doneItem}
+          route="/compress"
+          undownloadedDoneCount={0}
+          isDownloaded
+          onRemove={vi.fn()}
+          onChain={onChain}
+        />
+      </ul>,
+    )
+    expect(screen.queryByRole('button', { name: 'Continue anyway' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue compressed_a\.pdf with another tool/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
     expect(onChain).toHaveBeenCalledWith(doneItem, '/sign')
   })
 

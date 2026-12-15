@@ -1,13 +1,15 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { RenderTask } from 'pdfjs-dist'
 import {
   PenLine,
   AlertTriangle,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Undo2,
+  Redo2,
   Eraser,
   Pencil,
   Type,
@@ -21,12 +23,14 @@ import FilePickerButton from '@/components/FilePickerButton'
 import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { outputFileName } from '@/lib/filenames'
 import { formatPages, pluralize } from '@/lib/format'
 import { pdfPageCount, submitJob, API_URL, apiKeyHeaders } from '@/lib/api'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import {
   CanvasPositionControls,
+  isEditableElement,
   useCanvasKeyboardMovement,
   useCanvasLiveAnnouncement,
 } from '@/components/pdf/CanvasPositionControls'
@@ -81,6 +85,122 @@ const FIELD_LABELS: Record<FieldType, string> = {
 }
 
 type StudioTab = 'draw' | 'type' | 'upload'
+
+/* ----------------------------- field history ------------------------------ */
+
+const MAX_FIELD_HISTORY = 50
+
+interface FieldHistoryState {
+  past: SignField[][]
+  present: SignField[]
+  future: SignField[][]
+  /** Gesture key of the last update (e.g. `move:<id>:<seq>`); consecutive updates
+   * with the same key coalesce into one undo step instead of flooding history. */
+  coalesceKey: string | null
+}
+
+type FieldHistoryAction =
+  | { type: 'add'; field: SignField }
+  | { type: 'update'; id: string; patch: Partial<SignField>; coalesceKey?: string }
+  | { type: 'replace'; fields: SignField[] }
+  | { type: 'remove'; id: string }
+  | { type: 'undo' }
+  | { type: 'redo' }
+  | { type: 'reset' }
+
+const INITIAL_FIELD_HISTORY: FieldHistoryState = {
+  past: [],
+  present: [],
+  future: [],
+  coalesceKey: null,
+}
+
+function fieldHistoryReducer(
+  state: FieldHistoryState,
+  action: FieldHistoryAction,
+): FieldHistoryState {
+  const pushPast = (present: SignField[]): SignField[][] => {
+    const next = [...state.past, present]
+    return next.length > MAX_FIELD_HISTORY ? next.slice(next.length - MAX_FIELD_HISTORY) : next
+  }
+
+  switch (action.type) {
+    case 'add':
+      return {
+        past: pushPast(state.present),
+        present: [...state.present, action.field],
+        future: [],
+        coalesceKey: null,
+      }
+    case 'update': {
+      let changed = false
+      const next = state.present.map((field) => {
+        if (field.id !== action.id) return field
+        const patchEntries = Object.entries(action.patch) as [keyof SignField, SignField[keyof SignField]][]
+        const hasDiff = patchEntries.some(([key, value]) => field[key] !== value)
+        if (!hasDiff) return field
+        changed = true
+        return { ...field, ...action.patch }
+      })
+      if (!changed) return state
+      const coalesceKey = action.coalesceKey ?? null
+      if (coalesceKey !== null && coalesceKey === state.coalesceKey) {
+        return {
+          past: state.past,
+          present: next,
+          future: [],
+          coalesceKey,
+        }
+      }
+      return {
+        past: pushPast(state.present),
+        present: next,
+        future: [],
+        coalesceKey,
+      }
+    }
+    case 'replace':
+      return {
+        past: pushPast(state.present),
+        present: action.fields,
+        future: [],
+        coalesceKey: null,
+      }
+    case 'remove': {
+      const next = state.present.filter((field) => field.id !== action.id)
+      if (next.length === state.present.length) return state
+      return {
+        past: pushPast(state.present),
+        present: next,
+        future: [],
+        coalesceKey: null,
+      }
+    }
+    case 'undo': {
+      if (state.past.length === 0) return state
+      const previous = state.past[state.past.length - 1]
+      const nextFuture = [state.present, ...state.future].slice(0, MAX_FIELD_HISTORY)
+      return {
+        past: state.past.slice(0, -1),
+        present: previous,
+        future: nextFuture,
+        coalesceKey: null,
+      }
+    }
+    case 'redo': {
+      if (state.future.length === 0) return state
+      const next = state.future[0]
+      return {
+        past: pushPast(state.present),
+        present: next,
+        future: state.future.slice(1),
+        coalesceKey: null,
+      }
+    }
+    case 'reset':
+      return INITIAL_FIELD_HISTORY
+  }
+}
 
 /* ---------------------------------- utils --------------------------------- */
 
@@ -669,14 +789,20 @@ export default function SignPage() {
 
   const [armedTool, setArmedTool] = useState<FieldType | null>('signature')
   const [armedAssetId, setArmedAssetId] = useState<string | null>(null)
-  const [fields, setFields] = useState<SignField[]>([])
+  const [fieldHistory, dispatchFields] = useReducer(fieldHistoryReducer, INITIAL_FIELD_HISTORY)
+  const fields = fieldHistory.present
+  const canUndo = fieldHistory.past.length > 0
+  const canRedo = fieldHistory.future.length > 0
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null)
+  const [placedFieldsOpen, setPlacedFieldsOpen] = useState(true)
 
   const [repeatSpec, setRepeatSpec] = useState('')
   const [repeatError, setRepeatError] = useState<string | null>(null)
   const [repeatNotice, setRepeatNotice] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false)
+  const [focusTextRequest, setFocusTextRequest] = useState(0)
+  const isMobileViewport = useMediaQuery('(max-width: 1023px)') === true
 
   const [todayStr] = useState(() =>
     new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
@@ -685,10 +811,15 @@ export default function SignPage() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const placeRef = useRef<HTMLDivElement>(null)
   const selectedFieldSectionRef = useRef<HTMLDivElement>(null)
+  const fieldTextInputRef = useRef<HTMLInputElement>(null)
   const focusSelectedFieldOnOpenRef = useRef(false)
+  const pendingTextFocusRef = useRef(false)
+  const gestureSeqRef = useRef(0)
+  const sliderGestureSeqRef = useRef(0)
   const dragRef = useRef<{
     fieldId: string
     mode: 'move' | 'resize'
+    gestureKey: string
     startX: number
     startY: number
     cx: number
@@ -901,6 +1032,60 @@ export default function SignPage() {
 
   const selectedField = fields.find((f) => f.id === selectedFieldId) ?? null
   const pageFields = fields.filter((f) => f.page === previewPage)
+  const fieldsByPage = useMemo(() => {
+    const groups = new Map<number, SignField[]>()
+    for (const field of fields) {
+      const list = groups.get(field.page)
+      if (list) {
+        list.push(field)
+      } else {
+        groups.set(field.page, [field])
+      }
+    }
+    return Array.from(groups.entries()).sort((a, b) => a[0] - b[0])
+  }, [fields])
+
+  const handleUndo = useCallback(() => {
+    if (!canUndo) return
+    dispatchFields({ type: 'undo' })
+    setRepeatError(null)
+    setRepeatNotice(null)
+    setFormError(null)
+    announce('Undid last change')
+  }, [announce, canUndo])
+
+  const handleRedo = useCallback(() => {
+    if (!canRedo) return
+    dispatchFields({ type: 'redo' })
+    setRepeatError(null)
+    setRepeatNotice(null)
+    setFormError(null)
+    announce('Redid change')
+  }, [announce, canRedo])
+
+  useEffect(() => {
+    if (!file || job.isDone) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      // While the signature studio is open, Ctrl+Z belongs to the drawing surface.
+      if (studioOpen) return
+      if (isEditableElement(event.target)) return
+      if (!(event.ctrlKey || event.metaKey)) return
+      const key = event.key.toLowerCase()
+      if (key === 'z') {
+        event.preventDefault()
+        if (event.shiftKey) {
+          handleRedo()
+        } else {
+          handleUndo()
+        }
+      } else if (key === 'y') {
+        event.preventDefault()
+        handleRedo()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [file, job.isDone, studioOpen, handleUndo, handleRedo])
 
   const handleSaveAsset = async (dataUrl: string, label: string, color: InkColorHex) => {
     try {
@@ -964,13 +1149,13 @@ export default function SignPage() {
     setMobileSettingsOpen(false)
   }
 
-  const updateField = useCallback((id: string, patch: Partial<SignField>) => {
-    setFields((prev) => {
-      const next = prev.map((f) => (f.id === id ? { ...f, ...patch } : f))
-      fieldsRef.current = next
-      return next
-    })
-  }, [])
+  const updateField = useCallback(
+    (id: string, patch: Partial<SignField>, coalesceKey?: string) => {
+      fieldsRef.current = fieldsRef.current.map((f) => (f.id === id ? { ...f, ...patch } : f))
+      dispatchFields({ type: 'update', id, patch, coalesceKey })
+    },
+    [],
+  )
 
   const getActiveField = useCallback((): SignField | null => {
     const id = selectedFieldIdRef.current
@@ -981,7 +1166,7 @@ export default function SignPage() {
   const updateFieldX = useCallback(
     (field: SignField, nextValue: number) => {
       const nextCx = clamp(nextValue, 0, 100)
-      updateField(field.id, { cx: nextCx })
+      updateField(field.id, { cx: nextCx }, `pos-x:${field.id}`)
       announceField({ ...field, cx: nextCx })
     },
     [announceField, updateField],
@@ -990,7 +1175,7 @@ export default function SignPage() {
   const updateFieldY = useCallback(
     (field: SignField, nextValue: number) => {
       const nextCy = clamp(nextValue, 0, 100)
-      updateField(field.id, { cy: nextCy })
+      updateField(field.id, { cy: nextCy }, `pos-y:${field.id}`)
       announceField({ ...field, cy: nextCy })
     },
     [announceField, updateField],
@@ -1002,7 +1187,7 @@ export default function SignPage() {
       if (!current) return
       const nextCx = clamp(current.cx + dx, 0, 100)
       const nextCy = clamp(current.cy + dy, 0, 100)
-      updateField(current.id, { cx: nextCx, cy: nextCy })
+      updateField(current.id, { cx: nextCx, cy: nextCy }, `nudge:${current.id}`)
       announceField({ ...current, cx: nextCx, cy: nextCy })
     },
     [announceField, getActiveField, updateField],
@@ -1013,7 +1198,7 @@ export default function SignPage() {
       const current = getActiveField()
       if (!current) return
       const nextCx = edge === 'start' ? 0 : 100
-      updateField(current.id, { cx: nextCx })
+      updateField(current.id, { cx: nextCx }, `nudge:${current.id}`)
       announceField({ ...current, cx: nextCx })
     },
     [announceField, getActiveField, updateField],
@@ -1025,13 +1210,13 @@ export default function SignPage() {
       if (!current) return
       if (current.type === 'date' || current.type === 'text') {
         const nextFontSize = clamp(Math.round(current.fontSize + delta), 8, 36)
-        updateField(current.id, { fontSize: nextFontSize })
+        updateField(current.id, { fontSize: nextFontSize }, `scale:${current.id}`)
         announceField({ ...current, fontSize: nextFontSize })
       } else {
         const min = current.type === 'checkmark' ? 2 : 6
         const max = current.type === 'checkmark' ? 15 : 60
         const nextWidth = clamp(Number((current.width + delta).toFixed(1)), min, max)
-        updateField(current.id, { width: nextWidth })
+        updateField(current.id, { width: nextWidth }, `scale:${current.id}`)
         announceField({ ...current, width: nextWidth })
       }
     },
@@ -1088,7 +1273,8 @@ export default function SignPage() {
         aspect: asset.aspect,
         assetId: asset.id,
       }
-      setFields((prev) => [...prev, newField])
+      fieldsRef.current = [...fieldsRef.current, newField]
+      dispatchFields({ type: 'add', field: newField })
       setSelectedFieldId(newField.id)
       setRepeatSpec('')
       setRepeatError(null)
@@ -1109,7 +1295,8 @@ export default function SignPage() {
       color: activeColor,
       text: armedTool === 'date' ? todayStr : armedTool === 'text' ? 'Printed Name' : undefined,
     }
-    setFields((prev) => [...prev, newField])
+    fieldsRef.current = [...fieldsRef.current, newField]
+    dispatchFields({ type: 'add', field: newField })
     setSelectedFieldId(newField.id)
     setRepeatSpec('')
     setRepeatError(null)
@@ -1124,9 +1311,11 @@ export default function SignPage() {
     setRepeatError(null)
     setRepeatNotice(null)
     e.currentTarget.setPointerCapture(e.pointerId)
+    gestureSeqRef.current += 1
     dragRef.current = {
       fieldId: field.id,
       mode: 'move',
+      gestureKey: `move:${field.id}:${gestureSeqRef.current}`,
       startX: e.clientX,
       startY: e.clientY,
       cx: field.cx,
@@ -1147,19 +1336,25 @@ export default function SignPage() {
     const dx = e.clientX - d.startX
     const dy = e.clientY - d.startY
     if (Math.abs(dx) > 1 || Math.abs(dy) > 1) d.moved = true
-    updateField(d.fieldId, {
-      cx: clamp(d.cx + (dx / r.width) * 100, 0, 100),
-      cy: clamp(d.cy + (dy / r.height) * 100, 0, 100),
-    })
+    updateField(
+      d.fieldId,
+      {
+        cx: clamp(d.cx + (dx / r.width) * 100, 0, 100),
+        cy: clamp(d.cy + (dy / r.height) * 100, 0, 100),
+      },
+      d.gestureKey,
+    )
   }
 
   const handleResizePointerDown = (e: React.PointerEvent<HTMLButtonElement>, field: SignField) => {
     e.stopPropagation()
     e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
+    gestureSeqRef.current += 1
     dragRef.current = {
       fieldId: field.id,
       mode: 'resize',
+      gestureKey: `resize:${field.id}:${gestureSeqRef.current}`,
       startX: e.clientX,
       startY: e.clientY,
       cx: field.cx,
@@ -1179,11 +1374,23 @@ export default function SignPage() {
     if (r.width <= 0) return
     const deltaPct = ((e.clientX - d.startX) / r.width) * 100
     if (d.fieldType === 'date' || d.fieldType === 'text') {
-      updateField(d.fieldId, { fontSize: clamp(Math.round(d.fontSize + deltaPct * 0.5), 8, 36) })
+      updateField(
+        d.fieldId,
+        { fontSize: clamp(Math.round(d.fontSize + deltaPct * 0.5), 8, 36) },
+        d.gestureKey,
+      )
     } else if (d.fieldType === 'checkmark') {
-      updateField(d.fieldId, { width: clamp(Number((d.width + deltaPct).toFixed(1)), 2, 15) })
+      updateField(
+        d.fieldId,
+        { width: clamp(Number((d.width + deltaPct).toFixed(1)), 2, 15) },
+        d.gestureKey,
+      )
     } else {
-      updateField(d.fieldId, { width: clamp(Number((d.width + deltaPct).toFixed(1)), 6, 60) })
+      updateField(
+        d.fieldId,
+        { width: clamp(Number((d.width + deltaPct).toFixed(1)), 6, 60) },
+        d.gestureKey,
+      )
     }
   }
 
@@ -1213,11 +1420,11 @@ export default function SignPage() {
     const clamped = clamp(next, min, max)
     if (isFont) {
       const fontSize = Math.round(clamped)
-      updateField(field.id, { fontSize })
+      updateField(field.id, { fontSize }, `resize-key:${field.id}`)
       announceField({ ...field, fontSize })
     } else {
       const width = Number(clamped.toFixed(1))
-      updateField(field.id, { width })
+      updateField(field.id, { width }, `resize-key:${field.id}`)
       announceField({ ...field, width })
     }
   }
@@ -1231,7 +1438,8 @@ export default function SignPage() {
       setRepeatError(res.error)
       return
     }
-    setFields(res.fields)
+    fieldsRef.current = res.fields
+    dispatchFields({ type: 'replace', fields: res.fields })
     setRepeatSpec('')
     setRepeatNotice(`Copied to ${pluralize(res.added, 'more page')}.`)
   }
@@ -1239,11 +1447,8 @@ export default function SignPage() {
   const handleDeleteField = useCallback(
     (id: string) => {
       const deleted = fieldsRef.current.find((f) => f.id === id)
-      setFields((prev) => {
-        const next = prev.filter((f) => f.id !== id)
-        fieldsRef.current = next
-        return next
-      })
+      fieldsRef.current = fieldsRef.current.filter((f) => f.id !== id)
+      dispatchFields({ type: 'remove', id })
       if (selectedFieldIdRef.current === id) {
         selectedFieldIdRef.current = null
         setSelectedFieldId(null)
@@ -1284,6 +1489,17 @@ export default function SignPage() {
     const emptyText = fields.find((f) => f.type === 'text' && !(f.text ?? '').trim())
     if (emptyText) {
       setFormError(`Text field on page ${emptyText.page} cannot be empty.`)
+      setPreviewPage(emptyText.page)
+      selectedFieldIdRef.current = emptyText.id
+      setSelectedFieldId(emptyText.id)
+      setStudioOpen(false)
+      setRepeatError(null)
+      setRepeatNotice(null)
+      pendingTextFocusRef.current = true
+      if (isMobileViewport) {
+        setMobileSettingsOpen(true)
+      }
+      setFocusTextRequest((n) => n + 1)
       return
     }
     try {
@@ -1295,7 +1511,9 @@ export default function SignPage() {
 
   const resetWorkspace = () => {
     setPreviewPage(1)
-    setFields([])
+    fieldsRef.current = []
+    dispatchFields({ type: 'reset' })
+    selectedFieldIdRef.current = null
     setSelectedFieldId(null)
     setRepeatSpec('')
     setRepeatError(null)
@@ -1341,6 +1559,34 @@ export default function SignPage() {
     focusSelectedFieldOnOpenRef.current = false
     focusSelectedFieldSection()
   }, [mobileSettingsOpen, focusSelectedFieldSection])
+
+  useEffect(() => {
+    if (!pendingTextFocusRef.current) return
+    if (isMobileViewport && !mobileSettingsOpen) return
+    const input = fieldTextInputRef.current
+    if (!input) return
+    pendingTextFocusRef.current = false
+    if (typeof input.scrollIntoView === 'function') {
+      input.scrollIntoView({ block: 'nearest' })
+    }
+    input.focus()
+  }, [focusTextRequest, selectedFieldId, mobileSettingsOpen, isMobileViewport])
+
+  const handleJumpToField = useCallback(
+    (field: SignField) => {
+      setPreviewPage(field.page)
+      selectedFieldIdRef.current = field.id
+      setSelectedFieldId(field.id)
+      setRepeatSpec('')
+      setRepeatError(null)
+      setRepeatNotice(null)
+      setFormError(null)
+      if (isMobileViewport) {
+        setMobileSettingsOpen(false)
+      }
+    },
+    [isMobileViewport],
+  )
 
   const handleEscapeOverlay = useCallback(() => {
     if (!studioOpen) return false
@@ -1400,31 +1646,56 @@ export default function SignPage() {
         onMobileSettingsOpenChange={setMobileSettingsOpen}
         mobileQuickBar={
           <div className="flex flex-col gap-2">
-            <nav
-              aria-label="Field tools"
-              data-testid="sign-mobile-quick-bar"
-              className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
-            >
-              {fieldTools.map((tool) => {
-                const active = armedTool === tool.id
-                return (
-                  <button
-                    key={tool.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => handleSelectTool(tool.id)}
-                    className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
-                      active
-                        ? 'border-accent bg-accent/15 text-accent-text'
-                        : 'border-card-border bg-surface text-muted hover:text-foreground'
-                    }`}
-                  >
-                    {tool.icon}
-                    <span>{tool.label}</span>
-                  </button>
-                )
-              })}
-            </nav>
+            <div className="flex items-center gap-2">
+              <nav
+                aria-label="Field tools"
+                data-testid="sign-mobile-quick-bar"
+                className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
+              >
+                {fieldTools.map((tool) => {
+                  const active = armedTool === tool.id
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => handleSelectTool(tool.id)}
+                      className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                        active
+                          ? 'border-accent bg-accent/15 text-accent-text'
+                          : 'border-card-border bg-surface text-muted hover:text-foreground'
+                      }`}
+                    >
+                      {tool.icon}
+                      <span>{tool.label}</span>
+                    </button>
+                  )
+                })}
+              </nav>
+              <div
+                data-testid="sign-mobile-history-controls"
+                className="flex shrink-0 items-center gap-1"
+              >
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={!canUndo}
+                  aria-label="Undo"
+                  className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-card-border bg-surface text-foreground transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Undo2 className="h-4 w-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRedo}
+                  disabled={!canRedo}
+                  aria-label="Redo"
+                  className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-card-border bg-surface text-foreground transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Redo2 className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
             {selectedField && (
               <div
                 role="group"
@@ -1667,10 +1938,17 @@ export default function SignPage() {
                       </label>
                       <div className="flex items-center gap-1.5">
                         <input
+                          ref={fieldTextInputRef}
                           id="field-text-input"
                           type="text"
                           value={selectedField.text ?? ''}
-                          onChange={(e) => updateField(selectedField.id, { text: e.target.value })}
+                          onChange={(e) =>
+                            updateField(
+                              selectedField.id,
+                              { text: e.target.value },
+                              `text:${selectedField.id}`,
+                            )
+                          }
                           placeholder={selectedField.type === 'date' ? todayStr : 'Enter text'}
                           maxLength={MAX_TEXT_LENGTH}
                           className="h-9 flex-1 min-w-0 rounded-lg border border-input-border bg-surface-2 px-2.5 text-xs text-foreground placeholder:text-muted/60 focus:border-accent focus:outline-none"
@@ -1713,7 +1991,16 @@ export default function SignPage() {
                         max={36}
                         step={1}
                         value={selectedField.fontSize}
-                        onChange={(e) => updateField(selectedField.id, { fontSize: Number(e.target.value) })}
+                        onPointerDown={() => {
+                          sliderGestureSeqRef.current += 1
+                        }}
+                        onChange={(e) =>
+                          updateField(
+                            selectedField.id,
+                            { fontSize: Number(e.target.value) },
+                            `slider-font:${selectedField.id}:${sliderGestureSeqRef.current}`,
+                          )
+                        }
                         className="w-full accent-[var(--accent)] cursor-pointer"
                       />
                     </div>
@@ -1734,7 +2021,16 @@ export default function SignPage() {
                         max={selectedField.type === 'checkmark' ? 15 : 60}
                         step={selectedField.type === 'checkmark' ? 0.5 : 1}
                         value={selectedField.width}
-                        onChange={(e) => updateField(selectedField.id, { width: Number(e.target.value) })}
+                        onPointerDown={() => {
+                          sliderGestureSeqRef.current += 1
+                        }}
+                        onChange={(e) =>
+                          updateField(
+                            selectedField.id,
+                            { width: Number(e.target.value) },
+                            `slider-width:${selectedField.id}:${sliderGestureSeqRef.current}`,
+                          )
+                        }
                         className="w-full accent-[var(--accent)] cursor-pointer"
                       />
                     </div>
@@ -1856,12 +2152,145 @@ export default function SignPage() {
                 </div>
               )}
             </div>
+
+            {/* 04 — Placed fields */}
+            <div
+              data-testid="placed-fields-section"
+              className="flex flex-col gap-2.5 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 shadow-sm"
+            >
+              <button
+                type="button"
+                aria-expanded={placedFieldsOpen}
+                onClick={() => setPlacedFieldsOpen((open) => !open)}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+              >
+                <span className="flex items-center gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                    04 — Placed fields
+                  </span>
+                  <span className="rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[10px] font-mono font-medium tabular-nums text-muted">
+                    {fields.length}
+                  </span>
+                </span>
+                {placedFieldsOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+                )}
+              </button>
+
+              {placedFieldsOpen && (
+                fieldsByPage.length === 0 ? (
+                  <p className="text-xs text-muted">No fields placed yet.</p>
+                ) : (
+                  <div className="flex max-h-96 flex-col gap-3 overflow-y-auto pr-1">
+                    {fieldsByPage.map(([pageNum, pageItems]) => {
+                      const isCurrentPage = pageNum === previewPage
+                      return (
+                        <div key={pageNum} className="flex flex-col gap-1">
+                          <div
+                            className={`px-1 text-[11px] font-semibold ${
+                              isCurrentPage ? 'text-accent-text' : 'text-muted'
+                            }`}
+                          >
+                            Page {pageNum} ({pageItems.length})
+                          </div>
+                          <ul className="flex flex-col gap-1">
+                            {pageItems.map((field) => {
+                              const isSelected = field.id === selectedFieldId
+                              const isEmptyText =
+                                field.type === 'text' && !(field.text ?? '').trim()
+                              const label = FIELD_LABELS[field.type]
+                              const snippet =
+                                (field.type === 'date' || field.type === 'text') &&
+                                (field.text ?? '').trim()
+                                  ? (field.text ?? '').trim()
+                                  : null
+                              const toolMeta = fieldTools.find((t) => t.id === field.type)
+                              return (
+                                <li
+                                  key={field.id}
+                                  className={`group flex items-center gap-1 rounded-lg transition-colors ${
+                                    isSelected
+                                      ? 'border-l-2 border-accent bg-accent/15'
+                                      : 'hover:bg-surface-2/80'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => handleJumpToField(field)}
+                                    aria-current={isSelected ? 'true' : undefined}
+                                    className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 px-2 py-1.5 text-left text-xs text-foreground"
+                                  >
+                                    <span className="flex min-w-0 items-center gap-2">
+                                      <span
+                                        className={`shrink-0 ${
+                                          isSelected ? 'text-accent-text' : 'text-muted'
+                                        }`}
+                                        aria-hidden="true"
+                                      >
+                                        {toolMeta?.icon}
+                                      </span>
+                                      <span className="block truncate font-medium">
+                                        {snippet ? `${label} · ${snippet}` : label}
+                                      </span>
+                                    </span>
+                                    {isEmptyText && (
+                                      <span className="inline-flex shrink-0 items-center gap-1 rounded border border-danger/30 bg-danger-subtle px-1.5 py-0.5 text-[10px] font-semibold text-danger">
+                                        <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                                        <span>Empty text</span>
+                                      </span>
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteField(field.id)}
+                                    aria-label={`Delete ${label} on page ${field.page}`}
+                                    title={`Delete ${label}`}
+                                    className="mr-1 inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted transition-colors hover:bg-danger-subtle hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+              )}
+            </div>
           </>
         }
         preview={{
           title: `Placement · ${numPages !== null ? `page ${Math.min(previewPage, numPages)} of ${numPages}` : 'loading…'}`,
           aside: (
             <span className="inline-flex shrink-0 items-center gap-1.5">
+              <span className="hidden lg:inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={!canUndo}
+                  aria-label="Undo"
+                  title="Undo (Ctrl+Z)"
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-border bg-surface-2 text-muted transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRedo}
+                  disabled={!canRedo}
+                  aria-label="Redo"
+                  title="Redo (Ctrl+Shift+Z)"
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-border bg-surface-2 text-muted transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
+              </span>
               <button
                 type="button"
                 onClick={() => setPreviewPage((p) => Math.max(1, p - 1))}

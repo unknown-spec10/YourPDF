@@ -45,6 +45,7 @@ from app.tasks import (
     pdf_to_images_task,
     pdf_to_markdown_task,
     preprocess_ocr_task,
+    repair_pdf_task,
     resolve_watermark_color,
     rotate_pdf_task,
     sign_pdf_task,
@@ -1274,6 +1275,29 @@ def ocr_pdf(
     return file_response(result.output, result.download_name, headers=headers)
 
 
+@router.post("/repair")
+def repair_pdf(
+    file: UploadFile = File(...),
+    mode: str = Form("auto"),
+):
+    mode_norm = mode.strip().lower()
+    validate_choice(
+        mode_norm,
+        {"auto", "deep"},
+        "Repair mode must be 'auto' or 'deep'.",
+    )
+    validate_pdf_upload(file)
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = repair_pdf_task(
+        relative_path,
+        mode=mode_norm,
+        original_filename=file.filename,
+    )
+    headers = notices.headers(result.notice_code)
+    return file_response(result.output, result.download_name, headers=headers)
+
+
 @router.post("/pdf-info")
 def get_pdf_info(file: UploadFile = File(...)):
     validate_pdf_upload(file)
@@ -1281,10 +1305,22 @@ def get_pdf_info(file: UploadFile = File(...)):
         from pypdf import PdfReader
 
         reader = PdfReader(file.file)
+        if reader.is_encrypted:
+            raise InvalidRequest(
+                "This PDF is password-protected. Unlock it first.",
+                status_code=422,
+                code="ENCRYPTED_PDF",
+            )
         num_pages = len(reader.pages)
         return {"num_pages": num_pages}
+    except DomainError:
+        raise
     except Exception:
         # A corrupt or encrypted PDF is bad input, not a server fault — and the library's message
         # is a stack detail, so it is logged rather than echoed back to the user.
         logger.exception("pdf-info failed to parse the upload")
-        raise InvalidRequest("Failed to parse PDF: the file may be corrupt or password-protected.")
+        raise InvalidRequest(
+            "Failed to parse PDF: the file may be corrupt or password-protected.",
+            status_code=422,
+            code="CORRUPT_PDF",
+        )

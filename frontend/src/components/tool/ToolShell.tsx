@@ -18,6 +18,7 @@ import {
   Share2,
   SlidersHorizontal,
   Unlock,
+  Wrench,
   X,
 } from 'lucide-react'
 
@@ -41,6 +42,7 @@ import { buildEditedFileName, outputFileName, splitFileName } from '@/lib/filena
 import { blobToFile, handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { clearHandoff, stashFile, takeFiles } from '@/lib/handoff'
 import {
+  buildRepairHandoffHref,
   buildUnlockHandoffHref,
   detectInputFile,
   getBatchChainableTools,
@@ -131,6 +133,8 @@ export interface ToolShellProps {
   validationError?: string | null
 
   // Workspace
+  /** Optional slim context strip rendered above the active workspace (e.g. returnTo handoff notice). */
+  contextBanner?: ReactNode
   settings?: ReactNode
   preview?: { title: string; aside?: ReactNode; children: ReactNode }
   /**
@@ -322,6 +326,7 @@ export default function ToolShell({
   submitDisabled = false,
   submitHint,
   validationError,
+  contextBanner,
   settings,
   preview,
   mobileQuickBar,
@@ -351,6 +356,8 @@ export default function ToolShell({
   const [fileNotice, setFileNotice] = useState<string | null>(null)
   const [unlockBusy, setUnlockBusy] = useState<string | null>(null)
   const [unlockError, setUnlockError] = useState<string | null>(null)
+  const [repairBusy, setRepairBusy] = useState<string | null>(null)
+  const [repairError, setRepairError] = useState<string | null>(null)
   const [batchChainError, setBatchChainError] = useState<string | null>(null)
   const [customStem, setCustomStem] = useState<{ key: string; value: string } | null>(null)
   const [uncontrolledMobileSettingsOpen, setUncontrolledMobileSettingsOpen] = useState(false)
@@ -466,13 +473,21 @@ export default function ToolShell({
   const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
   const normalizedRoute = normalizeToolRoute(route)
   const isUnlockRoute = normalizedRoute === '/unlock'
+  const isRepairRoute = normalizedRoute === '/repair'
   const unlockCandidateFile = selected.length === 1 ? selected[0] : null
   const canUnlockHandoff =
     showError &&
     job.errorCode === 'ENCRYPTED_PDF' &&
     !isUnlockRoute &&
     Boolean(unlockCandidateFile)
-  const unlockReturnTool = useMemo(() => resolveReturnTool(route), [route])
+  const canRepairHandoff =
+    showError &&
+    job.errorCode === 'CORRUPT_PDF' &&
+    !isRepairRoute &&
+    Boolean(unlockCandidateFile)
+  const hasErrorHandoff = canUnlockHandoff || canRepairHandoff
+  const unlockReturnTool = useMemo(() => resolveReturnTool(route, '/unlock'), [route])
+  const repairReturnTool = useMemo(() => resolveReturnTool(route, '/repair'), [route])
   const busyUnlockItemId =
     unlockBusy && unlockBusy.startsWith('batch:') ? unlockBusy.slice('batch:'.length) : null
   const fileKey = `${downloadUrl ?? ''}|${fileName ?? ''}`
@@ -511,6 +526,7 @@ export default function ToolShell({
     setShareStatus(null)
     setFileNotice(null)
     setUnlockError(null)
+    setRepairError(null)
     setBatchChainError(null)
     setCustomStem(null)
     void clearHandoff(route)
@@ -951,6 +967,30 @@ export default function ToolShell({
     [route, router],
   )
 
+  const handoffToRepair = useCallback(
+    async (targetFile: File, busyKey = 'single') => {
+      if (targetFile.size > MAX_FILE_SIZE_BYTES) {
+        setRepairError(
+          `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Repair PDF and select it manually.`,
+        )
+        return
+      }
+      setRepairBusy(busyKey)
+      setRepairError(null)
+      try {
+        await stashFile('/repair', targetFile)
+        router.push(buildRepairHandoffHref(route))
+      } catch {
+        setRepairError(
+          'Could not send this file to Repair PDF — open Repair PDF and upload it manually.',
+        )
+      } finally {
+        setRepairBusy(null)
+      }
+    },
+    [route, router],
+  )
+
   const chainBatchItem = useCallback(
     async (item: BatchItem, target: string) => {
       if (!item.resultBlob || item.resultBlob.size > MAX_FILE_SIZE_BYTES) return
@@ -1271,6 +1311,8 @@ export default function ToolShell({
               useMobilePreviewFirst ? 'pb-24 lg:pb-0' : ''
             }`}
           >
+            {contextBanner}
+
             {/* Selected file(s) */}
             {!editorMode && !hideFileBar && (
             <div className="flex items-center gap-3 min-w-0 rounded-xl border border-card-border bg-surface px-3 py-2.5 shadow-sm">
@@ -1728,6 +1770,24 @@ export default function ToolShell({
               <Lock className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
             </div>
           )}
+          {showError && canRepairHandoff && unlockCandidateFile && (
+            <div className="w-full max-w-md mt-1 rounded-xl border border-card-border bg-surface px-4 py-3 flex items-center justify-between gap-3 text-left shadow-sm">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-2 text-muted">
+                  <FileText className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-foreground">
+                    {unlockCandidateFile.name}
+                  </p>
+                  <p className="mt-0.5 font-mono text-xs tabular-nums text-muted">
+                    {formatBytes(unlockCandidateFile.size)} · Damaged or unreadable PDF
+                  </p>
+                </div>
+              </div>
+              <Wrench className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
+            </div>
+          )}
           {showError && (
             <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-center gap-2.5 sm:gap-3 mt-2">
               {canUnlockHandoff && unlockCandidateFile && (
@@ -1741,11 +1801,22 @@ export default function ToolShell({
                   <span>{unlockBusy === 'single' ? 'Opening Unlock PDF...' : 'Unlock this PDF'}</span>
                 </button>
               )}
+              {canRepairHandoff && unlockCandidateFile && (
+                <button
+                  type="button"
+                  disabled={repairBusy !== null}
+                  onClick={() => void handoffToRepair(unlockCandidateFile, 'single')}
+                  className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent text-accent-foreground px-6 text-sm font-semibold hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <Wrench className="h-4 w-4" aria-hidden="true" />
+                  <span>{repairBusy === 'single' ? 'Opening Repair PDF...' : 'Repair PDF'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={retry}
                 className={
-                  canUnlockHandoff
+                  hasErrorHandoff
                     ? 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-5 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer'
                     : 'inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent text-accent-foreground px-6 text-sm font-semibold hover:bg-accent-hover transition-colors cursor-pointer'
                 }
@@ -1757,7 +1828,7 @@ export default function ToolShell({
                 type="button"
                 onClick={reset}
                 className={
-                  canUnlockHandoff
+                  hasErrorHandoff
                     ? 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border/70 px-5 text-sm font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors cursor-pointer'
                     : 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer'
                 }
@@ -1773,8 +1844,18 @@ export default function ToolShell({
                 : 'Your file opens in Unlock PDF so you can remove the password.'}
             </p>
           )}
+          {showError && canRepairHandoff && (
+            <p className="text-xs text-muted max-w-md">
+              {repairReturnTool
+                ? `Your file opens in Repair PDF and returns to ${repairReturnTool.name} once repaired.`
+                : 'Your file opens in Repair PDF so you can rebuild its structure.'}
+            </p>
+          )}
           {showError && unlockError && (
             <AlertBanner className="w-full max-w-md text-left">{unlockError}</AlertBanner>
+          )}
+          {showError && repairError && (
+            <AlertBanner className="w-full max-w-md text-left">{repairError}</AlertBanner>
           )}
         </div>
       </div>

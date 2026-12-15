@@ -10,6 +10,7 @@ export const KNOWN_TOOL_ROUTES = [
   '/merge',
   '/split',
   '/compress',
+  '/repair',
   '/pdf-to-images',
   '/images-to-pdf',
   '/extract-text',

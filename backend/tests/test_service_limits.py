@@ -531,7 +531,8 @@ def test_ocr_source_page_validation_fails_closed_on_corrupt_and_encrypted(client
         files={"file": ("corrupt.pdf", b"%PDF-1.4\nnot-a-valid-pdf-body", "application/pdf")},
         data={"language": "eng", "preprocess": "false"},
     )
-    assert corrupt_resp.status_code == 400, corrupt_resp.text
+    assert corrupt_resp.status_code == 422, corrupt_resp.text
+    assert corrupt_resp.json()["code"] == "CORRUPT_PDF"
     assert "corrupt" in corrupt_resp.json()["detail"].lower()
 
     # User-password encrypted PDF.

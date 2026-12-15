@@ -216,10 +216,8 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     return () => {
       cancelled = true
       renderTask?.cancel()
-      if (canvas) {
-        canvas.width = 0
-        canvas.height = 0
-      }
+      // No zeroing here: dep changes (e.g. zoom) would flash a blank canvas, and
+      // eviction zeroing already happens in the !visible branch above.
     }
   }, [doc, pageIndex, scale, visible])
 

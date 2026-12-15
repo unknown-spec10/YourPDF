@@ -21,7 +21,7 @@ vi.mock('pdfjs-dist', () => ({
 }))
 
 import * as pdfjsModule from '@/lib/pdfjs'
-import { PdfPageCanvas } from '../PdfCanvasViewer'
+import PdfCanvasViewer, { PdfPageCanvas } from '../PdfCanvasViewer'
 
 function createMockDoc(): PDFDocumentProxy {
   return {
@@ -373,5 +373,59 @@ describe('PdfPageCanvas lazy TextLayer, HiDPI pixel caps, and memoization', () =
     expect((PdfPageCanvas as unknown as { $$typeof?: symbol }).$$typeof).toBe(
       Symbol.for('react.memo'),
     )
+  })
+
+  it('exposes registerScrollToPage to scroll the matching page into view and cleans up on unmount', async () => {
+    const mockDoc = {
+      numPages: 3,
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: () => ({ width: 500, height: 800, scale: 1 }),
+        render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+        getTextContent: () => Promise.resolve({ items: [] }),
+      }),
+    } as unknown as PDFDocumentProxy
+
+    vi.spyOn(pdfjsModule, 'loadPdfjs').mockResolvedValue({
+      getDocument: () => ({
+        promise: Promise.resolve(mockDoc),
+        destroy: vi.fn().mockResolvedValue(undefined),
+      }),
+    } as unknown as Awaited<ReturnType<typeof pdfjsModule.loadPdfjs>>)
+
+    const registered = { current: null as ((pageIndex: number) => boolean) | null }
+    const registerScrollToPage = vi.fn((fn: ((pageIndex: number) => boolean) | null) => {
+      registered.current = fn
+    })
+    const file = new File(['%PDF-1.4'], 'multi.pdf', { type: 'application/pdf' })
+    file.arrayBuffer = vi.fn().mockResolvedValue(new ArrayBuffer(8))
+
+    const { container, unmount } = render(
+      <PdfCanvasViewer
+        file={file}
+        mode="idle"
+        registerScrollToPage={registerScrollToPage}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-page-index="2"]')).not.toBeNull()
+    })
+
+    const page3 = container.querySelector('[data-page-index="2"]') as HTMLElement
+    const scrollIntoView = vi.fn()
+    page3.scrollIntoView = scrollIntoView
+
+    expect(registered.current).not.toBeNull()
+    expect(registered.current?.(2)).toBe(true)
+    expect(scrollIntoView).toHaveBeenCalledWith({
+      behavior: 'smooth',
+      block: 'start',
+      inline: 'nearest',
+    })
+    expect(registered.current?.(99)).toBe(false)
+    expect(registered.current?.(-1)).toBe(false)
+
+    unmount()
+    expect(registerScrollToPage).toHaveBeenLastCalledWith(null)
   })
 })

@@ -2,10 +2,9 @@
 
 import { lazy, Suspense, useState } from 'react'
 import { ChevronDown, Settings } from 'lucide-react'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import DisclosureSection from '@/components/tool/DisclosureSection'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
@@ -56,7 +55,6 @@ export default function CompressPage() {
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [grayscale, setGrayscale] = useState(false)
   const [linearize, setLinearize] = useState(false)
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
 
   const job = useFileJob<CompressArgs>(compressSubmitter)
   const preset = getCompressionPreset(presetId)
@@ -96,13 +94,11 @@ export default function CompressPage() {
     setShowAdvanced(false)
     setGrayscale(false)
     setLinearize(false)
-    setIsPreviewOpen(false)
     job.reset()
   }
 
   return (
-    <>
-      <ToolShell
+    <ToolShell
         icon={<Settings className="h-5 w-5" />}
         title="Compress PDF"
         subtitle="Reduce file size with balanced quality for sharing and storage."
@@ -161,7 +157,8 @@ export default function CompressPage() {
           </>
         }
         downloadLabel="Download PDF"
-        doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
+        enablePdfPreview
+        previewFileName={outputFileName('compressed', file?.name)}
         doneCompare={
           file && job.resultBlob && (grayscale || (!alreadyOptimized && !isLosslessResult)) ? (
             <Suspense
@@ -336,15 +333,5 @@ export default function CompressPage() {
           ),
         }}
       />
-
-      {job.isDone && job.downloadUrl && (
-        <PdfPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={job.downloadUrl}
-          fileName={outputFileName('compressed', file?.name)}
-        />
-      )}
-    </>
   )
 }

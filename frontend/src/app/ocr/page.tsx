@@ -2,9 +2,8 @@
 
 import { useState } from 'react'
 import { ChevronDown, ChevronUp, Eye } from 'lucide-react'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
 import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
@@ -83,7 +82,6 @@ export default function OcrPage() {
   const [removeShadows, setRemoveShadows] = useState(true)
   const [onlyScannedPages, setOnlyScannedPages] = useState(true)
   const [dpi, setDpi] = useState<EnhanceDpi>(300)
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
 
   const fileUrl = useObjectUrl(file)
   const job = useFileJob<OcrArgs>(ocrSubmitter)
@@ -125,13 +123,11 @@ export default function OcrPage() {
     setRemoveShadows(true)
     setOnlyScannedPages(true)
     setDpi(300)
-    setIsPreviewOpen(false)
     job.reset()
   }
 
   return (
-    <>
-      <ToolShell
+    <ToolShell
         icon={<Eye className="h-5 w-5" />}
         title='OCR PDF'
         subtitle='Convert scanned PDFs into searchable documents or plain text across 25+ languages.'
@@ -176,9 +172,8 @@ export default function OcrPage() {
             : 'Your document now has a copy-pasteable searchable text layer. Click below to download.'
         }
         downloadLabel={isTextOutput ? 'Download Plain Text (.txt)' : 'Download Searchable PDF'}
-        doneActions={
-          !isTextOutput ? <PreviewAction onClick={() => setIsPreviewOpen(true)} /> : undefined
-        }
+        enablePdfPreview={!isTextOutput}
+        previewFileName={outputFileName('ocr', file?.name)}
         errorTitle='OCR Failed'
         settings={
           <div className='flex flex-col gap-4 min-w-0'>
@@ -438,15 +433,5 @@ export default function OcrPage() {
           ),
         }}
       />
-
-      {job.isDone && job.downloadUrl && !isTextOutput && (
-        <PdfPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={job.downloadUrl}
-          fileName={outputFileName('ocr', file?.name)}
-        />
-      )}
-    </>
   )
 }

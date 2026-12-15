@@ -528,6 +528,46 @@ def build_cases(pdf: bytes) -> list[Case]:
             requires=("ocrmypdf", "tesseract", "gs", "tess_eng", "tess_ben"),
         ),
         Case("pdf/pdf-info", "/api/v1/pdf-info", pdf_file, expect_type="application/json"),
+        Case(
+            "pdf/crop",
+            "/api/v1/crop",
+            pdf_file,
+            {"x0": "0.1", "y0": "0.1", "x1": "0.9", "y1": "0.9", "pages": "all"},
+            expect_type=PDF,
+        ),
+        Case(
+            "pdf/flatten",
+            "/api/v1/flatten",
+            pdf_file,
+            {"flatten_forms": "true", "flatten_annotations": "true"},
+            expect_type=PDF,
+        ),
+        Case(
+            "pdf/metadata-inspect",
+            "/api/v1/metadata/inspect",
+            pdf_file,
+            expect_type="application/json",
+        ),
+        Case(
+            "pdf/metadata-apply",
+            "/api/v1/metadata/apply",
+            pdf_file,
+            {
+                "mode": "edit",
+                "standard_fields": json.dumps({"title": "Smoke"}),
+                "custom_fields": "{}",
+                "clear_xmp": "false",
+            },
+            expect_type=PDF,
+        ),
+        Case(
+            "pdf/repair",
+            "/api/v1/repair",
+            pdf_file,
+            {"mode": "auto"},
+            expect_type=PDF,
+            note="valid PDF passes stage-1 pikepdf rebuild in the worker",
+        ),
         # --- image ---
         Case(
             "image/compress",
@@ -723,6 +763,10 @@ OUTPUT_NAME_PREFIXES = {
     "slides",
     "workflow",
     "preview",
+    "flattened",
+    "metadata",
+    "scrubbed",
+    "repaired",
 }
 
 

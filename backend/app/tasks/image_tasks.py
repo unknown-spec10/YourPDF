@@ -48,6 +48,27 @@ _PNG_PALETTE_CUTOFF = 80
 # Modes Pillow can reduce to a palette. LA/PA have no direct palette path, so they are widened
 # to RGBA first; anything else (I;16, F, …) keeps its pixels and only gets PNG optimisation.
 _PNG_PALETTE_MODES = {"P", "PA", "RGB", "RGBA", "L", "LA"}
+_UNREADABLE_IMAGE_DETAIL = "This image could not be read. It may be corrupt or truncated."
+
+
+def _raise_if_decode_error(
+    exc: Exception,
+    output_path: str | None,
+    *,
+    detail: str = _UNREADABLE_IMAGE_DETAIL,
+) -> None:
+    """Re-raise ``DomainError`` unchanged; map pre-output decode failures to HTTP 400.
+
+    Because the upload gate performs header-only checks on raster images, a truncated or
+    corrupt payload can first fail when the task decodes pixels. Before ``output_path`` is
+    created on disk, that failure is the upload's fault (``InvalidRequest``); failures after
+    output creation propagate unchanged as server errors.
+    """
+    if isinstance(exc, DomainError):
+        raise exc
+    if output_path is None or not os.path.exists(output_path):
+        raise InvalidRequest(status_code=400, detail=detail) from exc
+    raise exc
 
 
 def _has_alpha(img: Image.Image) -> bool:
@@ -252,15 +273,7 @@ def compress_image_task(
         )
     except Exception as e:
         logger.error(f"Image compression failed: {e}")
-        # The gate skips its full decode above MAX_GATE_DECODE_PIXELS, so a truncated or
-        # lying header can first fail here. That is the upload's fault: answer 400 while
-        # nothing has been written, and keep genuine infra errors (a failed save) as 500s.
-        if not os.path.exists(output_path):
-            raise InvalidRequest(
-                status_code=400,
-                detail="This image could not be read. It may be corrupt or truncated.",
-            ) from e
-        raise e
+        _raise_if_decode_error(e, output_path)
     finally:
         cleanup_paths(file_path)
         if not keep_output:
@@ -341,7 +354,11 @@ def resize_image_task(
                     if new_w == orig_w and new_h == orig_h:
                         skip_resize = True
 
-            if not skip_resize:
+            if skip_resize:
+                # Decode the image before returning the original bytes untouched so a truncated
+                # upload that passed header checks fails with 400 instead of 200.
+                img.load()
+            else:
                 if not (1 <= new_w <= MAX_IMAGE_DIMENSION and 1 <= new_h <= MAX_IMAGE_DIMENSION):
                     raise InvalidRequest(
                         f"Resized dimensions must be between 1 and {MAX_IMAGE_DIMENSION} pixels on each side."
@@ -377,7 +394,7 @@ def resize_image_task(
         )
     except Exception as e:
         logger.error(f"Image resize failed: {e}")
-        raise e
+        _raise_if_decode_error(e, output_path)
     finally:
         cleanup_paths(file_path)
         if not keep_output:
@@ -428,7 +445,7 @@ def crop_image_task(
         )
     except Exception as e:
         logger.error(f"Image crop failed: {e}")
-        raise e
+        _raise_if_decode_error(e, output_path)
     finally:
         cleanup_paths(file_path)
         if not keep_output:
@@ -511,7 +528,7 @@ def convert_image_task(
             )
         except Exception as e:
             logger.error(f"Image conversion failed: {e}")
-            raise e
+            _raise_if_decode_error(e, output_path)
         finally:
             cleanup_paths(file_path)
             if not keep_output:
@@ -604,7 +621,7 @@ def convert_image_task(
         )
     except Exception as e:
         logger.error(f"Image conversion failed: {e}")
-        raise e
+        _raise_if_decode_error(e, output_path)
     finally:
         cleanup_paths(file_path)
         if not keep_output:
@@ -651,7 +668,7 @@ def rotate_image_task(
         )
     except Exception as e:
         logger.error(f"Image rotation failed: {e}")
-        raise e
+        _raise_if_decode_error(e, output_path)
     finally:
         cleanup_paths(file_path)
         if not keep_output:
@@ -1041,7 +1058,7 @@ def watermark_image_task(
         )
     except Exception as e:
         logger.error(f"Image watermark failed: {e}")
-        raise e
+        _raise_if_decode_error(e, output_path)
     finally:
         cleanup_paths(file_path, resolved_image_path)
         if not keep_output:
@@ -1116,16 +1133,9 @@ def preview_image_task(
                 cleanup_paths=(output_path,),
             ),
         )
-    except InvalidRequest:
-        raise
     except Exception as e:
         logger.error("Image preview generation failed: %s", e)
-        if output_path is None or not os.path.exists(output_path):
-            raise InvalidRequest(
-                status_code=400,
-                detail="This image could not be read. It may be corrupt or truncated.",
-            ) from e
-        raise e
+        _raise_if_decode_error(e, output_path)
     finally:
         cleanup_paths(file_path)
         if not keep_output and output_path:

@@ -21,7 +21,6 @@ from app.errors import InvalidRequest
 from app.image_formats import register_image_formats
 from app.limits import (
     MAX_COMPRESS_IMAGE_DIMENSION,
-    MAX_GATE_DECODE_PIXELS,
     MAX_IMAGE_DIMENSION,
     MAX_OFFICE_ENTRIES,
     MAX_OFFICE_PART_MB,
@@ -176,12 +175,13 @@ def validate_image_content(
     max_dimension: int = MAX_IMAGE_DIMENSION,
     max_pixels: int | None = None,
 ) -> None:
-    """Decode the upload once at the gate so a bad image cannot reach a task as a 500.
+    """Validate upload headers, format, and pixel dimensions at the gate without decoding pixels.
 
-    Pillow is already a parent-side dependency (image_tasks imports it at module level), so
-    decoding here does not cross the worker boundary. ``verify()`` only reads headers; a
-    truncated payload can still fail later, so ``load()`` is used to decode the whole image.
-    The dimension cap also stops a decompression bomb before the full allocation happens.
+    SVG uploads run full XML security and intrinsic-size checks before resvg ever sees them.
+    Raster uploads read only headers via ``Image.open()`` (which enforces Pillow's
+    ``Image.MAX_IMAGE_PIXELS`` decompression-bomb guard) and check positive dimensions,
+    ``max_dimension``, and ``max_pixels``; full pixel decoding happens once in the downstream task,
+    which maps decode or truncation failures to ``InvalidRequest`` (HTTP 400).
     """
     name = (file.filename or "").lower()
     if allow_svg and name.endswith(".svg"):
@@ -212,6 +212,8 @@ def validate_image_content(
         file.file.seek(0)
         with Image.open(file.file) as image:
             width, height = image.size
+            if width <= 0 or height <= 0:
+                raise InvalidRequest(IMAGE_CONTENT_DETAIL)
             if width > max_dimension or height > max_dimension:
                 raise InvalidRequest(
                     f"Image dimensions must be at most {max_dimension} pixels on each side."
@@ -220,10 +222,6 @@ def validate_image_content(
                 raise InvalidRequest(
                     f"Image must be at most {max_pixels // 1_000_000} megapixels for this operation."
                 )
-            if width * height <= MAX_GATE_DECODE_PIXELS:
-                image.load()
-            # Above the budget the header is the proof: the task is the one full decode and
-            # downscales while decoding, so the gate must not allocate the raster twice.
     except InvalidRequest:
         raise
     except Exception:

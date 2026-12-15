@@ -113,6 +113,7 @@ export default function BatchQueuePanel({
               retryDisabled={batchJob.isRunning}
               unlockDisabled={batchJob.isRunning}
               undownloadedDoneCount={batchJob.undownloadedDoneCount}
+              isDownloaded={batchJob.downloadedIds.has(item.id)}
               onDownload={(id) => batchJob.markDownloaded([id])}
               onRetry={(id) => void batchJob.retryItem(id)}
               onRemove={onRemove}

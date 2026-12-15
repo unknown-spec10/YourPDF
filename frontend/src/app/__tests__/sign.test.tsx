@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LIBRARY_STORAGE_KEY } from '@/lib/sign'
 
@@ -383,6 +383,256 @@ describe('Sign PDF multi-field workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
     expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
   })
+
+  it('supports undo and redo via toolbar buttons and keyboard shortcuts, ignoring editable inputs', async () => {
+    seedSavedSignature()
+
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 700,
+      right: 500,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    const undoBtn = screen.getByRole('button', { name: 'Undo' })
+    const redoBtn = screen.getByRole('button', { name: 'Redo' })
+    expect(undoBtn).toBeDisabled()
+    expect(redoBtn).toBeDisabled()
+
+    // Place a Text field
+    fireEvent.click(screen.getByRole('button', { name: 'Text' }))
+    fireEvent.click(stage, { clientX: 250, clientY: 350 })
+    expect(screen.getByTestId('placed-field-text')).toBeInTheDocument()
+    expect(undoBtn).toBeEnabled()
+    expect(redoBtn).toBeDisabled()
+
+    // Ctrl+Z inside #field-text-input must NOT trigger workspace undo
+    const textInput = screen.getByLabelText('Text') as HTMLInputElement
+    textInput.focus()
+    fireEvent.keyDown(textInput, { key: 'z', ctrlKey: true })
+    expect(screen.getByTestId('placed-field-text')).toBeInTheDocument()
+
+    // Move focus out of input and delete the field
+    textInput.blur()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete field' }))
+    expect(screen.queryByTestId('placed-field-text')).not.toBeInTheDocument()
+
+    // Undo deletion via toolbar button -> field returns and announces
+    fireEvent.click(undoBtn)
+    expect(screen.getByTestId('placed-field-text')).toBeInTheDocument()
+    expect(redoBtn).toBeEnabled()
+    await waitFor(
+      () => {
+        const matching = screen
+          .getAllByRole('status')
+          .filter((el) => /Undid last change/.test(el.textContent ?? ''))
+        expect(matching).toHaveLength(1)
+      },
+      { timeout: 1000 },
+    )
+
+    // Redo deletion via Ctrl+Shift+Z -> field removed again
+    fireEvent.keyDown(window, { key: 'Z', ctrlKey: true, shiftKey: true })
+    expect(screen.queryByTestId('placed-field-text')).not.toBeInTheDocument()
+
+    // Undo deletion via Ctrl+Z -> field returns
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    expect(screen.getByTestId('placed-field-text')).toBeInTheDocument()
+
+    // Redo via Ctrl+Y -> field removed again
+    fireEvent.keyDown(window, { key: 'y', ctrlKey: true })
+    expect(screen.queryByTestId('placed-field-text')).not.toBeInTheDocument()
+    await waitFor(
+      () => {
+        const matching = screen
+          .getAllByRole('status')
+          .filter((el) => /Redid change/.test(el.textContent ?? ''))
+        expect(matching).toHaveLength(1)
+      },
+      { timeout: 1000 },
+    )
+  })
+
+  it('coalesces pointer drag and slider edits into single undo steps and undoes multi-page repeat in one step', async () => {
+    seedSavedSignature()
+
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 700,
+      right: 500,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    // Place a Text field at (50%, 50%)
+    fireEvent.click(screen.getByRole('button', { name: 'Text' }))
+    fireEvent.click(stage, { clientX: 250, clientY: 350 })
+    const fieldEl = screen.getByTestId('placed-field-text')
+    fieldEl.setPointerCapture = vi.fn()
+
+    // Drag across multiple pointerMove events -> single undo step
+    fireEvent.pointerDown(fieldEl, { pointerId: 1, clientX: 250, clientY: 350 })
+    fireEvent.pointerMove(fieldEl, { pointerId: 1, clientX: 275, clientY: 385 })
+    fireEvent.pointerMove(fieldEl, { pointerId: 1, clientX: 300, clientY: 420 })
+    fireEvent.pointerUp(fieldEl, { pointerId: 1 })
+    expect(screen.getByLabelText('X (%)')).toHaveValue(60)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(60)
+
+    // Slide font size across multiple change events -> single undo step
+    const fontSlider = screen.getByLabelText('Font size') as HTMLInputElement
+    fireEvent.pointerDown(fontSlider)
+    fireEvent.change(fontSlider, { target: { value: '16' } })
+    fireEvent.change(fontSlider, { target: { value: '20' } })
+    fireEvent.change(fontSlider, { target: { value: '24' } })
+    expect(fontSlider.value).toBe('24')
+
+    // Apply bulk repeat onto pages 2-4
+    fireEvent.change(screen.getByLabelText('Repeat on pages'), { target: { value: '1-4' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(screen.getByText(/4 fields placed/i)).toBeInTheDocument()
+
+    // 1st Undo reverts the entire multi-page repeat back to 1 field
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(screen.getByText(/1 field placed/i)).toBeInTheDocument()
+    expect(fontSlider.value).toBe('24')
+
+    // 2nd Undo reverts the entire coalesced font-size drag back to 12pt
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(fontSlider.value).toBe('12')
+
+    // 3rd Undo reverts the entire coalesced pointer drag back to (50%, 50%)
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(screen.getByLabelText('X (%)')).toHaveValue(50)
+    expect(screen.getByLabelText('Y (%)')).toHaveValue(50)
+
+    // 4th Undo removes the placed field
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(screen.queryByTestId('placed-field-text')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
+
+    // Redo restores step by step
+    fireEvent.click(screen.getByRole('button', { name: 'Redo' }))
+    expect(screen.getByTestId('placed-field-text')).toBeInTheDocument()
+  })
+
+  it('lists placed fields grouped by page in the sidebar, jumps on click, deletes, and jumps to empty text on submit', async () => {
+    seedSavedSignature()
+
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 700,
+      right: 500,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    // Place Signature on page 1
+    fireEvent.click(stage, { clientX: 250, clientY: 350 })
+
+    // Navigate to page 3 and place a Text field, then clear its text
+    const pageInput = screen.getByLabelText('Preview page number')
+    fireEvent.change(pageInput, { target: { value: '3' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Text' }))
+    fireEvent.click(stage, { clientX: 200, clientY: 300 })
+    const textInput = screen.getByLabelText('Text') as HTMLInputElement
+    fireEvent.change(textInput, { target: { value: '' } })
+
+    // Placed fields sidebar shows Page 1 (1) and Page 3 (1) with Empty text badge
+    const placedSection = screen.getByTestId('placed-fields-section')
+    expect(within(placedSection).getByText('Page 1 (1)')).toBeInTheDocument()
+    expect(within(placedSection).getByText('Page 3 (1)')).toBeInTheDocument()
+    expect(within(placedSection).getByText('Empty text')).toBeInTheDocument()
+
+    // Clicking the Page 1 Signature row jumps back to page 1 and selects Signature
+    fireEvent.click(within(placedSection).getByRole('button', { name: /^Signature$/i }))
+    expect(pageInput).toHaveValue(1)
+    expect(screen.getByTestId('placed-field-signature')).toBeInTheDocument()
+
+    // Clicking Sign PDF while on page 1 with empty text on page 3 jumps to page 3, selects Text, and focuses #field-text-input
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+    expect(await screen.findByText(/Text field on page 3 cannot be empty/i)).toBeInTheDocument()
+    expect(pageInput).toHaveValue(3)
+    const focusedTextInput = screen.getByLabelText('Text')
+    expect(document.activeElement).toBe(focusedTextInput)
+    expect(mocks.submitJob).not.toHaveBeenCalled()
+
+    // Quick delete from the Placed fields sidebar removes the Text field
+    fireEvent.click(within(placedSection).getByRole('button', { name: 'Delete Text on page 3' }))
+    expect(within(placedSection).queryByText('Page 3 (1)')).not.toBeInTheDocument()
+    expect(screen.getByText(/1 field placed/i)).toBeInTheDocument()
+
+    // Collapsing and expanding the Placed fields section works
+    const toggleBtn = within(placedSection).getByRole('button', { name: /04 — Placed fields/i })
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(toggleBtn)
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false')
+    expect(within(placedSection).queryByText('Page 1 (1)')).not.toBeInTheDocument()
+    fireEvent.click(toggleBtn)
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
+    expect(within(placedSection).getByText('Page 1 (1)')).toBeInTheDocument()
+  })
+
+  it('clears undo and redo history when replacing or removing the PDF', async () => {
+    seedSavedSignature()
+
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 500,
+      height: 700,
+      right: 500,
+      bottom: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    // Place two fields and undo once so both past and future are non-empty
+    fireEvent.click(stage, { clientX: 200, clientY: 300 })
+    fireEvent.click(stage, { clientX: 300, clientY: 400 })
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Redo' })).toBeEnabled()
+
+    // Remove file -> Discard and remove -> drop a new PDF -> history is empty
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and remove' }))
+    await screen.findByRole('button', { name: /drop/i })
+    dropPdf()
+    await screen.findByTestId('sign-preview-stage')
+
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Redo' })).toBeDisabled()
+  })
 })
 
 function stubMobileViewport(matches: boolean) {
@@ -582,5 +832,47 @@ describe('Sign PDF mobile viewport workflows (< 1024px)', () => {
       },
       { timeout: 1000 },
     )
+  })
+
+  it('provides Undo/Redo in mobileQuickBar and opens the settings sheet focusing #field-text-input on empty text submit', async () => {
+    seedSavedSignature()
+
+    render(<SignPage />)
+    dropPdf()
+
+    const stage = await screen.findByTestId('sign-preview-stage')
+    mockStageRect(stage)
+
+    const mobileHistory = screen.getByTestId('sign-mobile-history-controls')
+    const mobileUndo = within(mobileHistory).getByRole('button', { name: 'Undo' })
+    const mobileRedo = within(mobileHistory).getByRole('button', { name: 'Redo' })
+    expect(mobileUndo).toBeDisabled()
+    expect(mobileRedo).toBeDisabled()
+
+    // Place a Text field on page 1, then undo and redo via mobileQuickBar
+    fireEvent.click(within(screen.getByTestId('sign-mobile-quick-bar')).getByRole('button', { name: 'Text' }))
+    fireEvent.click(stage, { clientX: 180, clientY: 250 })
+    expect(screen.getByTestId('placed-field-text')).toBeInTheDocument()
+    expect(mobileUndo).toBeEnabled()
+
+    fireEvent.click(mobileUndo)
+    expect(screen.queryByTestId('placed-field-text')).not.toBeInTheDocument()
+    expect(mobileRedo).toBeEnabled()
+
+    fireEvent.click(mobileRedo)
+    expect(screen.getByTestId('placed-field-text')).toBeInTheDocument()
+
+    // Clear the Text field inside the sheet, close sheet, then submit -> sheet opens and focuses #field-text-input
+    const sheet = screen.getByTestId('mobile-settings-sheet')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(sheet).toHaveAttribute('open')
+    fireEvent.change(screen.getByLabelText('Text'), { target: { value: '' } })
+    fireEvent.keyDown(sheet, { key: 'Escape' })
+    expect(sheet).not.toHaveAttribute('open')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign PDF' }))
+    expect(await screen.findByText(/Text field on page 1 cannot be empty/i)).toBeInTheDocument()
+    expect(sheet).toHaveAttribute('open')
+    expect(document.activeElement).toBe(screen.getByLabelText('Text'))
   })
 })

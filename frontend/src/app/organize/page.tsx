@@ -21,12 +21,11 @@ import {
   X,
 } from 'lucide-react'
 import FilePickerButton from '@/components/FilePickerButton'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfThumbnailCanvas from '@/components/pdf/PdfThumbnailCanvas'
 import { usePdfDocumentCache } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
-import ToolShell, { PreviewAction, ToolShellResetButton } from '@/components/tool/ToolShell'
+import ToolShell, { ToolShellResetButton } from '@/components/tool/ToolShell'
 import ZoomDialog from '@/components/tool/ZoomDialog'
 import OrganizerTile from '@/components/organize/OrganizerTile'
 import {
@@ -112,7 +111,6 @@ export default function OrganizePage() {
   const [localBudgetNotice, setLocalBudgetNotice] = useState<string | null>(null)
   const [visibleCount, setVisibleCount] = useState(TILE_BATCH_STEP)
   const [zoomTarget, setZoomTarget] = useState<ZoomTarget | null>(null)
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
 
   const items = history.present
   const undoStack = history.past
@@ -283,7 +281,6 @@ export default function OrganizePage() {
     setLocalBudgetNotice(null)
     setVisibleCount(TILE_BATCH_STEP)
     setZoomTarget(null)
-    setIsPreviewOpen(false)
     hydratedFileIdsRef.current.clear()
     job.reset()
   }, [job])
@@ -489,7 +486,7 @@ export default function OrganizePage() {
   // Keyboard shortcuts: Undo, Redo, Select all, Delete selected, Clear selection.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (zoomTarget !== null || isPreviewOpen || job.isDone || job.isSubmitting) return
+      if (zoomTarget !== null || job.isDone || job.isSubmitting) return
       if (isEditableKeyboardTarget(event.target) || isEditableKeyboardTarget(document.activeElement)) {
         return
       }
@@ -543,7 +540,6 @@ export default function OrganizePage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [
     zoomTarget,
-    isPreviewOpen,
     job.isDone,
     job.isSubmitting,
     items.length,
@@ -1346,18 +1342,10 @@ export default function OrganizePage() {
         doneTitle="PDF Reorganized!"
         doneBody="Your reorganized PDF file is ready. Click below to download."
         downloadLabel="Download Organized PDF"
-        doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
+        enablePdfPreview
+        previewFileName={outputFileName('organized', sourceFiles[0]?.name)}
         errorTitle="Organization Failed"
       />
-
-      {job.isDone && job.downloadUrl && (
-        <PdfPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={job.downloadUrl}
-          fileName={outputFileName('organized', sourceFiles[0]?.name)}
-        />
-      )}
 
       <ZoomDialog
         open={zoomTarget !== null}

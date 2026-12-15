@@ -50,6 +50,20 @@ def validate_ocr_output_format(value: str | None) -> str:
     return fmt
 
 
+def validate_ocr_preprocess_mode(preprocess: bool, ocr_mode: str | None) -> None:
+    """Reject scan cleanup combined with non-skip OCR modes.
+
+    Scan cleanup leaves digital pages untouched, so ocrmypdf must keep ``--skip-text``
+    after it; ``force`` and ``redo`` would re-OCR digital pages and discard the
+    preserved text layer.
+    """
+    if preprocess and validate_ocr_mode(ocr_mode) != DEFAULT_OCR_MODE:
+        raise InvalidRequest(
+            "ocr_mode must be 'skip' when preprocess is enabled. "
+            "Disable scan cleanup to use Force OCR or Redo OCR."
+        )
+
+
 # Non-document packs reported by `tesseract --list-langs` that should not be offered as
 # document OCR languages.
 _NON_DOCUMENT_PACKS: frozenset[str] = frozenset({"osd", "equ"})

@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import type { PDFDocumentProxy } from 'pdfjs-dist'
 import AppLink from '@/components/AppLink'
 import { useRouter } from 'next/navigation'
 import {
@@ -35,6 +36,8 @@ import { buildUnlockHandoffHref } from '@/lib/tools'
 
 type ApplyTarget = 'all' | 'portrait' | 'landscape'
 type PageOrientation = 'portrait' | 'landscape'
+
+const ORIENTATION_SCAN_CONCURRENCY = 6
 
 type RotateArgs = {
   file: File
@@ -142,6 +145,7 @@ export default function RotatePage() {
   const [batchRotation, setBatchRotation] = useState<number>(90)
   const [batchCustomAngle, setBatchCustomAngle] = useState<number>(0)
   const [orientations, setOrientations] = useState<Record<number, PageOrientation>>({})
+  const scannedDocRef = useRef<PDFDocumentProxy | null>(null)
   const [windowIndex, setWindowIndex] = useState(0)
   const [zoomPage, setZoomPage] = useState<number | null>(null)
   const [unlockBusy, setUnlockBusy] = useState(false)
@@ -158,32 +162,65 @@ export default function RotatePage() {
   const job = useFileJob<RotateArgs>(rotateSubmitter)
   const unlockHref = buildUnlockHandoffHref('/rotate')
 
-  // Inspect page viewports once the PDF loads so Portrait/Landscape filters work accurately.
+  const needsOrientations = applyTarget !== 'all'
+
+  // Reset cached orientations whenever the loaded PDF document or page count changes.
   useEffect(() => {
-    if (!doc || pageCount <= 0) {
-      setOrientations({})
-      return
-    }
+    scannedDocRef.current = null
+    setOrientations({})
+  }, [doc, pageCount])
+
+  // Lazily inspect page viewports with bounded concurrency only when Portrait/Landscape is selected.
+  useEffect(() => {
+    if (!doc || pageCount <= 0 || !needsOrientations) return
+    if (scannedDocRef.current === doc) return
+
     let cancelled = false
+    let failed = false
     const inspect = async () => {
       const detected: Record<number, PageOrientation> = {}
-      for (let p = 1; p <= pageCount; p++) {
-        const pdfPage = await doc.getPage(p)
-        if (cancelled) return
-        const viewport = pdfPage.getViewport({ scale: 1 })
-        detected[p] = viewport.width > viewport.height ? 'landscape' : 'portrait'
+      let nextPage = 1
+      const workerCount = Math.min(ORIENTATION_SCAN_CONCURRENCY, pageCount)
+
+      const worker = async () => {
+        while (!cancelled && !failed) {
+          const pageNum = nextPage
+          if (pageNum > pageCount) return
+          nextPage += 1
+
+          try {
+            const pdfPage = await doc.getPage(pageNum)
+            try {
+              if (cancelled || failed) return
+              const viewport = pdfPage.getViewport({ scale: 1 })
+              detected[pageNum] = viewport.width > viewport.height ? 'landscape' : 'portrait'
+            } finally {
+              pdfPage.cleanup?.()
+            }
+          } catch (error) {
+            failed = true
+            throw error
+          }
+        }
       }
+
+      await Promise.all(Array.from({ length: workerCount }, () => worker()))
+
       if (!cancelled) {
+        scannedDocRef.current = doc
         setOrientations(detected)
       }
     }
     void inspect().catch(() => {
-      if (!cancelled) setOrientations({})
+      if (!cancelled) {
+        scannedDocRef.current = null
+        setOrientations({})
+      }
     })
     return () => {
       cancelled = true
     }
-  }, [doc, pageCount])
+  }, [doc, pageCount, needsOrientations])
 
   const effectiveAngleFor = (pageNum: number): number =>
     normalizeAngle((pageBaseRotations[pageNum] ?? 0) + (pageCustomRotations[pageNum] ?? 0))

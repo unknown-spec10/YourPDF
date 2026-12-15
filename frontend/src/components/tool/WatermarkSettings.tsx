@@ -1,7 +1,7 @@
 'use client'
 
 import type { ReactNode } from 'react'
-import { ImagePlus, Upload } from 'lucide-react'
+import { ImagePlus, Loader2, Upload } from 'lucide-react'
 import FormField from '@/components/tool/FormField'
 import SegmentedControl from '@/components/tool/SegmentedControl'
 import type { UseWatermarkSettingsReturn } from '@/hooks/useWatermarkSettings'
@@ -97,10 +97,14 @@ export default function WatermarkSettings({
     tile,
     setTile,
     imageUrl,
+    isImagePreviewLoading,
+    isImagePreviewUnavailable,
+    imagePreviewFormatLabel,
     imageInputRef,
     handleImageChange,
     handleRemoveImage,
     handleImagePreviewError,
+    retryImagePreview,
   } = settings
 
   return (
@@ -259,32 +263,63 @@ export default function WatermarkSettings({
             className="hidden"
             aria-label="Upload watermark image"
           />
-          {imageFile && imageUrl ? (
-            <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-background border border-border">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-md bg-surface-2 border border-border flex items-center justify-center shrink-0 overflow-hidden p-1">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={imageUrl}
-                    alt={imageFile.name}
-                    onError={handleImagePreviewError}
-                    className="max-w-full max-h-full object-contain"
-                  />
+          {imageFile ? (
+            <div className="flex flex-col gap-2 p-3 rounded-lg bg-background border border-border">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-md bg-surface-2 border border-border flex items-center justify-center shrink-0 overflow-hidden p-1">
+                    {imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={imageUrl}
+                        alt={imageFile.name}
+                        onError={handleImagePreviewError}
+                        className="max-w-full max-h-full object-contain"
+                      />
+                    ) : isImagePreviewUnavailable ? (
+                      <span
+                        data-testid="watermark-logo-format-badge"
+                        className="font-mono text-[10px] font-semibold uppercase tracking-wide text-muted"
+                      >
+                        {imagePreviewFormatLabel}
+                      </span>
+                    ) : (
+                      <Loader2
+                        data-testid="watermark-logo-loading"
+                        className="h-4 w-4 animate-spin text-muted"
+                        aria-label={
+                          isImagePreviewLoading ? 'Loading logo preview' : 'Preparing logo preview'
+                        }
+                      />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-foreground truncate">{imageFile.name}</p>
+                    <p className={imageMetaClassName}>
+                      {imageFormatLabel(imageFile)} · {formatBytes(imageFile.size)}
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-foreground truncate">{imageFile.name}</p>
-                  <p className={imageMetaClassName}>
-                    {imageFormatLabel(imageFile)} · {formatBytes(imageFile.size)}
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  onClick={handleRemoveImage}
+                  className="text-xs font-medium text-muted hover:text-accent transition-colors shrink-0 px-2 py-1 cursor-pointer"
+                >
+                  Remove
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={handleRemoveImage}
-                className="text-xs font-medium text-muted hover:text-accent transition-colors shrink-0 px-2 py-1 cursor-pointer"
-              >
-                Remove
-              </button>
+              {isImagePreviewUnavailable && (
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/60">
+                  <span className="text-[11px] text-muted">Preview unavailable</span>
+                  <button
+                    type="button"
+                    onClick={retryImagePreview}
+                    className="text-xs font-medium text-accent-text hover:underline transition-colors cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <button

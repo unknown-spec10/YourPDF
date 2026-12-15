@@ -1,8 +1,8 @@
 'use client'
 
-import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent } from 'react'
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
@@ -30,7 +30,7 @@ import FilePickerButton from '@/components/FilePickerButton'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
 import AlertBanner from '@/components/tool/AlertBanner'
-import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
+import BatchQueuePanel from '@/components/tool/BatchQueuePanel'
 import ChainBar from '@/components/tool/ChainBar'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import DisclosureSection from '@/components/tool/DisclosureSection'
@@ -38,18 +38,17 @@ import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import FormField from '@/components/tool/FormField'
 import { useBatchJob, type BatchItem } from '@/hooks/useBatchJob'
+import { useBatchZipStem } from '@/hooks/useBatchZipStem'
 import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useJobFocus } from '@/hooks/useJobFocus'
+import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { submitJob } from '@/lib/api'
 import { COMPRESSION_PRESETS } from '@/lib/compressionPresets'
-import { handoffResultFile } from '@/lib/chainHandoff'
-import { buildEditedFileName, sanitizeFileStem } from '@/lib/filenames'
-import { stashFile, takeFile } from '@/lib/handoff'
-import { buildUnlockHandoffHref } from '@/lib/tools'
+import { buildEditedFileName } from '@/lib/filenames'
+import { takeFile } from '@/lib/handoff'
 import {
   MAX_BATCH_FILES,
-  MAX_FILE_SIZE_BYTES,
   MAX_FILE_SIZE_MB,
   MAX_TOTAL_UPLOAD_BYTES,
   MAX_TOTAL_UPLOAD_MB,
@@ -66,8 +65,11 @@ import {
   OCR_MODE_OPTIONS,
   formatLanguageCodes,
   parseLanguageCodes,
+  transitionOcrMode,
+  transitionOcrPreprocess,
   useOcrLanguages,
   type OcrLanguageOption,
+  type OcrMode,
 } from '@/lib/ocr'
 import {
   ALL_PROTECT_PERMISSIONS_FLAG,
@@ -102,13 +104,14 @@ import {
   makeStep,
   parseRecipeJson,
   persistCustomRecipes,
-  permissionsFlagRestricts,
   reorderSteps,
   serializeRecipeJson,
   stripSecrets,
   validateSteps,
+  validateStepsDetailed,
   workflowBatchConcurrency,
   workflowShareUrl,
+  type StepFieldErrors,
   type WorkflowRecipe,
   type WorkflowStep,
   type WorkflowTool,
@@ -263,19 +266,85 @@ function buildWorkflowFormData(files: File[], steps: WorkflowStep[]): FormData {
 const submitter = ({ files, steps }: RunArgs) =>
   submitJob('/api/v1/workflow/run', buildWorkflowFormData(files, steps))
 
+const EMPTY_FIELD_ERRORS: StepFieldErrors = {}
+
+const WATERMARK_ADVANCED_FIELDS = ['position', 'layer', 'tile'] as const
+const PAGE_NUMBERS_ADVANCED_FIELDS = [
+  'page_mode',
+  'format_template',
+  'start_number',
+  'skip_first',
+  'pages',
+  'font_name',
+  'font_size',
+  'color',
+  'margin',
+] as const
+const OCR_CLEANUP_FIELDS = [
+  'mode',
+  'dpi',
+  'deskew',
+  'remove_shadows',
+  'only_scanned_pages',
+] as const
+const PROTECT_ADVANCED_FIELDS = ['owner_password', 'permissions_flag'] as const
+
+const STEP_ERROR_CLASS = 'text-[11px] leading-snug text-danger'
+
+function countFieldErrors(fieldErrors: StepFieldErrors, keys: readonly string[]): number {
+  let count = 0
+  for (const key of keys) {
+    if (fieldErrors[key]) count += 1
+  }
+  return count
+}
+
+function controlBorderClass(hasError: boolean): string {
+  return hasError
+    ? 'border-danger focus:outline-none focus:ring-1 focus:ring-danger'
+    : 'border-input-border'
+}
+
+function formatStepIssuesSummary(
+  steps: WorkflowStep[],
+  stepErrors: Record<string, StepFieldErrors>,
+): string | null {
+  let totalIssues = 0
+  const invalidSteps: string[] = []
+  steps.forEach((step, index) => {
+    const errors = stepErrors[step.id]
+    if (!errors) return
+    const count = Object.keys(errors).length
+    if (count > 0) {
+      totalIssues += count
+      invalidSteps.push(`Step ${index + 1}`)
+    }
+  })
+  if (totalIssues === 0) return null
+  const stepList =
+    invalidSteps.length === 1
+      ? invalidSteps[0]
+      : invalidSteps.length === 2
+        ? `${invalidSteps[0]} and ${invalidSteps[1]}`
+        : `${invalidSteps.slice(0, -1).join(', ')}, and ${invalidSteps[invalidSteps.length - 1]}`
+  return `Fix ${totalIssues} ${totalIssues === 1 ? 'issue' : 'issues'} in ${stepList} before running.`
+}
+
 function StepOptions({
   step,
+  fieldErrors,
   onChange,
   ocrLanguages,
   maxOcrLanguages,
 }: {
   step: WorkflowStep
+  fieldErrors: StepFieldErrors
   onChange: (key: string, value: string | number | boolean) => void
   ocrLanguages: readonly OcrLanguageOption[]
   maxOcrLanguages: number
 }) {
   const preprocessId = useId()
-  const organizeHintId = useId()
+  const preprocessErrorId = useId()
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [customFormatMode, setCustomFormatMode] = useState(false)
 
@@ -293,37 +362,56 @@ function StepOptions({
 
   if (step.tool === 'split_range') {
     return (
-      <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
-        <span>Pages</span>
-        <input
-          aria-label="Extract pages range"
-          value={String(step.options.pages ?? '')}
-          onChange={(event) => onChange('pages', event.target.value)}
-          placeholder="e.g. 1-3, 5"
-          className="h-8 w-28 rounded-md border border-input-border bg-background px-2 font-mono text-xs text-foreground"
-        />
-      </label>
+      <FormField
+        label="Pages"
+        layout="inline"
+        error={fieldErrors.pages}
+        className={fieldErrors.pages ? 'flex flex-col gap-1 min-w-0' : undefined}
+        labelClassName="text-[11px] text-muted shrink-0"
+        errorClassName={STEP_ERROR_CLASS}
+      >
+        {(fieldProps) => (
+          <input
+            {...fieldProps}
+            aria-label="Extract pages range"
+            value={String(step.options.pages ?? '')}
+            onChange={(event) => onChange('pages', event.target.value)}
+            placeholder="e.g. 1-3, 5"
+            className={`h-8 w-28 rounded-md border bg-background px-2 font-mono text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.pages))}`}
+          />
+        )}
+      </FormField>
     )
   }
 
   if (step.tool === 'organize') {
     return (
-      <div className="flex flex-col gap-1">
-        <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
-          <span>Page order</span>
+      <FormField
+        label="Page order"
+        layout="inline"
+        hint={
+          <>
+            Use commas and ranges — e.g. <span className="font-mono">2, 1, 3-</span> puts page 2
+            first, then 1, then page 3 to the end (or <span className="font-mono">all</span>).
+          </>
+        }
+        error={fieldErrors.page_order}
+        className="flex flex-col gap-1 min-w-0"
+        labelClassName="text-[11px] text-muted shrink-0"
+        hintClassName="text-[10px] leading-relaxed text-muted"
+        errorClassName={STEP_ERROR_CLASS}
+      >
+        {(fieldProps) => (
           <input
+            {...fieldProps}
             aria-label="Organize page order"
-            aria-describedby={organizeHintId}
             value={String(step.options.page_order ?? '')}
             onChange={(event) => onChange('page_order', event.target.value)}
             placeholder="e.g. 2, 1, 3-"
-            className="h-8 w-28 rounded-md border border-input-border bg-background px-2 font-mono text-xs text-foreground"
+            className={`h-8 w-28 rounded-md border bg-background px-2 font-mono text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.page_order))}`}
           />
-        </label>
-        <p id={organizeHintId} className="text-[10px] leading-relaxed text-muted">
-          Use commas and ranges — e.g. <span className="font-mono">2, 1, 3-</span> puts page 2 first, then 1, then page 3 to the end (or <span className="font-mono">all</span>).
-        </p>
-      </div>
+        )}
+      </FormField>
     )
   }
 
@@ -331,46 +419,70 @@ function StepOptions({
     const isTarget = step.options.target_kb !== undefined
     return (
       <div className="flex flex-col gap-1.5">
-        <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
-          <span>Compression</span>
-          <select
-            aria-label="Step compression mode"
-            value={isTarget ? 'target' : 'level'}
-            onChange={(event) => onChange('__compress_mode', event.target.value)}
-            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
-          >
-            <option value="level">Preset</option>
-            <option value="target">Target size</option>
-          </select>
-        </label>
-        {isTarget ? (
-          <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
-            <span>Target (KB)</span>
-            <input
-              type="number"
-              min={TARGET_KB_MIN}
-              max={TARGET_KB_MAX}
-              value={step.options.target_kb === undefined ? '' : String(step.options.target_kb)}
-              onChange={(event) => onChange('target_kb', event.target.value)}
-              className="h-8 w-24 rounded-md border border-input-border bg-background px-2 text-xs text-foreground tabular-nums"
-            />
-          </label>
-        ) : (
-          <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
-            <span>Level</span>
+        <FormField
+          label="Compression"
+          layout="inline"
+          labelClassName="text-[11px] text-muted shrink-0"
+        >
+          {(fieldProps) => (
             <select
-              aria-label="Step compression level"
-              value={String(step.options.level ?? 'medium')}
-              onChange={(event) => onChange('level', event.target.value)}
+              {...fieldProps}
+              aria-label="Step compression mode"
+              value={isTarget ? 'target' : 'level'}
+              onChange={(event) => onChange('__compress_mode', event.target.value)}
               className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
             >
-              {COMPRESSION_PRESETS.map((preset) => (
-                <option key={preset.id} value={preset.pdfLevel}>
-                  {preset.workflowLabel}
-                </option>
-              ))}
+              <option value="level">Preset</option>
+              <option value="target">Target size</option>
             </select>
-          </label>
+          )}
+        </FormField>
+        {isTarget ? (
+          <FormField
+            label="Target (KB)"
+            layout="inline"
+            error={fieldErrors.target_kb}
+            className={fieldErrors.target_kb ? 'flex flex-col gap-1 min-w-0' : undefined}
+            labelClassName="text-[11px] text-muted shrink-0"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <input
+                {...fieldProps}
+                type="number"
+                min={TARGET_KB_MIN}
+                max={TARGET_KB_MAX}
+                value={step.options.target_kb === undefined ? '' : String(step.options.target_kb)}
+                onChange={(event) => onChange('target_kb', event.target.value)}
+                className={`h-8 w-24 rounded-md border bg-background px-2 text-xs text-foreground tabular-nums ${controlBorderClass(Boolean(fieldErrors.target_kb))}`}
+              />
+            )}
+          </FormField>
+        ) : (
+          <FormField
+            label="Level"
+            layout="inline"
+            error={fieldErrors.level}
+            className={fieldErrors.level ? 'flex flex-col gap-1 min-w-0' : undefined}
+            labelClassName="text-[11px] text-muted shrink-0"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <select
+                {...fieldProps}
+                aria-label="Step compression level"
+                value={String(step.options.level ?? 'medium')}
+                onChange={(event) => onChange('level', event.target.value)}
+                className={`h-8 rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.level))}`}
+              >
+                {COMPRESSION_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.pdfLevel}>
+                    {preset.workflowLabel}
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
         )}
       </div>
     )
@@ -381,15 +493,17 @@ function StepOptions({
       <FormField
         label="Angle (all pages)"
         layout="inline"
-        className="flex items-center justify-between gap-2 text-[11px] text-muted"
+        error={fieldErrors.angle}
+        className={fieldErrors.angle ? 'flex flex-col gap-1 min-w-0' : undefined}
         labelClassName="text-[11px] text-muted"
+        errorClassName={STEP_ERROR_CLASS}
       >
         {(fieldProps) => (
           <select
             {...fieldProps}
             value={String(step.options.angle ?? 90)}
             onChange={(event) => onChange('angle', Number(event.target.value))}
-            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
+            className={`h-8 rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.angle))}`}
           >
             <option value="90">90°</option>
             <option value="180">180°</option>
@@ -428,12 +542,15 @@ function StepOptions({
   }
 
   if (step.tool === 'watermark') {
+    const watermarkAdvancedErrors = countFieldErrors(fieldErrors, WATERMARK_ADVANCED_FIELDS)
     return (
       <div className="flex flex-col gap-1.5">
         <FormField
           label="Watermark text"
+          error={fieldErrors.text}
           className="flex flex-col gap-1 min-w-0"
           labelClassName="text-[10px] text-muted"
+          errorClassName={STEP_ERROR_CLASS}
         >
           {(fieldProps) => (
             <input
@@ -441,15 +558,17 @@ function StepOptions({
               value={String(step.options.text ?? '')}
               onChange={(event) => onChange('text', event.target.value)}
               placeholder="Watermark text"
-              className="h-8 rounded-md border border-input-border bg-background px-2 text-xs"
+              className={`h-8 rounded-md border bg-background px-2 text-xs ${controlBorderClass(Boolean(fieldErrors.text))}`}
             />
           )}
         </FormField>
         <div className="grid grid-cols-2 gap-1.5">
           <FormField
             label="Opacity (%)"
+            error={fieldErrors.opacity}
             className="flex flex-col gap-1 min-w-0"
             labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
           >
             {(fieldProps) => (
               <input
@@ -462,14 +581,16 @@ function StepOptions({
                 onChange={(event) =>
                   onChange('opacity', opacityPercentToDecimal(event.target.value))
                 }
-                className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
+                className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.opacity))}`}
               />
             )}
           </FormField>
           <FormField
             label="Pages"
+            error={fieldErrors.pages}
             className="flex flex-col gap-1 min-w-0"
             labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
           >
             {(fieldProps) => (
               <input
@@ -477,7 +598,7 @@ function StepOptions({
                 value={String(step.options.pages ?? 'all')}
                 onChange={(event) => onChange('pages', event.target.value)}
                 placeholder="pages: all"
-                className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-[10px]"
+                className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-[10px] ${controlBorderClass(Boolean(fieldErrors.pages))}`}
               />
             )}
           </FormField>
@@ -485,15 +606,17 @@ function StepOptions({
         <div className="grid grid-cols-2 gap-1.5">
           <FormField
             label="Color"
+            error={fieldErrors.color}
             className="flex flex-col gap-1 min-w-0"
             labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
           >
             {(fieldProps) => (
               <select
                 {...fieldProps}
                 value={String(step.options.color ?? 'gray')}
                 onChange={(event) => onChange('color', event.target.value)}
-                className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground"
+                className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.color))}`}
               >
                 {WATERMARK_COLOR_OPTIONS.map((option) => (
                   <option key={option.value} value={option.value}>
@@ -505,8 +628,10 @@ function StepOptions({
           </FormField>
           <FormField
             label="Rotation (°)"
+            error={fieldErrors.rotation}
             className="flex flex-col gap-1 min-w-0"
             labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
           >
             {(fieldProps) => (
               <input
@@ -517,15 +642,17 @@ function StepOptions({
                 step={1}
                 value={step.options.rotation === undefined ? '45' : String(step.options.rotation)}
                 onChange={(event) => onChange('rotation', event.target.value)}
-                className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
+                className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.rotation))}`}
               />
             )}
           </FormField>
         </div>
         <FormField
           label="Font size (pt)"
+          error={fieldErrors.font_size}
           className="flex flex-col gap-1 min-w-0"
           labelClassName="text-[10px] text-muted"
+          errorClassName={STEP_ERROR_CLASS}
         >
           {(fieldProps) => (
             <input
@@ -536,7 +663,7 @@ function StepOptions({
               step={1}
               value={step.options.font_size === undefined ? '48' : String(step.options.font_size)}
               onChange={(event) => onChange('font_size', event.target.value)}
-              className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
+              className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.font_size))}`}
             />
           )}
         </FormField>
@@ -558,6 +685,7 @@ function StepOptions({
                   ? 'Advanced options'
                   : `Advanced options: ${isTiled ? 'Tiled' : posLabel}, ${layerLabel}`
               }
+              errorCount={watermarkAdvancedErrors}
               icon={
                 <ChevronDown
                   className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
@@ -570,8 +698,10 @@ function StepOptions({
               <div className="grid grid-cols-2 gap-1.5">
                 <FormField
                   label="Position"
+                  error={fieldErrors.position}
                   className="flex flex-col gap-1 min-w-0"
                   labelClassName="text-[10px] text-muted"
+                  errorClassName={STEP_ERROR_CLASS}
                 >
                   {(fieldProps) => (
                     <select
@@ -580,7 +710,7 @@ function StepOptions({
                       disabled={isTiled}
                       value={currentPos}
                       onChange={(event) => onChange('position', event.target.value)}
-                      className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground disabled:opacity-50"
+                      className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground disabled:opacity-50 ${controlBorderClass(Boolean(fieldErrors.position))}`}
                     >
                       {WATERMARK_POSITION_OPTIONS.map((option) => (
                         <option key={option.value} value={option.value}>
@@ -592,8 +722,10 @@ function StepOptions({
                 </FormField>
                 <FormField
                   label="Layer"
+                  error={fieldErrors.layer}
                   className="flex flex-col gap-1 min-w-0"
                   labelClassName="text-[10px] text-muted"
+                  errorClassName={STEP_ERROR_CLASS}
                 >
                   {(fieldProps) => (
                     <select
@@ -601,7 +733,7 @@ function StepOptions({
                       aria-label="Watermark layer"
                       value={currentLayer}
                       onChange={(event) => onChange('layer', event.target.value)}
-                      className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground"
+                      className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.layer))}`}
                     >
                       {WATERMARK_LAYER_OPTIONS.map((option) => (
                         <option key={option.value} value={option.value}>
@@ -616,12 +748,14 @@ function StepOptions({
                 <input
                   type="checkbox"
                   aria-label="Tile watermark across page"
+                  aria-invalid={fieldErrors.tile ? true : undefined}
                   checked={isTiled}
                   onChange={(event) => onChange('tile', event.target.checked)}
                   className="h-3.5 w-3.5 accent-accent"
                 />
                 <span>Tile across page (3×3 mosaic)</span>
               </label>
+              {fieldErrors.tile && <p className={STEP_ERROR_CLASS}>{fieldErrors.tile}</p>}
             </DisclosureSection>
           )
         })()}
@@ -637,28 +771,39 @@ function StepOptions({
     )
     const showCustomFormat = customFormatMode || !isPresetFormat
     const formatSelectValue = showCustomFormat ? '__custom__' : currentTemplate
+    const pageNumbersAdvancedErrors = countFieldErrors(fieldErrors, PAGE_NUMBERS_ADVANCED_FIELDS)
 
     return (
       <div className="flex flex-col gap-1.5">
-        <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
-          <span>Position</span>
-          <select
-            aria-label="Page number position"
-            value={String(step.options.position ?? 'bottom-center')}
-            onChange={(event) => onChange('position', event.target.value)}
-            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
-          >
-            {PAGE_NUMBER_POSITION_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <FormField
+          label="Position"
+          layout="inline"
+          error={fieldErrors.position}
+          className={fieldErrors.position ? 'flex flex-col gap-1 min-w-0' : undefined}
+          labelClassName="text-[11px] text-muted shrink-0"
+          errorClassName={STEP_ERROR_CLASS}
+        >
+          {(fieldProps) => (
+            <select
+              {...fieldProps}
+              aria-label="Page number position"
+              value={String(step.options.position ?? 'bottom-center')}
+              onChange={(event) => onChange('position', event.target.value)}
+              className={`h-8 rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.position))}`}
+            >
+              {PAGE_NUMBER_POSITION_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          )}
+        </FormField>
         <DisclosureSection
           open={advancedOpen}
           onToggle={() => setAdvancedOpen((prev) => !prev)}
           label="Advanced options"
+          errorCount={pageNumbersAdvancedErrors}
           icon={
             <ChevronDown
               className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
@@ -673,7 +818,7 @@ function StepOptions({
             <div
               role="group"
               aria-label="Page number mode"
-              className="grid grid-cols-2 rounded-md border border-input-border bg-surface p-0.5"
+              className={`grid grid-cols-2 rounded-md border bg-surface p-0.5 ${controlBorderClass(Boolean(fieldErrors.page_mode))}`}
             >
               {PAGE_NUMBER_MODE_OPTIONS.map((option) => {
                 const active = currentPageMode === option.value
@@ -694,11 +839,14 @@ function StepOptions({
                 )
               })}
             </div>
+            {fieldErrors.page_mode && <p className={STEP_ERROR_CLASS}>{fieldErrors.page_mode}</p>}
           </div>
           <FormField
             label="Format"
+            error={!showCustomFormat ? fieldErrors.format_template : undefined}
             className="flex flex-col gap-1 min-w-0"
             labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
           >
             {(fieldProps) => (
               <select
@@ -714,7 +862,7 @@ function StepOptions({
                     onChange('format_template', val)
                   }
                 }}
-                className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground"
+                className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(!showCustomFormat && Boolean(fieldErrors.format_template))}`}
               >
                 {PAGE_NUMBER_FORMAT_PRESETS.map((preset) => (
                   <option key={preset.value} value={preset.value}>
@@ -728,8 +876,10 @@ function StepOptions({
           {showCustomFormat && (
             <FormField
               label="Custom format"
+              error={fieldErrors.format_template}
               className="flex flex-col gap-1 min-w-0"
               labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
             >
               {(fieldProps) => (
                 <input
@@ -739,7 +889,7 @@ function StepOptions({
                   value={currentTemplate}
                   onChange={(event) => onChange('format_template', event.target.value)}
                   placeholder="Page {n} of {total}"
-                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs"
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs ${controlBorderClass(Boolean(fieldErrors.format_template))}`}
                 />
               )}
             </FormField>
@@ -747,8 +897,10 @@ function StepOptions({
           <div className="grid grid-cols-2 gap-1.5">
             <FormField
               label="Start number"
+              error={fieldErrors.start_number}
               className="flex flex-col gap-1 min-w-0"
               labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
             >
               {(fieldProps) => (
                 <input
@@ -764,14 +916,16 @@ function StepOptions({
                       : String(step.options.start_number)
                   }
                   onChange={(event) => onChange('start_number', event.target.value)}
-                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.start_number))}`}
                 />
               )}
             </FormField>
             <FormField
               label="Skip first"
+              error={fieldErrors.skip_first}
               className="flex flex-col gap-1 min-w-0"
               labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
             >
               {(fieldProps) => (
                 <input
@@ -784,7 +938,7 @@ function StepOptions({
                     step.options.skip_first === undefined ? '0' : String(step.options.skip_first)
                   }
                   onChange={(event) => onChange('skip_first', event.target.value)}
-                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.skip_first))}`}
                 />
               )}
             </FormField>
@@ -792,8 +946,10 @@ function StepOptions({
           <div className="grid grid-cols-2 gap-1.5">
             <FormField
               label="Pages"
+              error={fieldErrors.pages}
               className="flex flex-col gap-1 min-w-0"
               labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
             >
               {(fieldProps) => (
                 <input
@@ -802,14 +958,16 @@ function StepOptions({
                   value={String(step.options.pages ?? 'all')}
                   onChange={(event) => onChange('pages', event.target.value)}
                   placeholder="all"
-                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs"
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs ${controlBorderClass(Boolean(fieldErrors.pages))}`}
                 />
               )}
             </FormField>
             <FormField
               label="Font"
+              error={fieldErrors.font_name}
               className="flex flex-col gap-1 min-w-0"
               labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
             >
               {(fieldProps) => (
                 <select
@@ -817,7 +975,7 @@ function StepOptions({
                   aria-label="Page number font"
                   value={String(step.options.font_name ?? 'Helvetica')}
                   onChange={(event) => onChange('font_name', event.target.value)}
-                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground"
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.font_name))}`}
                 >
                   {PAGE_NUMBER_FONT_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>
@@ -831,8 +989,10 @@ function StepOptions({
           <div className="grid grid-cols-2 gap-1.5">
             <FormField
               label="Font size"
+              error={fieldErrors.font_size}
               className="flex flex-col gap-1 min-w-0"
               labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
             >
               {(fieldProps) => (
                 <input
@@ -846,14 +1006,16 @@ function StepOptions({
                     step.options.font_size === undefined ? '10' : String(step.options.font_size)
                   }
                   onChange={(event) => onChange('font_size', event.target.value)}
-                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.font_size))}`}
                 />
               )}
             </FormField>
             <FormField
               label="Color"
+              error={fieldErrors.color}
               className="flex flex-col gap-1 min-w-0"
               labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
             >
               {(fieldProps) => (
                 <select
@@ -861,7 +1023,7 @@ function StepOptions({
                   aria-label="Page number color"
                   value={String(step.options.color ?? 'gray')}
                   onChange={(event) => onChange('color', event.target.value)}
-                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground"
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.color))}`}
                 >
                   {PAGE_NUMBER_COLOR_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>
@@ -875,8 +1037,10 @@ function StepOptions({
           <div className="grid grid-cols-2 gap-1.5">
             <FormField
               label="Margin (pt)"
+              error={fieldErrors.margin}
               className="flex flex-col gap-1 min-w-0"
               labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
             >
               {(fieldProps) => (
                 <input
@@ -888,7 +1052,7 @@ function StepOptions({
                   step={1}
                   value={step.options.margin === undefined ? '36' : String(step.options.margin)}
                   onChange={(event) => onChange('margin', event.target.value)}
-                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs tabular-nums"
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.margin))}`}
                 />
               )}
             </FormField>
@@ -904,6 +1068,7 @@ function StepOptions({
     const activeOcrMode =
       OCR_MODE_OPTIONS.find((option) => option.value === currentOcrMode) ?? OCR_MODE_OPTIONS[0]
     const preprocessEnabled = step.options.preprocess !== false
+    const ocrCleanupErrors = countFieldErrors(fieldErrors, OCR_CLEANUP_FIELDS)
     return (
       <div className="flex flex-col gap-2">
         <div className="flex flex-col gap-1 text-[11px] text-muted">
@@ -918,14 +1083,23 @@ function StepOptions({
             compact
           />
         </div>
-        <div className="flex flex-col gap-1">
-          <label className="flex items-center justify-between gap-2 text-[11px] text-muted">
-            <span>OCR mode</span>
+        <FormField
+          label="OCR mode"
+          layout="inline"
+          hint={activeOcrMode.description}
+          error={fieldErrors.ocr_mode}
+          className="flex flex-col gap-1 min-w-0"
+          labelClassName="text-[11px] text-muted shrink-0"
+          hintClassName="text-[10px] leading-relaxed text-muted"
+          errorClassName={STEP_ERROR_CLASS}
+        >
+          {(fieldProps) => (
             <select
+              {...fieldProps}
               aria-label="Workflow OCR mode"
               value={currentOcrMode}
               onChange={(event) => onChange('ocr_mode', event.target.value)}
-              className="h-8 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
+              className={`h-8 rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.ocr_mode))}`}
             >
               {OCR_MODE_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
@@ -933,9 +1107,8 @@ function StepOptions({
                 </option>
               ))}
             </select>
-          </label>
-          <p className="text-[10px] leading-relaxed text-muted">{activeOcrMode.description}</p>
-        </div>
+          )}
+        </FormField>
         <label className="flex items-center gap-2 text-[11px] text-muted">
           <input
             type="checkbox"
@@ -946,20 +1119,30 @@ function StepOptions({
           />
           <span>Auto-rotate pages</span>
         </label>
-        <label htmlFor={preprocessId} className="flex items-center gap-2 text-[11px] text-muted">
-          <input
-            id={preprocessId}
-            type="checkbox"
-            checked={preprocessEnabled}
-            onChange={(event) => onChange('preprocess', event.target.checked)}
-            className="h-3.5 w-3.5 accent-accent"
-          />
-          <span>Straighten pages and remove shadows first</span>
-        </label>
+        <div className="flex flex-col gap-1">
+          <label htmlFor={preprocessId} className="flex items-center gap-2 text-[11px] text-muted">
+            <input
+              id={preprocessId}
+              type="checkbox"
+              aria-invalid={fieldErrors.preprocess ? true : undefined}
+              aria-describedby={fieldErrors.preprocess ? preprocessErrorId : undefined}
+              checked={preprocessEnabled}
+              onChange={(event) => onChange('preprocess', event.target.checked)}
+              className="h-3.5 w-3.5 accent-accent"
+            />
+            <span>Straighten pages and remove shadows first</span>
+          </label>
+          {fieldErrors.preprocess && (
+            <p id={preprocessErrorId} className={STEP_ERROR_CLASS}>
+              {fieldErrors.preprocess}
+            </p>
+          )}
+        </div>
         <DisclosureSection
           open={advancedOpen}
           onToggle={() => setAdvancedOpen((prev) => !prev)}
           label="Scan cleanup options"
+          errorCount={ocrCleanupErrors}
           icon={
             <ChevronDown
               className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
@@ -977,8 +1160,10 @@ function StepOptions({
           <div className="grid grid-cols-2 gap-1.5">
             <FormField
               label="Cleanup mode"
+              error={fieldErrors.mode}
               className="flex flex-col gap-1 min-w-0"
               labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
             >
               {(fieldProps) => (
                 <select
@@ -987,7 +1172,7 @@ function StepOptions({
                   disabled={!preprocessEnabled}
                   value={String(step.options.mode ?? 'ocr_clean')}
                   onChange={(event) => onChange('mode', event.target.value)}
-                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground disabled:opacity-50"
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground disabled:opacity-50 ${controlBorderClass(Boolean(fieldErrors.mode))}`}
                 >
                   {CLEANUP_MODE_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>
@@ -999,8 +1184,10 @@ function StepOptions({
             </FormField>
             <FormField
               label="Cleanup DPI"
+              error={fieldErrors.dpi}
               className="flex flex-col gap-1 min-w-0"
               labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
             >
               {(fieldProps) => (
                 <select
@@ -1009,7 +1196,7 @@ function StepOptions({
                   disabled={!preprocessEnabled}
                   value={String(step.options.dpi ?? 300)}
                   onChange={(event) => onChange('dpi', Number(event.target.value))}
-                  className="h-7 w-full rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground disabled:opacity-50"
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground disabled:opacity-50 ${controlBorderClass(Boolean(fieldErrors.dpi))}`}
                 >
                   {ENHANCE_DPI_OPTIONS.map((dpi) => (
                     <option key={dpi} value={String(dpi)}>
@@ -1065,8 +1252,7 @@ function StepOptions({
         : ALL_PROTECT_PERMISSIONS_FLAG
     const openPw = String(step.options.password ?? '')
     const ownerPw = String(step.options.owner_password ?? '')
-    const hasRestrictions = permissionsFlagRestricts(currentFlag)
-    const samePasswords = Boolean(openPw && ownerPw && openPw === ownerPw)
+    const protectAdvancedErrors = countFieldErrors(fieldErrors, PROTECT_ADVANCED_FIELDS)
 
     const togglePermission = (bits: number) => {
       const enabled = (currentFlag & bits) === bits
@@ -1076,21 +1262,30 @@ function StepOptions({
 
     return (
       <div className="flex flex-col gap-1.5">
-        <label className="flex flex-col gap-1 text-[11px] text-muted">
-          <span>Open password (never saved or shared)</span>
-          <input
-            type="password"
-            aria-label="Protect password"
-            value={openPw}
-            onChange={(event) => onChange('password', event.target.value)}
-            placeholder="Never saved or shared"
-            className="h-8 rounded-md border border-input-border bg-background px-2 text-xs"
-          />
-        </label>
+        <FormField
+          label="Open password (never saved or shared)"
+          error={fieldErrors.password}
+          className="flex flex-col gap-1 min-w-0"
+          labelClassName="text-[11px] text-muted"
+          errorClassName={STEP_ERROR_CLASS}
+        >
+          {(fieldProps) => (
+            <input
+              {...fieldProps}
+              type="password"
+              aria-label="Protect password"
+              value={openPw}
+              onChange={(event) => onChange('password', event.target.value)}
+              placeholder="Never saved or shared"
+              className={`h-8 rounded-md border bg-background px-2 text-xs ${controlBorderClass(Boolean(fieldErrors.password))}`}
+            />
+          )}
+        </FormField>
         <DisclosureSection
           open={advancedOpen}
           onToggle={() => setAdvancedOpen((prev) => !prev)}
           label="Permissions & owner password"
+          errorCount={protectAdvancedErrors}
           icon={
             <ChevronDown
               className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
@@ -1100,17 +1295,25 @@ function StepOptions({
           buttonClassName={disclosureButtonClass}
           panelClassName={disclosurePanelClass}
         >
-          <label className="flex flex-col gap-1 text-[11px] text-muted">
-            <span>Permissions password (never saved or shared)</span>
-            <input
-              type="password"
-              aria-label="Protect permissions password"
-              value={ownerPw}
-              onChange={(event) => onChange('owner_password', event.target.value)}
-              placeholder="Optional owner password"
-              className="h-8 rounded-md border border-input-border bg-background px-2 text-xs"
-            />
-          </label>
+          <FormField
+            label="Permissions password (never saved or shared)"
+            error={fieldErrors.owner_password}
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[11px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <input
+                {...fieldProps}
+                type="password"
+                aria-label="Protect permissions password"
+                value={ownerPw}
+                onChange={(event) => onChange('owner_password', event.target.value)}
+                placeholder="Optional owner password"
+                className={`h-8 rounded-md border bg-background px-2 text-xs ${controlBorderClass(Boolean(fieldErrors.owner_password))}`}
+              />
+            )}
+          </FormField>
           <div className="flex flex-col gap-1.5 pt-0.5">
             {PROTECT_PERMISSION_OPTIONS.map((option) => {
               const checked = (currentFlag & option.bits) === option.bits
@@ -1130,15 +1333,8 @@ function StepOptions({
               )
             })}
           </div>
-          {hasRestrictions && !ownerPw.trim() && (
-            <p className="text-[10px] leading-relaxed text-warning">
-              Add a permissions password to enforce restricted permissions.
-            </p>
-          )}
-          {samePasswords && (
-            <p className="text-[10px] leading-relaxed text-warning">
-              Open password and permissions password must be different.
-            </p>
+          {fieldErrors.permissions_flag && (
+            <p className={STEP_ERROR_CLASS}>{fieldErrors.permissions_flag}</p>
           )}
         </DisclosureSection>
       </div>
@@ -1146,34 +1342,63 @@ function StepOptions({
   }
 
   return (
-    <label className="flex flex-col gap-1 text-[11px] text-muted">
-      <span>Password (never saved or shared)</span>
-      <input
-        type="password"
-        aria-label={`${TOOL_LABELS[step.tool]} password`}
-        value={String(step.options.password ?? '')}
-        onChange={(event) => onChange('password', event.target.value)}
-        placeholder="Enter when running"
-        className="h-8 rounded-md border border-input-border bg-background px-2 text-xs"
-      />
-    </label>
+    <FormField
+      label="Password (never saved or shared)"
+      error={fieldErrors.password}
+      className="flex flex-col gap-1 min-w-0"
+      labelClassName="text-[11px] text-muted"
+      errorClassName={STEP_ERROR_CLASS}
+    >
+      {(fieldProps) => (
+        <input
+          {...fieldProps}
+          type="password"
+          aria-label={`${TOOL_LABELS[step.tool]} password`}
+          value={String(step.options.password ?? '')}
+          onChange={(event) => onChange('password', event.target.value)}
+          placeholder="Enter when running"
+          className={`h-8 rounded-md border bg-background px-2 text-xs ${controlBorderClass(Boolean(fieldErrors.password))}`}
+        />
+      )}
+    </FormField>
   )
 }
 
-function Pipeline({ steps }: { steps: WorkflowStep[] }) {
+function Pipeline({
+  steps,
+  stepErrors,
+}: {
+  steps: WorkflowStep[]
+  stepErrors?: Record<string, StepFieldErrors>
+}) {
   if (!steps.length) {
     return <p className="text-xs text-muted">Add a step to see the pipeline.</p>
   }
   return (
     <div className="flex flex-wrap items-center gap-1.5" aria-label="Workflow pipeline">
-      {steps.map((step, index) => (
-        <span key={step.id} className="flex items-center gap-1.5">
-          <span className="inline-flex items-center rounded-full border border-border bg-surface px-2.5 py-1 text-[11px] font-semibold">
-            {index + 1}. {TOOL_LABELS[step.tool]}
+      {steps.map((step, index) => {
+        const hasError = Boolean(
+          stepErrors?.[step.id] && Object.keys(stepErrors[step.id]).length > 0,
+        )
+        return (
+          <span key={step.id} className="flex items-center gap-1.5">
+            <span
+              data-invalid={hasError ? 'true' : undefined}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                hasError
+                  ? 'border-danger/70 bg-danger-subtle text-foreground'
+                  : 'border-border bg-surface'
+              }`}
+            >
+              {hasError && (
+                <AlertTriangle className="h-3 w-3 shrink-0 text-danger" aria-hidden="true" />
+              )}
+              {index + 1}. {TOOL_LABELS[step.tool]}
+            </span>
+            {index < steps.length - 1 && <span className="text-muted">→</span>}
           </span>
-          {index < steps.length - 1 && <span className="text-muted">→</span>}
-        </span>
-      ))}
+        )
+      })}
     </div>
   )
 }
@@ -1188,7 +1413,6 @@ function recipeSignature(recipeName: string, recipeSteps: WorkflowStep[]): strin
 }
 
 export default function WorkflowsPage() {
-  const router = useRouter()
   const { languages: ocrLanguages, maxLanguages: maxOcrLanguages } = useOcrLanguages()
   const [steps, setSteps] = useState<WorkflowStep[]>([])
   const [name, setName] = useState('')
@@ -1200,16 +1424,29 @@ export default function WorkflowsPage() {
   const [shared, setShared] = useState<WorkflowRecipe | null>(null)
   const [builderNotice, setBuilderNotice] = useState<FeedbackNotice | null>(null)
   const [uploadNotice, setUploadNotice] = useState<FeedbackNotice | null>(null)
-  const [chainNotice, setChainNotice] = useState<FeedbackNotice | null>(null)
   const [previewOpen, setPreviewOpen] = useState(false)
-  const [chainBusy, setChainBusy] = useState<string | null>(null)
-  const [batchChainBusy, setBatchChainBusy] = useState<string | null>(null)
-  const [unlockBusy, setUnlockBusy] = useState<string | null>(null)
-  const [unlockError, setUnlockError] = useState<string | null>(null)
-  const [customZipStem, setCustomZipStem] = useState<{ key: string; value: string } | null>(null)
   const [stepDragIndex, setStepDragIndex] = useState<number | null>(null)
   const [stepDragOverIndex, setStepDragOverIndex] = useState<number | null>(null)
   const [focusedStepInputId, setFocusedStepInputId] = useState<string | null>(null)
+
+  const {
+    unlockBusy,
+    busyUnlockItemId,
+    unlockError,
+    clearUnlockError,
+    handoffToUnlock,
+    chainBusy,
+    chainError,
+    clearChainError,
+    chainResultFile,
+  } = useToolHandoffs('/workflows')
+  const chainNotice: FeedbackNotice | null = chainError
+    ? { tone: 'danger', text: chainError }
+    : null
+  const { zipStem, resolvedZipName, setZipStem } = useBatchZipStem({
+    rawStem: name.trim(),
+    fallbackStem: 'workflow_batch',
+  })
 
   const job = useFileJob<RunArgs>(submitter)
   const buildBatchFormData = useCallback(
@@ -1252,33 +1489,15 @@ export default function WorkflowsPage() {
   const overBudget = totalSize > MAX_TOTAL_UPLOAD_BYTES
 
   const structuralError = validateSteps(steps)
-  const passwordError = (() => {
-    for (const step of steps) {
-      if (step.tool === 'unlock' && !String(step.options.password ?? '').trim()) {
-        return 'Unlock needs a password.'
-      }
-      if (step.tool === 'protect') {
-        const openPw = String(step.options.password ?? '')
-        const ownerPw = String(step.options.owner_password ?? '')
-        const hasOpen = Boolean(openPw.trim())
-        const hasOwner = Boolean(ownerPw.trim())
-        const hasRestrictions =
-          step.options.permissions_flag !== undefined &&
-          permissionsFlagRestricts(Number(step.options.permissions_flag))
-        if (!hasOpen && !hasOwner) {
-          return 'Protect needs a password.'
-        }
-        if (hasRestrictions && !hasOwner) {
-          return 'Protect needs a permissions password when restricting permissions.'
-        }
-        if (hasOpen && hasOwner && openPw === ownerPw) {
-          return 'Open password and permissions password must be different.'
-        }
-      }
-    }
-    return null
-  })()
-  const batchRunError = structuralError ?? passwordError
+  const validation = useMemo(
+    () => validateStepsDetailed(steps, { includePasswords: true }),
+    [steps],
+  )
+  const stepSummaryError = useMemo(
+    () => formatStepIssuesSummary(steps, validation.stepErrors),
+    [steps, validation.stepErrors],
+  )
+  const batchRunError = validation.workflowError ?? stepSummaryError
   const fileError = steps.length
     ? mergeFirst
       ? files.length < 2
@@ -1294,14 +1513,6 @@ export default function WorkflowsPage() {
     (overBudget
       ? `These files total ${formatBytes(totalSize)}, over the ${MAX_TOTAL_UPLOAD_MB} MB limit.`
       : null)
-
-  const defaultZipStem = useMemo(
-    () => sanitizeFileStem(name.trim() || 'workflow_batch', 'workflow_batch'),
-    [name],
-  )
-  const currentZipStem =
-    customZipStem && customZipStem.key === defaultZipStem ? customZipStem.value : defaultZipStem
-  const resolvedZipName = buildEditedFileName(currentZipStem, '.zip', defaultZipStem)
 
   const recipes = useMemo(
     () => [...BUILTIN_RECIPES, ...customRecipes],
@@ -1438,7 +1649,7 @@ export default function WorkflowsPage() {
     setShared(null)
     setBuilderNotice(null)
     setUploadNotice(null)
-    setChainNotice(null)
+    clearChainError()
     job.reset()
     if (window.location.hash) {
       window.history.replaceState(null, '', window.location.pathname)
@@ -1568,17 +1779,34 @@ export default function WorkflowsPage() {
           }
         }
         if (step.tool === 'ocr') {
-          if (key === 'ocr_mode' && value !== 'skip') {
-            // Scan cleanup preserves digital pages, so non-skip modes cannot combine with preprocess.
+          const currentMode = String(step.options.ocr_mode ?? 'skip') as OcrMode
+          const currentPreprocess = Boolean(step.options.preprocess ?? false)
+          if (key === 'ocr_mode') {
+            const next = transitionOcrMode(
+              { ocrMode: currentMode, preprocess: currentPreprocess },
+              String(value) as OcrMode,
+            )
             return {
               ...step,
-              options: { ...step.options, ocr_mode: value, preprocess: false },
+              options: {
+                ...step.options,
+                ocr_mode: next.ocrMode,
+                preprocess: next.preprocess,
+              },
             }
           }
-          if (key === 'preprocess' && value === true && step.options.ocr_mode && step.options.ocr_mode !== 'skip') {
+          if (key === 'preprocess') {
+            const next = transitionOcrPreprocess(
+              { ocrMode: currentMode, preprocess: currentPreprocess },
+              Boolean(value),
+            )
             return {
               ...step,
-              options: { ...step.options, preprocess: true, ocr_mode: 'skip' },
+              options: {
+                ...step.options,
+                ocr_mode: next.ocrMode,
+                preprocess: next.preprocess,
+              },
             }
           }
         }
@@ -1809,41 +2037,17 @@ export default function WorkflowsPage() {
       return
     }
     setUploadNotice(null)
-    setChainNotice(null)
-    setUnlockError(null)
+    clearChainError()
+    clearUnlockError()
     void job.submit({ files, steps })
   }
-
-  const handoffToUnlock = useCallback(
-    async (targetFile: File, busyKey = 'single') => {
-      if (targetFile.size > MAX_FILE_SIZE_BYTES) {
-        setUnlockError(
-          `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Unlock PDF and select it manually.`,
-        )
-        return
-      }
-      setUnlockBusy(busyKey)
-      setUnlockError(null)
-      try {
-        await stashFile('/unlock', targetFile)
-        router.push(buildUnlockHandoffHref('/workflows'))
-      } catch {
-        setUnlockError(
-          'Could not send this file to Unlock PDF — open Unlock PDF and upload it manually.',
-        )
-      } finally {
-        setUnlockBusy(null)
-      }
-    },
-    [router],
-  )
 
   const clearBatch = useCallback(() => {
     batchJob.reset()
     setUploadNotice(null)
-    setChainNotice(null)
-    setUnlockError(null)
-  }, [batchJob])
+    clearChainError()
+    clearUnlockError()
+  }, [batchJob, clearChainError, clearUnlockError])
 
   const requestClearBatch = useCallback(() => {
     if (!batchJob.hasUnprotectedResults) {
@@ -1875,66 +2079,33 @@ export default function WorkflowsPage() {
     guardAction,
   ])
 
-  const handleBatchChain = async (item: BatchItem, target: string) => {
-    const key = `${item.id}:${target}`
-    setBatchChainBusy(key)
-    setChainNotice(null)
-    try {
-      const handed = await handoffResultFile(
+  const handleBatchChain = useCallback(
+    (item: BatchItem, target: string) =>
+      chainResultFile({
         target,
-        item.resultBlob ?? null,
-        item.downloadName ?? item.file.name,
-        (href) => router.push(href),
-        'workflow.pdf',
-      )
-      if (!handed) {
-        setChainNotice({
-          tone: 'danger',
-          text: 'This result is too large for another tool (30 MB limit). Download it and open it there manually.',
-        })
-      }
-    } catch {
-      setChainNotice({
-        tone: 'danger',
-        text: 'Could not prepare this result for the next tool. Download it and open it there manually.',
-      })
-    } finally {
-      setBatchChainBusy(null)
-    }
-  }
+        blob: item.resultBlob ?? null,
+        fileName: item.downloadName ?? item.file.name,
+        busyKey: `${item.id}:${target}`,
+        fallbackName: 'workflow.pdf',
+      }),
+    [chainResultFile],
+  )
 
-  const chainTo = async (target: string) => {
-    setChainBusy(target)
-    setChainNotice(null)
-    try {
-      const handed = await handoffResultFile(
+  const chainTo = useCallback(
+    (target: string) =>
+      chainResultFile({
         target,
-        job.resultBlob,
-        job.fileName,
-        (href) => router.push(href),
-        'workflow.pdf',
-      )
-      if (!handed) {
-        setChainNotice({
-          tone: 'danger',
-          text: 'This result is too large for another tool (30 MB limit). Download it and open it there manually.',
-        })
-      }
-    } catch {
-      // IndexedDB quota/unavailable: surface instead of failing silently.
-      setChainNotice({
-        tone: 'danger',
-        text: 'Could not prepare this result for the next tool. Download it and open it there manually.',
-      })
-    } finally {
-      setChainBusy(null)
-    }
-  }
+        blob: job.resultBlob,
+        fileName: job.fileName,
+        fallbackName: 'workflow.pdf',
+      }),
+    [chainResultFile, job.fileName, job.resultBlob],
+  )
 
   const startOver = () => {
     setFiles([])
     setUploadNotice(null)
-    setChainNotice(null)
+    clearChainError()
     setPreviewOpen(false)
     job.reset()
     batchJob.reset()
@@ -1963,7 +2134,7 @@ export default function WorkflowsPage() {
     setShared(null)
     setBuilderNotice(null)
     setUploadNotice(null)
-    setChainNotice(null)
+    clearChainError()
     setPreviewOpen(false)
     job.reset()
     batchJob.reset()
@@ -2075,10 +2246,13 @@ export default function WorkflowsPage() {
           const isDragging = stepDragIndex === index
           const isDragTarget = stepDragOverIndex === index
           const isEditingInput = focusedStepInputId === step.id
+          const stepFieldErrors = validation.stepErrors[step.id] ?? EMPTY_FIELD_ERRORS
+          const hasStepError = Object.keys(stepFieldErrors).length > 0
           return (
             <div
               key={step.id}
               data-testid={`workflow-step-card-${index}`}
+              data-invalid={hasStepError ? 'true' : undefined}
               draggable={!isEditingInput}
               onDragStart={(event) => handleStepDragStart(index, step.id, event)}
               onDragOver={(event) => handleStepDragOver(index, event)}
@@ -2103,7 +2277,11 @@ export default function WorkflowsPage() {
                 }
               }}
               className={`rounded-lg border bg-background p-2 transition-colors ${
-                isDragTarget ? 'border-accent ring-2 ring-accent/25' : 'border-border'
+                isDragTarget
+                  ? 'border-accent ring-2 ring-accent/25'
+                  : hasStepError
+                    ? 'border-danger/60'
+                    : 'border-border'
               } ${isDragging ? 'opacity-60 cursor-grabbing' : isEditingInput ? '' : 'cursor-grab'}`}
             >
               <div className="flex items-center gap-1">
@@ -2117,6 +2295,9 @@ export default function WorkflowsPage() {
                 >
                   <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
                 </span>
+                {hasStepError && (
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-danger" aria-hidden="true" />
+                )}
                 <span
                   data-testid="workflow-step-tool"
                   className="min-w-0 flex-1 truncate text-[11px] font-semibold"
@@ -2153,6 +2334,7 @@ export default function WorkflowsPage() {
               <div className="mt-1.5">
                 <StepOptions
                   step={step}
+                  fieldErrors={stepFieldErrors}
                   onChange={(key, value) => updateOption(index, key, value)}
                   ocrLanguages={ocrLanguages}
                   maxOcrLanguages={maxOcrLanguages}
@@ -2228,8 +2410,6 @@ export default function WorkflowsPage() {
     </div>
   )
 
-  const batchNoticeCount = batchJob.items.filter((item) => Boolean(item.notice)).length
-
   const inputPanel = isBatchMode ? (
     <div
       ref={workspaceRef}
@@ -2242,7 +2422,7 @@ export default function WorkflowsPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[11px] font-semibold text-muted">Pipeline</span>
-            <Pipeline steps={steps} />
+            <Pipeline steps={steps} stepErrors={validation.stepErrors} />
           </div>
           <span className="font-mono text-[10px] text-muted">
             {batchJob.isRunning
@@ -2254,99 +2434,60 @@ export default function WorkflowsPage() {
         </div>
       </div>
 
-      <BatchToolbar
-        summary={batchJob.summary}
-        noticeCount={batchNoticeCount}
-        isRunning={batchJob.isRunning}
-        isZipping={batchJob.isZipping}
+      <BatchQueuePanel
+        batchJob={batchJob}
         canStart={!batchRunError}
         disabledReason={batchRunError}
-        zipStem={currentZipStem}
-        onZipStemChange={(value) => setCustomZipStem({ key: defaultZipStem, value })}
-        onStart={() => void batchJob.start()}
-        onCancel={batchJob.cancel}
-        onRetryFailed={() => void batchJob.retryFailed()}
-        onRerunAll={() => void batchJob.rerunAll()}
-        onDownloadAll={() => void batchJob.downloadAllZip(resolvedZipName)}
+        zipStem={zipStem}
+        onZipStemChange={setZipStem}
+        resolvedZipName={resolvedZipName}
         onClear={requestClearBatch}
-      />
-
-      {batchJob.zipError ? (
-        <AlertBanner onDismiss={batchJob.clearZipError}>{batchJob.zipError}</AlertBanner>
-      ) : null}
-      {unlockError ? (
-        <AlertBanner onDismiss={() => setUnlockError(null)}>{unlockError}</AlertBanner>
-      ) : null}
-
-      <LiveStatusRegion politeness="polite" visuallyHidden={!batchJob.addMessage}>
-        {batchJob.addMessage ? (
-          <p className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-[11px] text-warning">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{batchJob.addMessage}</span>
-          </p>
-        ) : null}
-      </LiveStatusRegion>
-
-      <div className="overflow-hidden rounded-xl border border-card-border bg-surface shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
-          <div className="flex items-center gap-2">
-            <p className="text-[13px] font-semibold">Batch queue</p>
-            <span className="font-mono text-[10px] text-muted tabular-nums">
-              {formatBytes(batchTotalSize)} total
+        onRemove={batchJob.removeFile}
+        route="/workflows"
+        busyChainKey={chainBusy}
+        busyUnlockItemId={busyUnlockItemId}
+        onChainItem={(batchItem, href) => void handleBatchChain(batchItem, href)}
+        onUnlockItem={(batchItem) =>
+          void handoffToUnlock(batchItem.file, `batch:${batchItem.id}`)
+        }
+        unlockError={unlockError}
+        onDismissUnlockError={clearUnlockError}
+        listClassName="flex max-h-[60vh] flex-col gap-2 overflow-y-auto p-3"
+        queueHeader={
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
+            <div className="flex items-center gap-2">
+              <p className="text-[13px] font-semibold">Batch queue</p>
+              <span className="font-mono text-[10px] text-muted tabular-nums">
+                {formatBytes(batchTotalSize)} total
+              </span>
+            </div>
+            <span className="font-mono text-[10px] text-muted">
+              Up to {MAX_FILE_SIZE_MB} MB per file · {MAX_BATCH_FILES} files max
             </span>
           </div>
-          <span className="font-mono text-[10px] text-muted">
-            Up to {MAX_FILE_SIZE_MB} MB per file · {MAX_BATCH_FILES} files max
-          </span>
-        </div>
-        <ul data-testid="batch-queue" className="flex max-h-[60vh] flex-col gap-2 overflow-y-auto p-3">
-          {batchJob.items.map((item) => {
-            const prefix = `${item.id}:`
-            const busyTarget =
-              batchChainBusy && batchChainBusy.startsWith(prefix)
-                ? batchChainBusy.slice(prefix.length)
-                : null
-            return (
-              <BatchItemRow
-                key={item.id}
-                item={item}
-                route="/workflows"
-                busyChainTarget={busyTarget}
-                isUnlocking={unlockBusy === `batch:${item.id}`}
-                retryDisabled={batchJob.isRunning}
-                unlockDisabled={batchJob.isRunning}
-                undownloadedDoneCount={batchJob.undownloadedDoneCount}
-                onDownload={(id) => batchJob.markDownloaded([id])}
-                onRetry={(id) => void batchJob.retryItem(id)}
-                onRemove={batchJob.removeFile}
-                onChain={(batchItem, href) => void handleBatchChain(batchItem, href)}
-                onUnlock={(batchItem) =>
-                  void handoffToUnlock(batchItem.file, `batch:${batchItem.id}`)
-                }
-              />
-            )
-          })}
-        </ul>
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-background/50 px-3.5 py-2.5">
-          <FilePickerButton
-            accept="application/pdf,.pdf"
-            multiple
-            disabled={batchJob.isRunning}
-            onFilesSelected={(incoming) => batchJob.addFiles(incoming)}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold transition-colors ${
-              batchJob.isRunning
-                ? 'cursor-not-allowed opacity-50'
-                : 'cursor-pointer hover:bg-surface-2'
-            }`}
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Add more PDFs</span>
-          </FilePickerButton>
-          <span className="text-[10px] text-muted">
-            One request per file. Concurrency: {batchConcurrency}.
-          </span>
-        </div>
-      </div>
+        }
+        queueFooter={
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-background/50 px-3.5 py-2.5">
+            <FilePickerButton
+              accept="application/pdf,.pdf"
+              multiple
+              disabled={batchJob.isRunning}
+              onFilesSelected={(incoming) => batchJob.addFiles(incoming)}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-[11px] font-semibold transition-colors ${
+                batchJob.isRunning
+                  ? 'cursor-not-allowed opacity-50'
+                  : 'cursor-pointer hover:bg-surface-2'
+              }`}
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add more PDFs</span>
+            </FilePickerButton>
+            <span className="text-[10px] text-muted">
+              One request per file. Concurrency: {batchConcurrency}.
+            </span>
+          </div>
+        }
+      />
 
       <NoticeCallout notice={chainNotice} />
     </div>
@@ -2508,13 +2649,23 @@ export default function WorkflowsPage() {
           </span>
         </div>
         <div className="mt-2">
-          <Pipeline steps={steps} />
+          <Pipeline steps={steps} stepErrors={validation.stepErrors} />
         </div>
         <div className="mt-3 flex flex-col gap-2">
           <LiveStatusRegion politeness="polite" visuallyHidden={!runError}>
             {runError && (
-              <p className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-subtle px-3 py-2 text-[11px] text-warning">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <p
+                className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-[11px] ${
+                  batchRunError
+                    ? 'border-danger/40 bg-danger-subtle text-danger'
+                    : 'border-warning/40 bg-warning-subtle text-warning'
+                }`}
+              >
+                {batchRunError ? (
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
                 <span>{runError}</span>
               </p>
             )}
@@ -2562,7 +2713,7 @@ export default function WorkflowsPage() {
         </div>
       )}
       {job.isError && unlockError && (
-        <AlertBanner onDismiss={() => setUnlockError(null)}>{unlockError}</AlertBanner>
+        <AlertBanner onDismiss={clearUnlockError}>{unlockError}</AlertBanner>
       )}
     </div>
   )

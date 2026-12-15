@@ -10,20 +10,7 @@ from __future__ import annotations
 import math
 
 from app.errors import InvalidRequest
-
-WATERMARK_POSITIONS = frozenset(
-    {
-        "top-left",
-        "top-center",
-        "top-right",
-        "middle-left",
-        "center",
-        "middle-right",
-        "bottom-left",
-        "bottom-center",
-        "bottom-right",
-    }
-)
+from app.tasks.watermark_spec import WATERMARK_POSITIONS as WATERMARK_POSITIONS
 
 WATERMARK_LAYERS = frozenset({"over", "below"})
 

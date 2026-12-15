@@ -64,6 +64,7 @@ from app.tasks.pdf.ocr_languages import (
     validate_ocr_language,
     validate_ocr_mode,
     validate_ocr_output_format,
+    validate_ocr_preprocess_mode,
 )
 from app.tasks.pdf.redact.pii import parse_hex_color
 from app.tasks.pdf.redact.spec import parse_categories, parse_redactions
@@ -72,6 +73,7 @@ from app.tasks.pdf.workflow_spec import (
     validate_files_for_steps as validate_workflow_files,
     validate_steps as validate_workflow_steps,
 )
+from app.tasks.watermark_spec import WATERMARK_POSITIONS
 from app.uploads import save_multi_upload, save_upload_file, save_uploaded_image
 from app.validation import (
     validate_choice,
@@ -951,19 +953,6 @@ def organize_pdf(
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
-WATERMARK_POSITIONS = {
-    "top-left",
-    "top-center",
-    "top-right",
-    "middle-left",
-    "center",
-    "middle-right",
-    "bottom-left",
-    "bottom-center",
-    "bottom-right",
-}
-
-
 @router.post("/watermark")
 def watermark_pdf(
     file: UploadFile = File(...),
@@ -1246,6 +1235,7 @@ def ocr_pdf(
     resolved_auto_rotate = parse_bool(auto_rotate, "auto_rotate", False)
     resolved_output_format = validate_ocr_output_format(output_format)
     preprocess_scans = parse_bool(preprocess, "preprocess", False)
+    validate_ocr_preprocess_mode(preprocess_scans, resolved_ocr_mode)
     validate_pdf_upload(file)
 
     ocr_kwargs: dict[str, object] = {}

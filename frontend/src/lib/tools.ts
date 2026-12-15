@@ -464,7 +464,7 @@ export const IMAGE_TOOLS: Tool[] = [
     href: '/convert-image',
     suite: 'image',
     tone: 'convert',
-    keywords: ['png', 'jpg', 'jpeg', 'webp', 'heic', 'heif', 'avif', 'iphone', 'bmp', 'tiff', 'svg', 'format', 'photo'],
+    keywords: ['png', 'jpg', 'jpeg', 'webp', 'heic', 'heif', 'avif', 'iphone', 'bmp', 'tiff', 'gif', 'ico', 'svg', 'format', 'photo'],
     icon: RefreshCw,
     accepts: ['image'],
     acceptedMimeTypes: CONVERT_IMAGE_MIMES,

@@ -6,6 +6,7 @@
  */
 
 import { TARGET_KB_MAX, TARGET_KB_MIN } from '@/lib/limits'
+import { parsePageSpec } from '@/lib/pageRanges'
 
 export type WorkflowTool =
   | 'merge'
@@ -209,232 +210,371 @@ export function makeStep(tool: WorkflowTool): WorkflowStep {
   return { id: makeId(), tool, options: defaultOptions(tool) }
 }
 
-export function validateSteps(steps: WorkflowStep[]): string | null {
-  if (steps.length === 0) return 'Add at least one workflow step.'
-  if (steps.length > MAX_WORKFLOW_STEPS) {
-    return `A workflow may contain at most ${MAX_WORKFLOW_STEPS} steps.`
+export type StepFieldErrors = Record<string, string>
+
+export interface WorkflowValidationResult {
+  workflowError: string | null
+  stepErrors: Record<string, StepFieldErrors>
+  firstError: string | null
+}
+
+export interface ValidateStepsOptions {
+  /** Include runtime-only password checks (unlock/protect). Defaults to false so saved/shared recipes remain valid without secrets. */
+  includePasswords?: boolean
+}
+
+function validateStepFields(
+  step: WorkflowStep,
+  includePasswords: boolean,
+): StepFieldErrors {
+  const errors: StepFieldErrors = {}
+
+  if (!TOOLS.has(step.tool)) {
+    errors._step = 'A workflow contains an unknown step.'
+    return errors
   }
-  const mergeIndex = steps.findIndex((step) => step.tool === 'merge')
-  if (mergeIndex > 0) return 'Merge can only be the first workflow step.'
-  const protectIndex = steps.findIndex((step) => step.tool === 'protect')
-  if (protectIndex !== -1 && protectIndex !== steps.length - 1) {
-    return 'Protect PDF must be the final workflow step.'
+
+  if (step.tool === 'split_range') {
+    const pages = String(step.options.pages ?? '').trim()
+    if (!pages) {
+      errors.pages = 'Extract Pages needs a page range (e.g. 1-3, 5).'
+    } else if (pages.length > 200) {
+      errors.pages = 'Extract Pages range must be 200 characters or fewer.'
+    } else {
+      const parsed = parsePageSpec(pages, null, { allowOpenStart: false })
+      if (!parsed.valid && parsed.error) {
+        errors.pages = parsed.error
+      }
+    }
   }
-  for (const step of steps) {
-    if (!TOOLS.has(step.tool)) return 'A workflow contains an unknown step.'
-    if (step.tool === 'split_range' && !String(step.options.pages ?? '').trim()) {
-      return 'Extract Pages needs a page range (e.g. 1-3, 5).'
-    }
-    if (step.tool === 'organize' && !String(step.options.page_order ?? '').trim()) {
-      return 'Organize Pages needs a page order (e.g. 2, 1, 3-).'
-    }
-    if (step.tool === 'watermark') {
-      if (!String(step.options.text ?? '').trim()) {
-        return 'Watermark needs some text.'
-      }
-      if (step.options.color !== undefined) {
-        const color = String(step.options.color).trim().toLowerCase()
-        if (!color || !WATERMARK_COLORS.has(color)) {
-          return 'Watermark color must be red, green, blue, gray, or black.'
-        }
-      }
-      if (step.options.opacity !== undefined) {
-        const raw = String(step.options.opacity).trim()
-        const opacity = Number(step.options.opacity)
-        if (!raw || !Number.isFinite(opacity) || opacity < 0 || opacity > 1) {
-          return 'Watermark opacity must be between 0% and 100%.'
-        }
-      }
-      if (step.options.rotation !== undefined) {
-        const raw = String(step.options.rotation).trim()
-        const rotation = Number(step.options.rotation)
-        if (
-          !raw ||
-          !Number.isInteger(rotation) ||
-          rotation < WATERMARK_ROTATION_MIN ||
-          rotation > WATERMARK_ROTATION_MAX
-        ) {
-          return `Watermark rotation must be a whole number between ${WATERMARK_ROTATION_MIN} and ${WATERMARK_ROTATION_MAX}.`
-        }
-      }
-      if (step.options.font_size !== undefined) {
-        const raw = String(step.options.font_size).trim()
-        const fontSize = Number(step.options.font_size)
-        if (
-          !raw ||
-          !Number.isInteger(fontSize) ||
-          fontSize < WATERMARK_FONT_SIZE_MIN ||
-          fontSize > WATERMARK_FONT_SIZE_MAX
-        ) {
-          return `Watermark font size must be a whole number between ${WATERMARK_FONT_SIZE_MIN} and ${WATERMARK_FONT_SIZE_MAX}.`
-        }
-      }
-      if (step.options.position !== undefined) {
-        const position = String(step.options.position).trim()
-        if (!WATERMARK_POSITIONS.has(position)) {
-          return 'Watermark position is invalid.'
-        }
-      }
-      if (step.options.tile !== undefined && typeof step.options.tile !== 'boolean') {
-        return 'Watermark tile must be true or false.'
-      }
-      if (step.options.layer !== undefined) {
-        const layer = String(step.options.layer).trim().toLowerCase()
-        if (!WATERMARK_LAYERS.has(layer)) {
-          return "Watermark layer must be 'over' or 'below'."
-        }
+
+  if (step.tool === 'organize') {
+    const pageOrder = String(step.options.page_order ?? '').trim()
+    if (!pageOrder) {
+      errors.page_order = 'Organize Pages needs a page order (e.g. 2, 1, 3-).'
+    } else if (pageOrder.length > 500) {
+      errors.page_order = 'Organize Pages page order must be 500 characters or fewer.'
+    } else {
+      const parsed = parsePageSpec(pageOrder, null, { allowOpenStart: false })
+      if (!parsed.valid && parsed.error) {
+        errors.page_order = parsed.error
       }
     }
-    if (step.tool === 'page_numbers') {
-      if (step.options.position !== undefined) {
-        const position = String(step.options.position).trim()
-        if (!PAGE_NUMBER_POSITIONS.has(position)) {
-          return 'Page Numbers position is invalid.'
-        }
+  }
+
+  if (step.tool === 'watermark') {
+    if (!String(step.options.text ?? '').trim()) {
+      errors.text = 'Watermark needs some text.'
+    }
+    if (step.options.color !== undefined) {
+      const color = String(step.options.color).trim().toLowerCase()
+      if (!color || !WATERMARK_COLORS.has(color)) {
+        errors.color = 'Watermark color must be red, green, blue, gray, or black.'
       }
-      if (step.options.page_mode !== undefined) {
-        const mode = String(step.options.page_mode).trim().toLowerCase()
-        if (!PAGE_NUMBER_MODES.has(mode)) {
-          return "Page Numbers page mode must be 'single' or 'facing'."
-        }
+    }
+    if (step.options.opacity !== undefined) {
+      const raw = String(step.options.opacity).trim()
+      const opacity = Number(step.options.opacity)
+      if (!raw || !Number.isFinite(opacity) || opacity < 0 || opacity > 1) {
+        errors.opacity = 'Watermark opacity must be between 0% and 100%.'
       }
-      if (step.options.pages !== undefined) {
-        const pages = String(step.options.pages).trim()
-        if (!pages || pages.length > 200) {
-          return 'Page Numbers pages must be 1 to 200 characters.'
-        }
+    }
+    if (step.options.rotation !== undefined) {
+      const raw = String(step.options.rotation).trim()
+      const rotation = Number(step.options.rotation)
+      if (
+        !raw ||
+        !Number.isInteger(rotation) ||
+        rotation < WATERMARK_ROTATION_MIN ||
+        rotation > WATERMARK_ROTATION_MAX
+      ) {
+        errors.rotation = `Watermark rotation must be a whole number between ${WATERMARK_ROTATION_MIN} and ${WATERMARK_ROTATION_MAX}.`
       }
-      if (step.options.skip_first !== undefined) {
-        const raw = String(step.options.skip_first).trim()
-        const skipFirst = Number(step.options.skip_first)
-        if (
-          !raw ||
-          !Number.isInteger(skipFirst) ||
-          skipFirst < 0 ||
-          skipFirst > PAGE_NUMBER_SKIP_FIRST_MAX
-        ) {
-          return `Page Numbers skip first must be a whole number between 0 and ${PAGE_NUMBER_SKIP_FIRST_MAX}.`
-        }
+    }
+    if (step.options.font_size !== undefined) {
+      const raw = String(step.options.font_size).trim()
+      const fontSize = Number(step.options.font_size)
+      if (
+        !raw ||
+        !Number.isInteger(fontSize) ||
+        fontSize < WATERMARK_FONT_SIZE_MIN ||
+        fontSize > WATERMARK_FONT_SIZE_MAX
+      ) {
+        errors.font_size = `Watermark font size must be a whole number between ${WATERMARK_FONT_SIZE_MIN} and ${WATERMARK_FONT_SIZE_MAX}.`
       }
-      if (step.options.start_number !== undefined) {
-        const raw = String(step.options.start_number).trim()
-        const startNumber = Number(step.options.start_number)
-        if (
-          !raw ||
-          !Number.isInteger(startNumber) ||
-          startNumber < PAGE_NUMBER_START_MIN ||
-          startNumber > PAGE_NUMBER_START_MAX
-        ) {
-          return `Page Numbers start number must be between ${PAGE_NUMBER_START_MIN} and ${PAGE_NUMBER_START_MAX}.`
-        }
-      }
-      if (step.options.format_template !== undefined) {
-        const template = String(step.options.format_template)
-        if (!template.trim() || template.length > PAGE_NUMBER_FORMAT_MAX_LENGTH) {
-          return `Page Numbers format template must be 1 to ${PAGE_NUMBER_FORMAT_MAX_LENGTH} characters.`
-        }
-      }
-      if (step.options.font_name !== undefined) {
-        const fontName = String(step.options.font_name).trim()
-        if (!PAGE_NUMBER_FONTS.has(fontName)) {
-          return 'Page Numbers font is invalid.'
-        }
-      }
-      if (step.options.font_size !== undefined) {
-        const raw = String(step.options.font_size).trim()
-        const fontSize = Number(step.options.font_size)
-        if (
-          !raw ||
-          !Number.isInteger(fontSize) ||
-          fontSize < PAGE_NUMBER_FONT_SIZE_MIN ||
-          fontSize > PAGE_NUMBER_FONT_SIZE_MAX
-        ) {
-          return `Page Numbers font size must be between ${PAGE_NUMBER_FONT_SIZE_MIN} and ${PAGE_NUMBER_FONT_SIZE_MAX}.`
-        }
-      }
-      if (step.options.color !== undefined) {
-        const color = String(step.options.color).trim().toLowerCase()
-        if (!PAGE_NUMBER_COLORS.has(color)) {
-          return 'Page Numbers color is invalid.'
-        }
-      }
-      if (step.options.margin !== undefined) {
-        const raw = String(step.options.margin).trim()
-        const margin = Number(step.options.margin)
-        if (
-          !raw ||
-          !Number.isFinite(margin) ||
-          margin < PAGE_NUMBER_MARGIN_MIN ||
-          margin > PAGE_NUMBER_MARGIN_MAX
-        ) {
-          return `Page Numbers margin must be between ${PAGE_NUMBER_MARGIN_MIN} and ${PAGE_NUMBER_MARGIN_MAX} points.`
+    }
+    if (step.options.pages !== undefined) {
+      const pages = String(step.options.pages).trim()
+      if (!pages || pages.length > 200) {
+        errors.pages = 'Watermark pages must be 1 to 200 characters.'
+      } else {
+        const parsed = parsePageSpec(pages, null, { allowOpenStart: true })
+        if (!parsed.valid && parsed.error) {
+          errors.pages = parsed.error
         }
       }
     }
-    if (step.tool === 'ocr') {
-      const ocrMode =
-        step.options.ocr_mode !== undefined ? String(step.options.ocr_mode).trim().toLowerCase() : 'skip'
-      if (!OCR_MODES.has(ocrMode)) {
-        return "OCR mode must be 'skip', 'force', or 'redo'."
+    if (step.options.position !== undefined) {
+      const position = String(step.options.position).trim()
+      if (!WATERMARK_POSITIONS.has(position)) {
+        errors.position = 'Watermark position is invalid.'
       }
-      if (step.options.preprocess !== undefined && typeof step.options.preprocess !== 'boolean') {
-        return 'OCR preprocess must be true or false.'
+    }
+    if (step.options.tile !== undefined && typeof step.options.tile !== 'boolean') {
+      errors.tile = 'Watermark tile must be true or false.'
+    }
+    if (step.options.layer !== undefined) {
+      const layer = String(step.options.layer).trim().toLowerCase()
+      if (!WATERMARK_LAYERS.has(layer)) {
+        errors.layer = "Watermark layer must be 'over' or 'below'."
       }
-      if (step.options.preprocess === true && ocrMode !== 'skip') {
-        return 'OCR scan cleanup (preprocess) only supports Skip text mode. Disable scan cleanup or change OCR mode to Skip text.'
+    }
+  }
+
+  if (step.tool === 'page_numbers') {
+    if (step.options.position !== undefined) {
+      const position = String(step.options.position).trim()
+      if (!PAGE_NUMBER_POSITIONS.has(position)) {
+        errors.position = 'Page Numbers position is invalid.'
       }
-      if (step.options.auto_rotate !== undefined && typeof step.options.auto_rotate !== 'boolean') {
-        return 'OCR auto_rotate must be true or false.'
+    }
+    if (step.options.page_mode !== undefined) {
+      const mode = String(step.options.page_mode).trim().toLowerCase()
+      if (!PAGE_NUMBER_MODES.has(mode)) {
+        errors.page_mode = "Page Numbers page mode must be 'single' or 'facing'."
       }
-      if (step.options.mode !== undefined) {
-        const cleanupMode = String(step.options.mode).trim().toLowerCase()
-        if (!OCR_CLEANUP_MODES.has(cleanupMode)) {
-          return 'OCR cleanup mode must be ocr_clean, bw_print, or color_clean.'
-        }
-      }
-      for (const boolKey of ['deskew', 'remove_shadows', 'only_scanned_pages'] as const) {
-        if (step.options[boolKey] !== undefined && typeof step.options[boolKey] !== 'boolean') {
-          return `OCR ${boolKey} must be true or false.`
-        }
-      }
-      if (step.options.dpi !== undefined) {
-        const raw = String(step.options.dpi).trim()
-        const dpi = Number(step.options.dpi)
-        if (
-          !raw ||
-          typeof step.options.dpi === 'boolean' ||
-          !Number.isInteger(dpi) ||
-          dpi < OCR_ENHANCE_DPI_MIN ||
-          dpi > OCR_ENHANCE_DPI_MAX
-        ) {
-          return `OCR cleanup DPI must be a whole number between ${OCR_ENHANCE_DPI_MIN} and ${OCR_ENHANCE_DPI_MAX}.`
+    }
+    if (step.options.pages !== undefined) {
+      const pages = String(step.options.pages).trim()
+      if (!pages || pages.length > 200) {
+        errors.pages = 'Page Numbers pages must be 1 to 200 characters.'
+      } else {
+        const parsed = parsePageSpec(pages, null, { allowOpenStart: true })
+        if (!parsed.valid && parsed.error) {
+          errors.pages = parsed.error
         }
       }
     }
-    if (step.tool === 'flatten') {
-      const flattenForms = step.options.flatten_forms ?? true
-      const flattenAnnotations = step.options.flatten_annotations ?? true
-      if (typeof flattenForms !== 'boolean' || typeof flattenAnnotations !== 'boolean') {
-        return 'Flatten options must be true or false.'
-      }
-      if (!flattenForms && !flattenAnnotations) {
-        return 'Flatten needs Form fields or Annotations enabled.'
+    if (step.options.skip_first !== undefined) {
+      const raw = String(step.options.skip_first).trim()
+      const skipFirst = Number(step.options.skip_first)
+      if (
+        !raw ||
+        !Number.isInteger(skipFirst) ||
+        skipFirst < 0 ||
+        skipFirst > PAGE_NUMBER_SKIP_FIRST_MAX
+      ) {
+        errors.skip_first = `Page Numbers skip first must be a whole number between 0 and ${PAGE_NUMBER_SKIP_FIRST_MAX}.`
       }
     }
-    if (step.tool === 'protect' && step.options.permissions_flag !== undefined) {
+    if (step.options.start_number !== undefined) {
+      const raw = String(step.options.start_number).trim()
+      const startNumber = Number(step.options.start_number)
+      if (
+        !raw ||
+        !Number.isInteger(startNumber) ||
+        startNumber < PAGE_NUMBER_START_MIN ||
+        startNumber > PAGE_NUMBER_START_MAX
+      ) {
+        errors.start_number = `Page Numbers start number must be between ${PAGE_NUMBER_START_MIN} and ${PAGE_NUMBER_START_MAX}.`
+      }
+    }
+    if (step.options.format_template !== undefined) {
+      const template = String(step.options.format_template)
+      if (!template.trim() || template.length > PAGE_NUMBER_FORMAT_MAX_LENGTH) {
+        errors.format_template = `Page Numbers format template must be 1 to ${PAGE_NUMBER_FORMAT_MAX_LENGTH} characters.`
+      }
+    }
+    if (step.options.font_name !== undefined) {
+      const fontName = String(step.options.font_name).trim()
+      if (!PAGE_NUMBER_FONTS.has(fontName)) {
+        errors.font_name = 'Page Numbers font is invalid.'
+      }
+    }
+    if (step.options.font_size !== undefined) {
+      const raw = String(step.options.font_size).trim()
+      const fontSize = Number(step.options.font_size)
+      if (
+        !raw ||
+        !Number.isInteger(fontSize) ||
+        fontSize < PAGE_NUMBER_FONT_SIZE_MIN ||
+        fontSize > PAGE_NUMBER_FONT_SIZE_MAX
+      ) {
+        errors.font_size = `Page Numbers font size must be between ${PAGE_NUMBER_FONT_SIZE_MIN} and ${PAGE_NUMBER_FONT_SIZE_MAX}.`
+      }
+    }
+    if (step.options.color !== undefined) {
+      const color = String(step.options.color).trim().toLowerCase()
+      if (!PAGE_NUMBER_COLORS.has(color)) {
+        errors.color = 'Page Numbers color is invalid.'
+      }
+    }
+    if (step.options.margin !== undefined) {
+      const raw = String(step.options.margin).trim()
+      const margin = Number(step.options.margin)
+      if (
+        !raw ||
+        !Number.isFinite(margin) ||
+        margin < PAGE_NUMBER_MARGIN_MIN ||
+        margin > PAGE_NUMBER_MARGIN_MAX
+      ) {
+        errors.margin = `Page Numbers margin must be between ${PAGE_NUMBER_MARGIN_MIN} and ${PAGE_NUMBER_MARGIN_MAX} points.`
+      }
+    }
+  }
+
+  if (step.tool === 'ocr') {
+    const ocrMode =
+      step.options.ocr_mode !== undefined ? String(step.options.ocr_mode).trim().toLowerCase() : 'skip'
+    if (!OCR_MODES.has(ocrMode)) {
+      errors.ocr_mode = "OCR mode must be 'skip', 'force', or 'redo'."
+    }
+    if (step.options.preprocess !== undefined && typeof step.options.preprocess !== 'boolean') {
+      errors.preprocess = 'OCR preprocess must be true or false.'
+    } else if (step.options.preprocess === true && ocrMode !== 'skip') {
+      errors.preprocess =
+        'OCR scan cleanup (preprocess) only supports Skip text mode. Disable scan cleanup or change OCR mode to Skip text.'
+    }
+    if (step.options.auto_rotate !== undefined && typeof step.options.auto_rotate !== 'boolean') {
+      errors.auto_rotate = 'OCR auto_rotate must be true or false.'
+    }
+    if (step.options.mode !== undefined) {
+      const cleanupMode = String(step.options.mode).trim().toLowerCase()
+      if (!OCR_CLEANUP_MODES.has(cleanupMode)) {
+        errors.mode = 'OCR cleanup mode must be ocr_clean, bw_print, or color_clean.'
+      }
+    }
+    for (const boolKey of ['deskew', 'remove_shadows', 'only_scanned_pages'] as const) {
+      if (step.options[boolKey] !== undefined && typeof step.options[boolKey] !== 'boolean') {
+        errors[boolKey] = `OCR ${boolKey} must be true or false.`
+      }
+    }
+    if (step.options.dpi !== undefined) {
+      const raw = String(step.options.dpi).trim()
+      const dpi = Number(step.options.dpi)
+      if (
+        !raw ||
+        typeof step.options.dpi === 'boolean' ||
+        !Number.isInteger(dpi) ||
+        dpi < OCR_ENHANCE_DPI_MIN ||
+        dpi > OCR_ENHANCE_DPI_MAX
+      ) {
+        errors.dpi = `OCR cleanup DPI must be a whole number between ${OCR_ENHANCE_DPI_MIN} and ${OCR_ENHANCE_DPI_MAX}.`
+      }
+    }
+  }
+
+
+  if (step.tool === 'flatten') {
+    const flattenForms = step.options.flatten_forms ?? true
+    const flattenAnnotations = step.options.flatten_annotations ?? true
+    if (typeof flattenForms !== 'boolean') {
+      errors.flatten_forms = 'Flatten flatten_forms must be true or false.'
+    }
+    if (typeof flattenAnnotations !== 'boolean') {
+      errors.flatten_annotations = 'Flatten flatten_annotations must be true or false.'
+    }
+    if (flattenForms === false && flattenAnnotations === false) {
+      errors.flatten_forms = 'Flatten needs Form fields or Annotations enabled.'
+    }
+  }
+
+  if (step.tool === 'protect') {
+    if (step.options.permissions_flag !== undefined) {
       const flag = Number(step.options.permissions_flag)
       if (typeof step.options.permissions_flag === 'boolean' || !isValidPermissionsFlag(flag)) {
-        return 'Protect permissions flag is invalid.'
+        errors.permissions_flag = 'Protect permissions flag is invalid.'
       }
     }
-    if (step.tool === 'compress' && step.options.target_kb !== undefined) {
-      const target = Number(step.options.target_kb)
-      if (!Number.isInteger(target) || target < TARGET_KB_MIN || target > TARGET_KB_MAX) {
-        return `Target size must be between ${TARGET_KB_MIN} and ${TARGET_KB_MAX} KB.`
+    if (includePasswords) {
+      const openPw = String(step.options.password ?? '')
+      const ownerPw = String(step.options.owner_password ?? '')
+      const hasOpen = Boolean(openPw.trim())
+      const hasOwner = Boolean(ownerPw.trim())
+      const hasRestrictions =
+        step.options.permissions_flag !== undefined &&
+        !errors.permissions_flag &&
+        permissionsFlagRestricts(Number(step.options.permissions_flag))
+
+      if (!hasOpen && !hasOwner) {
+        errors.password = 'Protect needs a password.'
+      }
+      if (hasRestrictions && !hasOwner) {
+        errors.owner_password = 'Protect needs a permissions password when restricting permissions.'
+      } else if (hasOpen && hasOwner && openPw === ownerPw) {
+        errors.owner_password = 'Open password and permissions password must be different.'
       }
     }
   }
-  return null
+
+  if (step.tool === 'unlock' && includePasswords) {
+    if (!String(step.options.password ?? '').trim()) {
+      errors.password = 'Unlock needs a password.'
+    }
+  }
+
+  if (step.tool === 'compress' && step.options.target_kb !== undefined) {
+    const raw = String(step.options.target_kb).trim()
+    const target = Number(step.options.target_kb)
+    if (
+      !raw ||
+      typeof step.options.target_kb === 'boolean' ||
+      !Number.isInteger(target) ||
+      target < TARGET_KB_MIN ||
+      target > TARGET_KB_MAX
+    ) {
+      errors.target_kb = `Target size must be between ${TARGET_KB_MIN} and ${TARGET_KB_MAX} KB.`
+    }
+  }
+
+  return errors
+}
+
+export function validateStepsDetailed(
+  steps: WorkflowStep[],
+  options?: ValidateStepsOptions,
+): WorkflowValidationResult {
+  const includePasswords = options?.includePasswords ?? false
+  const stepErrors: Record<string, StepFieldErrors> = {}
+  let workflowError: string | null = null
+
+  if (steps.length === 0) {
+    workflowError = 'Add at least one workflow step.'
+  } else if (steps.length > MAX_WORKFLOW_STEPS) {
+    workflowError = `A workflow may contain at most ${MAX_WORKFLOW_STEPS} steps.`
+  } else {
+    const mergeIndex = steps.findIndex((step) => step.tool === 'merge')
+    if (mergeIndex > 0) {
+      workflowError = 'Merge can only be the first workflow step.'
+    } else {
+      const protectIndex = steps.findIndex((step) => step.tool === 'protect')
+      if (protectIndex !== -1 && protectIndex !== steps.length - 1) {
+        workflowError = 'Protect PDF must be the final workflow step.'
+      }
+    }
+  }
+
+  let firstStepError: string | null = null
+  for (const step of steps) {
+    const fieldErrors = validateStepFields(step, includePasswords)
+    const keys = Object.keys(fieldErrors)
+    if (keys.length > 0) {
+      stepErrors[step.id] = fieldErrors
+      if (firstStepError === null) {
+        firstStepError = fieldErrors[keys[0]]
+      }
+    }
+  }
+
+  return {
+    workflowError,
+    stepErrors,
+    firstError: workflowError ?? firstStepError,
+  }
+}
+
+export function validateSteps(steps: WorkflowStep[]): string | null {
+  return validateStepsDetailed(steps).firstError
 }
 
 /** Deep clone, optionally assigning fresh step IDs for a new recipe. */

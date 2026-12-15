@@ -1284,6 +1284,8 @@ class SelectiveGzipMiddleware:
                 assert compressor is not None
                 if not body and more_body:
                     return
+                # Sequential awaits inside send(): at most one AnyIO thread is ever
+                # occupied per stream, and send() returning provides backpressure.
                 out = await anyio.to_thread.run_sync(
                     _compress_gzip_chunk, compressor, body, not more_body
                 )

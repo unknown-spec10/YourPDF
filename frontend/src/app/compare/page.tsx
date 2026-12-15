@@ -46,7 +46,7 @@ import {
   type PairStatus,
 } from '@/lib/compareExport'
 import { outputFileName } from '@/lib/filenames'
-import { clearHandoff, takeFile } from '@/lib/handoff'
+import { clearHandoff, takeFiles } from '@/lib/handoff'
 import { MAX_SOURCE_PAGES, MAX_TOTAL_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_MB } from '@/lib/limits'
 import { formatBytes } from '@/lib/format'
 import {
@@ -889,15 +889,17 @@ export default function ComparePage() {
     }
   }, [desktopQuery])
 
-  // A file dropped on the Compare card is stashed before navigation; put it in the
-  // Original slot. The user still has to choose the Modified file.
+  // Files dropped on the Compare card are stashed before navigation; put the first
+  // in the Original slot and the second (when provided) in the Modified slot.
   useEffect(() => {
     let cancelled = false
-    void takeFile('/compare').then((handed) => {
-      if (!cancelled && handed) {
-        setFileA(handed)
-        resetComparison()
+    void takeFiles('/compare').then((handed) => {
+      if (cancelled || handed.length === 0) return
+      setFileA(handed[0])
+      if (handed[1]) {
+        setFileB(handed[1])
       }
+      resetComparison()
     })
     return () => {
       cancelled = true

@@ -100,6 +100,14 @@ function ToolsCatalogContent({
     [useFlatGrid, displayedTools],
   )
 
+  const relatedOfficePdfExports = useMemo(
+    () =>
+      !isSearching && activeCategory === 'office'
+        ? PDF_TOOLS.filter((tool) => tool.href === '/pdf-to-xlsx' || tool.href === '/pdf-to-pptx')
+        : [],
+    [isSearching, activeCategory],
+  )
+
   const handleClearSearch = () => {
     setQuery('')
     onClearQuery?.()
@@ -294,6 +302,24 @@ function ToolsCatalogContent({
                     </div>
                   </section>
                 ))}
+                {relatedOfficePdfExports.length > 0 && (
+                  <section
+                    aria-labelledby="tools-section-related-pdf-exports"
+                    className="border-t border-border/60 pt-6"
+                  >
+                    <div className="mb-3 flex items-baseline gap-2">
+                      <h2
+                        id="tools-section-related-pdf-exports"
+                        className="text-[14px] font-semibold tracking-tight text-muted"
+                      >
+                        Related PDF exports
+                      </h2>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                      {relatedOfficePdfExports.map((tool) => renderToolCard(tool))}
+                    </div>
+                  </section>
+                )}
               </div>
             )}
           </div>

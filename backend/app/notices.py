@@ -43,6 +43,10 @@ CLEANUP_SKIPPED = "CLEANUP_SKIPPED"
 IMAGES_TRUNCATED = "IMAGES_TRUNCATED"
 IMAGES_SIZE_TRUNCATED = "IMAGES_SIZE_TRUNCATED"
 
+# Spreadsheet conversion -------------------------------------------------------------------
+NO_TABLES_FOUND = "NO_TABLES_FOUND"
+SCANNED_NO_TABLES = "SCANNED_NO_TABLES"
+
 _MESSAGES: dict[str, str] = {
     ALREADY_OPTIMIZED: "This PDF is already optimized; original file returned.",
     IMAGE_ALREADY_OPTIMIZED: "This image is already optimized at this level; the original file was returned.",
@@ -60,6 +64,13 @@ _MESSAGES: dict[str, str] = {
     IMAGES_SIZE_TRUNCATED: (
         f"Extraction stopped at the {MAX_EXTRACTED_BYTES // (1024 * 1024)} MB "
         "embedded-image size limit; only the first images were extracted."
+    ),
+    NO_TABLES_FOUND: (
+        "No structured tables were detected in this PDF; text lines were exported instead."
+    ),
+    SCANNED_NO_TABLES: (
+        "This PDF appears to be scanned and contains no selectable tables. "
+        "Run OCR PDF first, then convert to Excel."
     ),
 }
 

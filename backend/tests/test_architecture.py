@@ -136,6 +136,7 @@ def test_media_types_cover_every_output_extension():
         ".zip",
         ".docx",
         ".pptx",
+        ".xlsx",
     }
     assert expected <= set(MEDIA_TYPES)
 

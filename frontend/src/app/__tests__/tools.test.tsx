@@ -100,7 +100,7 @@ describe('ToolsPage', () => {
     expect(within(resizeCard).getByText('Image')).toBeInTheDocument()
   })
 
-  it('renders a flat grid without tone subheaders for Image and Office suites', () => {
+  it('renders a flat grid for Image and grouped sections plus Related PDF exports for Office', () => {
     const { rerender } = render(<ToolsPage />)
 
     fireEvent.click(screen.getByRole('tab', { name: /^Image\b/i }))
@@ -113,9 +113,15 @@ describe('ToolsPage', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: /^Office\b/i }))
     rerender(<ToolsPage />)
-    expect(screen.getAllByRole('link')).toHaveLength(OFFICE_TOOLS.length)
-    expect(screen.queryByRole('heading', { name: 'Organize', level: 2 })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Convert', level: 2 })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Organize', level: 2 })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Convert', level: 2 })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Excel to PDF/i })).toBeInTheDocument()
+    const relatedSection = screen
+      .getByRole('heading', { name: 'Related PDF exports', level: 2 })
+      .closest('section')!
+    expect(within(relatedSection).getByRole('link', { name: /PDF to Excel/i })).toBeInTheDocument()
+    expect(within(relatedSection).getByRole('link', { name: /PDF to PPT/i })).toBeInTheDocument()
+    expect(screen.getAllByRole('link')).toHaveLength(OFFICE_TOOLS.length + 2)
   })
 
   it('shows a visible heading and drag-and-drop tip and highlights cards on file drag-over', () => {

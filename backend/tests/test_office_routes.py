@@ -10,6 +10,7 @@ ROUTERS = Path(__file__).resolve().parents[1] / "app" / "routers"
 
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 def _docx_bytes() -> bytes:
@@ -42,6 +43,11 @@ def office_cases():
             "file",
             [("bad.docx", b"plain text", DOCX)],
             "not a valid DOCX",
+        ),
+        "/api/v1/office/xlsx-to-pdf": (
+            "file",
+            [("bad.xlsx", b"plain text", XLSX)],
+            "not a valid XLSX",
         ),
         "/api/v1/office/pptx-to-pdf": (
             "file",

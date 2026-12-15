@@ -27,6 +27,7 @@ from app.pdf_signatures import signature_headers_bytes, signature_headers_for
 from app.tasks import (
     MAX_SIGN_ASSETS,
     add_page_numbers_task,
+    apply_metadata_task,
     apply_redaction_task,
     compare_text_task,
     compare_visual_task,
@@ -37,6 +38,7 @@ from app.tasks import (
     extract_text_task,
     html_to_pdf_task,
     images_to_pdf_task,
+    inspect_metadata_task,
     markdown_to_pdf_task,
     merge_pdfs_task,
     ocr_pdf_task,
@@ -58,6 +60,7 @@ from app.tasks import (
 from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
 from app.tasks.pdf.markdown.warnings import notice_for
+from app.tasks.pdf.metadata.spec import parse_metadata_request
 from app.tasks.pdf.ocr_languages import (
     list_ocr_languages_payload,
     validate_ocr_language,
@@ -161,6 +164,62 @@ def redact_apply(
         redactions=parsed_redactions,
         strip_metadata=strip_metadata,
         fill_color=fill_color,
+        original_filename=file.filename,
+    )
+    headers = signature_headers_for(result.signatures_invalidated)
+    return file_response(result.output, result.download_name, headers=headers)
+
+
+@router.post("/metadata/inspect")
+def metadata_inspect(file: UploadFile = File(...)):
+    validate_pdf_upload(file)
+    relative_path = save_upload_file(file, ".pdf")
+    result = inspect_metadata_task(relative_path)
+    return JSONResponse(
+        content={
+            "num_pages": result.num_pages,
+            "pdf_version": result.pdf_version,
+            "title": result.title,
+            "author": result.author,
+            "subject": result.subject,
+            "keywords": result.keywords,
+            "creator": result.creator,
+            "producer": result.producer,
+            "creation_date": result.creation_date,
+            "mod_date": result.mod_date,
+            "custom": result.custom,
+            "has_xmp": result.has_xmp,
+            "javascript": result.javascript,
+            "embedded_files": result.embedded_files,
+            "thumbnails": result.thumbnails,
+            "has_signatures": result.has_signatures,
+        }
+    )
+
+
+@router.post("/metadata/apply")
+def metadata_apply(
+    file: UploadFile = File(...),
+    mode: str = Form("edit"),
+    standard_fields: str = Form("{}"),
+    custom_fields: str = Form("{}"),
+    clear_xmp: bool = Form(False),
+):
+    spec = parse_metadata_request(
+        mode=mode,
+        standard_fields=standard_fields,
+        custom_fields=custom_fields,
+        clear_xmp=clear_xmp,
+    )
+    validate_pdf_upload(file)
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = apply_metadata_task(
+        relative_path,
+        mode=spec.mode,
+        standard_fields=spec.standard_fields,
+        custom_fields=spec.custom_fields,
+        clear_xmp=spec.clear_xmp,
         original_filename=file.filename,
     )
     headers = signature_headers_for(result.signatures_invalidated)

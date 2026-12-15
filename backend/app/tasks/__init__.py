@@ -13,6 +13,7 @@ from importlib import import_module
 # every PDF task — including pdf2docx and OpenCV (~1 s and ~100 MB per worker start).
 _LAZY = {
     "add_page_numbers_task": "app.tasks.pdf",
+    "apply_metadata_task": "app.tasks.pdf",
     "apply_redaction_task": "app.tasks.pdf",
     "compare_text_task": "app.tasks.pdf",
     "compare_visual_task": "app.tasks.pdf",
@@ -29,6 +30,7 @@ _LAZY = {
     "extract_text_task": "app.tasks.pdf",
     "html_to_pdf_task": "app.tasks.pdf",
     "images_to_pdf_task": "app.tasks.pdf",
+    "inspect_metadata_task": "app.tasks.pdf",
     "markdown_to_pdf_task": "app.tasks.pdf",
     "merge_docx_task": "app.tasks.office_tasks",
     "merge_pdfs_task": "app.tasks.pdf",
@@ -61,6 +63,7 @@ _LAZY = {
 
 __all__ = [
     "add_page_numbers_task",
+    "apply_metadata_task",
     "apply_redaction_task",
     "compare_text_task",
     "compare_visual_task",
@@ -77,6 +80,7 @@ __all__ = [
     "extract_text_task",
     "html_to_pdf_task",
     "images_to_pdf_task",
+    "inspect_metadata_task",
     "markdown_to_pdf_task",
     "merge_docx_task",
     "merge_pdfs_task",

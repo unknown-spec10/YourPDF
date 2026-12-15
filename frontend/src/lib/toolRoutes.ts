@@ -19,6 +19,7 @@ export const KNOWN_TOOL_ROUTES = [
   '/html-to-pdf',
   '/pdf-to-docx',
   '/redact',
+  '/metadata',
   '/protect',
   '/unlock',
   '/rotate',

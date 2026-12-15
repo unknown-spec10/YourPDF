@@ -184,7 +184,7 @@ describe('Custom Workflows page', () => {
     expect(merge?.disabled).toBe(true)
   })
 
-  it('offers 10 workflow tools including Extract Pages and Organize Pages', async () => {
+  it('offers 11 workflow tools including Extract Pages, Organize Pages, and Flatten', async () => {
     render(<WorkflowsPage />)
 
     const add = screen.getByLabelText('Add step') as HTMLSelectElement
@@ -192,9 +192,10 @@ describe('Custom Workflows page', () => {
       .map((option) => option.value)
       .filter(Boolean)
 
-    expect(values).toHaveLength(10)
+    expect(values).toHaveLength(11)
     expect(values).toContain('split_range')
     expect(values).toContain('organize')
+    expect(values).toContain('flatten')
 
     fireEvent.change(add, { target: { value: 'split_range' } })
     fireEvent.change(add, { target: { value: 'organize' } })
@@ -1175,5 +1176,60 @@ describe('Custom Workflows page', () => {
     const dirtyEvent = new Event('beforeunload', { cancelable: true })
     window.dispatchEvent(dirtyEvent)
     expect(dirtyEvent.defaultPrevented).toBe(true)
+  })
+
+  it('shows inline field errors, collapsed disclosure badges, and concise Pipeline summary across multiple invalid steps', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'split_range' } })
+    fireEvent.change(add, { target: { value: 'watermark' } })
+    fireEvent.change(add, { target: { value: 'page_numbers' } })
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+
+    // Break Step 1 (Extract Pages) with reversed range 5-2
+    const extractPages = screen.getAllByLabelText('Pages')[0] as HTMLInputElement
+    fireEvent.change(extractPages, { target: { value: '5-2' } })
+    expect(extractPages).toHaveAttribute('aria-invalid', 'true')
+    const describedBy = extractPages.getAttribute('aria-describedby')
+    expect(describedBy).toBeTruthy()
+    expect(document.getElementById(describedBy!)?.textContent).toBe(
+      "Start page exceeds end page in '5-2'.",
+    )
+
+    // Step 2 (Watermark): verify open-start '-3' is accepted
+    const watermarkPages = screen.getAllByLabelText('Pages')[1] as HTMLInputElement
+    fireEvent.change(watermarkPages, { target: { value: '-3' } })
+    expect(watermarkPages).not.toHaveAttribute('aria-invalid', 'true')
+
+    // Step 3 (Page Numbers): expand Advanced options, enter invalid page spec, then collapse
+    const advTriggers = screen.getAllByRole('button', { name: /Advanced options/i })
+    fireEvent.click(advTriggers[1])
+    const pageNumPages = screen.getAllByLabelText('Pages')[2] as HTMLInputElement
+    fireEvent.change(pageNumPages, { target: { value: 'abc' } })
+    expect(pageNumPages).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.click(screen.getAllByRole('button', { name: /Advanced options/i })[1])
+
+    // Collapsed Step 3 trigger displays "1 issue" badge
+    expect(screen.getByText('1 issue')).toBeInTheDocument()
+
+    // Pipeline banner shows concise multi-step summary and Run Workflow is disabled
+    expect(screen.getByText('Fix 2 issues in Step 1 and Step 3 before running.')).toBeInTheDocument()
+    expect((screen.getByRole('button', { name: 'Run Workflow' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+
+    // Fix both errors -> banner clears and Run Workflow becomes enabled
+    fireEvent.change(extractPages, { target: { value: '1-3' } })
+    fireEvent.click(screen.getAllByRole('button', { name: /Advanced options/i })[1])
+    const pageNumPagesAgain = screen.getAllByLabelText('Pages')[2] as HTMLInputElement
+    fireEvent.change(pageNumPagesAgain, { target: { value: '-2' } })
+
+    expect(screen.queryByText(/Fix .* before running\./i)).not.toBeInTheDocument()
+    expect(screen.queryByText('1 issue')).not.toBeInTheDocument()
+    expect((screen.getByRole('button', { name: 'Run Workflow' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    )
   })
 })

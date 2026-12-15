@@ -31,10 +31,12 @@ from app.tasks import (
     compare_text_task,
     compare_visual_task,
     compress_pdf_task,
+    crop_pdf_task,
     detect_pii_task,
     docx_to_pdf_task,
     extract_pdf_images_task,
     extract_text_task,
+    flatten_pdf_task,
     html_to_pdf_task,
     images_to_pdf_task,
     markdown_to_pdf_task,
@@ -44,11 +46,14 @@ from app.tasks import (
     pdf_to_docx_task,
     pdf_to_images_task,
     pdf_to_markdown_task,
+    pdf_to_pptx_task,
+    pdf_to_xlsx_task,
     preprocess_ocr_task,
     resolve_watermark_color,
     rotate_pdf_task,
     sign_pdf_task,
     split_pdf_task,
+    validate_crop_bounds,
     validate_page_number_options,
     validate_sign_placements,
     validate_watermark_font,
@@ -96,6 +101,28 @@ def _artifact_sig_headers(artifact: object) -> dict[str, str]:
     if isinstance(metadata, dict):
         return signature_headers_for(bool(metadata.get("signatures_invalidated")))
     return {}
+
+
+@router.post("/flatten")
+def flatten_pdf(
+    file: UploadFile = File(...),
+    flatten_forms: bool = Form(True),
+    flatten_annotations: bool = Form(True),
+):
+    if not flatten_forms and not flatten_annotations:
+        raise InvalidRequest("Select at least one option to flatten (form fields or annotations).")
+
+    validate_pdf_upload(file)
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = flatten_pdf_task(
+        relative_path,
+        flatten_forms=flatten_forms,
+        flatten_annotations=flatten_annotations,
+        original_filename=file.filename,
+    )
+    headers = signature_headers_for(result.signatures_invalidated)
+    return file_response(result.output, result.download_name, headers=headers)
 
 
 @router.post("/redact/detect-pii")
@@ -748,6 +775,53 @@ def pdf_to_docx(
     return file_response(result.output, result.download_name, headers=headers)
 
 
+@router.post("/pdf-to-xlsx")
+def pdf_to_xlsx(
+    file: UploadFile = File(...),
+    sheet_mode: str = Form("per_page"),
+):
+    validate_pdf_upload(file)
+    resolved_mode = sheet_mode.strip().lower()
+    validate_choice(
+        resolved_mode,
+        {"per_page", "single_sheet"},
+        "Invalid sheet mode. Choose per_page or single_sheet.",
+    )
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = pdf_to_xlsx_task(
+        relative_path,
+        original_filename=file.filename,
+        sheet_mode=resolved_mode,
+    )
+    headers: dict[str, str] = {"X-Tables-Found": str(result.tables_found)}
+    if result.notice_code:
+        headers.update(notices.headers(result.notice_code))
+    return file_response(result.output, result.download_name, headers=headers)
+
+
+@router.post("/pdf-to-pptx")
+def pdf_to_pptx(
+    file: UploadFile = File(...),
+    mode: str = Form("editable"),
+):
+    validate_pdf_upload(file)
+    resolved_mode = mode.strip().lower()
+    validate_choice(
+        resolved_mode,
+        {"editable", "images"},
+        "Invalid conversion mode. Choose editable or images.",
+    )
+
+    relative_path = save_upload_file(file, ".pdf")
+    artifact = pdf_to_pptx_task(
+        relative_path,
+        original_filename=file.filename,
+        mode=resolved_mode,
+    )
+    return file_response(artifact)
+
+
 @router.post("/docx-to-pdf")
 def docx_to_pdf(file: UploadFile = File(...)):
     validate_file_size(file)
@@ -879,6 +953,34 @@ def rotate_pdf(
         rotation,
         original_filename=file.filename,
         page_rotations=page_rotations,
+    )
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+
+@router.post("/crop")
+def crop_pdf(
+    file: UploadFile = File(...),
+    x0: float = Form(...),
+    y0: float = Form(...),
+    x1: float = Form(...),
+    y1: float = Form(...),
+    pages: str = Form("all"),
+):
+    validate_pdf_upload(file)
+    fx0, fy0, fx1, fy1 = validate_crop_bounds(x0, y0, x1, y1)
+    if not pages or not pages.strip():
+        raise InvalidRequest("Page selection must not be empty.")
+
+    relative_path = save_upload_file(file, ".pdf")
+
+    artifact = crop_pdf_task(
+        relative_path,
+        fx0,
+        fy0,
+        fx1,
+        fy1,
+        pages=pages,
+        original_filename=file.filename,
     )
     return file_response(artifact, headers=_artifact_sig_headers(artifact))
 

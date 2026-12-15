@@ -110,4 +110,58 @@ describe('useWatermarkSettings', () => {
     expect(result.current.position).toBe('center')
     expect(result.current.tile).toBe(false)
   })
+
+  it('forwards logo preview loading, unavailable, formatLabel, and retry states', async () => {
+    let urlCounter = 0
+    URL.createObjectURL = vi.fn(() => `blob:logo-${++urlCounter}`)
+
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        headers: new Headers(),
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        blob: async () => new Blob(['jpeg'], { type: 'image/jpeg' }),
+      } as unknown as Response)
+
+    const { result } = renderHook(() => useWatermarkSettings())
+    const heicLogo = new File([new Uint8Array([0, 0, 0, 24])], 'brand.heic', {
+      type: 'image/heic',
+    })
+
+    act(() => {
+      result.current.setMode('image')
+      result.current.handleImageChange(makeFileChangeEvent([heicLogo]))
+    })
+
+    expect(result.current.imagePreviewFormatLabel).toBe('HEIC')
+    expect(result.current.imagePreviewStatus).toBe('ready')
+
+    act(() => {
+      result.current.handleImagePreviewError()
+    })
+
+    await vi.waitFor(() => {
+      expect(result.current.isImagePreviewUnavailable).toBe(true)
+    })
+    expect(result.current.imagePreviewStatus).toBe('unavailable')
+    expect(result.current.imageUrl).toBeNull()
+    expect(result.current.hasWatermarkContent).toBe(true)
+
+    act(() => {
+      result.current.retryImagePreview()
+    })
+
+    await vi.waitFor(() => {
+      expect(result.current.imagePreviewStatus).toBe('ready')
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(result.current.imageUrl).toBe('blob:logo-2')
+    expect(result.current.isImagePreviewUnavailable).toBe(false)
+  })
 })

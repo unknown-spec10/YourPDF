@@ -332,6 +332,9 @@ def _check_field_instruction(instruction: str) -> None:
         raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
 
 
+_FORBIDDEN_SPREADSHEET_TAGS = frozenset({"ddeLink", "oleLink", "externalBook", "webPr"})
+
+
 def _validate_ooxml_xml_part(
     raw: bytes | bytearray,
     detail: str,
@@ -350,6 +353,8 @@ def _validate_ooxml_xml_part(
                 raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
 
         local = _xml_localname(elem.tag)
+        if local in _FORBIDDEN_SPREADSHEET_TAGS:
+            raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
         if local == "fldSimple":
             for attr_name, attr_val in elem.attrib.items():
                 if _xml_localname(attr_name) == "instr":
@@ -411,7 +416,7 @@ def _verify_office_zip_entries(
     CRC-32. Reading from each local file header directly and decompressing with a bounded
     ``zlib.decompressobj`` enforces the real byte caps, deflate EOF, size, and CRC-32 in
     O(chunk size) memory for non-XML entries, while buffering only verified OOXML ``.rels``
-    and ``word/*.xml``/``ppt/*.xml`` parts one at a time for immediate XML inspection.
+    and ``word/*.xml``/``ppt/*.xml``/``xl/*.xml`` parts one at a time for immediate XML inspection.
     """
     max_part_bytes = MAX_OFFICE_PART_MB * 1024 * 1024
     effective_max_total_bytes = (
@@ -497,12 +502,14 @@ def _verify_office_zip_entries(
         if not info.is_dir():
             # Normalize dotted/duplicate segments so spellings like
             # "./word/header1.xml" or "word//header1.xml" cannot dodge the
-            # word//ppt/ prefix check after package readers resolve them.
+            # word//ppt//xl/ prefix check after package readers resolve them.
             norm_name = posixpath.normpath(info.filename.replace("\\", "/").lstrip("/").lower())
             while norm_name.startswith("../"):
                 norm_name = norm_name[3:]
             is_rels = norm_name.endswith(".rels")
-            is_doc_xml = norm_name.startswith(("word/", "ppt/")) and norm_name.endswith(".xml")
+            is_doc_xml = norm_name.startswith(("word/", "ppt/", "xl/")) and norm_name.endswith(
+                ".xml"
+            )
         part_buffer = bytearray() if (is_rels or is_doc_xml) else None
 
         entry_bytes = 0
@@ -586,7 +593,7 @@ def validate_office_content(
     max_entries: int | None = None,
     _xml_parser: etree.XMLParser | None = None,
 ) -> tuple[int, int]:
-    """Reject a file that merely has a .docx/.pptx extension before a native tool sees it.
+    """Reject a file that merely has a .docx/.pptx/.xlsx extension before a native tool sees it.
 
     A plain-text file named ``.docx`` either crashes ``python-docx`` (merge) or is rendered as
     text by LibreOffice and returned as a plausible-looking PDF (single-file conversion).
@@ -594,6 +601,13 @@ def validate_office_content(
     Also inspects OOXML relationships and document XML parts to reject external resource links
     and dynamic fields before LibreOffice sees the file.
     """
+    main_parts = {
+        "docx": "word/document.xml",
+        "pptx": "ppt/presentation.xml",
+        "xlsx": "xl/workbook.xml",
+    }
+    if kind not in main_parts:
+        raise ValueError(f"Unsupported office kind: {kind!r}")
     detail = f"This file is not a valid {kind.upper()} document."
     max_part_bytes = MAX_OFFICE_PART_MB * 1024 * 1024
     effective_max_total_bytes = (
@@ -618,7 +632,7 @@ def validate_office_content(
                         f"Part '{info.filename}' of this {kind.upper()} would unpack to more "
                         f"than {MAX_OFFICE_PART_MB} MB and was refused."
                     )
-            main_part = "word/document.xml" if kind == "docx" else "ppt/presentation.xml"
+            main_part = main_parts[kind]
             names = {info.filename for info in infos}
             if "[Content_Types].xml" not in names or main_part not in names:
                 raise InvalidRequest(detail)

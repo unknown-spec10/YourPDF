@@ -20,6 +20,7 @@ export interface FormFieldProps {
   className?: string
   labelClassName?: string
   hintClassName?: string
+  errorClassName?: string
   children: (props: FormFieldControlProps) => React.ReactNode
 }
 
@@ -40,6 +41,7 @@ export default function FormField({
   className,
   labelClassName,
   hintClassName = 'text-xs text-muted leading-relaxed',
+  errorClassName = 'text-xs text-danger leading-relaxed',
   children,
 }: FormFieldProps) {
   const generatedId = useId()
@@ -56,17 +58,35 @@ export default function FormField({
     ...(isInvalid ? { 'aria-invalid': true } : {}),
   }
 
-  const defaultContainerClass =
-    layout === 'inline'
-      ? 'flex items-center justify-between gap-2 min-w-0'
-      : 'flex flex-col gap-1.5 min-w-0'
-
   const resolvedLabelClass = srOnlyLabel
     ? 'sr-only'
     : (labelClassName ?? 'text-[13px] font-semibold')
 
+  if (layout === 'inline') {
+    return (
+      <div className={className ?? 'flex flex-col gap-1 min-w-0'}>
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <label htmlFor={fieldId} className={resolvedLabelClass}>
+            {label}
+          </label>
+          {children(controlProps)}
+        </div>
+        {hint && (
+          <p id={hintId} className={hintClassName}>
+            {hint}
+          </p>
+        )}
+        {error && (
+          <p id={errorId} className={errorClassName}>
+            {error}
+          </p>
+        )}
+      </div>
+    )
+  }
+
   return (
-    <div className={className ?? defaultContainerClass}>
+    <div className={className ?? 'flex flex-col gap-1.5 min-w-0'}>
       <label htmlFor={fieldId} className={resolvedLabelClass}>
         {label}
       </label>
@@ -77,7 +97,7 @@ export default function FormField({
         </p>
       )}
       {error && (
-        <p id={errorId} className="text-xs text-danger leading-relaxed">
+        <p id={errorId} className={errorClassName}>
           {error}
         </p>
       )}

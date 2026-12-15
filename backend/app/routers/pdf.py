@@ -46,6 +46,8 @@ from app.tasks import (
     pdf_to_docx_task,
     pdf_to_images_task,
     pdf_to_markdown_task,
+    pdf_to_pptx_task,
+    pdf_to_xlsx_task,
     preprocess_ocr_task,
     resolve_watermark_color,
     rotate_pdf_task,
@@ -771,6 +773,53 @@ def pdf_to_docx(
         if result.ocr_applied:
             headers[notices.CODE_HEADER] = notices.OCR_APPLIED
     return file_response(result.output, result.download_name, headers=headers)
+
+
+@router.post("/pdf-to-xlsx")
+def pdf_to_xlsx(
+    file: UploadFile = File(...),
+    sheet_mode: str = Form("per_page"),
+):
+    validate_pdf_upload(file)
+    resolved_mode = sheet_mode.strip().lower()
+    validate_choice(
+        resolved_mode,
+        {"per_page", "single_sheet"},
+        "Invalid sheet mode. Choose per_page or single_sheet.",
+    )
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = pdf_to_xlsx_task(
+        relative_path,
+        original_filename=file.filename,
+        sheet_mode=resolved_mode,
+    )
+    headers: dict[str, str] = {"X-Tables-Found": str(result.tables_found)}
+    if result.notice_code:
+        headers.update(notices.headers(result.notice_code))
+    return file_response(result.output, result.download_name, headers=headers)
+
+
+@router.post("/pdf-to-pptx")
+def pdf_to_pptx(
+    file: UploadFile = File(...),
+    mode: str = Form("editable"),
+):
+    validate_pdf_upload(file)
+    resolved_mode = mode.strip().lower()
+    validate_choice(
+        resolved_mode,
+        {"editable", "images"},
+        "Invalid conversion mode. Choose editable or images.",
+    )
+
+    relative_path = save_upload_file(file, ".pdf")
+    artifact = pdf_to_pptx_task(
+        relative_path,
+        original_filename=file.filename,
+        mode=resolved_mode,
+    )
+    return file_response(artifact)
 
 
 @router.post("/docx-to-pdf")

@@ -318,6 +318,9 @@ def _check_field_instruction(instruction: str) -> None:
         raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
 
 
+_FORBIDDEN_SPREADSHEET_TAGS = frozenset({"ddeLink", "oleLink", "externalBook", "webPr"})
+
+
 def _validate_ooxml_xml_part(raw: bytes, detail: str) -> None:
     root = _parse_ooxml_xml(raw, detail)
     field_stack: list[list[str]] = []
@@ -331,6 +334,8 @@ def _validate_ooxml_xml_part(raw: bytes, detail: str) -> None:
                 raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
 
         local = _xml_localname(elem.tag)
+        if local in _FORBIDDEN_SPREADSHEET_TAGS:
+            raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
         if local == "fldSimple":
             for attr_name, attr_val in elem.attrib.items():
                 if _xml_localname(attr_name) == "instr":
@@ -562,7 +567,7 @@ def validate_office_content(
     max_total_bytes: int | None = None,
     max_entries: int | None = None,
 ) -> tuple[int, int]:
-    """Reject a file that merely has a .docx/.pptx extension before a native tool sees it.
+    """Reject a file that merely has a .docx/.pptx/.xlsx extension before a native tool sees it.
 
     A plain-text file named ``.docx`` either crashes ``python-docx`` (merge) or is rendered as
     text by LibreOffice and returned as a plausible-looking PDF (single-file conversion).
@@ -570,6 +575,13 @@ def validate_office_content(
     Also inspects OOXML relationships and document XML parts to reject external resource links
     and dynamic fields before LibreOffice sees the file.
     """
+    main_parts = {
+        "docx": "word/document.xml",
+        "pptx": "ppt/presentation.xml",
+        "xlsx": "xl/workbook.xml",
+    }
+    if kind not in main_parts:
+        raise ValueError(f"Unsupported office kind: {kind!r}")
     detail = f"This file is not a valid {kind.upper()} document."
     max_part_bytes = MAX_OFFICE_PART_MB * 1024 * 1024
     effective_max_total_bytes = (
@@ -597,7 +609,7 @@ def validate_office_content(
                         f"Part '{info.filename}' of this {kind.upper()} would unpack to more "
                         f"than {MAX_OFFICE_PART_MB} MB and was refused."
                     )
-            main_part = "word/document.xml" if kind == "docx" else "ppt/presentation.xml"
+            main_part = main_parts[kind]
             names = {info.filename for info in infos}
             if "[Content_Types].xml" not in names or main_part not in names:
                 raise InvalidRequest(detail)
@@ -622,7 +634,9 @@ def validate_office_content(
                 while norm_name.startswith("../"):
                     norm_name = norm_name[3:]
                 is_rels = norm_name.endswith(".rels")
-                is_doc_xml = norm_name.startswith(("word/", "ppt/")) and norm_name.endswith(".xml")
+                is_doc_xml = norm_name.startswith(("word/", "ppt/", "xl/")) and norm_name.endswith(
+                    ".xml"
+                )
                 if not is_rels and not is_doc_xml:
                     continue
                 raw = _read_zip_part_bounded(

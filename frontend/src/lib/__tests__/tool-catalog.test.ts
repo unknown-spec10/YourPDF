@@ -94,6 +94,10 @@ describe('tool catalog', () => {
         mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
         fileName: 'deck.pptx',
       },
+      {
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        fileName: 'budget.xlsx',
+      },
     ]
 
     for (const sample of samples) {
@@ -138,10 +142,12 @@ describe('tool catalog', () => {
     }
   })
 
-  it('chain targets cover all 20 PDF-accepting tools and exclude non-PDF inputs', () => {
+  it('chain targets cover all 22 PDF-accepting tools and exclude non-PDF inputs', () => {
     const hrefs = new Set(CHAIN_TARGETS.map((target) => target.href))
 
-    expect(CHAIN_TARGETS).toHaveLength(20)
+    expect(CHAIN_TARGETS).toHaveLength(22)
+    expect(hrefs.has('/pdf-to-xlsx')).toBe(true)
+    expect(hrefs.has('/pdf-to-pptx')).toBe(true)
     expect(hrefs.has('/images-to-pdf')).toBe(false)
     expect(hrefs.has('/markdown-to-pdf')).toBe(false)
     expect(hrefs.has('/html-to-pdf')).toBe(false)
@@ -179,6 +185,10 @@ describe('tool catalog', () => {
     expect(names('powerpoint')).toContain('PPT to PDF')
     expect(names('word')).toContain('Word to PDF')
     expect(names('docx')).toContain('Word to PDF')
+    expect(names('excel')).toEqual(expect.arrayContaining(['Excel to PDF', 'PDF to Excel']))
+    expect(names('xlsx')).toEqual(expect.arrayContaining(['Excel to PDF', 'PDF to Excel']))
+    expect(names('spreadsheet')).toEqual(expect.arrayContaining(['Excel to PDF', 'PDF to Excel']))
+    expect(names('pdf to ppt')).toContain('PDF to PPT')
     expect(names('resize')).toContain('Resize Image')
     expect(names('crop')).toContain('Crop Image')
     expect(names('heic')).toContain('Convert Image')

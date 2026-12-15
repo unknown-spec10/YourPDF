@@ -42,6 +42,8 @@ _LAZY = {
     "pdf_to_docx_task": "app.tasks.pdf",
     "pdf_to_images_task": "app.tasks.pdf",
     "pdf_to_markdown_task": "app.tasks.pdf",
+    "pdf_to_pptx_task": "app.tasks.pdf",
+    "pdf_to_xlsx_task": "app.tasks.pdf",
     "pptx_to_images_task": "app.tasks.office_tasks",
     "pptx_to_pdf_task": "app.tasks.office_tasks",
     "preview_image_task": "app.tasks.image_tasks",
@@ -61,6 +63,7 @@ _LAZY = {
     "watermark_image_task": "app.tasks.image_tasks",
     "watermark_pdf_task": "app.tasks.pdf",
     "workflow_task": "app.tasks.pdf",
+    "xlsx_to_pdf_task": "app.tasks.office_tasks",
 }
 
 __all__ = [
@@ -94,6 +97,8 @@ __all__ = [
     "pdf_to_docx_task",
     "pdf_to_images_task",
     "pdf_to_markdown_task",
+    "pdf_to_pptx_task",
+    "pdf_to_xlsx_task",
     "pptx_to_images_task",
     "pptx_to_pdf_task",
     "preview_image_task",
@@ -113,6 +118,7 @@ __all__ = [
     "watermark_image_task",
     "watermark_pdf_task",
     "workflow_task",
+    "xlsx_to_pdf_task",
 ]
 
 

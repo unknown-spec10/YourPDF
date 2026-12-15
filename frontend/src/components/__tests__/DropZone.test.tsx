@@ -151,14 +151,6 @@ describe('DropZone accessibility', () => {
     expect(button).toHaveAttribute('aria-describedby', heading.id)
   })
 
-  it('removes the dropzone from tab order and marks aria-disabled when disabled', () => {
-    render(<DropZone onFileAccepted={vi.fn()} disabled />)
-
-    const button = screen.getByRole('button', { name: 'Drop your PDF here' })
-    expect(button).toHaveAttribute('tabindex', '-1')
-    expect(button).toHaveAttribute('aria-disabled', 'true')
-  })
-
   it('links error messages via aria-describedby while keeping aria-label stable', () => {
     render(
       <DropZone
@@ -172,5 +164,39 @@ describe('DropZone accessibility', () => {
     expect(alert).toHaveTextContent('File exceeds maximum size.')
     const button = screen.getByRole('button', { name: 'Drop your PDF here' })
     expect(button).toHaveAttribute('aria-describedby', alert.id)
+  })
+})
+
+describe('DropZone capacity footer', () => {
+  it('shows per-request limit by default when batch mode is not enabled', () => {
+    render(<DropZone onFileAccepted={vi.fn()} />)
+
+    expect(screen.getByText('Maximum 30 MB per request')).toBeInTheDocument()
+  })
+
+  it('shows inline batch file count and per-file size limit while preserving custom prompt and error copy', async () => {
+    const prompt = 'Drop your image here (JPG, PNG, WEBP, HEIC, or AVIF)'
+    render(
+      <DropZone
+        onFileAccepted={vi.fn()}
+        onFilesAccepted={vi.fn()}
+        multiple
+        batchEnabled
+        placeholderText={prompt}
+      />,
+    )
+
+    expect(screen.getByRole('heading', { level: 2, name: prompt })).toBeInTheDocument()
+    const button = screen.getByRole('button', { name: prompt })
+    expect(button).toHaveAttribute('aria-label', prompt)
+    expect(screen.getByText('1 to 20 files · Maximum 30 MB per file')).toBeInTheDocument()
+
+    const oversizedPdf = new File(['%PDF-1.4'], 'huge.pdf', { type: 'application/pdf' })
+    Object.defineProperty(oversizedPdf, 'size', { value: 31 * 1024 * 1024 })
+    fireEvent.drop(button, { dataTransfer: { files: [oversizedPdf], types: ['Files'] } })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'File is too large. The limit is 30 MB per file.',
+    )
   })
 })

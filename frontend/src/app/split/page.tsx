@@ -3,11 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronLeft, ChevronRight, Plus, Scissors, X, ZoomIn } from 'lucide-react'
 import ZoomDialog from '@/components/tool/ZoomDialog'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import { PREVIEW_TILE_LIMIT, ScrollableRegion } from '@/components/tool/PreviewPane'
@@ -115,7 +114,6 @@ export default function SplitPage() {
   const [sizeUnit, setSizeUnit] = useState<SizeUnit>('MB')
 
   // Shared preview & modal state
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const fileUrl = useObjectUrl(file)
   const { pageCount: numPages, loading: hookPageCountLoading } = usePdfPageCount(fileUrl, file)
   const pageCountLoading = Boolean(file) && (!fileUrl || hookPageCountLoading)
@@ -502,7 +500,6 @@ export default function SplitPage() {
     setPagesSpec('')
     setWindowIndex(0)
     setZoomPage(null)
-    setIsPreviewOpen(false)
   }
 
   const handleReset = () => {
@@ -517,7 +514,6 @@ export default function SplitPage() {
     setSizeValue('2')
     setSizeUnit('MB')
     setZoomPage(null)
-    setIsPreviewOpen(false)
     setFormError(null)
   }
 
@@ -1011,9 +1007,8 @@ export default function SplitPage() {
         doneTitle="PDF split done"
         doneBody="Your files are ready. Download or preview them below."
         downloadLabel={isSinglePdfResult ? 'Download PDF' : 'Download ZIP'}
-        doneActions={
-          isSinglePdfResult ? <PreviewAction onClick={() => setIsPreviewOpen(true)} /> : undefined
-        }
+        enablePdfPreview={isSinglePdfResult}
+        previewFileName={fileName ?? outputFileName('split', file?.name)}
         errorTitle="Split failed"
         settings={
           <div className="flex flex-col gap-4">
@@ -1418,15 +1413,6 @@ export default function SplitPage() {
           ),
         }}
       />
-
-      {isSinglePdfResult && downloadUrl && (
-        <PdfPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={downloadUrl}
-          fileName={fileName ?? outputFileName('split', file?.name)}
-        />
-      )}
 
       <ZoomDialog
         open={zoomPage !== null && Boolean(fileUrl)}

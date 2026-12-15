@@ -129,7 +129,7 @@ describe('OCR page controls and language picker', () => {
     expect(await screen.findByText('Download Searchable PDF')).toBeInTheDocument()
   })
 
-  it('supports Force OCR, plain text output, and expandable scan & rotation options', async () => {
+  it('auto-disables scan cleanup on Force OCR, keeps Auto-rotate at top level, and supports plain text output', async () => {
     mocks.submitJob.mockResolvedValue(txtResponse())
     render(<OcrPage />)
     selectFile()
@@ -138,40 +138,98 @@ describe('OCR page controls and language picker', () => {
       await screen.findByText('Only recognize pages that do not already have selectable text.'),
     ).toBeInTheDocument()
 
+    // Auto-rotate pages is available at the top level without expanding Scan cleanup options.
+    const autoRotate = screen.getByLabelText('Auto-rotate pages') as HTMLInputElement
+    expect(autoRotate.disabled).toBe(false)
+    expect(autoRotate.checked).toBe(false)
+
+    const cleanup = screen.getByLabelText('Clean up scans before OCR') as HTMLInputElement
+    expect(cleanup.checked).toBe(true)
+
     fireEvent.click(screen.getByRole('button', { name: 'Force OCR' }))
     expect(
       screen.getByText(
         'Run text recognition on every page, even if selectable text already exists.',
       ),
     ).toBeInTheDocument()
+    expect(cleanup.checked).toBe(false)
+    expect(
+      screen.getByText(
+        'Turned off automatically for Force OCR. Switch to Skip text to clean scans while keeping digital pages untouched.',
+      ),
+    ).toBeInTheDocument()
+
+    // Auto-rotate stays enabled when preprocess is off.
+    expect(autoRotate.disabled).toBe(false)
+    fireEvent.click(autoRotate)
+    expect(autoRotate.checked).toBe(true)
+
+    // Expanding Scan cleanup options shows the disabled helper note and disabled controls.
+    fireEvent.click(screen.getByRole('button', { name: /Scan cleanup options/ }))
+    expect(
+      screen.getByText('Enable scan cleanup above (in Skip text mode) to apply these settings.'),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('Cleanup mode')).toBeDisabled()
+    expect(screen.getByLabelText('Straighten crooked pages')).toBeDisabled()
+    expect(screen.getByLabelText('Remove shadows')).toBeDisabled()
+    expect(screen.getByLabelText('Scanned pages only')).toBeDisabled()
+    expect(screen.getByRole('button', { name: '200 DPI' })).toBeDisabled()
+
     fireEvent.click(screen.getByRole('button', { name: 'Plain text (.txt)' }))
-    fireEvent.click(screen.getByRole('button', { name: /Scan & rotation options/ }))
-
-    fireEvent.change(screen.getByLabelText('Cleanup mode'), {
-      target: { value: 'bw_print' },
-    })
-    fireEvent.click(screen.getByLabelText('Auto-rotate pages'))
-    expect(screen.getByLabelText('Straighten crooked pages')).toBeInTheDocument()
-    fireEvent.click(screen.getByLabelText('Remove shadows'))
-    expect(screen.getByRole('button', { name: '150 DPI' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '300 DPI' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '200 DPI' }))
-
     fireEvent.click(screen.getByRole('button', { name: 'Extract Text' }))
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
     const form = mocks.submitJob.mock.calls[0][1] as FormData
     expect(form.get('ocr_mode')).toBe('force')
+    expect(form.get('preprocess')).toBe('false')
     expect(form.get('output_format')).toBe('txt')
     expect(form.get('auto_rotate')).toBe('true')
-    expect(form.get('mode')).toBe('bw_print')
-    expect(form.get('remove_shadows')).toBe('false')
-    expect(form.get('dpi')).toBe('200')
 
     expect(await screen.findByText('Download Plain Text (.txt)')).toBeInTheDocument()
   })
 
-  it('preprocesses scans by default and can be turned off', async () => {
+  it('resets OCR mode to Skip text when re-enabling scan cleanup from Redo OCR and allows configuring cleanup options', async () => {
+    render(<OcrPage />)
+    selectFile()
+
+    const cleanup = (await screen.findByLabelText(
+      'Clean up scans before OCR',
+    )) as HTMLInputElement
+    fireEvent.click(screen.getByRole('button', { name: 'Redo OCR' }))
+    expect(cleanup.checked).toBe(false)
+    expect(
+      screen.getByText(
+        'Turned off automatically for Redo OCR. Switch to Skip text to clean scans while keeping digital pages untouched.',
+      ),
+    ).toBeInTheDocument()
+
+    fireEvent.click(cleanup)
+    expect(cleanup.checked).toBe(true)
+    expect(screen.getByRole('button', { name: 'Skip text' })).toHaveAttribute('aria-pressed', 'true')
+    expect(
+      screen.getByText(
+        'Switched OCR Mode to Skip text so scan cleanup can keep digital pages untouched.',
+      ),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Scan cleanup options/ }))
+    fireEvent.change(screen.getByLabelText('Cleanup mode'), {
+      target: { value: 'bw_print' },
+    })
+    fireEvent.click(screen.getByLabelText('Remove shadows'))
+    fireEvent.click(screen.getByRole('button', { name: '200 DPI' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Make Searchable' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    expect(form.get('ocr_mode')).toBe('skip')
+    expect(form.get('preprocess')).toBe('true')
+    expect(form.get('mode')).toBe('bw_print')
+    expect(form.get('remove_shadows')).toBe('false')
+    expect(form.get('dpi')).toBe('200')
+  })
+
+  it('preprocesses scans by default and allows Auto-rotate when scan cleanup is turned off', async () => {
     render(<OcrPage />)
     selectFile()
 
@@ -184,11 +242,13 @@ describe('OCR page controls and language picker', () => {
     ).toBeInTheDocument()
 
     fireEvent.click(cleanup)
+    fireEvent.click(screen.getByLabelText('Auto-rotate pages'))
     fireEvent.click(screen.getByRole('button', { name: 'Make Searchable' }))
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalled())
     const form = mocks.submitJob.mock.calls[0][1] as FormData
     expect(form.get('preprocess')).toBe('false')
+    expect(form.get('auto_rotate')).toBe('true')
   })
 
   it('can replace English with standalone Bengali and caps selection at 3 languages', async () => {

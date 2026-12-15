@@ -420,5 +420,49 @@ describe('zipUnpack', () => {
       expect(chainResult.entries.map((entry) => entry.name)).toEqual(['page_1.png', 'page_2.png'])
       expect(chainResult.skippedCount).toBe(1)
     })
+
+    it('re-unpacks when a later caller needs entries the cached filter skipped', async () => {
+      const zipBlob = makeZipBlob({
+        'page_1.png': new Uint8Array([137, 80, 78, 71, 1, 2, 3]),
+        'document.pdf': new Uint8Array([37, 80, 68, 70, 9, 9]),
+      })
+
+      const galleryResult = await unpackZipEntries(zipBlob, {
+        filterEntry: (path) => path.endsWith('.png'),
+      })
+      expect(galleryResult.ok).toBe(true)
+      expect(fflateCounts.unzip + fflateCounts.unzipSync).toBe(1)
+
+      const chainResult = await unpackZipEntries(zipBlob, {
+        filterEntry: (path) => path.endsWith('.pdf'),
+      })
+      expect(chainResult.ok).toBe(true)
+      expect(fflateCounts.unzip + fflateCounts.unzipSync).toBe(2)
+      if (!chainResult.ok) return
+      expect(chainResult.entries.map((entry) => entry.name)).toEqual(['document.pdf'])
+    })
+
+    it('treats archives with encrypted entries as corrupt in the manifest', async () => {
+      const zipBlob = makeZipBlob({
+        'page_1.png': new Uint8Array([137, 80, 78, 71, 1, 2, 3]),
+      })
+      const bytes = new Uint8Array(await zipBlob.arrayBuffer())
+      // Central directory entries start with PK\x01\x02; flags are at offset +8, bit 0 = encrypted.
+      let cdPos = -1
+      for (let i = 0; i + 4 <= bytes.byteLength; i += 1) {
+        if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 0x01 && bytes[i + 3] === 0x02) {
+          cdPos = i
+          break
+        }
+      }
+      expect(cdPos).toBeGreaterThanOrEqual(0)
+      bytes[cdPos + 8] |= 0x0001
+      const encryptedBlob = new Blob([bytes], { type: 'application/zip' })
+
+      const manifest = await inspectZipManifest(encryptedBlob)
+      expect(manifest.ok).toBe(false)
+      if (manifest.ok) return
+      expect(manifest.reason).toBe('corrupt')
+    })
   })
 })

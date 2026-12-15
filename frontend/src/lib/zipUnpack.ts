@@ -326,6 +326,10 @@ export async function inspectZipManifest(
         continue
       }
 
+      // Encrypted entries cannot be unpacked in the browser; don't list them as
+      // chainable (this only ever inspects server-generated ZIPs, so this is hardening).
+      if ((flags & 0x0001) !== 0) return corruptResult()
+
       includedEntries += 1
       if (maxEntries !== undefined && includedEntries > maxEntries) tooManyEntries = true
       totalUncompressedBytes += originalSize
@@ -475,8 +479,17 @@ export async function unpackZipEntries(
   }
 
   let cacheEntry = sharedZipCache.get(blob)
-  if (cacheEntry?.inFlight) {
+  // Await any in-flight unpack, then re-check: another waiter may have started a
+  // new unpack (incompatible filter) while we were awaiting the previous one.
+  const awaitedInFlight = new Set<Promise<void>>()
+  while (cacheEntry?.inFlight && !awaitedInFlight.has(cacheEntry.inFlight)) {
+    awaitedInFlight.add(cacheEntry.inFlight)
     await cacheEntry.inFlight
+    cacheEntry = sharedZipCache.get(blob)
+    if (cacheEntry?.archive) {
+      const projected = projectCachedArchive(cacheEntry.archive, options, maxBytes)
+      if (projected) return projected
+    }
   }
   if (cacheEntry?.archive) {
     const projected = projectCachedArchive(cacheEntry.archive, options, maxBytes)
@@ -598,7 +611,11 @@ export async function unpackZipEntries(
 
       return { ok: true, entries, totalUncompressedBytes, skippedCount: skippedEntries }
     } catch {
-      cacheEntry.archive = { entriesByPath: new Map(), allPaths: [], corrupt: true }
+      // A failed unpack must not poison the cache or wipe a previously cached good
+      // archive (the failure may be transient, e.g. blob.arrayBuffer()).
+      if (!cacheEntry.archive || cacheEntry.archive.corrupt) {
+        cacheEntry.archive = { entriesByPath: new Map(), allPaths: [], corrupt: true }
+      }
       return corruptResult()
     }
   }

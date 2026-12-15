@@ -21,7 +21,7 @@ it, and do not add desktop-only branches, tokens or packaging.
 | `backend/app/storage.py` | `tmp_root()` / `ensure_tmp_dir()` — the single answer to where files live |
 | `backend/app/validation.py` | `validate_pdf_upload()` / `validate_pdf_pair()` — the only upload gate; `test_architecture.py` fails if a PDF endpoint bypasses it |
 | `backend/app/notices.py` | Every advisory code and its prose; routers emit `X-Job-Notice` **and** `X-Job-Code`. The UI branches on the code, never on the sentence |
-| `backend/app/workers/protocol.py` | `serve(handler)` — the child-process protocol (argv, request, `version: 1` envelope, memory cap) shared by all six workers |
+| `backend/app/workers/protocol.py` | `serve(handler)` — the child-process protocol (argv, request, `version: 1` envelope, memory cap) shared by all workers |
 | `backend/app/config.py` | Settings incl. `MAX_FILE_SIZE_MB`, `MAX_TOTAL_UPLOAD_MB`, `MAX_RENDER_PAGES`, `MAX_SOURCE_PAGES`, `HEAVY_TASK_TIMEOUT_SEC`, `WORKFLOW_TIMEOUT_SEC`, `MAX_CONCURRENT_HEAVY_JOBS`, `MAX_QUEUED_HEAVY_JOBS`, `API_QUEUE_TIMEOUT_SEC`, `MAX_CONCURRENT_LIGHT_JOBS`, `MAX_QUEUED_LIGHT_JOBS`, `API_LIGHT_QUEUE_TIMEOUT_SEC`, `LOG_FILE` |
 | `web/serve.py` | Deployment entrypoint: static export at `/`, API at `/api*`, `$PORT` |
 | `frontend/src/app/<tool>/page.tsx` | 36 client-component tool pages using `useFileJob` + `submitJob` |

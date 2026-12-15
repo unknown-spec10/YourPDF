@@ -142,20 +142,22 @@ describe('tool catalog', () => {
     }
   })
 
-  it('chain targets cover all 22 PDF-accepting tools and exclude non-PDF inputs', () => {
+  it('chain targets cover all 24 PDF-accepting tools and exclude non-PDF inputs', () => {
     const hrefs = new Set(CHAIN_TARGETS.map((target) => target.href))
 
-    expect(CHAIN_TARGETS).toHaveLength(22)
+    expect(CHAIN_TARGETS).toHaveLength(24)
     expect(hrefs.has('/pdf-to-xlsx')).toBe(true)
     expect(hrefs.has('/pdf-to-pptx')).toBe(true)
     expect(hrefs.has('/images-to-pdf')).toBe(false)
     expect(hrefs.has('/markdown-to-pdf')).toBe(false)
     expect(hrefs.has('/html-to-pdf')).toBe(false)
     expect(hrefs.has('/docx-to-pdf')).toBe(false)
+    expect(hrefs.has('/repair')).toBe(true)
     expect(hrefs.has('/crop-pdf')).toBe(true)
     expect(hrefs.has('/flatten')).toBe(true)
     expect(hrefs.has('/sign')).toBe(true)
     expect(hrefs.has('/redact')).toBe(true)
+    expect(hrefs.has('/metadata')).toBe(true)
     expect(hrefs.has('/workflows')).toBe(true)
   })
 
@@ -213,6 +215,10 @@ describe('tool catalog', () => {
     expect(names('pipeline')).toContain('Custom Workflows')
     expect(names('url')).toContain('HTML to PDF')
     expect(names('website')).toContain('HTML to PDF')
+    expect(names('repair')).toContain('Repair PDF')
+    expect(names('corrupt')).toContain('Repair PDF')
+    expect(names('recover')).toContain('Repair PDF')
+    expect(names('fix')).toContain('Repair PDF')
   })
 
   it('groups tools into Organize, Optimize, Convert, and Security sections without empty groups', () => {
@@ -233,6 +239,7 @@ describe('tool catalog', () => {
       'Security',
     ])
     expect(TOOLS.find((tool) => tool.href === '/compress')?.tone).toBe('optimize')
+    expect(TOOLS.find((tool) => tool.href === '/repair')?.tone).toBe('optimize')
     expect(TOOLS.find((tool) => tool.href === '/compress-image')?.tone).toBe('optimize')
     expect(TOOLS.find((tool) => tool.href === '/resize-image')?.tone).toBe('optimize')
     expect(TOOLS.find((tool) => tool.href === '/crop-image')?.tone).toBe('optimize')

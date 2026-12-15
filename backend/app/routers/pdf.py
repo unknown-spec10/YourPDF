@@ -27,6 +27,7 @@ from app.pdf_signatures import signature_headers_bytes, signature_headers_for
 from app.tasks import (
     MAX_SIGN_ASSETS,
     add_page_numbers_task,
+    apply_metadata_task,
     apply_redaction_task,
     compare_text_task,
     compare_visual_task,
@@ -39,6 +40,7 @@ from app.tasks import (
     flatten_pdf_task,
     html_to_pdf_task,
     images_to_pdf_task,
+    inspect_metadata_task,
     markdown_to_pdf_task,
     merge_pdfs_task,
     ocr_pdf_task,
@@ -49,6 +51,7 @@ from app.tasks import (
     pdf_to_pptx_task,
     pdf_to_xlsx_task,
     preprocess_ocr_task,
+    repair_pdf_task,
     resolve_watermark_color,
     rotate_pdf_task,
     sign_pdf_task,
@@ -63,6 +66,7 @@ from app.tasks import (
 from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
 from app.tasks.pdf.markdown.warnings import notice_for
+from app.tasks.pdf.metadata.spec import parse_metadata_request
 from app.tasks.pdf.ocr_languages import (
     list_ocr_languages_payload,
     validate_ocr_language,
@@ -190,6 +194,62 @@ def redact_apply(
         redactions=parsed_redactions,
         strip_metadata=strip_metadata,
         fill_color=fill_color,
+        original_filename=file.filename,
+    )
+    headers = signature_headers_for(result.signatures_invalidated)
+    return file_response(result.output, result.download_name, headers=headers)
+
+
+@router.post("/metadata/inspect")
+def metadata_inspect(file: UploadFile = File(...)):
+    validate_pdf_upload(file)
+    relative_path = save_upload_file(file, ".pdf")
+    result = inspect_metadata_task(relative_path)
+    return JSONResponse(
+        content={
+            "num_pages": result.num_pages,
+            "pdf_version": result.pdf_version,
+            "title": result.title,
+            "author": result.author,
+            "subject": result.subject,
+            "keywords": result.keywords,
+            "creator": result.creator,
+            "producer": result.producer,
+            "creation_date": result.creation_date,
+            "mod_date": result.mod_date,
+            "custom": result.custom,
+            "has_xmp": result.has_xmp,
+            "javascript": result.javascript,
+            "embedded_files": result.embedded_files,
+            "thumbnails": result.thumbnails,
+            "has_signatures": result.has_signatures,
+        }
+    )
+
+
+@router.post("/metadata/apply")
+def metadata_apply(
+    file: UploadFile = File(...),
+    mode: str = Form("edit"),
+    standard_fields: str = Form("{}"),
+    custom_fields: str = Form("{}"),
+    clear_xmp: bool = Form(False),
+):
+    spec = parse_metadata_request(
+        mode=mode,
+        standard_fields=standard_fields,
+        custom_fields=custom_fields,
+        clear_xmp=clear_xmp,
+    )
+    validate_pdf_upload(file)
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = apply_metadata_task(
+        relative_path,
+        mode=spec.mode,
+        standard_fields=spec.standard_fields,
+        custom_fields=spec.custom_fields,
+        clear_xmp=spec.clear_xmp,
         original_filename=file.filename,
     )
     headers = signature_headers_for(result.signatures_invalidated)
@@ -1366,6 +1426,29 @@ def ocr_pdf(
     return file_response(result.output, result.download_name, headers=headers)
 
 
+@router.post("/repair")
+def repair_pdf(
+    file: UploadFile = File(...),
+    mode: str = Form("auto"),
+):
+    mode_norm = mode.strip().lower()
+    validate_choice(
+        mode_norm,
+        {"auto", "deep"},
+        "Repair mode must be 'auto' or 'deep'.",
+    )
+    validate_pdf_upload(file)
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = repair_pdf_task(
+        relative_path,
+        mode=mode_norm,
+        original_filename=file.filename,
+    )
+    headers = notices.headers(result.notice_code)
+    return file_response(result.output, result.download_name, headers=headers)
+
+
 @router.post("/pdf-info")
 def get_pdf_info(file: UploadFile = File(...)):
     validate_pdf_upload(file)
@@ -1373,10 +1456,22 @@ def get_pdf_info(file: UploadFile = File(...)):
         from pypdf import PdfReader
 
         reader = PdfReader(file.file)
+        if reader.is_encrypted:
+            raise InvalidRequest(
+                "This PDF is password-protected. Unlock it first.",
+                status_code=422,
+                code="ENCRYPTED_PDF",
+            )
         num_pages = len(reader.pages)
         return {"num_pages": num_pages}
+    except DomainError:
+        raise
     except Exception:
         # A corrupt or encrypted PDF is bad input, not a server fault — and the library's message
         # is a stack detail, so it is logged rather than echoed back to the user.
         logger.exception("pdf-info failed to parse the upload")
-        raise InvalidRequest("Failed to parse PDF: the file may be corrupt or password-protected.")
+        raise InvalidRequest(
+            "Failed to parse PDF: the file may be corrupt or password-protected.",
+            status_code=422,
+            code="CORRUPT_PDF",
+        )

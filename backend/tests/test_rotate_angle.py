@@ -273,4 +273,5 @@ def test_endpoint_corrupt_pdf_returns_400(client):
         files={"file": ("broken.pdf", b"%PDF-1.4\ngarbage", "application/pdf")},
         data={"rotation": "90"},
     )
-    assert response.status_code == 400
+    assert response.status_code == 422
+    assert response.json()["code"] == "CORRUPT_PDF"

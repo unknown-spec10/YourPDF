@@ -14,8 +14,8 @@ describe('ChainBar', () => {
     expect(screen.getByRole('button', { name: 'Protect' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Page Numbers' })).toBeInTheDocument()
 
-    // 22 PDF-accepting tools - 1 current (/workflows) - 4 quick actions = 17 more tools
-    const moreBtn = screen.getByRole('button', { name: /More tools \(17\)/ })
+    // 24 PDF-accepting tools - 1 current (/workflows) - 4 quick actions = 19 more tools
+    const moreBtn = screen.getByRole('button', { name: /More tools \(19\)/ })
     fireEvent.click(moreBtn)
 
     expect(screen.getByRole('dialog', { name: 'More PDF tools' })).toBeInTheDocument()
@@ -37,14 +37,14 @@ describe('ChainBar', () => {
     expect(screen.getByRole('button', { name: 'Protect' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Page Numbers' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Sign' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /More tools \(17\)/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /More tools \(19\)/ })).toBeInTheDocument()
   })
 
   it('filters More tools by search query and closes on Escape', () => {
     render(<ChainBar route="/images-to-pdf" busyTarget={null} onChain={vi.fn()} />)
 
-    // /images-to-pdf is not a PDF-accepting target, so all 22 targets are available: 4 quick + 18 more
-    fireEvent.click(screen.getByRole('button', { name: /More tools \(18\)/ }))
+    // /images-to-pdf is not a PDF-accepting target, so all 24 targets are available: 4 quick + 20 more
+    fireEvent.click(screen.getByRole('button', { name: /More tools \(20\)/ }))
 
     const search = screen.getByLabelText('Search PDF tools')
     fireEvent.change(search, { target: { value: 'markdown' } })

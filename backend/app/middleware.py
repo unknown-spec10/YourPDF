@@ -613,6 +613,7 @@ API_ROUTE_LANES: dict[str, ApiLane] = {
     # Heavy lane: subprocess and worker-backed routes.
     "/ocr": LANE_HEAVY,
     "/compress": LANE_HEAVY,
+    "/repair": LANE_HEAVY,
     "/pdf-to-images": LANE_HEAVY,
     "/pdf-to-markdown": LANE_HEAVY,
     "/pdf-to-docx": LANE_HEAVY,
@@ -625,6 +626,8 @@ API_ROUTE_LANES: dict[str, ApiLane] = {
     "/compare/visual": LANE_HEAVY,
     "/redact/detect-pii": LANE_HEAVY,
     "/redact/apply": LANE_HEAVY,
+    "/metadata/inspect": LANE_HEAVY,
+    "/metadata/apply": LANE_HEAVY,
     "/flatten": LANE_HEAVY,
     "/workflow/run": LANE_HEAVY,
     "/office/merge-docx": LANE_HEAVY,

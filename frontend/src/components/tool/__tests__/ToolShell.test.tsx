@@ -1670,6 +1670,68 @@ describe('ToolShell encrypted PDF unlock handoff', () => {
     expect(mocks.push).not.toHaveBeenCalled()
   })
 
+  it('shows Repair PDF on single-file CORRUPT_PDF errors, stashes the file, and navigates with returnTo', async () => {
+    const damagedFile = new File(['%PDF-1.4\nbroken'], 'quarterly-report-damaged.pdf', {
+      type: 'application/pdf',
+    })
+    renderShell({
+      file: damagedFile,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'This file could not be read as a PDF. It may be corrupt or truncated.',
+        errorCode: 'CORRUPT_PDF',
+      },
+    })
+
+    expect(screen.getByText('quarterly-report-damaged.pdf')).toBeInTheDocument()
+    expect(screen.getByText(/Damaged or unreadable PDF/i)).toBeInTheDocument()
+    expect(
+      screen.getByText(/opens in Repair PDF and returns to Compress PDF once repaired/i),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/repair', damagedFile))
+    expect(mocks.push).toHaveBeenCalledWith('/repair?returnTo=%2Fcompress')
+  })
+
+  it('does not show Repair PDF handoff when already on /repair', () => {
+    mocks.pathname = '/repair'
+    const damagedFile = new File(['%PDF-1.4\nbroken'], 'broken.pdf', { type: 'application/pdf' })
+    renderShell({
+      title: 'Repair PDF',
+      file: damagedFile,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'This PDF is too damaged to repair.',
+        errorCode: 'CORRUPT_PDF',
+      },
+    })
+
+    expect(screen.queryByRole('button', { name: /Repair PDF/i })).toBeNull()
+  })
+
+  it('surfaces a fallback message when IndexedDB stash fails for Repair PDF handoff', async () => {
+    mocks.stashFile.mockRejectedValueOnce(new Error('QuotaExceededError'))
+    const damagedFile = new File(['%PDF-1.4\nbroken'], 'broken.pdf', { type: 'application/pdf' })
+    renderShell({
+      file: damagedFile,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'This file could not be read as a PDF. It may be corrupt or truncated.',
+        errorCode: 'CORRUPT_PDF',
+      },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+
+    expect(await screen.findByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+    expect(mocks.push).not.toHaveBeenCalled()
+  })
+
   it('completes normal files and exposes an Unlock PDF handoff on failed encrypted batch rows', async () => {
     vi.stubGlobal(
       'fetch',

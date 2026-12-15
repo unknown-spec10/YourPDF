@@ -435,11 +435,118 @@ def crop_image_task(
             cleanup_paths(output_path)
 
 
+def _parse_hex_rgb(cleaned: str) -> tuple[int, int, int] | None:
+    """Parse a #RGB or #RRGGBB hex string into an (R, G, B) tuple, or return None."""
+    if len(cleaned) == 4 and cleaned.startswith("#"):
+        hex_part = cleaned[1:]
+        if all(c in "0123456789abcdefABCDEF" for c in hex_part):
+            expanded = "".join(ch * 2 for ch in hex_part)
+            return (int(expanded[0:2], 16), int(expanded[2:4], 16), int(expanded[4:6], 16))
+    if len(cleaned) == 7 and cleaned.startswith("#"):
+        hex_part = cleaned[1:]
+        if all(c in "0123456789abcdefABCDEF" for c in hex_part):
+            return (int(hex_part[0:2], 16), int(hex_part[2:4], 16), int(hex_part[4:6], 16))
+    return None
+
+
+def resolve_background_color(color: str) -> tuple[int, int, int]:
+    """Resolve a #RGB or #RRGGBB hex string to an RGB tuple for matte compositing."""
+    cleaned = (color or "").strip()
+    parsed = _parse_hex_rgb(cleaned)
+    if parsed is not None:
+        return parsed
+    raise InvalidRequest("Invalid background_color. Use a #RGB or #RRGGBB hex color.")
+
+
+def _composite_matte(img: Image.Image, matte_rgb: tuple[int, int, int]) -> Image.Image:
+    """Composite an alpha-bearing image onto a solid RGB matte canvas."""
+    rgba = img.convert("RGBA")
+    canvas = Image.new("RGBA", rgba.size, (*matte_rgb, 255))
+    return Image.alpha_composite(canvas, rgba).convert("RGB")
+
+
+def _save_converted_image(
+    img: Image.Image,
+    output_path: str,
+    pillow_format: str,
+    *,
+    quality: int | None,
+    matte_rgb: tuple[int, int, int],
+) -> None:
+    """Convert color mode safely and save an image to ``pillow_format``."""
+    if pillow_format == "jpeg":
+        if _has_alpha(img):
+            img = _composite_matte(img, matte_rgb)
+        elif img.mode not in ("RGB", "L", "CMYK"):
+            img = img.convert("RGB")
+        save_kwargs: dict = {"optimize": True}
+        if quality is not None:
+            save_kwargs["quality"] = quality
+        img.save(output_path, "JPEG", **save_kwargs)
+    elif pillow_format == "bmp":
+        if _has_alpha(img):
+            img = _composite_matte(img, matte_rgb)
+        elif img.mode not in ("RGB", "L", "1"):
+            img = img.convert("RGB")
+        img.save(output_path, "BMP")
+    elif pillow_format == "webp":
+        if img.mode == "P":
+            img = img.convert("RGBA" if "transparency" in img.info else "RGB")
+        save_kwargs = {"optimize": True}
+        if quality is not None:
+            save_kwargs["quality"] = quality
+        img.save(output_path, "WEBP", **save_kwargs)
+    elif pillow_format == "avif":
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGBA" if _has_alpha(img) else "RGB")
+        save_kwargs = {}
+        if quality is not None:
+            save_kwargs["quality"] = quality
+        img.save(output_path, "AVIF", **save_kwargs)
+    elif pillow_format == "gif":
+        if getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1:
+            img.save(output_path, "GIF", save_all=True)
+        else:
+            if img.mode not in ("RGB", "RGBA", "L", "P"):
+                img = img.convert("RGBA" if _has_alpha(img) else "RGB")
+            img.save(output_path, "GIF")
+    elif pillow_format == "ico":
+        out = img
+        if out.mode not in ("RGB", "RGBA"):
+            out = out.convert("RGBA" if _has_alpha(out) else "RGB")
+        if max(out.size) > 256:
+            out = out.copy()
+            out.thumbnail((256, 256), Image.Resampling.LANCZOS)
+        # Standard multi-size ICO: proportional entries at each standard max-side
+        # that fits the (clamped) source, plus the native size. Never upscales.
+        src_w, src_h = out.size
+        max_side = max(src_w, src_h)
+        ico_sizes: list[tuple[int, int]] = []
+        for target in (256, 128, 64, 48, 32, 16):
+            if target > max_side:
+                continue
+            entry = (
+                max(1, round(src_w * target / max_side)),
+                max(1, round(src_h * target / max_side)),
+            )
+            if entry not in ico_sizes:
+                ico_sizes.append(entry)
+        if out.size not in ico_sizes:
+            ico_sizes.append(out.size)
+        out.save(output_path, "ICO", sizes=ico_sizes)
+    else:
+        if img.mode == "P" and pillow_format not in ("png", "gif"):
+            img = img.convert("RGBA" if "transparency" in img.info else "RGB")
+        img.save(output_path, pillow_format.upper())
+
+
 def convert_image_task(
     file_path: str,
     target_format: str,
     original_filename: str | None = None,
     render_width: int | None = None,
+    quality: int | None = None,
+    background_color: str = "#ffffff",
 ) -> FileArtifact:
     """Convert an image to the target format and return a FileArtifact."""
     logger.info(f"Starting image conversion task for {file_path} to format {target_format}")
@@ -447,6 +554,10 @@ def convert_image_task(
     file_path = resolve_path(file_path)
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"Input file not found: {file_path}")
+
+    if quality is not None and not (1 <= quality <= 100):
+        raise InvalidRequest("Quality must be between 1 and 100.")
+    matte_rgb = resolve_background_color(background_color)
 
     target_format = target_format.lower()
     valid_formats = {
@@ -457,6 +568,8 @@ def convert_image_task(
         "avif": "avif",
         "bmp": "bmp",
         "tiff": "tiff",
+        "gif": "gif",
+        "ico": "ico",
         "svg": "svg",
     }
 
@@ -574,26 +687,24 @@ def convert_image_task(
                     detail="SVG could not be rendered. Check that the file is a valid SVG.",
                 )
             with Image.open(io.BytesIO(png_bytes)) as img:
-                if pillow_format == "jpeg" and img.mode not in ("RGB", "L", "CMYK"):
-                    img = img.convert("RGB")
-                elif pillow_format == "avif" and img.mode not in ("RGB", "RGBA"):
-                    img = img.convert("RGBA" if _has_alpha(img) else "RGB")
-                elif img.mode == "P" and pillow_format not in ("png", "gif"):
-                    img = img.convert("RGBA" if "transparency" in img.info else "RGB")
-
-                img.save(output_path, pillow_format.upper())
+                _save_converted_image(
+                    img,
+                    output_path,
+                    pillow_format,
+                    quality=quality,
+                    matte_rgb=matte_rgb,
+                )
         else:
             with Image.open(file_path) as img:
                 _select_primary_frame(img, input_ext)
                 img = _apply_exif_orientation(img, ext=input_ext)
-                if pillow_format == "jpeg" and img.mode not in ("RGB", "L", "CMYK"):
-                    img = img.convert("RGB")
-                elif pillow_format == "avif" and img.mode not in ("RGB", "RGBA"):
-                    img = img.convert("RGBA" if _has_alpha(img) else "RGB")
-                elif img.mode == "P" and pillow_format not in ("png", "gif"):
-                    img = img.convert("RGBA" if "transparency" in img.info else "RGB")
-
-                img.save(output_path, pillow_format.upper())
+                _save_converted_image(
+                    img,
+                    output_path,
+                    pillow_format,
+                    quality=quality,
+                    matte_rgb=matte_rgb,
+                )
 
         download_name = output_name("converted", original_filename, extension=out_ext)
         keep_output = True

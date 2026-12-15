@@ -24,7 +24,9 @@ import {
 import DropZone, { type RejectedFile } from '@/components/DropZone'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
+import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
+import ResultCompare from '@/components/compare/ResultCompare'
 import AlertBanner from '@/components/tool/AlertBanner'
 import BatchWorkspace from '@/components/tool/BatchWorkspace'
 import ChainBar, { type ZipChainState } from '@/components/tool/ChainBar'
@@ -166,6 +168,13 @@ export interface ToolShellProps {
   doneBody: ReactNode
   downloadLabel: string
   doneActions?: ReactNode
+  /** Opt in to the built-in "Preview PDF" button and PdfPreviewModal lightbox on the success screen. */
+  enablePdfPreview?: boolean
+  /**
+   * Optional filename passed to `PdfPreviewModal` when `enablePdfPreview` is true.
+   * Falls back to `resolvedFileName` (the user-editable output filename) when omitted.
+   */
+  previewFileName?: string
   /** Media to show in the success card — a result image, for the image tools. */
   doneMedia?: ReactNode
   /**
@@ -174,6 +183,11 @@ export interface ToolShellProps {
    * in the page, so this never triggers another upload.
    */
   doneCompare?: ReactNode
+  /**
+   * Opt in to the standard PDF `<ResultCompare>` toggle on the success screen when `doneCompare`
+   * is unset and both `file` and `job.resultBlob` exist.
+   */
+  enableResultCompare?: boolean
   /**
    * Replaces the whole success card. For a tool that answers with something other than a file
    * (extract-text returns JSON), there is no download CTA to render and the page owns the result.
@@ -328,8 +342,11 @@ export default function ToolShell({
   doneBody,
   downloadLabel,
   doneActions,
+  enablePdfPreview = false,
+  previewFileName,
   doneMedia,
   doneCompare,
+  enableResultCompare = false,
   doneContent,
   errorTitle,
   onRetry,
@@ -343,6 +360,7 @@ export default function ToolShell({
   const [fileNotice, setFileNotice] = useState<string | null>(null)
   const [batchChainError, setBatchChainError] = useState<string | null>(null)
   const [customStem, setCustomStem] = useState<{ key: string; value: string } | null>(null)
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [uncontrolledMobileSettingsOpen, setUncontrolledMobileSettingsOpen] = useState(false)
   const isMobileSettingsControlled = controlledMobileSettingsOpen !== undefined
   const mobileSettingsOpen = isMobileSettingsControlled
@@ -425,6 +443,13 @@ export default function ToolShell({
   }, [mediaResolved, useMobilePreviewFirst, isWorkspace, mobileSettingsOpen, setMobileSettingsOpen])
 
   const hasDoneView = isDone && Boolean(doneContent || downloadUrl)
+  const canShowPdfPreview = Boolean(enablePdfPreview && isDone && !doneContent && downloadUrl)
+
+  useEffect(() => {
+    if (!canShowPdfPreview) {
+      setIsPreviewOpen(false)
+    }
+  }, [canShowPdfPreview])
   const shellRef = useRef<HTMLDivElement>(null)
   const dropzoneRef = useRef<HTMLDivElement>(null)
   const workspaceRef = useRef<HTMLDivElement>(null)
@@ -503,6 +528,7 @@ export default function ToolShell({
     clearUnlockError()
     setBatchChainError(null)
     setCustomStem(null)
+    setIsPreviewOpen(false)
     void clearHandoff(route)
     onReset()
   }, [dismissDirtyGuard, batchJob, clearUnlockError, route, onReset])
@@ -572,7 +598,22 @@ export default function ToolShell({
   }, [clearUnlockError, onRetry, reset])
   // Adjust settings must keep file+settings: default to the job's own reset,
   // never onRetry (several pages wire onRetry to file-clearing resets).
-  const handleAdjustSettings = job.reset ?? onRetry
+  const handleAdjustSettings = useCallback(() => {
+    setShareStatus(null)
+    setIsPreviewOpen(false)
+    ;(job.reset ?? onRetry)?.()
+  }, [job.reset, onRetry])
+
+  const resolvedDoneCompare =
+    doneCompare ??
+    (enableResultCompare && file && resultBlob ? (
+      <ResultCompare
+        beforeFile={file}
+        afterBlob={resultBlob}
+        beforeLabel={`Before • ${formatBytes(file.size)}`}
+        afterLabel={`After • ${formatBytes(resultBlob.size)}`}
+      />
+    ) : null)
 
   const acceptedExtensions = useMemo(() => {
     const values = Object.values(accept ?? { 'application/pdf': ['.pdf'] }).flat()
@@ -1532,7 +1573,7 @@ export default function ToolShell({
                     </AlertBanner>
                   )}
                 </div>
-                {doneCompare && (
+                {resolvedDoneCompare && (
                   <div className="w-full max-w-4xl min-w-0">
                     <ErrorBoundary
                       resetKeys={[route, downloadUrl, fileResetKey]}
@@ -1540,7 +1581,7 @@ export default function ToolShell({
                       fallbackDescription="The before-and-after preview could not render in your browser."
                       fallbackNote="Your processed file is still ready to download below."
                     >
-                      {doneCompare}
+                      {resolvedDoneCompare}
                     </ErrorBoundary>
                   </div>
                 )}
@@ -1587,13 +1628,11 @@ export default function ToolShell({
                     </button>
                   )}
                   {doneActions}
+                  {enablePdfPreview && <PreviewAction onClick={() => setIsPreviewOpen(true)} />}
                   {onRetry && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setShareStatus(null)
-                        handleAdjustSettings?.()
-                      }}
+                      onClick={handleAdjustSettings}
                       className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-5 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer"
                     >
                       <SlidersHorizontal className="h-4 w-4 text-muted" aria-hidden="true" />
@@ -1736,6 +1775,14 @@ export default function ToolShell({
       </div>
       </ToolShellGuardContext>
       <ConfirmDialog {...dirtyDialogProps} />
+      {canShowPdfPreview && downloadUrl && (
+        <PdfPreviewModal
+          isOpen={isPreviewOpen}
+          onClose={() => setIsPreviewOpen(false)}
+          pdfUrl={downloadUrl}
+          fileName={previewFileName ?? resolvedFileName}
+        />
+      )}
     </ToolPageLayout>
   )
 }

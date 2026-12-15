@@ -27,6 +27,55 @@ vi.mock('@/lib/handoff', () => ({
   clearHandoff: mocks.clearHandoff,
 }))
 
+vi.mock('@/components/PdfPreviewModal', () => ({
+  default: ({
+    isOpen,
+    onClose,
+    pdfUrl,
+    fileName,
+  }: {
+    isOpen: boolean
+    onClose: () => void
+    pdfUrl: string
+    fileName?: string
+  }) => (
+    <div
+      data-testid="pdf-preview-modal"
+      data-open={String(isOpen)}
+      data-url={pdfUrl}
+      data-filename={fileName}
+    >
+      <button type="button" onClick={onClose}>
+        Close preview modal
+      </button>
+    </div>
+  ),
+}))
+
+vi.mock('@/components/compare/ResultCompare', () => ({
+  default: ({
+    beforeFile,
+    afterBlob,
+    beforeLabel,
+    afterLabel,
+  }: {
+    beforeFile: File
+    afterBlob: Blob
+    beforeLabel?: string
+    afterLabel?: string
+  }) => (
+    <div
+      data-testid="result-compare"
+      data-before-name={beforeFile.name}
+      data-after-size={String(afterBlob.size)}
+      data-before-label={beforeLabel}
+      data-after-label={afterLabel}
+    >
+      Compare before / after
+    </div>
+  ),
+}))
+
 vi.mock('fflate', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fflate')>()
   return {
@@ -2021,6 +2070,207 @@ describe('ToolShell batch resilience guards', () => {
 
     await waitFor(() => expect(screen.getByText('Done')).toBeInTheDocument())
     expect(screen.getByText('Persistent error')).toBeInTheDocument()
+  })
+})
+
+describe('ToolShell built-in PDF preview and result compare', () => {
+  const sampleFile = new File([new Uint8Array(2048)], 'report.pdf', { type: 'application/pdf' })
+  const sampleBlob = new Blob([new Uint8Array(1024)], { type: 'application/pdf' })
+  const doneJob = {
+    ...baseJob,
+    isDone: true,
+    downloadUrl: 'blob:done-pdf',
+    resultBlob: sampleBlob,
+    fileName: 'processed_report.pdf',
+  }
+
+  it('opens and closes PdfPreviewModal via the built-in Preview PDF button', () => {
+    renderShell({
+      file: sampleFile,
+      job: doneJob,
+      enablePdfPreview: true,
+      previewFileName: 'numbered_report.pdf',
+    })
+
+    const modal = screen.getByTestId('pdf-preview-modal')
+    expect(modal).toHaveAttribute('data-open', 'false')
+    expect(modal).toHaveAttribute('data-url', 'blob:done-pdf')
+    expect(modal).toHaveAttribute('data-filename', 'numbered_report.pdf')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close preview modal' }))
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+  })
+
+  it('falls back to resolvedFileName (including edits) when previewFileName is omitted', () => {
+    renderShell({
+      file: sampleFile,
+      job: doneJob,
+      enablePdfPreview: true,
+    })
+
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute(
+      'data-filename',
+      'processed_report.pdf',
+    )
+
+    fireEvent.change(screen.getByLabelText('Output filename'), {
+      target: { value: 'custom-name' },
+    })
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute(
+      'data-filename',
+      'custom-name.pdf',
+    )
+  })
+
+  it('renders custom doneActions immediately before the built-in Preview PDF button', () => {
+    renderShell({
+      file: sampleFile,
+      job: doneJob,
+      enablePdfPreview: true,
+      doneActions: <button type="button">Continue in Compress PDF</button>,
+    })
+
+    const customButton = screen.getByRole('button', { name: 'Continue in Compress PDF' })
+    const previewButton = screen.getByRole('button', { name: 'Preview PDF' })
+    expect(
+      customButton.compareDocumentPosition(previewButton) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
+  it('gates preview button and modal on enablePdfPreview, isDone, downloadUrl, and !doneContent', () => {
+    const { rerender } = renderShell({
+      file: sampleFile,
+      job: doneJob,
+      enablePdfPreview: false,
+    })
+    expect(screen.queryByRole('button', { name: 'Preview PDF' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+
+    const baseProps = {
+      icon: <span />,
+      title: 'Compress PDF',
+      subtitle: 'Reduce size',
+      file: sampleFile,
+      onFileAccepted: vi.fn(),
+      onReset: vi.fn(),
+      onSubmit: vi.fn(),
+      submitLabel: 'Compress PDF',
+      busyMessage: 'Compressing...',
+      doneTitle: 'Done',
+      doneBody: 'Ready',
+      downloadLabel: 'Download PDF',
+      errorTitle: 'Failed',
+    }
+
+    // Open the modal, then toggle enablePdfPreview to false and back to true: must stay closed
+    rerender(<ToolShell {...baseProps} job={doneJob} enablePdfPreview />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+
+    rerender(<ToolShell {...baseProps} job={doneJob} enablePdfPreview={false} />)
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+
+    rerender(<ToolShell {...baseProps} job={doneJob} enablePdfPreview />)
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+
+    // Missing downloadUrl hides modal
+    rerender(
+      <ToolShell
+        {...baseProps}
+        job={{ ...doneJob, downloadUrl: null }}
+        enablePdfPreview
+      />,
+    )
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+
+    // Custom doneContent hides modal
+    rerender(
+      <ToolShell
+        {...baseProps}
+        job={doneJob}
+        doneContent={<div>Custom result</div>}
+        enablePdfPreview
+      />,
+    )
+    expect(screen.queryByTestId('pdf-preview-modal')).not.toBeInTheDocument()
+  })
+
+  it('closes an open preview modal on Start over and Adjust settings', () => {
+    const onReset = vi.fn()
+    // onAdjustSettings was removed (#208); Adjust settings now falls back to
+    // job.reset ?? onRetry, and the mock job has no reset, so onRetry fires.
+    const onRetryAdjust = vi.fn()
+    renderShell({
+      file: sampleFile,
+      job: doneJob,
+      onReset,
+      onRetry: onRetryAdjust,
+      enablePdfPreview: true,
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Adjust settings' }))
+    expect(onRetryAdjust).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    expect(onReset).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+  })
+
+  it('renders built-in ResultCompare when enableResultCompare is true and doneCompare is unset', () => {
+    renderShell({
+      file: sampleFile,
+      job: doneJob,
+      enableResultCompare: true,
+    })
+
+    const compare = screen.getByTestId('result-compare')
+    expect(compare).toHaveAttribute('data-before-name', 'report.pdf')
+    expect(compare).toHaveAttribute('data-after-size', '1024')
+    expect(compare).toHaveAttribute('data-before-label', 'Before • 2 KB')
+    expect(compare).toHaveAttribute('data-after-label', 'After • 1 KB')
+  })
+
+  it('respects explicit doneCompare over enableResultCompare and skips when file/blob missing', () => {
+    const { rerender } = renderShell({
+      file: sampleFile,
+      job: doneJob,
+      enableResultCompare: true,
+      doneCompare: <div data-testid="custom-compare">Custom</div>,
+    })
+
+    expect(screen.getByTestId('custom-compare')).toBeInTheDocument()
+    expect(screen.queryByTestId('result-compare')).not.toBeInTheDocument()
+
+    rerender(
+      <ToolShell
+        icon={<span />}
+        title="Compress PDF"
+        subtitle="Reduce size"
+        file={null}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        job={doneJob}
+        onSubmit={vi.fn()}
+        submitLabel="Compress PDF"
+        busyMessage="Compressing..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+        enableResultCompare
+      />,
+    )
+    expect(screen.queryByTestId('result-compare')).not.toBeInTheDocument()
   })
 })
 

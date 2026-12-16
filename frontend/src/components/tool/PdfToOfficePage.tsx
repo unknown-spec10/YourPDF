@@ -17,6 +17,18 @@ export interface PdfToOfficeModeOption<TMode extends string> {
   hint: string
 }
 
+export interface PdfToOfficeDoneOverrideContext {
+  file: File | null
+  noticeCode: string | null
+  onRetry: () => void
+  onReset: () => void
+}
+
+export interface PdfToOfficeDoneOverride {
+  doneTitle?: string
+  doneContent?: ReactNode
+}
+
 export interface PdfToOfficePageProps<TMode extends string> {
   endpoint: string
   buildFormData: (file: File, mode: TMode) => FormData
@@ -35,6 +47,10 @@ export interface PdfToOfficePageProps<TMode extends string> {
   modeGroupLabel: string
   settingsNote: string
   previewNote: string
+  getDoneOverride?: (
+    context: PdfToOfficeDoneOverrideContext,
+  ) => PdfToOfficeDoneOverride | null | undefined
+  onStateTransition?: () => void
 }
 
 type PdfToOfficeArgs<TMode extends string> = {
@@ -60,6 +76,8 @@ export function PdfToOfficePage<TMode extends string>({
   modeGroupLabel,
   settingsNote,
   previewNote,
+  getDoneOverride,
+  onStateTransition,
 }: PdfToOfficePageProps<TMode>) {
   const [file, setFile] = useState<File | null>(null)
   const [mode, setMode] = useState<TMode>(defaultMode)
@@ -86,16 +104,35 @@ export function PdfToOfficePage<TMode extends string>({
 
   const selectedOption = options.find((opt) => opt.value === mode) ?? options[0]
 
+  const handleFileAccepted = (nextFile: File | null) => {
+    onStateTransition?.()
+    setFile(nextFile)
+  }
+
   const handleSubmit = async () => {
     if (!file) return
+    onStateTransition?.()
     await job.submit({ file, mode })
+  }
+
+  const handleRetry = () => {
+    onStateTransition?.()
+    job.reset()
   }
 
   const handleReset = () => {
     setFile(null)
     setMode(defaultMode)
+    onStateTransition?.()
     job.reset()
   }
+
+  const doneOverride = getDoneOverride?.({
+    file,
+    noticeCode: job.noticeCode,
+    onRetry: handleRetry,
+    onReset: handleReset,
+  })
 
   return (
     <ToolShell
@@ -103,19 +140,20 @@ export function PdfToOfficePage<TMode extends string>({
       title={title}
       subtitle={subtitle}
       file={file}
-      onFileAccepted={setFile}
+      onFileAccepted={handleFileAccepted}
       supportsBatch
       batch={batch}
       onReset={handleReset}
-      onRetry={job.reset}
+      onRetry={handleRetry}
       fileMeta={`${selectedOption.label} · ${extension}`}
       job={job}
       onSubmit={handleSubmit}
       submitLabel={submitLabel}
       dropzoneHint={dropzoneHint}
       busyMessage={busyMessage}
-      doneTitle="Conversion Done!"
+      doneTitle={doneOverride?.doneTitle ?? 'Conversion Done!'}
       doneBody={doneBody}
+      doneContent={doneOverride?.doneContent}
       downloadLabel={downloadLabel}
       errorTitle="Conversion Failed"
       settings={

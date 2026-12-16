@@ -429,6 +429,13 @@ def test_textlayer_stays_a_leaf_module():
     assert not re.search(r"^\s*(from|import)\s+(pymupdf|fitz)\b", source, re.MULTILINE)
 
 
+def test_pymupdf_io_stays_a_leaf_module():
+    """PyMuPDF worker engines import `pymupdf_io`; it must not pull `app.tasks` or `pymupdf` in."""
+    source = (APP / "tasks" / "pdf" / "pymupdf_io.py").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(from|import)\s+app\.tasks", source, re.MULTILINE)
+    assert not re.search(r"^\s*(from|import)\s+(pymupdf|fitz)\b", source, re.MULTILINE)
+
+
 def test_routers_do_not_return_exception_text_or_500s():
     """25 copies of `except Exception -> 500 str(e)` used to live in the routers.
 

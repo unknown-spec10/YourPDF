@@ -5,7 +5,6 @@ Imported only inside the child worker process (`app.workers.pdf_metadata_worker`
 
 from __future__ import annotations
 
-import io
 import logging
 import re
 
@@ -15,6 +14,7 @@ from lxml import etree
 from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_pymupdf
 from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
+from app.tasks.pdf.pymupdf_io import save_document, scrub_document
 
 logger = logging.getLogger(__name__)
 
@@ -282,17 +282,7 @@ def apply_metadata(
         signatures_invalidated = has_digital_signature_pymupdf(doc, path=input_path)
 
         if mode == "scrub":
-            doc.scrub(
-                metadata=True,
-                xml_metadata=True,
-                javascript=True,
-                embedded_files=True,
-                thumbnails=True,
-                hidden_text=False,
-                remove_links=False,
-                reset_fields=False,
-                redactions=False,
-            )
+            scrub_document(doc)
             _strip_javascript_actions(doc)
             doc.set_metadata({})
             doc.del_xml_metadata()
@@ -329,24 +319,11 @@ def apply_metadata(
             else:
                 _sync_xmp_metadata(doc, merged_standard)
 
-        if output_path is not None:
-            doc.save(
-                output_path,
-                garbage=4,
-                deflate=True,
-                deflate_images=True,
-                clean=True,
-            )
-            return {"signatures_invalidated": signatures_invalidated}
-
-        output = io.BytesIO()
-        doc.save(
-            output,
-            garbage=4,
-            deflate=True,
+        return save_document(
+            doc,
+            output_path=output_path,
+            signatures_invalidated=signatures_invalidated,
             deflate_images=True,
-            clean=True,
         )
-        return output.getvalue()
     finally:
         doc.close()

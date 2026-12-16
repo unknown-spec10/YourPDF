@@ -50,6 +50,11 @@ export const SUITE_LABELS: Record<ToolSuite, string> = {
   office: 'Office',
 }
 
+/** Display badge label for a tool in search results (distinguishes Custom Workflows from standalone PDF tools). */
+export function getToolSearchBadgeLabel(tool: Tool): string {
+  return tool.href === WORKFLOWS_CHAIN_TOOL.href ? 'Workflow' : SUITE_LABELS[tool.suite]
+}
+
 export const TONE_SECTIONS: readonly { tone: ToolTone; label: string }[] = [
   { tone: 'organize', label: 'Organize' },
   { tone: 'optimize', label: 'Optimize' },
@@ -969,6 +974,13 @@ export const CHAIN_TARGETS: ChainTarget[] = [...PDF_TOOLS, WORKFLOWS_CHAIN_TOOL]
   }))
 
 export const TOOL_COUNT = TOOLS.length
+
+/** PDF export routes surfaced alongside the Office suite on `/tools?category=office`. */
+export const OFFICE_RELATED_PDF_EXPORT_HREFS = [
+  '/pdf-to-docx',
+  '/pdf-to-xlsx',
+  '/pdf-to-pptx',
+] as const
 
 function pickTools(catalog: Tool[], hrefs: readonly string[]): Tool[] {
   const byHref = new Map(catalog.map((tool) => [tool.href, tool]))

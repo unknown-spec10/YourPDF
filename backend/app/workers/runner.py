@@ -34,6 +34,7 @@ from pathlib import Path
 
 from app.config import settings
 from app.errors import DomainError, InvalidRequest
+from app.limits import RenderBudgetExceeded
 from app.process import kill_tree, popen_group_kwargs, posix, process_rss_mb
 from app.storage import BACKEND_ROOT, ensure_tmp_dir
 
@@ -93,6 +94,14 @@ def _raise_worker_error(payload: dict, log_path: Path | None = None) -> None:
             message or "Unlock this PDF before processing.",
             status_code=422,
             code="ENCRYPTED_PDF",
+        )
+    if kind == "render_budget":
+        status = error.get("status")
+        code = error.get("code")
+        raise RenderBudgetExceeded(
+            message or "The document exceeded the render budget.",
+            status_code=int(status) if status else None,
+            code=str(code) if code else None,
         )
     if kind == "invalid":
         status = error.get("status")
@@ -908,7 +917,7 @@ class WorkerPool:
                     assert result is not None
                     keep_root = bool(result.file_paths)
                     return result
-                except InvalidRequest:
+                except DomainError:
                     # Domain refusals (encrypted PDF, invalid input, limits) leave the worker healthy.
                     raise
                 except Exception:

@@ -16,7 +16,7 @@ export interface UseDirtyGuardOptions {
   isDirty: boolean
 }
 
-export interface GuardActionOptions {
+interface GuardActionOptions {
   /** Open the confirmation dialog even when `isDirty` is false (e.g. deleting a saved item or stopping an active batch). */
   force?: boolean
 }

@@ -125,7 +125,7 @@ export const PAGE_NUMBER_MARGIN_MIN = 6
 export const PAGE_NUMBER_MARGIN_MAX = 144
 export const PAGE_NUMBER_START_MIN = 1
 export const PAGE_NUMBER_START_MAX = 1_000_000
-export const PAGE_NUMBER_SKIP_FIRST_MAX = 1_000_000
+const PAGE_NUMBER_SKIP_FIRST_MAX = 1_000_000
 export const PAGE_NUMBER_FORMAT_MAX_LENGTH = 80
 
 export const PROTECT_PERMISSION_OPTIONS = [
@@ -143,12 +143,12 @@ export const ALL_PROTECT_PERMISSIONS_FLAG = PROTECT_PERMISSION_OPTIONS.reduce(
   0,
 )
 
-export function isValidPermissionsFlag(flag: number): boolean {
+function isValidPermissionsFlag(flag: number): boolean {
   if (!Number.isInteger(flag) || flag < 0) return false
   return (flag & ~ALL_PROTECT_PERMISSIONS_FLAG) === 0 || flag === 0xffffffff
 }
 
-export function permissionsFlagRestricts(flag: number): boolean {
+function permissionsFlagRestricts(flag: number): boolean {
   return (flag & ALL_PROTECT_PERMISSIONS_FLAG) !== ALL_PROTECT_PERMISSIONS_FLAG
 }
 

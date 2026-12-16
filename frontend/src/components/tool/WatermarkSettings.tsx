@@ -14,7 +14,7 @@ import {
 } from '@/lib/watermark'
 import { WATERMARK_FONT_FAMILIES, type WatermarkFontFamily } from '@/lib/watermarkTypography'
 
-export interface WatermarkControlIds {
+interface WatermarkControlIds {
   text?: string
   opacity?: string
   rotation?: string

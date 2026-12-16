@@ -7,7 +7,7 @@ import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { useImagePreview } from '@/hooks/useImagePreview'
 import { formatBytes } from '@/lib/format'
 
-export type ImageRotation = 0 | 90 | 180 | 270
+type ImageRotation = 0 | 90 | 180 | 270
 
 interface ImageSourcePreviewProps {
   file: Blob | null | undefined

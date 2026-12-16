@@ -8,7 +8,7 @@ import { stashFile } from '@/lib/handoff'
 import { MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 import { buildRepairHandoffHref, buildUnlockHandoffHref } from '@/lib/tools'
 
-export interface ChainResultFileOptions {
+interface ChainResultFileOptions {
   target: string
   blob: Blob | null | undefined
   fileName: string | null | undefined

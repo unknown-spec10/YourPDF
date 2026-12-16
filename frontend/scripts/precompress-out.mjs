@@ -13,6 +13,7 @@ const COMPRESSIBLE_EXTENSIONS = new Set([
   '.json',
   '.svg',
   '.xml',
+  '.ttf',
 ])
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')

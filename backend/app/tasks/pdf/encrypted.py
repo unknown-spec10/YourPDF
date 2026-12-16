@@ -11,11 +11,26 @@ from app.errors import InvalidRequest
 
 CORRUPT_PDF_MESSAGE = "This file could not be read as a PDF. It may be corrupt or truncated."
 
-_CORRUPT_PDF_EXCEPTION_MODULES = (
-    "pdfminer.",
-    "pdfplumber.utils.exceptions",
-    "pypdf.errors",
+# Explicit parser/stream failure allowlists: generic module-prefix matching also caught
+# password, encryption-permission, dependency and limit errors and mislabelled them as corrupt.
+_CORRUPT_PDFMINER_ERRORS = frozenset(
+    {
+        "PDFSyntaxError",
+        "PSEOF",
+        "PDFNoValidXRef",
+        "PDFTypeError",
+        "PDFValueError",
+        "PDFKeyError",
+        "PDFObjectNotFound",
+        "PDFFontError",
+        "PDFUnicodeNotDefined",
+        "PDFNotImplementedError",
+    }
 )
+_CORRUPT_PYPDF_ERRORS = frozenset(
+    {"ParseError", "PdfReadError", "PdfStreamError", "EmptyFileError"}
+)
+_CORRUPT_PDFPLUMBER_ERRORS = frozenset({"MalformedPDFException"})
 
 
 class EncryptedPdf(Exception):
@@ -32,20 +47,23 @@ def is_corrupt_pdf_error(exc: BaseException) -> bool:
     Inspects exception MRO metadata without importing native PDF libraries at module level,
     so request-process callers stay lightweight and non-PDF internal errors stay distinct.
     """
-    for cls in type(exc).__mro__:
-        mod = cls.__module__ or ""
-        name = cls.__name__
-        if mod.startswith(_CORRUPT_PDF_EXCEPTION_MODULES):
-            if name == "FileNotDecryptedError":
-                return False
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        mod = type(current).__module__ or ""
+        name = type(current).__name__
+        if mod.startswith("pdfminer.") and name in _CORRUPT_PDFMINER_ERRORS:
+            return True
+        if mod.startswith("pypdf.errors") and name in _CORRUPT_PYPDF_ERRORS:
+            return True
+        if mod.startswith("pdfplumber.utils.exceptions") and name in _CORRUPT_PDFPLUMBER_ERRORS:
             return True
         if mod in ("pymupdf", "fitz") and name in ("FileDataError", "EmptyFileError"):
             return True
         if mod == "zlib" and name == "error":
             return True
-    cause = exc.__cause__
-    if cause is not None and cause is not exc and is_corrupt_pdf_error(cause):
-        return True
+        current = current.__cause__ or current.__context__
     return False
 
 

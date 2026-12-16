@@ -25,15 +25,19 @@ interface BatchWorkspaceProps {
   busyChainKey?: string | null
   busyRecoveryItemId?: string | null
   busyUnlockItemId?: string | null
+  busyOcrItemId?: string | null
   chainError?: string | null
   onDismissChainError?: () => void
   recoveryError?: string | null
   onDismissRecoveryError?: () => void
   unlockError?: string | null
+  ocrError?: string | null
+  onDismissOcrError?: () => void
   onChainItem?: (item: BatchItem, href: string) => void
   onChainAll?: (items: BatchItem[], href: string) => void
   onRecoverItem?: (item: BatchItem, code: RecoveryCode) => void
   onUnlockItem?: (item: BatchItem) => void
+  onOcrItem?: (item: BatchItem) => void
   onClear: () => void
 }
 
@@ -56,15 +60,19 @@ export default function BatchWorkspace({
   busyChainKey = null,
   busyRecoveryItemId = null,
   busyUnlockItemId = null,
+  busyOcrItemId = null,
   chainError = null,
   onDismissChainError,
   recoveryError = null,
   onDismissRecoveryError,
   unlockError = null,
+  ocrError = null,
+  onDismissOcrError,
   onChainItem,
   onChainAll,
   onRecoverItem,
   onUnlockItem,
+  onOcrItem,
   onClear,
 }: BatchWorkspaceProps) {
   const { zipStem, resolvedZipName, setZipStem } = useBatchZipStem({
@@ -130,9 +138,11 @@ export default function BatchWorkspace({
       busyChainKey={busyChainKey}
       busyRecoveryItemId={busyRecoveryItemId}
       busyUnlockItemId={busyUnlockItemId}
+      busyOcrItemId={busyOcrItemId}
       onChainItem={onChainItem}
       onRecoverItem={onRecoverItem}
       onUnlockItem={onUnlockItem}
+      onOcrItem={onOcrItem}
       validationError={validationError}
       fileNotice={fileNotice}
       chainError={chainError}
@@ -140,6 +150,8 @@ export default function BatchWorkspace({
       recoveryError={recoveryError}
       onDismissRecoveryError={onDismissRecoveryError}
       unlockError={unlockError}
+      ocrError={ocrError}
+      onDismissOcrError={onDismissOcrError}
       sidebar={
         <div className="order-1 flex min-w-0 flex-col gap-4 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1">
           {settings}

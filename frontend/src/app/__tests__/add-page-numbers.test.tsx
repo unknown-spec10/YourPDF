@@ -235,4 +235,142 @@ describe('/add-page-numbers workspace', () => {
     expect(formData.get('font_size')).toBe('24')
     expect(formData.get('margin')).toBe('72')
   })
+
+  it('guards Remove, Replace, and beforeunload when settings are modified, and clears on completion', async () => {
+    render(<AddPageNumbersPage />)
+    dropPdf('report.pdf')
+    await screen.findByText('report.pdf')
+
+    const isUnloadPrevented = () => {
+      const event = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+
+    // Clean defaults: no beforeunload and Remove file proceeds immediately
+    expect(isUnloadPrevented()).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+
+    // Re-load and modify color -> dirty guard activates for beforeunload, Remove, and Replace
+    dropPdf('report.pdf')
+    await screen.findByText('report.pdf')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Red' }))
+    expect(isUnloadPrevented()).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+
+    const replaceInput = [...document.querySelectorAll('input[type="file"]')].at(
+      -1,
+    ) as HTMLInputElement
+    fireEvent.change(replaceInput, {
+      target: { files: [new File(['%PDF-1.4'], 'next.pdf', { type: 'application/pdf' })] },
+    })
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /Replacing report\.pdf with next\.pdf will discard your unsaved changes in Add Page Numbers\./,
+      ),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+
+    // Submitting and completing clears the dirty guard
+    mocks.submitJob.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      headers: new Headers({
+        'content-type': 'application/pdf',
+        'content-disposition': 'attachment; filename="numbered_report.pdf"',
+      }),
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add Page Numbers' }))
+    expect(await screen.findByText('Page Numbers Added!')).toBeInTheDocument()
+    expect(isUnloadPrevented()).toBe(false)
+  })
+
+  it('activates and clears dirty guard when toggling each numbering setting away from and back to default', async () => {
+    render(<AddPageNumbersPage />)
+    dropPdf('report.pdf')
+    await screen.findByText('report.pdf')
+
+    const isUnloadPrevented = () => {
+      const event = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+
+    // pageMode
+    fireEvent.click(screen.getByText('Facing pages'))
+    expect(isUnloadPrevented()).toBe(true)
+    fireEvent.click(screen.getByText('Single page'))
+    expect(isUnloadPrevented()).toBe(false)
+
+    // position
+    fireEvent.click(screen.getByLabelText('Header Left'))
+    expect(isUnloadPrevented()).toBe(true)
+    fireEvent.click(screen.getByLabelText('Footer Center'))
+    expect(isUnloadPrevented()).toBe(false)
+
+    // skipFirst
+    const skipToggle = document.getElementById('skip-cover-toggle') as HTMLButtonElement
+    fireEvent.click(skipToggle)
+    expect(isUnloadPrevented()).toBe(true)
+    fireEvent.click(skipToggle)
+    expect(isUnloadPrevented()).toBe(false)
+
+    // pages
+    const pagesInput = screen.getByLabelText('Pages to number')
+    fireEvent.change(pagesInput, { target: { value: '2-4' } })
+    expect(isUnloadPrevented()).toBe(true)
+    fireEvent.change(pagesInput, { target: { value: 'all' } })
+    expect(isUnloadPrevented()).toBe(false)
+
+    // startNumber
+    const startInput = screen.getByLabelText('Start numbering at')
+    fireEvent.change(startInput, { target: { value: '5' } })
+    expect(isUnloadPrevented()).toBe(true)
+    fireEvent.change(startInput, { target: { value: '1' } })
+    expect(isUnloadPrevented()).toBe(false)
+
+    // formatPreset & customTemplate
+    const formatSelect = screen.getByLabelText(/Format/)
+    fireEvent.change(formatSelect, { target: { value: 'custom' } })
+    expect(isUnloadPrevented()).toBe(true)
+    fireEvent.change(screen.getByLabelText('Custom format template'), { target: { value: 'P{n}' } })
+    expect(isUnloadPrevented()).toBe(true)
+    fireEvent.change(formatSelect, { target: { value: 'Page {n} of {total}' } })
+    expect(isUnloadPrevented()).toBe(false)
+
+    // margin & marginInput
+    const marginInput = screen.getByLabelText('Margin (pt)')
+    fireEvent.change(marginInput, { target: { value: '54' } })
+    expect(isUnloadPrevented()).toBe(true)
+    fireEvent.change(marginInput, { target: { value: '36' } })
+    expect(isUnloadPrevented()).toBe(false)
+
+    // fontName
+    const fontSelect = screen.getByLabelText('Font')
+    fireEvent.change(fontSelect, { target: { value: 'Courier' } })
+    expect(isUnloadPrevented()).toBe(true)
+    fireEvent.change(fontSelect, { target: { value: 'Helvetica' } })
+    expect(isUnloadPrevented()).toBe(false)
+
+    // fontSize
+    const sizeSlider = screen.getByLabelText(/Font Size/)
+    fireEvent.change(sizeSlider, { target: { value: '16' } })
+    expect(isUnloadPrevented()).toBe(true)
+    fireEvent.change(sizeSlider, { target: { value: '10' } })
+    expect(isUnloadPrevented()).toBe(false)
+
+    // color
+    fireEvent.click(screen.getByLabelText('Red'))
+    expect(isUnloadPrevented()).toBe(true)
+    fireEvent.click(screen.getByLabelText('Gray'))
+    expect(isUnloadPrevented()).toBe(false)
+  })
 })

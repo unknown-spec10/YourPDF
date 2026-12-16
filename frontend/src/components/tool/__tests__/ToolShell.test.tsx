@@ -487,6 +487,25 @@ describe('ToolShell result screen', () => {
     expect(stashedFile.type).toBe('image/png')
   })
 
+  it('infers .xlsx extension from spreadsheet MIME type when fileName has no extension', () => {
+    renderShell({
+      file: new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' }),
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:xlsx-result',
+        fileName: null,
+        resultBlob: new Blob(['xlsx-bytes'], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        }),
+      },
+    })
+
+    expect(screen.getByText('.xlsx')).toBeInTheDocument()
+    const downloadLink = screen.getByRole('link', { name: /Download/i })
+    expect(downloadLink).toHaveAttribute('download', 'yourpdf-result.xlsx')
+  })
+
   it('does not trigger Escape-to-clear when typing in filename input or More tools search', () => {
     const onReset = vi.fn()
     renderShell({

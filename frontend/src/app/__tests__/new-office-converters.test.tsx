@@ -7,6 +7,12 @@ const mocks = vi.hoisted(() => ({
   takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
+  getDocument: vi.fn(),
+}))
+
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  getDocument: (...args: unknown[]) => mocks.getDocument(...args),
 }))
 
 vi.mock('next/navigation', () => ({
@@ -85,6 +91,10 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
     mocks.takeFile.mockResolvedValue(null)
     mocks.stashFile.mockResolvedValue(undefined)
     mocks.clearHandoff.mockResolvedValue(undefined)
+    mocks.getDocument.mockImplementation(() => ({
+      promise: Promise.resolve({ numPages: 12, getPage: vi.fn() }),
+      destroy: vi.fn(),
+    }))
     URL.createObjectURL = vi.fn(() => 'blob:converter-output')
     URL.revokeObjectURL = vi.fn()
   })
@@ -134,7 +144,91 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
     const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
     expect(endpoint).toBe('/api/v1/pdf-to-xlsx')
+    expect(formData.get('pages')).toBe('all')
     expect(formData.get('sheet_mode')).toBe('single_sheet')
+  })
+
+  it('submits custom page range, updates metadata/caption, and resets pages on /pdf-to-xlsx', async () => {
+    mocks.pathname = '/pdf-to-xlsx'
+    mocks.submitJob.mockResolvedValue(
+      fileResponse(
+        'converted_report.xlsx',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      ),
+    )
+    render(<PdfToXlsxPage />)
+
+    const pdfFile = new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' })
+    dropFiles([pdfFile])
+
+    const pagesInput = await screen.findByLabelText(/Page range/i)
+    expect(pagesInput).toHaveValue('all')
+    expect(await screen.findByText('12 pages')).toBeInTheDocument()
+
+    fireEvent.change(pagesInput, { target: { value: '2-4, 7' } })
+    expect(
+      screen.getByText(
+        'Tables from pages 2-4, 7 will be written into your downloadable Excel workbook.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/Pages 2-4, 7 · One sheet per page · \.xlsx/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Convert to Excel' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
+    expect(endpoint).toBe('/api/v1/pdf-to-xlsx')
+    expect(formData.get('pages')).toBe('2-4, 7')
+    expect(formData.get('sheet_mode')).toBe('per_page')
+
+    // Resetting clears the file and restores pages back to 'all'.
+    fireEvent.click(await screen.findByRole('button', { name: /Start over/i }))
+    dropFiles([pdfFile])
+    const resetPagesInput = await screen.findByLabelText(/Page range/i)
+    expect(resetPagesInput).toHaveValue('all')
+  })
+
+  it('validates malformed, open-start, out-of-range, and over-budget page specs inline on /pdf-to-xlsx', async () => {
+    mocks.pathname = '/pdf-to-xlsx'
+    mocks.getDocument.mockImplementation(() => ({
+      promise: Promise.resolve({ numPages: 350, getPage: vi.fn() }),
+      destroy: vi.fn(),
+    }))
+    render(<PdfToXlsxPage />)
+
+    const pdfFile = new File(['%PDF-1.4'], 'large.pdf', { type: 'application/pdf' })
+    dropFiles([pdfFile])
+
+    const pagesInput = await screen.findByLabelText(/Page range/i)
+    const submitBtn = screen.getByRole('button', { name: 'Convert to Excel' })
+
+    // 350 pages with "all" exceeds MAX_SOURCE_PAGES (300).
+    await waitFor(() => expect(submitBtn).toBeDisabled())
+    expect(screen.getByText(/300 or fewer/i)).toHaveAttribute('role', 'alert')
+
+    // Malformed range.
+    fireEvent.change(pagesInput, { target: { value: '1--3' } })
+    expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(/Could not parse range/i)).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    // Open-start range is rejected to match backend parse_page_selection.
+    fireEvent.change(pagesInput, { target: { value: '-3' } })
+    expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(/Could not parse/i)).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    // Out-of-range page.
+    fireEvent.change(pagesInput, { target: { value: '400' } })
+    expect(pagesInput).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText(/out of range/i)).toHaveAttribute('role', 'alert')
+    expect(submitBtn).toBeDisabled()
+
+    // Valid range re-enables submit.
+    fireEvent.change(pagesInput, { target: { value: '1-5, 10' } })
+    expect(pagesInput).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByText(/Could not parse|out of range|300 or fewer/i)).toBeNull()
+    expect(submitBtn).not.toBeDisabled()
   })
 
   it('submits selected slide mode to /api/v1/pdf-to-pptx on /pdf-to-pptx', async () => {

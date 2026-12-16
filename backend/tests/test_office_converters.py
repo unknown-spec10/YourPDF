@@ -312,6 +312,135 @@ def test_pdf_to_xlsx_rejects_invalid_mode_and_encrypted_pdf(client):
     assert resp_enc.json().get("code") == "ENCRYPTED_PDF"
 
 
+def test_pdf_to_xlsx_page_range_selection_per_page_and_single_sheet(client):
+    pdf_bytes = _make_pdf_with_tables(pages=4)
+
+    # Explicit "all" keeps all 4 pages.
+    resp_all = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "all", "sheet_mode": "per_page"},
+    )
+    assert resp_all.status_code == 200
+    assert openpyxl.load_workbook(io.BytesIO(resp_all.content)).sheetnames == [
+        "Page 1",
+        "Page 2",
+        "Page 3",
+        "Page 4",
+    ]
+
+    # Single page keeps original 1-based page number.
+    resp_single_page = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "2", "sheet_mode": "per_page"},
+    )
+    assert resp_single_page.status_code == 200
+    assert resp_single_page.headers["x-tables-found"] == "1"
+    wb_single_page = openpyxl.load_workbook(io.BytesIO(resp_single_page.content))
+    assert wb_single_page.sheetnames == ["Page 2"]
+    assert wb_single_page["Page 2"]["A2"].value == "North-2"
+
+    # Closed range in per_page mode.
+    resp_closed = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "2-3", "sheet_mode": "per_page"},
+    )
+    assert resp_closed.status_code == 200
+    assert resp_closed.headers["x-tables-found"] == "2"
+    wb_closed = openpyxl.load_workbook(io.BytesIO(resp_closed.content))
+    assert wb_closed.sheetnames == ["Page 2", "Page 3"]
+    assert wb_closed["Page 2"]["A2"].value == "North-2"
+    assert wb_closed["Page 3"]["A2"].value == "North-3"
+
+    # Open-ended range in single_sheet mode.
+    resp_open = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "3-", "sheet_mode": "single_sheet"},
+    )
+    assert resp_open.status_code == 200
+    assert resp_open.headers["x-tables-found"] == "2"
+    wb_open = openpyxl.load_workbook(io.BytesIO(resp_open.content))
+    assert wb_open.sheetnames == ["Combined"]
+    values_open = [
+        cell
+        for row in wb_open["Combined"].iter_rows(values_only=True)
+        for cell in row
+        if cell is not None
+    ]
+    assert "North-1" not in values_open
+    assert "North-2" not in values_open
+    assert "North-3" in values_open
+    assert "North-4" in values_open
+
+    # Duplicate and out-of-order pages are deduplicated in ascending order.
+    resp_dup = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "4, 2, 2", "sheet_mode": "per_page"},
+    )
+    assert resp_dup.status_code == 200
+    assert resp_dup.headers["x-tables-found"] == "2"
+    wb_dup = openpyxl.load_workbook(io.BytesIO(resp_dup.content))
+    assert wb_dup.sheetnames == ["Page 2", "Page 4"]
+
+
+@pytest.mark.parametrize(
+    ("bad_pages", "expected_fragment"),
+    [
+        ("   ", "Invalid pages specification"),
+        ("1--3", "Invalid pages specification"),
+        ("abc", "Invalid pages specification"),
+        ("-2", "Invalid pages specification"),
+        ("99", "out of range"),
+        ("3-2", "Invalid pages specification"),
+    ],
+)
+def test_pdf_to_xlsx_rejects_invalid_page_specs(client, bad_pages, expected_fragment):
+    pdf_bytes = _make_pdf_with_tables(pages=3)
+    resp = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": bad_pages, "sheet_mode": "per_page"},
+    )
+    assert resp.status_code == 400
+    assert expected_fragment in resp.json()["detail"]
+
+
+def test_pdf_to_xlsx_notices_scoped_to_selected_pages(client):
+    # Page 1 has a table, page 2 has text only: selecting page 2 triggers NO_TABLES_FOUND.
+    resp_text = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed.pdf", _make_mixed_table_and_text_pdf(), PDF_CT)},
+        data={"pages": "2", "sheet_mode": "per_page"},
+    )
+    assert resp_text.status_code == 200
+    assert resp_text.headers["x-tables-found"] == "0"
+    assert resp_text.headers[notices.CODE_HEADER.lower()] == notices.NO_TABLES_FOUND
+    wb_text = openpyxl.load_workbook(io.BytesIO(resp_text.content))
+    assert wb_text.sheetnames == ["Page 2"]
+
+    # Page 1 has a table, page 2 is scanned: selecting page 2 triggers SCANNED_NO_TABLES.
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter()
+    writer.add_page(PdfReader(io.BytesIO(_make_pdf_with_tables(1))).pages[0])
+    writer.add_page(PdfReader(io.BytesIO(_make_scanned_pdf_bytes())).pages[0])
+    combined_buf = io.BytesIO()
+    writer.write(combined_buf)
+
+    resp_scan = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed_scan.pdf", combined_buf.getvalue(), PDF_CT)},
+        data={"pages": "2", "sheet_mode": "per_page"},
+    )
+    assert resp_scan.status_code == 200
+    assert resp_scan.headers["x-tables-found"] == "0"
+    assert resp_scan.headers[notices.CODE_HEADER.lower()] == notices.SCANNED_NO_TABLES
+
+
 # --- PDF to PPTX route -----------------------------------------------------------------
 
 

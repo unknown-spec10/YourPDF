@@ -838,6 +838,7 @@ def pdf_to_docx(
 @router.post("/pdf-to-xlsx")
 def pdf_to_xlsx(
     file: UploadFile = File(...),
+    pages: str = Form("all"),
     sheet_mode: str = Form("per_page"),
 ):
     validate_pdf_upload(file)
@@ -852,6 +853,7 @@ def pdf_to_xlsx(
     result = pdf_to_xlsx_task(
         relative_path,
         original_filename=file.filename,
+        pages=pages,
         sheet_mode=resolved_mode,
     )
     headers: dict[str, str] = {"X-Tables-Found": str(result.tables_found)}

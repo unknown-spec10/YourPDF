@@ -8,6 +8,12 @@ import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { networkErrorMessage, parseJobError } from '@/lib/job-errors'
+import {
+  formatPdfDateForDisplay,
+  isUnparseablePdfDate,
+  localInputToPdfDate,
+  pdfDateToLocalInput,
+} from '@/lib/pdfDate'
 
 type MetadataMode = 'edit' | 'scrub'
 
@@ -149,10 +155,10 @@ function validateCustomRows(rows: CustomFieldRow[]): string | null {
       return `Custom key "${key.slice(0, 24)}..." exceeds ${MAX_CUSTOM_KEY_LENGTH} characters.`
     }
     if (INVALID_PDF_NAME_RE.test(key)) {
-      return `Custom key "${key}" cannot contain spaces or PDF delimiter characters.`
+      return `Custom key "${key}" can only use standard letters, numbers, and basic symbols without spaces.`
     }
     if (RESERVED_INFO_KEYS_LOWER.has(key.toLowerCase())) {
-      return `Custom key "${key}" conflicts with a standard PDF Info field.`
+      return `Custom key "${key}" conflicts with a standard document property.`
     }
     if (seen.has(key)) {
       return `Duplicate custom metadata key "${key}".`
@@ -323,19 +329,26 @@ export default function MetadataPage() {
   const pendingChanges = useMemo<PendingChangeRow[]>(() => {
     if (!inspectData) return []
 
+    const formatFieldValue = (key: StandardFieldKey, value: string): string =>
+      key === 'creation_date' || key === 'mod_date' ? formatPdfDateForDisplay(value) : value
+
     if (mode === 'scrub') {
       const changes: PendingChangeRow[] = []
       for (const key of STANDARD_FIELD_ORDER) {
         const orig = inspectData[key] ?? ''
         if (orig) {
-          changes.push({ field: STANDARD_FIELD_LABELS[key], original: orig, next: '(stripped)' })
+          changes.push({
+            field: STANDARD_FIELD_LABELS[key],
+            original: formatFieldValue(key, orig),
+            next: '(stripped)',
+          })
         }
       }
       for (const [key, orig] of Object.entries(inspectData.custom ?? {})) {
         changes.push({ field: key, original: orig || '(empty)', next: '(stripped)' })
       }
       if (inspectData.has_xmp) {
-        changes.push({ field: 'XMP stream', original: 'Present', next: '(stripped)' })
+        changes.push({ field: 'Hidden metadata', original: 'Present', next: '(stripped)' })
       }
       if (inspectData.embedded_files > 0) {
         changes.push({
@@ -346,7 +359,7 @@ export default function MetadataPage() {
       }
       if (inspectData.javascript > 0) {
         changes.push({
-          field: 'JavaScript actions',
+          field: 'Interactive scripts',
           original: `${inspectData.javascript} detected`,
           next: '0 (stripped)',
         })
@@ -368,8 +381,8 @@ export default function MetadataPage() {
       if (orig !== next) {
         changes.push({
           field: STANDARD_FIELD_LABELS[key],
-          original: orig || '(empty)',
-          next: next || '(cleared)',
+          original: formatFieldValue(key, orig) || '(empty)',
+          next: formatFieldValue(key, next) || '(cleared)',
         })
       }
     }
@@ -394,7 +407,7 @@ export default function MetadataPage() {
     }
 
     if (clearXmp && inspectData.has_xmp) {
-      changes.push({ field: 'XMP stream', original: 'Present', next: '(removed)' })
+      changes.push({ field: 'Hidden metadata', original: 'Present', next: '(removed)' })
     }
 
     return changes
@@ -415,10 +428,18 @@ export default function MetadataPage() {
       }
     }
     setValidationError(null)
+    const submittedStandard: Partial<StandardFields> = { ...standardFields }
+    for (const dateKey of ['creation_date', 'mod_date'] as const) {
+      const currentValue = standardFields[dateKey]
+      const originalValue = inspectData[dateKey] ?? ''
+      if (currentValue === originalValue && isUnparseablePdfDate(currentValue)) {
+        delete submittedStandard[dateKey]
+      }
+    }
     await job.submit({
       file,
       mode,
-      standard_fields: mode === 'edit' ? JSON.stringify(standardFields) : '{}',
+      standard_fields: mode === 'edit' ? JSON.stringify(submittedStandard) : '{}',
       custom_fields: mode === 'edit' ? JSON.stringify(customRowsToRecord(customRows)) : '{}',
       clear_xmp: mode === 'scrub' ? true : clearXmp,
     })
@@ -449,7 +470,7 @@ export default function MetadataPage() {
     <ToolShell
         icon={<SlidersHorizontal className="h-5 w-5" />}
         title="Edit Metadata"
-        subtitle="Inspect and edit document properties, or scrub metadata, embedded files, thumbnails, and JavaScript actions."
+        subtitle="Inspect and edit document properties, or scrub metadata, embedded files, thumbnails, and interactive scripts."
         file={file}
         onFileAccepted={handleFileAccepted}
         onReset={handleReset}
@@ -471,7 +492,7 @@ export default function MetadataPage() {
               >
                 Switch to Scrub all
               </button>{' '}
-              to wipe Info, XMP, JS, and embedded files.
+              to remove all properties, hidden metadata, scripts, and embedded files.
             </span>
           ) : (
             <span>
@@ -486,12 +507,12 @@ export default function MetadataPage() {
             </span>
           )
         }
-        dropzoneHint="Inspect standard Info properties, custom fields, XMP streams, JavaScript actions, embedded files, and thumbnails."
+        dropzoneHint="Inspect and edit document properties, custom fields, hidden metadata, embedded files, interactive scripts, and thumbnails."
         busyMessage={mode === 'scrub' ? 'Scrubbing PDF metadata...' : 'Updating PDF metadata...'}
         doneTitle={mode === 'scrub' ? 'Metadata Scrubbed!' : 'Metadata Updated!'}
         doneBody={
           mode === 'scrub'
-            ? 'All Info fields, XMP streams, JavaScript actions, embedded files, and thumbnails have been permanently removed.'
+            ? 'All document properties, hidden metadata, interactive scripts, embedded files, and page thumbnails have been permanently removed.'
             : 'Your updated PDF metadata has been written to the document. Download it below or chain it to another tool.'
         }
         downloadLabel={mode === 'scrub' ? 'Download Clean PDF' : 'Download Updated PDF'}
@@ -529,8 +550,8 @@ export default function MetadataPage() {
                   <span>Permanent scrub</span>
                 </div>
                 <p className="text-xs text-muted leading-relaxed">
-                  All Info dictionary entries, XMP metadata streams, JavaScript actions, embedded
-                  files, and page thumbnails will be permanently stripped from the output PDF.
+                  All document properties, hidden metadata, interactive scripts, embedded files, and
+                  page thumbnails will be permanently removed from the output PDF.
                 </p>
               </div>
             ) : (
@@ -620,20 +641,43 @@ export default function MetadataPage() {
                     </FormField>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="flex flex-col gap-2">
                     <FormField
                       label="Creation date"
                       labelClassName="text-[11px] font-medium text-muted"
                     >
                       {(fieldProps) => (
-                        <input
-                          {...fieldProps}
-                          type="text"
-                          value={standardFields.creation_date}
-                          onChange={(e) => updateStandardField('creation_date', e.target.value)}
-                          placeholder="D:20261012091422Z"
-                          className={`${inputClass} font-mono`}
-                        />
+                        <div className="flex flex-col gap-1">
+                          <input
+                            {...fieldProps}
+                            type="datetime-local"
+                            value={pdfDateToLocalInput(standardFields.creation_date)}
+                            onChange={(e) =>
+                              updateStandardField(
+                                'creation_date',
+                                localInputToPdfDate(e.target.value),
+                              )
+                            }
+                            className={inputClass}
+                          />
+                          {isUnparseablePdfDate(standardFields.creation_date) && (
+                            <p className="text-[11px] text-muted leading-snug">
+                              Legacy date in file:{' '}
+                              <span className="font-mono text-foreground">
+                                {standardFields.creation_date}
+                              </span>
+                              . Pick a date to replace it or{' '}
+                              <button
+                                type="button"
+                                onClick={() => updateStandardField('creation_date', '')}
+                                className="underline hover:text-foreground cursor-pointer"
+                              >
+                                clear
+                              </button>
+                              .
+                            </p>
+                          )}
+                        </div>
                       )}
                     </FormField>
 
@@ -642,14 +686,34 @@ export default function MetadataPage() {
                       labelClassName="text-[11px] font-medium text-muted"
                     >
                       {(fieldProps) => (
-                        <input
-                          {...fieldProps}
-                          type="text"
-                          value={standardFields.mod_date}
-                          onChange={(e) => updateStandardField('mod_date', e.target.value)}
-                          placeholder="D:20261014164005Z"
-                          className={`${inputClass} font-mono`}
-                        />
+                        <div className="flex flex-col gap-1">
+                          <input
+                            {...fieldProps}
+                            type="datetime-local"
+                            value={pdfDateToLocalInput(standardFields.mod_date)}
+                            onChange={(e) =>
+                              updateStandardField('mod_date', localInputToPdfDate(e.target.value))
+                            }
+                            className={inputClass}
+                          />
+                          {isUnparseablePdfDate(standardFields.mod_date) && (
+                            <p className="text-[11px] text-muted leading-snug">
+                              Legacy date in file:{' '}
+                              <span className="font-mono text-foreground">
+                                {standardFields.mod_date}
+                              </span>
+                              . Pick a date to replace it or{' '}
+                              <button
+                                type="button"
+                                onClick={() => updateStandardField('mod_date', '')}
+                                className="underline hover:text-foreground cursor-pointer"
+                              >
+                                clear
+                              </button>
+                              .
+                            </p>
+                          )}
+                        </div>
                       )}
                     </FormField>
                   </div>
@@ -657,7 +721,7 @@ export default function MetadataPage() {
 
                 <div className="border-t border-border pt-2.5 flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-[13px] font-semibold text-foreground">Custom metadata</h2>
+                    <h2 className="text-[13px] font-semibold text-foreground">Custom fields</h2>
                     <button
                       type="button"
                       onClick={addCustomField}
@@ -671,8 +735,8 @@ export default function MetadataPage() {
 
                   {customRows.length === 0 ? (
                     <p className="text-xs text-muted">
-                      No custom Info keys. Add custom key-value pairs for tracking IDs or internal
-                      tags.
+                      No custom fields yet. Add your own key-value pairs for tracking IDs or
+                      internal tags.
                     </p>
                   ) : (
                     <div className="flex flex-col gap-1.5">
@@ -719,9 +783,9 @@ export default function MetadataPage() {
                       className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border border-input-border bg-surface accent-accent cursor-pointer"
                     />
                     <span className="text-xs text-foreground leading-snug">
-                      Remove XMP metadata stream
+                      Remove hidden metadata
                       <span className="block text-[11px] text-muted mt-0.5">
-                        Deletes embedded XML packet metadata while preserving edited Info fields.
+                        Deletes extra document history while keeping your edited properties.
                       </span>
                     </span>
                   </label>
@@ -743,17 +807,17 @@ export default function MetadataPage() {
               {isInspecting || !inspectData ? (
                 <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-muted">
                   <Loader2 className="h-5 w-5 animate-spin text-accent-text" aria-hidden="true" />
-                  <span>Analyzing document properties and hidden streams...</span>
+                  <span>Analyzing document properties and hidden metadata...</span>
                 </div>
               ) : (
                 <>
                   <div className="flex flex-col divide-y divide-border border-y border-border">
                     <div className="py-2.5 flex items-center justify-between gap-4 text-xs">
-                      <span className="text-muted">XMP metadata stream</span>
+                      <span className="text-muted">Hidden metadata</span>
                       <span className="font-mono text-foreground">
                         {inspectData.has_xmp
                           ? mode === 'scrub' || clearXmp
-                            ? 'Present (will be stripped)'
+                            ? 'Present (will be removed)'
                             : 'Present (preserved)'
                           : 'Not present'}
                       </span>
@@ -767,20 +831,20 @@ export default function MetadataPage() {
                         }`}
                       >
                         {inspectData.embedded_files > 0
-                          ? `${inspectData.embedded_files} detected${mode === 'scrub' ? ' (will be stripped)' : ''}`
+                          ? `${inspectData.embedded_files} detected${mode === 'scrub' ? ' (will be removed)' : ''}`
                           : 'None detected'}
                       </span>
                     </div>
 
                     <div className="py-2.5 flex items-center justify-between gap-4 text-xs">
-                      <span className="text-muted">JavaScript actions</span>
+                      <span className="text-muted">Interactive scripts</span>
                       <span
                         className={`font-mono ${
                           inspectData.javascript > 0 ? 'text-warning' : 'text-foreground'
                         }`}
                       >
                         {inspectData.javascript > 0
-                          ? `${inspectData.javascript} detected${mode === 'scrub' ? ' (will be stripped)' : ''}`
+                          ? `${inspectData.javascript} detected${mode === 'scrub' ? ' (will be removed)' : ''}`
                           : 'None detected'}
                       </span>
                     </div>
@@ -789,7 +853,7 @@ export default function MetadataPage() {
                       <span className="text-muted">Page thumbnails</span>
                       <span className="font-mono text-foreground">
                         {inspectData.thumbnails > 0
-                          ? `${inspectData.thumbnails} detected${mode === 'scrub' ? ' (will be stripped)' : ''}`
+                          ? `${inspectData.thumbnails} detected${mode === 'scrub' ? ' (will be removed)' : ''}`
                           : 'None detected'}
                       </span>
                     </div>
@@ -800,8 +864,8 @@ export default function MetadataPage() {
                     {pendingChanges.length === 0 ? (
                       <div className="rounded-lg border border-border bg-surface-2/40 px-3.5 py-4 text-xs text-muted">
                         {mode === 'scrub'
-                          ? 'No populated metadata or active content detected. Scrubbing will still rewrite and clean the PDF structure.'
-                          : 'No edits yet. Modify any standard or custom field on the left to preview changes here.'}
+                          ? 'No populated metadata or active content detected. Scrubbing will still rewrite and clean the PDF.'
+                          : 'No edits yet. Update any field in the settings panel to preview changes here.'}
                       </div>
                     ) : (
                       <div className="border border-border rounded-lg overflow-hidden max-h-[320px] overflow-y-auto">
@@ -854,7 +918,7 @@ export default function MetadataPage() {
                       </span>{' '}
                       {inspectData.has_signatures
                         ? 'This PDF carries a digital signature. Modifying metadata or scrubbing active content will invalidate the existing signature.'
-                        : 'Modifying metadata or scrubbing active content alters the document byte stream and invalidates existing digital signatures if present.'}
+                        : 'Editing properties or removing hidden data creates a new file version and clears any existing digital signature.'}
                     </p>
                   </div>
                 </>

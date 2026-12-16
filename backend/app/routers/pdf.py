@@ -65,7 +65,7 @@ from app.tasks import (
 )
 from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
-from app.tasks.pdf.markdown.warnings import notice_for
+from app.tasks.pdf.markdown.warnings import details_for, notice_for
 from app.tasks.pdf.metadata.spec import parse_metadata_request
 from app.tasks.pdf.ocr_languages import (
     list_ocr_languages_payload,
@@ -844,6 +844,7 @@ def pdf_to_markdown(
         "word_count": result.word_count,
         "scanned_pages": result.scanned_pages,
         "warnings": result.warnings,
+        "warning_details": details_for(result.warnings),
     }
     if "SCANNED_PAGES" in result.warnings and not result.markdown:
         payload["message"] = "No selectable text found. Run OCR PDF first."

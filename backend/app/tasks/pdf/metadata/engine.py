@@ -15,6 +15,7 @@ from lxml import etree
 from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_pymupdf
 from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
+from app.tasks.pdf.metadata.spec import pdf_date_to_iso8601
 
 logger = logging.getLogger(__name__)
 
@@ -227,7 +228,7 @@ def _sync_xmp_metadata(doc: pymupdf.Document, values: dict[str, str]) -> None:
             elem = desc.find(f"{{{_XMP_NS['xmp']}}}{tag}")
             if elem is None:
                 elem = etree.SubElement(desc, f"{{{_XMP_NS['xmp']}}}{tag}")
-            elem.text = values[api_key]
+            elem.text = pdf_date_to_iso8601(values[api_key])
 
     new_rdf = etree.tostring(rdf, encoding="unicode")
     doc.set_xml_metadata(raw[: match.start()] + new_rdf + raw[match.end() :])

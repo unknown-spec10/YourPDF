@@ -368,6 +368,8 @@ def test_edit_syncs_xmp_when_not_clearing(client):
     assert "Synced Title &amp; &lt;Co&gt;" in xmp
     assert ">Q3 Board Review<" not in xmp
     assert "Alex Rivera" in xmp
+    assert "2026-10-12T09:14:22Z" in xmp
+    assert "2026-10-15T10:00:00Z" in xmp
 
 
 def _all_pdf_bytes_including_streams(raw: bytes) -> bytes:
@@ -558,3 +560,91 @@ def test_metadata_engine_and_routes_return_422_corrupt_pdf_on_damaged_file(tmp_p
     )
     assert apply_res.status_code == 422, apply_res.text
     assert apply_res.json()["code"] == "CORRUPT_PDF"
+
+
+def test_spec_validates_and_normalizes_dates():
+    spec = parse_metadata_request(
+        mode="edit",
+        standard_fields=json.dumps(
+            {
+                "creation_date": "2026-10-12T09:14:22Z",
+                "mod_date": "2026-10-14T16:40:05+05:30",
+            }
+        ),
+    )
+    assert spec.standard_fields["creation_date"] == "D:20261012091422Z"
+    assert spec.standard_fields["mod_date"] == "D:20261014164005+05'30'"
+
+    empty_spec = parse_metadata_request(
+        mode="edit",
+        standard_fields=json.dumps({"creation_date": "", "mod_date": "   "}),
+    )
+    assert empty_spec.standard_fields["creation_date"] == ""
+    assert empty_spec.standard_fields["mod_date"] == ""
+
+    with pytest.raises(InvalidRequest, match="Invalid creation date"):
+        parse_metadata_request(
+            mode="edit",
+            standard_fields=json.dumps({"creation_date": "not-a-date"}),
+        )
+
+    with pytest.raises(InvalidRequest, match="Invalid modification date"):
+        parse_metadata_request(
+            mode="edit",
+            standard_fields=json.dumps({"mod_date": "D:20261399"}),
+        )
+
+    # Negative offsets format correctly, and sub-minute ISO offsets are rejected rather than
+    # silently rounded into the PDF D: value.
+    neg_spec = parse_metadata_request(
+        mode="edit",
+        standard_fields=json.dumps({"mod_date": "2026-10-14T16:40:05-05:30"}),
+    )
+    assert neg_spec.standard_fields["mod_date"] == "D:20261014164005-05'30'"
+
+    with pytest.raises(InvalidRequest, match="Invalid modification date"):
+        parse_metadata_request(
+            mode="edit",
+            standard_fields=json.dumps({"mod_date": "2026-10-14T16:40:05+05:30:30"}),
+        )
+
+
+def test_spec_custom_key_errors_avoid_pdf_jargon():
+    with pytest.raises(InvalidRequest) as bad_char_exc:
+        parse_metadata_request(mode="edit", custom_fields=json.dumps({"Bad/Key": "v"}))
+    assert "delimiter" not in str(bad_char_exc.value).lower()
+
+    with pytest.raises(InvalidRequest) as reserved_exc:
+        parse_metadata_request(mode="edit", custom_fields=json.dumps({"Title": "v"}))
+    assert "pdf info" not in str(reserved_exc.value).lower()
+
+
+def test_edit_preserves_unedited_legacy_date_when_other_fields_change(client):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Legacy date doc")
+    doc.set_metadata({"author": "Original Author", "creationDate": "October 2020 (legacy)"})
+    buf = io.BytesIO()
+    doc.save(buf)
+    doc.close()
+
+    apply_res = client.post(
+        "/api/v1/metadata/apply",
+        files={"file": ("legacy.pdf", buf.getvalue(), "application/pdf")},
+        data={
+            "mode": "edit",
+            "standard_fields": json.dumps({"author": "Updated Author"}),
+            "custom_fields": json.dumps({}),
+            "clear_xmp": "false",
+        },
+    )
+    assert apply_res.status_code == 200, apply_res.text
+
+    reinspect = client.post(
+        "/api/v1/metadata/inspect",
+        files={"file": ("metadata_legacy.pdf", apply_res.content, "application/pdf")},
+    )
+    assert reinspect.status_code == 200, reinspect.text
+    body = reinspect.json()
+    assert body["author"] == "Updated Author"
+    assert body["creation_date"] == "October 2020 (legacy)"

@@ -673,4 +673,30 @@ describe('usePdfPageCount and usePdfPageCounts', () => {
     expect(signals[0].aborted).toBe(true)
     await flushMicrotasks()
   })
+
+  it('exposes isEncrypted and skips /api/v1/pdf-info fallback when usePdfPageCount hits PasswordException', async () => {
+    const passwordErr = Object.assign(new Error('No password given'), { name: 'PasswordException' })
+    pdf.getDocument.mockReturnValue({
+      promise: Promise.reject(passwordErr),
+      destroy: vi.fn(),
+    })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const lockedFile = new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })
+    const { result, unmount } = renderHook(() =>
+      usePdfPageCount('blob:locked-page-count', lockedFile),
+    )
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false)
+      expect(result.current.isEncrypted).toBe(true)
+    })
+    expect(result.current.pageCount).toBeNull()
+    expect(result.current.error).toMatch(/password-protected/i)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    unmount()
+    await flushMicrotasks()
+  })
 })

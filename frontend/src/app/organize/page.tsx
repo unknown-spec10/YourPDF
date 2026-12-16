@@ -12,15 +12,18 @@ import {
   FilePlus2,
   LayoutGrid,
   ListFilter,
+  Lock,
   Plus,
   Redo2,
   RotateCcw,
   RotateCw,
   Trash2,
   Undo2,
+  Unlock,
   X,
 } from 'lucide-react'
 import FilePickerButton from '@/components/FilePickerButton'
+import EncryptedPdfBanner, { useUnlockHandoff } from '@/components/pdf/EncryptedPdfBanner'
 import PdfThumbnailCanvas from '@/components/pdf/PdfThumbnailCanvas'
 import { usePdfDocumentCache } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
@@ -755,6 +758,7 @@ export default function OrganizePage() {
     () => sources.filter((source) => docCache[source.id]?.isEncrypted),
     [sources, docCache],
   )
+  const unlockHandoff = useUnlockHandoff('/organize')
   const failedSources = useMemo(
     () =>
       sources.filter((source) => {
@@ -1142,14 +1146,59 @@ export default function OrganizePage() {
 
       {localBudgetNotice && <AlertBanner>{localBudgetNotice}</AlertBanner>}
 
-      {encryptedSources.length > 0 && (
-        <AlertBanner>
-          {encryptedSources.map((s) => s.file.name).join(', ')} is password-protected.{' '}
-          <AppLink href="/unlock" className="underline font-semibold">
-            Unlock it first
-          </AppLink>{' '}
-          before organizing its pages.
-        </AlertBanner>
+      {encryptedSources.length === 1 && (
+        <div className="rounded-2xl border border-card-border bg-surface px-4 shadow-sm">
+          <EncryptedPdfBanner
+            compact
+            file={encryptedSources[0].file}
+            returnRoute="/organize"
+            onReset={sources.length === 1 ? handleResetAll : undefined}
+            message={`${encryptedSources[0].file.name} is password-protected. Unlock it first before organizing its pages.`}
+          />
+        </div>
+      )}
+
+      {encryptedSources.length > 1 && (
+        <div className="flex flex-col gap-3 rounded-2xl border border-card-border bg-surface p-4 shadow-sm">
+          <AlertBanner tone="danger" icon={Lock}>
+            {encryptedSources.map((s) => s.file.name).join(', ')} are password-protected. Unlock
+            each file one at a time before organizing its pages.
+          </AlertBanner>
+          <div className="flex flex-wrap items-center gap-2">
+            {encryptedSources.map((source) => (
+              <button
+                key={source.id}
+                type="button"
+                disabled={unlockHandoff.busy}
+                onClick={() => void unlockHandoff.handoff(source.file, source.id)}
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-accent px-3.5 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+              >
+                <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {unlockHandoff.busyKey === source.id
+                    ? 'Opening Unlock PDF…'
+                    : `Unlock ${source.file.name}`}
+                </span>
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-muted">
+            Your file opens in Unlock PDF and returns to Organize PDF once unlocked.
+          </p>
+          {unlockHandoff.error && (
+            <div className="flex flex-col items-start gap-1.5">
+              <AlertBanner tone="warning" className="w-full">
+                {unlockHandoff.error}
+              </AlertBanner>
+              <AppLink
+                href={unlockHandoff.unlockHref}
+                className="text-xs font-semibold text-accent-text underline underline-offset-2 hover:text-accent"
+              >
+                Open Unlock PDF
+              </AppLink>
+            </div>
+          )}
+        </div>
       )}
 
       {failedSources.length > 0 && (

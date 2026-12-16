@@ -9,9 +9,12 @@ import {
   type RenderTask,
 } from 'pdfjs-dist'
 import 'pdfjs-dist/web/pdf_viewer.css'
+import { Lock } from 'lucide-react'
 import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
+import AlertBanner from '@/components/tool/AlertBanner'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { createCenteredNormalizedRect } from './CanvasPositionControls'
+import EncryptedPdfBanner from './EncryptedPdfBanner'
 import { usePdfDocument } from './usePdfDocument'
 
 export interface NormalizedRect {
@@ -89,6 +92,11 @@ interface PdfCanvasViewerProps {
   onDrawBox?: (pageIndex: number, rect: NormalizedRect) => void
   onTextSelection?: (pageIndex: number, rects: NormalizedRect[]) => void
   onDocumentLoaded?: (pageCount: number) => void
+  onEncryptedChange?: (isEncrypted: boolean) => void
+  onUnlockHandoff?: (file: File) => void | Promise<void>
+  returnRoute?: string
+  onResetFile?: () => void
+  encryptedMessage?: string
   ariaLabel?: string
   registerCommitTextSelection?: (commit: (() => boolean) | null) => void
   registerScrollToPage?: (scrollToPage: ((pageIndex: number) => boolean) | null) => void
@@ -411,16 +419,25 @@ export default function PdfCanvasViewer({
   onDrawBox,
   onTextSelection,
   onDocumentLoaded,
+  onEncryptedChange,
+  onUnlockHandoff,
+  returnRoute,
+  onResetFile,
+  encryptedMessage,
   ariaLabel,
   registerCommitTextSelection,
   registerScrollToPage,
   className = '',
 }: PdfCanvasViewerProps) {
-  const { doc, pageCount, error, loading } = usePdfDocument(file, onDocumentLoaded)
+  const { doc, pageCount, error, isEncrypted, loading } = usePdfDocument(file, onDocumentLoaded)
   const regionLabel =
     ariaLabel ?? (file.name ? `PDF document viewer: ${file.name}` : 'PDF document viewer')
   const scrollRegionRef = useRef<HTMLDivElement>(null)
   const pageCommittersRef = useRef(new Map<number, () => boolean>())
+
+  useEffect(() => {
+    onEncryptedChange?.(isEncrypted)
+  }, [isEncrypted, onEncryptedChange])
 
   const handleRegisterPageCommit = useCallback(
     (pageIndex: number, commit: (() => boolean) | null) => {
@@ -513,11 +530,25 @@ export default function PdfCanvasViewer({
           Loading PDF…
         </div>
       )}
-      {error && (
+      {error && isEncrypted ? (
+        returnRoute || onUnlockHandoff ? (
+          <EncryptedPdfBanner
+            file={file}
+            returnRoute={returnRoute ?? '/'}
+            onReset={onResetFile}
+            onUnlockHandoff={onUnlockHandoff}
+            message={encryptedMessage}
+          />
+        ) : (
+          <AlertBanner tone="danger" icon={Lock}>
+            {encryptedMessage ?? 'This PDF is password-protected. Unlock it first before continuing.'}
+          </AlertBanner>
+        )
+      ) : error ? (
         <div className="rounded-lg border border-danger/40 bg-danger-subtle px-3 py-3 text-xs text-danger">
           {error}
         </div>
-      )}
+      ) : null}
       {doc &&
         Array.from({ length: pageCount }, (_, index) => (
           <PdfPageCanvas

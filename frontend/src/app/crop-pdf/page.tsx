@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { ChevronLeft, ChevronRight, Crop as CropIcon, Minus, Plus } from 'lucide-react'
+import EncryptedPdfBanner from '@/components/pdf/EncryptedPdfBanner'
 import { PdfPageCanvas, type NormalizedRect } from '@/components/pdf/PdfCanvasViewer'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
@@ -134,7 +135,7 @@ export default function CropPdfPage() {
   const [activePreset, setActivePreset] = useState<number | null>(0)
   const [emptyFields, setEmptyFields] = useState<Partial<Record<MarginSide, boolean>>>({})
 
-  const { doc, pageCount, error: docError, loading } = usePdfDocument(file)
+  const { doc, pageCount, error: docError, isEncrypted, loading } = usePdfDocument(file)
   const job = useFileJob<CropPdfArgs>(cropPdfSubmitter)
 
   const dragRef = useRef<{
@@ -459,6 +460,7 @@ export default function CropPdfPage() {
   const submitDisabled =
     !file ||
     loading ||
+    isEncrypted ||
     Boolean(docError) ||
     hasEmptyField ||
     (applyScope === 'range' && !parsedRange.valid)
@@ -478,16 +480,19 @@ export default function CropPdfPage() {
       onRetry={job.reset}
       hasUnsavedChanges={hasUnsavedChanges}
       fileMeta={
-        pageCount > 0
-          ? `${pageCount} ${pageCount === 1 ? 'page' : 'pages'}`
-          : loading
-            ? 'reading…'
-            : undefined
+        isEncrypted
+          ? 'Password-protected'
+          : pageCount > 0
+            ? `${pageCount} ${pageCount === 1 ? 'page' : 'pages'}`
+            : loading
+              ? 'reading…'
+              : undefined
       }
       job={job}
       onSubmit={handleSubmit}
       submitLabel="Crop and save PDF"
       submitDisabled={submitDisabled}
+      submitHint={isEncrypted ? 'Unlock this PDF first before cropping.' : undefined}
       validationError={rangeError}
       busyMessage="Cropping PDF on server..."
       doneTitle="Cropping complete"
@@ -716,11 +721,18 @@ export default function CropPdfPage() {
                 Loading PDF…
               </div>
             )}
-            {docError && (
+            {docError && isEncrypted && file ? (
+              <EncryptedPdfBanner
+                file={file}
+                returnRoute="/crop-pdf"
+                onReset={handleReset}
+                message="This PDF is password-protected. Unlock it first before cropping its pages."
+              />
+            ) : docError ? (
               <div className="rounded-lg border border-danger/40 bg-danger-subtle px-3 py-3 text-xs text-danger">
                 {docError}
               </div>
-            )}
+            ) : null}
             {doc && pageCount > 0 && (
               <PdfPageCanvas
                 key={`${file?.lastModified ?? 0}-${file?.name ?? ''}-${safePage}`}

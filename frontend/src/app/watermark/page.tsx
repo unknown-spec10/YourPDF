@@ -24,6 +24,7 @@ import {
   type WatermarkMode,
   type WatermarkPosition,
 } from '@/lib/watermark'
+import EncryptedPdfBanner from '@/components/pdf/EncryptedPdfBanner'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
@@ -229,7 +230,10 @@ export default function WatermarkPage() {
   const [pages, setPages] = useState('all')
   const fileUrl = useObjectUrl(file)
   // Page count is advisory: the server validates the real selection.
-  const { pageCount: numPages } = usePdfPageCount(fileUrl, file)
+  const { pageCount: numPages, loading: pageCountLoading, isEncrypted } = usePdfPageCount(
+    fileUrl,
+    file,
+  )
   const [isZoomOpen, setIsZoomOpen] = useState(false)
 
   // One parser drives the preview, the submit gate and the error copy. The previous local
@@ -332,14 +336,27 @@ export default function WatermarkPage() {
         }}
         onReset={handleReset}
         onRetry={reset}
-        fileMeta={`${watermarkSummary}${
-          numPages !== null ? ` · ${formatPages(numPages)}` : ' · reading…'
-        } · ${isPagesAll ? 'stamping all' : `${selectedPages.size} selected`}`}
+        fileMeta={
+          isEncrypted
+            ? 'Password-protected'
+            : `${watermarkSummary}${
+                numPages !== null
+                  ? ` · ${formatPages(numPages)}`
+                  : pageCountLoading
+                    ? ' · reading…'
+                    : ''
+              } · ${isPagesAll ? 'stamping all' : `${selectedPages.size} selected`}`
+        }
         job={job}
         validationError={formError}
         onSubmit={handleSubmit}
         submitLabel="Add Watermark"
-        submitDisabled={!watermark.hasWatermarkContent || !pagesValid || !watermark.isHexValid}
+        submitDisabled={
+          isEncrypted || !watermark.hasWatermarkContent || !pagesValid || !watermark.isHexValid
+        }
+        submitHint={
+          isEncrypted ? 'Unlock this PDF first before adding a watermark.' : undefined
+        }
         dropzoneHint="Add text or a logo image, choose 9-point placement or mosaic tiling, and preview live."
         busyMessage="Adding watermark to PDF..."
         doneTitle="Watermark Added!"
@@ -451,37 +468,48 @@ export default function WatermarkPage() {
               aria-label="Watermark preview"
               className="flex flex-col items-center"
             >
-              <PdfFirstPage
-                url={fileUrl}
-                title="Watermark Preview Viewport"
-                buttonAriaLabel="Zoom watermark preview"
-                onClick={fileUrl ? () => setIsZoomOpen(true) : undefined}
-                style={{ containerType: 'inline-size' }}
-                className={`transition-colors ${fileUrl ? 'hover:border-accent' : ''}`}
-              >
-                {fileUrl && (
-                  <>
-                    <WatermarkOverlay {...overlayProps} paddingClass="p-5" />
-                    <div className={PREVIEW_ZOOM_OVERLAY_CLASS}>
-                      <div className="p-2 rounded-full bg-accent text-accent-foreground">
-                        <ZoomIn className="h-4 w-4" />
-                      </div>
-                    </div>
-                  </>
-                )}
-              </PdfFirstPage>
-              <p className="mt-2.5 text-center text-xs text-muted max-w-[44ch]">
-                {watermark.hasWatermarkContent
-                  ? isPagesAll
-                    ? `Showing live preview. Output PDF will be stamped on all ${numPages !== null ? pluralize(numPages, 'page') : '…'}.`
-                    : `Showing live preview. Output PDF will be stamped on ${selectedPages.size} page${selectedPages.size === 1 ? '' : 's'} (${[...selectedPages]
-                        .sort((a, b) => a - b)
-                        .slice(0, 8)
-                        .join(', ')}${selectedPages.size > 8 ? ', …' : ''}).`
-                  : watermark.mode === 'image'
-                    ? 'Upload a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image to preview the watermark here.'
-                    : 'Type watermark text to preview the overlay here.'}
-              </p>
+              {isEncrypted && file ? (
+                <EncryptedPdfBanner
+                  file={file}
+                  returnRoute="/watermark"
+                  onReset={handleReset}
+                  message="This PDF is password-protected. Unlock it first before adding a watermark."
+                />
+              ) : (
+                <>
+                  <PdfFirstPage
+                    url={fileUrl}
+                    title="Watermark Preview Viewport"
+                    buttonAriaLabel="Zoom watermark preview"
+                    onClick={fileUrl ? () => setIsZoomOpen(true) : undefined}
+                    style={{ containerType: 'inline-size' }}
+                    className={`transition-colors ${fileUrl ? 'hover:border-accent' : ''}`}
+                  >
+                    {fileUrl && (
+                      <>
+                        <WatermarkOverlay {...overlayProps} paddingClass="p-5" />
+                        <div className={PREVIEW_ZOOM_OVERLAY_CLASS}>
+                          <div className="p-2 rounded-full bg-accent text-accent-foreground">
+                            <ZoomIn className="h-4 w-4" />
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </PdfFirstPage>
+                  <p className="mt-2.5 text-center text-xs text-muted max-w-[44ch]">
+                    {watermark.hasWatermarkContent
+                      ? isPagesAll
+                        ? `Showing live preview. Output PDF will be stamped on all ${numPages !== null ? pluralize(numPages, 'page') : '…'}.`
+                        : `Showing live preview. Output PDF will be stamped on ${selectedPages.size} page${selectedPages.size === 1 ? '' : 's'} (${[...selectedPages]
+                            .sort((a, b) => a - b)
+                            .slice(0, 8)
+                            .join(', ')}${selectedPages.size > 8 ? ', …' : ''}).`
+                      : watermark.mode === 'image'
+                        ? 'Upload a PNG, JPG, WEBP, HEIC, HEIF, or AVIF image to preview the watermark here.'
+                        : 'Type watermark text to preview the overlay here.'}
+                  </p>
+                </>
+              )}
             </ScrollableRegion>
           ),
         }}

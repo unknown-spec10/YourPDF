@@ -26,6 +26,7 @@ import DropZone from '@/components/DropZone'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
 import ProgressBar from '@/components/ProgressBar'
+import EncryptedPdfBanner from '@/components/pdf/EncryptedPdfBanner'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import AlertBanner from '@/components/tool/AlertBanner'
@@ -552,6 +553,7 @@ export default function ComparePage() {
 
   const documentA = usePdfDocument(fileA)
   const documentB = usePdfDocument(fileB)
+  const hasEncryptedFile = documentA.isEncrypted || documentB.isEncrypted
 
   const pairs = result?.pairs ?? EMPTY_PAIRS
   const active = pairs[activePair] ?? null
@@ -559,7 +561,7 @@ export default function ComparePage() {
   const activePageB = active?.page_b ?? null
   const totalSize = (fileA?.size ?? 0) + (fileB?.size ?? 0)
   const overBudget = totalSize > MAX_TOTAL_UPLOAD_BYTES
-  const canCompare = Boolean(fileA && fileB && !overBudget && !loading)
+  const canCompare = Boolean(fileA && fileB && !overBudget && !loading && !hasEncryptedFile)
 
   const allChanges = useMemo<IndexedChange[]>(() => {
     const items: IndexedChange[] = []
@@ -1177,6 +1179,41 @@ export default function ComparePage() {
             </AlertBanner>
           )}
 
+          {(documentA.isEncrypted || documentB.isEncrypted) && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {documentA.isEncrypted && fileA && (
+                <div className="rounded-xl border border-card-border bg-surface px-4 shadow-sm">
+                  <EncryptedPdfBanner
+                    compact
+                    file={fileA}
+                    returnRoute="/compare"
+                    onReset={() => {
+                      setFileA(null)
+                      resetComparison()
+                    }}
+                    resetLabel="Remove Original PDF"
+                    message={`Original PDF (${fileA.name}) is password-protected. Unlock it first before comparing.`}
+                  />
+                </div>
+              )}
+              {documentB.isEncrypted && fileB && (
+                <div className="rounded-xl border border-card-border bg-surface px-4 shadow-sm">
+                  <EncryptedPdfBanner
+                    compact
+                    file={fileB}
+                    returnRoute="/compare"
+                    onReset={() => {
+                      setFileB(null)
+                      resetComparison()
+                    }}
+                    resetLabel="Remove Modified PDF"
+                    message={`Modified PDF (${fileB.name}) is password-protected. Unlock it first before comparing.`}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           {error && <AlertBanner tone="danger">{error}</AlertBanner>}
 
           {loading ? (
@@ -1184,15 +1221,22 @@ export default function ComparePage() {
               <ProgressBar message="Comparing PDFs…" onCancel={handleCancelCompare} />
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={handleCompare}
-              disabled={!canCompare}
-              className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <GitCompareArrows className="h-4 w-4" />
-              Compare PDFs
-            </button>
+            <div className="flex flex-col gap-1.5">
+              <button
+                type="button"
+                onClick={handleCompare}
+                disabled={!canCompare}
+                className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <GitCompareArrows className="h-4 w-4" />
+                Compare PDFs
+              </button>
+              {hasEncryptedFile && (
+                <p className="text-center text-xs text-muted">
+                  Unlock password-protected PDFs before comparing.
+                </p>
+              )}
+            </div>
           )}
           <p className="text-center text-[11px] text-muted">
             Text Diff compares words and page order. Visual Diff highlights visual changes on
@@ -1560,6 +1604,24 @@ export default function ComparePage() {
                                       mode="idle"
                                       renderOverlay={renderOverlayA}
                                     />
+                                  ) : documentA.isEncrypted && fileA ? (
+                                    <div className="mb-4 rounded-md border border-card-border bg-surface px-4">
+                                      <EncryptedPdfBanner
+                                        compact
+                                        file={fileA}
+                                        returnRoute="/compare"
+                                        onReset={() => {
+                                          setFileA(null)
+                                          resetComparison()
+                                        }}
+                                        resetLabel="Remove Original PDF"
+                                        message="Original PDF is password-protected. Unlock it first before comparing."
+                                      />
+                                    </div>
+                                  ) : documentA.error ? (
+                                    <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-danger/40 bg-danger-subtle px-4 py-8 text-center text-xs text-danger">
+                                      Original PDF: {documentA.error}
+                                    </div>
                                   ) : (
                                     <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
                                       Loading original PDF…
@@ -1586,6 +1648,24 @@ export default function ComparePage() {
                                       mode="idle"
                                       renderOverlay={renderOverlayB}
                                     />
+                                  ) : documentB.isEncrypted && fileB ? (
+                                    <div className="mb-4 rounded-md border border-card-border bg-surface px-4">
+                                      <EncryptedPdfBanner
+                                        compact
+                                        file={fileB}
+                                        returnRoute="/compare"
+                                        onReset={() => {
+                                          setFileB(null)
+                                          resetComparison()
+                                        }}
+                                        resetLabel="Remove Modified PDF"
+                                        message="Modified PDF is password-protected. Unlock it first before comparing."
+                                      />
+                                    </div>
+                                  ) : documentB.error ? (
+                                    <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-danger/40 bg-danger-subtle px-4 py-8 text-center text-xs text-danger">
+                                      Modified PDF: {documentB.error}
+                                    </div>
                                   ) : (
                                     <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
                                       Loading modified PDF…

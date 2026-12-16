@@ -27,6 +27,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { outputFileName } from '@/lib/filenames'
 import { formatPages, pluralize } from '@/lib/format'
 import { pdfPageCount, submitJob, API_URL, apiKeyHeaders } from '@/lib/api'
+import EncryptedPdfBanner from '@/components/pdf/EncryptedPdfBanner'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import {
   CanvasPositionControls,
@@ -851,7 +852,7 @@ export default function SignPage() {
     [announce],
   )
 
-  const { doc, pageCount: docPageCount, error: docError } = usePdfDocument(file)
+  const { doc, pageCount: docPageCount, error: docError, isEncrypted } = usePdfDocument(file)
   const numPages = docPageCount > 0 ? docPageCount : fallbackNumPages
   const pageError = docError || renderError
 
@@ -900,9 +901,10 @@ export default function SignPage() {
     setPageLoading(false)
   }, [file])
 
-  // If local PDF.js parsing fails (e.g. encrypted/malformed PDF), fall back once to pdfPageCount.
+  // If local PDF.js parsing fails (e.g. malformed PDF), fall back once to pdfPageCount.
+  // Skip when encrypted so we surface the unlock handoff immediately.
   useEffect(() => {
-    if (!file || !docError) return
+    if (!file || !docError || isEncrypted) return
     const controller = new AbortController()
     void pdfPageCount(file, controller.signal).then((count) => {
       if (!controller.signal.aborted && count !== null) setFallbackNumPages(count)
@@ -910,7 +912,7 @@ export default function SignPage() {
     return () => {
       controller.abort()
     }
-  }, [file, docError])
+  }, [file, docError, isEncrypted])
 
   // Track the rendered stage width so canvas resolution stays crisp on resize.
   useEffect(() => {
@@ -1621,16 +1623,22 @@ export default function SignPage() {
         onRetry={reset}
         hasUnsavedChanges={fields.length > 0}
         onEscapeOverlay={handleEscapeOverlay}
-        fileMeta={`${numPages !== null ? formatPages(numPages) : 'reading…'} · ${pluralize(fields.length, 'field')} placed`}
+        fileMeta={
+          isEncrypted
+            ? 'Password-protected'
+            : `${numPages !== null ? formatPages(numPages) : 'reading…'} · ${pluralize(fields.length, 'field')} placed`
+        }
         job={job}
         validationError={formError}
         onSubmit={handleSubmit}
         submitLabel="Sign PDF"
-        submitDisabled={!file || fields.length === 0}
+        submitDisabled={!file || isEncrypted || fields.length === 0}
         submitHint={
-          fields.length === 0
-            ? 'Select a field tool and tap or click on the page to place it.'
-            : undefined
+          isEncrypted
+            ? 'Unlock this PDF first before signing.'
+            : fields.length === 0
+              ? 'Select a field tool and tap or click on the page to place it.'
+              : undefined
         }
         dropzoneHint="Your saved signatures and initials stay in this browser — nothing is uploaded until you sign."
         busyMessage="Signing PDF..."
@@ -2333,7 +2341,14 @@ export default function SignPage() {
                 aria-label="Signature placement preview"
                 className="flex w-full flex-col items-center"
               >
-                {pageError && !serverPageUrl ? (
+                {isEncrypted && file ? (
+                  <EncryptedPdfBanner
+                    file={file}
+                    returnRoute="/sign"
+                    onReset={handleReset}
+                    message="This PDF is password-protected. Unlock it first before signing it."
+                  />
+                ) : pageError && !serverPageUrl ? (
                   <div className="flex min-h-[280px] flex-col items-center justify-center gap-2 text-center">
                     <AlertTriangle className="h-6 w-6 text-danger" />
                     <p className="text-sm text-muted max-w-[36ch]">{pageError}</p>

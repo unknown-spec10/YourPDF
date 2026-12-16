@@ -571,6 +571,7 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
 export default function RedactPage() {
   const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
+  const [isEncrypted, setIsEncrypted] = useState(false)
   const [mode, setMode] = useState<PdfViewerMode>('draw')
   const [zoom, setZoom] = useState(1)
   const [boxes, dispatch] = useReducer(reducer, INITIAL)
@@ -939,6 +940,7 @@ export default function RedactPage() {
 
   const handleReset = () => {
     setFile(null)
+    setIsEncrypted(false)
     setPageCount(1)
     setMatches([])
     setScannedPages([])
@@ -1028,6 +1030,7 @@ export default function RedactPage() {
         file={file}
         onFileAccepted={(next) => {
           setFile(next)
+          setIsEncrypted(false)
           setPageCount(1)
           setMatches([])
           setScannedPages([])
@@ -1047,9 +1050,11 @@ export default function RedactPage() {
         replaceAccept="application/pdf,.pdf"
         fileMeta={
           file
-            ? `${boxes.present.length} box${boxes.present.length === 1 ? '' : 'es'}${
-                scannedPages.length ? ` · ${scannedPages.length} scanned` : ''
-              }`
+            ? isEncrypted
+              ? 'Password-protected'
+              : `${boxes.present.length} box${boxes.present.length === 1 ? '' : 'es'}${
+                  scannedPages.length ? ` · ${scannedPages.length} scanned` : ''
+                }`
             : undefined
         }
         job={job}
@@ -1064,8 +1069,12 @@ export default function RedactPage() {
         dropzoneHint="Up to 300 pages. Detected sensitive information is review-only until you apply the redactions."
         onSubmit={() => void handleApply()}
         submitLabel="Apply Redaction"
-        submitDisabled={!boxes.present.length || job.isSubmitting}
-        submitHint={`${boxes.present.length}/500 boxes · irreversible`}
+        submitDisabled={!boxes.present.length || isEncrypted || job.isSubmitting}
+        submitHint={
+          isEncrypted
+            ? 'Unlock this PDF first before redacting.'
+            : `${boxes.present.length}/500 boxes · irreversible`
+        }
         mobileSettingsLabel="Redaction tools"
         mobileSettingsOpen={mobileSettingsOpen}
         onMobileSettingsOpenChange={setMobileSettingsOpen}
@@ -1584,6 +1593,10 @@ export default function RedactPage() {
                 onDrawBox={handleDrawBox}
                 onTextSelection={handleTextSelection}
                 onDocumentLoaded={handleDocumentLoaded}
+                onEncryptedChange={setIsEncrypted}
+                returnRoute="/redact"
+                onResetFile={handleReset}
+                encryptedMessage="This PDF is password-protected. Unlock it first before redacting its pages."
                 registerCommitTextSelection={handleRegisterCommitTextSelection}
                 registerScrollToPage={handleRegisterScrollToPage}
               />

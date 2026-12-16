@@ -355,6 +355,16 @@ WORKER_BOUNDARIES = [
         ],
     ),
     (
+        # PDF to PPTX runs PyMuPDF and python-pptx inside pdf_pptx_worker only.
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/presentation/task.py",
+        [
+            r"^\s*(from|import)\s+(pymupdf|fitz|pptx)\b",
+            r"presentation\.engine",
+            r"presentation import engine",
+        ],
+    ),
+    (
         # The workflow parent spawns a worker; the chain engine imports the other PDF tasks.
         "backend/app/routers/pdf.py",
         "backend/app/tasks/pdf/workflow.py",

@@ -981,7 +981,9 @@ def pdf_to_pptx(
         original_filename=file.filename,
         mode=resolved_mode,
     )
-    return file_response(artifact)
+    metadata = getattr(artifact, "metadata", None)
+    notice_code = metadata.get("notice_code") if isinstance(metadata, dict) else None
+    return file_response(artifact, headers=notices.headers(notice_code))
 
 
 @router.post("/docx-to-pdf")

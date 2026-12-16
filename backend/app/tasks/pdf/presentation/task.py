@@ -88,6 +88,14 @@ def pdf_to_pptx_task(
             )
             if not isinstance(output, FileArtifact):
                 raise RuntimeError("The PDF to PPTX worker returned an invalid presentation.")
+            notice_code = session.payload.get("notice_code")
+            if notice_code:
+                return FileArtifact(
+                    path=output.path,
+                    download_name=output.download_name,
+                    cleanup_paths=output.cleanup_paths,
+                    metadata={**output.metadata, "notice_code": str(notice_code)},
+                )
             return output
     finally:
         cleanup_paths(resolved_path)

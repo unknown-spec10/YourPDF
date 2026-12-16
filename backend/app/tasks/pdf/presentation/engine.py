@@ -13,6 +13,7 @@ from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.util import Pt
 
+from app import notices
 from app.config import settings
 from app.errors import DomainError, InvalidRequest
 from app.limits import (
@@ -22,7 +23,7 @@ from app.limits import (
     validate_render_page_pixels,
     validate_source_pages,
 )
-from app.tasks.pdf.encrypted import EncryptedPdf
+from app.tasks.pdf.encrypted import EncryptedPdf, classify_pdf_error, open_unlocked
 from app.tasks.pdf.image_limits import (
     check_dimensions,
     ensure_xref_within_dimension_limits,
@@ -119,8 +120,12 @@ def _extract_image_stream(
         return None
 
 
-def convert(request: dict, output_path: Path) -> None:
-    """Convert a PDF into a PPTX file at ``output_path`` inside the worker process."""
+def convert(request: dict, output_path: Path) -> dict:
+    """Convert a PDF into a PPTX file at ``output_path`` inside the worker process.
+
+    Returns metadata for the parent (e.g. a truncation notice code when the cumulative image
+    budget was exhausted and remaining images were skipped).
+    """
     resolved_mode = str(request.get("mode") or "editable").strip().lower()
     if resolved_mode not in _VALID_MODES:
         raise InvalidRequest("Invalid conversion mode. Choose editable or images.")
@@ -139,11 +144,14 @@ def convert(request: dict, output_path: Path) -> None:
 
     doc: pymupdf.Document | None = None
     try:
-        doc = pymupdf.open(input_path)
-        if doc.needs_pass and not doc.authenticate(""):
-            raise EncryptedPdf(
-                "This PDF is password-protected. Unlock it first, then convert it to PowerPoint."
-            )
+        try:
+            doc = open_unlocked(input_path)
+        except EncryptedPdf as exc:
+            raise InvalidRequest(
+                "This PDF is password-protected. Unlock it first, then convert it to PowerPoint.",
+                status_code=422,
+                code="ENCRYPTED_PDF",
+            ) from exc
 
         page_count = len(doc)
         validate_source_pages(page_count, limit=max_source_pages)
@@ -177,6 +185,7 @@ def convert(request: dict, output_path: Path) -> None:
         total_extracted_images = 0
         total_extracted_bytes = 0
         image_budget_exhausted = False
+        truncated_code: str | None = None
 
         for page in doc:
             slide = prs.slides.add_slide(blank_layout)
@@ -203,13 +212,15 @@ def convert(request: dict, output_path: Path) -> None:
                 if xref in seen_xrefs:
                     continue
                 seen_xrefs.add(xref)
-                if image_budget_exhausted or total_extracted_images >= max_images:
-                    image_budget_exhausted = True
-                    skipped_for_image_budget = True
-                    break
                 rects = page.get_image_rects(xref)
                 if not rects:
                     continue
+                if image_budget_exhausted or total_extracted_images >= max_images:
+                    image_budget_exhausted = True
+                    skipped_for_image_budget = True
+                    if truncated_code is None:
+                        truncated_code = notices.IMAGES_TRUNCATED
+                    break
                 stream = _extract_image_stream(doc, xref, smask_hint=smask_hint)
                 if stream is None:
                     continue
@@ -217,6 +228,8 @@ def convert(request: dict, output_path: Path) -> None:
                 if total_extracted_bytes + stream_size > max_bytes:
                     image_budget_exhausted = True
                     skipped_for_image_budget = True
+                    if truncated_code is None:
+                        truncated_code = notices.IMAGES_SIZE_TRUNCATED
                     break
                 total_extracted_images += 1
                 total_extracted_bytes += stream_size
@@ -302,14 +315,17 @@ def convert(request: dict, output_path: Path) -> None:
                 _add_page_as_image(page, slide, prs.slide_width, prs.slide_height)
 
         prs.save(str(output_path))
+        return {"notice_code": truncated_code}
     except DomainError:
         raise
     except OSError:
         raise
     except Exception as e:
         logger.exception("PDF to PPTX conversion failed")
-        raise InvalidRequest(
-            "This PDF could not be converted to PowerPoint. It may be corrupt or unsupported."
+        raise classify_pdf_error(
+            e,
+            corrupt_message="This PDF could not be converted to PowerPoint. It may be corrupt or truncated.",
+            fallback_message="This PDF could not be converted to PowerPoint. It may be corrupt or unsupported.",
         ) from e
     finally:
         if doc is not None:

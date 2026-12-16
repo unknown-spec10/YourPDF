@@ -277,3 +277,321 @@ def test_compress_image_task_already_optimized_gif(tmp_path):
     assert result.output_size == len(original)
     assert result.already_optimized is True
     assert result.notice_code == IMAGE_ALREADY_OPTIMIZED
+
+
+def test_target_jpeg_runs_fast_probes_and_single_optimize_pass(client, monkeypatch):
+    original = _noisy_jpeg_bytes(400, 300, quality=95)
+    target_kb = max(TARGET_KB_MIN, (len(original) // 2) // 1024)
+    assert len(original) > target_kb * 1024
+
+    save_calls: list[dict] = []
+    real_save = Image.Image.save
+
+    def spy_save(self, fp, format=None, **params):
+        if format == "JPEG":
+            save_calls.append(dict(params))
+        return real_save(self, fp, format=format, **params)
+
+    monkeypatch.setattr(Image.Image, "save", spy_save)
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("hero.jpg", original, "image/jpeg")},
+        data={"target_kb": str(target_kb)},
+    )
+    assert response.status_code == 200
+    assert len(response.content) <= target_kb * 1024
+    assert response.headers["x-target-bytes"] == str(target_kb * 1024)
+    assert response.headers["x-target-reached"] == "true"
+    assert "x-job-code" not in response.headers
+
+    optimized_calls = [call for call in save_calls if call.get("optimize") is True]
+    probe_calls = [call for call in save_calls if call.get("optimize") is False]
+    assert len(optimized_calls) == 1
+    assert len(probe_calls) >= 1
+
+
+def test_target_png_runs_fast_probes_and_single_optimize_pass(client, monkeypatch):
+    original = _gradient_png_bytes(400, 300)
+    target_kb = max(TARGET_KB_MIN, (len(original) // 2) // 1024)
+    assert len(original) > target_kb * 1024
+
+    save_calls: list[dict] = []
+    real_save = Image.Image.save
+
+    def spy_save(self, fp, format=None, **params):
+        if format == "PNG":
+            save_calls.append(dict(params))
+        return real_save(self, fp, format=format, **params)
+
+    monkeypatch.setattr(Image.Image, "save", spy_save)
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("grad.png", original, "image/png")},
+        data={"target_kb": str(target_kb)},
+    )
+    assert response.status_code == 200
+    assert len(response.content) <= target_kb * 1024
+    assert response.headers["x-target-bytes"] == str(target_kb * 1024)
+    assert response.headers["x-target-reached"] == "true"
+    assert "x-job-code" not in response.headers
+
+    optimized_calls = [call for call in save_calls if call.get("optimize") is True]
+    probe_calls = [call for call in save_calls if call.get("optimize") is False]
+    assert len(optimized_calls) == 1
+    assert len(probe_calls) >= 1
+    assert all(call.get("compress_level") == 1 for call in probe_calls)
+
+
+def test_target_non_palettizable_png_runs_single_encode_pass(tmp_path, monkeypatch):
+    # Mode "1" is not in _PNG_PALETTE_MODES, so target mode should not repeat 5 identical encodes.
+    img = Image.frombytes("1", (640, 480), os.urandom((640 * 480) // 8))
+    src = tmp_path / "bilevel.png"
+    img.save(src, "PNG", optimize=False, compress_level=0)
+    assert src.stat().st_size > 10 * 1024
+
+    save_calls: list[dict] = []
+    real_save = Image.Image.save
+
+    def spy_save(self, fp, format=None, **params):
+        if format == "PNG":
+            save_calls.append(dict(params))
+        return real_save(self, fp, format=format, **params)
+
+    monkeypatch.setattr(Image.Image, "save", spy_save)
+
+    result = compress_image_task(
+        str(src), quality=75, original_filename="bilevel.png", target_kb=10
+    )
+    assert result.target_bytes == 10 * 1024
+    assert len(save_calls) == 1
+    assert save_calls[0].get("optimize") is True
+
+
+def test_target_animated_gif_runs_fast_probes_and_single_optimize_pass(client, monkeypatch):
+    original = _animated_gif_bytes(220, 160, n_frames=4)
+    target_kb = max(TARGET_KB_MIN, (len(original) // 2) // 1024)
+
+    save_calls: list[dict] = []
+    real_save = Image.Image.save
+
+    def spy_save(self, fp, format=None, **params):
+        if format == "GIF":
+            save_calls.append(dict(params))
+        return real_save(self, fp, format=format, **params)
+
+    monkeypatch.setattr(Image.Image, "save", spy_save)
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("anim.gif", original, "image/gif")},
+        data={"target_kb": str(target_kb)},
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/gif"
+    assert response.headers["x-target-bytes"] == str(target_kb * 1024)
+    with Image.open(io.BytesIO(response.content)) as out:
+        assert out.format == "GIF"
+        assert getattr(out, "n_frames", 1) == 4
+
+    optimized_calls = [call for call in save_calls if call.get("optimize") is True]
+    probe_calls = [call for call in save_calls if call.get("optimize") is False]
+    assert len(optimized_calls) == 1
+    assert len(probe_calls) >= 1
+
+
+@pytest.mark.parametrize(
+    "form_data",
+    [
+        {"quality": "40"},
+        {"target_kb": str(TARGET_KB_MIN)},
+    ],
+)
+def test_over_budget_animated_gif_runs_single_streamed_encode_pass(client, monkeypatch, form_data):
+    from app.tasks import image_tasks
+
+    original = _animated_gif_bytes(200, 150, n_frames=4)
+    # Force budget exceeded without allocating 68 MP in unit tests.
+    monkeypatch.setattr(image_tasks, "MAX_GATE_DECODE_PIXELS", 100_000)
+
+    gif_save_calls: list[dict] = []
+    real_save = Image.Image.save
+
+    def spy_save(self, fp, format=None, **params):
+        if format == "GIF":
+            gif_save_calls.append(dict(params))
+        return real_save(self, fp, format=format, **params)
+
+    monkeypatch.setattr(Image.Image, "save", spy_save)
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("over-budget.gif", original, "image/gif")},
+        data=form_data,
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "image/gif"
+    assert len(response.content) <= len(original)
+    with Image.open(io.BytesIO(response.content)) as out:
+        assert out.format == "GIF"
+        assert getattr(out, "n_frames", 1) == 4
+
+    assert len(gif_save_calls) == 1
+    assert gif_save_calls[0].get("save_all") is True
+    assert gif_save_calls[0].get("optimize") is True
+
+
+def test_target_lossy_marks_reached_when_final_optimize_drops_under_target(tmp_path, monkeypatch):
+    from app.tasks import image_tasks
+
+    original = _noisy_jpeg_bytes(200, 150, quality=95)
+    src = tmp_path / "edge.jpg"
+    src.write_bytes(original)
+    target_kb = 10
+    target_bytes = target_kb * 1024
+
+    # Fast probes slightly exceed target_bytes even at quality=1, while optimize=True fits.
+    def fake_encode(img, ext, quality, optimize=True):
+        if not optimize:
+            return b"x" * (target_bytes + 50 + quality)
+        return b"y" * (target_bytes - 100)
+
+    monkeypatch.setattr(image_tasks, "_encode_lossy_bytes", fake_encode)
+
+    result = compress_image_task(
+        str(src), quality=75, original_filename="edge.jpg", target_kb=target_kb
+    )
+    assert result.target_reached is True
+    assert result.notice_code is None
+    assert result.output_size == target_bytes - 100
+    assert result.data == b"y" * (target_bytes - 100)
+
+
+def test_target_lossy_keeps_smaller_probe_if_optimize_grows(tmp_path, monkeypatch):
+    from app.tasks import image_tasks
+
+    original = _noisy_jpeg_bytes(200, 150, quality=95)
+    src = tmp_path / "noregress.jpg"
+    src.write_bytes(original)
+    target_kb = 10
+    target_bytes = target_kb * 1024
+
+    def fake_encode(img, ext, quality, optimize=True):
+        if not optimize:
+            return b"p" * (target_bytes - 200)
+        return b"o" * (target_bytes - 50)
+
+    monkeypatch.setattr(image_tasks, "_encode_lossy_bytes", fake_encode)
+
+    result = compress_image_task(
+        str(src), quality=75, original_filename="noregress.jpg", target_kb=target_kb
+    )
+    assert result.target_reached is True
+    assert result.output_size == target_bytes - 200
+    assert result.data == b"p" * (target_bytes - 200)
+
+
+def test_extract_gif_frames_keeps_source_mode_for_memory_budget():
+    from app.tasks.image_tasks import _extract_gif_frames
+
+    raw = _animated_gif_bytes(80, 60, n_frames=3)
+    with Image.open(io.BytesIO(raw)) as expected:
+        expected_modes = []
+        for idx in range(3):
+            expected.seek(idx)
+            expected_modes.append(expected.mode)
+    assert expected_modes[0] == "P"
+
+    with Image.open(io.BytesIO(raw)) as img:
+        frames, save_meta = _extract_gif_frames(img)
+        assert len(frames) == 3
+        # Frames keep the exact modes Pillow exposes (no eager RGB/RGBA expansion): palette
+        # frames stay at 1 byte/pixel across the whole 64 MP budget.
+        assert [frame.mode for frame in frames] == expected_modes
+        assert save_meta["save_all"] is True
+        for frame in frames:
+            frame.close()
+
+
+@pytest.mark.parametrize(
+    ("mode", "filename"),
+    [("RGBA", "alpha.png"), ("LA", "gray-alpha.png"), ("P", "palette.png")],
+)
+def test_target_png_modes_succeed(tmp_path, mode, filename):
+    base = Image.effect_noise((320, 240), 60).convert("RGB")
+    if mode == "RGBA":
+        img = base.convert("RGBA")
+    elif mode == "LA":
+        img = base.convert("LA")
+    else:
+        img = base.convert("P", palette=Image.Palette.ADAPTIVE, colors=64)
+    src = tmp_path / filename
+    img.save(src, "PNG")
+    raw_size = src.stat().st_size
+    assert raw_size > TARGET_KB_MIN * 1024
+    target_kb = max(TARGET_KB_MIN, min(TARGET_KB_MAX, raw_size // 2048))
+
+    result = compress_image_task(
+        str(src), quality=75, original_filename=filename, target_kb=target_kb
+    )
+    assert result.target_bytes == target_kb * 1024
+    assert result.output_size > 0
+    assert result.download_name == f"compressed_{filename}"
+
+
+def test_target_static_gif_and_webp_succeed(tmp_path):
+    gif = tmp_path / "still.gif"
+    gif.write_bytes(_static_gif_bytes(320, 240))
+    gif_target_kb = max(TARGET_KB_MIN, gif.stat().st_size // 2048)
+    gif_result = compress_image_task(
+        str(gif), quality=75, original_filename="still.gif", target_kb=gif_target_kb
+    )
+    assert gif_result.target_bytes == gif_target_kb * 1024
+    assert gif_result.output_size > 0
+
+    webp = tmp_path / "photo.webp"
+    buf = io.BytesIO()
+    Image.frombytes("RGB", (320, 240), os.urandom(320 * 240 * 3)).save(buf, "WEBP", quality=95)
+    webp.write_bytes(buf.getvalue())
+    webp_target_kb = max(TARGET_KB_MIN, webp.stat().st_size // 2048)
+    webp_result = compress_image_task(
+        str(webp), quality=75, original_filename="photo.webp", target_kb=webp_target_kb
+    )
+    assert webp_result.target_bytes == webp_target_kb * 1024
+    assert webp_result.output_size > 0
+
+
+def test_animated_gif_compress_preserves_frames_and_transparency(tmp_path):
+    frames = []
+    palette = [0, 0, 0, 200, 40, 40] + [0] * (768 - 6)
+    for idx in range(3):
+        frame = Image.new("P", (80, 60), 0)
+        frame.putpalette(palette)
+        for y in range(10, 40):
+            for x in range(idx * 10, idx * 10 + 30):
+                frame.putpixel((x, y), 1)
+        frames.append(frame)
+    buf = io.BytesIO()
+    frames[0].save(
+        buf,
+        "GIF",
+        save_all=True,
+        append_images=frames[1:],
+        duration=80,
+        loop=0,
+        transparency=0,
+        disposal=2,
+    )
+    src = tmp_path / "anim.gif"
+    src.write_bytes(buf.getvalue())
+
+    artifact = compress_image_task(str(src), quality=60, original_filename="anim.gif")
+    with Image.open(io.BytesIO(artifact.data)) as out:
+        assert out.format == "GIF"
+        assert getattr(out, "n_frames", 1) == 3
+        assert out.info.get("loop") == 0
+        out.seek(0)
+        rgba = out.convert("RGBA")
+        assert rgba.getpixel((0, 0))[3] == 0
+        assert rgba.getpixel((5, 20))[3] == 255

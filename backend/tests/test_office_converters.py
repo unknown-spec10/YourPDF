@@ -285,14 +285,350 @@ def test_pdf_to_xlsx_scanned_pdf_returns_actionable_notice(client):
     response = client.post(
         "/api/v1/pdf-to-xlsx",
         files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+        data={"ocr_mode": "off"},
     )
     assert response.status_code == 200
     assert response.headers["x-tables-found"] == "0"
+    assert response.headers["x-ocr-applied"] == "0"
     assert response.headers[notices.CODE_HEADER.lower()] == notices.SCANNED_NO_TABLES
     assert "OCR PDF" in response.headers[notices.NOTICE_HEADER.lower()]
 
     wb = openpyxl.load_workbook(io.BytesIO(response.content))
     assert len(wb.sheetnames) == 1
+
+
+def _make_borderless_aligned_table_pdf() -> bytes:
+    """Create a PDF with aligned text columns and no ruled lines (exercises text table fallback)."""
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    c.setFont("Helvetica", 12)
+    rows = [
+        ("Description", "Qty", "Amount"),
+        ("Freight", "4", "$1,680.00"),
+        ("Customs", "1", "$185.00"),
+        ("Storage", "12", "$342.00"),
+    ]
+    y = 700
+    for col1, col2, col3 in rows:
+        c.drawString(72, y, col1)
+        c.drawString(260, y, col2)
+        c.drawString(360, y, col3)
+        y -= 24
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def test_pdf_to_xlsx_digital_pdf_skips_ocr_in_auto_mode(client, monkeypatch):
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def _fail_if_called(*args, **kwargs):
+        raise AssertionError("OCR should not run on a digital PDF in auto mode")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_called)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", _make_pdf_with_tables(1), PDF_CT)},
+    )
+    assert response.status_code == 200
+    assert response.headers["x-ocr-applied"] == "0"
+    assert int(response.headers["x-tables-found"]) >= 1
+    assert notices.CODE_HEADER.lower() not in response.headers
+
+
+def test_pdf_to_xlsx_auto_ocr_runs_cleanup_and_text_table_fallback(client, monkeypatch):
+    from app.tasks.pdf import ocr as ocr_tasks
+    from app.tasks.pdf.enhance_scan import task as enhance_task_mod
+    from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
+
+    seen: dict[str, object] = {}
+    ocr_output_bytes = _make_borderless_aligned_table_pdf()
+
+    def _fake_enhance(file_path, *, options, keep_input=False):
+        seen["enhance_called"] = True
+        seen["enhance_keep_input"] = keep_input
+        return EnhanceScanResult(
+            data=Path(file_path).read_bytes(),
+            mode="ocr_clean",
+            pages_processed=1,
+            pages_skipped_digital=0,
+            max_deskew_deg=1.25,
+            signatures_invalidated=False,
+        )
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["ocr_language"] = language
+        seen["ocr_lossless"] = lossless
+        seen["ocr_mode"] = ocr_mode
+        Path(output_path).write_bytes(ocr_output_bytes)
+
+    monkeypatch.setattr(enhance_task_mod, "enhance_scan_task", _fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("invoice_scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+    )
+    assert response.status_code == 200, response.text
+    assert seen["enhance_called"] is True
+    assert seen["enhance_keep_input"] is True
+    assert seen["ocr_mode"] == "skip"
+    assert seen["ocr_language"] == "eng"
+    assert seen["ocr_lossless"] is True
+
+    assert response.headers["x-ocr-applied"] == "1"
+    assert int(response.headers["x-tables-found"]) >= 1
+    assert response.headers["x-enhance-mode"] == "ocr_clean"
+    assert response.headers["x-pages-processed"] == "1"
+    assert response.headers["x-pages-skipped-digital"] == "0"
+    assert response.headers["x-max-deskew-deg"] == "1.25"
+    assert response.headers[notices.CODE_HEADER.lower()] == notices.OCR_APPLIED
+
+    wb = openpyxl.load_workbook(io.BytesIO(response.content))
+    assert wb.sheetnames == ["Page 1"]
+    rows = [
+        [cell for cell in row if cell is not None]
+        for row in wb["Page 1"].iter_rows(values_only=True)
+    ]
+    assert any(len(row) >= 3 and "Freight" in row[0] for row in rows)
+
+
+def test_pdf_to_xlsx_always_ocr_forces_mode_and_language_without_preprocess(client, monkeypatch):
+    from app.tasks.pdf import ocr as ocr_tasks, spreadsheet as spreadsheet_tasks
+
+    seen: dict[str, object] = {}
+
+    def _fail_layout(*args, **kwargs):
+        raise AssertionError("_pdf_text_layout should be skipped when ocr_mode=always")
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["language"] = language
+        seen["lossless"] = lossless
+        seen["ocr_mode"] = ocr_mode
+        Path(output_path).write_bytes(_make_pdf_with_tables(1))
+
+    monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout", _fail_layout)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("garbled.pdf", _make_pdf_with_tables(1), PDF_CT)},
+        data={"ocr_mode": "always", "language": "eng+deu", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert seen == {"language": "eng+deu", "lossless": False, "ocr_mode": "force"}
+    assert response.headers["x-ocr-applied"] == "1"
+    assert "x-enhance-mode" not in response.headers
+    assert response.headers[notices.CODE_HEADER.lower()] == notices.OCR_APPLIED
+
+
+def test_pdf_to_xlsx_cleanup_failure_is_best_effort(client, monkeypatch):
+    from app.tasks.pdf import ocr as ocr_tasks
+    from app.tasks.pdf.enhance_scan import task as enhance_task_mod
+
+    def _fail_enhance(*args, **kwargs):
+        raise RuntimeError("cleanup worker crashed")
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        assert lossless is False
+        Path(output_path).write_bytes(_make_pdf_with_tables(1))
+
+    monkeypatch.setattr(enhance_task_mod, "enhance_scan_task", _fail_enhance)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "1"
+    assert "x-enhance-mode" not in response.headers
+    assert response.headers[notices.CODE_HEADER.lower()] == notices.CLEANUP_SKIPPED
+
+
+def test_pdf_to_xlsx_missing_ocr_tool_500_and_timeout_504(client, monkeypatch):
+    import subprocess
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def _raise_missing(*args, **kwargs):
+        raise FileNotFoundError(2, "ocrmypdf not found")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _raise_missing)
+    resp_missing = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+        data={"preprocess": "false"},
+    )
+    assert resp_missing.status_code == 500
+    assert "OCR tool could not be started" in resp_missing.json()["detail"]
+
+    def _raise_timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="ocrmypdf", timeout=60)
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _raise_timeout)
+    resp_timeout = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+        data={"preprocess": "false"},
+    )
+    assert resp_timeout.status_code == 504
+    assert "timed out" in resp_timeout.json()["detail"]
+
+
+def test_pdf_to_xlsx_rejects_preprocess_with_always_ocr(client, monkeypatch):
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def _fail_if_called(*args, **kwargs):
+        raise AssertionError("OCR must not run for rejected preprocess + Always OCR")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_called)
+    for data in (
+        {"ocr_mode": "always", "preprocess": "true"},
+        {"ocr_mode": "always"},
+    ):
+        response = client.post(
+            "/api/v1/pdf-to-xlsx",
+            files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+            data=data,
+        )
+        assert response.status_code == 400
+        assert "Always OCR" in response.json()["detail"]
+
+
+def test_pdf_to_xlsx_ocrs_only_selected_pages_and_preserves_page_numbers(client, monkeypatch):
+    """A page selection OCRs just those pages (subset PDF), keeping original sheet titles."""
+    from pypdf import PdfReader, PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+    from app.tasks.pdf.enhance_scan import task as enhance_task_mod
+    from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
+
+    combined = io.BytesIO()
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.add_page(PdfReader(io.BytesIO(_make_scanned_pdf_bytes())).pages[0])
+    writer.write(combined)
+    three_page_scan = combined.getvalue()
+
+    seen: dict[str, object] = {}
+
+    def _fake_enhance(file_path, *, options, keep_input=False):
+        with open(file_path, "rb") as fh:
+            data = fh.read()
+        seen["enhance_pages"] = len(PdfReader(io.BytesIO(data)).pages)
+        return EnhanceScanResult(
+            data=data,
+            mode="ocr_clean",
+            pages_processed=1,
+            pages_skipped_digital=0,
+            max_deskew_deg=0.0,
+            signatures_invalidated=False,
+        )
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["ocr_pages"] = len(PdfReader(input_path).pages)
+        Path(output_path).write_bytes(_make_borderless_aligned_table_pdf())
+
+    monkeypatch.setattr(enhance_task_mod, "enhance_scan_task", _fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("three_page_scan.pdf", three_page_scan, PDF_CT)},
+        data={"pages": "2", "sheet_mode": "per_page"},
+    )
+    assert response.status_code == 200, response.text
+    assert seen["enhance_pages"] == 1
+    assert seen["ocr_pages"] == 1
+    wb = openpyxl.load_workbook(io.BytesIO(response.content))
+    assert wb.sheetnames == ["Page 2"]
+    assert int(response.headers["x-tables-found"]) >= 1
+
+
+def test_pdf_to_xlsx_mixed_pdf_text_table_fallback_stays_off_digital_pages(client, monkeypatch):
+    """Auto OCR on a mixed PDF only applies text-table fallback to pages that needed OCR."""
+    from pypdf import PdfReader, PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+    from app.tasks.pdf.enhance_scan import task as enhance_task_mod
+    from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
+
+    # Mixed input: page 1 has digital selectable text; page 2 is a scanned image.
+    mixed_reader = PdfReader(io.BytesIO(_make_borderless_aligned_table_pdf()))
+    scan_page = PdfReader(io.BytesIO(_make_scanned_pdf_bytes())).pages[0]
+    input_buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_page(mixed_reader.pages[0])
+    writer.add_page(scan_page)
+    writer.write(input_buf)
+
+    def _fake_enhance(file_path, *, options, keep_input=False):
+        with open(file_path, "rb") as fh:
+            data = fh.read()
+        return EnhanceScanResult(
+            data=data,
+            mode="ocr_clean",
+            pages_processed=1,
+            pages_skipped_digital=1,
+            max_deskew_deg=0.0,
+            signatures_invalidated=False,
+        )
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        # OCR output: both pages now carry aligned text columns; only page 2 was scanned.
+        aligned = PdfReader(io.BytesIO(_make_borderless_aligned_table_pdf())).pages[0]
+        out_writer = PdfWriter()
+        out_writer.add_page(aligned)
+        out_writer.add_page(aligned)
+        with open(output_path, "wb") as fh:
+            out_writer.write(fh)
+
+    monkeypatch.setattr(enhance_task_mod, "enhance_scan_task", _fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed_digital_scan.pdf", input_buf.getvalue(), PDF_CT)},
+        data={"sheet_mode": "per_page", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    wb = openpyxl.load_workbook(io.BytesIO(response.content))
+    # Page 2 (needed OCR) became a text-table sheet; Page 1 (digital) kept its text sheet.
+    assert "Page 2" in wb.sheetnames
+    assert "Page 1 (text)" in wb.sheetnames
+    assert int(response.headers["x-tables-found"]) >= 1
+
+
+def test_pdf_to_xlsx_validates_ocr_mode_and_language(client):
+    resp_ocr_mode = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", _make_pdf_with_tables(1), PDF_CT)},
+        data={"ocr_mode": "bogus"},
+    )
+    assert resp_ocr_mode.status_code == 400
+    assert "Invalid OCR mode" in resp_ocr_mode.json()["detail"]
+
+    resp_lang = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", _make_pdf_with_tables(1), PDF_CT)},
+        data={"language": "zzz_not_installed"},
+    )
+    assert resp_lang.status_code == 400
+
+    # Invalid language must be ignored when ocr_mode=off.
+    resp_off = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", _make_pdf_with_tables(1), PDF_CT)},
+        data={"ocr_mode": "off", "language": "zzz_not_installed"},
+    )
+    assert resp_off.status_code == 200
+    assert response_header_zero(resp_off, "x-ocr-applied")
+
+
+def response_header_zero(response, name: str) -> bool:
+    return response.headers.get(name) == "0"
 
 
 def test_pdf_to_xlsx_rejects_invalid_mode_and_encrypted_pdf(client):
@@ -310,6 +646,161 @@ def test_pdf_to_xlsx_rejects_invalid_mode_and_encrypted_pdf(client):
     )
     assert resp_enc.status_code == 422
     assert resp_enc.json().get("code") == "ENCRYPTED_PDF"
+
+
+def test_pdf_to_xlsx_page_range_selection_per_page_and_single_sheet(client):
+    pdf_bytes = _make_pdf_with_tables(pages=4)
+
+    # Explicit "all" keeps all 4 pages.
+    resp_all = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "all", "sheet_mode": "per_page"},
+    )
+    assert resp_all.status_code == 200
+    assert openpyxl.load_workbook(io.BytesIO(resp_all.content)).sheetnames == [
+        "Page 1",
+        "Page 2",
+        "Page 3",
+        "Page 4",
+    ]
+
+    # Single page keeps original 1-based page number.
+    resp_single_page = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "2", "sheet_mode": "per_page"},
+    )
+    assert resp_single_page.status_code == 200
+    assert resp_single_page.headers["x-tables-found"] == "1"
+    wb_single_page = openpyxl.load_workbook(io.BytesIO(resp_single_page.content))
+    assert wb_single_page.sheetnames == ["Page 2"]
+    assert wb_single_page["Page 2"]["A2"].value == "North-2"
+
+    # Closed range in per_page mode.
+    resp_closed = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "2-3", "sheet_mode": "per_page"},
+    )
+    assert resp_closed.status_code == 200
+    assert resp_closed.headers["x-tables-found"] == "2"
+    wb_closed = openpyxl.load_workbook(io.BytesIO(resp_closed.content))
+    assert wb_closed.sheetnames == ["Page 2", "Page 3"]
+    assert wb_closed["Page 2"]["A2"].value == "North-2"
+    assert wb_closed["Page 3"]["A2"].value == "North-3"
+
+    # Open-ended range in single_sheet mode.
+    resp_open = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "3-", "sheet_mode": "single_sheet"},
+    )
+    assert resp_open.status_code == 200
+    assert resp_open.headers["x-tables-found"] == "2"
+    wb_open = openpyxl.load_workbook(io.BytesIO(resp_open.content))
+    assert wb_open.sheetnames == ["Combined"]
+    values_open = [
+        cell
+        for row in wb_open["Combined"].iter_rows(values_only=True)
+        for cell in row
+        if cell is not None
+    ]
+    assert "North-1" not in values_open
+    assert "North-2" not in values_open
+    assert "North-3" in values_open
+    assert "North-4" in values_open
+
+    # Duplicate and out-of-order pages are deduplicated in ascending order.
+    resp_dup = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "4, 2, 2", "sheet_mode": "per_page"},
+    )
+    assert resp_dup.status_code == 200
+    assert resp_dup.headers["x-tables-found"] == "2"
+    wb_dup = openpyxl.load_workbook(io.BytesIO(resp_dup.content))
+    assert wb_dup.sheetnames == ["Page 2", "Page 4"]
+
+
+@pytest.mark.parametrize(
+    ("bad_pages", "expected_fragment"),
+    [
+        ("   ", "Invalid pages specification"),
+        ("1--3", "Invalid pages specification"),
+        ("abc", "Invalid pages specification"),
+        ("-2", "Invalid pages specification"),
+        ("99", "out of range"),
+        ("3-2", "Invalid pages specification"),
+    ],
+)
+def test_pdf_to_xlsx_rejects_invalid_page_specs(client, bad_pages, expected_fragment):
+    pdf_bytes = _make_pdf_with_tables(pages=3)
+    resp = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": bad_pages, "sheet_mode": "per_page"},
+    )
+    assert resp.status_code == 400
+    assert expected_fragment in resp.json()["detail"]
+
+
+def test_pdf_to_xlsx_notices_scoped_to_selected_pages(client):
+    # Page 1 has a table, page 2 has text only: selecting page 2 triggers NO_TABLES_FOUND.
+    resp_text = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed.pdf", _make_mixed_table_and_text_pdf(), PDF_CT)},
+        data={"pages": "2", "sheet_mode": "per_page"},
+    )
+    assert resp_text.status_code == 200
+    assert resp_text.headers["x-tables-found"] == "0"
+    assert resp_text.headers[notices.CODE_HEADER.lower()] == notices.NO_TABLES_FOUND
+    wb_text = openpyxl.load_workbook(io.BytesIO(resp_text.content))
+    assert wb_text.sheetnames == ["Page 2"]
+
+    # Page 1 has a table, page 2 is scanned: selecting page 2 triggers SCANNED_NO_TABLES.
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter()
+    writer.add_page(PdfReader(io.BytesIO(_make_pdf_with_tables(1))).pages[0])
+    writer.add_page(PdfReader(io.BytesIO(_make_scanned_pdf_bytes())).pages[0])
+    combined_buf = io.BytesIO()
+    writer.write(combined_buf)
+
+    resp_scan = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed_scan.pdf", combined_buf.getvalue(), PDF_CT)},
+        data={"pages": "2", "sheet_mode": "per_page", "ocr_mode": "off"},
+    )
+    assert resp_scan.status_code == 200
+    assert resp_scan.headers["x-tables-found"] == "0"
+    assert resp_scan.headers[notices.CODE_HEADER.lower()] == notices.SCANNED_NO_TABLES
+
+
+def test_pdf_to_xlsx_rejects_over_budget_source_but_allows_selected_subset(client):
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for _ in range(350):
+        writer.add_blank_page(width=200, height=200)
+    buf = io.BytesIO()
+    writer.write(buf)
+    pdf_bytes = buf.getvalue()
+
+    resp_all = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("huge.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "all", "sheet_mode": "per_page"},
+    )
+    assert resp_all.status_code == 400
+    assert "300" in resp_all.json()["detail"]
+
+    resp_subset = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("huge.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "1-2", "sheet_mode": "per_page", "ocr_mode": "off"},
+    )
+    assert resp_subset.status_code == 200, resp_subset.text
 
 
 # --- PDF to PPTX route -----------------------------------------------------------------
@@ -441,6 +932,121 @@ def test_clean_cell_truncates_and_prefixes_formula_leads():
     assert _clean_cell("@SUM(A1)").startswith("'")
     assert _clean_cell("=1+1").startswith("'")
     assert _clean_cell("-5") == "-5"
+
+
+def test_pdf_to_xlsx_classifies_post_open_pdf_parser_errors_as_corrupt_pdf(tmp_path, monkeypatch):
+    import pdfplumber
+    from pdfminer.pdfparser import PDFSyntaxError
+
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.spreadsheet import pdf_to_xlsx_task
+
+    src = tmp_path / "valid.pdf"
+    src.write_bytes(_make_mixed_table_and_text_pdf())
+
+    def _raise_pdf_syntax(*_args, **_kwargs):
+        raise PDFSyntaxError("Unexpected EOF in content stream")
+
+    monkeypatch.setattr(pdfplumber, "open", _raise_pdf_syntax)
+    with pytest.raises(InvalidRequest) as exc_info:
+        pdf_to_xlsx_task(str(src), original_filename="valid.pdf")
+    assert exc_info.value.http_status == 422
+    assert exc_info.value.code == "CORRUPT_PDF"
+
+
+def test_pdf_to_xlsx_keeps_non_pdf_internal_errors_distinct(tmp_path, monkeypatch):
+    import openpyxl
+
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.spreadsheet import pdf_to_xlsx_task
+
+    src = tmp_path / "valid.pdf"
+    src.write_bytes(_make_mixed_table_and_text_pdf())
+
+    def _raise_internal(*_args, **_kwargs):
+        raise RuntimeError("openpyxl serialization bug")
+
+    monkeypatch.setattr(openpyxl.Workbook, "save", _raise_internal)
+    with pytest.raises(InvalidRequest) as exc_info:
+        pdf_to_xlsx_task(str(src), original_filename="valid.pdf")
+    assert exc_info.value.http_status == 400
+    assert exc_info.value.code is None
+
+
+def test_corrupt_pdf_classifier_excludes_password_permission_and_dependency_errors():
+    from pdfminer.pdfdocument import PDFEncryptionError, PDFPasswordIncorrect, PDFSyntaxError
+    from pdfplumber.utils.exceptions import MalformedPDFException, PdfminerException
+    from pypdf.errors import (
+        DependencyError,
+        LimitReachedError,
+        ParseError,
+        PdfReadError,
+        PdfStreamError,
+        WrongPasswordError,
+    )
+
+    from app.tasks.pdf.encrypted import is_corrupt_pdf_error
+
+    for corrupt in (
+        PDFSyntaxError("bad syntax"),
+        PdfReadError("bad read"),
+        PdfStreamError("bad stream"),
+        ParseError("bad parse"),
+        MalformedPDFException("malformed"),
+    ):
+        assert is_corrupt_pdf_error(corrupt), type(corrupt).__name__
+    for not_corrupt in (
+        WrongPasswordError("wrong password"),
+        PDFPasswordIncorrect("password"),
+        PDFEncryptionError("encryption"),
+        DependencyError("missing crypto"),
+        LimitReachedError("limit"),
+        PdfminerException("wrapped"),
+        RuntimeError("internal"),
+    ):
+        assert not is_corrupt_pdf_error(not_corrupt), type(not_corrupt).__name__
+
+    wrapped = RuntimeError("wrapper")
+    wrapped.__cause__ = PDFSyntaxError("bad syntax")
+    assert is_corrupt_pdf_error(wrapped)
+
+
+def test_pdf_to_pptx_classifies_post_open_pdf_parser_errors_as_corrupt_pdf(tmp_path, monkeypatch):
+    import pymupdf
+
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.presentation.engine import convert
+
+    src = tmp_path / "valid.pdf"
+    src.write_bytes(_make_mixed_table_and_text_pdf())
+
+    def _raise_file_data(*_args, **_kwargs):
+        raise pymupdf.FileDataError("cannot parse page stream")
+
+    monkeypatch.setattr(pymupdf.Page, "get_text", _raise_file_data)
+    with pytest.raises(InvalidRequest) as exc_info:
+        convert({"input_path": str(src), "mode": "editable"}, tmp_path / "out.pptx")
+    assert exc_info.value.http_status == 422
+    assert exc_info.value.code == "CORRUPT_PDF"
+
+
+def test_pdf_to_pptx_keeps_non_pdf_internal_errors_distinct(tmp_path, monkeypatch):
+    from pptx.presentation import Presentation as PresentationClass
+
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.presentation.engine import convert
+
+    src = tmp_path / "valid.pdf"
+    src.write_bytes(_make_mixed_table_and_text_pdf())
+
+    def _raise_internal(*_args, **_kwargs):
+        raise RuntimeError("pptx packaging failure")
+
+    monkeypatch.setattr(PresentationClass, "save", _raise_internal)
+    with pytest.raises(InvalidRequest) as exc_info:
+        convert({"input_path": str(src), "mode": "editable"}, tmp_path / "out.pptx")
+    assert exc_info.value.http_status == 400
+    assert exc_info.value.code is None
 
 
 # --- PDF to PPTX image limits and worker isolation -------------------------------------
@@ -601,6 +1207,7 @@ def test_pdf_to_pptx_enforces_cumulative_byte_and_count_budgets(tmp_path):
     finally:
         art_all.cleanup()
     assert len(all_media) == 3
+    assert art_all.metadata.get("notice_code") is None
 
     # Cap max_bytes to allow only the first image (strictly less than first two combined).
     byte_cap = media_sizes[0] + 50
@@ -629,6 +1236,7 @@ def test_pdf_to_pptx_enforces_cumulative_byte_and_count_budgets(tmp_path):
         art_bytes.cleanup()
     assert len(capped_media) == 1
     assert total_media_bytes <= byte_cap
+    assert art_bytes.metadata.get("notice_code") == notices.IMAGES_SIZE_TRUNCATED
 
     # Cap max_images to 2 across all slides.
     src_count = tmp_path / "capped_count.pdf"
@@ -645,6 +1253,48 @@ def test_pdf_to_pptx_enforces_cumulative_byte_and_count_budgets(tmp_path):
     finally:
         art_count.cleanup()
     assert len(count_media) == 2
+    assert art_count.metadata.get("notice_code") == notices.IMAGES_TRUNCATED
+
+
+def test_pdf_to_pptx_emits_truncation_notice_header(client, monkeypatch):
+    from app.routers import pdf as pdf_router
+    from app.tasks.pdf.presentation import pdf_to_pptx_task as real_task
+
+    pdf_bytes = _make_multipage_pdf_with_distinct_images(pages=2)
+
+    def wrapped(*args, **kwargs):
+        kwargs["max_images"] = 1
+        return real_task(*args, **kwargs)
+
+    monkeypatch.setattr(pdf_router, "pdf_to_pptx_task", wrapped)
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("deck.pdf", pdf_bytes, PDF_CT)},
+        data={"mode": "editable"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers[notices.CODE_HEADER.lower()] == notices.IMAGES_TRUNCATED
+    assert notices.NOTICE_HEADER.lower() in response.headers
+
+
+def test_pdf_to_pptx_http_render_budget_rejects_scanned_editable(client, monkeypatch):
+    from app.config import settings
+
+    # Three vector-only pages: editable fallback rasters exceed max_render_pages=2.
+    pdf_buf = io.BytesIO()
+    c = canvas.Canvas(pdf_buf, pagesize=letter)
+    for _ in range(3):
+        c.rect(72, 500, 200, 100, stroke=1, fill=0)
+        c.showPage()
+    c.save()
+    monkeypatch.setattr(settings, "max_render_pages", 2)
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("scans.pdf", pdf_buf.getvalue(), PDF_CT)},
+        data={"mode": "editable"},
+    )
+    assert response.status_code == 400, response.text
 
 
 def test_pdf_to_pptx_worker_timeout_propagates_as_504(client, monkeypatch):

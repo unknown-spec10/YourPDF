@@ -203,6 +203,16 @@ class SourceBudgetExceeded(LimitExceeded):
     """Too many source pages for a text-only job (Markdown, diff, redact)."""
 
     http_status = 400
+    code: str | None = "SOURCE_BUDGET_EXCEEDED"
+
+    def __init__(
+        self,
+        detail: str = "",
+        status_code: int | None = None,
+        *,
+        code: str | None = "SOURCE_BUDGET_EXCEEDED",
+    ) -> None:
+        super().__init__(detail, status_code=status_code, code=code)
 
 
 def file_size_mb() -> int:

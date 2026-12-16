@@ -238,6 +238,7 @@ const NO_BATCH: BatchConfig = {
 
 const DEFAULT_PDF_ACCEPT: Accept = { 'application/pdf': ['.pdf'] }
 
+
 const INTERACTIVE_SELECTOR = [
   'a[href]',
   'button',
@@ -478,10 +479,15 @@ export default function ToolShell({
     chainError: handoffChainError,
     clearChainError,
     chainResultFiles,
+    ocrError,
+    clearOcrError,
+    busyOcrItemId,
+    handoffToOcr,
   } = useToolHandoffs(route)
   const normalizedRoute = normalizeToolRoute(route)
   const isUnlockRoute = normalizedRoute === '/unlock'
   const isRepairRoute = normalizedRoute === '/repair'
+  const isOcrRoute = normalizedRoute === '/ocr'
   const unlockCandidateFile = selected.length === 1 ? selected[0] : null
   const canUnlockHandoff =
     showError &&
@@ -1249,13 +1255,19 @@ export default function ToolShell({
                 setBatchChainError(null)
                 clearChainError()
               }}
+              busyOcrItemId={busyOcrItemId}
               unlockError={unlockError}
+              ocrError={ocrError}
+              onDismissOcrError={clearOcrError}
               onChainItem={(item, href) => void chainBatchItem(item, href)}
               onChainAll={(items, href) => void chainBatchAll(items, href)}
               onUnlockItem={
                 isUnlockRoute
                   ? undefined
                   : (item) => void handoffToUnlock(item.file, `batch:${item.id}`)
+              }
+              onOcrItem={
+                isOcrRoute ? undefined : (item) => void handoffToOcr(item.file, `batch:${item.id}`)
               }
               onClear={requestReset}
             />
@@ -1804,8 +1816,8 @@ export function ToolShellResetButton({
   )
 }
 
-/** Small helper pages use for the "Preview PDF" action in the success state. */
-export function PreviewAction({ onClick }: { onClick: () => void }) {
+/** Internal "Preview PDF" action rendered by ToolShell in the success state. */
+function PreviewAction({ onClick }: { onClick: () => void }) {
   return (
     <button
       onClick={onClick}

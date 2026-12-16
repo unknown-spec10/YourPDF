@@ -69,6 +69,7 @@ from app.tasks.pdf.markdown.warnings import notice_for
 from app.tasks.pdf.metadata.spec import parse_metadata_request
 from app.tasks.pdf.ocr_languages import (
     list_ocr_languages_payload,
+    validate_doc_ocr_preprocess,
     validate_ocr_language,
     validate_ocr_mode,
     validate_ocr_output_format,
@@ -803,6 +804,7 @@ def pdf_to_docx(
         {"auto", "always", "off"},
         "Invalid OCR mode. Choose auto, always, or off.",
     )
+    validate_doc_ocr_preprocess(preprocess_scans, resolved_ocr_mode)
     # Language is meaningless with OCR off: don't 400 a request that never reads it.
     resolved_language = validate_ocr_language(language) if resolved_ocr_mode != "off" else "eng"
 
@@ -838,7 +840,11 @@ def pdf_to_docx(
 @router.post("/pdf-to-xlsx")
 def pdf_to_xlsx(
     file: UploadFile = File(...),
+    pages: str = Form("all"),
     sheet_mode: str = Form("per_page"),
+    preprocess: str | None = Form(None),
+    language: str = Form("eng"),
+    ocr_mode: str | None = Form(None),
 ):
     validate_pdf_upload(file)
     resolved_mode = sheet_mode.strip().lower()
@@ -847,16 +853,50 @@ def pdf_to_xlsx(
         {"per_page", "single_sheet"},
         "Invalid sheet mode. Choose per_page or single_sheet.",
     )
+    preprocess_scans = parse_bool(preprocess, "preprocess", True)
+    resolved_ocr_mode = (ocr_mode or "").strip().lower() or "auto"
+    validate_choice(
+        resolved_ocr_mode,
+        {"auto", "always", "off"},
+        "Invalid OCR mode. Choose auto, always, or off.",
+    )
+    validate_doc_ocr_preprocess(preprocess_scans, resolved_ocr_mode)
+    # Language is meaningless with OCR off: don't 400 a request that never reads it.
+    resolved_language = validate_ocr_language(language) if resolved_ocr_mode != "off" else "eng"
 
     relative_path = save_upload_file(file, ".pdf")
     result = pdf_to_xlsx_task(
         relative_path,
         original_filename=file.filename,
+        pages=pages,
         sheet_mode=resolved_mode,
+        preprocess=preprocess_scans,
+        language=resolved_language,
+        ocr_mode=resolved_ocr_mode,
     )
-    headers: dict[str, str] = {"X-Tables-Found": str(result.tables_found)}
-    if result.notice_code:
-        headers.update(notices.headers(result.notice_code))
+    headers: dict[str, str] = {
+        "X-Tables-Found": str(result.tables_found),
+        "X-OCR-Applied": "1" if result.ocr_applied else "0",
+    }
+    if result.cleanup_applied:
+        headers.update(
+            {
+                "X-Enhance-Mode": result.enhance_mode or "",
+                "X-Pages-Processed": str(result.pages_processed),
+                "X-Pages-Skipped-Digital": str(result.pages_skipped_digital),
+                "X-Max-Deskew-Deg": f"{result.max_deskew_deg:.2f}",
+            }
+        )
+    if result.cleanup_skipped:
+        headers.update(notices.headers(notices.CLEANUP_SKIPPED))
+    elif result.signatures_invalidated:
+        headers.update(notices.headers(notices.SIGNATURES_INVALIDATED))
+    elif result.notice_code:
+        if result.notice_code == notices.OCR_APPLIED and result.notice_message:
+            headers[notices.NOTICE_HEADER] = result.notice_message
+            headers[notices.CODE_HEADER] = result.notice_code
+        else:
+            headers.update(notices.headers(result.notice_code))
     return file_response(result.output, result.download_name, headers=headers)
 
 

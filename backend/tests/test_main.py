@@ -1302,8 +1302,10 @@ def test_rotate_image_roundtrip(client):
 
 
 def test_rotate_image_bad_angle(client):
-    response = client.post("/api/image/rotate", files=_image_file(), data={"angle": "45"})
+    response = client.post("/api/image/rotate", files=_image_file(), data={"angle": "200"})
     assert response.status_code == 400
+    response_zero = client.post("/api/image/rotate", files=_image_file(), data={"angle": "0"})
+    assert response_zero.status_code == 400
 
 
 def test_watermark_image_roundtrip(client):

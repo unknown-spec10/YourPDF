@@ -281,6 +281,45 @@ describe('PdfPageCanvas lazy TextLayer, HiDPI pixel caps, and memoization', () =
     expect(pageRender).toHaveBeenCalledTimes(1)
   })
 
+  it('does not construct TextLayer when leaving select-text before loadPdfjs resolves', async () => {
+    pdfMocks.textLayerCtor.mockClear()
+    pdfMocks.textLayerRender.mockClear()
+
+    let resolvePdfjs!: (module: Awaited<ReturnType<typeof pdfjsModule.loadPdfjs>>) => void
+    const pendingPdfjs = new Promise<Awaited<ReturnType<typeof pdfjsModule.loadPdfjs>>>(
+      (resolve) => {
+        resolvePdfjs = resolve
+      },
+    )
+    const loadSpy = vi.spyOn(pdfjsModule, 'loadPdfjs').mockReturnValue(pendingPdfjs)
+
+    const doc = createMockDoc()
+    const { rerender } = render(
+      <PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="select-text" />,
+    )
+
+    await waitFor(() => expect(loadSpy).toHaveBeenCalledTimes(1))
+
+    // Exit select-text before loadPdfjs() settles
+    rerender(<PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="idle" />)
+
+    await act(async () => {
+      resolvePdfjs({
+        TextLayer: class DeferredMockTextLayer {
+          constructor(...args: unknown[]) {
+            pdfMocks.textLayerCtor(...args)
+          }
+          render = pdfMocks.textLayerRender
+          cancel = pdfMocks.textLayerCancel
+        },
+      } as unknown as Awaited<ReturnType<typeof pdfjsModule.loadPdfjs>>)
+      await Promise.resolve()
+    })
+
+    expect(pdfMocks.textLayerCtor).not.toHaveBeenCalled()
+    expect(pdfMocks.textLayerRender).not.toHaveBeenCalled()
+  })
+
   it('passes HiDPI pixel cap options to renderPdfPageToCanvas and keeps A4 at 3x DPR and 2.5x zoom within 2400px', async () => {
     Object.defineProperty(window, 'devicePixelRatio', { value: 3, configurable: true })
     const renderSpy = vi.spyOn(pdfjsModule, 'renderPdfPageToCanvas')
@@ -844,3 +883,330 @@ describe('PdfPageCanvas shared bidirectional visibility and offscreen eviction',
     expect(totalCanvasBytes).toBe(singleVisibleCanvasBytes * visiblePages)
   })
 })
+
+describe('PdfCanvasViewer container-fit scaling and per-page render states', () => {
+  const originalIO = globalThis.IntersectionObserver
+  const originalRO = globalThis.ResizeObserver
+
+  function installControllableIO() {
+    const callbacks = new Map<Element, (isIntersecting: boolean) => void>()
+    class ControllableIO {
+      private cb: IntersectionObserverCallback
+      constructor(cb: IntersectionObserverCallback) {
+        this.cb = cb
+      }
+      observe(target: Element) {
+        callbacks.set(target, (isIntersecting) => {
+          this.cb(
+            [{ target, isIntersecting } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver,
+          )
+        })
+      }
+      unobserve(target: Element) {
+        callbacks.delete(target)
+      }
+      disconnect() {
+        callbacks.clear()
+      }
+      takeRecords() {
+        return []
+      }
+    }
+    globalThis.IntersectionObserver = ControllableIO as unknown as typeof IntersectionObserver
+    return {
+      trigger: (target: Element, isIntersecting: boolean) => {
+        act(() => {
+          callbacks.get(target)?.(isIntersecting)
+        })
+      },
+    }
+  }
+
+  function installControllableRO() {
+    const observers: Array<{
+      callback: ResizeObserverCallback
+      targets: Set<Element>
+    }> = []
+
+    class ControllableRO {
+      private entry: { callback: ResizeObserverCallback; targets: Set<Element> }
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, targets: new Set() }
+        observers.push(this.entry)
+      }
+      observe(target: Element) {
+        this.entry.targets.add(target)
+      }
+      unobserve(target: Element) {
+        this.entry.targets.delete(target)
+      }
+      disconnect() {
+        this.entry.targets.clear()
+      }
+    }
+
+    globalThis.ResizeObserver = ControllableRO as unknown as typeof ResizeObserver
+    return {
+      resize: (width: number, height = 600) => {
+        act(() => {
+          for (const entry of observers) {
+            const list = Array.from(entry.targets).map(
+              (target) =>
+                ({
+                  target,
+                  contentRect: { width, height } as DOMRectReadOnly,
+                }) as ResizeObserverEntry,
+            )
+            if (list.length > 0) {
+              entry.callback(list, {} as ResizeObserver)
+            }
+          }
+        })
+      },
+    }
+  }
+
+  afterEach(() => {
+    globalThis.IntersectionObserver = originalIO
+    globalThis.ResizeObserver = originalRO
+    vi.restoreAllMocks()
+  })
+
+  it('fits pages to a narrow preview container at 100% zoom, preserves 1:1 on wide containers, and exposes Fit button when zoomed', async () => {
+    const { trigger } = installControllableIO()
+    const { resize } = installControllableRO()
+    const renderSpy = vi.spyOn(pdfjsModule, 'renderPdfPageToCanvas')
+
+    const mockDoc = {
+      numPages: 1,
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 612 * scale,
+          height: 792 * scale,
+          scale,
+        }),
+        render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+        getTextContent: () => Promise.resolve({ items: [] }),
+      }),
+    } as unknown as PDFDocumentProxy
+
+    vi.spyOn(pdfjsModule, 'loadPdfjs').mockResolvedValue({
+      getDocument: () => ({
+        promise: Promise.resolve(mockDoc),
+        destroy: vi.fn().mockResolvedValue(undefined),
+      }),
+    } as unknown as Awaited<ReturnType<typeof pdfjsModule.loadPdfjs>>)
+
+    const file = new File(['%PDF-1.4'], 'letter.pdf', { type: 'application/pdf' })
+    file.arrayBuffer = vi.fn().mockResolvedValue(new ArrayBuffer(8))
+    const onZoomChange = vi.fn()
+
+    const { container, rerender } = render(
+      <PdfCanvasViewer file={file} mode="draw" zoom={1} onZoomChange={onZoomChange} />,
+    )
+
+    // Measure narrow mobile container width (336px)
+    resize(336)
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-page-index="0"]')).not.toBeNull()
+    })
+
+    const root = container.querySelector('[data-page-index="0"]') as HTMLElement
+    trigger(root, true)
+
+    await waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(1))
+    expect(parseFloat(root.style.width)).toBeCloseTo(336, 1)
+    expect(renderSpy.mock.calls[0][2].width).toBeCloseTo(336, 1)
+    expect(screen.queryByRole('button', { name: /reset zoom to fit/i })).toBeNull()
+
+    // Wide desktop container (> 612pt) preserves 1:1 scaling at zoom 1
+    resize(800)
+    await waitFor(() => expect(root.style.width).toBe('612px'))
+
+    // Zoomed state exposes Fit button and resets zoom to 1 when clicked
+    rerender(<PdfCanvasViewer file={file} mode="draw" zoom={1.5} onZoomChange={onZoomChange} />)
+    const fitButton = screen.getByRole('button', { name: /reset zoom to fit/i })
+    expect(fitButton).toHaveTextContent('Fit')
+    fireEvent.click(fitButton)
+    expect(onZoomChange).toHaveBeenCalledWith(1)
+  })
+
+  it('falls back to baseFitScale = 1 when ResizeObserver is unavailable or width is 0', async () => {
+    const { trigger } = installControllableIO()
+    globalThis.ResizeObserver = undefined as unknown as typeof ResizeObserver
+
+    const mockDoc = {
+      numPages: 1,
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 612 * scale,
+          height: 792 * scale,
+          scale,
+        }),
+        render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+        getTextContent: () => Promise.resolve({ items: [] }),
+      }),
+    } as unknown as PDFDocumentProxy
+
+    vi.spyOn(pdfjsModule, 'loadPdfjs').mockResolvedValue({
+      getDocument: () => ({
+        promise: Promise.resolve(mockDoc),
+        destroy: vi.fn().mockResolvedValue(undefined),
+      }),
+    } as unknown as Awaited<ReturnType<typeof pdfjsModule.loadPdfjs>>)
+
+    const file = new File(['%PDF-1.4'], 'letter.pdf', { type: 'application/pdf' })
+    file.arrayBuffer = vi.fn().mockResolvedValue(new ArrayBuffer(8))
+
+    const { container } = render(<PdfCanvasViewer file={file} mode="draw" zoom={1} />)
+    await waitFor(() => {
+      expect(container.querySelector('[data-page-index="0"]')).not.toBeNull()
+    })
+
+    const root = container.querySelector('[data-page-index="0"]') as HTMLElement
+    trigger(root, true)
+    await waitFor(() => expect(root.style.width).toBe('612px'))
+  })
+
+  it('shows Rendering page… overlay during initial and post-eviction renders and hides it once painted', async () => {
+    const { trigger } = installControllableIO()
+    const pendingResolvers: Array<() => void> = []
+    const pageRender = vi.fn(
+      () =>
+        ({
+          promise: new Promise<void>((resolve) => {
+            pendingResolvers.push(resolve)
+          }),
+          cancel: vi.fn(),
+        }) as unknown,
+    )
+    const doc = {
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 612 * scale,
+          height: 792 * scale,
+          scale,
+        }),
+        render: pageRender,
+        getTextContent: () => Promise.resolve({ items: [] }),
+      }),
+    } as unknown as PDFDocumentProxy
+
+    const { container } = render(<PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="draw" />)
+    const root = container.querySelector('[data-page-index="0"]') as HTMLElement
+
+    // Offscreen: no loading overlay
+    expect(screen.queryByText('Rendering page…')).toBeNull()
+
+    // First visibility: shows loading overlay until render resolves
+    trigger(root, true)
+    expect(screen.getByText('Rendering page…')).toBeInTheDocument()
+    await waitFor(() => expect(pageRender).toHaveBeenCalledTimes(1))
+
+    await act(async () => {
+      pendingResolvers.shift()?.()
+    })
+    await waitFor(() => expect(screen.queryByText('Rendering page…')).toBeNull())
+
+    // Scroll offscreen (evicts canvas), then scroll back into view
+    trigger(root, false)
+    expect(screen.queryByText('Rendering page…')).toBeNull()
+
+    trigger(root, true)
+    expect(screen.getByText('Rendering page…')).toBeInTheDocument()
+    await waitFor(() => expect(pageRender).toHaveBeenCalledTimes(2))
+
+    await act(async () => {
+      pendingResolvers.shift()?.()
+    })
+    await waitFor(() => expect(screen.queryByText('Rendering page…')).toBeNull())
+  })
+
+  it('keeps painted frame visible without showing Rendering page… during zoom updates', async () => {
+    const { trigger } = installControllableIO()
+    let resolveSecondRender!: () => void
+    let callCount = 0
+    const pageRender = vi.fn(() => {
+      callCount += 1
+      if (callCount === 1) {
+        return { promise: Promise.resolve(), cancel: vi.fn() }
+      }
+      return {
+        promise: new Promise<void>((resolve) => {
+          resolveSecondRender = resolve
+        }),
+        cancel: vi.fn(),
+      }
+    })
+    const doc = {
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 612 * scale,
+          height: 792 * scale,
+          scale,
+        }),
+        render: pageRender,
+        getTextContent: () => Promise.resolve({ items: [] }),
+      }),
+    } as unknown as PDFDocumentProxy
+
+    const { container, rerender } = render(
+      <PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="draw" />,
+    )
+    const root = container.querySelector('[data-page-index="0"]') as HTMLElement
+
+    trigger(root, true)
+    await waitFor(() => expect(pageRender).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByText('Rendering page…')).toBeNull())
+
+    // Zoom while already painted: loading overlay must stay hidden while re-rendering
+    rerender(<PdfPageCanvas doc={doc} pageIndex={0} scale={1.5} mode="draw" />)
+    await waitFor(() => expect(pageRender).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText('Rendering page…')).toBeNull()
+
+    await act(async () => {
+      resolveSecondRender()
+    })
+    expect(screen.queryByText('Rendering page…')).toBeNull()
+  })
+
+  it('shows an inline error overlay with Retry above pdf-draw-layer on failure and recovers on Retry, while ignoring cancelled renders', async () => {
+    const { trigger } = installControllableIO()
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const pageRender = vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() }))
+    const getPage = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Corrupt page stream'))
+      .mockResolvedValue({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 612 * scale,
+          height: 792 * scale,
+          scale,
+        }),
+        render: pageRender,
+        getTextContent: () => Promise.resolve({ items: [] }),
+      })
+
+    const doc = { getPage } as unknown as PDFDocumentProxy
+
+    const { container } = render(<PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="draw" />)
+    const root = container.querySelector('[data-page-index="0"]') as HTMLElement
+
+    trigger(root, true)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not render page 1.')
+    expect(alert).toHaveClass('z-40')
+    expect(screen.getByTestId('pdf-draw-layer-0')).toHaveClass('z-10')
+    expect(errorSpy).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(pageRender).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  })
+})
+

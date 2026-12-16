@@ -601,6 +601,10 @@ def test_extract_worker_subprocess_single_and_zip(tmp_path: Path):
         assert res_multi.image_count == 2
         with zipfile.ZipFile(io.BytesIO(res_multi.data)) as zf:
             assert zf.namelist() == ["image_p1_1.jpg", "image_p2_1.jpg"]
+            assert [info.compress_type for info in zf.infolist()] == [
+                zipfile.ZIP_STORED,
+                zipfile.ZIP_STORED,
+            ]
     finally:
         res_multi.cleanup()
     assert not multi_pdf.exists()
@@ -638,6 +642,7 @@ def test_endpoint_extract_mode_and_truncation_header(tmp_path: Path, monkeypatch
     assert resp.headers.get(notices.NOTICE_HEADER)
     with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
         assert len(zf.namelist()) == 2
+        assert all(info.compress_type == zipfile.ZIP_STORED for info in zf.infolist())
 
 
 def test_endpoint_extract_mode_text_only_returns_400(tmp_path: Path):

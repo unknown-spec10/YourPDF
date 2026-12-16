@@ -939,6 +939,7 @@ export default function RedactPage() {
 
   const handleReset = () => {
     setFile(null)
+    setZoom(1)
     setPageCount(1)
     setMatches([])
     setScannedPages([])
@@ -1028,6 +1029,7 @@ export default function RedactPage() {
         file={file}
         onFileAccepted={(next) => {
           setFile(next)
+          setZoom(1)
           setPageCount(1)
           setMatches([])
           setScannedPages([])

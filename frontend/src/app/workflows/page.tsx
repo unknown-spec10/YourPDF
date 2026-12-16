@@ -1433,7 +1433,6 @@ export default function WorkflowsPage() {
   const [stepDragIndex, setStepDragIndex] = useState<number | null>(null)
   const [stepDragOverIndex, setStepDragOverIndex] = useState<number | null>(null)
   const [focusedStepInputId, setFocusedStepInputId] = useState<string | null>(null)
-  const [attemptedEmptyRun, setAttemptedEmptyRun] = useState(false)
 
   const {
     unlockBusy,
@@ -1536,16 +1535,9 @@ export default function WorkflowsPage() {
     (overBudget
       ? `These files total ${formatBytes(totalSize)}, over the ${MAX_TOTAL_UPLOAD_MB} MB limit.`
       : null)
-  const displayRunError =
-    activeRunError ?? (!hasSteps && attemptedEmptyRun ? validation.workflowError : null)
-  const displayRunErrorIsDanger = Boolean(activeStepError) || (!hasSteps && attemptedEmptyRun)
+  const displayRunError = activeRunError
+  const displayRunErrorIsDanger = Boolean(activeStepError)
   const canRunWorkflow = hasSteps && !activeRunError && !job.isSubmitting
-
-  useEffect(() => {
-    if (hasSteps && attemptedEmptyRun) {
-      setAttemptedEmptyRun(false)
-    }
-  }, [hasSteps, attemptedEmptyRun])
 
   const recipes = useMemo(
     () => [...BUILTIN_RECIPES, ...customRecipes],
@@ -2073,10 +2065,7 @@ export default function WorkflowsPage() {
   }
 
   const handleRun = () => {
-    if (!hasSteps) {
-      setAttemptedEmptyRun(true)
-      return
-    }
+    if (!hasSteps) return
     if (activeRunError) {
       setUploadNotice({ tone: 'warning', text: activeRunError })
       return
@@ -2231,7 +2220,6 @@ export default function WorkflowsPage() {
     setShared(null)
     setBuilderNotice(null)
     setUploadNotice(null)
-    setAttemptedEmptyRun(false)
     clearChainError()
     resetOutputStem()
     setPreviewOpen(false)

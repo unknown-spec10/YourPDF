@@ -441,3 +441,227 @@ def test_clean_cell_truncates_and_prefixes_formula_leads():
     assert _clean_cell("@SUM(A1)").startswith("'")
     assert _clean_cell("=1+1").startswith("'")
     assert _clean_cell("-5") == "-5"
+
+
+# --- PDF to PPTX image limits and worker isolation -------------------------------------
+
+
+def _make_pdf_with_flate_rgb_xobject(width: int, height: int) -> bytes:
+    """Build a small 1-page PDF containing a FlateDecode RGB Image XObject of ``width x height``."""
+    import zlib
+
+    import pymupdf
+    from PIL import Image
+
+    # Solid black RGB stream compresses tightly (~20 KB for 8001x1000).
+    raw_rgb = b"\x00" * (width * height * 3)
+    compressed = zlib.compress(raw_rgb, level=9)
+
+    placeholder = io.BytesIO()
+    Image.new("RGB", (2, 2), (0, 0, 0)).save(placeholder, format="PNG")
+
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), "Embedded image slide")
+        page.insert_image(pymupdf.Rect(72, 500, 272, 600), stream=placeholder.getvalue())
+        images = page.get_images(full=True)
+        assert len(images) == 1
+        img_xref = int(images[0][0])
+        doc.update_object(
+            img_xref,
+            f"<< /Type /XObject /Subtype /Image /Width {width} /Height {height} "
+            f"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode "
+            f"/Length {len(compressed)} >>",
+        )
+        doc.update_stream(img_xref, compressed, compress=False)
+        return doc.tobytes()
+    finally:
+        doc.close()
+
+
+def _make_pdf_with_oversized_smask() -> bytes:
+    """Build a 1-page PDF whose RGBA image has a /SMask wider than MAX_IMAGE_DIMENSION."""
+    import pymupdf
+    from PIL import Image
+
+    from app.limits import MAX_IMAGE_DIMENSION
+
+    rgba_buf = io.BytesIO()
+    Image.new("RGBA", (32, 32), (255, 0, 0, 128)).save(rgba_buf, format="PNG")
+
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=612, height=792)
+        page.insert_image(pymupdf.Rect(72, 72, 200, 200), stream=rgba_buf.getvalue())
+        smask_xref = 0
+        for img_info in page.get_images(full=True):
+            data = doc.extract_image(int(img_info[0]))
+            smask_xref = int(data.get("smask") or 0)
+            if smask_xref:
+                break
+        assert smask_xref, "expected RGBA image insertion to create an /SMask"
+        doc.xref_set_key(smask_xref, "Width", str(MAX_IMAGE_DIMENSION + 1))
+        return doc.tobytes()
+    finally:
+        doc.close()
+
+
+def _make_multipage_pdf_with_distinct_images(pages: int = 3) -> bytes:
+    """Build a multi-page PDF with text and one distinct PNG image per page."""
+    import pymupdf
+    from PIL import Image
+
+    doc = pymupdf.open()
+    try:
+        for idx in range(pages):
+            page = doc.new_page(width=612, height=792)
+            page.insert_text((72, 72), f"Image Slide {idx + 1}")
+            # Noise-like pixel pattern so each PNG has a non-trivial compressed size.
+            img = Image.new("RGB", (120, 120))
+            pixels = [
+                ((x * 17 + idx * 53) % 256, (y * 31 + idx * 29) % 256, ((x ^ y) + idx * 71) % 256)
+                for y in range(120)
+                for x in range(120)
+            ]
+            img.putdata(pixels)
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            page.insert_image(pymupdf.Rect(72, 120, 272, 320), stream=buf.getvalue())
+        return doc.tobytes()
+    finally:
+        doc.close()
+
+
+@pytest.mark.parametrize("mode", ["editable", "images"])
+def test_pdf_to_pptx_rejects_oversized_image_xobject(client, mode):
+    """An 8001x1000 FlateDecode RGB Image XObject must fail with HTTP 400."""
+    from app.limits import MAX_IMAGE_DIMENSION
+
+    pdf_bytes = _make_pdf_with_flate_rgb_xobject(MAX_IMAGE_DIMENSION + 1, 1000)
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("oversized.pdf", pdf_bytes, PDF_CT)},
+        data={"mode": mode},
+    )
+
+    assert response.status_code == 400, response.text
+    assert str(MAX_IMAGE_DIMENSION) in response.json()["detail"]
+
+
+def test_pdf_to_pptx_rejects_oversized_smask(client):
+    """An embedded image with an oversized /SMask must fail with HTTP 400."""
+    from app.limits import MAX_IMAGE_DIMENSION
+
+    pdf_bytes = _make_pdf_with_oversized_smask()
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("oversized_smask.pdf", pdf_bytes, PDF_CT)},
+        data={"mode": "editable"},
+    )
+
+    assert response.status_code == 400, response.text
+    assert str(MAX_IMAGE_DIMENSION) in response.json()["detail"]
+
+
+def test_extract_image_stream_propagates_post_decode_dimension_rejection():
+    """Post-decode check_dimensions must raise InvalidRequest rather than returning None."""
+    from app.limits import MAX_IMAGE_DIMENSION
+    from app.tasks.pdf.presentation.engine import _extract_image_stream
+
+    class _FakeDoc:
+        def extract_image(self, _xref: int) -> dict:
+            return {
+                "width": MAX_IMAGE_DIMENSION + 1,
+                "height": 100,
+                "ext": "png",
+                "image": b"\x89PNG\r\n\x1a\n",
+            }
+
+    with pytest.raises(InvalidRequest, match=str(MAX_IMAGE_DIMENSION)):
+        _extract_image_stream(_FakeDoc(), 1)
+
+
+def test_pdf_to_pptx_enforces_cumulative_byte_and_count_budgets(tmp_path):
+    """Cumulative max_bytes and max_images caps bound embedded media across slides."""
+    from app.tasks.pdf.presentation import pdf_to_pptx_task
+
+    pdf_bytes = _make_multipage_pdf_with_distinct_images(pages=3)
+
+    # First confirm baseline embeds all 3 images.
+    src_all = tmp_path / "all.pdf"
+    src_all.write_bytes(pdf_bytes)
+    art_all = pdf_to_pptx_task(str(src_all), original_filename="all.pdf", mode="editable")
+    try:
+        with zipfile.ZipFile(art_all.path, "r") as zf:
+            all_media = [name for name in zf.namelist() if name.startswith("ppt/media/")]
+            media_sizes = [zf.getinfo(name).file_size for name in all_media]
+    finally:
+        art_all.cleanup()
+    assert len(all_media) == 3
+
+    # Cap max_bytes to allow only the first image (strictly less than first two combined).
+    byte_cap = media_sizes[0] + 50
+    assert byte_cap < media_sizes[0] + media_sizes[1]
+    src_bytes = tmp_path / "capped_bytes.pdf"
+    src_bytes.write_bytes(pdf_bytes)
+    art_bytes = pdf_to_pptx_task(
+        str(src_bytes),
+        original_filename="capped_bytes.pdf",
+        mode="editable",
+        max_bytes=byte_cap,
+    )
+    try:
+        with zipfile.ZipFile(art_bytes.path, "r") as zf:
+            capped_media = [name for name in zf.namelist() if name.startswith("ppt/media/")]
+            total_media_bytes = sum(zf.getinfo(name).file_size for name in capped_media)
+        prs = Presentation(art_bytes.path)
+        assert len(prs.slides) == 3
+        slide_texts = [
+            " ".join(shape.text for shape in slide.shapes if shape.has_text_frame)
+            for slide in prs.slides
+        ]
+        assert "Image Slide 1" in slide_texts[0]
+        assert "Image Slide 3" in slide_texts[2]
+    finally:
+        art_bytes.cleanup()
+    assert len(capped_media) == 1
+    assert total_media_bytes <= byte_cap
+
+    # Cap max_images to 2 across all slides.
+    src_count = tmp_path / "capped_count.pdf"
+    src_count.write_bytes(pdf_bytes)
+    art_count = pdf_to_pptx_task(
+        str(src_count),
+        original_filename="capped_count.pdf",
+        mode="editable",
+        max_images=2,
+    )
+    try:
+        with zipfile.ZipFile(art_count.path, "r") as zf:
+            count_media = [name for name in zf.namelist() if name.startswith("ppt/media/")]
+    finally:
+        art_count.cleanup()
+    assert len(count_media) == 2
+
+
+def test_pdf_to_pptx_worker_timeout_propagates_as_504(client, monkeypatch):
+    """A WorkerTimeout from pdf_pptx_worker must propagate as HTTP 504."""
+    from app.tasks.pdf.presentation import task as presentation_task
+    from app.workers.runner import WorkerTimeout
+
+    def _timeout(*_args, **_kwargs):
+        raise WorkerTimeout("Processing timed out.", code="PROCESSING_TIMEOUT")
+
+    monkeypatch.setattr(presentation_task, "run_json_worker", _timeout)
+
+    response = client.post(
+        "/api/v1/pdf-to-pptx",
+        files={"file": ("deck.pdf", _make_text_pdf_bytes(1), PDF_CT)},
+        data={"mode": "editable"},
+    )
+
+    assert response.status_code == 504, response.text
+    assert response.json().get("code") == "PROCESSING_TIMEOUT"

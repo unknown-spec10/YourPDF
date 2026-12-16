@@ -255,6 +255,7 @@ const BLOB_MIME_EXTENSIONS: Record<string, string> = {
   'text/markdown': '.md',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
 }
 
 function inferExtensionFromMime(mime?: string | null): string {
@@ -499,10 +500,15 @@ export default function ToolShell({
     repairError,
     clearRepairError,
     handoffToRepair,
+    ocrError,
+    clearOcrError,
+    busyOcrItemId,
+    handoffToOcr,
   } = useToolHandoffs(route)
   const normalizedRoute = normalizeToolRoute(route)
   const isUnlockRoute = normalizedRoute === '/unlock'
   const isRepairRoute = normalizedRoute === '/repair'
+  const isOcrRoute = normalizedRoute === '/ocr'
   const unlockCandidateFile = selected.length === 1 ? selected[0] : null
   const canUnlockHandoff =
     showError &&
@@ -1305,15 +1311,21 @@ export default function ToolShell({
               route={route}
               busyChainKey={chainBusy}
               busyUnlockItemId={busyUnlockItemId}
+              busyOcrItemId={busyOcrItemId}
               chainError={batchChainError}
               onDismissChainError={() => setBatchChainError(null)}
               unlockError={unlockError}
+              ocrError={ocrError}
+              onDismissOcrError={clearOcrError}
               onChainItem={(item, href) => void chainBatchItem(item, href)}
               onChainAll={(items, href) => void chainBatchAll(items, href)}
               onUnlockItem={
                 isUnlockRoute
                   ? undefined
                   : (item) => void handoffToUnlock(item.file, `batch:${item.id}`)
+              }
+              onOcrItem={
+                isOcrRoute ? undefined : (item) => void handoffToOcr(item.file, `batch:${item.id}`)
               }
               onClear={requestReset}
             />
@@ -1922,8 +1934,8 @@ export function ToolShellResetButton({
   )
 }
 
-/** Small helper pages use for the "Preview PDF" action in the success state. */
-export function PreviewAction({ onClick }: { onClick: () => void }) {
+/** Internal "Preview PDF" action rendered by ToolShell in the success state. */
+function PreviewAction({ onClick }: { onClick: () => void }) {
   return (
     <button
       onClick={onClick}

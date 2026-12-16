@@ -568,6 +568,33 @@ def build_cases(pdf: bytes) -> list[Case]:
             expect_type=PDF,
             note="valid PDF passes stage-1 pikepdf rebuild in the worker",
         ),
+        Case(
+            "pdf/edit-inspect-forms",
+            "/api/v1/edit/inspect-forms",
+            pdf_file,
+            expect_type="application/json",
+        ),
+        Case(
+            "pdf/edit-apply",
+            "/api/v1/edit/apply",
+            pdf_file,
+            {
+                "annotations": json.dumps(
+                    [
+                        {
+                            "type": "sticky_note",
+                            "page": 0,
+                            "x": 0.5,
+                            "y": 0.5,
+                            "text": "Smoke note",
+                        }
+                    ]
+                ),
+                "form_updates": "[]",
+                "flatten_output": "false",
+            },
+            expect_type=PDF,
+        ),
         # --- image ---
         Case(
             "image/compress",
@@ -767,6 +794,7 @@ OUTPUT_NAME_PREFIXES = {
     "metadata",
     "scrubbed",
     "repaired",
+    "edited",
 }
 
 

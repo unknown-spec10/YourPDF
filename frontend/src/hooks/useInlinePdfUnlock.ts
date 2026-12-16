@@ -113,11 +113,13 @@ export function useInlinePdfUnlock({
       setError(networkErrorMessage())
       return false
     } finally {
+      // Only clear shared in-flight state if this request still owns the hook. An aborted
+      // request from a previous file must not unlock a newer request's busy guard.
       if (controllerRef.current === controller) {
         controllerRef.current = null
-      }
-      inFlightRef.current = false
-      if (!controller.signal.aborted) {
+        inFlightRef.current = false
+        setIsUnlocking(false)
+      } else if (!controller.signal.aborted) {
         setIsUnlocking(false)
       }
     }

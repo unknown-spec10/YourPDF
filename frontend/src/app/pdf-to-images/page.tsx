@@ -146,7 +146,7 @@ export default function PdfToImagesPage() {
       submitLabel={mode === 'extract' ? 'Extract Images' : 'Convert to Images'}
       dropzoneHint="Convert full pages or extract embedded photos and diagrams, with an in-browser thumbnail gallery."
       busyMessage={
-        mode === 'extract' ? 'Extracting embedded images...' : 'Rasterizing PDF pages...'
+        mode === 'extract' ? 'Extracting embedded images...' : 'Converting PDF pages to images...'
       }
       doneTitle={mode === 'extract' ? 'Images Extracted!' : 'Conversion Completed!'}
       doneBody={
@@ -192,7 +192,7 @@ export default function PdfToImagesPage() {
             <PdfFirstPage url={fileUrl} />
             <p className="mt-2.5 text-center text-xs text-muted">
               {mode === 'extract'
-                ? 'Extracts deduplicated embedded photos and diagrams into a browsable gallery and ZIP.'
+                ? 'Extracts unique embedded photos and diagrams into a browsable gallery and ZIP.'
                 : 'Renders selected pages into a browsable thumbnail gallery and ZIP archive.'}
             </p>
           </ScrollableRegion>

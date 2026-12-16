@@ -2,18 +2,19 @@
 
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
-import {
-  TextLayer,
-  type PDFDocumentProxy,
-  type PDFPageProxy,
-  type RenderTask,
+import type {
+  PDFDocumentProxy,
+  PDFPageProxy,
+  RenderTask,
+  TextLayer as PdfjsTextLayer,
 } from 'pdfjs-dist'
 import 'pdfjs-dist/web/pdf_viewer.css'
-import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
+import { isRenderCancelledError, loadPdfjs, renderPdfPageToCanvas } from '@/lib/pdfjs'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { createCenteredNormalizedRect } from './CanvasPositionControls'
 import InlinePdfUnlockCard from './InlinePdfUnlockCard'
 import { usePdfDocument } from './usePdfDocument'
+import { observeVisibility } from './visibilityObserver'
 
 export interface NormalizedRect {
   x0: number
@@ -22,7 +23,19 @@ export interface NormalizedRect {
   y1: number
 }
 
-export type PdfViewerMode = 'idle' | 'draw' | 'select-text'
+export interface NormalizedPoint {
+  x: number
+  y: number
+}
+
+export interface NormalizedLine {
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+}
+
+export type PdfViewerMode = 'idle' | 'draw' | 'select-text' | 'point' | 'ink' | 'line'
 
 const PAGE_CANVAS_RENDER_OPTIONS = {
   maxDpr: 2,
@@ -32,46 +45,12 @@ const PAGE_CANVAS_RENDER_OPTIONS = {
 
 const PAGE_VISIBILITY_ROOT_MARGIN = '800px 0px 800px 0px'
 
-interface SharedVisibilityObserver {
-  observer: IntersectionObserver
-  callbacks: Map<Element, (isIntersecting: boolean) => void>
-}
-
-const sharedVisibilityObservers = new Map<string, SharedVisibilityObserver>()
-
 function observePageVisibility(
   element: Element,
   rootMargin: string,
   onChange: (isIntersecting: boolean) => void,
 ): () => void {
-  let entry = sharedVisibilityObservers.get(rootMargin)
-  if (!entry) {
-    const callbacks = new Map<Element, (isIntersecting: boolean) => void>()
-    const observer = new IntersectionObserver(
-      (ioEntries) => {
-        for (const ioEntry of ioEntries) {
-          callbacks.get(ioEntry.target)?.(ioEntry.isIntersecting)
-        }
-      },
-      { rootMargin },
-    )
-    entry = { observer, callbacks }
-    sharedVisibilityObservers.set(rootMargin, entry)
-  }
-
-  entry.callbacks.set(element, onChange)
-  entry.observer.observe(element)
-
-  return () => {
-    entry.callbacks.delete(element)
-    entry.observer.unobserve(element)
-    if (entry.callbacks.size === 0) {
-      entry.observer.disconnect()
-      if (sharedVisibilityObservers.get(rootMargin) === entry) {
-        sharedVisibilityObservers.delete(rootMargin)
-      }
-    }
-  }
+  return observeVisibility(element, rootMargin, onChange)
 }
 
 interface PdfCanvasViewerProps {
@@ -88,9 +67,14 @@ interface PdfCanvasViewerProps {
     data: unknown,
   ) => ReactNode
   onDrawBox?: (pageIndex: number, rect: NormalizedRect) => void
+  onDrawLine?: (pageIndex: number, line: NormalizedLine) => void
+  onDrawInk?: (pageIndex: number, stroke: [number, number][]) => void
+  onPointClick?: (pageIndex: number, point: NormalizedPoint) => void
   onTextSelection?: (pageIndex: number, rects: NormalizedRect[]) => void
   onDocumentLoaded?: (pageCount: number) => void
   ariaLabel?: string
+  textLayerAriaLabel?: (pageNumber: number) => string
+  hideZoomControls?: boolean
   registerCommitTextSelection?: (commit: (() => boolean) | null) => void
   registerScrollToPage?: (scrollToPage: ((pageIndex: number) => boolean) | null) => void
   onFileUnlocked?: (unlockedFile: File) => void
@@ -104,14 +88,21 @@ export interface PdfPageCanvasProps {
   doc: PDFDocumentProxy
   pageIndex: number
   scale: number
+  fitWidth?: number
   mode: PdfViewerMode
   renderOverlay?: PdfCanvasViewerProps['renderOverlay']
   overlayData?: unknown
   renderPageOverlay?: PdfCanvasViewerProps['renderPageOverlay']
   onDrawBox?: PdfCanvasViewerProps['onDrawBox']
+  onDrawLine?: PdfCanvasViewerProps['onDrawLine']
+  onDrawInk?: PdfCanvasViewerProps['onDrawInk']
+  onPointClick?: PdfCanvasViewerProps['onPointClick']
   onTextSelection?: PdfCanvasViewerProps['onTextSelection']
+  textLayerAriaLabel?: PdfCanvasViewerProps['textLayerAriaLabel']
   onRegisterCommitTextSelection?: (pageIndex: number, commit: (() => boolean) | null) => void
 }
+
+type PageRenderStatus = 'idle' | 'loading' | 'rendered' | 'error'
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
@@ -153,12 +144,17 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
   doc,
   pageIndex,
   scale,
+  fitWidth,
   mode,
   renderOverlay,
   overlayData,
   renderPageOverlay,
   onDrawBox,
+  onDrawLine,
+  onDrawInk,
+  onPointClick,
   onTextSelection,
+  textLayerAriaLabel,
   onRegisterCommitTextSelection,
 }: PdfPageCanvasProps) {
   const rootRef = useRef<HTMLDivElement>(null)
@@ -166,9 +162,23 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
   const textRef = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(false)
   const [baseSize, setBaseSize] = useState({ width: 595, height: 842 })
-  const size = { width: baseSize.width * scale, height: baseSize.height * scale }
+  const [renderStatus, setRenderStatus] = useState<PageRenderStatus>('idle')
+  const [hasPaintedFrame, setHasPaintedFrame] = useState(false)
+  const [retryCount, setRetryCount] = useState(0)
+  const baseFitScale =
+    fitWidth !== undefined && fitWidth > 0 && baseSize.width > 0
+      ? Math.min(1, fitWidth / baseSize.width)
+      : 1
+  const effectiveScale = baseFitScale * scale
+  const size = {
+    width: baseSize.width * effectiveScale,
+    height: baseSize.height * effectiveScale,
+  }
   const [draft, setDraft] = useState<NormalizedRect | null>(null)
+  const [draftLine, setDraftLine] = useState<NormalizedLine | null>(null)
+  const [draftInk, setDraftInk] = useState<[number, number][] | null>(null)
   const drawing = useRef<{ x: number; y: number } | null>(null)
+  const inkPointsRef = useRef<[number, number][]>([])
 
   useEffect(() => {
     const node = rootRef.current
@@ -189,10 +199,13 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
         canvas.width = 0
         canvas.height = 0
       }
+      setHasPaintedFrame(false)
+      setRenderStatus('idle')
       return
     }
     let cancelled = false
     let renderTask: RenderTask | null = null
+    setRenderStatus('loading')
 
     const render = async () => {
       const page: PDFPageProxy = await doc.getPage(pageIndex + 1)
@@ -203,19 +216,29 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
           ? prev
           : { width: baseViewport.width, height: baseViewport.height },
       )
-      const viewport = page.getViewport({ scale })
+      const pageFitScale =
+        fitWidth !== undefined && fitWidth > 0 && baseViewport.width > 0
+          ? Math.min(1, fitWidth / baseViewport.width)
+          : 1
+      const viewport = page.getViewport({ scale: pageFitScale * scale })
       const currentCanvas = canvasRef.current
       if (!currentCanvas) return
 
       renderTask = renderPdfPageToCanvas(page, currentCanvas, viewport, PAGE_CANVAS_RENDER_OPTIONS)
-      if (!renderTask) return
+      if (!renderTask) {
+        throw new Error('Could not initialize canvas render task')
+      }
       await renderTask.promise
+      if (!cancelled) {
+        setHasPaintedFrame(true)
+        setRenderStatus('rendered')
+      }
     }
 
     render().catch((error) => {
-      if (!isRenderCancelledError(error)) {
-        console.error('PDF page render failed', error)
-      }
+      if (cancelled || isRenderCancelledError(error)) return
+      console.error('PDF page render failed', error)
+      setRenderStatus('error')
     })
 
     return () => {
@@ -224,7 +247,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
       // No zeroing here: dep changes (e.g. zoom) would flash a blank canvas, and
       // eviction zeroing already happens in the !visible branch above.
     }
-  }, [doc, pageIndex, scale, visible])
+  }, [doc, pageIndex, scale, fitWidth, visible, retryCount])
 
   // A11y decision (recorded): the TextLayer DOM exists only in select-text mode. In idle/draw
   // the canvas is paint-only, so screen-reader text browsing of the page is unavailable there —
@@ -238,13 +261,22 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
       return
     }
     let cancelled = false
-    let textLayer: TextLayer | null = null
+    let textLayer: PdfjsTextLayer | null = null
 
     const buildTextLayer = async () => {
       const page: PDFPageProxy = await doc.getPage(pageIndex + 1)
       if (cancelled) return
-      const viewport = page.getViewport({ scale })
+      let renderScale = scale
+      if (fitWidth !== undefined && fitWidth > 0) {
+        const baseViewport = page.getViewport({ scale: 1 })
+        if (baseViewport.width > 0) {
+          renderScale = Math.min(1, fitWidth / baseViewport.width) * scale
+        }
+      }
+      const viewport = page.getViewport({ scale: renderScale })
       const textContent = await page.getTextContent()
+      if (cancelled || !container) return
+      const { TextLayer } = await loadPdfjs()
       if (cancelled || !container) return
 
       container.replaceChildren()
@@ -270,7 +302,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
       textLayer?.cancel()
       container?.replaceChildren()
     }
-  }, [doc, pageIndex, scale, visible, mode])
+  }, [doc, pageIndex, scale, fitWidth, visible, mode])
 
   const normalizedPoint = (event: React.PointerEvent) => {
     const rect = rootRef.current?.getBoundingClientRect()
@@ -281,51 +313,109 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     }
   }
 
+  const isPointerInteractive =
+    mode === 'draw' || mode === 'line' || mode === 'ink' || mode === 'point'
+
   const onPointerDown = (event: React.PointerEvent) => {
-    if (mode !== 'draw') return
+    if (!isPointerInteractive) return
     const point = normalizedPoint(event)
     if (!point) return
+    if (mode === 'point') {
+      onPointClick?.(pageIndex, point)
+      return
+    }
     event.currentTarget.setPointerCapture(event.pointerId)
     drawing.current = point
-    setDraft({ x0: point.x, y0: point.y, x1: point.x, y1: point.y })
+    if (mode === 'draw') {
+      setDraft({ x0: point.x, y0: point.y, x1: point.x, y1: point.y })
+    } else if (mode === 'line') {
+      setDraftLine({ x0: point.x, y0: point.y, x1: point.x, y1: point.y })
+    } else if (mode === 'ink') {
+      inkPointsRef.current = [[point.x, point.y]]
+      setDraftInk([[point.x, point.y]])
+    }
   }
 
   const onPointerMove = (event: React.PointerEvent) => {
-    if (mode !== 'draw' || !drawing.current) return
+    if (!drawing.current) return
     const point = normalizedPoint(event)
     if (!point) return
     const start = drawing.current
-    setDraft({
-      x0: Math.min(start.x, point.x),
-      y0: Math.min(start.y, point.y),
-      x1: Math.max(start.x, point.x),
-      y1: Math.max(start.y, point.y),
-    })
+    if (mode === 'draw') {
+      setDraft({
+        x0: Math.min(start.x, point.x),
+        y0: Math.min(start.y, point.y),
+        x1: Math.max(start.x, point.x),
+        y1: Math.max(start.y, point.y),
+      })
+    } else if (mode === 'line') {
+      setDraftLine({ x0: start.x, y0: start.y, x1: point.x, y1: point.y })
+    } else if (mode === 'ink') {
+      const prev = inkPointsRef.current[inkPointsRef.current.length - 1]
+      if (!prev || Math.hypot(point.x - prev[0], point.y - prev[1]) >= 0.003) {
+        const next: [number, number][] = [...inkPointsRef.current, [point.x, point.y]]
+        inkPointsRef.current = next
+        setDraftInk(next)
+      }
+    }
   }
 
   const onPointerUp = (event: React.PointerEvent) => {
-    if (mode !== 'draw' || !drawing.current) return
+    if (!drawing.current) return
     const point = normalizedPoint(event)
     const start = drawing.current
     drawing.current = null
     setDraft(null)
-    if (!point) return
-    const rect = {
-      x0: Math.min(start.x, point.x),
-      y0: Math.min(start.y, point.y),
-      x1: Math.max(start.x, point.x),
-      y1: Math.max(start.y, point.y),
+    setDraftLine(null)
+    if (mode === 'ink') {
+      const points = inkPointsRef.current
+      inkPointsRef.current = []
+      setDraftInk(null)
+      if (point && points.length >= 1) {
+        const last = points[points.length - 1]
+        const finalPoints: [number, number][] =
+          last[0] === point.x && last[1] === point.y ? points : [...points, [point.x, point.y]]
+        if (finalPoints.length >= 2) {
+          onDrawInk?.(pageIndex, finalPoints)
+        }
+      }
+      return
     }
-    if (rect.x1 - rect.x0 >= 0.004 && rect.y1 - rect.y0 >= 0.004) {
-      onDrawBox?.(pageIndex, rect)
-    } else if (rect.x1 - rect.x0 < 0.004 && rect.y1 - rect.y0 < 0.004) {
-      onDrawBox?.(pageIndex, createCenteredNormalizedRect(point.x, point.y))
+    if (!point) return
+    if (mode === 'line') {
+      if (Math.hypot(point.x - start.x, point.y - start.y) >= 0.006) {
+        onDrawLine?.(pageIndex, { x0: start.x, y0: start.y, x1: point.x, y1: point.y })
+      } else {
+        onDrawLine?.(pageIndex, {
+          x0: start.x,
+          y0: start.y,
+          x1: clamp01(start.x + 0.14),
+          y1: start.y,
+        })
+      }
+      return
+    }
+    if (mode === 'draw') {
+      const rect = {
+        x0: Math.min(start.x, point.x),
+        y0: Math.min(start.y, point.y),
+        x1: Math.max(start.x, point.x),
+        y1: Math.max(start.y, point.y),
+      }
+      if (rect.x1 - rect.x0 >= 0.004 && rect.y1 - rect.y0 >= 0.004) {
+        onDrawBox?.(pageIndex, rect)
+      } else if (rect.x1 - rect.x0 < 0.004 && rect.y1 - rect.y0 < 0.004) {
+        onDrawBox?.(pageIndex, createCenteredNormalizedRect(point.x, point.y))
+      }
     }
   }
 
   const onPointerCancel = () => {
     drawing.current = null
+    inkPointsRef.current = []
     setDraft(null)
+    setDraftLine(null)
+    setDraftInk(null)
   }
 
   const commitSelection = useCallback(() => {
@@ -365,7 +455,9 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
         tabIndex={mode === 'select-text' ? 0 : undefined}
         aria-label={
           mode === 'select-text'
-            ? `Selectable text on page ${pageIndex + 1}. Select text and press Enter to redact.`
+            ? textLayerAriaLabel
+              ? textLayerAriaLabel(pageIndex + 1)
+              : `Selectable text on page ${pageIndex + 1}. Select text and press Enter to redact.`
             : undefined
         }
         className="textLayer absolute inset-0 z-20 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
@@ -375,8 +467,11 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
       />
       <div
         data-testid={`pdf-draw-layer-${pageIndex}`}
-        className={`absolute inset-0 z-10${mode === 'draw' ? ' touch-none' : ''}`}
-        style={{ pointerEvents: mode === 'draw' ? 'auto' : 'none', cursor: mode === 'draw' ? 'crosshair' : undefined }}
+        className={`absolute inset-0 z-10${isPointerInteractive ? ' touch-none' : ''}`}
+        style={{
+          pointerEvents: isPointerInteractive ? 'auto' : 'none',
+          cursor: isPointerInteractive ? 'crosshair' : undefined,
+        }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -398,6 +493,61 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
           }}
         />
       )}
+      {(draftLine || draftInk) && (
+        <svg
+          className="pointer-events-none absolute inset-0 z-40 h-full w-full"
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          {draftLine && (
+            <line
+              x1={draftLine.x0 * 100}
+              y1={draftLine.y0 * 100}
+              x2={draftLine.x1 * 100}
+              y2={draftLine.y1 * 100}
+              stroke="#d46537"
+              strokeWidth="0.6"
+              strokeLinecap="round"
+            />
+          )}
+          {draftInk && draftInk.length >= 2 && (
+            <polyline
+              points={draftInk.map(([x, y]) => `${x * 100},${y * 100}`).join(' ')}
+              fill="none"
+              stroke="#d46537"
+              strokeWidth="0.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+        </svg>
+      )}
+      {visible && renderStatus === 'loading' && !hasPaintedFrame && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-surface/80 text-xs font-medium text-muted"
+        >
+          Rendering page…
+        </div>
+      )}
+      {visible && renderStatus === 'error' && (
+        <div
+          role="alert"
+          onPointerDown={(event) => event.stopPropagation()}
+          className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-2 bg-surface/95 px-4 text-center"
+        >
+          <p className="text-xs font-medium text-danger">Could not render page {pageIndex + 1}.</p>
+          <button
+            type="button"
+            onClick={() => setRetryCount((count) => count + 1)}
+            className="inline-flex h-8 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface px-3 text-xs font-medium text-foreground shadow-sm hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       <span className="pointer-events-none absolute bottom-1.5 right-2 z-30 rounded bg-black/55 px-1.5 py-0.5 font-mono text-[10px] text-white">
         {pageIndex + 1}
       </span>
@@ -414,9 +564,14 @@ export default function PdfCanvasViewer({
   pageOverlayData,
   renderPageOverlay,
   onDrawBox,
+  onDrawLine,
+  onDrawInk,
+  onPointClick,
   onTextSelection,
   onDocumentLoaded,
   ariaLabel,
+  textLayerAriaLabel,
+  hideZoomControls = false,
   registerCommitTextSelection,
   registerScrollToPage,
   onFileUnlocked,
@@ -430,6 +585,27 @@ export default function PdfCanvasViewer({
     ariaLabel ?? (file.name ? `PDF document viewer: ${file.name}` : 'PDF document viewer')
   const scrollRegionRef = useRef<HTMLDivElement>(null)
   const pageCommittersRef = useRef(new Map<number, () => boolean>())
+  const [containerWidth, setContainerWidth] = useState(0)
+
+  useEffect(() => {
+    const node = scrollRegionRef.current
+    if (!node) return
+    const apply = (width: number) => {
+      setContainerWidth((previous) => (Math.abs(previous - width) < 1 ? previous : width))
+    }
+    apply(node.clientWidth)
+    if (typeof ResizeObserver === 'undefined') {
+      const measure = () => apply(node.clientWidth)
+      window.addEventListener('resize', measure)
+      return () => window.removeEventListener('resize', measure)
+    }
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect
+      if (rect) apply(rect.width)
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
 
   const handleRegisterPageCommit = useCallback(
     (pageIndex: number, commit: (() => boolean) | null) => {
@@ -493,7 +669,7 @@ export default function PdfCanvasViewer({
       aria-label={regionLabel}
       className={`relative min-h-[280px] min-w-0 overflow-x-auto ${className}`}
     >
-      {onZoomChange && (
+      {onZoomChange && !hideZoomControls && (
         <div className="sticky top-2 z-30 mb-2 flex justify-end gap-1">
           <button
             type="button"
@@ -514,6 +690,16 @@ export default function PdfCanvasViewer({
           >
             +
           </button>
+          {Math.abs(zoom - 1) > 0.001 && (
+            <button
+              type="button"
+              onClick={() => onZoomChange(1)}
+              className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs font-medium shadow-sm hover:bg-surface-2"
+              aria-label="Reset zoom to fit"
+            >
+              Fit
+            </button>
+          )}
         </div>
       )}
 
@@ -546,12 +732,17 @@ export default function PdfCanvasViewer({
             doc={doc}
             pageIndex={index}
             scale={zoom}
+            fitWidth={containerWidth > 0 ? containerWidth : undefined}
             mode={mode}
             renderOverlay={renderPageOverlay ? undefined : renderOverlay}
             overlayData={pageOverlayData?.get(index)}
             renderPageOverlay={renderPageOverlay}
             onDrawBox={onDrawBox}
+            onDrawLine={onDrawLine}
+            onDrawInk={onDrawInk}
+            onPointClick={onPointClick}
             onTextSelection={onTextSelection}
+            textLayerAriaLabel={textLayerAriaLabel}
             onRegisterCommitTextSelection={handleRegisterPageCommit}
           />
         ))}

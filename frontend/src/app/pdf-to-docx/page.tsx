@@ -63,6 +63,7 @@ export default function PdfToDocxPage() {
   const job = useFileJob<PdfToDocxArgs>(pdfToDocxSubmitter)
 
   const ocrDisabled = ocrMode === 'off'
+  const preprocessDisabled = ocrDisabled || ocrMode === 'always'
   const languageCode = formatLanguageCodes(selectedLanguages)
   const plusLanguageLabels = formatLanguageLabels(selectedLanguages, availableLanguages, ' + ')
   const missingLanguage = !ocrDisabled && selectedLanguages.length === 0
@@ -78,7 +79,7 @@ export default function PdfToDocxPage() {
       file,
       language: languageCode || 'eng',
       ocrMode,
-      preprocess: ocrDisabled ? false : preprocess,
+      preprocess: preprocessDisabled ? false : preprocess,
     })
   }
 
@@ -106,7 +107,7 @@ export default function PdfToDocxPage() {
               file: forFile,
               language: languageCode || 'eng',
               ocrMode,
-              preprocess: ocrDisabled ? false : preprocess,
+              preprocess: preprocessDisabled ? false : preprocess,
             }),
           concurrency: BATCH_CONCURRENCY,
           operation: 'converted',
@@ -159,7 +160,10 @@ export default function PdfToDocxPage() {
                       key={option.value}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => setOcrMode(option.value)}
+                      onClick={() => {
+                        setOcrMode(option.value)
+                        if (option.value === 'always') setPreprocess(false)
+                      }}
                       className={`rounded-md px-2 py-1.5 text-xs transition-colors focus:outline-none focus:ring-2 focus:ring-ring ${
                         active
                           ? 'bg-accent font-semibold text-accent-foreground shadow-sm'
@@ -199,14 +203,14 @@ export default function PdfToDocxPage() {
             >
               <label
                 className={`flex items-center gap-2.5 ${
-                  ocrDisabled ? 'cursor-not-allowed' : 'cursor-pointer'
+                  preprocessDisabled ? 'cursor-not-allowed' : 'cursor-pointer'
                 }`}
               >
                 <input
                   type="checkbox"
                   aria-label="Clean up scans before OCR"
-                  checked={preprocess}
-                  disabled={ocrDisabled}
+                  checked={preprocessDisabled ? false : preprocess}
+                  disabled={preprocessDisabled}
                   onChange={(event) => setPreprocess(event.target.checked)}
                   className="h-4 w-4 rounded accent-accent disabled:cursor-not-allowed"
                 />

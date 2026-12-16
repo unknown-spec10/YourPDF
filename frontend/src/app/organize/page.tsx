@@ -287,15 +287,20 @@ export default function OrganizePage() {
     hydratedFileIdsRef.current.delete(sourceId)
     setSources((previous) => previous.filter((source) => source.id !== sourceId))
     setHistory((previous) => {
-      const present = previous.present.filter(
-        (item) => item.kind !== 'page' || item.fileId !== sourceId,
+      const stripRemoved = (items: OrganizerItem[]) =>
+        items.filter((item) => item.kind !== 'page' || item.fileId !== sourceId)
+      const present = stripRemoved(previous.present)
+      const presentChanged = present.length !== previous.present.length
+      const past = previous.past.map(stripRemoved)
+      const future = presentChanged ? [] : previous.future.map(stripRemoved)
+      const pastChanged = past.some(
+        (snapshot, index) => snapshot.length !== previous.past[index].length,
       )
-      if (present.length === previous.present.length) return previous
-      return {
-        ...previous,
-        present,
-        future: [],
-      }
+      const futureChanged =
+        !presentChanged &&
+        future.some((snapshot, index) => snapshot.length !== previous.future[index].length)
+      if (!presentChanged && !pastChanged && !futureChanged) return previous
+      return { past, present, future }
     })
     setZoomTarget((current) => (current?.fileId === sourceId ? null : current))
   }, [])

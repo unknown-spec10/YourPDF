@@ -1,5 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { useInlinePdfUnlock } from '@/hooks/useInlinePdfUnlock'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
@@ -205,6 +207,77 @@ describe('InlinePdfUnlockCard', () => {
       expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', lockedFile)
       expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fsign')
     })
+  })
+
+  it('keeps a newer file unlock busy when an aborted request finishes late', async () => {
+    const fileA = new File(['%PDF-a'], 'a.pdf', { type: 'application/pdf' })
+    const fileB = new File(['%PDF-b'], 'b.pdf', { type: 'application/pdf' })
+    const onUnlocked = vi.fn()
+    let resolveA!: (value: unknown) => void
+    let resolveB!: (value: unknown) => void
+    mocks.submitJob
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveA = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveB = resolve
+          }),
+      )
+
+    const { result, rerender } = renderHook(
+      ({ file }: { file: File }) => useInlinePdfUnlock({ file, onUnlocked }),
+      { initialProps: { file: fileA } },
+    )
+
+    let firstPromise!: Promise<boolean>
+    act(() => {
+      firstPromise = result.current.unlock()
+    })
+    const firstSignal = mocks.submitJob.mock.calls[0][2] as AbortSignal
+    expect(firstSignal.aborted).toBe(false)
+
+    rerender({ file: fileB })
+    expect(firstSignal.aborted).toBe(true)
+    await waitFor(() => {
+      expect(result.current.isUnlocking).toBe(false)
+    })
+
+    let secondPromise!: Promise<boolean>
+    act(() => {
+      secondPromise = result.current.unlock()
+    })
+    await waitFor(() => {
+      expect(result.current.isUnlocking).toBe(true)
+    })
+    expect(mocks.submitJob).toHaveBeenCalledTimes(2)
+
+    // The aborted request from file A settles while file B's unlock is in flight.
+    await act(async () => {
+      resolveA(okPdfResponse())
+      await firstPromise
+    })
+    expect(onUnlocked).not.toHaveBeenCalled()
+    expect(result.current.isUnlocking).toBe(true)
+
+    // File B's busy guard must still reject a concurrent unlock.
+    let concurrentResult: boolean | undefined
+    await act(async () => {
+      concurrentResult = await result.current.unlock()
+    })
+    expect(concurrentResult).toBe(false)
+    expect(mocks.submitJob).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      resolveB(okPdfResponse())
+      await expect(secondPromise).resolves.toBe(true)
+    })
+    expect(onUnlocked).toHaveBeenCalledTimes(1)
+    expect(onUnlocked.mock.calls[0][0]).toBeInstanceOf(File)
   })
 
   it('aborts the in-flight unlock request when unmounted', async () => {

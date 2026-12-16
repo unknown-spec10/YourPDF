@@ -901,9 +901,10 @@ export default function SignPage() {
     setPageLoading(false)
   }, [file])
 
-  // If local PDF.js parsing fails (e.g. encrypted/malformed PDF), fall back once to pdfPageCount.
+  // If local PDF.js parsing fails (e.g. malformed PDF), fall back once to pdfPageCount.
+  // Encrypted PDFs are handled inline by unlocking, so skip the /pdf-info request.
   useEffect(() => {
-    if (!file || !docError) return
+    if (!file || !docError || isEncrypted) return
     const controller = new AbortController()
     void pdfPageCount(file, controller.signal).then((count) => {
       if (!controller.signal.aborted && count !== null) setFallbackNumPages(count)
@@ -911,7 +912,7 @@ export default function SignPage() {
     return () => {
       controller.abort()
     }
-  }, [file, docError])
+  }, [file, docError, isEncrypted])
 
   // Track the rendered stage width so canvas resolution stays crisp on resize.
   useEffect(() => {
@@ -1482,7 +1483,7 @@ export default function SignPage() {
 
   const handleSubmit = async () => {
     setFormError(null)
-    if (!file) return
+    if (!file || isEncrypted) return
     if (fields.length === 0) {
       setFormError('Place at least one field on the PDF before signing.')
       return
@@ -1629,7 +1630,7 @@ export default function SignPage() {
         validationError={formError}
         onSubmit={handleSubmit}
         submitLabel="Sign PDF"
-        submitDisabled={!file || fields.length === 0}
+        submitDisabled={!file || fields.length === 0 || isEncrypted}
         submitHint={
           fields.length === 0
             ? 'Select a field tool and tap or click on the page to place it.'

@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  Eye,
   FileArchive,
   FileText,
   Loader2,
@@ -16,12 +17,14 @@ import {
   Search,
   Trash2,
   Unlock,
+  Wrench,
   X,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import type { BatchItem, BatchItemStatus, BatchSummary } from '@/hooks/useBatchJob'
+import { isRecoveryCode, type RecoveryCode } from '@/hooks/useToolHandoffs'
 import { formatBytes } from '@/lib/format'
 import { MAX_FILE_SIZE_BYTES } from '@/lib/limits'
 import {
@@ -65,29 +68,71 @@ function BatchStatusPill({ status }: { status: BatchItemStatus }) {
   )
 }
 
+const RECOVERY_ACTION_META: Record<
+  RecoveryCode,
+  {
+    excludedRoute: '/unlock' | '/repair'
+    buttonLabel: string
+    confirmVerb: string
+    confirmButtonLabel: string
+    disabledTooltip: string
+    Icon: typeof Unlock
+  }
+> = {
+  ENCRYPTED_PDF: {
+    excludedRoute: '/unlock',
+    buttonLabel: 'Unlock PDF',
+    confirmVerb: 'unlock',
+    confirmButtonLabel: 'Open Unlock PDF',
+    disabledTooltip: 'Wait for the current batch to finish before unlocking',
+    Icon: Unlock,
+  },
+  CORRUPT_PDF: {
+    excludedRoute: '/repair',
+    buttonLabel: 'Repair PDF',
+    confirmVerb: 'repair',
+    confirmButtonLabel: 'Open Repair PDF',
+    disabledTooltip: 'Wait for the current batch to finish before repairing',
+    Icon: Wrench,
+  },
+}
+
 export function BatchItemRow({
   item,
   route = '',
   busyChainTarget = null,
+  isRecovering = false,
   isUnlocking = false,
+  isOcrBusy = false,
   retryDisabled = false,
+  recoveryDisabled = false,
   unlockDisabled = false,
+  ocrDisabled = false,
   undownloadedDoneCount = 0,
   isDownloaded = false,
   onDownload,
   onRetry,
   onRemove,
   onChain,
+  onRecover,
   onUnlock,
+  onRepair,
+  onOcr,
 }: {
   item: BatchItem
   route?: string
   busyChainTarget?: string | null
+  isRecovering?: boolean
   isUnlocking?: boolean
+  isOcrBusy?: boolean
   /** Single-item retry is disabled while a batch run is already in flight. */
   retryDisabled?: boolean
-  /** Unlocking navigates away and discards the queue; disabled while the batch is running. */
+  /** Recovery handoff navigates away and discards the queue; disabled while the batch is running. */
+  recoveryDisabled?: boolean
+  /** Legacy alias for `recoveryDisabled`. */
   unlockDisabled?: boolean
+  /** Running OCR navigates away and discards the queue; disabled while the batch is running. */
+  ocrDisabled?: boolean
   /** Finished items not yet downloaded; warns before leaving the queue. */
   undownloadedDoneCount?: number
   /** Whether this specific row's result has already been downloaded. */
@@ -96,10 +141,14 @@ export function BatchItemRow({
   onRetry?: (id: string) => void
   onRemove: (id: string) => void
   onChain?: (item: BatchItem, href: string) => void
+  onRecover?: (item: BatchItem, code: RecoveryCode) => void
   onUnlock?: (item: BatchItem) => void
+  onRepair?: (item: BatchItem) => void
+  onOcr?: (item: BatchItem) => void
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
-  const [confirmUnlock, setConfirmUnlock] = useState(false)
+  const [confirmRecovery, setConfirmRecovery] = useState(false)
+  const [confirmOcr, setConfirmOcr] = useState(false)
   const [pendingChainTool, setPendingChainTool] = useState<{ href: string; name: string } | null>(
     null,
   )
@@ -170,11 +219,32 @@ export function BatchItemRow({
   }, [menuOpen])
 
   const displayName = item.downloadName ?? item.file.name
-  const canUnlock =
-    item.status === 'error' &&
-    item.errorCode === 'ENCRYPTED_PDF' &&
-    normalizeToolRoute(route) !== '/unlock' &&
-    Boolean(onUnlock)
+  const recoveryCode: RecoveryCode | null =
+    item.status === 'error' && isRecoveryCode(item.errorCode) ? item.errorCode : null
+  const recoveryMeta = recoveryCode ? RECOVERY_ACTION_META[recoveryCode] : null
+  const triggerRecovery = useMemo(() => {
+    if (!recoveryCode) return null
+    if (recoveryCode === 'ENCRYPTED_PDF') {
+      if (onUnlock) return () => onUnlock(item)
+      if (onRecover) return () => onRecover(item, 'ENCRYPTED_PDF')
+      return null
+    }
+    if (onRepair) return () => onRepair(item)
+    if (onRecover) return () => onRecover(item, 'CORRUPT_PDF')
+    return null
+  }, [item, onRecover, onRepair, onUnlock, recoveryCode])
+  const canRecover =
+    Boolean(recoveryMeta) &&
+    normalizeToolRoute(route) !== recoveryMeta?.excludedRoute &&
+    Boolean(triggerRecovery)
+  const effectiveIsRecovering = isRecovering || isUnlocking
+  const effectiveRecoveryDisabled = recoveryDisabled || unlockDisabled
+  const RecoveryIcon = recoveryMeta?.Icon ?? Unlock
+  const canOcr =
+    item.status === 'done' &&
+    item.noticeCode === 'SCANNED_NO_TABLES' &&
+    normalizeToolRoute(route) !== '/ocr' &&
+    Boolean(onOcr)
 
   return (
     <li
@@ -330,7 +400,7 @@ export function BatchItemRow({
         <>
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-subtle px-2 py-1.5 text-[11px] leading-relaxed text-danger">
             <p className="min-w-0 flex-1">{item.error}</p>
-            {(item.status === 'error' && onRetry) || (canUnlock && onUnlock) ? (
+            {(item.status === 'error' && onRetry) || (canRecover && triggerRecovery) ? (
               <div className="flex shrink-0 items-center gap-1.5">
                 {item.status === 'error' && onRetry ? (
                   <button
@@ -348,58 +418,59 @@ export function BatchItemRow({
                     <span>Retry</span>
                   </button>
                 ) : null}
-                {canUnlock && onUnlock ? (
+                {canRecover && recoveryMeta && triggerRecovery ? (
                   <button
                     type="button"
-                    disabled={isUnlocking || unlockDisabled}
+                    disabled={effectiveIsRecovering || effectiveRecoveryDisabled}
                     title={
-                      unlockDisabled && !isUnlocking
-                        ? 'Wait for the current batch to finish before unlocking'
+                      effectiveRecoveryDisabled && !effectiveIsRecovering
+                        ? recoveryMeta.disabledTooltip
                         : undefined
                     }
                     onClick={() => {
                       if (undownloadedDoneCount > 0) {
-                        setConfirmUnlock(true)
+                        setConfirmRecovery(true)
                       } else {
-                        setConfirmUnlock(false)
-                        onUnlock(item)
+                        setConfirmRecovery(false)
+                        triggerRecovery()
                       }
                     }}
                     className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
                   >
-                    <Unlock className="h-3 w-3" aria-hidden="true" />
-                    <span>{isUnlocking ? 'Opening...' : 'Unlock PDF'}</span>
+                    <RecoveryIcon className="h-3 w-3" aria-hidden="true" />
+                    <span>{effectiveIsRecovering ? 'Opening...' : recoveryMeta.buttonLabel}</span>
                   </button>
                 ) : null}
               </div>
             ) : null}
           </div>
-          {canUnlock &&
-          onUnlock &&
-          confirmUnlock &&
+          {canRecover &&
+          recoveryMeta &&
+          triggerRecovery &&
+          confirmRecovery &&
           undownloadedDoneCount > 0 &&
-          !unlockDisabled ? (
+          !effectiveRecoveryDisabled ? (
             <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 text-[11px] text-foreground">
               <p className="min-w-0 flex-1 text-muted">
                 {undownloadedDoneCount} finished{' '}
                 {undownloadedDoneCount === 1 ? 'file has' : 'files have'} not been downloaded yet.
-                Leave this queue to unlock?
+                Leave this queue to {recoveryMeta.confirmVerb}?
               </p>
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={isUnlocking}
+                  disabled={effectiveIsRecovering}
                   onClick={() => {
-                    setConfirmUnlock(false)
-                    onUnlock(item)
+                    setConfirmRecovery(false)
+                    triggerRecovery()
                   }}
                   className="inline-flex h-6 items-center rounded-md border border-border bg-surface-2 px-2.5 text-[11px] font-semibold text-foreground transition-colors hover:border-accent/50 hover:bg-background disabled:opacity-50 cursor-pointer"
                 >
-                  Open Unlock PDF
+                  {recoveryMeta.confirmButtonLabel}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setConfirmUnlock(false)}
+                  onClick={() => setConfirmRecovery(false)}
                   className="inline-flex h-6 items-center rounded-md border border-border px-2.5 text-[11px] font-semibold text-muted transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
                 >
                   Stay
@@ -408,10 +479,74 @@ export function BatchItemRow({
             </div>
           ) : null}
         </>
-      ) : item.notice ? (
-        <p className="mt-1.5 rounded-lg border border-warning/30 bg-warning-subtle px-2 py-1.5 text-[11px] leading-relaxed text-warning">
-          {item.notice}
-        </p>
+      ) : item.notice || canOcr ? (
+        <>
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-2 py-1.5 text-[11px] leading-relaxed text-warning">
+            {item.notice ? (
+              <p className="min-w-0 flex-1">{item.notice}</p>
+            ) : (
+              <span className="min-w-0 flex-1">
+                This PDF looks like a scanned image without selectable text.
+              </span>
+            )}
+            {canOcr && onOcr ? (
+              <button
+                type="button"
+                disabled={isOcrBusy || ocrDisabled}
+                title={
+                  ocrDisabled && !isOcrBusy
+                    ? 'Wait for the current batch to finish before running OCR'
+                    : undefined
+                }
+                onClick={() => {
+                  if (undownloadedDoneCount > 0) {
+                    setConfirmOcr(true)
+                  } else {
+                    setConfirmOcr(false)
+                    onOcr(item)
+                  }
+                }}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+              >
+                <Eye className="h-3 w-3" aria-hidden="true" />
+                <span>{isOcrBusy ? 'Opening...' : 'Run OCR PDF'}</span>
+              </button>
+            ) : null}
+          </div>
+          {canOcr &&
+          onOcr &&
+          confirmOcr &&
+          undownloadedDoneCount > 0 &&
+          !ocrDisabled ? (
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 text-[11px] text-foreground">
+              <p className="min-w-0 flex-1 text-muted">
+                {undownloadedDoneCount} finished{' '}
+                {undownloadedDoneCount === 1 ? 'file has' : 'files have'} not been downloaded yet.
+                Leave this queue to run OCR?
+              </p>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isOcrBusy}
+                  onClick={() => {
+                    setConfirmOcr(false)
+                    onOcr(item)
+                  }}
+                  className="inline-flex h-6 items-center rounded-md border border-border bg-surface-2 px-2.5 text-[11px] font-semibold text-foreground transition-colors hover:border-accent/50 hover:bg-background disabled:opacity-50 cursor-pointer"
+                >
+                  Open OCR PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmOcr(false)}
+                  className="inline-flex h-6 items-center rounded-md border border-border px-2.5 text-[11px] font-semibold text-muted transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
+                >
+                  Stay
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </>
       ) : null}
     </li>
   )

@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   clearHandoff: vi.fn(),
   usePdfDocument: vi.fn(),
   pdfPageCanvasRenders: 0,
+  pdfPageCanvasRenderLog: [] as Array<{ pageIndex: number; kind?: string }>,
 }))
 
 vi.mock('next/navigation', () => ({
@@ -38,23 +39,45 @@ vi.mock('@/components/pdf/usePdfDocument', () => ({
   usePdfDocument: (source: unknown) => mocks.usePdfDocument(source),
 }))
 
-vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
-  PdfPageCanvas: ({
-    pageIndex,
-    renderOverlay,
-  }: {
-    pageIndex: number
-    renderOverlay?: (pageIndex: number, width: number, height: number) => React.ReactNode
-  }) => {
-    mocks.pdfPageCanvasRenders += 1
-    return (
-      <div data-testid={`page-${pageIndex}`}>
-        page {pageIndex + 1}
-        {renderOverlay?.(pageIndex, 595, 842)}
-      </div>
-    )
-  },
-}))
+vi.mock('@/components/pdf/PdfCanvasViewer', async () => {
+  const { memo } = await import('react')
+  return {
+    PdfPageCanvas: memo(function MockPdfPageCanvas({
+      pageIndex,
+      overlayData,
+      renderPageOverlay,
+      renderOverlay,
+    }: {
+      doc?: unknown
+      pageIndex: number
+      scale?: number
+      mode?: string
+      overlayData?: unknown
+      renderPageOverlay?: (
+        pageIndex: number,
+        width: number,
+        height: number,
+        data: unknown,
+      ) => React.ReactNode
+      renderOverlay?: (pageIndex: number, width: number, height: number) => React.ReactNode
+    }) {
+      mocks.pdfPageCanvasRenders += 1
+      const kind =
+        overlayData && typeof overlayData === 'object' && 'kind' in overlayData
+          ? String((overlayData as { kind?: unknown }).kind)
+          : undefined
+      mocks.pdfPageCanvasRenderLog.push({ pageIndex, kind })
+      return (
+        <div data-testid={`page-${pageIndex}`}>
+          page {pageIndex + 1}
+          {renderPageOverlay
+            ? renderPageOverlay(pageIndex, 595, 842, overlayData)
+            : renderOverlay?.(pageIndex, 595, 842)}
+        </div>
+      )
+    }),
+  }
+})
 
 vi.mock('@/components/compare/PdfBeforeAfter', () => ({
   default: ({
@@ -165,6 +188,8 @@ function selectFileAt(index: number, file: File) {
 describe('Compare page', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.pdfPageCanvasRenders = 0
+    mocks.pdfPageCanvasRenderLog = []
     mocks.usePdfDocument.mockReturnValue({ doc: {}, pageCount: 3, error: null, loading: false })
     mocks.takeFile.mockResolvedValue(null)
     mocks.takeFiles.mockResolvedValue(undefined)
@@ -1512,5 +1537,102 @@ describe('Compare page', () => {
     // Modified PDF remained loaded and Compare PDFs is now enabled.
     expect(screen.getByText('modified-open.pdf')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Compare PDFs/ })).toBeEnabled()
+  })
+
+  it('re-renders only affected PdfPageCanvas instances when selecting diff entries across pages', async () => {
+    stubDesktopViewport()
+    const multiPageBody = {
+      ...textBody,
+      page_count_a: 4,
+      page_count_b: 4,
+      total_pairs: 4,
+      summary: { added: 3, removed: 2, inserted_pages: 0, deleted_pages: 0 },
+      pairs: [
+        { page_a: 0, page_b: 0, status: 'same', diffs_a: [], diffs_b: [], changes: [] },
+        {
+          page_a: 1,
+          page_b: 1,
+          status: 'changed',
+          diffs_a: [[0.1, 0.1, 0.2, 0.2]],
+          diffs_b: [[0.1, 0.1, 0.25, 0.2]],
+          changes: [
+            { kind: 'removed', text: 'Original clause A', page_a: 1, page_b: 1, rect_index: 0 },
+            { kind: 'added', text: 'Updated clause A', page_a: 1, page_b: 1, rect_index: 0 },
+          ],
+        },
+        {
+          page_a: 2,
+          page_b: 2,
+          status: 'changed',
+          diffs_a: [],
+          diffs_b: [
+            [0.1, 0.2, 0.3, 0.25],
+            [0.1, 0.4, 0.35, 0.45],
+          ],
+          changes: [
+            { kind: 'added', text: 'Added section B1', page_a: 2, page_b: 2, rect_index: 0 },
+            { kind: 'added', text: 'Added section B2', page_a: 2, page_b: 2, rect_index: 1 },
+          ],
+        },
+        {
+          page_a: 3,
+          page_b: 3,
+          status: 'changed',
+          diffs_a: [[0.2, 0.5, 0.4, 0.55]],
+          diffs_b: [],
+          changes: [
+            { kind: 'removed', text: 'Removed footnote C', page_a: 3, page_b: 3, rect_index: 0 },
+          ],
+        },
+      ],
+    }
+    mocks.usePdfDocument.mockReturnValue({ doc: {}, pageCount: 4, error: null, loading: false })
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint.includes('/compare/visual')) return Promise.resolve(imageResponse())
+      return Promise.resolve(jsonResponse(multiPageBody))
+    })
+
+    const { container } = render(<ComparePage />)
+    selectFileAt(0, new File(['%PDF-1.4'], 'v1.pdf', { type: 'application/pdf' }))
+    selectFileAt(1, new File(['%PDF-1.4'], 'v2.pdf', { type: 'application/pdf' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Compare PDFs/ }))
+
+    // All 4 pairs (8 canvases) mount.
+    expect(await screen.findAllByTestId('page-3')).toHaveLength(2)
+
+    // Clicking the first diff (removed on Original page 2) should re-render only that 1 canvas.
+    mocks.pdfPageCanvasRenders = 0
+    mocks.pdfPageCanvasRenderLog = []
+    fireEvent.click(screen.getByRole('button', { name: /Original clause A/ }))
+    expect(mocks.pdfPageCanvasRenders).toBe(1)
+    expect(mocks.pdfPageCanvasRenderLog).toEqual([{ pageIndex: 1, kind: 'removed' }])
+    expect(container.querySelectorAll('[data-active-diff="true"]')).toHaveLength(1)
+    expect(container.querySelector('[data-active-diff="true"]')).toHaveClass(
+      'diff-overlay-removed',
+      'diff-overlay-active',
+    )
+
+    // Clicking a diff on Modified page 3 should re-render only Original page 2 (deactivated) and Modified page 3 (activated).
+    mocks.pdfPageCanvasRenders = 0
+    mocks.pdfPageCanvasRenderLog = []
+    fireEvent.click(screen.getByRole('button', { name: /Added section B1/ }))
+    expect(mocks.pdfPageCanvasRenders).toBe(2)
+    expect(mocks.pdfPageCanvasRenderLog).toEqual([
+      { pageIndex: 1, kind: 'removed' },
+      { pageIndex: 2, kind: 'added' },
+    ])
+    expect(container.querySelectorAll('[data-active-diff="true"]')).toHaveLength(1)
+    expect(container.querySelector('[data-active-diff="true"]')).toHaveClass(
+      'diff-overlay-added',
+      'diff-overlay-active',
+    )
+
+    // Clicking another diff on the same Modified page 3 should re-render only that 1 canvas.
+    mocks.pdfPageCanvasRenders = 0
+    mocks.pdfPageCanvasRenderLog = []
+    fireEvent.click(screen.getByRole('button', { name: /Added section B2/ }))
+    expect(mocks.pdfPageCanvasRenders).toBe(1)
+    expect(mocks.pdfPageCanvasRenderLog).toEqual([{ pageIndex: 2, kind: 'added' }])
+    expect(container.querySelectorAll('[data-active-diff="true"]')).toHaveLength(1)
   })
 })

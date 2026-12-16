@@ -9,9 +9,9 @@ import {
   CheckCircle2,
   ChevronDown,
   Download,
-  Eye,
   FileText,
   GripVertical,
+  Image as ImageIcon,
   Link2,
   Loader2,
   Play,
@@ -22,6 +22,7 @@ import {
   Unlock,
   Upload,
   Workflow as WorkflowIcon,
+  Wrench,
   X,
 } from 'lucide-react'
 
@@ -31,10 +32,10 @@ import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
 import AlertBanner from '@/components/tool/AlertBanner'
 import BatchQueuePanel from '@/components/tool/BatchQueuePanel'
-import ChainBar from '@/components/tool/ChainBar'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import DisclosureSection from '@/components/tool/DisclosureSection'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
+import ResultCompletionCard, { useEditableFileName } from '@/components/tool/ResultCompletionCard'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import FormField from '@/components/tool/FormField'
 import { useBatchJob, type BatchItem } from '@/hooks/useBatchJob'
@@ -42,13 +43,14 @@ import { useBatchZipStem } from '@/hooks/useBatchZipStem'
 import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useJobFocus } from '@/hooks/useJobFocus'
-import { useToolHandoffs } from '@/hooks/useToolHandoffs'
+import { isRecoveryCode, useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { submitJob } from '@/lib/api'
 import { COMPRESSION_PRESETS } from '@/lib/compressionPresets'
 import { buildEditedFileName } from '@/lib/filenames'
-import { takeFile } from '@/lib/handoff'
+import { takeFiles } from '@/lib/handoff'
 import {
   MAX_BATCH_FILES,
+  MAX_FILE_SIZE_BYTES,
   MAX_FILE_SIZE_MB,
   MAX_TOTAL_UPLOAD_BYTES,
   MAX_TOTAL_UPLOAD_MB,
@@ -58,6 +60,7 @@ import {
   totalBytes,
 } from '@/lib/limits'
 import { formatBytes } from '@/lib/format'
+import { getBatchChainableTools } from '@/lib/tools'
 import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
 import {
   CLEANUP_MODE_OPTIONS,
@@ -75,6 +78,8 @@ import {
   ALL_PROTECT_PERMISSIONS_FLAG,
   BUILTIN_RECIPES,
   MAX_WORKFLOW_STEPS,
+  METADATA_MODE_OPTIONS,
+  METADATA_STANDARD_FIELDS,
   PAGE_NUMBER_COLOR_OPTIONS,
   PAGE_NUMBER_FONT_OPTIONS,
   PAGE_NUMBER_FONT_SIZE_MAX,
@@ -88,10 +93,15 @@ import {
   PAGE_NUMBER_START_MAX,
   PAGE_NUMBER_START_MIN,
   PROTECT_PERMISSION_OPTIONS,
+  REPAIR_MODE_OPTIONS,
   TOOL_LABELS,
   WATERMARK_COLOR_OPTIONS,
+  WATERMARK_COLOR_PRESET_HEX,
+  WATERMARK_FONT_OPTIONS,
   WATERMARK_FONT_SIZE_MAX,
   WATERMARK_FONT_SIZE_MIN,
+  WATERMARK_IMAGE_EXTENSIONS,
+  WATERMARK_IMAGE_MAX_BYTES,
   WATERMARK_LAYER_OPTIONS,
   WATERMARK_POSITION_OPTIONS,
   WATERMARK_ROTATION_MAX,
@@ -99,6 +109,9 @@ import {
   cloneRecipe,
   decodeWorkflowHashResult,
   encodeWorkflowHash,
+  hasImageWatermarkStep,
+  isImageWatermarkStep,
+  isPlainRecord,
   loadCustomRecipes,
   makeId,
   makeStep,
@@ -112,10 +125,12 @@ import {
   workflowBatchConcurrency,
   workflowShareUrl,
   type StepFieldErrors,
+  type WorkflowOptionValue,
   type WorkflowRecipe,
   type WorkflowStep,
   type WorkflowTool,
 } from '@/lib/workflows'
+import { resolvePreviewHex } from '@/lib/watermarkTypography'
 
 /**
  * Custom workflow builder.
@@ -132,10 +147,13 @@ const ADD_ORDER: WorkflowTool[] = [
   'organize',
   'compress',
   'rotate',
+  'crop',
   'watermark',
   'page_numbers',
   'ocr',
   'flatten',
+  'metadata',
+  'repair',
   'unlock',
   'protect',
 ]
@@ -143,6 +161,7 @@ const ADD_ORDER: WorkflowTool[] = [
 interface RunArgs {
   files: File[]
   steps: WorkflowStep[]
+  stepAssets: Record<string, File>
 }
 
 type NoticeTone = 'success' | 'warning' | 'danger'
@@ -186,7 +205,24 @@ function NoticeCallout({
   )
 }
 
-function opacityDecimalToPercent(value: string | number | boolean | undefined): string {
+function scaleDecimalToPercent(value: WorkflowOptionValue | undefined): string {
+  if (value === undefined) return '25'
+  const raw = String(value).trim()
+  if (raw === '') return ''
+  const numeric = Number(raw)
+  if (!Number.isFinite(numeric)) return raw
+  return String(Math.round(numeric * 10000) / 100)
+}
+
+function scalePercentToDecimal(raw: string): string | number {
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  const numeric = Number(trimmed)
+  if (!Number.isFinite(numeric)) return trimmed
+  return Math.round(numeric * 100) / 10000
+}
+
+function opacityDecimalToPercent(value: WorkflowOptionValue | undefined): string {
   if (value === undefined) return '30'
   const raw = String(value).trim()
   if (raw === '') return ''
@@ -203,19 +239,56 @@ function opacityPercentToDecimal(raw: string): string | number {
   return Math.round(numeric * 100) / 10000
 }
 
-function buildWorkflowFormData(files: File[], steps: WorkflowStep[]): FormData {
+function buildWorkflowFormData(
+  files: File[],
+  steps: WorkflowStep[],
+  stepAssets: Record<string, File> = {},
+): FormData {
   const form = new FormData()
   for (const file of files) form.append('files', file)
+  const attachedAssets: Array<{ key: string; file: File }> = []
+
   form.append(
     'steps',
     JSON.stringify(
-      steps.map(({ tool, options }) => {
-        const normalized: Record<string, string | number | boolean> = { ...options }
-        if (tool === 'compress' && normalized.target_kb !== undefined) {
-          // The input keeps raw text while editing; the API contract expects a number.
-          normalized.target_kb = Number(normalized.target_kb)
+      steps.map((step, index) => {
+        const { tool, options } = step
+        const normalized: Record<string, WorkflowOptionValue> = { ...options }
+        if (tool === 'compress') {
+          if (normalized.target_kb !== undefined) {
+            // The input keeps raw text while editing; the API contract expects a number.
+            normalized.target_kb = Number(normalized.target_kb)
+          }
+          if (!normalized.grayscale) delete normalized.grayscale
+          if (!normalized.linearize) delete normalized.linearize
+        }
+        if (tool === 'rotate') {
+          if (normalized.angle === undefined || String(normalized.angle).trim() === '') {
+            delete normalized.angle
+          } else {
+            normalized.angle = Number(normalized.angle)
+          }
+          if (isPlainRecord(normalized.page_rotations)) {
+            const entries = Object.entries(normalized.page_rotations)
+            if (entries.length === 0) {
+              delete normalized.page_rotations
+            } else {
+              const coerced: Record<string, number> = {}
+              for (const [pageKey, angleVal] of entries) {
+                coerced[pageKey] = Number(angleVal)
+              }
+              normalized.page_rotations = coerced
+            }
+          }
+        }
+        if (tool === 'crop') {
+          for (const key of ['x0', 'y0', 'x1', 'y1'] as const) {
+            if (normalized[key] !== undefined) normalized[key] = Number(normalized[key])
+          }
         }
         if (tool === 'watermark') {
+          const imageMode = isImageWatermarkStep(step)
+          delete normalized.watermark_mode
           if (normalized.opacity !== undefined) {
             const rawOpacity = Number(normalized.opacity)
             normalized.opacity =
@@ -224,8 +297,26 @@ function buildWorkflowFormData(files: File[], steps: WorkflowStep[]): FormData {
           if (normalized.rotation !== undefined) {
             normalized.rotation = Number(normalized.rotation)
           }
-          if (normalized.font_size !== undefined) {
-            normalized.font_size = Number(normalized.font_size)
+          if (imageMode) {
+            delete normalized.text
+            delete normalized.color
+            delete normalized.font_size
+            delete normalized.font_name
+            if (normalized.image_scale !== undefined) {
+              normalized.image_scale = Number(normalized.image_scale)
+            }
+            const assetKey = `wm_${index + 1}`
+            normalized.asset_key = assetKey
+            const assetFile = stepAssets[step.id]
+            if (assetFile) {
+              attachedAssets.push({ key: assetKey, file: assetFile })
+            }
+          } else {
+            delete normalized.asset_key
+            delete normalized.image_scale
+            if (normalized.font_size !== undefined) {
+              normalized.font_size = Number(normalized.font_size)
+            }
           }
         }
         if (tool === 'page_numbers') {
@@ -245,6 +336,36 @@ function buildWorkflowFormData(files: File[], steps: WorkflowStep[]): FormData {
         if (tool === 'ocr' && normalized.dpi !== undefined) {
           normalized.dpi = Number(normalized.dpi)
         }
+        if (tool === 'metadata') {
+          const mode = String(normalized.mode ?? 'edit').toLowerCase()
+          if (mode === 'scrub') {
+            return { tool, options: { mode: 'scrub' } }
+          }
+          normalized.mode = 'edit'
+          if (isPlainRecord(normalized.standard_fields)) {
+            const filtered: Record<string, string> = {}
+            for (const [k, v] of Object.entries(normalized.standard_fields)) {
+              if (String(v).length > 0) filtered[k] = String(v)
+            }
+            if (Object.keys(filtered).length > 0) {
+              normalized.standard_fields = filtered
+            } else {
+              delete normalized.standard_fields
+            }
+          }
+          if (isPlainRecord(normalized.custom_fields)) {
+            const filtered: Record<string, string> = {}
+            for (const [k, v] of Object.entries(normalized.custom_fields)) {
+              const cleanKey = k.trim()
+              if (cleanKey) filtered[cleanKey] = String(v)
+            }
+            if (Object.keys(filtered).length > 0) {
+              normalized.custom_fields = filtered
+            } else {
+              delete normalized.custom_fields
+            }
+          }
+        }
         if (tool === 'protect') {
           if (normalized.owner_password === '') {
             delete normalized.owner_password
@@ -260,11 +381,16 @@ function buildWorkflowFormData(files: File[], steps: WorkflowStep[]): FormData {
       }),
     ),
   )
+
+  for (const { key, file } of attachedAssets) {
+    form.append('assets', file)
+    form.append('asset_keys', key)
+  }
   return form
 }
 
-const submitter = ({ files, steps }: RunArgs) =>
-  submitJob('/api/v1/workflow/run', buildWorkflowFormData(files, steps))
+const submitter = ({ files, steps, stepAssets }: RunArgs) =>
+  submitJob('/api/v1/workflow/run', buildWorkflowFormData(files, steps, stepAssets))
 
 const EMPTY_FIELD_ERRORS: StepFieldErrors = {}
 
@@ -336,17 +462,26 @@ function StepOptions({
   onChange,
   ocrLanguages,
   maxOcrLanguages,
+  assetFile,
+  onAssetChange,
 }: {
   step: WorkflowStep
   fieldErrors: StepFieldErrors
-  onChange: (key: string, value: string | number | boolean) => void
+  onChange: (key: string, value: WorkflowOptionValue | undefined) => void
   ocrLanguages: readonly OcrLanguageOption[]
   maxOcrLanguages: number
+  assetFile?: File
+  onAssetChange: (file: File | null, errorMessage?: string) => void
 }) {
   const preprocessId = useId()
   const preprocessErrorId = useId()
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [customFormatMode, setCustomFormatMode] = useState(false)
+  const [newRotatePage, setNewRotatePage] = useState('')
+  const [newRotateAngle, setNewRotateAngle] = useState('90')
+  const [newMetaKey, setNewMetaKey] = useState('')
+  const [newMetaVal, setNewMetaVal] = useState('')
+  const [assetError, setAssetError] = useState<string | null>(null)
 
   const disclosureButtonClass =
     'flex w-full flex-row-reverse items-center justify-between gap-2 pt-1.5 text-left text-[11px] font-medium text-accent hover:text-foreground transition-colors cursor-pointer'
@@ -484,33 +619,426 @@ function StepOptions({
             )}
           </FormField>
         )}
+        <label className="flex items-center gap-2 text-[11px] text-foreground cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={Boolean(step.options.grayscale)}
+            onChange={(event) => onChange('grayscale', event.target.checked)}
+            className="h-3.5 w-3.5 rounded border border-input-border bg-background accent-accent cursor-pointer"
+          />
+          <span>Convert to grayscale</span>
+        </label>
+        <label className="flex items-center gap-2 text-[11px] text-foreground cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={Boolean(step.options.linearize)}
+            onChange={(event) => onChange('linearize', event.target.checked)}
+            className="h-3.5 w-3.5 rounded border border-input-border bg-background accent-accent cursor-pointer"
+          />
+          <span>Linearize for fast web view</span>
+        </label>
       </div>
     )
   }
 
   if (step.tool === 'rotate') {
+    const overrides = isPlainRecord(step.options.page_rotations)
+      ? (step.options.page_rotations as Record<string, string | number>)
+      : {}
+    const overrideEntries = Object.entries(overrides)
+    const angleValue = step.options.angle === undefined ? '' : String(step.options.angle)
+    const addOverride = () => {
+      const pageStr = newRotatePage.trim()
+      if (!/^[1-9][0-9]*$/.test(pageStr)) return
+      const angleNum = Number(newRotateAngle)
+      if (!Number.isFinite(angleNum) || angleNum === 0 || angleNum <= -360 || angleNum >= 360) return
+      onChange('page_rotations', { ...overrides, [pageStr]: angleNum })
+      setNewRotatePage('')
+    }
+    const removeOverride = (pageKey: string) => {
+      const next = { ...overrides }
+      delete next[pageKey]
+      onChange('page_rotations', Object.keys(next).length > 0 ? next : undefined)
+    }
+    return (
+      <div className="flex flex-col gap-1.5">
+        <FormField
+          label="Angle (all pages)"
+          layout="inline"
+          error={fieldErrors.angle}
+          className={fieldErrors.angle ? 'flex flex-col gap-1 min-w-0' : undefined}
+          labelClassName="text-[11px] text-muted"
+          errorClassName={STEP_ERROR_CLASS}
+        >
+          {(fieldProps) => (
+            <select
+              {...fieldProps}
+              value={angleValue}
+              onChange={(event) =>
+                onChange(
+                  'angle',
+                  event.target.value === '' ? undefined : Number(event.target.value),
+                )
+              }
+              className={`h-8 rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.angle))}`}
+            >
+              <option value="90">90°</option>
+              <option value="180">180°</option>
+              <option value="270">270°</option>
+              <option value="">None (overrides only)</option>
+            </select>
+          )}
+        </FormField>
+        <DisclosureSection
+          open={advancedOpen}
+          onToggle={() => setAdvancedOpen((prev) => !prev)}
+          label={
+            overrideEntries.length > 0
+              ? `Per-page overrides (${overrideEntries.length})`
+              : 'Per-page overrides'
+          }
+          errorCount={fieldErrors.page_rotations ? 1 : 0}
+          icon={
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          }
+          buttonClassName={disclosureButtonClass}
+          panelClassName={disclosurePanelClass}
+        >
+          {overrideEntries.length > 0 && (
+            <ul className="flex flex-col gap-1">
+              {overrideEntries.map(([pageKey, angleVal]) => (
+                <li
+                  key={pageKey}
+                  className="flex items-center justify-between gap-1.5 rounded-md border border-border bg-surface px-2 py-1 text-[11px]"
+                >
+                  <span className="font-mono text-foreground">
+                    Page {pageKey} → {angleVal}°
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove override for page ${pageKey}`}
+                    onClick={() => removeOverride(pageKey)}
+                    className="text-muted hover:text-danger cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="flex items-center gap-1.5">
+            <input
+              type="number"
+              min={1}
+              aria-label="Override page number"
+              placeholder="Page #"
+              value={newRotatePage}
+              onChange={(event) => setNewRotatePage(event.target.value)}
+              className="h-7 w-16 rounded-md border border-input-border bg-background px-1.5 font-mono text-xs tabular-nums"
+            />
+            <input
+              type="number"
+              min={-359}
+              max={359}
+              aria-label="Override rotation angle"
+              placeholder="Angle °"
+              value={newRotateAngle}
+              onChange={(event) => setNewRotateAngle(event.target.value)}
+              className="h-7 w-18 rounded-md border border-input-border bg-background px-1.5 font-mono text-xs tabular-nums"
+            />
+            <button
+              type="button"
+              onClick={addOverride}
+              className="h-7 rounded-md border border-border bg-surface px-2 text-[11px] font-semibold text-foreground hover:bg-surface-2 cursor-pointer"
+            >
+              Add
+            </button>
+          </div>
+          {fieldErrors.page_rotations && (
+            <p className={STEP_ERROR_CLASS}>{fieldErrors.page_rotations}</p>
+          )}
+        </DisclosureSection>
+      </div>
+    )
+  }
+
+  if (step.tool === 'crop') {
+    return (
+      <div className="flex flex-col gap-1.5">
+        <div className="grid grid-cols-2 gap-1.5">
+          {(
+            [
+              ['x0', 'Left (0–1)'],
+              ['y0', 'Top (0–1)'],
+              ['x1', 'Right (0–1)'],
+              ['y1', 'Bottom (0–1)'],
+            ] as const
+          ).map(([coordKey, label]) => (
+            <FormField
+              key={coordKey}
+              label={label}
+              error={fieldErrors[coordKey]}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={step.options[coordKey] === undefined ? '' : String(step.options[coordKey])}
+                  onChange={(event) => onChange(coordKey, event.target.value)}
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors[coordKey]))}`}
+                />
+              )}
+            </FormField>
+          ))}
+        </div>
+        <FormField
+          label="Pages"
+          layout="inline"
+          error={fieldErrors.pages}
+          className={fieldErrors.pages ? 'flex flex-col gap-1 min-w-0' : undefined}
+          labelClassName="text-[11px] text-muted shrink-0"
+          errorClassName={STEP_ERROR_CLASS}
+        >
+          {(fieldProps) => (
+            <input
+              {...fieldProps}
+              aria-label="Crop pages"
+              value={String(step.options.pages ?? 'all')}
+              onChange={(event) => onChange('pages', event.target.value)}
+              placeholder="all or 1-3, 5"
+              className={`h-7 w-28 rounded-md border bg-background px-1.5 font-mono text-xs ${controlBorderClass(Boolean(fieldErrors.pages))}`}
+            />
+          )}
+        </FormField>
+      </div>
+    )
+  }
+
+  if (step.tool === 'repair') {
     return (
       <FormField
-        label="Angle (all pages)"
+        label="Mode"
         layout="inline"
-        error={fieldErrors.angle}
-        className={fieldErrors.angle ? 'flex flex-col gap-1 min-w-0' : undefined}
-        labelClassName="text-[11px] text-muted"
+        error={fieldErrors.mode}
+        className={fieldErrors.mode ? 'flex flex-col gap-1 min-w-0' : undefined}
+        labelClassName="text-[11px] text-muted shrink-0"
         errorClassName={STEP_ERROR_CLASS}
       >
         {(fieldProps) => (
           <select
             {...fieldProps}
-            value={String(step.options.angle ?? 90)}
-            onChange={(event) => onChange('angle', Number(event.target.value))}
-            className={`h-8 rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.angle))}`}
+            aria-label="Repair mode"
+            value={String(step.options.mode ?? 'auto')}
+            onChange={(event) => onChange('mode', event.target.value)}
+            className={`h-8 rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.mode))}`}
           >
-            <option value="90">90°</option>
-            <option value="180">180°</option>
-            <option value="270">270°</option>
+            {REPAIR_MODE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
           </select>
         )}
       </FormField>
+    )
+  }
+
+  if (step.tool === 'metadata') {
+    const mode = String(step.options.mode ?? 'scrub')
+    const standardFields = isPlainRecord(step.options.standard_fields)
+      ? (step.options.standard_fields as Record<string, string>)
+      : {}
+    const customFields = isPlainRecord(step.options.custom_fields)
+      ? (step.options.custom_fields as Record<string, string>)
+      : {}
+    const primaryMetaFields = METADATA_STANDARD_FIELDS.slice(0, 4)
+    const extraMetaFields = METADATA_STANDARD_FIELDS.slice(4)
+    const customEntries = Object.entries(customFields)
+
+    const updateStandardField = (key: string, val: string) => {
+      const next = { ...standardFields }
+      if (val === '') {
+        delete next[key]
+      } else {
+        next[key] = val
+      }
+      onChange('standard_fields', Object.keys(next).length > 0 ? next : undefined)
+    }
+
+    const addCustomField = () => {
+      const k = newMetaKey.trim()
+      if (!k) return
+      onChange('custom_fields', { ...customFields, [k]: newMetaVal })
+      setNewMetaKey('')
+      setNewMetaVal('')
+    }
+
+    const removeCustomField = (k: string) => {
+      const next = { ...customFields }
+      delete next[k]
+      onChange('custom_fields', Object.keys(next).length > 0 ? next : undefined)
+    }
+
+    return (
+      <div className="flex flex-col gap-2">
+        <div
+          role="group"
+          aria-label="Metadata mode"
+          className="grid grid-cols-2 rounded-lg border border-border bg-surface p-0.5"
+        >
+          {METADATA_MODE_OPTIONS.map((opt) => {
+            const active = mode === opt.value
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onChange('mode', opt.value)}
+                className={`rounded-md py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-accent text-accent-foreground'
+                    : 'text-muted hover:text-foreground'
+                }`}
+              >
+                {opt.label}
+              </button>
+            )
+          })}
+        </div>
+        {mode === 'scrub' ? (
+          <p className="text-[11px] leading-relaxed text-muted">
+            Removes Info fields, XMP, JavaScript, and thumbnails.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            {primaryMetaFields.map((field) => (
+              <FormField
+                key={field.key}
+                label={field.label}
+                className="flex flex-col gap-0.5 min-w-0"
+                labelClassName="text-[10px] text-muted"
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    value={String(standardFields[field.key] ?? '')}
+                    onChange={(event) => updateStandardField(field.key, event.target.value)}
+                    placeholder={`Leave blank to keep existing ${field.label.toLowerCase()}`}
+                    className="h-7 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
+                  />
+                )}
+              </FormField>
+            ))}
+            <label className="flex items-center gap-2 text-[11px] text-foreground cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={Boolean(step.options.clear_xmp)}
+                onChange={(event) => onChange('clear_xmp', event.target.checked)}
+                className="h-3.5 w-3.5 rounded border border-input-border bg-background accent-accent cursor-pointer"
+              />
+              <span>Clear XMP metadata</span>
+            </label>
+            <DisclosureSection
+              open={advancedOpen}
+              onToggle={() => setAdvancedOpen((prev) => !prev)}
+              label={
+                customEntries.length > 0
+                  ? `More fields & custom (${customEntries.length})`
+                  : 'More fields & custom keys'
+              }
+              errorCount={(fieldErrors.standard_fields ? 1 : 0) + (fieldErrors.custom_fields ? 1 : 0)}
+              icon={
+                <ChevronDown
+                  className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
+              }
+              buttonClassName={disclosureButtonClass}
+              panelClassName={disclosurePanelClass}
+            >
+              {extraMetaFields.map((field) => (
+                <FormField
+                  key={field.key}
+                  label={field.label}
+                  className="flex flex-col gap-0.5 min-w-0"
+                  labelClassName="text-[10px] text-muted"
+                >
+                  {(fieldProps) => (
+                    <input
+                      {...fieldProps}
+                      value={String(standardFields[field.key] ?? '')}
+                      onChange={(event) => updateStandardField(field.key, event.target.value)}
+                      className="h-7 rounded-md border border-input-border bg-background px-2 text-xs text-foreground"
+                    />
+                  )}
+                </FormField>
+              ))}
+              {customEntries.length > 0 && (
+                <ul className="flex flex-col gap-1">
+                  {customEntries.map(([k, v]) => (
+                    <li
+                      key={k}
+                      className="flex items-center justify-between gap-1.5 rounded-md border border-border bg-surface px-2 py-1 text-[11px]"
+                    >
+                      <span className="min-w-0 truncate font-mono text-foreground">
+                        {k}: {v}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Remove custom field ${k}`}
+                        onClick={() => removeCustomField(k)}
+                        className="text-muted hover:text-danger cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  aria-label="Custom metadata key"
+                  placeholder="Key"
+                  value={newMetaKey}
+                  onChange={(event) => setNewMetaKey(event.target.value)}
+                  className="h-7 w-20 rounded-md border border-input-border bg-background px-1.5 font-mono text-[11px]"
+                />
+                <input
+                  type="text"
+                  aria-label="Custom metadata value"
+                  placeholder="Value"
+                  value={newMetaVal}
+                  onChange={(event) => setNewMetaVal(event.target.value)}
+                  className="h-7 min-w-0 flex-1 rounded-md border border-input-border bg-background px-1.5 text-[11px]"
+                />
+                <button
+                  type="button"
+                  onClick={addCustomField}
+                  className="h-7 rounded-md border border-border bg-surface px-2 text-[11px] font-semibold text-foreground hover:bg-surface-2 cursor-pointer"
+                >
+                  Add
+                </button>
+              </div>
+              {fieldErrors.standard_fields && (
+                <p className={STEP_ERROR_CLASS}>{fieldErrors.standard_fields}</p>
+              )}
+              {fieldErrors.custom_fields && (
+                <p className={STEP_ERROR_CLASS}>{fieldErrors.custom_fields}</p>
+              )}
+            </DisclosureSection>
+          </div>
+        )}
+      </div>
     )
   }
 
@@ -542,131 +1070,355 @@ function StepOptions({
   }
 
   if (step.tool === 'watermark') {
+    const isImageMode = isImageWatermarkStep(step)
     const watermarkAdvancedErrors = countFieldErrors(fieldErrors, WATERMARK_ADVANCED_FIELDS)
+    const rawColor = String(step.options.color ?? 'gray')
+    const isPresetColor = WATERMARK_COLOR_OPTIONS.some((opt) => opt.value === rawColor.toLowerCase())
+    const previewHex = resolvePreviewHex(rawColor, WATERMARK_COLOR_PRESET_HEX, '#808080')
+
+    const handlePickImage = (selected: File[]) => {
+      const picked = selected[0]
+      if (!picked) return
+      const lowerName = picked.name.toLowerCase()
+      const hasValidExt = WATERMARK_IMAGE_EXTENSIONS.some((ext) => lowerName.endsWith(ext))
+      if (!hasValidExt) {
+        setAssetError('Only PNG, JPG, JPEG, and WEBP images are supported.')
+        return
+      }
+      if (picked.size > WATERMARK_IMAGE_MAX_BYTES) {
+        setAssetError('Watermark image must be 5 MB or smaller.')
+        return
+      }
+      setAssetError(null)
+      onAssetChange(picked)
+    }
+
     return (
       <div className="flex flex-col gap-1.5">
-        <FormField
-          label="Watermark text"
-          error={fieldErrors.text}
-          className="flex flex-col gap-1 min-w-0"
-          labelClassName="text-[10px] text-muted"
-          errorClassName={STEP_ERROR_CLASS}
+        <div
+          role="group"
+          aria-label="Watermark mode"
+          className="grid grid-cols-2 rounded-lg border border-border bg-surface p-0.5"
         >
-          {(fieldProps) => (
-            <input
-              {...fieldProps}
-              value={String(step.options.text ?? '')}
-              onChange={(event) => onChange('text', event.target.value)}
-              placeholder="Watermark text"
-              className={`h-8 rounded-md border bg-background px-2 text-xs ${controlBorderClass(Boolean(fieldErrors.text))}`}
-            />
-          )}
-        </FormField>
-        <div className="grid grid-cols-2 gap-1.5">
-          <FormField
-            label="Opacity (%)"
-            error={fieldErrors.opacity}
-            className="flex flex-col gap-1 min-w-0"
-            labelClassName="text-[10px] text-muted"
-            errorClassName={STEP_ERROR_CLASS}
+          <button
+            type="button"
+            aria-pressed={!isImageMode}
+            onClick={() => onChange('__watermark_mode', 'text')}
+            className={`rounded-md py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+              !isImageMode
+                ? 'bg-accent text-accent-foreground'
+                : 'text-muted hover:text-foreground'
+            }`}
           >
-            {(fieldProps) => (
-              <input
-                {...fieldProps}
-                type="number"
-                min={0}
-                max={100}
-                step={5}
-                value={opacityDecimalToPercent(step.options.opacity)}
-                onChange={(event) =>
-                  onChange('opacity', opacityPercentToDecimal(event.target.value))
-                }
-                className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.opacity))}`}
-              />
-            )}
-          </FormField>
-          <FormField
-            label="Pages"
-            error={fieldErrors.pages}
-            className="flex flex-col gap-1 min-w-0"
-            labelClassName="text-[10px] text-muted"
-            errorClassName={STEP_ERROR_CLASS}
+            Text
+          </button>
+          <button
+            type="button"
+            aria-pressed={isImageMode}
+            onClick={() => onChange('__watermark_mode', 'image')}
+            className={`rounded-md py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+              isImageMode
+                ? 'bg-accent text-accent-foreground'
+                : 'text-muted hover:text-foreground'
+            }`}
           >
-            {(fieldProps) => (
-              <input
-                {...fieldProps}
-                value={String(step.options.pages ?? 'all')}
-                onChange={(event) => onChange('pages', event.target.value)}
-                placeholder="pages: all"
-                className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-[10px] ${controlBorderClass(Boolean(fieldErrors.pages))}`}
-              />
-            )}
-          </FormField>
+            Image
+          </button>
         </div>
-        <div className="grid grid-cols-2 gap-1.5">
-          <FormField
-            label="Color"
-            error={fieldErrors.color}
-            className="flex flex-col gap-1 min-w-0"
-            labelClassName="text-[10px] text-muted"
-            errorClassName={STEP_ERROR_CLASS}
-          >
-            {(fieldProps) => (
-              <select
-                {...fieldProps}
-                value={String(step.options.color ?? 'gray')}
-                onChange={(event) => onChange('color', event.target.value)}
-                className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.color))}`}
+
+        {isImageMode ? (
+          <>
+            <div
+              className={`flex items-center justify-between gap-2 rounded-lg border bg-surface px-2 py-1.5 ${controlBorderClass(Boolean(fieldErrors.image || assetError))}`}
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <ImageIcon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                <span className="truncate font-mono text-[11px] text-foreground">
+                  {assetFile
+                    ? `${assetFile.name} (${formatBytes(assetFile.size)})`
+                    : 'No stamp image attached'}
+                </span>
+              </div>
+              <FilePickerButton
+                accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                ariaLabel={assetFile ? 'Replace watermark image' : 'Attach watermark image'}
+                onFilesSelected={handlePickImage}
+                className="shrink-0 rounded border border-border bg-background px-2 py-0.5 text-[10px] font-semibold text-foreground hover:bg-surface-2 cursor-pointer"
               >
-                {WATERMARK_COLOR_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+                {assetFile ? 'Replace' : 'Attach'}
+              </FilePickerButton>
+            </div>
+            {(assetError || fieldErrors.image) && (
+              <p className={STEP_ERROR_CLASS}>{assetError ?? fieldErrors.image}</p>
             )}
-          </FormField>
-          <FormField
-            label="Rotation (°)"
-            error={fieldErrors.rotation}
-            className="flex flex-col gap-1 min-w-0"
-            labelClassName="text-[10px] text-muted"
-            errorClassName={STEP_ERROR_CLASS}
-          >
-            {(fieldProps) => (
-              <input
-                {...fieldProps}
-                type="number"
-                min={WATERMARK_ROTATION_MIN}
-                max={WATERMARK_ROTATION_MAX}
-                step={1}
-                value={step.options.rotation === undefined ? '45' : String(step.options.rotation)}
-                onChange={(event) => onChange('rotation', event.target.value)}
-                className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.rotation))}`}
-              />
+            <div className="grid grid-cols-3 gap-1.5">
+              <FormField
+                label="Scale (%)"
+                error={fieldErrors.image_scale}
+                className="flex flex-col gap-1 min-w-0"
+                labelClassName="text-[10px] text-muted"
+                errorClassName={STEP_ERROR_CLASS}
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="number"
+                    min={5}
+                    max={100}
+                    step={5}
+                    value={scaleDecimalToPercent(step.options.image_scale)}
+                    onChange={(event) =>
+                      onChange('image_scale', scalePercentToDecimal(event.target.value))
+                    }
+                    className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.image_scale))}`}
+                  />
+                )}
+              </FormField>
+              <FormField
+                label="Opacity (%)"
+                error={fieldErrors.opacity}
+                className="flex flex-col gap-1 min-w-0"
+                labelClassName="text-[10px] text-muted"
+                errorClassName={STEP_ERROR_CLASS}
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={opacityDecimalToPercent(step.options.opacity)}
+                    onChange={(event) =>
+                      onChange('opacity', opacityPercentToDecimal(event.target.value))
+                    }
+                    className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.opacity))}`}
+                  />
+                )}
+              </FormField>
+              <FormField
+                label="Pages"
+                error={fieldErrors.pages}
+                className="flex flex-col gap-1 min-w-0"
+                labelClassName="text-[10px] text-muted"
+                errorClassName={STEP_ERROR_CLASS}
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    value={String(step.options.pages ?? 'all')}
+                    onChange={(event) => onChange('pages', event.target.value)}
+                    placeholder="all"
+                    className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-[10px] ${controlBorderClass(Boolean(fieldErrors.pages))}`}
+                  />
+                )}
+              </FormField>
+            </div>
+            <FormField
+              label="Rotation (°)"
+              error={fieldErrors.rotation}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  type="number"
+                  min={WATERMARK_ROTATION_MIN}
+                  max={WATERMARK_ROTATION_MAX}
+                  step={1}
+                  value={step.options.rotation === undefined ? '0' : String(step.options.rotation)}
+                  onChange={(event) => onChange('rotation', event.target.value)}
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.rotation))}`}
+                />
+              )}
+            </FormField>
+          </>
+        ) : (
+          <>
+            <FormField
+              label="Watermark text"
+              error={fieldErrors.text}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  value={String(step.options.text ?? '')}
+                  onChange={(event) => onChange('text', event.target.value)}
+                  placeholder="Watermark text"
+                  className={`h-8 rounded-md border bg-background px-2 text-xs ${controlBorderClass(Boolean(fieldErrors.text))}`}
+                />
+              )}
+            </FormField>
+            <div className="grid grid-cols-2 gap-1.5">
+              <FormField
+                label="Opacity (%)"
+                error={fieldErrors.opacity}
+                className="flex flex-col gap-1 min-w-0"
+                labelClassName="text-[10px] text-muted"
+                errorClassName={STEP_ERROR_CLASS}
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={opacityDecimalToPercent(step.options.opacity)}
+                    onChange={(event) =>
+                      onChange('opacity', opacityPercentToDecimal(event.target.value))
+                    }
+                    className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.opacity))}`}
+                  />
+                )}
+              </FormField>
+              <FormField
+                label="Pages"
+                error={fieldErrors.pages}
+                className="flex flex-col gap-1 min-w-0"
+                labelClassName="text-[10px] text-muted"
+                errorClassName={STEP_ERROR_CLASS}
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    value={String(step.options.pages ?? 'all')}
+                    onChange={(event) => onChange('pages', event.target.value)}
+                    placeholder="pages: all"
+                    className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-[10px] ${controlBorderClass(Boolean(fieldErrors.pages))}`}
+                  />
+                )}
+              </FormField>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <FormField
+                label="Font"
+                error={fieldErrors.font_name}
+                className="flex flex-col gap-1 min-w-0"
+                labelClassName="text-[10px] text-muted"
+                errorClassName={STEP_ERROR_CLASS}
+              >
+                {(fieldProps) => (
+                  <select
+                    {...fieldProps}
+                    aria-label="Watermark font"
+                    value={String(step.options.font_name ?? 'Helvetica')}
+                    onChange={(event) => onChange('font_name', event.target.value)}
+                    className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.font_name))}`}
+                  >
+                    {WATERMARK_FONT_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </FormField>
+              <FormField
+                label="Rotation (°)"
+                error={fieldErrors.rotation}
+                className="flex flex-col gap-1 min-w-0"
+                labelClassName="text-[10px] text-muted"
+                errorClassName={STEP_ERROR_CLASS}
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="number"
+                    min={WATERMARK_ROTATION_MIN}
+                    max={WATERMARK_ROTATION_MAX}
+                    step={1}
+                    value={step.options.rotation === undefined ? '45' : String(step.options.rotation)}
+                    onChange={(event) => onChange('rotation', event.target.value)}
+                    className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.rotation))}`}
+                  />
+                )}
+              </FormField>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <FormField
+                label="Color"
+                error={fieldErrors.color}
+                className="flex flex-col gap-1 min-w-0"
+                labelClassName="text-[10px] text-muted"
+                errorClassName={STEP_ERROR_CLASS}
+              >
+                {(fieldProps) => (
+                  <div className="flex items-center gap-1">
+                    <select
+                      {...fieldProps}
+                      value={isPresetColor ? rawColor.toLowerCase() : '__custom__'}
+                      onChange={(event) =>
+                        onChange(
+                          'color',
+                          event.target.value === '__custom__' ? previewHex : event.target.value,
+                        )
+                      }
+                      className={`h-7 min-w-0 flex-1 rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.color))}`}
+                    >
+                      {WATERMARK_COLOR_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                      <option value="__custom__">Custom hex</option>
+                    </select>
+                    <input
+                      type="color"
+                      aria-label="Watermark hex color picker"
+                      value={previewHex}
+                      onChange={(event) => onChange('color', event.target.value.toUpperCase())}
+                      className="h-7 w-7 shrink-0 cursor-pointer rounded border border-input-border bg-background p-0.5"
+                    />
+                  </div>
+                )}
+              </FormField>
+              <FormField
+                label="Font size (pt)"
+                error={fieldErrors.font_size}
+                className="flex flex-col gap-1 min-w-0"
+                labelClassName="text-[10px] text-muted"
+                errorClassName={STEP_ERROR_CLASS}
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    type="number"
+                    min={WATERMARK_FONT_SIZE_MIN}
+                    max={WATERMARK_FONT_SIZE_MAX}
+                    step={1}
+                    value={step.options.font_size === undefined ? '48' : String(step.options.font_size)}
+                    onChange={(event) => onChange('font_size', event.target.value)}
+                    className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.font_size))}`}
+                  />
+                )}
+              </FormField>
+            </div>
+            {!isPresetColor && (
+              <FormField
+                label="Hex color"
+                className="flex flex-col gap-1 min-w-0"
+                labelClassName="text-[10px] text-muted"
+              >
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    aria-label="Watermark hex color"
+                    value={rawColor}
+                    onChange={(event) => onChange('color', event.target.value)}
+                    placeholder="#RRGGBB"
+                    className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs ${controlBorderClass(Boolean(fieldErrors.color))}`}
+                  />
+                )}
+              </FormField>
             )}
-          </FormField>
-        </div>
-        <FormField
-          label="Font size (pt)"
-          error={fieldErrors.font_size}
-          className="flex flex-col gap-1 min-w-0"
-          labelClassName="text-[10px] text-muted"
-          errorClassName={STEP_ERROR_CLASS}
-        >
-          {(fieldProps) => (
-            <input
-              {...fieldProps}
-              type="number"
-              min={WATERMARK_FONT_SIZE_MIN}
-              max={WATERMARK_FONT_SIZE_MAX}
-              step={1}
-              value={step.options.font_size === undefined ? '48' : String(step.options.font_size)}
-              onChange={(event) => onChange('font_size', event.target.value)}
-              className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors.font_size))}`}
-            />
-          )}
-        </FormField>
+          </>
+        )}
         {(() => {
           const currentPos = String(step.options.position ?? 'center')
           const currentLayer = String(step.options.layer ?? 'over')
@@ -1372,7 +2124,11 @@ function Pipeline({
   stepErrors?: Record<string, StepFieldErrors>
 }) {
   if (!steps.length) {
-    return <p className="text-xs text-muted">Add a step to see the pipeline.</p>
+    return (
+      <p className="text-xs text-muted">
+        Choose a preset or add a step above to build your pipeline.
+      </p>
+    )
   }
   return (
     <div className="flex flex-wrap items-center gap-1.5" aria-label="Workflow pipeline">
@@ -1415,6 +2171,7 @@ function recipeSignature(recipeName: string, recipeSteps: WorkflowStep[]): strin
 export default function WorkflowsPage() {
   const { languages: ocrLanguages, maxLanguages: maxOcrLanguages } = useOcrLanguages()
   const [steps, setSteps] = useState<WorkflowStep[]>([])
+  const [stepAssets, setStepAssets] = useState<Record<string, File>>({})
   const [name, setName] = useState('')
   const [savedBaseline, setSavedBaseline] = useState<string>(() => recipeSignature('', []))
   const [files, setFiles] = useState<File[]>([])
@@ -1430,15 +2187,14 @@ export default function WorkflowsPage() {
   const [focusedStepInputId, setFocusedStepInputId] = useState<string | null>(null)
 
   const {
-    unlockBusy,
-    busyUnlockItemId,
-    unlockError,
-    clearUnlockError,
-    handoffToUnlock,
+    recovery,
+    clearRecoveryErrors,
     chainBusy,
+    busyChainAllTarget,
     chainError,
     clearChainError,
     chainResultFile,
+    chainResultFiles,
   } = useToolHandoffs('/workflows')
   const chainNotice: FeedbackNotice | null = chainError
     ? { tone: 'danger', text: chainError }
@@ -1449,9 +2205,22 @@ export default function WorkflowsPage() {
   })
 
   const job = useFileJob<RunArgs>(submitter)
+  const {
+    currentStem: outputStem,
+    extension: outputExtension,
+    resolvedFileName: resolvedOutputFileName,
+    setStem: setOutputStem,
+    resetStem: resetOutputStem,
+  } = useEditableFileName({
+    downloadUrl: job.downloadUrl,
+    fileName: job.fileName,
+    mimeType: job.resultBlob?.type,
+    fallbackStem: 'workflow',
+    fallbackExtension: '.pdf',
+  })
   const buildBatchFormData = useCallback(
-    (file: File) => buildWorkflowFormData([file], steps),
-    [steps],
+    (file: File) => buildWorkflowFormData([file], steps, stepAssets),
+    [stepAssets, steps],
   )
   const batchConcurrency = useMemo(() => workflowBatchConcurrency(steps), [steps])
   const batchJob = useBatchJob({
@@ -1481,24 +2250,43 @@ export default function WorkflowsPage() {
     },
   })
 
-  const totalSize = totalBytes(files)
+  const assetSize = useMemo(
+    () =>
+      steps.reduce((sum, step) => {
+        if (!isImageWatermarkStep(step)) return sum
+        const asset = stepAssets[step.id]
+        return asset ? sum + asset.size : sum
+      }, 0),
+    [stepAssets, steps],
+  )
+  const totalSize = totalBytes(files) + assetSize
   const batchTotalSize = useMemo(
-    () => totalBytes(batchJob.items.map((item) => item.file)),
-    [batchJob.items],
+    () => totalBytes(batchJob.items.map((item) => item.file)) + assetSize,
+    [batchJob.items, assetSize],
   )
   const overBudget = totalSize > MAX_TOTAL_UPLOAD_BYTES
+  const batchRequestOverBudget = batchJob.items.some(
+    (item) => item.file.size + assetSize > MAX_TOTAL_UPLOAD_BYTES,
+  )
 
   const structuralError = validateSteps(steps)
   const validation = useMemo(
-    () => validateStepsDetailed(steps, { includePasswords: true }),
-    [steps],
+    () => validateStepsDetailed(steps, { includePasswords: true, stepAssets }),
+    [stepAssets, steps],
   )
   const stepSummaryError = useMemo(
     () => formatStepIssuesSummary(steps, validation.stepErrors),
     [steps, validation.stepErrors],
   )
-  const batchRunError = validation.workflowError ?? stepSummaryError
-  const fileError = steps.length
+  const hasSteps = steps.length > 0
+  const batchRunError =
+    validation.workflowError ??
+    stepSummaryError ??
+    (batchRequestOverBudget
+      ? `Each batch file plus watermark images must stay within the ${MAX_TOTAL_UPLOAD_MB} MB request limit.`
+      : null)
+  const activeStepError = hasSteps ? batchRunError : null
+  const fileError = hasSteps
     ? mergeFirst
       ? files.length < 2
         ? 'Merge needs at least 2 PDFs.'
@@ -1507,12 +2295,15 @@ export default function WorkflowsPage() {
         ? 'Upload at least one PDF to run this workflow.'
         : null
     : null
-  const runError =
-    batchRunError ??
+  const activeRunError =
+    activeStepError ??
     fileError ??
     (overBudget
       ? `These files total ${formatBytes(totalSize)}, over the ${MAX_TOTAL_UPLOAD_MB} MB limit.`
       : null)
+  const displayRunError = activeRunError
+  const displayRunErrorIsDanger = Boolean(activeStepError)
+  const canRunWorkflow = hasSteps && !activeRunError && !job.isSubmitting
 
   const recipes = useMemo(
     () => [...BUILTIN_RECIPES, ...customRecipes],
@@ -1532,20 +2323,31 @@ export default function WorkflowsPage() {
     const { recipe: incoming, error: hashError } = decodeWorkflowHashResult(window.location.hash)
     if (incoming) {
       setSteps(incoming.steps)
+      setStepAssets({})
       setName(incoming.name)
       setSavedBaseline(recipeSignature(incoming.name, incoming.steps))
       setShared(incoming)
       setEditingId(null)
       setSelectedId(null)
+      if (hasImageWatermarkStep(incoming.steps)) {
+        setBuilderNotice({
+          tone: 'warning',
+          text: 'This shared workflow includes an image watermark. Re-attach your stamp image before running.',
+        })
+      }
     } else if (hashError) {
       setBuilderNotice({ tone: 'danger', text: hashError })
     }
   }, [])
 
+  const addFilesRef = useRef<(incoming: File[]) => void>(() => {})
+
   useEffect(() => {
     let cancelled = false
-    void takeFile('/workflows').then((handed) => {
-      if (!cancelled && handed) setFiles([handed])
+    void takeFiles('/workflows').then((handed) => {
+      if (!cancelled && handed.length > 0) {
+        addFilesRef.current(handed)
+      }
     })
     return () => {
       cancelled = true
@@ -1628,6 +2430,10 @@ export default function WorkflowsPage() {
     [batchJob, files, mergeFirst],
   )
 
+  useEffect(() => {
+    addFilesRef.current = addFiles
+  }, [addFiles])
+
   const moveFile = (index: number, direction: -1 | 1) => {
     const target = index + direction
     if (target < 0 || target >= files.length) return
@@ -1642,12 +2448,20 @@ export default function WorkflowsPage() {
     const clone = cloneRecipe(recipe)
     syncFilesForSteps(clone.steps, true)
     setSteps(clone.steps)
+    setStepAssets({})
     setName(recipe.name)
     setSavedBaseline(recipeSignature(recipe.name, clone.steps))
     setEditingId(recipe.builtin ? null : recipe.id)
     setSelectedId(recipe.id)
     setShared(null)
-    setBuilderNotice(null)
+    setBuilderNotice(
+      hasImageWatermarkStep(clone.steps)
+        ? {
+            tone: 'warning',
+            text: 'This workflow includes an image watermark. Re-attach your stamp image before running.',
+          }
+        : null,
+    )
     setUploadNotice(null)
     clearChainError()
     job.reset()
@@ -1760,22 +2574,85 @@ export default function WorkflowsPage() {
   }, [])
 
   const removeStep = (index: number) => {
+    const removedId = steps[index]?.id
     const nextSteps = steps.filter((_, item) => item !== index)
     syncFilesForSteps(nextSteps)
     setSteps(nextSteps)
+    if (removedId) {
+      setStepAssets((current) => {
+        if (!(removedId in current)) return current
+        const next = { ...current }
+        delete next[removedId]
+        return next
+      })
+    }
     setBuilderNotice(null)
     job.reset()
   }
 
-  const updateOption = (index: number, key: string, value: string | number | boolean) => {
+  const updateOption = (index: number, key: string, value: WorkflowOptionValue | undefined) => {
+    const targetStepId = steps[index]?.id
+    if (key === '__watermark_mode' && value === 'text' && targetStepId) {
+      setStepAssets((current) => {
+        if (!(targetStepId in current)) return current
+        const next = { ...current }
+        delete next[targetStepId]
+        return next
+      })
+    }
     setSteps((current) =>
       current.map((step, item) => {
         if (item !== index) return step
         if (key === '__compress_mode') {
           // Level and target_kb are mutually exclusive in the backend contract.
+          const nextOptions: Record<string, WorkflowOptionValue> =
+            value === 'target' ? { target_kb: 200 } : { level: 'medium' }
+          if (step.options.grayscale !== undefined) nextOptions.grayscale = step.options.grayscale
+          if (step.options.linearize !== undefined) nextOptions.linearize = step.options.linearize
+          return { ...step, options: nextOptions }
+        }
+        if (key === '__watermark_mode') {
+          const sharedOptions: Record<string, WorkflowOptionValue> = {
+            opacity: step.options.opacity ?? 0.3,
+            pages: step.options.pages ?? 'all',
+          }
+          if (step.options.position !== undefined) sharedOptions.position = step.options.position
+          if (step.options.tile !== undefined) sharedOptions.tile = step.options.tile
+          if (step.options.layer !== undefined) sharedOptions.layer = step.options.layer
+          if (value === 'image') {
+            return {
+              ...step,
+              options: {
+                ...sharedOptions,
+                watermark_mode: 'image',
+                image_scale: step.options.image_scale ?? 0.25,
+                rotation:
+                  step.options.rotation === 45 || step.options.rotation === undefined
+                    ? 0
+                    : step.options.rotation,
+              },
+            }
+          }
           return {
             ...step,
-            options: value === 'target' ? { target_kb: 200 } : { level: 'medium' },
+            options: {
+              ...sharedOptions,
+              text:
+                typeof step.options.text === 'string' && step.options.text.trim()
+                  ? step.options.text
+                  : 'CONFIDENTIAL',
+              color:
+                typeof step.options.color === 'string' && step.options.color.trim()
+                  ? step.options.color
+                  : 'gray',
+              font_name:
+                typeof step.options.font_name === 'string' ? step.options.font_name : 'Helvetica',
+              font_size: step.options.font_size ?? 48,
+              rotation:
+                step.options.rotation === 0 || step.options.rotation === undefined
+                  ? 45
+                  : step.options.rotation,
+            },
           }
         }
         if (step.tool === 'ocr') {
@@ -1809,6 +2686,11 @@ export default function WorkflowsPage() {
               },
             }
           }
+        }
+        if (value === undefined) {
+          const nextOptions = { ...step.options }
+          delete nextOptions[key]
+          return { ...step, options: nextOptions }
         }
         return { ...step, options: { ...step.options, [key]: value } }
       }),
@@ -1850,7 +2732,12 @@ export default function WorkflowsPage() {
     setEditingId(id)
     setSelectedId(id)
     setSavedBaseline(recipeSignature(name.trim(), steps))
-    setBuilderNotice({ tone: 'success', text: 'Workflow saved. Passwords are not stored.' })
+    setBuilderNotice({
+      tone: 'success',
+      text: hasImageWatermarkStep(steps)
+        ? 'Workflow saved. Passwords and watermark images are not stored.'
+        : 'Workflow saved. Passwords are not stored.',
+    })
   }
 
   const deleteRecipe = (id: string) => {
@@ -1885,7 +2772,9 @@ export default function WorkflowsPage() {
       await navigator.clipboard.writeText(url)
       setBuilderNotice({
         tone: 'success',
-        text: 'Share link copied. Passwords are not included.',
+        text: hasImageWatermarkStep(steps)
+          ? 'Share link copied. Passwords and watermark images are not included.'
+          : 'Share link copied. Passwords are not included.',
       })
     } catch {
       setBuilderNotice({
@@ -1927,12 +2816,20 @@ export default function WorkflowsPage() {
     }
     setCustomRecipes(next)
     setSteps(recipe.steps)
+    setStepAssets({})
     setName(recipe.name)
     setSavedBaseline(recipeSignature(recipe.name, recipe.steps))
     setEditingId(recipe.id)
     setSelectedId(recipe.id)
     setShared(null)
-    setBuilderNotice({ tone: 'success', text: 'Shared workflow saved to My Workflows.' })
+    setBuilderNotice(
+      hasImageWatermarkStep(recipe.steps)
+        ? {
+            tone: 'warning',
+            text: 'Shared workflow saved to My Workflows. Re-attach your watermark image before running.',
+          }
+        : { tone: 'success', text: 'Shared workflow saved to My Workflows.' },
+    )
     window.history.replaceState(null, '', window.location.pathname)
   }
 
@@ -1960,7 +2857,9 @@ export default function WorkflowsPage() {
     window.setTimeout(() => URL.revokeObjectURL(url), 0)
     setBuilderNotice({
       tone: 'success',
-      text: 'Workflow exported as JSON. Passwords are not included.',
+      text: hasImageWatermarkStep(steps)
+        ? 'Workflow exported as JSON. Passwords and watermark images are not included.'
+        : 'Workflow exported as JSON. Passwords are not included.',
     })
   }
 
@@ -2006,15 +2905,23 @@ export default function WorkflowsPage() {
       syncFilesForSteps(recipe.steps, true)
       setCustomRecipes(next)
       setSteps(recipe.steps)
+      setStepAssets({})
       setName(recipe.name)
       setSavedBaseline(recipeSignature(recipe.name, recipe.steps))
       setEditingId(recipe.id)
       setSelectedId(recipe.id)
       setShared(null)
-      setBuilderNotice({
-        tone: 'success',
-        text: `Imported "${recipe.name}". Passwords are not included.`,
-      })
+      setBuilderNotice(
+        hasImageWatermarkStep(recipe.steps)
+          ? {
+              tone: 'warning',
+              text: `Imported "${recipe.name}". Re-attach your watermark image before running.`,
+            }
+          : {
+              tone: 'success',
+              text: `Imported "${recipe.name}". Passwords are not included.`,
+            },
+      )
       job.reset()
       if (window.location.hash) {
         window.history.replaceState(null, '', window.location.pathname)
@@ -2032,22 +2939,23 @@ export default function WorkflowsPage() {
   }
 
   const handleRun = () => {
-    if (runError) {
-      setUploadNotice({ tone: 'warning', text: runError })
+    if (!hasSteps) return
+    if (activeRunError) {
+      setUploadNotice({ tone: 'warning', text: activeRunError })
       return
     }
     setUploadNotice(null)
     clearChainError()
-    clearUnlockError()
-    void job.submit({ files, steps })
+    clearRecoveryErrors()
+    void job.submit({ files, steps, stepAssets })
   }
 
   const clearBatch = useCallback(() => {
     batchJob.reset()
     setUploadNotice(null)
     clearChainError()
-    clearUnlockError()
-  }, [batchJob, clearChainError, clearUnlockError])
+    clearRecoveryErrors()
+  }, [batchJob, clearChainError, clearRecoveryErrors])
 
   const requestClearBatch = useCallback(() => {
     if (!batchJob.hasUnprotectedResults) {
@@ -2079,6 +2987,28 @@ export default function WorkflowsPage() {
     guardAction,
   ])
 
+  const doneBatchItems = useMemo(
+    () => batchJob.items.filter((item) => item.status === 'done' && Boolean(item.resultBlob)),
+    [batchJob.items],
+  )
+  const batchChainTools = useMemo(() => {
+    if (
+      doneBatchItems.length === 0 ||
+      doneBatchItems.length > MAX_BATCH_FILES ||
+      doneBatchItems.some((item) => (item.resultBlob?.size ?? 0) > MAX_FILE_SIZE_BYTES)
+    ) {
+      return []
+    }
+    return getBatchChainableTools({
+      route: '/workflows',
+      files: doneBatchItems.map((item) => ({
+        mimeType: item.resultBlob?.type,
+        fileName: item.downloadName ?? item.file.name,
+      })),
+      totalBytes: doneBatchItems.reduce((sum, item) => sum + (item.resultBlob?.size ?? 0), 0),
+    }).all
+  }, [doneBatchItems])
+
   const handleBatchChain = useCallback(
     (item: BatchItem, target: string) =>
       chainResultFile({
@@ -2091,21 +3021,51 @@ export default function WorkflowsPage() {
     [chainResultFile],
   )
 
+  const handleBatchChainAll = useCallback(
+    async (items: BatchItem[], target: string) => {
+      const filesToStash = items
+        .filter(
+          (item): item is BatchItem & { resultBlob: Blob } =>
+            item.status === 'done' && Boolean(item.resultBlob),
+        )
+        .map((item) => {
+          const itemFileName = item.downloadName ?? item.file.name
+          return new File([item.resultBlob], itemFileName, {
+            type: item.resultBlob.type || 'application/pdf',
+          })
+        })
+      if (filesToStash.length === 0) return
+      await chainResultFiles({
+        target,
+        files: filesToStash,
+        busyKey: `all:${target}`,
+      })
+    },
+    [chainResultFiles],
+  )
+
   const chainTo = useCallback(
     (target: string) =>
       chainResultFile({
         target,
         blob: job.resultBlob,
-        fileName: job.fileName,
+        fileName: resolvedOutputFileName,
         fallbackName: 'workflow.pdf',
       }),
-    [chainResultFile, job.fileName, job.resultBlob],
+    [chainResultFile, job.resultBlob, resolvedOutputFileName],
   )
+
+  const handleAdjustSettings = () => {
+    setPreviewOpen(false)
+    clearChainError()
+    job.reset()
+  }
 
   const startOver = () => {
     setFiles([])
     setUploadNotice(null)
     clearChainError()
+    resetOutputStem()
     setPreviewOpen(false)
     job.reset()
     batchJob.reset()
@@ -2126,6 +3086,7 @@ export default function WorkflowsPage() {
 
   const applyNewWorkflow = () => {
     setSteps([])
+    setStepAssets({})
     setName('')
     setSavedBaseline(recipeSignature('', []))
     setFiles([])
@@ -2135,6 +3096,7 @@ export default function WorkflowsPage() {
     setBuilderNotice(null)
     setUploadNotice(null)
     clearChainError()
+    resetOutputStem()
     setPreviewOpen(false)
     job.reset()
     batchJob.reset()
@@ -2176,14 +3138,14 @@ export default function WorkflowsPage() {
           </button>
         </div>
       </div>
-      <div className="mt-2 flex max-h-72 flex-col gap-1.5 overflow-y-auto pr-1">
+      <div className="mt-2 flex gap-2 overflow-x-auto pb-1 lg:max-h-72 lg:flex-col lg:gap-1.5 lg:overflow-x-visible lg:overflow-y-auto lg:pb-0 lg:pr-1">
         {recipes.map((recipe) => (
-          <div key={recipe.id} className="flex items-stretch gap-1">
+          <div key={recipe.id} className="flex shrink-0 items-stretch gap-1 lg:shrink">
             <button
               type="button"
               onClick={() => selectRecipe(recipe)}
               aria-pressed={selectedId === recipe.id}
-              className={`min-w-0 flex-1 rounded-lg border px-2.5 py-2 text-left text-[11px] transition-colors ${
+              className={`min-w-0 flex-1 rounded-full border px-3.5 py-1.5 text-left text-[11px] transition-colors lg:rounded-lg lg:px-2.5 lg:py-2 ${
                 selectedId === recipe.id
                   ? 'border-accent bg-accent/10 text-foreground'
                   : 'border-border bg-background hover:bg-surface-2'
@@ -2336,6 +3298,15 @@ export default function WorkflowsPage() {
                   step={step}
                   fieldErrors={stepFieldErrors}
                   onChange={(key, value) => updateOption(index, key, value)}
+                  assetFile={stepAssets[step.id]}
+                  onAssetChange={(file) =>
+                    setStepAssets((current) => {
+                      const next = { ...current }
+                      if (file) next[step.id] = file
+                      else delete next[step.id]
+                      return next
+                    })
+                  }
                   ocrLanguages={ocrLanguages}
                   maxOcrLanguages={maxOcrLanguages}
                 />
@@ -2444,14 +3415,19 @@ export default function WorkflowsPage() {
         onClear={requestClearBatch}
         onRemove={batchJob.removeFile}
         route="/workflows"
+        chainableTools={batchChainTools}
+        busyChainAllTarget={busyChainAllTarget}
+        onChainAll={(href) => void handleBatchChainAll(doneBatchItems, href)}
         busyChainKey={chainBusy}
-        busyUnlockItemId={busyUnlockItemId}
+        busyRecoveryItemId={recovery.busyItemId}
         onChainItem={(batchItem, href) => void handleBatchChain(batchItem, href)}
-        onUnlockItem={(batchItem) =>
-          void handoffToUnlock(batchItem.file, `batch:${batchItem.id}`)
+        onRecoverItem={(batchItem, code) =>
+          void recovery.handoff(code, batchItem.file, `batch:${batchItem.id}`)
         }
-        unlockError={unlockError}
-        onDismissUnlockError={clearUnlockError}
+        recoveryError={recovery.error}
+        onDismissRecoveryError={() => recovery.clearError()}
+        chainError={chainError}
+        onDismissChainError={clearChainError}
         listClassName="flex max-h-[60vh] flex-col gap-2 overflow-y-auto p-3"
         queueHeader={
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
@@ -2488,61 +3464,47 @@ export default function WorkflowsPage() {
           </div>
         }
       />
-
-      <NoticeCallout notice={chainNotice} />
     </div>
   ) : job.isDone && job.downloadUrl ? (
-    <div className="flex flex-col items-center rounded-xl border border-card-border bg-surface px-5 py-10 text-center shadow-sm">
-      <div className="flex h-14 w-14 items-center justify-center rounded-full bg-success-subtle text-success">
-        <Download className="h-7 w-7" />
-      </div>
-      <h2 ref={doneHeadingRef} tabIndex={-1} className="mt-4 text-xl font-bold focus:outline-none">
-        Workflow complete
-      </h2>
-      <p className="mt-1 max-w-md text-xs text-muted">
-        The final PDF is ready. Download it and check the result before sharing.
-      </p>
-      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-        <a
-          href={job.downloadUrl}
-          download={job.fileName ?? undefined}
-          className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-foreground hover:bg-accent-hover"
-        >
-          <Download className="h-4 w-4" />
-          Download PDF
-        </a>
-        <button
-          type="button"
-          onClick={() => setPreviewOpen(true)}
-          className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold hover:bg-surface-2"
-        >
-          <Eye className="h-4 w-4" />
-          Preview
-        </button>
-        <button
-          type="button"
-          onClick={startOver}
-          className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold hover:bg-surface-2"
-        >
-          <RotateCcw className="h-4 w-4" />
-          Run another file
-        </button>
-        <button
-          type="button"
-          onClick={newWorkflow}
-          className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold hover:bg-surface-2"
-        >
-          New workflow
-        </button>
-      </div>
-      {job.resultBlob && (
-        <ChainBar
-          route="/workflows"
-          busyTarget={chainBusy}
-          onChain={(href) => void chainTo(href)}
-        />
-      )}
-      <NoticeCallout notice={chainNotice} className="mt-3 w-full max-w-md text-left" />
+    <div className="rounded-xl border border-card-border bg-surface px-5 py-10 text-center shadow-sm">
+      <ResultCompletionCard
+        route="/workflows"
+        title="Workflow complete"
+        body="The final PDF is ready. Download it and check the result before sharing."
+        headingRef={doneHeadingRef}
+        downloadUrl={job.downloadUrl}
+        downloadLabel="Download PDF"
+        resultBlob={job.resultBlob}
+        stem={outputStem}
+        extension={outputExtension}
+        resolvedFileName={resolvedOutputFileName}
+        onStemChange={setOutputStem}
+        onPreview={() => setPreviewOpen(true)}
+        previewLabel="Preview"
+        onAdjustSettings={handleAdjustSettings}
+        secondaryActions={
+          <>
+            <button
+              type="button"
+              onClick={startOver}
+              className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-border px-4 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="h-4 w-4" aria-hidden="true" />
+              <span>Run another file</span>
+            </button>
+            <button
+              type="button"
+              onClick={newWorkflow}
+              className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl px-4 text-sm font-medium text-muted hover:text-foreground hover:bg-surface-2 transition-colors cursor-pointer"
+            >
+              <span>New workflow</span>
+            </button>
+          </>
+        }
+        busyChainTarget={chainBusy}
+        onChain={(href) => void chainTo(href)}
+        footer={<NoticeCallout notice={chainNotice} className="mt-3 w-full max-w-md text-left" />}
+      />
     </div>
   ) : job.isSubmitting ? (
     <div className="rounded-xl border border-card-border bg-surface px-4 py-4 shadow-sm">
@@ -2652,28 +3614,28 @@ export default function WorkflowsPage() {
           <Pipeline steps={steps} stepErrors={validation.stepErrors} />
         </div>
         <div className="mt-3 flex flex-col gap-2">
-          <LiveStatusRegion politeness="polite" visuallyHidden={!runError}>
-            {runError && (
+          <LiveStatusRegion politeness="polite" visuallyHidden={!displayRunError}>
+            {displayRunError && (
               <p
                 className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-[11px] ${
-                  batchRunError
+                  displayRunErrorIsDanger
                     ? 'border-danger/40 bg-danger-subtle text-danger'
                     : 'border-warning/40 bg-warning-subtle text-warning'
                 }`}
               >
-                {batchRunError ? (
+                {displayRunErrorIsDanger ? (
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 ) : (
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 )}
-                <span>{runError}</span>
+                <span>{displayRunError}</span>
               </p>
             )}
           </LiveStatusRegion>
           <button
             type="button"
             onClick={handleRun}
-            disabled={Boolean(runError) || job.isSubmitting}
+            disabled={!canRunWorkflow}
             className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
           >
             {job.isSubmitting ? (
@@ -2699,21 +3661,28 @@ export default function WorkflowsPage() {
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{job.submitError || 'The workflow could not be completed.'}</span>
           </p>
-          {job.errorCode === 'ENCRYPTED_PDF' && !mergeFirst && files.length === 1 && (
-            <button
-              type="button"
-              disabled={unlockBusy !== null}
-              onClick={() => void handoffToUnlock(files[0], 'single')}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
-            >
-              <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{unlockBusy === 'single' ? 'Opening Unlock PDF...' : 'Unlock this PDF'}</span>
-            </button>
-          )}
+          {isRecoveryCode(job.errorCode) && !mergeFirst && files.length === 1 && (() => {
+            const recoveryCode = job.errorCode
+            const isRepair = recoveryCode === 'CORRUPT_PDF'
+            const RecoveryIcon = isRepair ? Wrench : Unlock
+            const busyLabel = isRepair ? 'Opening Repair PDF...' : 'Opening Unlock PDF...'
+            const idleLabel = isRepair ? 'Repair PDF' : 'Unlock this PDF'
+            return (
+              <button
+                type="button"
+                disabled={recovery.busyKey !== null}
+                onClick={() => void recovery.handoff(recoveryCode, files[0], 'single')}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+              >
+                <RecoveryIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{recovery.busyKey === 'single' ? busyLabel : idleLabel}</span>
+              </button>
+            )
+          })()}
         </div>
       )}
-      {job.isError && unlockError && (
-        <AlertBanner onDismiss={clearUnlockError}>{unlockError}</AlertBanner>
+      {job.isError && recovery.error && (
+        <AlertBanner onDismiss={() => recovery.clearError()}>{recovery.error}</AlertBanner>
       )}
     </div>
   )
@@ -2748,6 +3717,9 @@ export default function WorkflowsPage() {
           <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-accent/40 bg-accent-subtle px-3 py-2.5 text-xs">
             <span className="min-w-0 flex-1">
               Shared workflow <strong>{shared.name}</strong> loaded. Passwords are not included.
+              {hasImageWatermarkStep(shared.steps)
+                ? ' Re-attach watermark images before running.'
+                : ''}
             </span>
             <button
               type="button"
@@ -2774,7 +3746,7 @@ export default function WorkflowsPage() {
         <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">
           {/* The shell's scrollport is the only one: the recipe list used to nest its own
               sticky max-height region, which scrolled independently of the workspace. */}
-          <aside className="order-2 flex min-w-0 flex-col gap-3 lg:order-1">
+          <aside className="order-1 flex min-w-0 flex-col gap-3">
             {recipesPanel}
             {builderPanel}
             <p className="text-center text-[10px] leading-relaxed text-muted">
@@ -2783,7 +3755,7 @@ export default function WorkflowsPage() {
             </p>
           </aside>
 
-          <section ref={sectionRef} className="order-1 min-w-0 lg:order-2">
+          <section ref={sectionRef} className="order-2 min-w-0">
             {inputPanel}
           </section>
         </div>
@@ -2794,7 +3766,7 @@ export default function WorkflowsPage() {
           isOpen={previewOpen}
           onClose={() => setPreviewOpen(false)}
           pdfUrl={job.downloadUrl}
-          fileName={job.fileName ?? 'workflow.pdf'}
+          fileName={resolvedOutputFileName}
         />
       )}
 

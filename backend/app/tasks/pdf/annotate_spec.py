@@ -10,7 +10,10 @@ from __future__ import annotations
 import math
 
 from app.errors import InvalidRequest
-from app.tasks.watermark_spec import WATERMARK_POSITIONS as WATERMARK_POSITIONS
+from app.tasks.watermark_spec import (
+    WATERMARK_POSITIONS as WATERMARK_POSITIONS,
+    parse_hex_color,
+)
 
 WATERMARK_LAYERS = frozenset({"over", "below"})
 
@@ -38,6 +41,20 @@ PAGE_NUMBER_COLORS = {
 }
 
 
+def resolve_watermark_color(color: str) -> str:
+    """Resolve a preset watermark color name or #RGB/#RRGGBB hex string to #RRGGBB."""
+    cleaned = (color or "").strip()
+    preset = WATERMARK_COLORS.get(cleaned.lower())
+    if preset is not None:
+        return preset
+    parsed = parse_hex_color(cleaned)
+    if parsed is not None:
+        return parsed
+    raise InvalidRequest(
+        "Invalid color. Choose red, green, blue, gray, black, or a #RGB/#RRGGBB hex color."
+    )
+
+
 def validate_watermark_text_options(
     *,
     color: str = "gray",
@@ -45,9 +62,17 @@ def validate_watermark_text_options(
     layer: str = "over",
 ) -> tuple[str, str, str]:
     """Validate watermark text color, position, and layer; return normalized tuple."""
-    color_key = (color or "").strip().lower()
-    if color_key not in WATERMARK_COLORS:
-        raise InvalidRequest("Invalid color. Choose red, green, blue, gray or black.")
+    cleaned_color = (color or "").strip()
+    color_lower = cleaned_color.lower()
+    if color_lower in WATERMARK_COLORS:
+        color_key = color_lower
+    else:
+        parsed_hex = parse_hex_color(cleaned_color)
+        if parsed_hex is None:
+            raise InvalidRequest(
+                "Invalid color. Choose red, green, blue, gray, black, or a #RGB/#RRGGBB hex color."
+            )
+        color_key = parsed_hex
     position_key = (position or "").strip()
     if position_key not in WATERMARK_POSITIONS:
         raise InvalidRequest("Invalid watermark position.")

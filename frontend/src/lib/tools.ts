@@ -6,6 +6,7 @@ import {
   FileCode2,
   FileImage,
   FileOutput,
+  FilePenLine,
   FilePlus2,
   FileSpreadsheet,
   FileText,
@@ -48,6 +49,11 @@ export const SUITE_LABELS: Record<ToolSuite, string> = {
   pdf: 'PDF',
   image: 'Image',
   office: 'Office',
+}
+
+/** Display badge label for a tool in search results (distinguishes Custom Workflows from standalone PDF tools). */
+export function getToolSearchBadgeLabel(tool: Tool): string {
+  return tool.href === WORKFLOWS_CHAIN_TOOL.href ? 'Workflow' : SUITE_LABELS[tool.suite]
 }
 
 export const TONE_SECTIONS: readonly { tone: ToolTone; label: string }[] = [
@@ -137,6 +143,7 @@ const WORKFLOWS_CHAIN_TOOL: Tool = {
   accepts: ['pdf'],
   chainPriority: 17,
   acceptsPdf: true,
+  supportsMultiFile: true,
 }
 
 export const PDF_TOOLS: Tool[] = [
@@ -495,6 +502,34 @@ export const PDF_TOOLS: Tool[] = [
     chainPriority: 5,
     acceptsPdf: true,
   },
+  {
+    name: 'Edit PDF',
+    description: 'Annotate pages with highlights, shapes, sticky notes, ink, and fill interactive PDF forms.',
+    href: '/edit',
+    suite: 'pdf',
+    tone: 'organize',
+    keywords: [
+      'edit',
+      'annotate',
+      'highlight',
+      'sticky note',
+      'comment',
+      'shape',
+      'arrow',
+      'draw',
+      'freehand',
+      'ink',
+      'text box',
+      'form',
+      'acroform',
+      'fill',
+      'markup',
+    ],
+    icon: FilePenLine,
+    accepts: ['pdf'],
+    chainPriority: 11,
+    acceptsPdf: true,
+  },
 ]
 
 export const IMAGE_TOOLS: Tool[] = [
@@ -551,11 +586,25 @@ export const IMAGE_TOOLS: Tool[] = [
   },
   {
     name: 'Rotate Image',
-    description: 'Rotate images by 90, 180, or 270 degrees.',
+    description: 'Rotate, flip, or straighten images by any angle.',
     href: '/rotate-image',
     suite: 'image',
     tone: 'organize',
-    keywords: ['turn', 'flip', 'orientation', '90', '180', '270', 'photo', 'heic', 'heif', 'avif'],
+    keywords: [
+      'turn',
+      'flip',
+      'mirror',
+      'straighten',
+      'angle',
+      'orientation',
+      '90',
+      '180',
+      '270',
+      'photo',
+      'heic',
+      'heif',
+      'avif',
+    ],
     icon: RotateCw,
     accepts: ['image'],
     acceptedMimeTypes: STANDARD_IMAGE_MIMES,
@@ -716,6 +765,13 @@ export function buildRepairHandoffHref(returnToRoute: string): string {
   const tool = resolveReturnTool(returnToRoute, '/repair')
   if (!tool) return '/repair'
   return `/repair?returnTo=${encodeURIComponent(tool.href)}`
+}
+
+/** Build the `/ocr` handoff URL, attaching `returnTo` only for valid internal tool routes. */
+export function buildOcrHandoffHref(returnToRoute: string): string {
+  const tool = resolveReturnTool(returnToRoute, '/ocr')
+  if (!tool) return '/ocr'
+  return `/ocr?returnTo=${encodeURIComponent(tool.href)}`
 }
 
 export interface ToolSection {
@@ -897,7 +953,8 @@ export function getBatchChainableTools({
 
   const current = route.replace(/\/+$/, '')
   const overAggregateCap = totalBytes !== undefined && totalBytes > MAX_TOTAL_UPLOAD_BYTES
-  const compatible = TOOLS.filter((tool) => {
+  const chainablePool = [...TOOLS, WORKFLOWS_CHAIN_TOOL]
+  const compatible = chainablePool.filter((tool) => {
     if (!tool.supportsMultiFile) return false
     if (tool.href === current) return false
     if (overAggregateCap && AGGREGATE_TOOL_HREFS.has(tool.href)) return false
@@ -962,6 +1019,13 @@ export const CHAIN_TARGETS: ChainTarget[] = [...PDF_TOOLS, WORKFLOWS_CHAIN_TOOL]
   }))
 
 export const TOOL_COUNT = TOOLS.length
+
+/** PDF export routes surfaced alongside the Office suite on `/tools?category=office`. */
+export const OFFICE_RELATED_PDF_EXPORT_HREFS = [
+  '/pdf-to-docx',
+  '/pdf-to-xlsx',
+  '/pdf-to-pptx',
+] as const
 
 function pickTools(catalog: Tool[], hrefs: readonly string[]): Tool[] {
   const byHref = new Map(catalog.map((tool) => [tool.href, tool]))

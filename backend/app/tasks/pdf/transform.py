@@ -29,7 +29,11 @@ from app.tasks.common import (
     resolve_paths,
 )
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
-from app.tasks.pdf.pages_spec import parse_organize_plan, parse_page_selection
+from app.tasks.pdf.pages_spec import (
+    parse_organize_plan,
+    parse_page_selection,
+    validate_crop_bounds as validate_crop_bounds,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -358,39 +362,6 @@ def organize_pdf_task(
 
 
 _MIN_CROP_DIMENSION_PT = 18.0
-
-
-def validate_crop_bounds(
-    x0: float,
-    y0: float,
-    x1: float,
-    y1: float,
-) -> tuple[float, float, float, float]:
-    """Validate normalized visual crop bounds in ``[0, 1]`` with positive area."""
-    coords = (x0, y0, x1, y1)
-    for value in coords:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise InvalidRequest("Crop coordinates must be finite numbers between 0 and 1.")
-        if not math.isfinite(float(value)):
-            raise InvalidRequest("Crop coordinates must be finite numbers between 0 and 1.")
-
-    fx0, fy0, fx1, fy1 = float(x0), float(y0), float(x1), float(y1)
-    if (
-        fx0 < 0.0
-        or fx0 > 1.0
-        or fy0 < 0.0
-        or fy0 > 1.0
-        or fx1 < 0.0
-        or fx1 > 1.0
-        or fy1 < 0.0
-        or fy1 > 1.0
-    ):
-        raise InvalidRequest("Crop coordinates must be between 0 and 1.")
-    if fx0 >= fx1 or fy0 >= fy1:
-        raise InvalidRequest(
-            "Invalid crop area: right must be greater than left and bottom must be greater than top."
-        )
-    return fx0, fy0, fx1, fy1
 
 
 def _normalized_box_tuple(box) -> tuple[float, float, float, float]:

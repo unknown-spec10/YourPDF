@@ -571,7 +571,6 @@ const RedactionBoxOverlayItem = memo(function RedactionBoxOverlayItem({
 export default function RedactPage() {
   const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
-  const [isEncrypted, setIsEncrypted] = useState(false)
   const [mode, setMode] = useState<PdfViewerMode>('draw')
   const [zoom, setZoom] = useState(1)
   const [boxes, dispatch] = useReducer(reducer, INITIAL)
@@ -938,9 +937,26 @@ export default function RedactPage() {
     }
   }
 
+  const handleFileAccepted = useCallback((next: File) => {
+    setFile(next)
+    setZoom(1)
+    setPageCount(1)
+    setMatches([])
+    setScannedPages([])
+    setTruncated(false)
+    setTimedOut(false)
+    setDetectError(null)
+    setHasDetected(false)
+    setMobileSettingsOpen(false)
+    focusSelectedBoxOnOpenRef.current = false
+    pendingJumpPageRef.current = null
+    boxCountRef.current = 0
+    dispatch({ type: 'reset' })
+  }, [])
+
   const handleReset = () => {
     setFile(null)
-    setIsEncrypted(false)
+    setZoom(1)
     setPageCount(1)
     setMatches([])
     setScannedPages([])
@@ -1028,33 +1044,16 @@ export default function RedactPage() {
         subtitle="Permanently remove text, images, links, form fields, and hidden metadata."
         accept={{ 'application/pdf': ['.pdf'] }}
         file={file}
-        onFileAccepted={(next) => {
-          setFile(next)
-          setIsEncrypted(false)
-          setPageCount(1)
-          setMatches([])
-          setScannedPages([])
-          setTruncated(false)
-          setTimedOut(false)
-          setDetectError(null)
-          setHasDetected(false)
-          setMobileSettingsOpen(false)
-          focusSelectedBoxOnOpenRef.current = false
-          pendingJumpPageRef.current = null
-          boxCountRef.current = 0
-          dispatch({ type: 'reset' })
-        }}
+        onFileAccepted={handleFileAccepted}
         onReset={handleReset}
         onRetry={job.reset}
         hasUnsavedChanges={boxes.present.length > 0}
         replaceAccept="application/pdf,.pdf"
         fileMeta={
           file
-            ? isEncrypted
-              ? 'Password-protected'
-              : `${boxes.present.length} box${boxes.present.length === 1 ? '' : 'es'}${
-                  scannedPages.length ? ` · ${scannedPages.length} scanned` : ''
-                }`
+            ? `${boxes.present.length} box${boxes.present.length === 1 ? '' : 'es'}${
+                scannedPages.length ? ` · ${scannedPages.length} scanned` : ''
+              }`
             : undefined
         }
         job={job}
@@ -1069,12 +1068,8 @@ export default function RedactPage() {
         dropzoneHint="Up to 300 pages. Detected sensitive information is review-only until you apply the redactions."
         onSubmit={() => void handleApply()}
         submitLabel="Apply Redaction"
-        submitDisabled={!boxes.present.length || isEncrypted || job.isSubmitting}
-        submitHint={
-          isEncrypted
-            ? 'Unlock this PDF first before redacting.'
-            : `${boxes.present.length}/500 boxes · irreversible`
-        }
+        submitDisabled={!boxes.present.length || job.isSubmitting}
+        submitHint={`${boxes.present.length}/500 boxes · irreversible`}
         mobileSettingsLabel="Redaction tools"
         mobileSettingsOpen={mobileSettingsOpen}
         onMobileSettingsOpenChange={setMobileSettingsOpen}
@@ -1593,12 +1588,12 @@ export default function RedactPage() {
                 onDrawBox={handleDrawBox}
                 onTextSelection={handleTextSelection}
                 onDocumentLoaded={handleDocumentLoaded}
-                onEncryptedChange={setIsEncrypted}
-                returnRoute="/redact"
-                onResetFile={handleReset}
-                encryptedMessage="This PDF is password-protected. Unlock it first before redacting its pages."
                 registerCommitTextSelection={handleRegisterCommitTextSelection}
                 registerScrollToPage={handleRegisterScrollToPage}
+                onFileUnlocked={handleFileAccepted}
+                onChooseAnotherFile={handleReset}
+                unlockRoute="/redact"
+                unlockActionVerb="redacting"
               />
               <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
                 {liveStatus}

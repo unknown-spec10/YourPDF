@@ -26,7 +26,7 @@ import DropZone from '@/components/DropZone'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
 import ProgressBar from '@/components/ProgressBar'
-import EncryptedPdfBanner from '@/components/pdf/EncryptedPdfBanner'
+import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import AlertBanner from '@/components/tool/AlertBanner'
@@ -134,6 +134,40 @@ function rectStyle(rect: number[]) {
     width: `${(rect[2] - rect[0]) * 100}%`,
     height: `${(rect[3] - rect[1]) * 100}%`,
   }
+}
+
+interface ComparePageOverlayData {
+  kind: ChangeKind
+  rects: number[][]
+  activeRectIndex: number | null
+}
+
+function renderComparePageOverlay(
+  _pageIndex: number,
+  _width: number,
+  _height: number,
+  data: unknown,
+) {
+  const overlay = data as ComparePageOverlayData | undefined
+  if (!overlay || overlay.rects.length === 0) return null
+  const baseClass =
+    overlay.kind === 'removed' ? 'diff-overlay-removed' : 'diff-overlay-added'
+  return (
+    <>
+      {overlay.rects.map((rect, index) => {
+        const isActive = overlay.activeRectIndex === index
+        return (
+          <div
+            key={index}
+            aria-hidden="true"
+            data-active-diff={isActive ? 'true' : undefined}
+            className={`${baseClass} absolute ${isActive ? 'diff-overlay-active' : ''}`}
+            style={rectStyle(rect)}
+          />
+        )
+      })}
+    </>
+  )
 }
 
 function pairStatusLabel(status: PairStatus): string {
@@ -553,7 +587,6 @@ export default function ComparePage() {
 
   const documentA = usePdfDocument(fileA)
   const documentB = usePdfDocument(fileB)
-  const hasEncryptedFile = documentA.isEncrypted || documentB.isEncrypted
 
   const pairs = result?.pairs ?? EMPTY_PAIRS
   const active = pairs[activePair] ?? null
@@ -561,7 +594,9 @@ export default function ComparePage() {
   const activePageB = active?.page_b ?? null
   const totalSize = (fileA?.size ?? 0) + (fileB?.size ?? 0)
   const overBudget = totalSize > MAX_TOTAL_UPLOAD_BYTES
-  const canCompare = Boolean(fileA && fileB && !overBudget && !loading && !hasEncryptedFile)
+  const canCompare = Boolean(
+    fileA && fileB && !overBudget && !loading && !documentA.isEncrypted && !documentB.isEncrypted,
+  )
 
   const allChanges = useMemo<IndexedChange[]>(() => {
     const items: IndexedChange[] = []
@@ -581,67 +616,53 @@ export default function ComparePage() {
     return items
   }, [pairs])
 
-  const diffsA = useMemo(() => {
-    const map = new Map<number, number[][]>()
+  const baseOverlaysA = useMemo(() => {
+    const map = new Map<number, ComparePageOverlayData>()
     for (const pair of pairs) {
-      if (pair.page_a != null) map.set(pair.page_a, pair.diffs_a)
+      if (pair.page_a != null && pair.diffs_a.length > 0) {
+        map.set(pair.page_a, {
+          kind: 'removed',
+          rects: pair.diffs_a,
+          activeRectIndex: null,
+        })
+      }
     }
     return map
   }, [pairs])
 
-  const diffsB = useMemo(() => {
-    const map = new Map<number, number[][]>()
+  const baseOverlaysB = useMemo(() => {
+    const map = new Map<number, ComparePageOverlayData>()
     for (const pair of pairs) {
-      if (pair.page_b != null) map.set(pair.page_b, pair.diffs_b)
+      if (pair.page_b != null && pair.diffs_b.length > 0) {
+        map.set(pair.page_b, {
+          kind: 'added',
+          rects: pair.diffs_b,
+          activeRectIndex: null,
+        })
+      }
     }
     return map
   }, [pairs])
 
-  const renderOverlayA = useCallback(
-    (pageIndex: number) => (
-      <>
-        {(diffsA.get(pageIndex) ?? []).map((rect, index) => {
-          const isActive =
-            activeChange?.kind === 'removed' &&
-            activeChange.page_a === pageIndex &&
-            activeChange.rect_index === index
-          return (
-            <div
-              key={index}
-              aria-hidden="true"
-              data-active-diff={isActive ? 'true' : undefined}
-              className={`diff-overlay-removed absolute ${isActive ? 'diff-overlay-active' : ''}`}
-              style={rectStyle(rect)}
-            />
-          )
-        })}
-      </>
-    ),
-    [diffsA, activeChange],
-  )
+  const activeOverlayA = useMemo(() => {
+    if (activeChange?.kind !== 'removed' || activeChange.page_a == null) return null
+    const base = baseOverlaysA.get(activeChange.page_a)
+    if (!base) return null
+    return {
+      pageIndex: activeChange.page_a,
+      data: { ...base, activeRectIndex: activeChange.rect_index },
+    }
+  }, [activeChange, baseOverlaysA])
 
-  const renderOverlayB = useCallback(
-    (pageIndex: number) => (
-      <>
-        {(diffsB.get(pageIndex) ?? []).map((rect, index) => {
-          const isActive =
-            activeChange?.kind === 'added' &&
-            activeChange.page_b === pageIndex &&
-            activeChange.rect_index === index
-          return (
-            <div
-              key={index}
-              aria-hidden="true"
-              data-active-diff={isActive ? 'true' : undefined}
-              className={`diff-overlay-added absolute ${isActive ? 'diff-overlay-active' : ''}`}
-              style={rectStyle(rect)}
-            />
-          )
-        })}
-      </>
-    ),
-    [diffsB, activeChange],
-  )
+  const activeOverlayB = useMemo(() => {
+    if (activeChange?.kind !== 'added' || activeChange.page_b == null) return null
+    const base = baseOverlaysB.get(activeChange.page_b)
+    if (!base) return null
+    return {
+      pageIndex: activeChange.page_b,
+      data: { ...base, activeRectIndex: activeChange.rect_index },
+    }
+  }, [activeChange, baseOverlaysB])
 
   const resetComparison = useCallback(() => {
     sessionIdRef.current += 1
@@ -1179,64 +1200,59 @@ export default function ComparePage() {
             </AlertBanner>
           )}
 
-          {(documentA.isEncrypted || documentB.isEncrypted) && (
+          {error && <AlertBanner tone="danger">{error}</AlertBanner>}
+
+          {((fileA && documentA.isEncrypted) || (fileB && documentB.isEncrypted)) && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {documentA.isEncrypted && fileA && (
-                <div className="rounded-xl border border-card-border bg-surface px-4 shadow-sm">
-                  <EncryptedPdfBanner
-                    compact
-                    file={fileA}
-                    returnRoute="/compare"
-                    onReset={() => {
-                      setFileA(null)
-                      resetComparison()
-                    }}
-                    resetLabel="Remove Original PDF"
-                    message={`Original PDF (${fileA.name}) is password-protected. Unlock it first before comparing.`}
-                  />
-                </div>
+              {fileA && documentA.isEncrypted && (
+                <InlinePdfUnlockCard
+                  file={fileA}
+                  route="/compare"
+                  actionVerb="comparing"
+                  fileLabel={`Original PDF · ${fileA.name}`}
+                  chooseAnotherLabel="Remove file"
+                  compact
+                  onUnlocked={chooseFileA}
+                  onChooseAnotherFile={() => {
+                    setFileA(null)
+                    resetComparison()
+                  }}
+                  className={fileB && documentB.isEncrypted ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'}
+                />
               )}
-              {documentB.isEncrypted && fileB && (
-                <div className="rounded-xl border border-card-border bg-surface px-4 shadow-sm">
-                  <EncryptedPdfBanner
-                    compact
-                    file={fileB}
-                    returnRoute="/compare"
-                    onReset={() => {
-                      setFileB(null)
-                      resetComparison()
-                    }}
-                    resetLabel="Remove Modified PDF"
-                    message={`Modified PDF (${fileB.name}) is password-protected. Unlock it first before comparing.`}
-                  />
-                </div>
+              {fileB && documentB.isEncrypted && (
+                <InlinePdfUnlockCard
+                  file={fileB}
+                  route="/compare"
+                  actionVerb="comparing"
+                  fileLabel={`Modified PDF · ${fileB.name}`}
+                  chooseAnotherLabel="Remove file"
+                  compact
+                  onUnlocked={chooseFileB}
+                  onChooseAnotherFile={() => {
+                    setFileB(null)
+                    resetComparison()
+                  }}
+                  className={fileA && documentA.isEncrypted ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'}
+                />
               )}
             </div>
           )}
-
-          {error && <AlertBanner tone="danger">{error}</AlertBanner>}
 
           {loading ? (
             <div className="rounded-xl border border-card-border bg-surface px-4 shadow-sm">
               <ProgressBar message="Comparing PDFs…" onCancel={handleCancelCompare} />
             </div>
           ) : (
-            <div className="flex flex-col gap-1.5">
-              <button
-                type="button"
-                onClick={handleCompare}
-                disabled={!canCompare}
-                className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <GitCompareArrows className="h-4 w-4" />
-                Compare PDFs
-              </button>
-              {hasEncryptedFile && (
-                <p className="text-center text-xs text-muted">
-                  Unlock password-protected PDFs before comparing.
-                </p>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={handleCompare}
+              disabled={!canCompare}
+              className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <GitCompareArrows className="h-4 w-4" />
+              Compare PDFs
+            </button>
           )}
           <p className="text-center text-[11px] text-muted">
             Text Diff compares words and page order. Visual Diff highlights visual changes on
@@ -1602,26 +1618,13 @@ export default function ComparePage() {
                                       pageIndex={pair.page_a}
                                       scale={zoom}
                                       mode="idle"
-                                      renderOverlay={renderOverlayA}
+                                      overlayData={
+                                        activeOverlayA?.pageIndex === pair.page_a
+                                          ? activeOverlayA.data
+                                          : baseOverlaysA.get(pair.page_a)
+                                      }
+                                      renderPageOverlay={renderComparePageOverlay}
                                     />
-                                  ) : documentA.isEncrypted && fileA ? (
-                                    <div className="mb-4 rounded-md border border-card-border bg-surface px-4">
-                                      <EncryptedPdfBanner
-                                        compact
-                                        file={fileA}
-                                        returnRoute="/compare"
-                                        onReset={() => {
-                                          setFileA(null)
-                                          resetComparison()
-                                        }}
-                                        resetLabel="Remove Original PDF"
-                                        message="Original PDF is password-protected. Unlock it first before comparing."
-                                      />
-                                    </div>
-                                  ) : documentA.error ? (
-                                    <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-danger/40 bg-danger-subtle px-4 py-8 text-center text-xs text-danger">
-                                      Original PDF: {documentA.error}
-                                    </div>
                                   ) : (
                                     <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
                                       Loading original PDF…
@@ -1646,26 +1649,13 @@ export default function ComparePage() {
                                       pageIndex={pair.page_b}
                                       scale={zoom}
                                       mode="idle"
-                                      renderOverlay={renderOverlayB}
+                                      overlayData={
+                                        activeOverlayB?.pageIndex === pair.page_b
+                                          ? activeOverlayB.data
+                                          : baseOverlaysB.get(pair.page_b)
+                                      }
+                                      renderPageOverlay={renderComparePageOverlay}
                                     />
-                                  ) : documentB.isEncrypted && fileB ? (
-                                    <div className="mb-4 rounded-md border border-card-border bg-surface px-4">
-                                      <EncryptedPdfBanner
-                                        compact
-                                        file={fileB}
-                                        returnRoute="/compare"
-                                        onReset={() => {
-                                          setFileB(null)
-                                          resetComparison()
-                                        }}
-                                        resetLabel="Remove Modified PDF"
-                                        message="Modified PDF is password-protected. Unlock it first before comparing."
-                                      />
-                                    </div>
-                                  ) : documentB.error ? (
-                                    <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-danger/40 bg-danger-subtle px-4 py-8 text-center text-xs text-danger">
-                                      Modified PDF: {documentB.error}
-                                    </div>
                                   ) : (
                                     <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
                                       Loading modified PDF…
@@ -1686,10 +1676,14 @@ export default function ComparePage() {
                 </div>
               </ScrollableRegion>
               {documentA.error && (
-                <p className="mt-2 shrink-0 text-xs text-danger">Original PDF: {documentA.error}</p>
+                <p className="mt-2 shrink-0 text-xs text-danger">
+                  Original PDF: {documentA.error}
+                </p>
               )}
               {documentB.error && (
-                <p className="mt-2 shrink-0 text-xs text-danger">Modified PDF: {documentB.error}</p>
+                <p className="mt-2 shrink-0 text-xs text-danger">
+                  Modified PDF: {documentB.error}
+                </p>
               )}
             </div>
           ) : mode === 'visual' ? (

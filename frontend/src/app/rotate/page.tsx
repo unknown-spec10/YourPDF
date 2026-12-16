@@ -257,17 +257,37 @@ export default function RotatePage() {
     return map
   }, [pageCount, pageBaseRotations, pageCustomRotations])
 
+  const { portraitCount, landscapeCount } = useMemo(() => {
+    if (orientationScanState !== 'ready' || pageCount <= 0) {
+      return { portraitCount: 0, landscapeCount: 0 }
+    }
+    let portrait = 0
+    let landscape = 0
+    for (let p = 1; p <= pageCount; p++) {
+      if ((orientations[p] ?? 'portrait') === 'landscape') {
+        landscape += 1
+      } else {
+        portrait += 1
+      }
+    }
+    return { portraitCount: portrait, landscapeCount: landscape }
+  }, [orientationScanState, pageCount, orientations])
+
   const rotatedCount = Object.keys(nonZeroPageRotations).length
   const isSingleFile = Boolean(file)
-  const presetDisabled = isSingleFile && (pageCount === 0 || !orientationsReady)
+  const presetDisabled =
+    isSingleFile && (pageCount === 0 || !orientationsReady || targetPages.length === 0)
   // Batch mode mirrors single-file: presets add to a base angle, the custom
   // slider is a fine-tune offset on top. Effective 0/360 is a no-op submission.
   const effectiveBatchRotation = normalizeAngle(batchRotation + batchCustomAngle)
   const invalidBatchRotation = effectiveBatchRotation === 0
   const submitDisabled = isSingleFile ? rotatedCount === 0 : invalidBatchRotation
+  // An empty custom-angle input is equivalent to 0, not an edit of its own.
+  const customAngleDirty = (customAngle === '' ? 0 : customAngle) !== 0
   const canReset = isSingleFile
-    ? rotatedCount > 0 || customAngle !== 0
+    ? rotatedCount > 0 || customAngleDirty
     : effectiveBatchRotation !== 90 || batchCustomAngle !== 0
+  const hasUnsavedChanges = isSingleFile && !job.isDone && (rotatedCount > 0 || customAngleDirty)
 
   const totalWindows = Math.max(1, Math.ceil(pageCount / PREVIEW_TILE_LIMIT))
   const safeWindow = Math.min(windowIndex, totalWindows - 1)
@@ -304,14 +324,13 @@ export default function RotatePage() {
   }
 
   const applyCustomAngleValue = (nextValue: number | '') => {
-    if (isSingleFile && !orientationsReady) return
+    if (isSingleFile && (!orientationsReady || targetPages.length === 0)) return
     setCustomAngle(nextValue)
     const numeric = nextValue === '' ? 0 : nextValue
     if (!isSingleFile) {
       setBatchCustomAngle(numeric)
       return
     }
-    if (targetPages.length === 0) return
     setPageCustomRotations((prev) => {
       const next = { ...prev }
       for (const p of targetPages) {
@@ -419,6 +438,7 @@ export default function RotatePage() {
         onReset={handleReset}
         onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
+        hasUnsavedChanges={hasUnsavedChanges}
         fileMeta={fileMeta}
         job={job}
         onSubmit={handleSubmit}
@@ -470,9 +490,27 @@ export default function RotatePage() {
                   >
                     {(
                       [
-                        { id: 'all', label: 'All' },
-                        { id: 'portrait', label: 'Portrait' },
-                        { id: 'landscape', label: 'Landscape' },
+                        {
+                          id: 'all',
+                          label:
+                            orientationScanState === 'ready' && pageCount > 0
+                              ? `All (${pageCount})`
+                              : 'All',
+                        },
+                        {
+                          id: 'portrait',
+                          label:
+                            orientationScanState === 'ready' && pageCount > 0
+                              ? `Portrait (${portraitCount})`
+                              : 'Portrait',
+                        },
+                        {
+                          id: 'landscape',
+                          label:
+                            orientationScanState === 'ready' && pageCount > 0
+                              ? `Landscape (${landscapeCount})`
+                              : 'Landscape',
+                        },
                       ] as const
                     ).map((option) => {
                       const active = applyTarget === option.id
@@ -482,7 +520,7 @@ export default function RotatePage() {
                           type="button"
                           aria-pressed={active}
                           onClick={() => setApplyTarget(option.id)}
-                          className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                          className={`py-1.5 px-1 text-xs font-medium tabular-nums rounded-md transition-colors cursor-pointer ${
                             active
                               ? 'bg-surface-2 text-foreground shadow-sm'
                               : 'text-muted hover:text-foreground'
@@ -496,6 +534,20 @@ export default function RotatePage() {
                   {needsOrientations && orientationScanState === 'scanning' && (
                     <p className="mt-2 text-xs text-muted">Detecting page orientations…</p>
                   )}
+                  {needsOrientations &&
+                    orientationScanState === 'ready' &&
+                    targetPages.length === 0 && (
+                      <AlertBanner tone="warning" className="mt-2">
+                        No {applyTarget} pages in this document.{' '}
+                        <button
+                          type="button"
+                          onClick={() => setApplyTarget('all')}
+                          className="font-semibold underline underline-offset-2 hover:text-accent-hover cursor-pointer"
+                        >
+                          Switch to All
+                        </button>
+                      </AlertBanner>
+                    )}
                   {needsOrientations && orientationScanState === 'failed' && (
                     <AlertBanner tone="warning" className="mt-2">
                       Couldn’t detect page orientations for this document, so Portrait/Landscape
@@ -586,7 +638,7 @@ export default function RotatePage() {
                         applyCustomAngleValue(Math.max(-45, Math.min(45, parsed)))
                       }}
                       aria-label="Custom rotation angle in degrees (clockwise)"
-                      className="w-16 px-2 py-1 text-right text-xs font-mono tabular-nums rounded-md border border-input-border bg-background text-foreground focus:outline-none focus:border-accent"
+                      className="w-16 px-2 py-1 text-right text-xs font-mono tabular-nums rounded-md border border-input-border bg-background text-foreground focus:outline-none focus:border-accent disabled:opacity-40 disabled:cursor-not-allowed"
                     />
                     <span className="text-xs text-muted shrink-0">° clockwise</span>
                   </div>
@@ -601,7 +653,7 @@ export default function RotatePage() {
                   disabled={presetDisabled}
                   onChange={(event) => applyCustomAngleValue(Number(event.target.value))}
                   aria-label="Custom rotation angle slider"
-                  className="w-full min-w-0 accent-[var(--accent)] cursor-pointer"
+                  className="w-full min-w-0 accent-[var(--accent)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 />
                 <p className="text-[11px] leading-relaxed text-muted mt-2">
                   Fine-tune angle (-45° to 45°) to straighten crooked scans.

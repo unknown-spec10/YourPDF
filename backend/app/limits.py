@@ -203,6 +203,16 @@ class SourceBudgetExceeded(LimitExceeded):
     """Too many source pages for a text-only job (Markdown, diff, redact)."""
 
     http_status = 400
+    code: str | None = "SOURCE_BUDGET_EXCEEDED"
+
+    def __init__(
+        self,
+        detail: str = "",
+        status_code: int | None = None,
+        *,
+        code: str | None = "SOURCE_BUDGET_EXCEEDED",
+    ) -> None:
+        super().__init__(detail, status_code=status_code, code=code)
 
 
 def file_size_mb() -> int:
@@ -244,19 +254,19 @@ def validate_total_size(files: list[Any], max_size_mb: int | None = None) -> Non
         )
 
 
-def validate_render_budget(page_count: int, unit: str = "pages") -> None:
+def validate_render_budget(page_count: int, unit: str = "pages", limit: int | None = None) -> None:
     """Cap how many pages/slides one job may rasterise.
 
     Rasterising turns a small upload into an unbounded download (100 pages at 150 DPI is
     roughly 100-150 MB), and the archive is built in memory before it streams. The cap keeps
     one job from exhausting an instance or a browser tab.
     """
-    limit = settings.max_render_pages
-    if limit <= 0 or page_count <= limit:
+    cap = settings.max_render_pages if limit is None else limit
+    if cap <= 0 or page_count <= cap:
         return
 
     raise RenderBudgetExceeded(
-        f"This job would render {page_count} {unit}, but the limit is {limit} per job. "
+        f"This job would render {page_count} {unit}, but the limit is {cap} per job. "
         "Render a smaller page range, or split the document into parts."
     )
 

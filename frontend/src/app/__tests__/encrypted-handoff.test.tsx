@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   stashFile: vi.fn(),
   takeFiles: vi.fn(),
   clearHandoff: vi.fn(),
-  pathname: '/crop-pdf',
+  pathname: '/watermark',
   pdfDocState: {
     doc: null as unknown,
     pageCount: 0,
@@ -53,14 +53,10 @@ vi.mock('@/components/pdf/usePdfDocument', () => ({
     ),
 }))
 
-import CropPdfPage from '../crop-pdf/page'
-import SignPage from '../sign/page'
-import RedactPage from '../redact/page'
-import ComparePage from '../compare/page'
+import RotatePage from '../rotate/page'
 import WatermarkPage from '../watermark/page'
 import AddPageNumbersPage from '../add-page-numbers/page'
 import SplitPage from '../split/page'
-import OrganizePage from '../organize/page'
 import ProtectPage from '../protect/page'
 
 function makeLockedPdf(name = 'locked.pdf') {
@@ -87,22 +83,10 @@ describe('Encrypted PDF unlock handoff across interactive workspaces', () => {
 
   it.each([
     {
-      route: '/crop-pdf',
-      Component: CropPdfPage,
-      submitName: /Crop and save PDF/i,
-      returnCaption: /returns to Crop PDF once unlocked/i,
-    },
-    {
-      route: '/sign',
-      Component: SignPage,
-      submitName: /^Sign PDF$/i,
-      returnCaption: /returns to Sign PDF once unlocked/i,
-    },
-    {
-      route: '/redact',
-      Component: RedactPage,
-      submitName: /Apply Redaction/i,
-      returnCaption: /returns to True Redact once unlocked/i,
+      route: '/rotate',
+      Component: RotatePage,
+      submitName: /Rotate PDF/i,
+      returnCaption: /returns to Rotate PDF once unlocked/i,
     },
     {
       route: '/watermark',
@@ -147,52 +131,8 @@ describe('Encrypted PDF unlock handoff across interactive workspaces', () => {
       fireEvent.click(unlockBtn)
       await waitFor(() => {
         expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', locked)
-        expect(mocks.push).toHaveBeenCalledWith(
-          `/unlock?returnTo=${encodeURIComponent(route)}`,
-        )
+        expect(mocks.push).toHaveBeenCalledWith(`/unlock?returnTo=${encodeURIComponent(route)}`)
       })
     },
   )
-
-  it('shows per-slot unlock handoff cards and disables Compare on /compare', async () => {
-    mocks.pathname = '/compare'
-    const lockedA = makeLockedPdf('original-locked.pdf')
-    const lockedB = makeLockedPdf('modified-locked.pdf')
-
-    render(<ComparePage />)
-    const dropzones = screen.getAllByRole('button', { name: /drop/i })
-    fireEvent.drop(dropzones[0], { dataTransfer: { files: [lockedA], types: ['Files'] } })
-    fireEvent.drop(dropzones[1], { dataTransfer: { files: [lockedB], types: ['Files'] } })
-
-    const unlockButtons = await screen.findAllByRole('button', { name: /Unlock this PDF/i })
-    expect(unlockButtons).toHaveLength(2)
-    expect(screen.queryByText(/Loading original PDF/i)).not.toBeInTheDocument()
-    expect(screen.queryByText(/Loading modified PDF/i)).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Compare PDFs/i })).toBeDisabled()
-
-    fireEvent.click(unlockButtons[0])
-    await waitFor(() => {
-      expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', lockedA)
-      expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fcompare')
-    })
-  })
-
-  it('stashes an encrypted source with returnTo=/organize on /organize', async () => {
-    mocks.pathname = '/organize'
-    const locked = makeLockedPdf('locked-org.pdf')
-
-    render(<OrganizePage />)
-    dropSingleFile(locked)
-
-    const unlockBtn = await screen.findByRole('button', { name: /Unlock this PDF/i })
-    expect(
-      screen.getByText(/returns to Organize PDF once unlocked/i),
-    ).toBeInTheDocument()
-
-    fireEvent.click(unlockBtn)
-    await waitFor(() => {
-      expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', locked)
-      expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Forganize')
-    })
-  })
 })

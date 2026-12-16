@@ -1,6 +1,5 @@
 'use client'
 
-import AppLink from '@/components/AppLink'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
 import {
@@ -12,18 +11,16 @@ import {
   FilePlus2,
   LayoutGrid,
   ListFilter,
-  Lock,
   Plus,
   Redo2,
   RotateCcw,
   RotateCw,
   Trash2,
   Undo2,
-  Unlock,
   X,
 } from 'lucide-react'
 import FilePickerButton from '@/components/FilePickerButton'
-import EncryptedPdfBanner, { useUnlockHandoff } from '@/components/pdf/EncryptedPdfBanner'
+import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import PdfThumbnailCanvas from '@/components/pdf/PdfThumbnailCanvas'
 import { usePdfDocumentCache } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
@@ -270,6 +267,43 @@ export default function OrganizePage() {
     },
     [sourceFiles],
   )
+
+  const handleReplaceSourceFile = useCallback((sourceId: string, unlockedFile: File) => {
+    hydratedFileIdsRef.current.delete(sourceId)
+    setSources((previous) =>
+      previous.map((source) =>
+        source.id === sourceId
+          ? {
+              ...source,
+              file: unlockedFile,
+              label: shortFileLabel(unlockedFile.name),
+            }
+          : source,
+      ),
+    )
+  }, [])
+
+  const handleRemoveSource = useCallback((sourceId: string) => {
+    hydratedFileIdsRef.current.delete(sourceId)
+    setSources((previous) => previous.filter((source) => source.id !== sourceId))
+    setHistory((previous) => {
+      const stripRemoved = (items: OrganizerItem[]) =>
+        items.filter((item) => item.kind !== 'page' || item.fileId !== sourceId)
+      const present = stripRemoved(previous.present)
+      const presentChanged = present.length !== previous.present.length
+      const past = previous.past.map(stripRemoved)
+      const future = presentChanged ? [] : previous.future.map(stripRemoved)
+      const pastChanged = past.some(
+        (snapshot, index) => snapshot.length !== previous.past[index].length,
+      )
+      const futureChanged =
+        !presentChanged &&
+        future.some((snapshot, index) => snapshot.length !== previous.future[index].length)
+      if (!presentChanged && !pastChanged && !futureChanged) return previous
+      return { past, present, future }
+    })
+    setZoomTarget((current) => (current?.fileId === sourceId ? null : current))
+  }, [])
 
   const handleResetAll = useCallback(() => {
     setSources([])
@@ -758,7 +792,6 @@ export default function OrganizePage() {
     () => sources.filter((source) => docCache[source.id]?.isEncrypted),
     [sources, docCache],
   )
-  const unlockHandoff = useUnlockHandoff('/organize')
   const failedSources = useMemo(
     () =>
       sources.filter((source) => {
@@ -1146,58 +1179,26 @@ export default function OrganizePage() {
 
       {localBudgetNotice && <AlertBanner>{localBudgetNotice}</AlertBanner>}
 
-      {encryptedSources.length === 1 && (
-        <div className="rounded-2xl border border-card-border bg-surface px-4 shadow-sm">
-          <EncryptedPdfBanner
-            compact
-            file={encryptedSources[0].file}
-            returnRoute="/organize"
-            onReset={sources.length === 1 ? handleResetAll : undefined}
-            message={`${encryptedSources[0].file.name} is password-protected. Unlock it first before organizing its pages.`}
-          />
-        </div>
-      )}
-
-      {encryptedSources.length > 1 && (
-        <div className="flex flex-col gap-3 rounded-2xl border border-card-border bg-surface p-4 shadow-sm">
-          <AlertBanner tone="danger" icon={Lock}>
-            {encryptedSources.map((s) => s.file.name).join(', ')} are password-protected. Unlock
-            each file one at a time before organizing its pages.
-          </AlertBanner>
-          <div className="flex flex-wrap items-center gap-2">
-            {encryptedSources.map((source) => (
-              <button
-                key={source.id}
-                type="button"
-                disabled={unlockHandoff.busy}
-                onClick={() => void unlockHandoff.handoff(source.file, source.id)}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-accent px-3.5 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
-              >
-                <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>
-                  {unlockHandoff.busyKey === source.id
-                    ? 'Opening Unlock PDF…'
-                    : `Unlock ${source.file.name}`}
-                </span>
-              </button>
-            ))}
-          </div>
-          <p className="text-xs text-muted">
-            Your file opens in Unlock PDF and returns to Organize PDF once unlocked.
-          </p>
-          {unlockHandoff.error && (
-            <div className="flex flex-col items-start gap-1.5">
-              <AlertBanner tone="warning" className="w-full">
-                {unlockHandoff.error}
-              </AlertBanner>
-              <AppLink
-                href={unlockHandoff.unlockHref}
-                className="text-xs font-semibold text-accent-text underline underline-offset-2 hover:text-accent"
-              >
-                Open Unlock PDF
-              </AppLink>
-            </div>
-          )}
+      {encryptedSources.length > 0 && (
+        <div
+          className={`grid grid-cols-1 gap-3 ${
+            encryptedSources.length > 1 ? 'md:grid-cols-2' : ''
+          }`}
+        >
+          {encryptedSources.map((source) => (
+            <InlinePdfUnlockCard
+              key={source.id}
+              file={source.file}
+              route="/organize"
+              actionVerb="organizing"
+              fileLabel={source.file.name}
+              chooseAnotherLabel="Remove file"
+              compact
+              onUnlocked={(unlockedFile) => handleReplaceSourceFile(source.id, unlockedFile)}
+              onChooseAnotherFile={() => handleRemoveSource(source.id)}
+              className={encryptedSources.length === 1 ? 'mx-auto max-w-[440px]' : ''}
+            />
+          ))}
         </div>
       )}
 

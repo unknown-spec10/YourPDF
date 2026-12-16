@@ -314,6 +314,9 @@ export default function WatermarkPage() {
     layer,
   }
 
+  const hasUnsavedChanges =
+    Boolean(file) && !job.isDone && (watermark.isModified || layer !== 'over' || !isPagesAll)
+
   return (
     <>
       <ToolShell
@@ -336,6 +339,7 @@ export default function WatermarkPage() {
         }}
         onReset={handleReset}
         onRetry={reset}
+        hasUnsavedChanges={hasUnsavedChanges}
         fileMeta={
           isEncrypted
             ? 'Password-protected'

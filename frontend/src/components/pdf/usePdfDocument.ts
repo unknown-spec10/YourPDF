@@ -522,6 +522,7 @@ export interface CachedPdfDocument {
 }
 
 interface MultiFileCacheEntry {
+  file: File
   loadingTask: ReturnType<PdfjsModule['getDocument']> | null
   cancelled: boolean
   state: CachedPdfDocument
@@ -531,8 +532,8 @@ interface MultiFileCacheEntry {
  * Shared PDF.js document cache for multi-file and multi-page workspaces.
  *
  * Parses each uploaded `File` once and keeps its `PDFDocumentProxy` alive until that file
- * entry is removed or the caller unmounts, so rendering dozens of page thumbnails never
- * re-parses the PDF bytes.
+ * entry is removed, replaced with a new `File` instance (e.g. after inline unlock), or the
+ * caller unmounts, so rendering dozens of page thumbnails never re-parses the PDF bytes.
  */
 export function usePdfDocumentCache(
   entries: ReadonlyArray<{ id: string; file: File }>,
@@ -550,12 +551,16 @@ export function usePdfDocumentCache(
 
   useEffect(() => {
     const cache = cacheRef.current
-    const activeIds = new Set(entries.map((entry) => entry.id))
+    const activeFilesById = new Map<string, File>()
+    for (const entry of entries) {
+      activeFilesById.set(entry.id, entry.file)
+    }
     let changed = false
 
-    // Destroy documents for removed files.
+    // Destroy documents for removed or replaced files.
     for (const [id, entry] of Array.from(cache.entries())) {
-      if (!activeIds.has(id)) {
+      const nextFile = activeFilesById.get(id)
+      if (!nextFile || nextFile !== entry.file) {
         entry.cancelled = true
         void entry.loadingTask?.destroy()
         cache.delete(id)
@@ -563,10 +568,11 @@ export function usePdfDocumentCache(
       }
     }
 
-    // Parse newly added files once.
+    // Parse newly added or replaced files once.
     for (const { id, file } of entries) {
       if (cache.has(id)) continue
       const record: MultiFileCacheEntry = {
+        file,
         loadingTask: null,
         cancelled: false,
         state: {

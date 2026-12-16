@@ -233,4 +233,58 @@ describe('Protect PDF page', () => {
     expect(await screen.findByText('PDF Encrypted!')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Preview PDF/i })).toBeInTheDocument()
   })
+
+  it('toggles password visibility with title tooltips and resets visibility on file replacement and reset', async () => {
+    render(<ProtectPage />)
+    uploadFiles(['report.pdf'])
+
+    const openInput = await screen.findByLabelText('Choose open password')
+    const confirmInput = screen.getByLabelText('Confirm open password')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced permissions' }))
+    const ownerInput = screen.getByLabelText('Permissions password')
+    const confirmOwnerInput = screen.getByLabelText('Confirm permissions password')
+
+    const openToggle = screen.getByRole('button', { name: 'Show open password' })
+    const confirmToggle = screen.getByRole('button', { name: 'Show confirm open password' })
+    const ownerToggle = screen.getByRole('button', { name: 'Show permissions password' })
+    const confirmOwnerToggle = screen.getByRole('button', {
+      name: 'Show confirm permissions password',
+    })
+
+    expect(openToggle).toHaveAttribute('title', 'Show open password')
+    fireEvent.click(openToggle)
+    fireEvent.click(confirmToggle)
+    fireEvent.click(ownerToggle)
+    fireEvent.click(confirmOwnerToggle)
+
+    expect(openInput).toHaveAttribute('type', 'text')
+    expect(confirmInput).toHaveAttribute('type', 'text')
+    expect(ownerInput).toHaveAttribute('type', 'text')
+    expect(confirmOwnerInput).toHaveAttribute('type', 'text')
+    expect(openToggle).toHaveAttribute('title', 'Hide open password')
+
+    // Replacing the file keeps settings mounted; visibility must reset to hidden.
+    const replaceButton = screen.getByRole('button', { name: 'Replace' })
+    const replaceInput = replaceButton.nextElementSibling as HTMLInputElement
+    const replacement = new File(['%PDF-1.4'], 'next.pdf', { type: 'application/pdf' })
+    fireEvent.change(replaceInput, { target: { files: [replacement] } })
+
+    expect(screen.getByLabelText('Choose open password')).toHaveAttribute('type', 'password')
+    expect(screen.getByLabelText('Confirm open password')).toHaveAttribute('type', 'password')
+    expect(screen.getByLabelText('Permissions password')).toHaveAttribute('type', 'password')
+    expect(screen.getByLabelText('Confirm permissions password')).toHaveAttribute(
+      'type',
+      'password',
+    )
+
+    // Reveal again, then reset via Remove file and upload a new file.
+    fireEvent.click(screen.getByRole('button', { name: 'Show open password' }))
+    expect(screen.getByLabelText('Choose open password')).toHaveAttribute('type', 'text')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    uploadFiles(['fresh.pdf'])
+
+    expect(await screen.findByLabelText('Choose open password')).toHaveAttribute('type', 'password')
+  })
 })

@@ -14,6 +14,7 @@ from importlib import import_module
 _LAZY = {
     "add_page_numbers_task": "app.tasks.pdf",
     "apply_metadata_task": "app.tasks.pdf",
+    "apply_pdf_edits_task": "app.tasks.pdf",
     "apply_redaction_task": "app.tasks.pdf",
     "compare_text_task": "app.tasks.pdf",
     "compare_visual_task": "app.tasks.pdf",
@@ -32,6 +33,7 @@ _LAZY = {
     "flatten_pdf_task": "app.tasks.pdf",
     "html_to_pdf_task": "app.tasks.pdf",
     "images_to_pdf_task": "app.tasks.pdf",
+    "inspect_forms_task": "app.tasks.pdf",
     "inspect_metadata_task": "app.tasks.pdf",
     "markdown_to_pdf_task": "app.tasks.pdf",
     "merge_docx_task": "app.tasks.office_tasks",
@@ -72,6 +74,7 @@ _LAZY = {
 __all__ = [
     "add_page_numbers_task",
     "apply_metadata_task",
+    "apply_pdf_edits_task",
     "apply_redaction_task",
     "compare_text_task",
     "compare_visual_task",
@@ -90,6 +93,7 @@ __all__ = [
     "flatten_pdf_task",
     "html_to_pdf_task",
     "images_to_pdf_task",
+    "inspect_forms_task",
     "inspect_metadata_task",
     "markdown_to_pdf_task",
     "merge_docx_task",

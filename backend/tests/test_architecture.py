@@ -282,6 +282,11 @@ WORKER_BOUNDARIES = [
     ),
     (
         "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/edit/task.py",
+        [r"^\s*(from|import)\s+(pymupdf|fitz)\b", r"edit\.engine", r"edit import engine"],
+    ),
+    (
+        "backend/app/routers/pdf.py",
         "backend/app/tasks/pdf/metadata/task.py",
         [r"^\s*(from|import)\s+(pymupdf|fitz)\b", r"metadata\.engine", r"metadata import engine"],
     ),

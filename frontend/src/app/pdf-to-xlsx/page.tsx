@@ -90,7 +90,7 @@ export default function PdfToXlsxPage() {
 
   const fileUrl = useObjectUrl(file)
   const { pageCount, loading: hookCountingPages } = usePdfPageCount(fileUrl, file)
-  const countingPages = Boolean(file) && (!fileUrl || hookCountingPages)
+  const countingPages = Boolean(file) && (!fileUrl || hookCountingPages || pageCount === null)
   const pagesHintId = useId()
   const pagesErrorId = useId()
 

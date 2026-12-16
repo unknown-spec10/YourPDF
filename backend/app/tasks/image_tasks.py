@@ -32,7 +32,6 @@ from app.tasks.common import (
 )
 from app.tasks.image_decode import decode_bounded_rgba
 from app.tasks.watermark_spec import (
-    WATERMARK_FONTS,
     WATERMARK_MARGIN,
     parse_hex_rgb,
     resolve_watermark_coords,
@@ -1238,8 +1237,6 @@ _WATERMARK_FONT_CANDIDATES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] =
         ),
     ),
 }
-
-IMAGE_WATERMARK_FONTS = WATERMARK_FONTS
 
 
 def resolve_image_watermark_color(color: str) -> tuple[int, int, int]:

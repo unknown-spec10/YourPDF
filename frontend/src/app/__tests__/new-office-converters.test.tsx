@@ -163,4 +163,83 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
     expect(endpoint).toBe('/api/v1/pdf-to-pptx')
     expect(formData.get('mode')).toBe('images')
   })
+
+  it('restores the default mode when reset is triggered on /pdf-to-pptx', async () => {
+    mocks.pathname = '/pdf-to-pptx'
+    render(<PdfToPptxPage />)
+
+    const firstFile = new File(['%PDF-1.4'], 'deck-1.pdf', { type: 'application/pdf' })
+    dropFiles([firstFile])
+
+    const imagesBtn = await screen.findByRole('button', { name: /Slide images/i })
+    fireEvent.click(imagesBtn)
+    expect(imagesBtn).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+
+    const secondFile = new File(['%PDF-1.4'], 'deck-2.pdf', { type: 'application/pdf' })
+    dropFiles([secondFile])
+
+    const editableBtn = await screen.findByRole('button', { name: /Editable text boxes/i })
+    const imagesBtnAfterReset = screen.getByRole('button', { name: /Slide images/i })
+    expect(editableBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(imagesBtnAfterReset).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('sends the active mode key in batch FormData on /pdf-to-pptx and /pdf-to-xlsx', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/api/v1/pdf-to-pptx')) {
+        return fileResponse(
+          'converted_deck.pptx',
+          'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        ) as unknown as Response
+      }
+      return fileResponse(
+        'converted_report.xlsx',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      ) as unknown as Response
+    })
+
+    try {
+      mocks.pathname = '/pdf-to-pptx'
+      const { unmount } = render(<PdfToPptxPage />)
+
+      dropFiles([
+        new File(['%PDF-1.4'], 'deck-a.pdf', { type: 'application/pdf' }),
+        new File(['%PDF-1.4'], 'deck-b.pdf', { type: 'application/pdf' }),
+      ])
+
+      fireEvent.click(await screen.findByRole('button', { name: /Slide images/i }))
+      fireEvent.click(screen.getByRole('button', { name: /Process 2 files/i }))
+
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2))
+      for (const [url, init] of fetchSpy.mock.calls) {
+        expect(String(url)).toMatch(/\/api\/v1\/pdf-to-pptx$/)
+        expect((init?.body as FormData).get('mode')).toBe('images')
+      }
+
+      unmount()
+      fetchSpy.mockClear()
+
+      mocks.pathname = '/pdf-to-xlsx'
+      render(<PdfToXlsxPage />)
+
+      dropFiles([
+        new File(['%PDF-1.4'], 'report-a.pdf', { type: 'application/pdf' }),
+        new File(['%PDF-1.4'], 'report-b.pdf', { type: 'application/pdf' }),
+      ])
+
+      fireEvent.click(await screen.findByRole('button', { name: /Single combined sheet/i }))
+      fireEvent.click(screen.getByRole('button', { name: /Process 2 files/i }))
+
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2))
+      for (const [url, init] of fetchSpy.mock.calls) {
+        expect(String(url)).toMatch(/\/api\/v1\/pdf-to-xlsx$/)
+        expect((init?.body as FormData).get('sheet_mode')).toBe('single_sheet')
+      }
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
 })

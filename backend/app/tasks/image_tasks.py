@@ -1271,10 +1271,7 @@ def _load_watermark_font(
             return ImageFont.truetype(name, px_size)
         except OSError:
             continue
-    try:
-        return ImageFont.load_default(size=px_size)
-    except TypeError:
-        return ImageFont.load_default()
+    return ImageFont.load_default(size=px_size)
 
 
 def _composite_stamp(layer: Image.Image, stamp: Image.Image, cx: float, cy: float) -> None:

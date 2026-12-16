@@ -63,14 +63,6 @@ def extract_text_task(
         for i, page in enumerate(reader.pages):
             try:
                 text = page.extract_text(extraction_mode="layout")
-            except TypeError:
-                try:
-                    text = page.extract_text(layout_mode=True)
-                except Exception:
-                    logger.warning(
-                        f"Layout extraction failed for page {i + 1}; falling back to plain mode."
-                    )
-                    text = page.extract_text()
             except Exception:
                 logger.warning(
                     f"Layout extraction failed for page {i + 1}; falling back to plain mode."

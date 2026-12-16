@@ -142,6 +142,7 @@ const WORKFLOWS_CHAIN_TOOL: Tool = {
   accepts: ['pdf'],
   chainPriority: 17,
   acceptsPdf: true,
+  supportsMultiFile: true,
 }
 
 export const PDF_TOOLS: Tool[] = [
@@ -923,7 +924,8 @@ export function getBatchChainableTools({
 
   const current = route.replace(/\/+$/, '')
   const overAggregateCap = totalBytes !== undefined && totalBytes > MAX_TOTAL_UPLOAD_BYTES
-  const compatible = TOOLS.filter((tool) => {
+  const chainablePool = [...TOOLS, WORKFLOWS_CHAIN_TOOL]
+  const compatible = chainablePool.filter((tool) => {
     if (!tool.supportsMultiFile) return false
     if (tool.href === current) return false
     if (overAggregateCap && AGGREGATE_TOOL_HREFS.has(tool.href)) return false

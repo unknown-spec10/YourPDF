@@ -324,11 +324,23 @@ describe('tool catalog', () => {
     expect(pdfHrefs).toContain('/merge')
     expect(pdfHrefs).toContain('/protect')
     expect(pdfHrefs).toContain('/organize')
+    expect(pdfHrefs).toContain('/workflows')
     // Single-file-only PDF tools and current route are excluded
     expect(pdfHrefs).not.toContain('/split')
     expect(pdfHrefs).not.toContain('/sign')
     expect(pdfHrefs).not.toContain('/redact')
     expect(pdfHrefs).not.toContain('/compare')
+
+    // /workflows is excluded when it is already the current route
+    const fromWorkflows = getBatchChainableTools({
+      route: '/workflows',
+      files: [
+        { mimeType: 'application/pdf', fileName: 'part-1.pdf' },
+        { mimeType: 'application/pdf', fileName: 'part-2.pdf' },
+      ],
+    }).all.map((tool) => tool.href)
+    expect(fromWorkflows).not.toContain('/workflows')
+    expect(fromWorkflows).toContain('/merge')
 
     // Mixed PNG + BMP intersects to Convert Image and Images to PDF only
     const mixedImages = getBatchChainableTools({
@@ -359,7 +371,7 @@ describe('tool catalog', () => {
       }).all,
     ).toEqual([])
 
-    // Over the 30 MB aggregate cap, aggregate targets (merge, images-to-pdf, ...)
+    // Over the 30 MB aggregate cap, aggregate targets (merge, images-to-pdf, workflows, ...)
     // drop out while per-file batch tools remain; at the cap they stay.
     const pdfPair = [
       { mimeType: 'application/pdf', fileName: 'part-1.pdf' },
@@ -371,6 +383,7 @@ describe('tool catalog', () => {
       totalBytes: 31 * 1024 * 1024,
     }).all.map((tool) => tool.href)
     expect(overCapHrefs).not.toContain('/merge')
+    expect(overCapHrefs).not.toContain('/workflows')
     expect(overCapHrefs).toContain('/compress')
 
     const atCapHrefs = getBatchChainableTools({
@@ -379,6 +392,7 @@ describe('tool catalog', () => {
       totalBytes: 30 * 1024 * 1024,
     }).all.map((tool) => tool.href)
     expect(atCapHrefs).toContain('/merge')
+    expect(atCapHrefs).toContain('/workflows')
   })
 
   it('exposes Office related PDF exports including PDF to Word and badges Custom Workflows as Workflow', () => {

@@ -16,7 +16,17 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/metadata',
 }))
 
-vi.mock('@/components/PdfPreviewModal', () => ({ default: () => <div /> }))
+vi.mock('@/components/PdfPreviewModal', () => ({
+  default: ({
+    isOpen,
+    fileName,
+  }: {
+    isOpen: boolean
+    onClose: () => void
+    pdfUrl: string
+    fileName?: string
+  }) => (isOpen ? <div data-testid="mock-pdf-preview-modal">{fileName}</div> : null),
+}))
 
 import MetadataPage from '../metadata/page'
 
@@ -129,6 +139,13 @@ describe('Edit Metadata page', () => {
     })
 
     expect(await screen.findByText('Metadata Updated!')).toBeInTheDocument()
+
+    const filenameInput = screen.getByLabelText('Output filename')
+    fireEvent.change(filenameInput, { target: { value: 'custom_metadata_report' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveTextContent(
+      'custom_metadata_report.pdf',
+    )
   })
 
   it('switches to Scrub all mode and submits scrub request', async () => {

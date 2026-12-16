@@ -43,7 +43,6 @@ const PRESETS: ReadonlyArray<{ pct: number; label: string }> = [
   { pct: 5, label: '5%' },
   { pct: 10, label: '10%' },
   { pct: 15, label: '15%' },
-  { pct: 0, label: 'Reset' },
 ]
 
 const MARGIN_FIELDS: ReadonlyArray<{ key: MarginSide; id: string; label: string }> = [
@@ -131,7 +130,7 @@ export default function CropPdfPage() {
   const [zoom, setZoom] = useState(1)
   const [pageSizePt, setPageSizePt] = useState(DEFAULT_PAGE_SIZE)
   const [crop, setCrop] = useState<NormalizedRect>(FULL_CROP)
-  const [activePreset, setActivePreset] = useState<number | null>(0)
+  const [activePreset, setActivePreset] = useState<number | null>(null)
   const [emptyFields, setEmptyFields] = useState<Partial<Record<MarginSide, boolean>>>({})
 
   const { doc, pageCount, error: docError, loading } = usePdfDocument(file)
@@ -229,13 +228,13 @@ export default function CropPdfPage() {
     applyMarginPt(side, marginsPt[side] + deltaPt)
   }
 
+  const handleResetCrop = () => {
+    setCrop(FULL_CROP)
+    setActivePreset(null)
+    setEmptyFields({})
+  }
+
   const handlePresetClick = (pct: number) => {
-    if (pct === 0) {
-      setCrop(FULL_CROP)
-      setActivePreset(0)
-      setEmptyFields({})
-      return
-    }
     const frac = pct / 100
     setCrop(
       clampCropRect(
@@ -252,7 +251,7 @@ export default function CropPdfPage() {
     setCurrentPage(1)
     setZoom(1)
     setCrop(FULL_CROP)
-    setActivePreset(0)
+    setActivePreset(null)
     setApplyScope('all')
     setPageRange('1')
     setEmptyFields({})
@@ -265,7 +264,7 @@ export default function CropPdfPage() {
     setCurrentPage(1)
     setZoom(1)
     setCrop(FULL_CROP)
-    setActivePreset(0)
+    setActivePreset(null)
     setApplyScope('all')
     setPageRange('1')
     setEmptyFields({})
@@ -426,7 +425,7 @@ export default function CropPdfPage() {
                 aria-label={label}
                 data-testid={`crop-handle-${id}`}
                 style={{ cursor }}
-                className={`pointer-events-auto absolute ${posClass} -translate-x-1/2 -translate-y-1/2 flex h-6 w-6 items-center justify-center touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm`}
+                className={`pointer-events-auto absolute ${posClass} -translate-x-1/2 -translate-y-1/2 flex h-11 w-11 items-center justify-center touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm`}
                 onPointerDown={(e) => startDrag(id, width, height, e)}
                 onPointerMove={moveDrag}
                 onPointerUp={endDrag}
@@ -444,9 +443,8 @@ export default function CropPdfPage() {
   )
 
   const hasEmptyField = Object.values(emptyFields).some(Boolean)
-  const hasUnsavedChanges =
-    Boolean(file) &&
-    (crop.x0 > 0 || crop.y0 > 0 || crop.x1 < 1 || crop.y1 < 1 || applyScope !== 'all')
+  const hasCropMargins = crop.x0 > 0 || crop.y0 > 0 || crop.x1 < 1 || crop.y1 < 1
+  const hasUnsavedChanges = Boolean(file) && (hasCropMargins || applyScope !== 'all')
 
   const stepAmount = unit === 'mm' ? 1 : 2
   const unitHint = unit === 'mm' ? '1 mm ≈ 2.83 pt' : '1 pt = 1/72 in'
@@ -491,8 +489,56 @@ export default function CropPdfPage() {
       validationError={rangeError}
       busyMessage="Cropping PDF on server..."
       doneTitle="Cropping complete"
-      doneBody="Your cropped PDF is ready. Download it below or continue with another tool."
+      doneBody="Your cropped PDF is ready. Preview, compare, or download it below, or continue with another tool."
       downloadLabel="Download PDF"
+      enablePdfPreview
+      enableResultCompare
+      mobileSettingsLabel="Crop settings"
+      mobileQuickBar={
+        <div
+          data-testid="crop-mobile-quick-bar"
+          className="flex flex-wrap items-center justify-between gap-2 py-0.5"
+        >
+          <div
+            role="group"
+            aria-label="Crop presets"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {PRESETS.map(({ pct, label }) => {
+              const isActive = activePreset === pct
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  aria-pressed={isActive}
+                  onClick={() => handlePresetClick(pct)}
+                  className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    isActive
+                      ? 'border-accent bg-accent/15 text-accent-text'
+                      : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
+                  }`}
+                >
+                  {label}
+                </button>
+              )
+            })}
+            <button
+              type="button"
+              disabled={!hasCropMargins}
+              onClick={handleResetCrop}
+              className="inline-flex min-h-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-transparent px-3 py-1 text-xs font-semibold text-muted transition-colors hover:border-accent/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-border disabled:hover:text-muted"
+            >
+              Reset
+            </button>
+          </div>
+          <span
+            data-testid="crop-mobile-dimensions"
+            className="font-mono text-xs tabular-nums text-muted"
+          >
+            {dimensionReadout}
+          </span>
+        </div>
+      }
       errorTitle="Processing failed"
       settings={
         <div className="flex flex-col gap-5 min-w-0">
@@ -627,7 +673,7 @@ export default function CropPdfPage() {
                     onClick={() => handlePresetClick(pct)}
                     className={`min-h-8 px-3.5 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
                       isActive
-                        ? 'border-accent bg-accent text-accent-foreground'
+                        ? 'border-accent bg-accent/15 text-accent-text'
                         : 'border-border bg-surface text-muted hover:border-accent/50 hover:text-foreground'
                     }`}
                   >
@@ -635,6 +681,14 @@ export default function CropPdfPage() {
                   </button>
                 )
               })}
+              <button
+                type="button"
+                disabled={!hasCropMargins}
+                onClick={handleResetCrop}
+                className="min-h-8 px-3.5 py-1 rounded-full text-xs font-semibold border border-border bg-transparent text-muted transition-colors cursor-pointer hover:border-accent/50 hover:text-foreground disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:border-border disabled:hover:text-muted"
+              >
+                Reset
+              </button>
             </div>
           </div>
 
@@ -648,17 +702,17 @@ export default function CropPdfPage() {
         aside: (
           <div className="flex flex-wrap items-center justify-end gap-2">
             {pageCount > 0 && (
-              <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-1.5 py-0.5">
+              <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-background p-0.5">
                 <button
                   type="button"
                   aria-label="Previous page"
                   disabled={safePage <= 1}
                   onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="p-0.5 rounded text-muted hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                  className="inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-md text-muted hover:text-foreground hover:bg-surface-2 disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent cursor-pointer transition-colors"
                 >
                   <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                 </button>
-                <span className="px-1 font-mono text-xs tabular-nums text-foreground">
+                <span className="px-1.5 font-mono text-xs tabular-nums text-foreground">
                   Page {safePage} of {pageCount}
                 </span>
                 <button
@@ -666,7 +720,7 @@ export default function CropPdfPage() {
                   aria-label="Next page"
                   disabled={safePage >= pageCount}
                   onClick={() => setCurrentPage((p) => Math.min(pageCount, p + 1))}
-                  className="p-0.5 rounded text-muted hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                  className="inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-md text-muted hover:text-foreground hover:bg-surface-2 disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent cursor-pointer transition-colors"
                 >
                   <ChevronRight className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -680,13 +734,13 @@ export default function CropPdfPage() {
               {dimensionReadout}
             </span>
 
-            <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-1.5 py-0.5">
+            <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-background p-0.5">
               <button
                 type="button"
                 aria-label="Zoom out"
                 disabled={zoom <= ZOOM_MIN}
                 onClick={() => setZoom((z) => Math.max(ZOOM_MIN, Number((z - ZOOM_STEP).toFixed(2))))}
-                className="p-0.5 rounded text-muted hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                className="inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-md text-muted hover:text-foreground hover:bg-surface-2 disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent cursor-pointer transition-colors"
               >
                 <Minus className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -698,7 +752,7 @@ export default function CropPdfPage() {
                 aria-label="Zoom in"
                 disabled={zoom >= ZOOM_MAX}
                 onClick={() => setZoom((z) => Math.min(ZOOM_MAX, Number((z + ZOOM_STEP).toFixed(2))))}
-                className="p-0.5 rounded text-muted hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                className="inline-flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-md text-muted hover:text-foreground hover:bg-surface-2 disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent cursor-pointer transition-colors"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               </button>

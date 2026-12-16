@@ -4,6 +4,7 @@ import base64
 import contextlib
 import io
 import logging
+import math
 import os
 import sys
 import uuid
@@ -1080,11 +1081,76 @@ def convert_image_task(
             cleanup_paths(output_path)
 
 
+_ALPHA_CAPABLE_ROTATE_EXTS = frozenset({".png", ".webp", ".heic", ".heif", ".avif"})
+_ROTATE_BACKGROUND_COLORS = frozenset({"transparent", "white", "black"})
+
+
+def _resolve_rotate_corner_fill(
+    img: Image.Image, ext: str, background_color: str | None
+) -> tuple[Image.Image, int | tuple[int, int, int] | tuple[int, int, int, int]]:
+    """Prepare ``img`` mode and return a format-safe ``fillcolor`` for custom-angle rotation."""
+    supports_alpha = ext in _ALPHA_CAPABLE_ROTATE_EXTS
+    if background_color is None:
+        effective_bg = "transparent" if supports_alpha else "white"
+    else:
+        effective_bg = background_color.strip().lower()
+        if effective_bg not in _ROTATE_BACKGROUND_COLORS:
+            raise InvalidRequest("Invalid background_color. Must be transparent, white, or black.")
+
+    if effective_bg == "transparent" and not supports_alpha:
+        effective_bg = "white"
+
+    if effective_bg == "transparent":
+        work_img = img if img.mode == "RGBA" else img.convert("RGBA")
+        return work_img, (0, 0, 0, 0)
+
+    rgb = (255, 255, 255) if effective_bg == "white" else (0, 0, 0)
+    luma = 255 if effective_bg == "white" else 0
+
+    if supports_alpha and _has_alpha(img):
+        work_img = img if img.mode == "RGBA" else img.convert("RGBA")
+        return work_img, (*rgb, 255)
+
+    if img.mode == "L":
+        return img, luma
+
+    work_img = img if img.mode == "RGB" else img.convert("RGB")
+    return work_img, rgb
+
+
+def _rotated_expanded_bounds(width: int, height: int, angle_deg: int) -> tuple[int, int]:
+    """Return conservative ceiling bounds for ``Image.rotate(-angle_deg, expand=True)``."""
+    rad = math.radians(angle_deg)
+    cos_a = abs(math.cos(rad))
+    sin_a = abs(math.sin(rad))
+    out_w = math.ceil(width * cos_a + height * sin_a)
+    out_h = math.ceil(width * sin_a + height * cos_a)
+    return out_w, out_h
+
+
 def rotate_image_task(
-    file_path: str, angle: int, original_filename: str | None = None
+    file_path: str,
+    angle: int = 0,
+    original_filename: str | None = None,
+    *,
+    flip_horizontal: bool = False,
+    flip_vertical: bool = False,
+    background_color: str | None = None,
 ) -> FileArtifact:
-    """Rotate an image by 90/180/270 degrees and return a FileArtifact."""
-    logger.info(f"Starting image rotation task for {file_path} with angle={angle}")
+    """Flip and/or rotate an image and return a FileArtifact."""
+    logger.info(
+        f"Starting image rotation task for {file_path} with angle={angle}, "
+        f"flip_horizontal={flip_horizontal}, flip_vertical={flip_vertical}, "
+        f"background_color={background_color}"
+    )
+
+    if not (-180 <= angle <= 180 or angle == 270):
+        raise InvalidRequest(
+            "Invalid rotation angle. Must be an integer between -180 and 180 degrees (or 270)."
+        )
+    norm_angle = angle % 360
+    if norm_angle == 0 and not flip_horizontal and not flip_vertical:
+        raise InvalidRequest("Specify a non-zero rotation angle or enable at least one flip.")
 
     file_path = resolve_path(file_path)
     if not os.path.exists(file_path):
@@ -1101,14 +1167,42 @@ def rotate_image_task(
             _select_primary_frame(img, ext)
             img = _apply_exif_orientation(img, ext=ext)
             img.load()
-            if angle == 90:
+
+            if flip_horizontal:
+                img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            if flip_vertical:
+                img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+
+            if norm_angle == 0:
+                rotated_img = img
+            elif norm_angle == 90:
                 rotated_img = img.transpose(Image.Transpose.ROTATE_270)
-            elif angle == 180:
+            elif norm_angle == 180:
                 rotated_img = img.transpose(Image.Transpose.ROTATE_180)
-            elif angle == 270:
+            elif norm_angle == 270:
                 rotated_img = img.transpose(Image.Transpose.ROTATE_90)
             else:
-                rotated_img = img.rotate(-angle, expand=True)
+                est_w, est_h = _rotated_expanded_bounds(img.width, img.height, angle)
+                if est_w > MAX_IMAGE_DIMENSION or est_h > MAX_IMAGE_DIMENSION:
+                    raise InvalidRequest(
+                        f"Rotated image dimensions ({est_w}x{est_h}) would exceed the "
+                        f"{MAX_IMAGE_DIMENSION}-pixel per-side limit."
+                    )
+                work_img, fillcolor = _resolve_rotate_corner_fill(img, ext, background_color)
+                rotated_img = work_img.rotate(
+                    -angle,
+                    resample=Image.Resampling.BICUBIC,
+                    expand=True,
+                    fillcolor=fillcolor,
+                )
+                if (
+                    rotated_img.width > MAX_IMAGE_DIMENSION
+                    or rotated_img.height > MAX_IMAGE_DIMENSION
+                ):
+                    raise InvalidRequest(
+                        f"Rotated image dimensions ({rotated_img.width}x{rotated_img.height}) "
+                        f"exceed the {MAX_IMAGE_DIMENSION}-pixel per-side limit."
+                    )
 
             _save_image_for_ext(rotated_img, output_path, ext)
 

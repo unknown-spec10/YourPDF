@@ -1033,3 +1033,396 @@ def test_benchmark_concurrent_prefetch_with_keepalive_and_gzip_vs_serial(tmp_pat
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_url_render_overlaps_stylesheet_and_image_fetches_preserving_dom_order(
+    tmp_path, monkeypatch, caplog
+):
+    import base64
+    import logging
+    import socket
+    import threading
+
+    from app.tasks.pdf.web_to_pdf import render as render_mod
+    from app.tasks.pdf.web_to_pdf.ssrf import SafeUrlFetcher, SsrfError
+
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+    )
+
+    def resolve(host, port, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    fetcher = SafeUrlFetcher(allow_remote=True, resolver=resolve)
+    html_body = (
+        b"<!doctype html><html><head>"
+        b'<link rel="stylesheet" href="/slow.css">'
+        b'<link rel="stylesheet" href="/bad.css">'
+        b'<link rel="stylesheet" href="/fast.css">'
+        b"</head><body>"
+        b"<h1>Overlapped</h1>"
+        b'<img src="/img1.png" alt="one">'
+        b'<img src="/img2.png" alt="two">'
+        b'<div class="hero">Banner</div>'
+        b"</body></html>"
+    )
+
+    events_lock = threading.Lock()
+    timings: dict[str, tuple[float, float]] = {}
+    fetch_counts: dict[str, int] = {}
+
+    def fake_fetch_http(parsed, addresses, *, accept, max_bytes):
+        start = time.perf_counter()
+        with events_lock:
+            fetch_counts[parsed.path] = fetch_counts.get(parsed.path, 0) + 1
+        if parsed.path == "/page":
+            end = time.perf_counter()
+            with events_lock:
+                timings[parsed.path] = (start, end)
+            return (200, {"content-type": "text/html; charset=utf-8"}, html_body)
+        if parsed.path == "/slow.css":
+            time.sleep(0.15)
+            end = time.perf_counter()
+            with events_lock:
+                timings[parsed.path] = (start, end)
+            return (200, {"content-type": "text/css"}, b"/* /slow.css */ h1 { color: #111; }")
+        if parsed.path == "/bad.css":
+            time.sleep(0.02)
+            raise SsrfError("Stylesheet blocked")
+        if parsed.path == "/fast.css":
+            time.sleep(0.01)
+            end = time.perf_counter()
+            with events_lock:
+                timings[parsed.path] = (start, end)
+            return (
+                200,
+                {"content-type": "text/css"},
+                b'/* /fast.css */ .hero { background-image: url("/bg.png"); }',
+            )
+        if parsed.path in ("/img1.png", "/img2.png", "/bg.png"):
+            time.sleep(0.03)
+            end = time.perf_counter()
+            with events_lock:
+                timings[parsed.path] = (start, end)
+            return (200, {"content-type": "image/png"}, png_bytes)
+        return (404, {"content-type": "text/plain"}, b"not found")
+
+    monkeypatch.setattr(fetcher, "_fetch_http", fake_fetch_http)
+
+    captured_html: list[str] = []
+    orig_html_cls = render_mod.weasyprint.HTML
+
+    def spy_html(*args, **kwargs):
+        if "string" in kwargs:
+            captured_html.append(kwargs["string"])
+        return orig_html_cls(*args, **kwargs)
+
+    monkeypatch.setattr(render_mod.weasyprint, "HTML", spy_html)
+
+    out_path = tmp_path / "overlapped.pdf"
+    with caplog.at_level(logging.WARNING):
+        render_to_pdf(
+            "html",
+            "",
+            url="https://example.com/page",
+            page_size="A4",
+            orientation="portrait",
+            margins="normal",
+            allow_remote_images=True,
+            output_path=str(out_path),
+            fetcher=fetcher,
+        )
+
+    assert out_path.read_bytes().startswith(b"%PDF-")
+    # Image prefetches must have started before the slow stylesheet finished.
+    slow_start, slow_end = timings["/slow.css"]
+    img1_start, _img1_end = timings["/img1.png"]
+    assert img1_start < slow_end, (
+        f"Expected /img1.png ({img1_start:.4f}) to start before /slow.css ended ({slow_end:.4f})"
+    )
+    assert slow_start <= img1_start
+
+    # DOM stylesheet order preserved and failed stylesheet skipped with warning.
+    assert len(captured_html) == 1
+    rendered = captured_html[0]
+    assert rendered.index("/* /slow.css */") < rendered.index("/* /fast.css */")
+    assert "bad.css" not in rendered
+    assert any("Skipping external stylesheet" in rec.message for rec in caplog.records)
+
+    # Every image (including external CSS background) was fetched once via prefetch.
+    assert fetch_counts["/img1.png"] == 1
+    assert fetch_counts["/img2.png"] == 1
+    assert fetch_counts["/bg.png"] == 1
+
+
+def test_url_render_enforces_caps_img_priority_and_respects_allow_remote_false(
+    tmp_path, monkeypatch
+):
+    import base64
+    import socket
+    import threading
+
+    from app.tasks.pdf.web_to_pdf.render import _prepare_url_document
+    from app.tasks.pdf.web_to_pdf.ssrf import MAX_REMOTE_ASSETS, MAX_STYLESHEETS, SafeUrlFetcher
+
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+    )
+
+    def resolve(host, port, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    links = "".join(
+        f'<link rel="stylesheet" href="/css/s{i}.css">' for i in range(MAX_STYLESHEETS + 3)
+    )
+    imgs = "".join(f'<img src="/img/i{i}.png" alt="i{i}">' for i in range(15))
+    inline_style = (
+        "<style>"
+        '.in0 { background: url("/img/inline0.png"); }'
+        '.in1 { background: url("/img/inline1.png"); }'
+        "</style>"
+    )
+    html_body = (
+        f"<!doctype html><html><head>{links}{inline_style}</head><body>{imgs}</body></html>"
+    ).encode("utf-8")
+
+    # 1) allow_remote=True: enforce MAX_STYLESHEETS=10, MAX_REMOTE_ASSETS=20, and <img> priority.
+    fetched_css_paths: list[str] = []
+    fetched_img_paths: list[str] = []
+    lock = threading.Lock()
+    fetcher = SafeUrlFetcher(allow_remote=True, resolver=resolve)
+
+    def fake_fetch_http(parsed, addresses, *, accept, max_bytes):
+        if parsed.path == "/doc":
+            return (200, {"content-type": "text/html; charset=utf-8"}, html_body)
+        if parsed.path.startswith("/css/"):
+            idx = int(parsed.path.split("/css/s")[1].split(".")[0])
+            with lock:
+                fetched_css_paths.append(parsed.path)
+            return (
+                200,
+                {"content-type": "text/css"},
+                f'.ext{idx} {{ background: url("/img/ext{idx}.png"); }}'.encode(),
+            )
+        if parsed.path.startswith("/img/"):
+            with lock:
+                fetched_img_paths.append(parsed.path)
+            return (200, {"content-type": "image/png"}, png_bytes)
+        return (404, {"content-type": "text/plain"}, b"missing")
+
+    monkeypatch.setattr(fetcher, "_fetch_http", fake_fetch_http)
+    with fetcher:
+        _prepare_url_document(
+            "https://example.com/doc",
+            fetcher,
+            page_size="A4",
+            orientation="portrait",
+            margins="normal",
+        )
+
+    assert len(fetched_css_paths) == MAX_STYLESHEETS
+    assert len(fetched_img_paths) == MAX_REMOTE_ASSETS
+    # All 15 <img> tags must be prefetched before CSS url(...) fills the remaining 5 slots.
+    for i in range(15):
+        assert f"/img/i{i}.png" in fetched_img_paths
+    assert "/img/inline0.png" in fetched_img_paths
+    assert "/img/inline1.png" in fetched_img_paths
+    assert "/img/ext0.png" in fetched_img_paths
+    assert "/img/ext1.png" in fetched_img_paths
+    assert "/img/ext2.png" in fetched_img_paths
+    assert "/img/ext3.png" not in fetched_img_paths
+
+    # 2) allow_remote=False: skip all image prefetching while still fetching bounded stylesheets.
+    disabled_img_paths: list[str] = []
+    disabled_css_paths: list[str] = []
+    disabled_fetcher = SafeUrlFetcher(allow_remote=False, resolver=resolve)
+
+    def fake_fetch_http_disabled(parsed, addresses, *, accept, max_bytes):
+        if parsed.path == "/doc":
+            return (200, {"content-type": "text/html; charset=utf-8"}, html_body)
+        if parsed.path.startswith("/css/"):
+            with lock:
+                disabled_css_paths.append(parsed.path)
+            return (200, {"content-type": "text/css"}, b"body { color: #000; }")
+        if parsed.path.startswith("/img/"):
+            with lock:
+                disabled_img_paths.append(parsed.path)
+            return (200, {"content-type": "image/png"}, png_bytes)
+        return (404, {"content-type": "text/plain"}, b"missing")
+
+    monkeypatch.setattr(disabled_fetcher, "_fetch_http", fake_fetch_http_disabled)
+    with disabled_fetcher:
+        _prepare_url_document(
+            "https://example.com/doc",
+            disabled_fetcher,
+            page_size="A4",
+            orientation="portrait",
+            margins="normal",
+        )
+
+    assert len(disabled_css_paths) == MAX_STYLESHEETS
+    assert disabled_img_paths == []
+
+
+def test_font_configuration_reused_unless_user_css_has_font_face(tmp_path, monkeypatch):
+    from app.tasks.pdf.web_to_pdf import render as render_mod
+
+    seen_font_configs: list[object] = []
+    orig_write_pdf = render_mod.weasyprint.HTML.write_pdf
+
+    def spy_write_pdf(self, target=None, *args, **kwargs):
+        seen_font_configs.append(kwargs.get("font_config"))
+        return orig_write_pdf(self, target, *args, **kwargs)
+
+    monkeypatch.setattr(render_mod.weasyprint.HTML, "write_pdf", spy_write_pdf)
+    monkeypatch.setattr(render_mod, "_SHARED_FONT_CONFIG", None)
+
+    render_to_pdf(
+        "html",
+        "<h1>First</h1><p>Body text mentioning @font-face does not declare a CSS rule.</p>",
+        page_size="A4",
+        orientation="portrait",
+        margins="normal",
+        output_path=str(tmp_path / "one.pdf"),
+    )
+    render_to_pdf(
+        "markdown",
+        "# Second\n\nPlain markdown paragraph.",
+        page_size="A4",
+        orientation="portrait",
+        margins="normal",
+        output_path=str(tmp_path / "two.pdf"),
+    )
+    render_to_pdf(
+        "html",
+        '<style>@font-face { font-family: "CustomFace"; src: local("DejaVu Sans"); }</style>'
+        "<h1>Custom</h1>",
+        page_size="A4",
+        orientation="portrait",
+        margins="normal",
+        output_path=str(tmp_path / "three.pdf"),
+    )
+    render_to_pdf(
+        "html",
+        "<h1>Fourth</h1>",
+        page_size="A4",
+        orientation="portrait",
+        margins="normal",
+        output_path=str(tmp_path / "four.pdf"),
+    )
+
+    assert len(seen_font_configs) == 4
+    fc1, fc2, fc3, fc4 = seen_font_configs
+    assert fc1 is not None
+    assert fc1 is fc2
+    assert fc3 is not None
+    assert fc3 is not fc1
+    assert fc4 is fc1
+
+
+def test_benchmark_overlapped_url_fetch_reduces_latency_vs_barrier(tmp_path, monkeypatch):
+    import base64
+    import http.server
+    import socket
+    import threading
+
+    from app.tasks.pdf.web_to_pdf.render import (
+        _extract_remote_image_urls,
+        _fetch_url_document,
+        _prepare_url_document,
+    )
+    from app.tasks.pdf.web_to_pdf.ssrf import SafeUrlFetcher, _PinnedHTTPConnection
+
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+    )
+    # One slow stylesheet plus 6 images: a barrier waits for the slow stylesheet before
+    # starting any image, while the overlapped pipeline fetches images on the idle workers.
+    raw_html = (
+        b"<!doctype html><html><head>"
+        b'<link rel="stylesheet" href="/css/slow.css">'
+        b"</head><body><h1>Overlap Bench</h1>"
+        + "".join(f'<img src="/img/i{i}.png" alt="img-{i}">' for i in range(6)).encode("utf-8")
+        + b"</body></html>"
+    )
+    raw_css = b"body { color: #222; }"
+
+    class OverlapBenchHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+
+        def do_GET(self):
+            if self.path == "/doc":
+                payload, ctype = raw_html, "text/html; charset=utf-8"
+            elif self.path == "/css/slow.css":
+                time.sleep(0.18)
+                payload, ctype = raw_css, "text/css"
+            elif self.path.startswith("/img/"):
+                time.sleep(0.05)
+                payload, ctype = png_bytes, "image/png"
+            else:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            return None
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), OverlapBenchHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+
+        def make_fetcher() -> SafeUrlFetcher:
+            fetcher = SafeUrlFetcher(
+                allow_remote=True,
+                resolver=lambda host, port, **kw: [
+                    (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))
+                ],
+            )
+            monkeypatch.setattr(
+                fetcher,
+                "_connection",
+                lambda parsed, ip: _PinnedHTTPConnection(
+                    parsed.host, server.server_port, "127.0.0.1", timeout=fetcher.timeout
+                ),
+            )
+            return fetcher
+
+        # Baseline: barrier between _fetch_url_document and prefetch_images.
+        t0 = time.perf_counter()
+        with make_fetcher() as barrier_fetcher:
+            rewritten_html, _css, _final = _fetch_url_document(
+                "http://overlap.example/doc", barrier_fetcher
+            )
+            urls = _extract_remote_image_urls(rewritten_html)
+            barrier_fetcher.prefetch_images(urls, max_workers=4)
+        barrier_elapsed = time.perf_counter() - t0
+
+        # Overlapped: _prepare_url_document schedules images while the stylesheet downloads.
+        t1 = time.perf_counter()
+        with make_fetcher() as overlapped_fetcher:
+            _prepare_url_document(
+                "http://overlap.example/doc",
+                overlapped_fetcher,
+                page_size="A4",
+                orientation="portrait",
+                margins="normal",
+            )
+        overlapped_elapsed = time.perf_counter() - t1
+
+        assert overlapped_elapsed < barrier_elapsed * 0.80, (
+            f"Expected overlapped fetch ({overlapped_elapsed:.3f}s) to beat "
+            f"barrier baseline ({barrier_elapsed:.3f}s) by >=20%"
+        )
+    finally:
+        server.shutdown()
+        server.server_close()

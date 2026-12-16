@@ -244,6 +244,7 @@ class SafeUrlFetcher:
         # Per-document prefetched remote image results (dict or SsrfError).
         self._prefetch_lock = threading.Lock()
         self._prefetched: dict[str, dict | SsrfError] = {}
+        self._prefetch_inflight: set[str] = set()
 
     def __enter__(self) -> SafeUrlFetcher:
         return self
@@ -298,6 +299,43 @@ class SafeUrlFetcher:
         )
         return _decode_text(body, raw_content_type), final_url
 
+    def _reserve_prefetch_slot(self, url: str) -> bool:
+        with self._prefetch_lock:
+            if url in self._prefetched or url in self._prefetch_inflight:
+                return False
+            if len(self._prefetched) + len(self._prefetch_inflight) >= self.max_assets:
+                return False
+            self._prefetch_inflight.add(url)
+            return True
+
+    def _fetch_reserved_image(self, url: str) -> None:
+        outcome: dict | SsrfError | None = None
+        try:
+            try:
+                outcome = self._fetch_remote_image(url)
+            except SsrfError as exc:
+                outcome = exc
+            except Exception:
+                # Worker-thread failures must replay as SsrfError (400), never propagate raw.
+                outcome = SsrfError("Could not fetch the remote image.")
+        finally:
+            with self._prefetch_lock:
+                self._prefetch_inflight.discard(url)
+                if outcome is not None:
+                    self._prefetched.setdefault(url, outcome)
+
+    def prefetch_image(self, url: str) -> None:
+        """Fetch and cache one remote image URL into the document prefetch map.
+
+        Thread-safe and bounded by ``max_assets`` across concurrent callers. Failures are stored
+        as ``SsrfError`` instances and replayed only if WeasyPrint actually requests the URL.
+        """
+        if not self.allow_remote or not url:
+            return
+        if not self._reserve_prefetch_slot(url):
+            return
+        self._fetch_reserved_image(url)
+
     def prefetch_images(self, urls: Iterable[str], *, max_workers: int = 4) -> None:
         """Concurrently prefetch up to ``max_assets`` remote image URLs into the document map.
 
@@ -310,41 +348,36 @@ class SafeUrlFetcher:
         if not self.allow_remote:
             return
 
-        unique_urls: list[str] = []
-        seen: set[str] = set()
-        for raw_url in urls:
-            if not raw_url or raw_url in seen:
-                continue
-            seen.add(raw_url)
-            unique_urls.append(raw_url)
-            if len(unique_urls) >= self.max_assets:
-                break
-
+        to_fetch: list[str] = []
         with self._prefetch_lock:
-            to_fetch = [u for u in unique_urls if u not in self._prefetched]
+            for raw_url in urls:
+                if not raw_url:
+                    continue
+                if raw_url in self._prefetched or raw_url in self._prefetch_inflight:
+                    continue
+                if len(self._prefetched) + len(self._prefetch_inflight) >= self.max_assets:
+                    break
+                self._prefetch_inflight.add(raw_url)
+                to_fetch.append(raw_url)
 
         if not to_fetch:
             return
 
-        def _fetch_one(target_url: str) -> tuple[str, dict | SsrfError]:
-            try:
-                return target_url, self._fetch_remote_image(target_url)
-            except SsrfError as exc:
-                return target_url, exc
-            except Exception:
-                # Worker-thread failures must replay as SsrfError (400), never propagate raw.
-                return target_url, SsrfError("Could not fetch the remote image.")
-
         worker_count = max(1, min(max_workers, len(to_fetch)))
         if worker_count == 1:
-            results = [_fetch_one(u) for u in to_fetch]
+            for target_url in to_fetch:
+                self._fetch_reserved_image(target_url)
         else:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as executor:
-                results = list(executor.map(_fetch_one, to_fetch))
-
-        with self._prefetch_lock:
-            for target_url, outcome in results:
-                self._prefetched.setdefault(target_url, outcome)
+            try:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as executor:
+                    futures = [executor.submit(self._fetch_reserved_image, u) for u in to_fetch]
+                    for future in futures:
+                        future.result()
+            except BaseException:
+                with self._prefetch_lock:
+                    for target_url in to_fetch:
+                        self._prefetch_inflight.discard(target_url)
+                raise
 
     # --- data: -----------------------------------------------------------------------
 

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { TOOL_COUNT } from '@/lib/tools'
+import { IMAGE_TOOLS, OFFICE_TOOLS, PDF_TOOLS, TOOL_COUNT } from '@/lib/tools'
 
 const navigationState = vi.hoisted(() => ({
   pathname: '/',
@@ -332,6 +332,24 @@ describe('Navbar tool switcher', () => {
     fireEvent.keyDown(mobileInput, { key: 'Enter' })
     expect(navigationState.push).toHaveBeenCalledWith(mobileResults[1].getAttribute('href'))
     expect(mobileToggle).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('renders every catalog tool exactly once in the desktop browse view', async () => {
+    render(<Navbar />)
+
+    fireEvent.click(screen.getByRole('button', { name: /^Tools$/i }))
+    await screen.findByRole('searchbox', { name: 'Search tools' })
+
+    const links = within(document.getElementById('desktop-tools-menu')!)
+      .getAllByRole('link')
+      .map((link) => link.getAttribute('href'))
+      .filter((href): href is string => Boolean(href) && href !== '/tools')
+    const expected = new Set(
+      [...PDF_TOOLS, ...IMAGE_TOOLS, ...OFFICE_TOOLS].map((tool) => tool.href),
+    )
+
+    expect(new Set(links)).toEqual(expected)
+    expect(links).toHaveLength(expected.size)
   })
 
   it('shows the bottom scroll fade cue when desktop menu overflows and hides it at the bottom', async () => {

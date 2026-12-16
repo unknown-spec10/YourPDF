@@ -158,7 +158,7 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
       window.removeEventListener('resize', updateScrollFade)
       resizeObserver?.disconnect()
     }
-  }, [isSearching, searchResults.length, updateScrollFade])
+  }, [isSearching, searchResults.length, trimmedQuery, updateScrollFade])
 
   return (
     <>

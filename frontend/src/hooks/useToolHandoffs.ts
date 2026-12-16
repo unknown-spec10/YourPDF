@@ -3,9 +3,9 @@
 import { useRouter } from 'next/navigation'
 import { useCallback, useState } from 'react'
 
-import { handoffResultFile } from '@/lib/chainHandoff'
+import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { stashFile } from '@/lib/handoff'
-import { MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
+import { MAX_BATCH_FILES, MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 import { buildRepairHandoffHref, buildUnlockHandoffHref } from '@/lib/tools'
 
 export interface ChainResultFileOptions {
@@ -18,10 +18,20 @@ export interface ChainResultFileOptions {
   errorMessage?: string
 }
 
+export interface ChainResultFilesOptions {
+  target: string
+  files: File[]
+  busyKey?: string
+  tooLargeMessage?: string
+  errorMessage?: string
+}
+
 const DEFAULT_TOO_LARGE_MESSAGE =
   'This result is too large for another tool (30 MB limit). Download it and open it there manually.'
 const DEFAULT_CHAIN_ERROR_MESSAGE =
   'Could not prepare this result for the next tool. Download it and open it there manually.'
+const DEFAULT_BATCH_CHAIN_ERROR_MESSAGE =
+  'Could not prepare these files for the next tool — download the ZIP below and open the target tool manually.'
 
 export interface UseToolHandoffsResult {
   unlockBusy: string | null
@@ -34,9 +44,11 @@ export interface UseToolHandoffsResult {
   clearRepairError: () => void
   handoffToRepair: (targetFile: File, busyKey?: string) => Promise<void>
   chainBusy: string | null
+  busyChainAllTarget: string | null
   chainError: string | null
   clearChainError: () => void
   chainResultFile: (options: ChainResultFileOptions) => Promise<boolean>
+  chainResultFiles: (options: ChainResultFilesOptions) => Promise<boolean>
 }
 
 /**
@@ -149,8 +161,40 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
     [router],
   )
 
+  const chainResultFiles = useCallback(
+    async ({
+      target,
+      files,
+      busyKey,
+      tooLargeMessage,
+      errorMessage = DEFAULT_BATCH_CHAIN_ERROR_MESSAGE,
+    }: ChainResultFilesOptions): Promise<boolean> => {
+      if (files.length === 0) return false
+      setChainBusy(busyKey ?? `all:${target}`)
+      setChainError(null)
+      try {
+        const handed = await handoffResultFiles(target, files, (href) => router.push(href))
+        if (!handed) {
+          setChainError(
+            tooLargeMessage ??
+              `Could not hand off all ${files.length} files (max ${MAX_BATCH_FILES} files, ${MAX_FILE_SIZE_MB} MB each) — download the ZIP below and open them manually.`,
+          )
+        }
+        return handed
+      } catch {
+        setChainError(errorMessage)
+        return false
+      } finally {
+        setChainBusy(null)
+      }
+    },
+    [router],
+  )
+
   const busyUnlockItemId =
     unlockBusy && unlockBusy.startsWith('batch:') ? unlockBusy.slice('batch:'.length) : null
+  const busyChainAllTarget =
+    chainBusy && chainBusy.startsWith('all:') ? chainBusy.slice('all:'.length) : null
 
   return {
     unlockBusy,
@@ -163,8 +207,10 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
     clearRepairError,
     handoffToRepair,
     chainBusy,
+    busyChainAllTarget,
     chainError,
     clearChainError,
     chainResultFile,
+    chainResultFiles,
   }
 }

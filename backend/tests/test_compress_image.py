@@ -490,3 +490,108 @@ def test_target_lossy_keeps_smaller_probe_if_optimize_grows(tmp_path, monkeypatc
     assert result.target_reached is True
     assert result.output_size == target_bytes - 200
     assert result.data == b"p" * (target_bytes - 200)
+
+
+def test_extract_gif_frames_keeps_source_mode_for_memory_budget():
+    from app.tasks.image_tasks import _extract_gif_frames
+
+    raw = _animated_gif_bytes(80, 60, n_frames=3)
+    with Image.open(io.BytesIO(raw)) as expected:
+        expected_modes = []
+        for idx in range(3):
+            expected.seek(idx)
+            expected_modes.append(expected.mode)
+    assert expected_modes[0] == "P"
+
+    with Image.open(io.BytesIO(raw)) as img:
+        frames, save_meta = _extract_gif_frames(img)
+        assert len(frames) == 3
+        # Frames keep the exact modes Pillow exposes (no eager RGB/RGBA expansion): palette
+        # frames stay at 1 byte/pixel across the whole 64 MP budget.
+        assert [frame.mode for frame in frames] == expected_modes
+        assert save_meta["save_all"] is True
+        for frame in frames:
+            frame.close()
+
+
+@pytest.mark.parametrize(
+    ("mode", "filename"),
+    [("RGBA", "alpha.png"), ("LA", "gray-alpha.png"), ("P", "palette.png")],
+)
+def test_target_png_modes_succeed(tmp_path, mode, filename):
+    base = Image.effect_noise((320, 240), 60).convert("RGB")
+    if mode == "RGBA":
+        img = base.convert("RGBA")
+    elif mode == "LA":
+        img = base.convert("LA")
+    else:
+        img = base.convert("P", palette=Image.Palette.ADAPTIVE, colors=64)
+    src = tmp_path / filename
+    img.save(src, "PNG")
+    raw_size = src.stat().st_size
+    assert raw_size > TARGET_KB_MIN * 1024
+    target_kb = max(TARGET_KB_MIN, min(TARGET_KB_MAX, raw_size // 2048))
+
+    result = compress_image_task(
+        str(src), quality=75, original_filename=filename, target_kb=target_kb
+    )
+    assert result.target_bytes == target_kb * 1024
+    assert result.output_size > 0
+    assert result.download_name == f"compressed_{filename}"
+
+
+def test_target_static_gif_and_webp_succeed(tmp_path):
+    gif = tmp_path / "still.gif"
+    gif.write_bytes(_static_gif_bytes(320, 240))
+    gif_target_kb = max(TARGET_KB_MIN, gif.stat().st_size // 2048)
+    gif_result = compress_image_task(
+        str(gif), quality=75, original_filename="still.gif", target_kb=gif_target_kb
+    )
+    assert gif_result.target_bytes == gif_target_kb * 1024
+    assert gif_result.output_size > 0
+
+    webp = tmp_path / "photo.webp"
+    buf = io.BytesIO()
+    Image.frombytes("RGB", (320, 240), os.urandom(320 * 240 * 3)).save(buf, "WEBP", quality=95)
+    webp.write_bytes(buf.getvalue())
+    webp_target_kb = max(TARGET_KB_MIN, webp.stat().st_size // 2048)
+    webp_result = compress_image_task(
+        str(webp), quality=75, original_filename="photo.webp", target_kb=webp_target_kb
+    )
+    assert webp_result.target_bytes == webp_target_kb * 1024
+    assert webp_result.output_size > 0
+
+
+def test_animated_gif_compress_preserves_frames_and_transparency(tmp_path):
+    frames = []
+    palette = [0, 0, 0, 200, 40, 40] + [0] * (768 - 6)
+    for idx in range(3):
+        frame = Image.new("P", (80, 60), 0)
+        frame.putpalette(palette)
+        for y in range(10, 40):
+            for x in range(idx * 10, idx * 10 + 30):
+                frame.putpixel((x, y), 1)
+        frames.append(frame)
+    buf = io.BytesIO()
+    frames[0].save(
+        buf,
+        "GIF",
+        save_all=True,
+        append_images=frames[1:],
+        duration=80,
+        loop=0,
+        transparency=0,
+        disposal=2,
+    )
+    src = tmp_path / "anim.gif"
+    src.write_bytes(buf.getvalue())
+
+    artifact = compress_image_task(str(src), quality=60, original_filename="anim.gif")
+    with Image.open(io.BytesIO(artifact.data)) as out:
+        assert out.format == "GIF"
+        assert getattr(out, "n_frames", 1) == 3
+        assert out.info.get("loop") == 0
+        out.seek(0)
+        rgba = out.convert("RGBA")
+        assert rgba.getpixel((0, 0))[3] == 0
+        assert rgba.getpixel((5, 20))[3] == 255

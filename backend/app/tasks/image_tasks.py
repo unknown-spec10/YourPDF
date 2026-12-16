@@ -283,7 +283,9 @@ def _extract_gif_frames(img: Image.Image) -> tuple[list[Image.Image], dict]:
         img.seek(idx)
         frame = img.copy()
         durations.append(int(frame.info.get("duration", default_duration)))
-        frames.append(frame.convert("RGBA" if _has_alpha(frame) else "RGB"))
+        # Keep frames in their source mode (usually P: ~1 byte/pixel) so the 64 MP frame
+        # budget stays memory-bounded; quantization converts one frame at a time.
+        frames.append(frame)
     img.seek(0)
     save_meta: dict = {
         "save_all": True,

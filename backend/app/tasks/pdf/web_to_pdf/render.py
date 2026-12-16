@@ -13,7 +13,6 @@ import html as html_module
 import logging
 import os
 import re
-import threading
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -406,22 +405,11 @@ def _document(body: str, css: str, lang: str | None = None) -> str:
 
 _CSS_IMPORT_RE = re.compile(r"@import\b[^;{}]*;?", re.IGNORECASE)
 _CSS_URL_RE = re.compile(r"url\(\s*(['\"]?)([^)'\"\s]+)\1\s*\)", re.IGNORECASE)
-_FONT_FACE_RE = re.compile(r"@font-face\b", re.IGNORECASE)
 _MAX_FETCH_WORKERS = 4
-_SHARED_FONT_CONFIG: FontConfiguration | None = None
-_FONT_CONFIG_LOCK = threading.Lock()
-
-
-def _get_font_config(user_css: str) -> FontConfiguration:
-    """Return a shared FontConfiguration unless user CSS declares ``@font-face``."""
-    if user_css and _FONT_FACE_RE.search(user_css):
-        return FontConfiguration()
-    global _SHARED_FONT_CONFIG
-    if _SHARED_FONT_CONFIG is None:
-        with _FONT_CONFIG_LOCK:
-            if _SHARED_FONT_CONFIG is None:
-                _SHARED_FONT_CONFIG = FontConfiguration()
-    return _SHARED_FONT_CONFIG
+# URL documents split the four-worker fetch budget between stylesheets and images so a page
+# with more stylesheets than workers still overlaps image prefetches with CSS downloads.
+_MAX_STYLESHEET_WORKERS = 2
+_MAX_IMAGE_WORKERS = 2
 
 
 def _is_http_url(candidate: str) -> bool:
@@ -837,10 +825,29 @@ def _prepare_url_document(
     linked_css_parts: list[str] = []
 
     if stylesheet_urls or fetcher.allow_remote:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=_MAX_FETCH_WORKERS) as executor:
-            stylesheet_futures = [
-                executor.submit(_fetch_one_stylesheet, fetcher, s_url) for s_url in stylesheet_urls
-            ]
+        with contextlib.ExitStack() as stack:
+            stylesheet_executor = (
+                stack.enter_context(
+                    concurrent.futures.ThreadPoolExecutor(max_workers=_MAX_STYLESHEET_WORKERS)
+                )
+                if stylesheet_urls
+                else None
+            )
+            image_executor = (
+                stack.enter_context(
+                    concurrent.futures.ThreadPoolExecutor(max_workers=_MAX_IMAGE_WORKERS)
+                )
+                if fetcher.allow_remote and max_remote_assets > 0
+                else None
+            )
+            stylesheet_futures = (
+                [
+                    stylesheet_executor.submit(_fetch_one_stylesheet, fetcher, s_url)
+                    for s_url in stylesheet_urls
+                ]
+                if stylesheet_executor is not None
+                else []
+            )
 
             body, inline_css, lang = _sanitize_fragment(rewritten_html)
             if inline_css:
@@ -849,15 +856,21 @@ def _prepare_url_document(
             submitted_images: set[str] = set()
             image_futures: list[concurrent.futures.Future[None]] = []
 
-            if fetcher.allow_remote and max_remote_assets > 0:
+            def _schedule_image(candidate: str) -> None:
+                if image_executor is None or candidate in submitted_images:
+                    return
+                if len(submitted_images) >= max_remote_assets:
+                    return
+                submitted_images.add(candidate)
+                image_futures.append(image_executor.submit(fetcher.prefetch_image, candidate))
+
+            if image_executor is not None:
                 body_urls = _extract_remote_image_urls(body)
                 inline_css_urls = _extract_css_image_urls(inline_css)
                 for candidate in (*body_urls, *inline_css_urls):
                     if len(submitted_images) >= max_remote_assets:
                         break
-                    if candidate not in submitted_images:
-                        submitted_images.add(candidate)
-                        image_futures.append(executor.submit(fetcher.prefetch_image, candidate))
+                    _schedule_image(candidate)
 
             for future in stylesheet_futures:
                 stylesheet_url, outcome = future.result()
@@ -868,15 +881,11 @@ def _prepare_url_document(
                 _reject_pathological_lines(css_text)
                 rewritten_css = _rewrite_relative_css_urls(css_text, css_final_url)
                 linked_css_parts.append(rewritten_css)
-                if fetcher.allow_remote and len(submitted_images) < max_remote_assets:
+                if image_executor is not None and len(submitted_images) < max_remote_assets:
                     for css_img_url in _extract_css_image_urls(rewritten_css):
                         if len(submitted_images) >= max_remote_assets:
                             break
-                        if css_img_url not in submitted_images:
-                            submitted_images.add(css_img_url)
-                            image_futures.append(
-                                executor.submit(fetcher.prefetch_image, css_img_url)
-                            )
+                        _schedule_image(css_img_url)
 
             for image_future in image_futures:
                 image_future.result()
@@ -922,7 +931,7 @@ def render_to_pdf(
             if mode != "html":
                 raise DomainError("URL conversion is only supported for HTML to PDF.")
             try:
-                html, user_css = _prepare_url_document(
+                html, _user_css = _prepare_url_document(
                     url,
                     active_fetcher,
                     page_size=page_size,
@@ -940,7 +949,7 @@ def render_to_pdf(
             _reject_pathological_lines(content)
 
             if mode == "markdown":
-                html, user_css = _render_markdown_parts(
+                html, _user_css = _render_markdown_parts(
                     content,
                     page_size=page_size,
                     orientation=orientation,
@@ -951,7 +960,7 @@ def render_to_pdf(
                     show_page_numbers=show_page_numbers,
                 )
             elif mode == "html":
-                html, user_css = _render_html_parts(
+                html, _user_css = _render_html_parts(
                     content,
                     page_size=page_size,
                     orientation=orientation,
@@ -968,7 +977,9 @@ def render_to_pdf(
                 if image_urls:
                     active_fetcher.prefetch_images(image_urls, max_workers=_MAX_FETCH_WORKERS)
 
-        font_config = _get_font_config(user_css)
+        # Fresh per render: FontConfiguration registers @font-face rules on the document, so
+        # sharing it across requests in a warm worker would leak fonts between documents.
+        font_config = FontConfiguration()
         try:
             weasyprint.HTML(
                 string=html,

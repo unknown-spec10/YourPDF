@@ -1137,10 +1137,10 @@ def test_url_render_overlaps_stylesheet_and_image_fetches_preserving_dom_order(
     # Image prefetches must have started before the slow stylesheet finished.
     slow_start, slow_end = timings["/slow.css"]
     img1_start, _img1_end = timings["/img1.png"]
+    assert slow_start < slow_end
     assert img1_start < slow_end, (
         f"Expected /img1.png ({img1_start:.4f}) to start before /slow.css ended ({slow_end:.4f})"
     )
-    assert slow_start <= img1_start
 
     # DOM stylesheet order preserved and failed stylesheet skipped with warning.
     assert len(captured_html) == 1
@@ -1153,6 +1153,69 @@ def test_url_render_overlaps_stylesheet_and_image_fetches_preserving_dom_order(
     assert fetch_counts["/img1.png"] == 1
     assert fetch_counts["/img2.png"] == 1
     assert fetch_counts["/bg.png"] == 1
+
+
+def test_url_render_overlaps_images_even_when_stylesheets_exceed_worker_count(
+    tmp_path, monkeypatch
+):
+    import base64
+    import socket
+    import threading
+
+    from app.tasks.pdf.web_to_pdf.render import _prepare_url_document
+    from app.tasks.pdf.web_to_pdf.ssrf import MAX_STYLESHEETS, SafeUrlFetcher
+
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+    )
+
+    def resolve(host, port, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    links = "".join(f'<link rel="stylesheet" href="/css/s{i}.css">' for i in range(MAX_STYLESHEETS))
+    html_body = (
+        f"<!doctype html><html><head>{links}</head>"
+        '<body><h1>Many styles</h1><img src="/img/hero.png" alt="hero"></body></html>'
+    ).encode("utf-8")
+
+    lock = threading.Lock()
+    timings: dict[str, tuple[float, float]] = {}
+
+    def fake_fetch_http(parsed, addresses, *, accept, max_bytes):
+        start = time.perf_counter()
+        if parsed.path == "/doc":
+            return (200, {"content-type": "text/html; charset=utf-8"}, html_body)
+        if parsed.path.startswith("/css/"):
+            time.sleep(0.06)
+            end = time.perf_counter()
+            with lock:
+                timings[parsed.path] = (start, end)
+            return (200, {"content-type": "text/css"}, b"body { color: #222; }")
+        if parsed.path == "/img/hero.png":
+            time.sleep(0.01)
+            end = time.perf_counter()
+            with lock:
+                timings[parsed.path] = (start, end)
+            return (200, {"content-type": "image/png"}, png_bytes)
+        return (404, {"content-type": "text/plain"}, b"missing")
+
+    fetcher = SafeUrlFetcher(allow_remote=True, resolver=resolve)
+    monkeypatch.setattr(fetcher, "_fetch_http", fake_fetch_http)
+    with fetcher:
+        _prepare_url_document(
+            "https://example.com/doc",
+            fetcher,
+            page_size="A4",
+            orientation="portrait",
+            margins="normal",
+        )
+
+    css_ends = [end for path, (_start, end) in timings.items() if path.startswith("/css/")]
+    assert len(css_ends) == MAX_STYLESHEETS
+    img_start, _img_end = timings["/img/hero.png"]
+    # With all stylesheet tasks queued ahead of images in one shared pool, the image would not
+    # start until every stylesheet finished. Separate bounded pools keep them overlapping.
+    assert img_start < max(css_ends)
 
 
 def test_url_render_enforces_caps_img_priority_and_respects_allow_remote_false(
@@ -1264,7 +1327,7 @@ def test_url_render_enforces_caps_img_priority_and_respects_allow_remote_false(
     assert disabled_img_paths == []
 
 
-def test_font_configuration_reused_unless_user_css_has_font_face(tmp_path, monkeypatch):
+def test_font_configuration_created_per_render(tmp_path, monkeypatch):
     from app.tasks.pdf.web_to_pdf import render as render_mod
 
     seen_font_configs: list[object] = []
@@ -1275,7 +1338,6 @@ def test_font_configuration_reused_unless_user_css_has_font_face(tmp_path, monke
         return orig_write_pdf(self, target, *args, **kwargs)
 
     monkeypatch.setattr(render_mod.weasyprint.HTML, "write_pdf", spy_write_pdf)
-    monkeypatch.setattr(render_mod, "_SHARED_FONT_CONFIG", None)
 
     render_to_pdf(
         "html",
@@ -1304,7 +1366,9 @@ def test_font_configuration_reused_unless_user_css_has_font_face(tmp_path, monke
     )
     render_to_pdf(
         "html",
-        "<h1>Fourth</h1>",
+        # Escaped at-rule previously bypassed the shared-config @font-face regex guard.
+        '<style>@\\66ont-face { font-family: "EscapedFace"; src: local("DejaVu Sans"); }'
+        "</style><h1>Fourth</h1>",
         page_size="A4",
         orientation="portrait",
         margins="normal",
@@ -1312,12 +1376,9 @@ def test_font_configuration_reused_unless_user_css_has_font_face(tmp_path, monke
     )
 
     assert len(seen_font_configs) == 4
-    fc1, fc2, fc3, fc4 = seen_font_configs
-    assert fc1 is not None
-    assert fc1 is fc2
-    assert fc3 is not None
-    assert fc3 is not fc1
-    assert fc4 is fc1
+    assert all(fc is not None for fc in seen_font_configs)
+    # Every render gets its own config so document fonts can never leak across warm requests.
+    assert len({id(fc) for fc in seen_font_configs}) == 4
 
 
 def test_benchmark_overlapped_url_fetch_reduces_latency_vs_barrier(tmp_path, monkeypatch):

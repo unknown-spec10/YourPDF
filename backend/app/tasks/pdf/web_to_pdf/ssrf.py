@@ -364,20 +364,20 @@ class SafeUrlFetcher:
             return
 
         worker_count = max(1, min(max_workers, len(to_fetch)))
-        if worker_count == 1:
-            for target_url in to_fetch:
-                self._fetch_reserved_image(target_url)
-        else:
-            try:
+        try:
+            if worker_count == 1:
+                for target_url in to_fetch:
+                    self._fetch_reserved_image(target_url)
+            else:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as executor:
                     futures = [executor.submit(self._fetch_reserved_image, u) for u in to_fetch]
                     for future in futures:
                         future.result()
-            except BaseException:
-                with self._prefetch_lock:
-                    for target_url in to_fetch:
-                        self._prefetch_inflight.discard(target_url)
-                raise
+        except BaseException:
+            with self._prefetch_lock:
+                for target_url in to_fetch:
+                    self._prefetch_inflight.discard(target_url)
+            raise
 
     # --- data: -----------------------------------------------------------------------
 

@@ -945,6 +945,36 @@ def test_prefetch_images_serves_hits_replays_errors_on_demand_and_enforces_limit
         fetcher("http://example.com/ok.png")
 
 
+def test_prefetch_images_single_worker_cleans_up_reservations_on_base_exception(monkeypatch):
+    fetcher = SafeUrlFetcher(
+        allow_remote=True,
+        max_assets=4,
+        resolver=_resolver({"example.com": "93.184.216.34"}),
+    )
+    urls = [
+        "http://example.com/one.png",
+        "http://example.com/two.png",
+        "http://example.com/three.png",
+    ]
+
+    def interrupt(_url):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(fetcher, "_fetch_remote_image", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        fetcher.prefetch_images(urls, max_workers=1)
+
+    # Every reserved slot must be released, including URLs not reached before the interrupt.
+    assert fetcher._prefetch_inflight == set()
+    assert fetcher._prefetched == {}
+
+    # A later prefetch must not be blocked by stale inflight entries.
+    fetched: list[str] = []
+    monkeypatch.setattr(fetcher, "_fetch_remote_image", lambda url: fetched.append(url) or {})
+    fetcher.prefetch_images(urls, max_workers=1)
+    assert fetched == urls
+
+
 def test_prefetch_image_single_thread_safe_budget_and_error_replay(monkeypatch):
     import concurrent.futures
     import threading

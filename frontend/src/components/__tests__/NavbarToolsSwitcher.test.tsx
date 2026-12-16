@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { TOOL_COUNT } from '@/lib/tools'
 
 const navigationState = vi.hoisted(() => ({
   pathname: '/',
@@ -169,7 +170,7 @@ describe('Navbar tool switcher', () => {
     expect(screen.getByRole('status')).toHaveTextContent(/matching “pipeline”/i)
     const workflowsResult = screen.getByRole('link', { name: /Custom Workflows/i })
     expect(workflowsResult).toHaveAttribute('href', '/workflows')
-    expect(workflowsResult).toHaveTextContent('PDF')
+    expect(workflowsResult).toHaveTextContent('Workflow')
     expect(screen.queryByRole('button', { name: /PDF tools/i })).toBeNull()
 
     fireEvent.change(searchInput, { target: { value: 'website' } })
@@ -248,5 +249,106 @@ describe('Navbar tool switcher', () => {
     const inactiveSearchLink = screen.getByRole('link', { name: /Resize Image\s*Image/i })
     expect(inactiveSearchLink).not.toHaveAttribute('aria-current')
     expect(inactiveSearchLink).toHaveClass('text-muted')
+  })
+
+  it('bounds desktop Tools menu to the viewport as a flex column and groups PDF tools by task', async () => {
+    render(<Navbar />)
+
+    fireEvent.click(screen.getByRole('button', { name: /^Tools$/i }))
+
+    const menu = document.getElementById('desktop-tools-menu')
+    expect(menu).not.toBeNull()
+    expect(menu).toHaveClass('max-h-[calc(100dvh-5.5rem)]', 'overflow-hidden', 'md:flex', 'md:flex-col')
+
+    const searchInput = await screen.findByRole('searchbox', { name: 'Search tools' })
+    expect(searchInput).toHaveAttribute('placeholder', `Search ${TOOL_COUNT} tools...`)
+    expect(screen.getByRole('link', { name: new RegExp(`All tools\\s*${TOOL_COUNT}`, 'i') })).toBeInTheDocument()
+
+    // PDF tools grouped under Organize, Optimize, Convert, and Security subheaders
+    const scopedMenu = within(menu!)
+    expect(scopedMenu.getByText('Organize')).toBeInTheDocument()
+    expect(scopedMenu.getByText('Optimize')).toBeInTheDocument()
+    expect(scopedMenu.getByText('Convert')).toBeInTheDocument()
+    expect(scopedMenu.getByText('Security')).toBeInTheDocument()
+    expect(scopedMenu.getByText('Image')).toBeInTheDocument()
+    expect(scopedMenu.getByText('Office')).toBeInTheDocument()
+    expect(scopedMenu.getByRole('link', { name: 'Merge PPT' })).toHaveAttribute('href', '/merge-pptx')
+  })
+
+  it('supports ArrowDown, ArrowUp, hover, and Enter navigation in desktop and mobile search and badges Custom Workflows as Workflow', async () => {
+    render(<Navbar />)
+
+    // Desktop search
+    const toolsButton = screen.getByRole('button', { name: /^Tools$/i })
+    fireEvent.click(toolsButton)
+
+    const desktopInput = await screen.findByRole('searchbox', { name: 'Search tools' })
+    fireEvent.change(desktopInput, { target: { value: 'workflow' } })
+    const desktopWorkflowLink = screen.getByRole('link', { name: /Custom Workflows/i })
+    expect(desktopWorkflowLink).toHaveTextContent('Workflow')
+
+    fireEvent.change(desktopInput, { target: { value: 'word' } })
+    const desktopResults = within(document.getElementById('desktop-tools-menu')!)
+      .getAllByRole('link')
+      .filter((link) => link.getAttribute('href') !== '/tools')
+    expect(desktopResults.length).toBeGreaterThanOrEqual(2)
+    expect(desktopResults[0]).toHaveAttribute('data-active', 'true')
+
+    fireEvent.keyDown(desktopInput, { key: 'ArrowDown' })
+    expect(desktopResults[1]).toHaveAttribute('data-active', 'true')
+
+    fireEvent.keyDown(desktopInput, { key: 'Enter' })
+    expect(navigationState.push).toHaveBeenCalledWith(desktopResults[1].getAttribute('href'))
+    expect(toolsButton).toHaveAttribute('aria-expanded', 'false')
+
+    // Mobile search
+    navigationState.push.mockReset()
+    const mobileToggle = screen.getByRole('button', { name: /Toggle mobile menu/i })
+    fireEvent.click(mobileToggle)
+
+    const mobileInput = await screen.findByRole('searchbox', { name: 'Search tools' })
+    expect(mobileInput).toHaveAttribute('placeholder', `Search ${TOOL_COUNT} tools...`)
+    fireEvent.change(mobileInput, { target: { value: 'word' } })
+
+    const mobilePanel = document.getElementById('mobile-nav-panel')!
+    const mobileResults = within(mobilePanel)
+      .getAllByRole('link')
+      .filter((link) => {
+        const href = link.getAttribute('href')
+        return href !== '/tools' && href !== '/workflows' && href !== '/how-it-works' && !href?.startsWith('https://')
+      })
+    expect(mobileResults.length).toBeGreaterThanOrEqual(2)
+    expect(mobileResults[0]).toHaveAttribute('data-active', 'true')
+
+    fireEvent.keyDown(mobileInput, { key: 'ArrowDown' })
+    expect(mobileResults[1]).toHaveAttribute('data-active', 'true')
+
+    fireEvent.keyDown(mobileInput, { key: 'ArrowUp' })
+    expect(mobileResults[0]).toHaveAttribute('data-active', 'true')
+
+    fireEvent.mouseEnter(mobileResults[1])
+    expect(mobileResults[1]).toHaveAttribute('data-active', 'true')
+
+    fireEvent.keyDown(mobileInput, { key: 'Enter' })
+    expect(navigationState.push).toHaveBeenCalledWith(mobileResults[1].getAttribute('href'))
+    expect(mobileToggle).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('shows the bottom scroll fade cue when desktop menu overflows and hides it at the bottom', async () => {
+    render(<Navbar />)
+
+    fireEvent.click(screen.getByRole('button', { name: /^Tools$/i }))
+    const scrollContainer = await screen.findByTestId('desktop-tools-scroll-container')
+
+    Object.defineProperty(scrollContainer, 'scrollHeight', { configurable: true, value: 800 })
+    Object.defineProperty(scrollContainer, 'clientHeight', { configurable: true, value: 450 })
+    Object.defineProperty(scrollContainer, 'scrollTop', { configurable: true, writable: true, value: 0 })
+
+    fireEvent.scroll(scrollContainer)
+    expect(screen.getByTestId('desktop-tools-scroll-fade')).toBeInTheDocument()
+
+    scrollContainer.scrollTop = 350
+    fireEvent.scroll(scrollContainer)
+    expect(screen.queryByTestId('desktop-tools-scroll-fade')).toBeNull()
   })
 })

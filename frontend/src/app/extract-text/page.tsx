@@ -2,12 +2,18 @@
 
 import { useDeferredValue, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { FileText, Settings, RefreshCw, Copy, Check, Search } from 'lucide-react'
+import {
+  FileText,
+  RefreshCw,
+  Copy,
+  Check,
+  Search,
+  Download,
+  SlidersHorizontal,
+} from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import FormField from '@/components/tool/FormField'
-import DisclosureSection from '@/components/tool/DisclosureSection'
-import SegmentedControl from '@/components/tool/SegmentedControl'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
@@ -28,8 +34,6 @@ const NO_TEXT_SENTINEL = 'No text could be extracted from this document.'
 export default function ExtractTextPage() {
   const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
-  const [exportTxt, setExportTxt] = useState(false)
-  const [showAdvanced, setShowAdvanced] = useState(true)
 
   // Text display states
   const [copied, setCopied] = useState(false)
@@ -60,13 +64,20 @@ export default function ExtractTextPage() {
 
   const handleSubmit = async () => {
     if (!file) return
-    await job.submit({ file, export_txt: exportTxt })
+    await job.submit({ file, export_txt: false })
   }
 
   const handleReset = () => {
     setFile(null)
     job.reset()
     setSearchQuery('')
+    setCopied(false)
+  }
+
+  const handleAdjustSettings = () => {
+    setSearchQuery('')
+    setCopied(false)
+    job.reset()
   }
 
   const handleCopy = () => {
@@ -74,6 +85,19 @@ export default function ExtractTextPage() {
     navigator.clipboard.writeText(extractedText)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
+  }
+
+  const handleDownloadTxt = () => {
+    if (!hasText) return
+    const blob = new Blob([extractedText], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = outputFileName('extracted', file?.name, '.txt')
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 0)
   }
 
   // Highlight matches in the extracted text (simple search display).
@@ -127,40 +151,57 @@ export default function ExtractTextPage() {
     return nodes
   }, [extractedText, searchLower])
 
-  const textResult =
-    job.isDone && !exportTxt ? (
+  const textResult = job.isDone ? (
       hasText ? (
         <div className="mx-auto w-full max-w-[1400px] min-w-0 text-left">
           <div className="min-w-0 rounded-xl border border-card-border bg-surface shadow-sm overflow-hidden">
-            <div className="flex items-center justify-between gap-3 min-w-0 px-3.5 sm:px-4 py-3 border-b border-border">
+            <div className="flex flex-wrap items-center justify-between gap-3 min-w-0 px-3.5 sm:px-4 py-3 border-b border-border">
               <div className="min-w-0">
                 <h2 className="text-[13px] font-semibold truncate">Extracted Content</h2>
                 <p className="text-[11px] font-mono tabular-nums text-muted mt-0.5">
                   {wordCount.toLocaleString()} words &bull; {charCount.toLocaleString()} characters
                 </p>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
+                  type="button"
                   onClick={handleCopy}
                   className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
                 >
                   {copied ? (
                     <>
-                      <Check className="h-3.5 w-3.5 text-success" />
+                      <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
                       <span className="text-success">Copied</span>
                     </>
                   ) : (
                     <>
-                      <Copy className="h-3.5 w-3.5 text-muted" />
+                      <Copy className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
                       <span>Copy Text</span>
                     </>
                   )}
                 </button>
                 <button
+                  type="button"
+                  onClick={handleDownloadTxt}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-xs font-semibold text-accent-foreground hover:bg-accent-hover transition-colors cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Download .txt</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAdjustSettings}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+                  <span>Adjust settings</span>
+                </button>
+                <button
+                  type="button"
                   onClick={handleReset}
                   className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
                 >
-                  <RefreshCw className="h-3.5 w-3.5 text-muted" />
+                  <RefreshCw className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
                   <span className="hidden sm:inline">Extract Another</span>
                   <span className="sm:hidden">New</span>
                 </button>
@@ -251,63 +292,26 @@ export default function ExtractTextPage() {
           jsonName: (forFile) => outputFileName('extracted', forFile.name, '.txt'),
         }}
         onReset={handleReset}
-        onRetry={job.reset}
-        fileMeta={exportTxt ? 'download as TXT' : 'view in browser'}
+        onRetry={handleAdjustSettings}
+        fileMeta="inline preview · .txt download"
         job={job}
         onSubmit={handleSubmit}
         submitLabel="Extract Text"
-        dropzoneHint="View text in the browser with word counts, or download it directly as a .txt file."
+        dropzoneHint="Preview extracted text inline with word counts, then copy or download as a .txt file."
         busyMessage="Extracting PDF text content..."
         doneTitle="Text Extracted!"
-        doneBody="Your extracted text file (.txt) is ready. Click below to download."
+        doneBody="Your extracted text is ready to view, copy, or download as a .txt file."
         doneContent={textResult}
-        downloadLabel="Download TXT File"
+        downloadLabel="Download .txt"
         errorTitle="Extraction Failed"
-        settings={
-          <DisclosureSection
-            open={showAdvanced}
-            onToggle={() => setShowAdvanced(!showAdvanced)}
-            label="01 — Extraction settings"
-            icon={<Settings className="h-4 w-4" aria-hidden="true" />}
-            panelClassName="mt-2.5 flex flex-col gap-2.5"
-          >
-            <SegmentedControl
-              ariaLabel="Extraction output mode"
-              options={[
-                {
-                  value: 'view',
-                  label: 'View in Browser',
-                  description: 'Read & copy text directly',
-                },
-                {
-                  value: 'txt',
-                  label: 'Download as TXT',
-                  description: 'Save text as a .txt file',
-                },
-              ]}
-              value={exportTxt ? 'txt' : 'view'}
-              onChange={(next) => setExportTxt(next === 'txt')}
-              groupClassName="grid grid-cols-2 lg:grid-cols-1 gap-2"
-              optionClassName={(selected) =>
-                `px-3 py-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
-                  selected
-                    ? 'border-accent bg-accent/10 text-foreground'
-                    : 'border-border hover:border-accent/50'
-                }`
-              }
-              optionLabelClassName="block text-[13px] font-semibold"
-              descriptionClassName="block text-xs text-muted font-normal mt-0.5"
-            />
-          </DisclosureSection>
-        }
         preview={{
-          title: '02 — Source preview',
+          title: 'Source preview',
           aside: 'page 1',
           children: (
             <ScrollableRegion variant="pdf" aria-label="Source document preview">
               <PdfFirstPage url={fileUrl} />
               <p className="mt-2.5 text-center text-xs text-muted">
-                {exportTxt ? 'Output downloads as a .txt file.' : 'Output renders as searchable text after extraction.'}
+                Extracted text opens inline for search, copy, and direct .txt download.
               </p>
             </ScrollableRegion>
           ),

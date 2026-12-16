@@ -1922,8 +1922,8 @@ export function ToolShellResetButton({
   )
 }
 
-/** Small helper pages use for the "Preview PDF" action in the success state. */
-export function PreviewAction({ onClick }: { onClick: () => void }) {
+/** Internal "Preview PDF" action rendered by ToolShell in the success state. */
+function PreviewAction({ onClick }: { onClick: () => void }) {
   return (
     <button
       onClick={onClick}

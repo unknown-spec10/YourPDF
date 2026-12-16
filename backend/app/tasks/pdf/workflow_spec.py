@@ -8,23 +8,31 @@ upload and the worker validates the same payload again.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from app.errors import InvalidRequest
 from app.limits import TARGET_KB_MAX, TARGET_KB_MIN
 from app.pdf_security import permissions_flag_restricts, validate_permissions_flag
 from app.tasks.pdf.annotate_spec import (
+    resolve_watermark_color,
     validate_page_number_options,
     validate_watermark_text_options,
 )
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
+from app.tasks.pdf.metadata.spec import parse_metadata_request
 from app.tasks.pdf.ocr_languages import (
     validate_ocr_language,
     validate_ocr_mode,
     validate_ocr_output_format,
     validate_ocr_preprocess_mode,
 )
-from app.tasks.pdf.pages_spec import validate_page_range_syntax
+from app.tasks.pdf.pages_spec import (
+    validate_crop_bounds,
+    validate_page_range_syntax,
+    validate_page_rotations_syntax,
+)
+from app.tasks.watermark_spec import validate_watermark_font
 
 MAX_STEPS = 5
 MAX_STEPS_JSON = 20_000
@@ -35,16 +43,24 @@ TOOLS = {
     "organize",
     "compress",
     "rotate",
+    "crop",
     "watermark",
     "page_numbers",
     "ocr",
     "flatten",
+    "metadata",
+    "repair",
     "unlock",
     "protect",
 }
 
 COMPRESS_LEVELS = {"low", "medium", "high"}
 ROTATE_ANGLES = {90, 180, 270}
+REPAIR_MODES = {"auto", "deep"}
+_ASSET_KEY_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_MAX_ASSET_KEY_LENGTH = 100
+_WATERMARK_IMAGE_SCALE_MIN = 0.05
+_WATERMARK_IMAGE_SCALE_MAX = 1.0
 
 _STEP_KEYS = {"tool", "options", "id"}
 
@@ -116,7 +132,9 @@ def _normalize_step(step: Any, index: int) -> dict:
         return {"tool": tool, "options": {"page_order": page_order}}
 
     if tool == "compress":
-        _reject_unknown(options, {"level", "target_kb"}, tool)
+        _reject_unknown(options, {"level", "target_kb", "grayscale", "linearize"}, tool)
+        grayscale = parse_bool(options.get("grayscale"), "compress.grayscale", False, strict=True)
+        linearize = parse_bool(options.get("linearize"), "compress.linearize", False, strict=True)
         if "target_kb" in options:
             if "level" in options:
                 _fail("compress uses either level or target_kb, not both.")
@@ -127,24 +145,64 @@ def _normalize_step(step: Any, index: int) -> dict:
                 maximum=TARGET_KB_MAX,
                 integer=True,
             )
-            return {"tool": tool, "options": {"target_kb": target_kb}}
-        level = _string(
-            options.get("level"), "compress.level", maximum=10, default="medium"
-        ).lower()
-        if level not in COMPRESS_LEVELS:
-            _fail("compress.level must be low, medium or high.")
-        return {"tool": tool, "options": {"level": level}}
+            normalized_compress: dict[str, Any] = {"target_kb": target_kb}
+        else:
+            level = _string(
+                options.get("level"), "compress.level", maximum=10, default="medium"
+            ).lower()
+            if level not in COMPRESS_LEVELS:
+                _fail("compress.level must be low, medium or high.")
+            normalized_compress = {"level": level}
+        if grayscale:
+            normalized_compress["grayscale"] = True
+        if linearize:
+            normalized_compress["linearize"] = True
+        return {"tool": tool, "options": normalized_compress}
 
     if tool == "rotate":
-        _reject_unknown(options, {"angle", "pages"}, tool)
-        angle = _number(options.get("angle"), "rotate.angle", minimum=0, maximum=360, integer=True)
-        if angle not in ROTATE_ANGLES:
-            _fail("rotate.angle must be 90, 180 or 270.")
+        _reject_unknown(options, {"angle", "pages", "page_rotations"}, tool)
+        raw_angle = options.get("angle")
+        raw_page_rotations = options.get("page_rotations")
+        if raw_angle is None and raw_page_rotations is None:
+            _fail("rotate requires angle or page_rotations.")
+        normalized_rotate: dict[str, Any] = {}
+        if raw_angle is not None:
+            angle = _number(raw_angle, "rotate.angle", minimum=0, maximum=360, integer=True)
+            if angle not in ROTATE_ANGLES:
+                _fail("rotate.angle must be 90, 180 or 270.")
+            normalized_rotate["angle"] = angle
+        if raw_page_rotations is not None:
+            normalized_rotate["page_rotations"] = validate_page_rotations_syntax(raw_page_rotations)
         if "pages" in options:
             pages = _string(options.get("pages"), "rotate.pages", maximum=200)
             if pages.lower() != "all":
                 _fail("Workflow rotate currently applies to all pages; use pages='all'.")
-        return {"tool": tool, "options": {"angle": angle, "pages": "all"}}
+        normalized_rotate["pages"] = "all"
+        return {"tool": tool, "options": normalized_rotate}
+
+    if tool == "crop":
+        _reject_unknown(options, {"x0", "y0", "x1", "y1", "pages"}, tool)
+        for coord in ("x0", "y0", "x1", "y1"):
+            if coord not in options:
+                _fail(f"crop.{coord} is required.")
+        fx0, fy0, fx1, fy1 = validate_crop_bounds(
+            options["x0"],
+            options["y0"],
+            options["x1"],
+            options["y1"],
+        )
+        pages = _string(options.get("pages"), "crop.pages", maximum=200, default="all")
+        validate_page_range_syntax(pages, allow_open_start=True)
+        return {
+            "tool": tool,
+            "options": {
+                "x0": fx0,
+                "y0": fy0,
+                "x1": fx1,
+                "y1": fy1,
+                "pages": pages,
+            },
+        }
 
     if tool == "watermark":
         _reject_unknown(
@@ -155,13 +213,30 @@ def _normalize_step(step: Any, index: int) -> dict:
                 "opacity",
                 "rotation",
                 "font_size",
+                "font_name",
                 "pages",
                 "position",
                 "tile",
                 "layer",
+                "asset_key",
+                "image_scale",
             },
             tool,
         )
+        raw_asset_key = options.get("asset_key")
+        has_image = raw_asset_key is not None
+        asset_key: str | None = None
+        if has_image:
+            asset_key = _string(
+                raw_asset_key,
+                "watermark.asset_key",
+                maximum=_MAX_ASSET_KEY_LENGTH,
+            )
+            if not _ASSET_KEY_RE.fullmatch(asset_key) or asset_key in {".", ".."}:
+                _fail(
+                    "watermark.asset_key may only contain letters, digits, dots, hyphens, and underscores."
+                )
+
         color, position, layer = validate_watermark_text_options(
             color=_string(options.get("color"), "watermark.color", maximum=20, default="gray"),
             position=_string(
@@ -172,25 +247,54 @@ def _normalize_step(step: Any, index: int) -> dict:
         tile = parse_bool(options.get("tile"), "watermark.tile", False, strict=True)
         pages = _string(options.get("pages"), "watermark.pages", maximum=200, default="all")
         validate_page_range_syntax(pages, allow_open_start=True)
+        opacity = _number(
+            options.get("opacity", 0.3),
+            "watermark.opacity",
+            minimum=0,
+            maximum=1,
+            integer=False,
+        )
+        rotation = _number(
+            options.get("rotation", 45),
+            "watermark.rotation",
+            minimum=0,
+            maximum=359,
+            integer=True,
+        )
+        if has_image:
+            image_scale = _number(
+                options.get("image_scale", 0.25),
+                "watermark.image_scale",
+                minimum=_WATERMARK_IMAGE_SCALE_MIN,
+                maximum=_WATERMARK_IMAGE_SCALE_MAX,
+                integer=False,
+            )
+            return {
+                "tool": tool,
+                "options": {
+                    "asset_key": asset_key,
+                    "image_scale": image_scale,
+                    "opacity": opacity,
+                    "rotation": rotation,
+                    "pages": pages,
+                    "position": position,
+                    "tile": tile,
+                    "layer": layer,
+                },
+            }
+
+        raw_font_name = _string(
+            options.get("font_name"), "watermark.font_name", maximum=30, default="Helvetica"
+        )
+        font_name = validate_watermark_font(raw_font_name)
+        resolved_color = resolve_watermark_color(color)
         return {
             "tool": tool,
             "options": {
                 "text": _string(options.get("text"), "watermark.text", maximum=200),
-                "color": color,
-                "opacity": _number(
-                    options.get("opacity", 0.3),
-                    "watermark.opacity",
-                    minimum=0,
-                    maximum=1,
-                    integer=False,
-                ),
-                "rotation": _number(
-                    options.get("rotation", 45),
-                    "watermark.rotation",
-                    minimum=0,
-                    maximum=359,
-                    integer=True,
-                ),
+                "color": resolved_color,
+                "opacity": opacity,
+                "rotation": rotation,
                 "font_size": _number(
                     options.get("font_size", 48),
                     "watermark.font_size",
@@ -198,6 +302,7 @@ def _normalize_step(step: Any, index: int) -> dict:
                     maximum=200,
                     integer=True,
                 ),
+                "font_name": font_name,
                 "pages": pages,
                 "position": position,
                 "tile": tile,
@@ -374,6 +479,53 @@ def _normalize_step(step: Any, index: int) -> dict:
                 "flatten_annotations": flatten_annotations,
             },
         }
+
+    if tool == "metadata":
+        _reject_unknown(options, {"mode", "standard_fields", "custom_fields", "clear_xmp"}, tool)
+        mode = _string(options.get("mode"), "metadata.mode", maximum=10, default="edit")
+        raw_standard = options.get("standard_fields")
+        if raw_standard is None:
+            standard_json: str | None = None
+        elif isinstance(raw_standard, dict):
+            standard_json = json.dumps(raw_standard)
+        elif isinstance(raw_standard, str):
+            standard_json = raw_standard
+        else:
+            _fail("metadata.standard_fields must be an object.")
+
+        raw_custom = options.get("custom_fields")
+        if raw_custom is None:
+            custom_json: str | None = None
+        elif isinstance(raw_custom, dict):
+            custom_json = json.dumps(raw_custom)
+        elif isinstance(raw_custom, str):
+            custom_json = raw_custom
+        else:
+            _fail("metadata.custom_fields must be an object.")
+
+        clear_xmp = parse_bool(options.get("clear_xmp"), "metadata.clear_xmp", False, strict=True)
+        spec = parse_metadata_request(
+            mode=mode,
+            standard_fields=standard_json,
+            custom_fields=custom_json,
+            clear_xmp=clear_xmp,
+        )
+        return {
+            "tool": tool,
+            "options": {
+                "mode": spec.mode,
+                "standard_fields": spec.standard_fields,
+                "custom_fields": spec.custom_fields,
+                "clear_xmp": spec.clear_xmp,
+            },
+        }
+
+    if tool == "repair":
+        _reject_unknown(options, {"mode"}, tool)
+        mode = _string(options.get("mode"), "repair.mode", maximum=10, default="auto").lower()
+        if mode not in REPAIR_MODES:
+            _fail("Repair mode must be 'auto' or 'deep'.")
+        return {"tool": tool, "options": {"mode": mode}}
 
     if tool == "unlock":
         _reject_unknown(options, {"password"}, tool)

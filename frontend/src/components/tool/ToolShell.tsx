@@ -500,10 +500,15 @@ export default function ToolShell({
     repairError,
     clearRepairError,
     handoffToRepair,
+    ocrError,
+    clearOcrError,
+    busyOcrItemId,
+    handoffToOcr,
   } = useToolHandoffs(route)
   const normalizedRoute = normalizeToolRoute(route)
   const isUnlockRoute = normalizedRoute === '/unlock'
   const isRepairRoute = normalizedRoute === '/repair'
+  const isOcrRoute = normalizedRoute === '/ocr'
   const unlockCandidateFile = selected.length === 1 ? selected[0] : null
   const canUnlockHandoff =
     showError &&
@@ -1306,15 +1311,21 @@ export default function ToolShell({
               route={route}
               busyChainKey={chainBusy}
               busyUnlockItemId={busyUnlockItemId}
+              busyOcrItemId={busyOcrItemId}
               chainError={batchChainError}
               onDismissChainError={() => setBatchChainError(null)}
               unlockError={unlockError}
+              ocrError={ocrError}
+              onDismissOcrError={clearOcrError}
               onChainItem={(item, href) => void chainBatchItem(item, href)}
               onChainAll={(items, href) => void chainBatchAll(items, href)}
               onUnlockItem={
                 isUnlockRoute
                   ? undefined
                   : (item) => void handoffToUnlock(item.file, `batch:${item.id}`)
+              }
+              onOcrItem={
+                isOcrRoute ? undefined : (item) => void handoffToOcr(item.file, `batch:${item.id}`)
               }
               onClear={requestReset}
             />

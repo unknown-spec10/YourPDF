@@ -34,6 +34,7 @@ export interface UseToolHandoffsResult {
   clearRepairError: () => void
   handoffToRepair: (targetFile: File, busyKey?: string) => Promise<void>
   ocrBusy: string | null
+  busyOcrItemId: string | null
   ocrError: string | null
   clearOcrError: () => void
   handoffToOcr: (targetFile: File, busyKey?: string) => Promise<void>
@@ -183,6 +184,8 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
 
   const busyUnlockItemId =
     unlockBusy && unlockBusy.startsWith('batch:') ? unlockBusy.slice('batch:'.length) : null
+  const busyOcrItemId =
+    ocrBusy && ocrBusy.startsWith('batch:') ? ocrBusy.slice('batch:'.length) : null
 
   return {
     unlockBusy,
@@ -195,6 +198,7 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
     clearRepairError,
     handoffToRepair,
     ocrBusy,
+    busyOcrItemId,
     ocrError,
     clearOcrError,
     handoffToOcr,

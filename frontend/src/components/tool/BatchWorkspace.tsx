@@ -23,12 +23,16 @@ interface BatchWorkspaceProps {
   route?: string
   busyChainKey?: string | null
   busyUnlockItemId?: string | null
+  busyOcrItemId?: string | null
   chainError?: string | null
   onDismissChainError?: () => void
   unlockError?: string | null
+  ocrError?: string | null
+  onDismissOcrError?: () => void
   onChainItem?: (item: BatchItem, href: string) => void
   onChainAll?: (items: BatchItem[], href: string) => void
   onUnlockItem?: (item: BatchItem) => void
+  onOcrItem?: (item: BatchItem) => void
   onClear: () => void
 }
 
@@ -50,12 +54,16 @@ export default function BatchWorkspace({
   route = '',
   busyChainKey = null,
   busyUnlockItemId = null,
+  busyOcrItemId = null,
   chainError = null,
   onDismissChainError,
   unlockError = null,
+  ocrError = null,
+  onDismissOcrError,
   onChainItem,
   onChainAll,
   onUnlockItem,
+  onOcrItem,
   onClear,
 }: BatchWorkspaceProps) {
   const { zipStem, resolvedZipName, setZipStem } = useBatchZipStem({
@@ -120,13 +128,17 @@ export default function BatchWorkspace({
       onChainAll={onChainAll ? (href) => onChainAll(doneItems, href) : undefined}
       busyChainKey={busyChainKey}
       busyUnlockItemId={busyUnlockItemId}
+      busyOcrItemId={busyOcrItemId}
       onChainItem={onChainItem}
       onUnlockItem={onUnlockItem}
+      onOcrItem={onOcrItem}
       validationError={validationError}
       fileNotice={fileNotice}
       chainError={chainError}
       onDismissChainError={onDismissChainError}
       unlockError={unlockError}
+      ocrError={ocrError}
+      onDismissOcrError={onDismissOcrError}
       sidebar={
         <div className="order-1 flex min-w-0 flex-col gap-4 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1">
           {settings}

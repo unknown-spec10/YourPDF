@@ -20,9 +20,20 @@ type CropImageArgs = { file: File; x: number; y: number; width: number; height: 
 type PixelRect = { x: number; y: number; width: number; height: number }
 type Dimensions = { width: number; height: number }
 type CropField = keyof PixelRect
-type PresetId = 'full' | 'center80' | '1:1' | '16:9' | '4:3'
+type RatioPresetId = '1:1' | '16:9' | '4:3'
+type PresetId = 'full' | 'center80' | RatioPresetId
 
 const STEP_PX = 10
+
+const PRESET_ASPECT_RATIOS: Record<RatioPresetId, number> = {
+  '1:1': 1,
+  '16:9': 16 / 9,
+  '4:3': 4 / 3,
+}
+
+function isRatioPreset(preset: PresetId | null): preset is RatioPresetId {
+  return preset !== null && preset in PRESET_ASPECT_RATIOS
+}
 
 const CROP_PRESETS: ReadonlyArray<{ id: PresetId; label: string }> = [
   { id: 'full', label: 'Full' },
@@ -103,12 +114,7 @@ function getPresetPixelRect(preset: PresetId, dims: Dimensions): PixelRect {
     )
   }
 
-  const ratios: Record<'1:1' | '16:9' | '4:3', number> = {
-    '1:1': 1,
-    '16:9': 16 / 9,
-    '4:3': 4 / 3,
-  }
-  const targetRatio = ratios[preset]
+  const targetRatio = PRESET_ASPECT_RATIOS[preset]
   let width: number
   let height: number
   if (w / h > targetRatio) {
@@ -127,6 +133,59 @@ function getPresetPixelRect(preset: PresetId, dims: Dimensions): PixelRect {
     },
     dims,
   )
+}
+
+function computeLockedFieldRect(
+  current: PixelRect,
+  field: CropField,
+  nextValue: number,
+  aspect: number,
+  dims: Dimensions,
+): PixelRect {
+  const maxW = Math.max(1, dims.width)
+  const maxH = Math.max(1, dims.height)
+
+  if (field === 'x') {
+    const maxX = Math.max(0, maxW - current.width)
+    return clampPixelRect({ ...current, x: clamp(Math.round(nextValue), 0, maxX) }, dims)
+  }
+
+  if (field === 'y') {
+    const maxY = Math.max(0, maxH - current.height)
+    return clampPixelRect({ ...current, y: clamp(Math.round(nextValue), 0, maxY) }, dims)
+  }
+
+  const x = clamp(Math.round(current.x), 0, maxW - 1)
+  const y = clamp(Math.round(current.y), 0, maxH - 1)
+  const availW = Math.max(1, maxW - x)
+  const availH = Math.max(1, maxH - y)
+
+  let maxFitW: number
+  let maxFitH: number
+  if (availW / availH > aspect) {
+    maxFitH = availH
+    maxFitW = Math.max(1, Math.min(availW, Math.round(availH * aspect)))
+  } else {
+    maxFitW = availW
+    maxFitH = Math.max(1, Math.min(availH, Math.round(availW / aspect)))
+  }
+
+  let width: number
+  let height: number
+  if (field === 'width') {
+    width = Math.max(1, Math.round(nextValue))
+    height = Math.max(1, Math.round(width / aspect))
+  } else {
+    height = Math.max(1, Math.round(nextValue))
+    width = Math.max(1, Math.round(height * aspect))
+  }
+
+  if (width > availW || height > availH) {
+    width = maxFitW
+    height = maxFitH
+  }
+
+  return clampPixelRect({ x, y, width, height }, dims)
 }
 
 const cropImageSubmitter = ({ file, x, y, width, height }: CropImageArgs) =>
@@ -154,17 +213,20 @@ export default function CropImagePage() {
   const imgRef = useRef<HTMLImageElement | null>(null)
   const [naturalDimensions, setNaturalDimensions] = useState<Dimensions>({ width: 0, height: 0 })
   const [activePreset, setActivePreset] = useState<PresetId | null>('center80')
+  const [lockedAspect, setLockedAspect] = useState<number | null>(null)
   const [emptyFields, setEmptyFields] = useState<Partial<Record<CropField, boolean>>>({})
 
   const job = useFileJob<CropImageArgs>(cropImageSubmitter)
   const hasDimensions = naturalDimensions.width > 0 && naturalDimensions.height > 0
   const hasEmptyField = Object.values(emptyFields).some(Boolean)
   const pixelRect = cropToPixelRect(crop, naturalDimensions)
+  const activeRatioPreset = lockedAspect !== null && isRatioPreset(activePreset) ? activePreset : null
 
   const handleFileAccepted = (nextFile: File) => {
     setFile(nextFile)
     setNaturalDimensions({ width: 0, height: 0 })
     setActivePreset('center80')
+    setLockedAspect(null)
     setEmptyFields({})
   }
 
@@ -174,6 +236,7 @@ export default function CropImagePage() {
     setNaturalDimensions(dims)
     imgRef.current = e.currentTarget
     setActivePreset('center80')
+    setLockedAspect(null)
     setEmptyFields({})
 
     // Reset initial crop
@@ -247,17 +310,41 @@ export default function CropImagePage() {
     }
     const parsed = Number(rawValue)
     if (!Number.isFinite(parsed)) return
-    applyPixelRect({ ...pixelRect, [field]: parsed })
+    const nextRect =
+      lockedAspect !== null
+        ? computeLockedFieldRect(pixelRect, field, parsed, lockedAspect, naturalDimensions)
+        : { ...pixelRect, [field]: parsed }
+    applyPixelRect(nextRect, activeRatioPreset)
   }
 
   const handleFieldStep = (field: CropField, delta: number) => {
     if (!hasDimensions) return
-    applyPixelRect({ ...pixelRect, [field]: pixelRect[field] + delta })
+    const nextValue = pixelRect[field] + delta
+    const nextRect =
+      lockedAspect !== null
+        ? computeLockedFieldRect(pixelRect, field, nextValue, lockedAspect, naturalDimensions)
+        : { ...pixelRect, [field]: nextValue }
+    applyPixelRect(nextRect, activeRatioPreset)
   }
 
   const handlePresetClick = (preset: PresetId) => {
     if (!hasDimensions) return
+    setLockedAspect(isRatioPreset(preset) ? PRESET_ASPECT_RATIOS[preset] : null)
     applyPixelRect(getPresetPixelRect(preset, naturalDimensions), preset)
+  }
+
+  const handleLockAspectChange = (checked: boolean) => {
+    if (!hasDimensions) return
+    if (checked) {
+      if (pixelRect.width > 0 && pixelRect.height > 0) {
+        setLockedAspect(pixelRect.width / pixelRect.height)
+      }
+      return
+    }
+    setLockedAspect(null)
+    if (isRatioPreset(activePreset)) {
+      setActivePreset(null)
+    }
   }
 
   const handleSubmit = async () => {
@@ -284,6 +371,7 @@ export default function CropImagePage() {
     imgRef.current = null
     setNaturalDimensions({ width: 0, height: 0 })
     setActivePreset('center80')
+    setLockedAspect(null)
     setEmptyFields({})
   }
 
@@ -292,6 +380,7 @@ export default function CropImagePage() {
     hasDimensions &&
     initialPixelRect !== null &&
     (activePreset !== 'center80' ||
+      lockedAspect !== null ||
       hasEmptyField ||
       pixelRect.x !== initialPixelRect.x ||
       pixelRect.y !== initialPixelRect.y ||
@@ -357,9 +446,15 @@ export default function CropImagePage() {
               const isOrigin = key === 'x' || key === 'y'
               const maxVal =
                 key === 'x'
-                  ? Math.max(0, naturalDimensions.width - 1)
+                  ? Math.max(
+                      0,
+                      naturalDimensions.width - (lockedAspect !== null ? pixelRect.width : 1),
+                    )
                   : key === 'y'
-                    ? Math.max(0, naturalDimensions.height - 1)
+                    ? Math.max(
+                        0,
+                        naturalDimensions.height - (lockedAspect !== null ? pixelRect.height : 1),
+                      )
                     : key === 'width'
                       ? Math.max(1, naturalDimensions.width - pixelRect.x)
                       : Math.max(1, naturalDimensions.height - pixelRect.y)
@@ -405,6 +500,25 @@ export default function CropImagePage() {
               )
             })}
           </div>
+
+          <label
+            htmlFor="crop-lock-aspect"
+            className={`flex items-center gap-2 text-[13px] text-muted select-none ${
+              hasDimensions ? 'cursor-pointer' : 'opacity-40 cursor-not-allowed'
+            }`}
+          >
+            <input
+              type="checkbox"
+              id="crop-lock-aspect"
+              disabled={!hasDimensions}
+              checked={lockedAspect !== null}
+              onChange={(e) => handleLockAspectChange(e.target.checked)}
+              className="h-4 w-4 rounded border-input-border text-accent focus:ring-accent disabled:cursor-not-allowed"
+            />
+            <span>
+              Lock aspect ratio{activeRatioPreset ? ` (${activeRatioPreset})` : ''}
+            </span>
+          </label>
 
           <div className="flex flex-col gap-2 min-w-0">
             <span className="text-xs font-medium text-muted">Presets</span>
@@ -455,9 +569,10 @@ export default function CropImagePage() {
             {previewStatus === 'ready' && imgSrc ? (
               <ReactCrop
                 crop={crop}
+                aspect={lockedAspect ?? undefined}
                 onChange={(pixelCrop, percentCrop) => {
                   setCrop((prev) => normalizeCrop(percentCrop ?? pixelCrop, prev))
-                  setActivePreset(null)
+                  setActivePreset((prev) => (lockedAspect !== null && isRatioPreset(prev) ? prev : null))
                   setEmptyFields({})
                 }}
                 className="crop-image-surface max-w-full"

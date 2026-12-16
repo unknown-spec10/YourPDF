@@ -4,65 +4,9 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
 
+import { observeVisibility } from './visibilityObserver'
+
 const FRAME_SIZE_QUANTUM_PX = 8
-
-interface SharedVisibilityObserver {
-  observer: IntersectionObserver
-  callbacks: Map<Element, (isIntersecting: boolean) => void>
-}
-
-const sharedVisibilityObservers = new Map<string, SharedVisibilityObserver>()
-
-function observeViewportVisibility(
-  element: Element,
-  rootMargin: string,
-  once: boolean,
-  onChange: (isIntersecting: boolean) => void,
-): () => void {
-  let entry = sharedVisibilityObservers.get(rootMargin)
-  if (!entry) {
-    const callbacks = new Map<Element, (isIntersecting: boolean) => void>()
-    const observer = new IntersectionObserver(
-      (ioEntries) => {
-        for (const ioEntry of ioEntries) {
-          callbacks.get(ioEntry.target)?.(ioEntry.isIntersecting)
-        }
-      },
-      { rootMargin },
-    )
-    entry = { observer, callbacks }
-    sharedVisibilityObservers.set(rootMargin, entry)
-  }
-
-  const pool = entry
-  let disposed = false
-  const cleanup = () => {
-    if (disposed) return
-    disposed = true
-    pool.callbacks.delete(element)
-    pool.observer.unobserve?.(element)
-    if (pool.callbacks.size === 0) {
-      pool.observer.disconnect()
-      if (sharedVisibilityObservers.get(rootMargin) === pool) {
-        sharedVisibilityObservers.delete(rootMargin)
-      }
-    }
-  }
-
-  pool.callbacks.set(element, (isIntersecting) => {
-    if (once) {
-      if (isIntersecting) {
-        onChange(true)
-        cleanup()
-      }
-    } else {
-      onChange(isIntersecting)
-    }
-  })
-  pool.observer.observe(element)
-
-  return cleanup
-}
 
 interface SharedResizeObserver {
   observer: ResizeObserver
@@ -150,7 +94,7 @@ export function useViewportVisibility(
       setVisible(true)
       return
     }
-    return observeViewportVisibility(node, rootMargin, once, setVisible)
+    return observeVisibility(node, rootMargin, setVisible, { once })
   }, [frameRef, eager, rootMargin, once])
 
   return visible

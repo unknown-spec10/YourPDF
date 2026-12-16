@@ -1177,6 +1177,7 @@ class SelectiveGzipMiddleware:
             or media_type.endswith("+json")
             or media_type.startswith("text/")
             or media_type == "image/svg+xml"
+            or media_type == "font/ttf"
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

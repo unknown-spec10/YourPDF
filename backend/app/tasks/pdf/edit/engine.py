@@ -64,6 +64,16 @@ def _denormalize_rect(item: dict, page_rect: pymupdf.Rect) -> pymupdf.Rect:
     )
 
 
+def _page_rect_from_normalized(item: dict, page: pymupdf.Page) -> pymupdf.Rect:
+    """Map a normalized rect on the displayed (rotated) page to unrotated PDF coordinates."""
+    return _denormalize_rect(item, page.rect) * page.derotation_matrix
+
+
+def _page_point_from_normalized(nx: float, ny: float, page: pymupdf.Page) -> pymupdf.Point:
+    """Map a normalized point on the displayed (rotated) page to unrotated PDF coordinates."""
+    return _denormalize_point(nx, ny, page.rect) * page.derotation_matrix
+
+
 def _extract_choice_options(widget: pymupdf.Widget) -> list[str]:
     raw_choices = getattr(widget, "choice_values", None)
     if not raw_choices:
@@ -109,7 +119,9 @@ def inspect_forms(input_path: str, *, max_pages: int = 300) -> dict:
                 if not field_name:
                     continue
 
-                rect = _normalize_rect(widget.rect, page_rect)
+                # Widget rects are reported in unrotated page coordinates; rotate them into
+                # the displayed page frame before normalizing against page.rect.
+                rect = _normalize_rect(widget.rect * page.rotation_matrix, page_rect)
                 if rect["x1"] <= rect["x0"] or rect["y1"] <= rect["y0"]:
                     continue
 
@@ -179,6 +191,16 @@ def _apply_widget_value(widget: pymupdf.Widget, value: str | bool | list[str]) -
     if flags & pymupdf.PDF_FIELD_IS_READ_ONLY:
         return False
 
+    field_name = str(widget.field_name or "").strip()
+    if field_type in ("checkbox", "radio", "dropdown", "text") and isinstance(value, list):
+        raise InvalidRequest(f"Form field '{field_name}' expects a single value, not a list.")
+    if (
+        field_type == "listbox"
+        and isinstance(value, list)
+        and not all(isinstance(entry, str) for entry in value)
+    ):
+        raise InvalidRequest(f"Form field '{field_name}' list values must be strings.")
+
     if field_type == "checkbox":
         if isinstance(value, bool):
             checked = value
@@ -195,7 +217,7 @@ def _apply_widget_value(widget: pymupdf.Widget, value: str | bool | list[str]) -
             on_state = str(raw_on) if raw_on not in (None, False) else "Yes"
         except Exception:
             on_state = "Yes"
-        selected = str(value) if not isinstance(value, list) else (value[0] if value else "")
+        selected = str(value)
         if selected and selected == on_state:
             widget.field_value = on_state
         else:
@@ -205,7 +227,7 @@ def _apply_widget_value(widget: pymupdf.Widget, value: str | bool | list[str]) -
 
     if field_type in ("dropdown", "listbox"):
         if isinstance(value, list):
-            widget.field_value = value if field_type == "listbox" else (value[0] if value else "")
+            widget.field_value = value
         else:
             widget.field_value = str(value)
         widget.update()
@@ -218,14 +240,13 @@ def _apply_widget_value(widget: pymupdf.Widget, value: str | bool | list[str]) -
 
 
 def _apply_annotation(page: pymupdf.Page, item: dict) -> None:
-    page_rect = page.rect
     annot_type = item["type"]
     rgb = parse_hex_color(item["color"])
     opacity = float(item.get("opacity", 1.0))
     stroke_width = float(item.get("stroke_width", 2.0))
 
     if annot_type == "highlight":
-        rects = [_denormalize_rect(r, page_rect) for r in item["rects"]]
+        rects = [_page_rect_from_normalized(r, page) for r in item["rects"]]
         annot = page.add_highlight_annot(rects)
         annot.set_colors(stroke=rgb)
         annot.set_opacity(opacity)
@@ -233,7 +254,7 @@ def _apply_annotation(page: pymupdf.Page, item: dict) -> None:
         return
 
     if annot_type == "sticky_note":
-        point = _denormalize_point(float(item["x"]), float(item["y"]), page_rect)
+        point = _page_point_from_normalized(float(item["x"]), float(item["y"]), page)
         annot = page.add_text_annot(point, str(item.get("text") or ""), icon="Note")
         annot.set_colors(stroke=rgb)
         annot.set_opacity(opacity)
@@ -241,7 +262,7 @@ def _apply_annotation(page: pymupdf.Page, item: dict) -> None:
         return
 
     if annot_type == "rect":
-        rect = _denormalize_rect(item, page_rect)
+        rect = _page_rect_from_normalized(item, page)
         annot = page.add_rect_annot(rect)
         fill_color = item.get("fill_color")
         if fill_color:
@@ -254,8 +275,8 @@ def _apply_annotation(page: pymupdf.Page, item: dict) -> None:
         return
 
     if annot_type == "arrow":
-        p1 = _denormalize_point(float(item["x0"]), float(item["y0"]), page_rect)
-        p2 = _denormalize_point(float(item["x1"]), float(item["y1"]), page_rect)
+        p1 = _page_point_from_normalized(float(item["x0"]), float(item["y0"]), page)
+        p2 = _page_point_from_normalized(float(item["x1"]), float(item["y1"]), page)
         annot = page.add_line_annot(p1, p2)
         annot.set_line_ends(pymupdf.PDF_ANNOT_LE_NONE, pymupdf.PDF_ANNOT_LE_OPEN_ARROW)
         annot.set_colors(stroke=rgb)
@@ -265,16 +286,13 @@ def _apply_annotation(page: pymupdf.Page, item: dict) -> None:
         return
 
     if annot_type == "ink":
-        ink_list = [
-            [
-                (
-                    page_rect.x0 + float(pt[0]) * page_rect.width,
-                    page_rect.y0 + float(pt[1]) * page_rect.height,
-                )
-                for pt in stroke
-            ]
-            for stroke in item["strokes"]
-        ]
+        ink_list = []
+        for stroke in item["strokes"]:
+            stroke_points = []
+            for pt in stroke:
+                point = _page_point_from_normalized(float(pt[0]), float(pt[1]), page)
+                stroke_points.append((point.x, point.y))
+            ink_list.append(stroke_points)
         annot = page.add_ink_annot(ink_list)
         annot.set_colors(stroke=rgb)
         annot.set_border(width=stroke_width)
@@ -283,7 +301,7 @@ def _apply_annotation(page: pymupdf.Page, item: dict) -> None:
         return
 
     if annot_type == "textbox":
-        rect = _denormalize_rect(item, page_rect)
+        rect = _page_rect_from_normalized(item, page)
         font_size = float(item.get("font_size", 12.0))
         annot = page.add_freetext_annot(
             rect,
@@ -327,25 +345,41 @@ def apply_edits(
                 if page_index < 0 or page_index >= doc.page_count:
                     raise InvalidRequest(f"Page {page_index + 1} is outside this document.")
 
-        # Index form updates by (field_name, page) and fallback by field_name.
-        by_name_and_page: dict[tuple[str, int], dict] = {}
-        by_name: dict[str, dict] = {}
-        for update in form_updates:
-            name = str(update["field_name"])
-            if update.get("page") is not None:
-                by_name_and_page[(name, int(update["page"]))] = update
-            else:
-                by_name[name] = update
+        # Validate form updates before mutating: every name must exist and be writable.
+        # Repeated widgets sharing a field name are one logical field and update name-wide.
+        updates_by_name: dict[str, dict] = {}
+        if form_updates:
+            widget_states: dict[str, list[bool]] = {}
+            for page_index in range(doc.page_count):
+                page = doc[page_index]
+                for widget in page.widgets() or []:
+                    if _WIDGET_TYPE_MAP.get(widget.field_type) is None:
+                        continue
+                    w_name = str(widget.field_name or "").strip()
+                    if not w_name:
+                        continue
+                    flags = int(getattr(widget, "field_flags", 0) or 0)
+                    read_only = bool(flags & pymupdf.PDF_FIELD_IS_READ_ONLY)
+                    widget_states.setdefault(w_name, []).append(read_only)
+
+            for update in form_updates:
+                name = str(update["field_name"]).strip()
+                if not name:
+                    raise InvalidRequest("Form field names must not be empty.")
+                matches = widget_states.get(name)
+                if not matches:
+                    raise InvalidRequest(f"Form field '{name}' was not found in this PDF.")
+                if all(matches):
+                    raise InvalidRequest(f"Form field '{name}' is read-only.")
+                updates_by_name[name] = update
 
         forms_updated = 0
-        if form_updates:
+        if updates_by_name:
             for page_index in range(doc.page_count):
                 page = doc[page_index]
                 for widget in page.widgets() or []:
                     w_name = str(widget.field_name or "").strip()
-                    if not w_name:
-                        continue
-                    match = by_name_and_page.get((w_name, page_index)) or by_name.get(w_name)
+                    match = updates_by_name.get(w_name)
                     if match is None:
                         continue
                     if _apply_widget_value(widget, match["value"]):

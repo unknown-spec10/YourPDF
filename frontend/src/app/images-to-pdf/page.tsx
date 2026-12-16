@@ -95,19 +95,19 @@ export default function ImagesToPdfPage() {
         onReset={handleReset}
         onRetry={job.reset}
         hasUnsavedChanges={files.length > 0 && !job.isDone}
-        fileMeta={`top is page one · ${MAX_TOTAL_UPLOAD_MB} MB total`}
+        fileMeta={`first image is page one · ${MAX_TOTAL_UPLOAD_MB} MB total`}
         job={job}
         validationError={formError}
         onSubmit={handleSubmit}
-        submitLabel={`Compile ${files.length} Image${files.length > 1 ? 's' : ''} to PDF`}
-        dropzoneHint="Add one or more images. Top image becomes page one — reorder freely."
-        busyMessage="Compiling images into PDF..."
+        submitLabel={`Create PDF from ${files.length} Image${files.length > 1 ? 's' : ''}`}
+        dropzoneHint="Add one or more images. The first image becomes page one — drag or reorder freely."
+        busyMessage="Creating PDF from images..."
         doneTitle="PDF Created!"
-        doneBody="Your compiled PDF file is ready. Click below to download."
+        doneBody="Your PDF file is ready. Click below to download."
         downloadLabel="Download PDF"
         enablePdfPreview
         previewFileName={outputFileName('compiled', files[0]?.name)}
-        errorTitle="Compilation Failed"
+        errorTitle="PDF Creation Failed"
         settings={
           <div className="flex flex-col gap-3">
             <span className="text-[13px] font-semibold">Layout settings</span>

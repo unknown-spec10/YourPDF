@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -350,15 +350,15 @@ describe('RotatePage deferred parallel orientation scan', () => {
     expect(screen.getByRole('button', { name: 'Zoom Page 4 preview (90°)' })).toBeInTheDocument()
 
     // Switching All -> Portrait -> Landscape should reuse cached orientations without rescanning
-    fireEvent.click(screen.getByRole('button', { name: 'All' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Portrait' }))
+    fireEvent.click(screen.getByRole('button', { name: 'All (4)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Portrait (2)' }))
     fireEvent.click(screen.getByRole('button', { name: 'Rotate Left' }))
     expect(screen.getByRole('button', { name: 'Zoom Page 1 preview (270°)' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Zoom Page 2 preview (90°)' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Zoom Page 3 preview (270°)' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Zoom Page 4 preview (90°)' })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Landscape' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Landscape (2)' }))
     await Promise.resolve()
     expect(getPage).toHaveBeenCalledTimes(4)
   })
@@ -704,6 +704,229 @@ describe('RotatePage deferred parallel orientation scan', () => {
     // maxActive above); this only guards against a sequential-scan regression
     // on any reasonably responsive machine.
     expect(scanWallMs).toBeLessThan(3000)
+  })
+})
+
+function makeRotatedPdfResponse(filename = 'rotated_quarterly-report.pdf') {
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) => {
+        const lower = name.toLowerCase()
+        if (lower === 'content-type') return 'application/pdf'
+        if (lower === 'content-disposition') return `attachment; filename="${filename}"`
+        return null
+      },
+    },
+    json: async () => ({}),
+    blob: async () => new Blob(['%PDF-1.4-rotated'], { type: 'application/pdf' }),
+  }
+}
+
+describe('RotatePage dirty guard and empty orientation targets', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.pathname = '/rotate'
+    mocks.takeFile.mockResolvedValue(null)
+    mocks.stashFile.mockResolvedValue(undefined)
+    mocks.clearHandoff.mockResolvedValue(undefined)
+    URL.createObjectURL = vi.fn(() => 'blob:rotate-dirty')
+    URL.revokeObjectURL = vi.fn()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('guards Remove, Replace, and beforeunload on rotations or custom angle, and clears on Reset all or completion', async () => {
+    const fetchMock = vi.fn(async () => makeRotatedPdfResponse())
+    vi.stubGlobal('fetch', fetchMock)
+
+    const doc = {
+      getPage: vi.fn(async () => ({
+        getViewport: () => ({ width: 600, height: 800 }),
+        cleanup: vi.fn(),
+      })),
+    }
+    mocks.usePdfDocument.mockImplementation((url: unknown) => ({
+      doc: url ? doc : null,
+      pageCount: url ? 2 : 0,
+      error: null,
+      isEncrypted: false,
+      loading: false,
+    }))
+
+    render(<RotatePage />)
+    dropPdf(new File(['%PDF-1.4'], 'quarterly-report.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByText('quarterly-report.pdf')).toBeInTheDocument()
+
+    // Clean state: beforeunload not prevented and Remove file proceeds immediately
+    const cleanUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(cleanUnload)
+    expect(cleanUnload.defaultPrevented).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+
+    // Re-load and rotate a page -> dirty guard activates
+    dropPdf(new File(['%PDF-1.4'], 'quarterly-report.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByTestId('pdf-page-1')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate Right' }))
+
+    const dirtyUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(dirtyUnload)
+    expect(dirtyUnload.defaultPrevented).toBe(true)
+
+    // Remove opens confirmation dialog
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByText('quarterly-report.pdf')).toBeInTheDocument()
+
+    // Replace opens confirmation dialog naming current and incoming files
+    const replaceInput = [...document.querySelectorAll('input[type="file"]')].at(
+      -1,
+    ) as HTMLInputElement
+    const replacement = new File(['%PDF-1.4'], 'next-report.pdf', { type: 'application/pdf' })
+    fireEvent.change(replaceInput, { target: { files: [replacement] } })
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /Replacing quarterly-report\.pdf with next-report\.pdf will discard your unsaved changes in Rotate PDF\./,
+      ),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+
+    // Reset all clears the dirty guard
+    fireEvent.click(screen.getByRole('button', { name: 'Reset all' }))
+    const afterResetUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(afterResetUnload)
+    expect(afterResetUnload.defaultPrevented).toBe(false)
+
+    // Non-zero custom angle also activates dirty guard
+    fireEvent.change(screen.getByLabelText('Custom rotation angle in degrees (clockwise)'), {
+      target: { value: '12' },
+    })
+    const customAngleUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(customAngleUnload)
+    expect(customAngleUnload.defaultPrevented).toBe(true)
+
+    // Clearing the custom angle field back to empty is not an unsaved edit.
+    fireEvent.change(screen.getByLabelText('Custom rotation angle in degrees (clockwise)'), {
+      target: { value: '' },
+    })
+    const clearedAngleUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(clearedAngleUnload)
+    expect(clearedAngleUnload.defaultPrevented).toBe(false)
+    expect(screen.getByRole('button', { name: 'Reset all' })).toBeDisabled()
+
+    // Re-enter a custom angle so completion clears a dirty state.
+    fireEvent.change(screen.getByLabelText('Custom rotation angle in degrees (clockwise)'), {
+      target: { value: '12' },
+    })
+
+    // Completing the job clears the dirty guard so Remove proceeds without prompting
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate PDF' }))
+    expect(await screen.findByText('PDF Rotated!')).toBeInTheDocument()
+
+    const doneUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(doneUnload)
+    expect(doneUnload.defaultPrevented).toBe(false)
+  })
+
+  it('shows scanned orientation counts, disables controls on empty Landscape target, guards customAngle, and recovers via Switch to All', async () => {
+    const getPage = vi.fn(async () => ({
+      getViewport: () => ({ width: 600, height: 800 }),
+      cleanup: vi.fn(),
+    }))
+    const doc = { getPage }
+    mocks.usePdfDocument.mockImplementation((url: unknown) => ({
+      doc: url ? doc : null,
+      pageCount: url ? 6 : 0,
+      error: null,
+      isEncrypted: false,
+      loading: false,
+    }))
+
+    render(<RotatePage />)
+    dropPdf(new File(['%PDF-1.4'], 'all-portrait.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByTestId('pdf-page-1')).toBeInTheDocument()
+
+    // Before scan: labels have no counts and lazy scan has not started
+    expect(screen.getByRole('button', { name: 'All' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Portrait' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Landscape' })).toBeInTheDocument()
+    expect(getPage).not.toHaveBeenCalled()
+
+    // Click Landscape -> triggers scan -> 0 landscape pages
+    fireEvent.click(screen.getByRole('button', { name: 'Landscape' }))
+
+    expect(await screen.findByRole('button', { name: 'All (6)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Portrait (6)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Landscape (0)' })).toBeInTheDocument()
+
+    // Inline warning banner appears with Switch to All button
+    const warningText = screen.getByText(/No landscape pages in this document\./i)
+    expect(warningText.closest('[role="alert"]')).toBeTruthy()
+    const switchBtn = screen.getByRole('button', { name: 'Switch to All' })
+
+    // All three Quick presets and both Custom angle controls are disabled
+    expect(screen.getByRole('button', { name: 'Rotate Left' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Rotate Right' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '180°' })).toBeDisabled()
+
+    const angleInput = screen.getByLabelText(
+      'Custom rotation angle in degrees (clockwise)',
+    ) as HTMLInputElement
+    const angleSlider = screen.getByLabelText('Custom rotation angle slider') as HTMLInputElement
+    expect(angleInput).toBeDisabled()
+    expect(angleSlider).toBeDisabled()
+
+    // Dispatched change events must not mutate customAngle when targetPages is empty
+    fireEvent.change(angleInput, { target: { value: '15' } })
+    fireEvent.change(angleSlider, { target: { value: '15' } })
+    expect(angleInput.value).toBe('0')
+    expect(angleSlider.value).toBe('0')
+
+    // Clicking Switch to All restores All target, hides warning, and re-enables controls
+    fireEvent.click(switchBtn)
+    expect(screen.getByRole('button', { name: 'All (6)' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByText(/No landscape pages in this document\./i)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Rotate Left' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Rotate Right' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: '180°' })).not.toBeDisabled()
+    expect(angleInput).not.toBeDisabled()
+    expect(angleSlider).not.toBeDisabled()
+  })
+
+  it('shows empty portrait warning when all pages are landscape', async () => {
+    const doc = {
+      getPage: vi.fn(async () => ({
+        getViewport: () => ({ width: 800, height: 600 }),
+        cleanup: vi.fn(),
+      })),
+    }
+    mocks.usePdfDocument.mockImplementation((url: unknown) => ({
+      doc: url ? doc : null,
+      pageCount: url ? 3 : 0,
+      error: null,
+      isEncrypted: false,
+      loading: false,
+    }))
+
+    render(<RotatePage />)
+    dropPdf(new File(['%PDF-1.4'], 'all-landscape.pdf', { type: 'application/pdf' }))
+    expect(await screen.findByTestId('pdf-page-1')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Portrait' }))
+
+    expect(await screen.findByRole('button', { name: 'Portrait (0)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Landscape (3)' })).toBeInTheDocument()
+    expect(screen.getByText(/No portrait pages in this document\./i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rotate Right' })).toBeDisabled()
   })
 })
 

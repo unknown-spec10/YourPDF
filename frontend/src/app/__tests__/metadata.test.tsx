@@ -16,7 +16,35 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/metadata',
 }))
 
-vi.mock('@/components/PdfPreviewModal', () => ({ default: () => <div /> }))
+vi.mock('@/components/PdfPreviewModal', () => ({
+  default: ({
+    isOpen,
+    onClose,
+    pdfUrl,
+    fileName,
+  }: {
+    isOpen: boolean
+    onClose: () => void
+    pdfUrl: string
+    fileName?: string
+  }) => (
+    <div
+      data-testid="mock-pdf-preview-modal"
+      data-open={String(isOpen)}
+      data-url={pdfUrl}
+      data-filename={fileName ?? ''}
+    >
+      {isOpen ? (
+        <>
+          <span>{fileName}</span>
+          <button type="button" onClick={onClose}>
+            Close modal
+          </button>
+        </>
+      ) : null}
+    </div>
+  ),
+}))
 
 import MetadataPage from '../metadata/page'
 
@@ -129,6 +157,13 @@ describe('Edit Metadata page', () => {
     })
 
     expect(await screen.findByText('Metadata Updated!')).toBeInTheDocument()
+
+    const filenameInput = screen.getByLabelText('Output filename')
+    fireEvent.change(filenameInput, { target: { value: 'custom_metadata_report' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveTextContent(
+      'custom_metadata_report.pdf',
+    )
   })
 
   it('switches to Scrub all mode and submits scrub request', async () => {
@@ -176,5 +211,102 @@ describe('Edit Metadata page', () => {
 
     expect(await screen.findByText('Could Not Inspect PDF')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Unlock this PDF' })).toBeInTheDocument()
+  })
+
+  it('closes the preview modal on close, Adjust settings, and Start over; scrub updates the filename', async () => {
+    mocks.submitJob
+      .mockResolvedValueOnce(jsonResponse(MOCK_INSPECT_PAYLOAD))
+      .mockResolvedValueOnce(pdfResponse('metadata_Q3_Board_Report.pdf'))
+      .mockResolvedValueOnce(pdfResponse('scrubbed_Q3_Board_Report.pdf'))
+
+    render(<MetadataPage />)
+    uploadPdf()
+
+    await screen.findByLabelText('Author')
+    fireEvent.click(screen.getByRole('button', { name: 'Apply metadata changes' }))
+
+    expect(await screen.findByText('Metadata Updated!')).toBeInTheDocument()
+    const modal = screen.getByTestId('mock-pdf-preview-modal')
+    expect(modal).toHaveAttribute('data-open', 'false')
+    expect(modal).toHaveAttribute('data-url', 'blob:mock-metadata')
+    expect(modal).toHaveAttribute('data-filename', 'metadata_Q3_Board_Report.pdf')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close modal' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+
+    // Re-open, then Adjust settings closes the modal and unmounts the done view.
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Adjust settings' }))
+    expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Scrub all' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Scrub metadata' }))
+
+    expect(await screen.findByText('Metadata Scrubbed!')).toBeInTheDocument()
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute(
+      'data-filename',
+      'scrubbed_Q3_Board_Report.pdf',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    await screen.findByRole('button', { name: /drop/i })
+    expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
+  })
+
+  it('uses native datetime-local inputs, formats edited dates to UTC D: strings, and uses viewport-neutral pending copy', async () => {
+    mocks.submitJob
+      .mockResolvedValueOnce(jsonResponse(MOCK_INSPECT_PAYLOAD))
+      .mockResolvedValueOnce(pdfResponse('metadata_Q3_Board_Report.pdf'))
+
+    render(<MetadataPage />)
+    uploadPdf()
+
+    const createdInput = (await screen.findByLabelText('Creation date')) as HTMLInputElement
+    const modifiedInput = screen.getByLabelText('Modification date') as HTMLInputElement
+    expect(createdInput.type).toBe('datetime-local')
+    expect(modifiedInput.type).toBe('datetime-local')
+    expect(createdInput.value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
+    expect(screen.getByText(/Update any field in the settings panel/i)).toBeInTheDocument()
+
+    fireEvent.change(createdInput, { target: { value: '2026-11-01T10:30' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply metadata changes' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(2))
+    const [, applyForm] = mocks.submitJob.mock.calls[1]
+    const submitted = JSON.parse(applyForm.get('standard_fields') as string)
+    expect(submitted.creation_date).toMatch(/^D:\d{14}Z$/)
+  })
+
+  it('shows a readable fallback note for unparseable legacy dates and omits them when unedited', async () => {
+    mocks.submitJob
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ...MOCK_INSPECT_PAYLOAD,
+          creation_date: 'October 2020 (legacy)',
+        }),
+      )
+      .mockResolvedValueOnce(pdfResponse('metadata_legacy.pdf'))
+
+    render(<MetadataPage />)
+    uploadPdf('legacy.pdf')
+
+    const authorInput = await screen.findByLabelText('Author')
+    expect(screen.getByText(/Legacy date in file:/i)).toBeInTheDocument()
+    expect(screen.getByText('October 2020 (legacy)')).toBeInTheDocument()
+
+    fireEvent.change(authorInput, { target: { value: 'Sam Lee' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply metadata changes' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(2))
+    const [, applyForm] = mocks.submitJob.mock.calls[1]
+    const submitted = JSON.parse(applyForm.get('standard_fields') as string)
+    expect(submitted.author).toBe('Sam Lee')
+    expect('creation_date' in submitted).toBe(false)
   })
 })

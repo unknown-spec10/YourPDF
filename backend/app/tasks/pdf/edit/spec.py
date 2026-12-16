@@ -48,7 +48,7 @@ def _json_array(raw: str, field: str, *, max_items: int) -> list:
         raise InvalidRequest(f"{field} exceeds the {MAX_MANIFEST_BYTES // 1024} KiB payload limit.")
     try:
         parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError, OverflowError, ValueError) as exc:
         raise InvalidRequest(f"{field} must be a JSON array.") from exc
     if not isinstance(parsed, list):
         raise InvalidRequest(f"{field} must be a JSON array.")
@@ -62,7 +62,7 @@ def _finite_float(value: object, label: str) -> float:
         raise InvalidRequest(f"{label} must be a number.")
     try:
         result = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise InvalidRequest(f"{label} must be a number.") from exc
     if not math.isfinite(result):
         raise InvalidRequest(f"{label} must be finite.")
@@ -243,8 +243,11 @@ def parse_form_updates(raw: str) -> list[dict]:
         if not isinstance(item, dict):
             raise InvalidRequest(f"{prefix} must be an object.")
 
-        field_name = item.get("field_name")
-        if not isinstance(field_name, str) or not field_name.strip():
+        raw_field_name = item.get("field_name")
+        if not isinstance(raw_field_name, str):
+            raise InvalidRequest(f"{prefix}.field_name must be a non-empty string.")
+        field_name = raw_field_name.strip()
+        if not field_name:
             raise InvalidRequest(f"{prefix}.field_name must be a non-empty string.")
         if len(field_name) > MAX_FIELD_NAME_LENGTH:
             raise InvalidRequest(
@@ -267,7 +270,9 @@ def parse_form_updates(raw: str) -> list[dict]:
                     f"{prefix}.value may be at most {MAX_FIELD_VALUE_LENGTH} characters."
                 )
             normalized_value = value
-        elif isinstance(value, list) and all(isinstance(v, str) for v in value):
+        elif isinstance(value, list):
+            if not all(isinstance(v, str) for v in value):
+                raise InvalidRequest(f"{prefix}.value list must contain only strings.")
             if len(value) > 100 or any(len(v) > MAX_FIELD_VALUE_LENGTH for v in value):
                 raise InvalidRequest(f"{prefix}.value list exceeds length bounds.")
             normalized_value = list(value)

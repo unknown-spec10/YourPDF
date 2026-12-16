@@ -718,6 +718,13 @@ export function buildRepairHandoffHref(returnToRoute: string): string {
   return `/repair?returnTo=${encodeURIComponent(tool.href)}`
 }
 
+/** Build the `/ocr` handoff URL, attaching `returnTo` only for valid internal tool routes. */
+export function buildOcrHandoffHref(returnToRoute: string): string {
+  const tool = resolveReturnTool(returnToRoute, '/ocr')
+  if (!tool) return '/ocr'
+  return `/ocr?returnTo=${encodeURIComponent(tool.href)}`
+}
+
 export interface ToolSection {
   tone: ToolTone
   label: string

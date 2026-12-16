@@ -12,6 +12,7 @@ import 'pdfjs-dist/web/pdf_viewer.css'
 import { isRenderCancelledError, loadPdfjs, renderPdfPageToCanvas } from '@/lib/pdfjs'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { createCenteredNormalizedRect } from './CanvasPositionControls'
+import InlinePdfUnlockCard from './InlinePdfUnlockCard'
 import { usePdfDocument } from './usePdfDocument'
 import { observeVisibility } from './visibilityObserver'
 
@@ -76,6 +77,10 @@ interface PdfCanvasViewerProps {
   hideZoomControls?: boolean
   registerCommitTextSelection?: (commit: (() => boolean) | null) => void
   registerScrollToPage?: (scrollToPage: ((pageIndex: number) => boolean) | null) => void
+  onFileUnlocked?: (unlockedFile: File) => void
+  onChooseAnotherFile?: () => void
+  unlockRoute?: string
+  unlockActionVerb?: string
   className?: string
 }
 
@@ -569,9 +574,13 @@ export default function PdfCanvasViewer({
   hideZoomControls = false,
   registerCommitTextSelection,
   registerScrollToPage,
+  onFileUnlocked,
+  onChooseAnotherFile,
+  unlockRoute = '/redact',
+  unlockActionVerb = 'editing',
   className = '',
 }: PdfCanvasViewerProps) {
-  const { doc, pageCount, error, loading } = usePdfDocument(file, onDocumentLoaded)
+  const { doc, pageCount, error, isEncrypted, loading } = usePdfDocument(file, onDocumentLoaded)
   const regionLabel =
     ariaLabel ?? (file.name ? `PDF document viewer: ${file.name}` : 'PDF document viewer')
   const scrollRegionRef = useRef<HTMLDivElement>(null)
@@ -699,10 +708,22 @@ export default function PdfCanvasViewer({
           Loading PDF…
         </div>
       )}
-      {error && (
-        <div className="rounded-lg border border-danger/40 bg-danger-subtle px-3 py-3 text-xs text-danger">
-          {error}
+      {error && isEncrypted && onFileUnlocked ? (
+        <div className="flex min-h-[280px] items-center justify-center p-4">
+          <InlinePdfUnlockCard
+            file={file}
+            route={unlockRoute}
+            actionVerb={unlockActionVerb}
+            onUnlocked={onFileUnlocked}
+            onChooseAnotherFile={onChooseAnotherFile}
+          />
         </div>
+      ) : (
+        error && (
+          <div className="rounded-lg border border-danger/40 bg-danger-subtle px-3 py-3 text-xs text-danger">
+            {error}
+          </div>
+        )
       )}
       {doc &&
         Array.from({ length: pageCount }, (_, index) => (

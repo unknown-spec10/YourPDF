@@ -370,6 +370,158 @@ def test_edit_syncs_xmp_when_not_clearing(client):
     assert "Alex Rivera" in xmp
 
 
+def _all_pdf_bytes_including_streams(raw: bytes) -> bytes:
+    """Return raw PDF bytes concatenated with all decompressed xref streams."""
+    parts = [raw]
+    doc = pymupdf.open(stream=raw, filetype="pdf")
+    try:
+        for xref in range(1, doc.xref_length()):
+            try:
+                stream = doc.xref_stream(xref)
+                if stream:
+                    parts.append(stream)
+            except Exception:
+                continue
+    finally:
+        doc.close()
+    return b"\n".join(parts)
+
+
+def test_apply_metadata_edit_uses_light_save_flags_and_preserves_updates(tmp_path, monkeypatch):
+    from app.tasks.pdf.metadata.engine import apply_metadata
+
+    src = tmp_path / "rich.pdf"
+    src.write_bytes(_rich_pdf_bytes())
+
+    recorded_kwargs: list[dict] = []
+    orig_save = pymupdf.Document.save
+
+    def spy_save(self, *args, **kwargs):
+        recorded_kwargs.append(dict(kwargs))
+        return orig_save(self, *args, **kwargs)
+
+    monkeypatch.setattr(pymupdf.Document, "save", spy_save)
+
+    in_memory_bytes = apply_metadata(
+        str(src),
+        mode="edit",
+        standard_fields={"title": "Edited Title", "author": "Alex Rivera"},
+        custom_fields={"Department": "Updated Finance"},
+        clear_xmp=False,
+    )
+    assert isinstance(in_memory_bytes, bytes)
+
+    out_path = tmp_path / "edited.pdf"
+    result = apply_metadata(
+        str(src),
+        mode="edit",
+        standard_fields={"title": "Cleared XMP Title"},
+        custom_fields={"Department": "Cleared XMP Dept"},
+        clear_xmp=True,
+        output_path=str(out_path),
+    )
+    assert result == {"signatures_invalidated": False}
+
+    expected_edit_kwargs = {
+        "garbage": 1,
+        "deflate": True,
+        "deflate_images": False,
+        "clean": False,
+    }
+    assert recorded_kwargs == [expected_edit_kwargs, expected_edit_kwargs]
+    for kwargs in recorded_kwargs:
+        assert kwargs["clean"] is False
+        assert kwargs["deflate_images"] is False
+        assert kwargs["garbage"] != 4
+
+    doc = pymupdf.open(stream=in_memory_bytes, filetype="pdf")
+    try:
+        assert doc.metadata["title"] == "Edited Title"
+        assert doc.metadata["author"] == "Alex Rivera"
+        xmp = doc.get_xml_metadata() or ""
+        assert "Edited Title" in xmp
+        assert "Alex Rivera" in xmp
+        assert ">Q3 Board Review<" not in xmp
+    finally:
+        doc.close()
+
+    cleared_raw = out_path.read_bytes()
+    doc_cleared = pymupdf.open(stream=cleared_raw, filetype="pdf")
+    try:
+        assert doc_cleared.metadata["title"] == "Cleared XMP Title"
+        assert (doc_cleared.get_xml_metadata() or "").strip() == ""
+    finally:
+        doc_cleared.close()
+    assert b"<dc:title>Q3 Board Review</dc:title>" not in _all_pdf_bytes_including_streams(
+        cleared_raw
+    )
+
+
+def test_apply_metadata_scrub_uses_scrub_save_flags_and_purges_raw_bytes(tmp_path, monkeypatch):
+    from app.tasks.pdf.metadata.engine import apply_metadata
+
+    rich_src = tmp_path / "rich.pdf"
+    rich_src.write_bytes(_rich_pdf_bytes())
+    nested_src = tmp_path / "nested.pdf"
+    nested_src.write_bytes(_nested_js_pdf_bytes())
+
+    recorded_kwargs: list[dict] = []
+    orig_save = pymupdf.Document.save
+
+    def spy_save(self, *args, **kwargs):
+        recorded_kwargs.append(dict(kwargs))
+        return orig_save(self, *args, **kwargs)
+
+    monkeypatch.setattr(pymupdf.Document, "save", spy_save)
+
+    scrubbed_path = tmp_path / "scrubbed.pdf"
+    result = apply_metadata(
+        str(rich_src),
+        mode="scrub",
+        standard_fields={},
+        custom_fields={},
+        output_path=str(scrubbed_path),
+    )
+    assert result == {"signatures_invalidated": False}
+
+    scrubbed_nested = apply_metadata(
+        str(nested_src),
+        mode="scrub",
+        standard_fields={},
+        custom_fields={},
+    )
+    assert isinstance(scrubbed_nested, bytes)
+
+    expected_scrub_kwargs = {
+        "garbage": 4,
+        "deflate": True,
+        "deflate_images": False,
+        "clean": True,
+    }
+    assert recorded_kwargs == [expected_scrub_kwargs, expected_scrub_kwargs]
+
+    scrubbed_haystack = _all_pdf_bytes_including_streams(scrubbed_path.read_bytes())
+    for forbidden in (
+        b"secret attachment payload",
+        b"attachment.txt",
+        b"/JavaScript",
+        b"app.alert",
+        b"Q3 Board Review",
+        b"J. Vance",
+        b"Quarterly Performance",
+        b"Corporate Finance",
+        b"FIN-2026-089",
+        b"x:xmpmeta",
+    ):
+        assert forbidden not in scrubbed_haystack, (
+            f"Found residual payload {forbidden!r} after scrub"
+        )
+
+    nested_haystack = _all_pdf_bytes_including_streams(scrubbed_nested)
+    for forbidden in (b"/JavaScript", b"app.alert"):
+        assert forbidden not in nested_haystack, f"Found residual JS {forbidden!r} after scrub"
+
+
 def test_metadata_engine_and_routes_return_422_corrupt_pdf_on_damaged_file(tmp_path, client):
     from app.tasks.pdf.metadata.engine import apply_metadata, inspect_metadata
 

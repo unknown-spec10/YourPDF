@@ -11,7 +11,10 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 
 from app import notices
+from app.errors import InvalidRequest
+from app.limits import SourceBudgetExceeded
 from app.storage import tmp_root
+from app.tasks.pdf.repair.verify import ENCRYPTED_REPAIR_DETAIL, verify_repaired_pdf
 
 
 def _make_pdf_bytes(pages: int = 1) -> bytes:
@@ -229,3 +232,56 @@ def test_core_pdf_endpoints_return_422_corrupt_pdf_code(client, endpoint, extra_
     assert response.status_code == 422
     body = response.json()
     assert body["code"] == "CORRUPT_PDF"
+
+
+def test_verify_repaired_pdf_rejects_missing_file(tmp_path):
+    missing = tmp_path / "does-not-exist.pdf"
+    with pytest.raises(ValueError, match="missing or empty"):
+        verify_repaired_pdf(str(missing))
+
+
+def test_verify_repaired_pdf_rejects_empty_file(tmp_path):
+    empty = tmp_path / "empty.pdf"
+    empty.write_bytes(b"")
+    with pytest.raises(ValueError, match="missing or empty"):
+        verify_repaired_pdf(str(empty))
+
+
+def test_verify_repaired_pdf_rejects_encrypted_pdf(tmp_path):
+    encrypted = tmp_path / "encrypted.pdf"
+    encrypted.write_bytes(_encrypted_pdf_bytes())
+    with pytest.raises(InvalidRequest) as exc_info:
+        verify_repaired_pdf(str(encrypted))
+
+    assert exc_info.value.http_status == 422
+    assert exc_info.value.code == "ENCRYPTED_PDF"
+    assert exc_info.value.detail == ENCRYPTED_REPAIR_DETAIL
+
+
+def test_verify_repaired_pdf_rejects_zero_page_pdf(tmp_path):
+    zero_pages = tmp_path / "zero.pdf"
+    zero_pages.write_bytes(_make_pdf_bytes(pages=0))
+    with pytest.raises(ValueError, match="no readable pages"):
+        verify_repaired_pdf(str(zero_pages))
+
+
+def test_verify_repaired_pdf_enforces_max_pages(tmp_path):
+    three_pages = tmp_path / "three.pdf"
+    three_pages.write_bytes(_make_pdf_bytes(pages=3))
+
+    with pytest.raises(SourceBudgetExceeded):
+        verify_repaired_pdf(str(three_pages), max_pages=2)
+
+    with (
+        patch("app.limits.settings.max_source_pages", 2),
+        pytest.raises(SourceBudgetExceeded),
+    ):
+        verify_repaired_pdf(str(three_pages))
+
+
+def test_verify_repaired_pdf_accepts_valid_pdf(tmp_path):
+    valid = tmp_path / "valid.pdf"
+    valid.write_bytes(_make_pdf_bytes(pages=2))
+
+    assert verify_repaired_pdf(str(valid)) == 2
+    assert verify_repaired_pdf(str(valid), max_pages=2) == 2

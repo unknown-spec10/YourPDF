@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from app import notices
 from app.config import settings
 from app.errors import DomainError, InvalidRequest
-from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature
 from app.tasks.artifacts import run_worker_session
 from app.tasks.common import (
@@ -31,6 +30,7 @@ from app.tasks.common import (
     run_tool,
 )
 from app.tasks.pdf.compress import _resolve_ghostscript_binary
+from app.tasks.pdf.repair.verify import verify_repaired_pdf
 from app.workers.runner import run_json_worker
 
 logger = logging.getLogger(__name__)
@@ -61,28 +61,6 @@ def _input_page_count(path: str) -> int | None:
             return len(reader.pages)
     except Exception:
         return None
-
-
-def _count_repaired_pages(output_path: str) -> int:
-    """Verify a Ghostscript-rebuilt PDF the same way the worker verifies stage 1."""
-    from pypdf import PdfReader
-
-    if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
-        raise ValueError("Repaired output is missing or empty.")
-    reader = PdfReader(output_path)
-    if reader.is_encrypted:
-        raise InvalidRequest(
-            "This PDF is password-protected. Remove the password with the Unlock tool, "
-            "then repair it.",
-            status_code=422,
-            code="ENCRYPTED_PDF",
-        )
-    page_count = len(reader.pages)
-    if page_count < 1:
-        raise ValueError("Repaired PDF has no readable pages.")
-    validate_source_pages(page_count)
-    _ = reader.pages[0].mediabox
-    return page_count
 
 
 def _repair_stage2_ghostscript(src_path: str, output_path: str) -> int:
@@ -122,7 +100,7 @@ def _repair_stage2_ghostscript(src_path: str, output_path: str) -> int:
     ):
         raise ValueError("Ghostscript could not recover any pages from the input PDF.")
 
-    return _count_repaired_pages(output_path)
+    return verify_repaired_pdf(output_path)
 
 
 def _run_repair_worker(request: dict):

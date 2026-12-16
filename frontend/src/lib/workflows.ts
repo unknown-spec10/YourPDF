@@ -7,6 +7,7 @@
 
 import { TARGET_KB_MAX, TARGET_KB_MIN } from '@/lib/limits'
 import { parsePageSpec } from '@/lib/pageRanges'
+import { normalizeHexColor } from '@/lib/watermarkTypography'
 
 export type WorkflowTool =
   | 'merge'
@@ -14,17 +15,26 @@ export type WorkflowTool =
   | 'organize'
   | 'compress'
   | 'rotate'
+  | 'crop'
   | 'watermark'
   | 'page_numbers'
   | 'ocr'
   | 'flatten'
+  | 'metadata'
+  | 'repair'
   | 'unlock'
   | 'protect'
+
+export type WorkflowOptionValue =
+  | string
+  | number
+  | boolean
+  | Record<string, string | number>
 
 export interface WorkflowStep {
   id: string
   tool: WorkflowTool
-  options: Record<string, string | number | boolean>
+  options: Record<string, WorkflowOptionValue>
 }
 
 export interface WorkflowRecipe {
@@ -43,13 +53,65 @@ export const TOOL_LABELS: Record<WorkflowTool, string> = {
   organize: 'Organize Pages',
   compress: 'Compress',
   rotate: 'Rotate',
+  crop: 'Crop',
   watermark: 'Watermark',
   page_numbers: 'Page Numbers',
   ocr: 'OCR',
   flatten: 'Flatten',
+  metadata: 'Metadata',
+  repair: 'Repair',
   unlock: 'Unlock',
   protect: 'Protect',
 }
+
+export const REPAIR_MODE_OPTIONS = [
+  { value: 'auto', label: 'Auto (fast + deep fallback)' },
+  { value: 'deep', label: 'Deep rebuild (Ghostscript)' },
+] as const
+
+export const METADATA_MODE_OPTIONS = [
+  { value: 'edit', label: 'Edit fields' },
+  { value: 'scrub', label: 'Scrub all' },
+] as const
+
+export const METADATA_STANDARD_FIELDS = [
+  { key: 'title', label: 'Title' },
+  { key: 'author', label: 'Author' },
+  { key: 'subject', label: 'Subject' },
+  { key: 'keywords', label: 'Keywords' },
+  { key: 'creator', label: 'Creator' },
+  { key: 'producer', label: 'Producer' },
+  { key: 'creation_date', label: 'Creation date' },
+  { key: 'mod_date', label: 'Modified date' },
+] as const
+
+export const WATERMARK_FONT_OPTIONS = [
+  { value: 'Helvetica', label: 'Helvetica' },
+  { value: 'Helvetica-Bold', label: 'Helvetica Bold' },
+  { value: 'Helvetica-Oblique', label: 'Helvetica Italic' },
+  { value: 'Helvetica-BoldOblique', label: 'Helvetica Bold Italic' },
+  { value: 'Times-Roman', label: 'Times Roman' },
+  { value: 'Times-Bold', label: 'Times Bold' },
+  { value: 'Times-Italic', label: 'Times Italic' },
+  { value: 'Times-BoldItalic', label: 'Times Bold Italic' },
+  { value: 'Courier', label: 'Courier' },
+  { value: 'Courier-Bold', label: 'Courier Bold' },
+  { value: 'Courier-Oblique', label: 'Courier Italic' },
+  { value: 'Courier-BoldOblique', label: 'Courier Bold Italic' },
+] as const
+
+export const WATERMARK_COLOR_PRESET_HEX: Record<string, string> = {
+  gray: '#808080',
+  red: '#DC2626',
+  green: '#16A34A',
+  blue: '#2563EB',
+  black: '#111111',
+}
+
+export const WATERMARK_IMAGE_SCALE_MIN = 0.05
+export const WATERMARK_IMAGE_SCALE_MAX = 1.0
+export const WATERMARK_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+export const WATERMARK_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'] as const
 
 export const WATERMARK_COLOR_OPTIONS = [
   { value: 'gray', label: 'Gray' },
@@ -153,8 +215,26 @@ export function permissionsFlagRestricts(flag: number): boolean {
 }
 
 const WATERMARK_COLORS = new Set<string>(WATERMARK_COLOR_OPTIONS.map((o) => o.value))
+const WATERMARK_FONTS = new Set<string>(WATERMARK_FONT_OPTIONS.map((o) => o.value))
 const WATERMARK_POSITIONS = new Set<string>(WATERMARK_POSITION_OPTIONS.map((o) => o.value))
 const WATERMARK_LAYERS = new Set<string>(WATERMARK_LAYER_OPTIONS.map((o) => o.value))
+const REPAIR_MODES = new Set<string>(REPAIR_MODE_OPTIONS.map((o) => o.value))
+const METADATA_MODES = new Set<string>(METADATA_MODE_OPTIONS.map((o) => o.value))
+const METADATA_STANDARD_FIELD_SET = new Set<string>(METADATA_STANDARD_FIELDS.map((f) => f.key))
+const METADATA_RESERVED_INFO_KEYS = new Set([
+  'title',
+  'author',
+  'subject',
+  'keywords',
+  'creator',
+  'producer',
+  'creationdate',
+  'moddate',
+  'trapped',
+])
+const INVALID_PDF_NAME_RE = /[\x00-\x20\x7f-\xff()<>[\]{}/%#]/
+const ASCII_DIGITS_RE = /^[0-9]+$/
+const ROTATE_SCALAR_ANGLES = new Set([90, 180, 270])
 const PAGE_NUMBER_POSITIONS = new Set<string>(PAGE_NUMBER_POSITION_OPTIONS.map((o) => o.value))
 const PAGE_NUMBER_MODES = new Set<string>(PAGE_NUMBER_MODE_OPTIONS.map((o) => o.value))
 const PAGE_NUMBER_FONTS = new Set<string>(PAGE_NUMBER_FONT_OPTIONS.map((o) => o.value))
@@ -185,6 +265,8 @@ function defaultOptions(tool: WorkflowTool): WorkflowStep['options'] {
       return { level: 'medium' }
     case 'rotate':
       return { angle: 90 }
+    case 'crop':
+      return { x0: 0.05, y0: 0.05, x1: 0.95, y1: 0.95, pages: 'all' }
     case 'watermark':
       return {
         text: 'CONFIDENTIAL',
@@ -200,10 +282,30 @@ function defaultOptions(tool: WorkflowTool): WorkflowStep['options'] {
       return { language: 'eng', preprocess: true }
     case 'flatten':
       return { flatten_forms: true, flatten_annotations: true }
+    case 'metadata':
+      return { mode: 'scrub' }
+    case 'repair':
+      return { mode: 'auto' }
     case 'unlock':
     case 'protect':
       return { password: '' }
   }
+}
+
+export function isImageWatermarkStep(step: WorkflowStep): boolean {
+  return (
+    step.tool === 'watermark' &&
+    (step.options.watermark_mode === 'image' ||
+      (typeof step.options.asset_key === 'string' && step.options.asset_key.trim().length > 0))
+  )
+}
+
+export function hasImageWatermarkStep(steps: WorkflowStep[]): boolean {
+  return steps.some(isImageWatermarkStep)
+}
+
+export function isPlainRecord(value: unknown): value is Record<string, string | number> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 export function makeStep(tool: WorkflowTool): WorkflowStep {
@@ -221,11 +323,14 @@ export interface WorkflowValidationResult {
 export interface ValidateStepsOptions {
   /** Include runtime-only password checks (unlock/protect). Defaults to false so saved/shared recipes remain valid without secrets. */
   includePasswords?: boolean
+  /** Runtime-attached watermark image files keyed by step.id. When provided, image-mode watermark steps require an attached file. */
+  stepAssets?: Record<string, File | undefined>
 }
 
 function validateStepFields(
   step: WorkflowStep,
   includePasswords: boolean,
+  stepAssets?: Record<string, File | undefined>,
 ): StepFieldErrors {
   const errors: StepFieldErrors = {}
 
@@ -263,13 +368,52 @@ function validateStepFields(
   }
 
   if (step.tool === 'watermark') {
-    if (!String(step.options.text ?? '').trim()) {
-      errors.text = 'Watermark needs some text.'
-    }
-    if (step.options.color !== undefined) {
-      const color = String(step.options.color).trim().toLowerCase()
-      if (!color || !WATERMARK_COLORS.has(color)) {
-        errors.color = 'Watermark color must be red, green, blue, gray, or black.'
+    const isImageMode = isImageWatermarkStep(step)
+    if (isImageMode) {
+      if (stepAssets !== undefined && !stepAssets[step.id]) {
+        errors.image = 'Attach a PNG, JPG, or WEBP watermark image before running.'
+      }
+      if (step.options.image_scale !== undefined) {
+        const raw = String(step.options.image_scale).trim()
+        const scale = Number(step.options.image_scale)
+        if (
+          !raw ||
+          typeof step.options.image_scale === 'boolean' ||
+          !Number.isFinite(scale) ||
+          scale < WATERMARK_IMAGE_SCALE_MIN ||
+          scale > WATERMARK_IMAGE_SCALE_MAX
+        ) {
+          errors.image_scale = 'Watermark scale must be between 5% and 100%.'
+        }
+      }
+    } else {
+      if (!String(step.options.text ?? '').trim()) {
+        errors.text = 'Watermark needs some text.'
+      }
+      if (step.options.color !== undefined) {
+        const rawColor = String(step.options.color).trim()
+        const lower = rawColor.toLowerCase()
+        if (!rawColor || (!WATERMARK_COLORS.has(lower) && normalizeHexColor(rawColor) === null)) {
+          errors.color = 'Watermark color must be a preset or #RGB/#RRGGBB hex.'
+        }
+      }
+      if (step.options.font_name !== undefined) {
+        const fontName = String(step.options.font_name).trim()
+        if (!WATERMARK_FONTS.has(fontName)) {
+          errors.font_name = 'Watermark font is invalid.'
+        }
+      }
+      if (step.options.font_size !== undefined) {
+        const raw = String(step.options.font_size).trim()
+        const fontSize = Number(step.options.font_size)
+        if (
+          !raw ||
+          !Number.isInteger(fontSize) ||
+          fontSize < WATERMARK_FONT_SIZE_MIN ||
+          fontSize > WATERMARK_FONT_SIZE_MAX
+        ) {
+          errors.font_size = `Watermark font size must be a whole number between ${WATERMARK_FONT_SIZE_MIN} and ${WATERMARK_FONT_SIZE_MAX}.`
+        }
       }
     }
     if (step.options.opacity !== undefined) {
@@ -289,18 +433,6 @@ function validateStepFields(
         rotation > WATERMARK_ROTATION_MAX
       ) {
         errors.rotation = `Watermark rotation must be a whole number between ${WATERMARK_ROTATION_MIN} and ${WATERMARK_ROTATION_MAX}.`
-      }
-    }
-    if (step.options.font_size !== undefined) {
-      const raw = String(step.options.font_size).trim()
-      const fontSize = Number(step.options.font_size)
-      if (
-        !raw ||
-        !Number.isInteger(fontSize) ||
-        fontSize < WATERMARK_FONT_SIZE_MIN ||
-        fontSize > WATERMARK_FONT_SIZE_MAX
-      ) {
-        errors.font_size = `Watermark font size must be a whole number between ${WATERMARK_FONT_SIZE_MIN} and ${WATERMARK_FONT_SIZE_MAX}.`
       }
     }
     if (step.options.pages !== undefined) {
@@ -513,17 +645,172 @@ function validateStepFields(
     }
   }
 
-  if (step.tool === 'compress' && step.options.target_kb !== undefined) {
-    const raw = String(step.options.target_kb).trim()
-    const target = Number(step.options.target_kb)
-    if (
-      !raw ||
-      typeof step.options.target_kb === 'boolean' ||
-      !Number.isInteger(target) ||
-      target < TARGET_KB_MIN ||
-      target > TARGET_KB_MAX
-    ) {
-      errors.target_kb = `Target size must be between ${TARGET_KB_MIN} and ${TARGET_KB_MAX} KB.`
+  if (step.tool === 'compress') {
+    if (step.options.target_kb !== undefined) {
+      const raw = String(step.options.target_kb).trim()
+      const target = Number(step.options.target_kb)
+      if (
+        !raw ||
+        typeof step.options.target_kb === 'boolean' ||
+        !Number.isInteger(target) ||
+        target < TARGET_KB_MIN ||
+        target > TARGET_KB_MAX
+      ) {
+        errors.target_kb = `Target size must be between ${TARGET_KB_MIN} and ${TARGET_KB_MAX} KB.`
+      }
+    }
+    if (step.options.grayscale !== undefined && typeof step.options.grayscale !== 'boolean') {
+      errors.grayscale = 'Compress grayscale must be true or false.'
+    }
+    if (step.options.linearize !== undefined && typeof step.options.linearize !== 'boolean') {
+      errors.linearize = 'Compress linearize must be true or false.'
+    }
+  }
+
+  if (step.tool === 'rotate') {
+    const rawAngle = step.options.angle
+    const hasAngle = rawAngle !== undefined && String(rawAngle).trim() !== ''
+    if (hasAngle) {
+      const angle = Number(rawAngle)
+      if (typeof rawAngle === 'boolean' || !Number.isInteger(angle) || !ROTATE_SCALAR_ANGLES.has(angle)) {
+        errors.angle = 'Rotate angle must be 90, 180, or 270.'
+      }
+    }
+    const rawOverrides = step.options.page_rotations
+    let hasOverrides = false
+    if (rawOverrides !== undefined) {
+      if (!isPlainRecord(rawOverrides)) {
+        errors.page_rotations = 'Per-page rotations must map page numbers to angles.'
+      } else {
+        const entries = Object.entries(rawOverrides)
+        if (entries.length > 0) {
+          hasOverrides = true
+          for (const [pageKey, angleVal] of entries) {
+            if (!ASCII_DIGITS_RE.test(pageKey) || Number(pageKey) < 1) {
+              errors.page_rotations = `Invalid page number "${pageKey}" in per-page rotations.`
+              break
+            }
+            const angleNum = Number(angleVal)
+            if (
+              String(angleVal).trim() === '' ||
+              !Number.isFinite(angleNum) ||
+              angleNum <= -360 ||
+              angleNum >= 360 ||
+              angleNum === 0
+            ) {
+              errors.page_rotations = `Rotation for page ${pageKey} must be a non-zero angle between -359° and 359°.`
+              break
+            }
+          }
+        }
+      }
+    }
+    if (!hasAngle && !hasOverrides && !errors.page_rotations) {
+      errors.angle = 'Rotate needs a default angle or at least one per-page override.'
+    }
+  }
+
+  if (step.tool === 'crop') {
+    const coords = {
+      x0: Number(step.options.x0),
+      y0: Number(step.options.y0),
+      x1: Number(step.options.x1),
+      y1: Number(step.options.y1),
+    }
+    for (const [key, val] of Object.entries(coords)) {
+      const raw = step.options[key]
+      if (
+        raw === undefined ||
+        String(raw).trim() === '' ||
+        typeof raw === 'boolean' ||
+        !Number.isFinite(val) ||
+        val < 0 ||
+        val > 1
+      ) {
+        errors[key] = 'Crop coordinates must be between 0 and 1.'
+      }
+    }
+    if (!errors.x0 && !errors.x1 && coords.x0 >= coords.x1) {
+      errors.x1 = 'Right bound must be greater than left bound.'
+    }
+    if (!errors.y0 && !errors.y1 && coords.y0 >= coords.y1) {
+      errors.y1 = 'Bottom bound must be greater than top bound.'
+    }
+    if (step.options.pages !== undefined) {
+      const pages = String(step.options.pages).trim()
+      if (!pages || pages.length > 200) {
+        errors.pages = 'Crop pages must be 1 to 200 characters.'
+      } else {
+        const parsed = parsePageSpec(pages, null, { allowOpenStart: true })
+        if (!parsed.valid && parsed.error) {
+          errors.pages = parsed.error
+        }
+      }
+    }
+  }
+
+  if (step.tool === 'metadata') {
+    const mode = String(step.options.mode ?? 'edit').trim().toLowerCase()
+    if (!METADATA_MODES.has(mode)) {
+      errors.mode = "Metadata mode must be 'edit' or 'scrub'."
+    }
+    if (step.options.clear_xmp !== undefined && typeof step.options.clear_xmp !== 'boolean') {
+      errors.clear_xmp = 'Metadata clear_xmp must be true or false.'
+    }
+    if (mode === 'edit') {
+      if (step.options.standard_fields !== undefined) {
+        if (!isPlainRecord(step.options.standard_fields)) {
+          errors.standard_fields = 'Metadata standard fields must be an object.'
+        } else {
+          for (const [k, v] of Object.entries(step.options.standard_fields)) {
+            if (!METADATA_STANDARD_FIELD_SET.has(k)) {
+              errors.standard_fields = `Unknown standard metadata field "${k}".`
+              break
+            }
+            if (typeof v !== 'string' || v.length > 2000) {
+              errors.standard_fields = `Metadata field "${k}" must be 2000 characters or fewer.`
+              break
+            }
+          }
+        }
+      }
+      if (step.options.custom_fields !== undefined) {
+        if (!isPlainRecord(step.options.custom_fields)) {
+          errors.custom_fields = 'Metadata custom fields must be an object.'
+        } else {
+          const entries = Object.entries(step.options.custom_fields)
+          if (entries.length > 50) {
+            errors.custom_fields = 'At most 50 custom metadata fields are allowed.'
+          } else {
+            for (const [rawKey, rawVal] of entries) {
+              const k = rawKey.trim()
+              if (!k) {
+                errors.custom_fields = 'Custom metadata keys cannot be empty.'
+                break
+              }
+              if (k.length > 128 || INVALID_PDF_NAME_RE.test(k)) {
+                errors.custom_fields = `Custom key "${k}" must use printable ASCII without spaces or PDF delimiters.`
+                break
+              }
+              if (METADATA_RESERVED_INFO_KEYS.has(k.toLowerCase())) {
+                errors.custom_fields = `Custom key "${k}" conflicts with a standard PDF Info field.`
+                break
+              }
+              if (typeof rawVal !== 'string' || rawVal.length > 1000) {
+                errors.custom_fields = `Custom value for "${k}" must be 1000 characters or fewer.`
+                break
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (step.tool === 'repair') {
+    const mode = String(step.options.mode ?? 'auto').trim().toLowerCase()
+    if (!REPAIR_MODES.has(mode)) {
+      errors.mode = "Repair mode must be 'auto' or 'deep'."
     }
   }
 
@@ -535,6 +822,7 @@ export function validateStepsDetailed(
   options?: ValidateStepsOptions,
 ): WorkflowValidationResult {
   const includePasswords = options?.includePasswords ?? false
+  const stepAssets = options?.stepAssets
   const stepErrors: Record<string, StepFieldErrors> = {}
   let workflowError: string | null = null
 
@@ -556,7 +844,7 @@ export function validateStepsDetailed(
 
   let firstStepError: string | null = null
   for (const step of steps) {
-    const fieldErrors = validateStepFields(step, includePasswords)
+    const fieldErrors = validateStepFields(step, includePasswords, stepAssets)
     const keys = Object.keys(fieldErrors)
     if (keys.length > 0) {
       stepErrors[step.id] = fieldErrors
@@ -577,6 +865,34 @@ export function validateSteps(steps: WorkflowStep[]): string | null {
   return validateStepsDetailed(steps).firstError
 }
 
+function cloneOptions(
+  options: Record<string, WorkflowOptionValue>,
+): Record<string, WorkflowOptionValue> {
+  const copy: Record<string, WorkflowOptionValue> = {}
+  for (const [key, value] of Object.entries(options)) {
+    copy[key] = isPlainRecord(value) ? { ...value } : value
+  }
+  return copy
+}
+
+function sanitizeImportedOptions(raw: Record<string, unknown>): Record<string, WorkflowOptionValue> {
+  const options: Record<string, WorkflowOptionValue> = {}
+  for (const [key, val] of Object.entries(raw)) {
+    if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+      options[key] = val
+    } else if (isPlainRecord(val)) {
+      const nested: Record<string, string | number> = {}
+      for (const [nk, nv] of Object.entries(val)) {
+        if (typeof nv === 'string' || typeof nv === 'number') {
+          nested[nk] = nv
+        }
+      }
+      options[key] = nested
+    }
+  }
+  return options
+}
+
 /** Deep clone, optionally assigning fresh step IDs for a new recipe. */
 export function cloneRecipe(recipe: WorkflowRecipe, freshIds = true): WorkflowRecipe {
   return {
@@ -586,16 +902,20 @@ export function cloneRecipe(recipe: WorkflowRecipe, freshIds = true): WorkflowRe
     steps: recipe.steps.map((step) => ({
       ...step,
       id: freshIds ? makeId() : step.id,
-      options: { ...step.options },
+      options: cloneOptions(step.options),
     })),
   }
 }
 
 export function stripSecrets(steps: WorkflowStep[]): WorkflowStep[] {
   return steps.map((step) => {
-    const options = { ...step.options }
+    const options = cloneOptions(step.options)
     for (const key of Object.keys(options)) {
       if (key.toLowerCase().includes('password')) delete options[key]
+    }
+    if (step.tool === 'watermark' && isImageWatermarkStep(step)) {
+      options.watermark_mode = 'image'
+      delete options.asset_key
     }
     return { ...step, options }
   })
@@ -648,7 +968,8 @@ export function reorderSteps(
 
 const NUMERIC_OPTION_KEYS: Partial<Record<WorkflowTool, readonly string[]>> = {
   compress: ['target_kb'],
-  watermark: ['opacity', 'rotation', 'font_size'],
+  crop: ['x0', 'y0', 'x1', 'y1'],
+  watermark: ['opacity', 'rotation', 'font_size', 'image_scale'],
   page_numbers: ['skip_first', 'start_number', 'font_size', 'margin'],
   ocr: ['dpi'],
   protect: ['permissions_flag'],
@@ -738,12 +1059,7 @@ export function parseRecipeJson(
       }
     }
     const rawOptions = (step.options ?? {}) as Record<string, unknown>
-    const options: Record<string, string | number | boolean> = {}
-    for (const [key, val] of Object.entries(rawOptions)) {
-      if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
-        options[key] = val
-      }
-    }
+    const options = sanitizeImportedOptions(rawOptions)
     steps.push({
       id: makeId(),
       tool: step.tool as WorkflowTool,
@@ -817,8 +1133,8 @@ export function decodeWorkflowHashResult(
         throw new Error('unknown tool')
       }
       const options =
-        step.options && typeof step.options === 'object'
-          ? { ...(step.options as Record<string, string | number | boolean>) }
+        step.options && typeof step.options === 'object' && !Array.isArray(step.options)
+          ? sanitizeImportedOptions(step.options as Record<string, unknown>)
           : {}
       for (const key of Object.keys(options)) {
         if (key.toLowerCase().includes('password')) delete options[key]
@@ -871,8 +1187,8 @@ function shapeRecipe(raw: unknown): WorkflowRecipe | null {
       id: typeof step.id === 'string' ? step.id : makeId(),
       tool: step.tool as WorkflowTool,
       options:
-        step.options && typeof step.options === 'object'
-          ? { ...(step.options as Record<string, string | number | boolean>) }
+        step.options && typeof step.options === 'object' && !Array.isArray(step.options)
+          ? sanitizeImportedOptions(step.options as Record<string, unknown>)
           : {},
     })
   }

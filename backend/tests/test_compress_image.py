@@ -277,3 +277,216 @@ def test_compress_image_task_already_optimized_gif(tmp_path):
     assert result.output_size == len(original)
     assert result.already_optimized is True
     assert result.notice_code == IMAGE_ALREADY_OPTIMIZED
+
+
+def test_target_jpeg_runs_fast_probes_and_single_optimize_pass(client, monkeypatch):
+    original = _noisy_jpeg_bytes(400, 300, quality=95)
+    target_kb = max(TARGET_KB_MIN, (len(original) // 2) // 1024)
+    assert len(original) > target_kb * 1024
+
+    save_calls: list[dict] = []
+    real_save = Image.Image.save
+
+    def spy_save(self, fp, format=None, **params):
+        if format == "JPEG":
+            save_calls.append(dict(params))
+        return real_save(self, fp, format=format, **params)
+
+    monkeypatch.setattr(Image.Image, "save", spy_save)
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("hero.jpg", original, "image/jpeg")},
+        data={"target_kb": str(target_kb)},
+    )
+    assert response.status_code == 200
+    assert len(response.content) <= target_kb * 1024
+    assert response.headers["x-target-bytes"] == str(target_kb * 1024)
+    assert response.headers["x-target-reached"] == "true"
+    assert "x-job-code" not in response.headers
+
+    optimized_calls = [call for call in save_calls if call.get("optimize") is True]
+    probe_calls = [call for call in save_calls if call.get("optimize") is False]
+    assert len(optimized_calls) == 1
+    assert len(probe_calls) >= 1
+
+
+def test_target_png_runs_fast_probes_and_single_optimize_pass(client, monkeypatch):
+    original = _gradient_png_bytes(400, 300)
+    target_kb = max(TARGET_KB_MIN, (len(original) // 2) // 1024)
+    assert len(original) > target_kb * 1024
+
+    save_calls: list[dict] = []
+    real_save = Image.Image.save
+
+    def spy_save(self, fp, format=None, **params):
+        if format == "PNG":
+            save_calls.append(dict(params))
+        return real_save(self, fp, format=format, **params)
+
+    monkeypatch.setattr(Image.Image, "save", spy_save)
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("grad.png", original, "image/png")},
+        data={"target_kb": str(target_kb)},
+    )
+    assert response.status_code == 200
+    assert len(response.content) <= target_kb * 1024
+    assert response.headers["x-target-bytes"] == str(target_kb * 1024)
+    assert response.headers["x-target-reached"] == "true"
+    assert "x-job-code" not in response.headers
+
+    optimized_calls = [call for call in save_calls if call.get("optimize") is True]
+    probe_calls = [call for call in save_calls if call.get("optimize") is False]
+    assert len(optimized_calls) == 1
+    assert len(probe_calls) >= 1
+    assert all(call.get("compress_level") == 1 for call in probe_calls)
+
+
+def test_target_non_palettizable_png_runs_single_encode_pass(tmp_path, monkeypatch):
+    # Mode "1" is not in _PNG_PALETTE_MODES, so target mode should not repeat 5 identical encodes.
+    img = Image.frombytes("1", (640, 480), os.urandom((640 * 480) // 8))
+    src = tmp_path / "bilevel.png"
+    img.save(src, "PNG", optimize=False, compress_level=0)
+    assert src.stat().st_size > 10 * 1024
+
+    save_calls: list[dict] = []
+    real_save = Image.Image.save
+
+    def spy_save(self, fp, format=None, **params):
+        if format == "PNG":
+            save_calls.append(dict(params))
+        return real_save(self, fp, format=format, **params)
+
+    monkeypatch.setattr(Image.Image, "save", spy_save)
+
+    result = compress_image_task(
+        str(src), quality=75, original_filename="bilevel.png", target_kb=10
+    )
+    assert result.target_bytes == 10 * 1024
+    assert len(save_calls) == 1
+    assert save_calls[0].get("optimize") is True
+
+
+def test_target_animated_gif_runs_fast_probes_and_single_optimize_pass(client, monkeypatch):
+    original = _animated_gif_bytes(220, 160, n_frames=4)
+    target_kb = max(TARGET_KB_MIN, (len(original) // 2) // 1024)
+
+    save_calls: list[dict] = []
+    real_save = Image.Image.save
+
+    def spy_save(self, fp, format=None, **params):
+        if format == "GIF":
+            save_calls.append(dict(params))
+        return real_save(self, fp, format=format, **params)
+
+    monkeypatch.setattr(Image.Image, "save", spy_save)
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("anim.gif", original, "image/gif")},
+        data={"target_kb": str(target_kb)},
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/gif"
+    assert response.headers["x-target-bytes"] == str(target_kb * 1024)
+    with Image.open(io.BytesIO(response.content)) as out:
+        assert out.format == "GIF"
+        assert getattr(out, "n_frames", 1) == 4
+
+    optimized_calls = [call for call in save_calls if call.get("optimize") is True]
+    probe_calls = [call for call in save_calls if call.get("optimize") is False]
+    assert len(optimized_calls) == 1
+    assert len(probe_calls) >= 1
+
+
+@pytest.mark.parametrize(
+    "form_data",
+    [
+        {"quality": "40"},
+        {"target_kb": str(TARGET_KB_MIN)},
+    ],
+)
+def test_over_budget_animated_gif_runs_single_streamed_encode_pass(client, monkeypatch, form_data):
+    from app.tasks import image_tasks
+
+    original = _animated_gif_bytes(200, 150, n_frames=4)
+    # Force budget exceeded without allocating 68 MP in unit tests.
+    monkeypatch.setattr(image_tasks, "MAX_GATE_DECODE_PIXELS", 100_000)
+
+    gif_save_calls: list[dict] = []
+    real_save = Image.Image.save
+
+    def spy_save(self, fp, format=None, **params):
+        if format == "GIF":
+            gif_save_calls.append(dict(params))
+        return real_save(self, fp, format=format, **params)
+
+    monkeypatch.setattr(Image.Image, "save", spy_save)
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("over-budget.gif", original, "image/gif")},
+        data=form_data,
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "image/gif"
+    assert len(response.content) <= len(original)
+    with Image.open(io.BytesIO(response.content)) as out:
+        assert out.format == "GIF"
+        assert getattr(out, "n_frames", 1) == 4
+
+    assert len(gif_save_calls) == 1
+    assert gif_save_calls[0].get("save_all") is True
+    assert gif_save_calls[0].get("optimize") is True
+
+
+def test_target_lossy_marks_reached_when_final_optimize_drops_under_target(tmp_path, monkeypatch):
+    from app.tasks import image_tasks
+
+    original = _noisy_jpeg_bytes(200, 150, quality=95)
+    src = tmp_path / "edge.jpg"
+    src.write_bytes(original)
+    target_kb = 10
+    target_bytes = target_kb * 1024
+
+    # Fast probes slightly exceed target_bytes even at quality=1, while optimize=True fits.
+    def fake_encode(img, ext, quality, optimize=True):
+        if not optimize:
+            return b"x" * (target_bytes + 50 + quality)
+        return b"y" * (target_bytes - 100)
+
+    monkeypatch.setattr(image_tasks, "_encode_lossy_bytes", fake_encode)
+
+    result = compress_image_task(
+        str(src), quality=75, original_filename="edge.jpg", target_kb=target_kb
+    )
+    assert result.target_reached is True
+    assert result.notice_code is None
+    assert result.output_size == target_bytes - 100
+    assert result.data == b"y" * (target_bytes - 100)
+
+
+def test_target_lossy_keeps_smaller_probe_if_optimize_grows(tmp_path, monkeypatch):
+    from app.tasks import image_tasks
+
+    original = _noisy_jpeg_bytes(200, 150, quality=95)
+    src = tmp_path / "noregress.jpg"
+    src.write_bytes(original)
+    target_kb = 10
+    target_bytes = target_kb * 1024
+
+    def fake_encode(img, ext, quality, optimize=True):
+        if not optimize:
+            return b"p" * (target_bytes - 200)
+        return b"o" * (target_bytes - 50)
+
+    monkeypatch.setattr(image_tasks, "_encode_lossy_bytes", fake_encode)
+
+    result = compress_image_task(
+        str(src), quality=75, original_filename="noregress.jpg", target_kb=target_kb
+    )
+    assert result.target_reached is True
+    assert result.output_size == target_bytes - 200
+    assert result.data == b"p" * (target_bytes - 200)

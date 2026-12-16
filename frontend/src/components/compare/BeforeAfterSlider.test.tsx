@@ -143,6 +143,48 @@ describe('BeforeAfterSlider', () => {
     fireEvent.keyDown(screen.getByRole('slider'), { key: 'Home' })
     expect(screen.getByText('Before • 4.2 MB')).toHaveClass('opacity-0')
   })
+
+  it('restricts dragging to the handle and removes track touch-none when handleOnly is true', () => {
+    render(<BeforeAfterSlider before={<span />} after={<span>after surface</span>} handleOnly />)
+    const track = screen.getByTestId('slider-track')
+    track.getBoundingClientRect = () => trackRect()
+    const handle = screen.getByRole('slider')
+
+    expect(track).not.toHaveClass('touch-none')
+    expect(track).not.toHaveClass('cursor-ew-resize')
+    expect(handle).toHaveClass('touch-none')
+
+    // Pressing on the track or after layer must not start a drag.
+    fireEvent.pointerDown(track, { clientX: 50, pointerId: 1, button: 0, pointerType: 'mouse' })
+    fireEvent.pointerMove(track, { clientX: 20, pointerId: 1 })
+    expect(handle).toHaveAttribute('aria-valuenow', '50')
+
+    fireEvent.pointerDown(screen.getByText('after surface'), {
+      clientX: 40,
+      pointerId: 2,
+      button: 0,
+      pointerType: 'touch',
+    })
+    fireEvent.pointerMove(track, { clientX: 20, pointerId: 2 })
+    expect(handle).toHaveAttribute('aria-valuenow', '50')
+
+    // Pressing on the handle starts a drag.
+    fireEvent.pointerDown(handle, { clientX: 60, pointerId: 3, button: 0, pointerType: 'mouse' })
+    expect(handle).toHaveAttribute('aria-valuenow', '30')
+
+    fireEvent.pointerMove(track, { clientX: 160, pointerId: 3 })
+    expect(handle).toHaveAttribute('aria-valuenow', '80')
+    fireEvent.pointerUp(track, { clientX: 160, pointerId: 3 })
+
+    // Pressing on a child icon inside the handle also starts a drag.
+    const icon = handle.querySelector('svg')
+    expect(icon).not.toBeNull()
+    fireEvent.pointerDown(icon!, { clientX: 120, pointerId: 4, button: 0, pointerType: 'touch' })
+    expect(handle).toHaveAttribute('aria-valuenow', '60')
+    fireEvent.pointerMove(track, { clientX: 140, pointerId: 4 })
+    expect(handle).toHaveAttribute('aria-valuenow', '70')
+    fireEvent.pointerUp(track, { clientX: 140, pointerId: 4 })
+  })
 })
 
 describe('ImageBeforeAfter', () => {

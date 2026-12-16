@@ -17,6 +17,11 @@ export interface BeforeAfterSliderProps {
   initialPosition?: number
   /** Optional bottom bar (page navigation, zoom, …). */
   footer?: ReactNode
+  /**
+   * When true, only presses on the handle (or its descendants) drag the divider, leaving the
+   * track free for native touch panning and scrollbar dragging.
+   */
+  handleOnly?: boolean
   className?: string
   ariaLabel?: string
 }
@@ -41,6 +46,7 @@ export default function BeforeAfterSlider({
   afterLabel,
   initialPosition = 50,
   footer,
+  handleOnly = false,
   className = '',
   ariaLabel = 'Before and after comparison',
 }: BeforeAfterSliderProps) {
@@ -58,6 +64,7 @@ export default function BeforeAfterSlider({
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     // Ignore secondary buttons on a mouse; touch and pen report button 0 anyway.
     if (event.pointerType === 'mouse' && event.button !== 0) return
+    if (handleOnly && !handleRef.current?.contains(event.target as Node)) return
     const next = positionFromClientX(event.clientX)
     if (next === null) return
     event.preventDefault()
@@ -118,7 +125,9 @@ export default function BeforeAfterSlider({
       <div
         ref={trackRef}
         data-testid="slider-track"
-        className="relative isolate w-full cursor-ew-resize touch-none overflow-hidden bg-surface-2"
+        className={`relative isolate w-full overflow-hidden bg-surface-2${
+          handleOnly ? '' : ' cursor-ew-resize touch-none'
+        }`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={stopDragging}
@@ -156,7 +165,7 @@ export default function BeforeAfterSlider({
             aria-orientation="horizontal"
             tabIndex={0}
             onKeyDown={onKeyDown}
-            className={`pointer-events-auto absolute left-0 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 cursor-grab items-center justify-center rounded-full border border-white/40 bg-black/55 text-white shadow-lg ring-2 ring-transparent backdrop-blur-md transition-[background-color,box-shadow] focus-visible:outline-none focus-visible:ring-ring ${
+            className={`pointer-events-auto touch-none absolute left-0 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 cursor-grab items-center justify-center rounded-full border border-white/40 bg-black/55 text-white shadow-lg ring-2 ring-transparent backdrop-blur-md transition-[background-color,box-shadow] focus-visible:outline-none focus-visible:ring-ring ${
               dragging ? 'cursor-grabbing bg-black/70 ring-ring' : ''
             }`}
           >

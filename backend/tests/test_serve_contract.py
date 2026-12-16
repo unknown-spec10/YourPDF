@@ -1129,9 +1129,10 @@ def test_selective_gzip_skips_empty_intermediate_chunks_and_flushes_final_chunk(
 
 def test_selective_gzip_streams_svg_file_response_offloaded(monkeypatch):
     """Multi-chunk image/svg+xml file_response compresses off the event loop without Content-Length."""
+    path_elem = '<path d="M0 0 L10 10 L20 0 Z" fill="#123456"/>'
     svg_body = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
-        + ('<path d="M0 0 L10 10 L20 0 Z" fill="#123456"/>' * 3500)
+        + (path_elem * ((STREAM_CHUNK_SIZE * 2) // len(path_elem) + 100))
         + "</svg>"
     ).encode("utf-8")
     assert len(svg_body) > STREAM_CHUNK_SIZE * 2
@@ -1175,7 +1176,8 @@ def test_selective_gzip_mid_stream_disconnect_cleans_up_file_artifact(tmp_path):
     work_dir = tmp_path / "gzip_disconnect_dir"
     work_dir.mkdir()
     out_file = work_dir / "extracted.txt"
-    out_file.write_bytes(b"Extracted document text line for gzip streaming.\n" * 4000)
+    line = b"Extracted document text line for gzip streaming.\n"
+    out_file.write_bytes(line * ((STREAM_CHUNK_SIZE * 2) // len(line) + 100))
     assert out_file.stat().st_size > STREAM_CHUNK_SIZE * 2
 
     artifact = FileArtifact(

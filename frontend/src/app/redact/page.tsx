@@ -937,6 +937,22 @@ export default function RedactPage() {
     }
   }
 
+  const handleFileAccepted = useCallback((next: File) => {
+    setFile(next)
+    setPageCount(1)
+    setMatches([])
+    setScannedPages([])
+    setTruncated(false)
+    setTimedOut(false)
+    setDetectError(null)
+    setHasDetected(false)
+    setMobileSettingsOpen(false)
+    focusSelectedBoxOnOpenRef.current = false
+    pendingJumpPageRef.current = null
+    boxCountRef.current = 0
+    dispatch({ type: 'reset' })
+  }, [])
+
   const handleReset = () => {
     setFile(null)
     setPageCount(1)
@@ -1026,21 +1042,7 @@ export default function RedactPage() {
         subtitle="Permanently remove text, images, links, form fields, and hidden metadata."
         accept={{ 'application/pdf': ['.pdf'] }}
         file={file}
-        onFileAccepted={(next) => {
-          setFile(next)
-          setPageCount(1)
-          setMatches([])
-          setScannedPages([])
-          setTruncated(false)
-          setTimedOut(false)
-          setDetectError(null)
-          setHasDetected(false)
-          setMobileSettingsOpen(false)
-          focusSelectedBoxOnOpenRef.current = false
-          pendingJumpPageRef.current = null
-          boxCountRef.current = 0
-          dispatch({ type: 'reset' })
-        }}
+        onFileAccepted={handleFileAccepted}
         onReset={handleReset}
         onRetry={job.reset}
         hasUnsavedChanges={boxes.present.length > 0}
@@ -1586,6 +1588,10 @@ export default function RedactPage() {
                 onDocumentLoaded={handleDocumentLoaded}
                 registerCommitTextSelection={handleRegisterCommitTextSelection}
                 registerScrollToPage={handleRegisterScrollToPage}
+                onFileUnlocked={handleFileAccepted}
+                onChooseAnotherFile={handleReset}
+                unlockRoute="/redact"
+                unlockActionVerb="redacting"
               />
               <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
                 {liveStatus}

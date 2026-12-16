@@ -27,6 +27,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { outputFileName } from '@/lib/filenames'
 import { formatPages, pluralize } from '@/lib/format'
 import { pdfPageCount, submitJob, API_URL, apiKeyHeaders } from '@/lib/api'
+import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import {
   CanvasPositionControls,
@@ -851,7 +852,7 @@ export default function SignPage() {
     [announce],
   )
 
-  const { doc, pageCount: docPageCount, error: docError } = usePdfDocument(file)
+  const { doc, pageCount: docPageCount, error: docError, isEncrypted } = usePdfDocument(file)
   const numPages = docPageCount > 0 ? docPageCount : fallbackNumPages
   const pageError = docError || renderError
 
@@ -1522,6 +1523,15 @@ export default function SignPage() {
     setMobileSettingsOpen(false)
   }
 
+  const handleFileAccepted = (next: File) => {
+    setFile(next)
+    resetWorkspace()
+    // Keep studio closed when a saved library already exists so returning users can place in one click.
+    if (savedLibrary.length > 0) {
+      setStudioOpen(false)
+    }
+  }
+
   const handleReset = () => {
     setFile(null)
     setFallbackNumPages(null)
@@ -1609,14 +1619,7 @@ export default function SignPage() {
         title="Sign PDF"
         subtitle="Draw, type, or upload a signature, place it, and stamp it onto your PDF."
         file={file}
-        onFileAccepted={(next) => {
-          setFile(next)
-          resetWorkspace()
-          // Keep studio closed when a saved library already exists so returning users can place in one click.
-          if (savedLibrary.length > 0) {
-            setStudioOpen(false)
-          }
-        }}
+        onFileAccepted={handleFileAccepted}
         onReset={handleReset}
         onRetry={reset}
         hasUnsavedChanges={fields.length > 0}
@@ -2333,7 +2336,17 @@ export default function SignPage() {
                 aria-label="Signature placement preview"
                 className="flex w-full flex-col items-center"
               >
-                {pageError && !serverPageUrl ? (
+                {docError && isEncrypted && file && !serverPageUrl ? (
+                  <div className="flex min-h-[280px] w-full items-center justify-center p-4">
+                    <InlinePdfUnlockCard
+                      file={file}
+                      route="/sign"
+                      actionVerb="signing"
+                      onUnlocked={handleFileAccepted}
+                      onChooseAnotherFile={handleReset}
+                    />
+                  </div>
+                ) : pageError && !serverPageUrl ? (
                   <div className="flex min-h-[280px] flex-col items-center justify-center gap-2 text-center">
                     <AlertTriangle className="h-6 w-6 text-danger" />
                     <p className="text-sm text-muted max-w-[36ch]">{pageError}</p>

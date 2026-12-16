@@ -11,6 +11,11 @@ const mocks = vi.hoisted(() => ({
   pdfPageCanvasRenders: 0,
 }))
 
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+  usePathname: () => '/compare',
+}))
+
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
   stashFiles: vi.fn().mockResolvedValue(undefined),
@@ -1445,5 +1450,67 @@ describe('Compare page', () => {
 
     expect(screen.getByRole('button', { name: 'Previous change' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Next change' })).toBeDisabled()
+  })
+
+  it('unlocks one encrypted PDF inline in Compare while keeping the other loaded PDF intact', async () => {
+    const lockedOriginal = new File(['%PDF-locked'], 'original-locked.pdf', {
+      type: 'application/pdf',
+    })
+    const openModified = new File(['%PDF-open'], 'modified-open.pdf', {
+      type: 'application/pdf',
+    })
+
+    mocks.usePdfDocument.mockImplementation((source: unknown) => {
+      if (!source) {
+        return { doc: null, pageCount: 0, error: null, isEncrypted: false, loading: false }
+      }
+      if (source === lockedOriginal) {
+        return {
+          doc: null,
+          pageCount: 0,
+          error: 'This PDF is password-protected. Unlock it first before continuing.',
+          isEncrypted: true,
+          loading: false,
+        }
+      }
+      return {
+        doc: { numPages: 2 },
+        pageCount: 2,
+        error: null,
+        isEncrypted: false,
+        loading: false,
+      }
+    })
+
+    mocks.submitJob.mockImplementation((endpoint: string) => {
+      if (endpoint === '/api/v1/unlock') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/pdf' },
+          blob: async () => new Blob(['%PDF-1.4 unlocked'], { type: 'application/pdf' }),
+          json: async () => ({}),
+        })
+      }
+      return Promise.resolve(jsonResponse(textBody))
+    })
+
+    render(<ComparePage />)
+    selectFileAt(0, lockedOriginal)
+    selectFileAt(1, openModified)
+
+    expect(await screen.findByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    expect(screen.getByText('Original PDF · original-locked.pdf')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Compare PDFs/ })).toBeDisabled()
+
+    fireEvent.change(screen.getByLabelText('PDF password'), { target: { value: 'secret' } })
+    fireEvent.click(screen.getByRole('button', { name: /unlock & continue/i }))
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('inline-pdf-unlock-card')).not.toBeInTheDocument()
+    })
+    // Modified PDF remained loaded and Compare PDFs is now enabled.
+    expect(screen.getByText('modified-open.pdf')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Compare PDFs/ })).toBeEnabled()
   })
 })

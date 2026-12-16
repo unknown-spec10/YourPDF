@@ -1,6 +1,5 @@
 'use client'
 
-import AppLink from '@/components/AppLink'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
 import {
@@ -21,6 +20,7 @@ import {
   X,
 } from 'lucide-react'
 import FilePickerButton from '@/components/FilePickerButton'
+import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import PdfThumbnailCanvas from '@/components/pdf/PdfThumbnailCanvas'
 import { usePdfDocumentCache } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
@@ -267,6 +267,38 @@ export default function OrganizePage() {
     },
     [sourceFiles],
   )
+
+  const handleReplaceSourceFile = useCallback((sourceId: string, unlockedFile: File) => {
+    hydratedFileIdsRef.current.delete(sourceId)
+    setSources((previous) =>
+      previous.map((source) =>
+        source.id === sourceId
+          ? {
+              ...source,
+              file: unlockedFile,
+              label: shortFileLabel(unlockedFile.name),
+            }
+          : source,
+      ),
+    )
+  }, [])
+
+  const handleRemoveSource = useCallback((sourceId: string) => {
+    hydratedFileIdsRef.current.delete(sourceId)
+    setSources((previous) => previous.filter((source) => source.id !== sourceId))
+    setHistory((previous) => {
+      const present = previous.present.filter(
+        (item) => item.kind !== 'page' || item.fileId !== sourceId,
+      )
+      if (present.length === previous.present.length) return previous
+      return {
+        ...previous,
+        present,
+        future: [],
+      }
+    })
+    setZoomTarget((current) => (current?.fileId === sourceId ? null : current))
+  }, [])
 
   const handleResetAll = useCallback(() => {
     setSources([])
@@ -1143,13 +1175,26 @@ export default function OrganizePage() {
       {localBudgetNotice && <AlertBanner>{localBudgetNotice}</AlertBanner>}
 
       {encryptedSources.length > 0 && (
-        <AlertBanner>
-          {encryptedSources.map((s) => s.file.name).join(', ')} is password-protected.{' '}
-          <AppLink href="/unlock" className="underline font-semibold">
-            Unlock it first
-          </AppLink>{' '}
-          before organizing its pages.
-        </AlertBanner>
+        <div
+          className={`grid grid-cols-1 gap-3 ${
+            encryptedSources.length > 1 ? 'md:grid-cols-2' : ''
+          }`}
+        >
+          {encryptedSources.map((source) => (
+            <InlinePdfUnlockCard
+              key={source.id}
+              file={source.file}
+              route="/organize"
+              actionVerb="organizing"
+              fileLabel={source.file.name}
+              chooseAnotherLabel="Remove file"
+              compact
+              onUnlocked={(unlockedFile) => handleReplaceSourceFile(source.id, unlockedFile)}
+              onChooseAnotherFile={() => handleRemoveSource(source.id)}
+              className={encryptedSources.length === 1 ? 'mx-auto max-w-[440px]' : ''}
+            />
+          ))}
+        </div>
       )}
 
       {failedSources.length > 0 && (

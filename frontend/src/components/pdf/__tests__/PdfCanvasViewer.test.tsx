@@ -8,6 +8,11 @@ const pdfMocks = vi.hoisted(() => ({
   textLayerCancel: vi.fn(),
 }))
 
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+  usePathname: () => '/redact',
+}))
+
 vi.mock('pdfjs-dist', () => ({
   GlobalWorkerOptions: { workerSrc: '' },
   getDocument: vi.fn(),
@@ -842,5 +847,50 @@ describe('PdfPageCanvas shared bidirectional visibility and offscreen eviction',
     expect(offscreenCanvasBytes).toBe(0)
     expect(singleVisibleCanvasBytes).toBeGreaterThan(0)
     expect(totalCanvasBytes).toBe(singleVisibleCanvasBytes * visiblePages)
+  })
+
+  it('renders InlinePdfUnlockCard for encrypted PDFs when onFileUnlocked is provided and keeps plain error for non-encrypted failures', async () => {
+    const passwordErr = new Error('Need password')
+    passwordErr.name = 'PasswordException'
+    const corruptErr = new Error('Invalid PDF structure')
+
+    const { getDocument } = await import('pdfjs-dist')
+    const getDocumentMock = getDocument as unknown as ReturnType<typeof vi.fn>
+    getDocumentMock
+      .mockImplementationOnce(() => ({ promise: Promise.reject(passwordErr), destroy: vi.fn() }))
+      .mockImplementationOnce(() => ({ promise: Promise.reject(corruptErr), destroy: vi.fn() }))
+
+    const lockedFile = new File(['locked'], 'locked.pdf', { type: 'application/pdf' })
+    const corruptFile = new File(['corrupt'], 'corrupt.pdf', { type: 'application/pdf' })
+
+    const { rerender } = render(
+      <PdfCanvasViewer
+        file={lockedFile}
+        mode="draw"
+        onFileUnlocked={vi.fn()}
+        onChooseAnotherFile={vi.fn()}
+        unlockRoute="/redact"
+        unlockActionVerb="redacting"
+      />,
+    )
+
+    expect(await screen.findByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    expect(
+      screen.getByText('Enter the password to unlock and continue redacting in place.'),
+    ).toBeInTheDocument()
+
+    rerender(
+      <PdfCanvasViewer
+        file={corruptFile}
+        mode="draw"
+        onFileUnlocked={vi.fn()}
+        onChooseAnotherFile={vi.fn()}
+        unlockRoute="/redact"
+        unlockActionVerb="redacting"
+      />,
+    )
+
+    expect(await screen.findByText('Invalid PDF structure')).toBeInTheDocument()
+    expect(screen.queryByTestId('inline-pdf-unlock-card')).not.toBeInTheDocument()
   })
 })

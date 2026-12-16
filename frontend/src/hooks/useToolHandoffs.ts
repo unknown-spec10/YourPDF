@@ -6,7 +6,7 @@ import { useCallback, useState } from 'react'
 import { handoffResultFile } from '@/lib/chainHandoff'
 import { stashFile } from '@/lib/handoff'
 import { MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
-import { buildRepairHandoffHref, buildUnlockHandoffHref } from '@/lib/tools'
+import { buildOcrHandoffHref, buildRepairHandoffHref, buildUnlockHandoffHref } from '@/lib/tools'
 
 export interface ChainResultFileOptions {
   target: string
@@ -33,6 +33,11 @@ export interface UseToolHandoffsResult {
   repairError: string | null
   clearRepairError: () => void
   handoffToRepair: (targetFile: File, busyKey?: string) => Promise<void>
+  ocrBusy: string | null
+  busyOcrItemId: string | null
+  ocrError: string | null
+  clearOcrError: () => void
+  handoffToOcr: (targetFile: File, busyKey?: string) => Promise<void>
   chainBusy: string | null
   chainError: string | null
   clearChainError: () => void
@@ -51,6 +56,8 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
   const [unlockError, setUnlockError] = useState<string | null>(null)
   const [repairBusy, setRepairBusy] = useState<string | null>(null)
   const [repairError, setRepairError] = useState<string | null>(null)
+  const [ocrBusy, setOcrBusy] = useState<string | null>(null)
+  const [ocrError, setOcrError] = useState<string | null>(null)
   const [chainBusy, setChainBusy] = useState<string | null>(null)
   const [chainError, setChainError] = useState<string | null>(null)
 
@@ -60,6 +67,10 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
 
   const clearRepairError = useCallback(() => {
     setRepairError(null)
+  }, [])
+
+  const clearOcrError = useCallback(() => {
+    setOcrError(null)
   }, [])
 
   const clearChainError = useCallback(() => {
@@ -114,6 +125,28 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
     [route, router],
   )
 
+  const handoffToOcr = useCallback(
+    async (targetFile: File, busyKey = 'single') => {
+      if (targetFile.size > MAX_FILE_SIZE_BYTES) {
+        setOcrError(
+          `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open OCR PDF and select it manually.`,
+        )
+        return
+      }
+      setOcrBusy(busyKey)
+      setOcrError(null)
+      try {
+        await stashFile('/ocr', targetFile)
+        router.push(buildOcrHandoffHref(route))
+      } catch {
+        setOcrError('Could not send this file to OCR PDF — open OCR PDF and upload it manually.')
+      } finally {
+        setOcrBusy(null)
+      }
+    },
+    [route, router],
+  )
+
   const chainResultFile = useCallback(
     async ({
       target,
@@ -151,6 +184,8 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
 
   const busyUnlockItemId =
     unlockBusy && unlockBusy.startsWith('batch:') ? unlockBusy.slice('batch:'.length) : null
+  const busyOcrItemId =
+    ocrBusy && ocrBusy.startsWith('batch:') ? ocrBusy.slice('batch:'.length) : null
 
   return {
     unlockBusy,
@@ -162,6 +197,11 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
     repairError,
     clearRepairError,
     handoffToRepair,
+    ocrBusy,
+    busyOcrItemId,
+    ocrError,
+    clearOcrError,
+    handoffToOcr,
     chainBusy,
     chainError,
     clearChainError,

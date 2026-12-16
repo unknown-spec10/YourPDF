@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   pathname: '/xlsx-to-pdf',
+  push: vi.fn(),
   submitJob: vi.fn(),
   takeFile: vi.fn(),
   stashFile: vi.fn(),
@@ -17,7 +18,7 @@ vi.mock('pdfjs-dist', () => ({
 
 vi.mock('next/navigation', () => ({
   usePathname: () => mocks.pathname,
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ push: mocks.push, replace: vi.fn() }),
   useSearchParams: () => new URLSearchParams(),
 }))
 
@@ -63,13 +64,21 @@ import PdfToPptxPage from '../pdf-to-pptx/page'
 import PdfToXlsxPage from '../pdf-to-xlsx/page'
 import XlsxToPdfPage from '../xlsx-to-pdf/page'
 
-function fileResponse(filename: string, contentType: string) {
+function fileResponse(
+  filename: string,
+  contentType: string,
+  extraHeaders: Record<string, string> = {},
+) {
+  const normalizedExtra = Object.fromEntries(
+    Object.entries(extraHeaders).map(([k, v]) => [k.toLowerCase(), v]),
+  )
   return {
     ok: true,
     status: 200,
     headers: {
       get: (name: string) => {
         const lower = name.toLowerCase()
+        if (lower in normalizedExtra) return normalizedExtra[lower]
         if (lower === 'content-type') return contentType
         if (lower === 'content-disposition') return `attachment; filename="${filename}"`
         return null
@@ -139,13 +148,112 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
     fireEvent.click(singleSheetBtn)
     expect(singleSheetBtn).toHaveAttribute('aria-pressed', 'true')
 
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Convert to Excel' })).not.toBeDisabled(),
+    )
     fireEvent.click(screen.getByRole('button', { name: 'Convert to Excel' }))
 
     await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
     const [endpoint, formData] = mocks.submitJob.mock.calls[0] as [string, FormData]
     expect(endpoint).toBe('/api/v1/pdf-to-xlsx')
-    expect(formData.get('pages')).toBe('all')
     expect(formData.get('sheet_mode')).toBe('single_sheet')
+  })
+
+  it('replaces the download card with a scanned-PDF warning and OCR handoff on SCANNED_NO_TABLES', async () => {
+    mocks.pathname = '/pdf-to-xlsx'
+    const noticeText =
+      'This PDF appears to be scanned and contains no selectable tables. Run OCR PDF first, then convert to Excel.'
+    mocks.submitJob.mockResolvedValue(
+      fileResponse(
+        'converted_scan.xlsx',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        {
+          'x-job-code': 'SCANNED_NO_TABLES',
+          'x-job-notice': noticeText,
+        },
+      ),
+    )
+    render(<PdfToXlsxPage />)
+
+    const pdfFile = new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' })
+    dropFiles([pdfFile])
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Convert to Excel' })).not.toBeDisabled(),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Convert to Excel' }))
+
+    expect(await screen.findByRole('heading', { name: 'No Tables Found' })).toBeInTheDocument()
+    expect(screen.getByText(noticeText)).toBeInTheDocument()
+    expect(screen.queryByText('Conversion Done!')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Download Excel File/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Output filename' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Run OCR PDF/i }))
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/ocr', pdfFile))
+    expect(mocks.push).toHaveBeenCalledWith('/ocr?returnTo=%2Fpdf-to-xlsx')
+  })
+
+  it('surfaces an inline alert when OCR handoff stashing fails on SCANNED_NO_TABLES', async () => {
+    mocks.pathname = '/pdf-to-xlsx'
+    mocks.stashFile.mockRejectedValue(new Error('IndexedDB unavailable'))
+    mocks.submitJob.mockResolvedValue(
+      fileResponse(
+        'converted_scan.xlsx',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        {
+          'x-job-code': 'SCANNED_NO_TABLES',
+          'x-job-notice':
+            'This PDF appears to be scanned and contains no selectable tables. Run OCR PDF first, then convert to Excel.',
+        },
+      ),
+    )
+    render(<PdfToXlsxPage />)
+
+    const pdfFile = new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' })
+    dropFiles([pdfFile])
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Convert to Excel' })).not.toBeDisabled(),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Convert to Excel' }))
+
+    fireEvent.click(await screen.findByRole('button', { name: /Run OCR PDF/i }))
+
+    expect(
+      await screen.findByText(
+        'Could not send this file to OCR PDF — open OCR PDF and upload it manually.',
+      ),
+    ).toBeInTheDocument()
+    expect(mocks.push).not.toHaveBeenCalled()
+  })
+
+  it('keeps the normal download flow for NO_TABLES_FOUND digital PDFs', async () => {
+    mocks.pathname = '/pdf-to-xlsx'
+    const noticeText =
+      'No structured tables were detected in this PDF; text lines were exported instead.'
+    mocks.submitJob.mockResolvedValue(
+      fileResponse(
+        'converted_notes.xlsx',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        {
+          'x-job-code': 'NO_TABLES_FOUND',
+          'x-job-notice': noticeText,
+        },
+      ),
+    )
+    render(<PdfToXlsxPage />)
+
+    const pdfFile = new File(['%PDF-1.4'], 'notes.pdf', { type: 'application/pdf' })
+    dropFiles([pdfFile])
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Convert to Excel' })).not.toBeDisabled(),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Convert to Excel' }))
+
+    expect(await screen.findByRole('heading', { name: 'Conversion Done!' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Download Excel File/i })).toBeInTheDocument()
+    expect(screen.getByText(noticeText)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Run OCR PDF/i })).not.toBeInTheDocument()
   })
 
   it('submits custom page range, updates metadata/caption, and resets pages on /pdf-to-xlsx', async () => {
@@ -229,6 +337,24 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
     expect(pagesInput).not.toHaveAttribute('aria-invalid')
     expect(screen.queryByText(/Could not parse|out of range|300 or fewer/i)).toBeNull()
     expect(submitBtn).not.toBeDisabled()
+  })
+
+  it('disables submit while the page count is still loading on /pdf-to-xlsx', async () => {
+    mocks.pathname = '/pdf-to-xlsx'
+    mocks.getDocument.mockImplementation(() => ({
+      promise: new Promise(() => {}),
+      destroy: vi.fn(),
+    }))
+    render(<PdfToXlsxPage />)
+    dropFiles([new File(['%PDF-1.4'], 'slow.pdf', { type: 'application/pdf' })])
+
+    const pagesInput = await screen.findByLabelText(/Page range/i)
+    expect(pagesInput).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Convert to Excel' })).toBeDisabled()
+
+    // A syntactically valid range must not enable submit while the count is unknown.
+    fireEvent.change(pagesInput, { target: { value: '1-2' } })
+    expect(screen.getByRole('button', { name: 'Convert to Excel' })).toBeDisabled()
   })
 
   it('submits selected slide mode to /api/v1/pdf-to-pptx on /pdf-to-pptx', async () => {

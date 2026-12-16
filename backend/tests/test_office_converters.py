@@ -441,6 +441,32 @@ def test_pdf_to_xlsx_notices_scoped_to_selected_pages(client):
     assert resp_scan.headers[notices.CODE_HEADER.lower()] == notices.SCANNED_NO_TABLES
 
 
+def test_pdf_to_xlsx_rejects_over_budget_source_but_allows_selected_subset(client):
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for _ in range(350):
+        writer.add_blank_page(width=200, height=200)
+    buf = io.BytesIO()
+    writer.write(buf)
+    pdf_bytes = buf.getvalue()
+
+    resp_all = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("huge.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "all", "sheet_mode": "per_page"},
+    )
+    assert resp_all.status_code == 400
+    assert "300" in resp_all.json()["detail"]
+
+    resp_subset = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("huge.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "1-2", "sheet_mode": "per_page"},
+    )
+    assert resp_subset.status_code == 200, resp_subset.text
+
+
 # --- PDF to PPTX route -----------------------------------------------------------------
 
 

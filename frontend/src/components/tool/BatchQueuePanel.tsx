@@ -26,8 +26,10 @@ export interface BatchQueuePanelProps {
   /** Per-row chaining/unlock state. */
   busyChainKey?: string | null
   busyUnlockItemId?: string | null
+  busyOcrItemId?: string | null
   onChainItem?: (item: BatchItem, href: string) => void
   onUnlockItem?: (item: BatchItem) => void
+  onOcrItem?: (item: BatchItem) => void
   /** Alert banners rendered between the toolbar and queue card. */
   validationError?: string | null
   fileNotice?: string | null
@@ -35,6 +37,8 @@ export interface BatchQueuePanelProps {
   onDismissChainError?: () => void
   unlockError?: string | null
   onDismissUnlockError?: () => void
+  ocrError?: string | null
+  onDismissOcrError?: () => void
   /** Optional left sidebar column; when provided, renders the two-column grid layout. */
   sidebar?: ReactNode
   /** Optional custom queue card header; defaults to "Batch queue" + file count. */
@@ -67,14 +71,18 @@ export default function BatchQueuePanel({
   onChainAll,
   busyChainKey = null,
   busyUnlockItemId = null,
+  busyOcrItemId = null,
   onChainItem,
   onUnlockItem,
+  onOcrItem,
   validationError = null,
   fileNotice = null,
   chainError = null,
   onDismissChainError,
   unlockError = null,
   onDismissUnlockError,
+  ocrError = null,
+  onDismissOcrError,
   sidebar,
   queueHeader,
   queueFooter,
@@ -110,8 +118,10 @@ export default function BatchQueuePanel({
               route={route}
               busyChainTarget={busyTarget}
               isUnlocking={busyUnlockItemId === item.id}
+              isOcrBusy={busyOcrItemId === item.id}
               retryDisabled={batchJob.isRunning}
               unlockDisabled={batchJob.isRunning}
+              ocrDisabled={batchJob.isRunning}
               undownloadedDoneCount={batchJob.undownloadedDoneCount}
               isDownloaded={batchJob.downloadedIds.has(item.id)}
               onDownload={(id) => batchJob.markDownloaded([id])}
@@ -119,6 +129,7 @@ export default function BatchQueuePanel({
               onRemove={onRemove}
               onChain={onChainItem}
               onUnlock={onUnlockItem}
+              onOcr={onOcrItem}
             />
           )
         })}
@@ -160,6 +171,7 @@ export default function BatchQueuePanel({
       {unlockError ? (
         <AlertBanner onDismiss={onDismissUnlockError}>{unlockError}</AlertBanner>
       ) : null}
+      {ocrError ? <AlertBanner onDismiss={onDismissOcrError}>{ocrError}</AlertBanner> : null}
 
       <LiveStatusRegion politeness="polite" visuallyHidden={!batchJob.addMessage}>
         {batchJob.addMessage ? (

@@ -928,10 +928,59 @@ def test_clean_cell_truncates_and_prefixes_formula_leads():
     from app.tasks.pdf.spreadsheet import _clean_cell
 
     assert len(_clean_cell("x" * (MAX_EXCEL_CELL_CHARS + 100))) == MAX_EXCEL_CELL_CHARS
-    assert _clean_cell("+1+1").startswith("'")
-    assert _clean_cell("@SUM(A1)").startswith("'")
-    assert _clean_cell("=1+1").startswith("'")
-    assert _clean_cell("-5") == "-5"
+    assert _clean_cell("+1+1") == "'+1+1"
+    assert _clean_cell("@SUM(A1)") == "'@SUM(A1)"
+    assert _clean_cell("=1+1") == "'=1+1"
+
+    # Non-numeric leading-minus expressions and text must be escaped.
+    for expr in (
+        "-1+2+SUM(1,1)",
+        '-HYPERLINK("https://example.com","click")',
+        "-1+1",
+        "- item",
+        "--",
+        "-",
+    ):
+        assert _clean_cell(expr) == f"'{expr}"
+
+    # Plain negative numeric literals remain unescaped.
+    for number in ("-5", "-42.5", "-1,234.56", "-12.5%", "-1000"):
+        assert _clean_cell(number) == number
+
+    # Prefixing happens before truncation so cell length limits still hold.
+    long_expr = _clean_cell("-" + "a" * MAX_EXCEL_CELL_CHARS)
+    assert len(long_expr) == MAX_EXCEL_CELL_CHARS
+    assert long_expr.startswith("'")
+
+
+def test_pdf_to_xlsx_escapes_non_numeric_leading_minus_cells(client):
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=letter)
+    table = Table(
+        [
+            ["Label", "Value"],
+            ["Formula", "-1+2+SUM(1,1)"],
+            ["Number", "-42.5"],
+            ["PlusFormula", "+1+1"],
+        ]
+    )
+    table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 1, colors.black)]))
+    doc.build([table])
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sample.pdf", buf.getvalue(), PDF_CT)},
+        data={"sheet_mode": "per_page"},
+    )
+    assert response.status_code == 200, response.text
+
+    wb = openpyxl.load_workbook(io.BytesIO(response.content), data_only=False)
+    ws = wb.active
+    rows = list(ws.iter_rows(values_only=True))
+    values_by_label = {row[0]: row[1] for row in rows if row and len(row) >= 2}
+    assert values_by_label["Formula"] == "'-1+2+SUM(1,1)"
+    assert values_by_label["Number"] == "-42.5"
+    assert values_by_label["PlusFormula"] == "'+1+1"
 
 
 def test_pdf_to_xlsx_classifies_post_open_pdf_parser_errors_as_corrupt_pdf(tmp_path, monkeypatch):

@@ -1,12 +1,11 @@
 import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { MAX_BATCH_FILES, MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
+import { MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 
 const pushMock = vi.hoisted(() => vi.fn())
 const stashFileMock = vi.hoisted(() => vi.fn())
 const handoffResultFileMock = vi.hoisted(() => vi.fn())
-const handoffResultFilesMock = vi.hoisted(() => vi.fn())
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock }),
@@ -18,7 +17,6 @@ vi.mock('@/lib/handoff', () => ({
 
 vi.mock('@/lib/chainHandoff', () => ({
   handoffResultFile: handoffResultFileMock,
-  handoffResultFiles: handoffResultFilesMock,
 }))
 
 import { useToolHandoffs } from '../useToolHandoffs'
@@ -30,11 +28,6 @@ describe('useToolHandoffs', () => {
     stashFileMock.mockResolvedValue(undefined)
     handoffResultFileMock.mockReset()
     handoffResultFileMock.mockImplementation(async (target, _blob, _name, navigate) => {
-      navigate(target)
-      return true
-    })
-    handoffResultFilesMock.mockReset()
-    handoffResultFilesMock.mockImplementation(async (target, _files, navigate) => {
       navigate(target)
       return true
     })
@@ -119,6 +112,63 @@ describe('useToolHandoffs', () => {
       expect(result.current.unlockError).toBe(
         'Could not send this file to Unlock PDF — open Unlock PDF and upload it manually.',
       )
+    })
+  })
+
+  describe('unified recovery controller (CORRUPT_PDF)', () => {
+    it('stashes damaged files for /repair, tracks busyItemId, and navigates with returnTo', async () => {
+      let resolveStash!: () => void
+      stashFileMock.mockReturnValue(
+        new Promise<void>((resolve) => {
+          resolveStash = resolve
+        }),
+      )
+      const file = new File(['%PDF-1.4\nbroken'], 'damaged.pdf', { type: 'application/pdf' })
+      const { result } = renderHook(() => useToolHandoffs('/workflows'))
+
+      let pending!: Promise<void>
+      act(() => {
+        pending = result.current.recovery.handoff('CORRUPT_PDF', file, 'batch:row-99')
+      })
+
+      expect(result.current.recovery.busyCode).toBe('CORRUPT_PDF')
+      expect(result.current.recovery.busyKey).toBe('batch:row-99')
+      expect(result.current.recovery.busyItemId).toBe('row-99')
+      expect(result.current.busyRepairItemId).toBe('row-99')
+
+      await act(async () => {
+        resolveStash()
+        await pending
+      })
+
+      expect(stashFileMock).toHaveBeenCalledWith('/repair', file)
+      expect(pushMock).toHaveBeenCalledWith('/repair?returnTo=%2Fworkflows')
+      expect(result.current.recovery.busyItemId).toBeNull()
+      expect(result.current.recovery.error).toBeNull()
+    })
+
+    it('enforces MAX_FILE_SIZE_BYTES and clears all recovery errors via clearRecoveryErrors', async () => {
+      const oversized = new File([new Uint8Array(MAX_FILE_SIZE_BYTES + 1)], 'huge.pdf', {
+        type: 'application/pdf',
+      })
+      const { result } = renderHook(() => useToolHandoffs('/flatten'))
+
+      await act(async () => {
+        await result.current.recovery.handoff('CORRUPT_PDF', oversized)
+      })
+
+      expect(stashFileMock).not.toHaveBeenCalled()
+      expect(pushMock).not.toHaveBeenCalled()
+      expect(result.current.recovery.errorCode).toBe('CORRUPT_PDF')
+      expect(result.current.recovery.error).toBe(
+        `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Repair PDF and select it manually.`,
+      )
+
+      act(() => {
+        result.current.clearRecoveryErrors()
+      })
+      expect(result.current.recovery.error).toBeNull()
+      expect(result.current.repairError).toBeNull()
     })
   })
 
@@ -290,86 +340,6 @@ describe('useToolHandoffs', () => {
       expect(result.current.chainBusy).toBeNull()
       expect(result.current.chainError).toBe(
         'Could not prepare this result for the next tool. Download it and open it there manually.',
-      )
-    })
-  })
-
-  describe('chainResultFiles', () => {
-    it('delegates to handoffResultFiles and tracks busyChainAllTarget', async () => {
-      let resolveHandoff!: (value: boolean) => void
-      handoffResultFilesMock.mockReturnValue(
-        new Promise<boolean>((resolve) => {
-          resolveHandoff = resolve
-        }),
-      )
-      const files = [
-        new File(['%PDF-1.4'], 'a.pdf', { type: 'application/pdf' }),
-        new File(['%PDF-1.4'], 'b.pdf', { type: 'application/pdf' }),
-      ]
-      const { result } = renderHook(() => useToolHandoffs('/workflows'))
-
-      let pending!: Promise<boolean>
-      act(() => {
-        pending = result.current.chainResultFiles({
-          target: '/merge',
-          files,
-        })
-      })
-
-      expect(result.current.chainBusy).toBe('all:/merge')
-      expect(result.current.busyChainAllTarget).toBe('/merge')
-
-      let handed = false
-      await act(async () => {
-        resolveHandoff(true)
-        handed = await pending
-      })
-
-      expect(handed).toBe(true)
-      expect(handoffResultFilesMock).toHaveBeenCalledWith('/merge', files, expect.any(Function))
-      expect(result.current.chainBusy).toBeNull()
-      expect(result.current.busyChainAllTarget).toBeNull()
-      expect(result.current.chainError).toBeNull()
-    })
-
-    it('surfaces a batch limit error when handoffResultFiles returns false', async () => {
-      handoffResultFilesMock.mockResolvedValue(false)
-      const files = [
-        new File(['%PDF-1.4'], 'a.pdf', { type: 'application/pdf' }),
-        new File(['%PDF-1.4'], 'b.pdf', { type: 'application/pdf' }),
-      ]
-      const { result } = renderHook(() => useToolHandoffs('/workflows'))
-
-      let handed = true
-      await act(async () => {
-        handed = await result.current.chainResultFiles({
-          target: '/merge',
-          files,
-        })
-      })
-
-      expect(handed).toBe(false)
-      expect(result.current.chainError).toBe(
-        `Could not hand off all 2 files (max ${MAX_BATCH_FILES} files, ${MAX_FILE_SIZE_MB} MB each) — download the ZIP below and open them manually.`,
-      )
-    })
-
-    it('surfaces an error when handoffResultFiles throws', async () => {
-      handoffResultFilesMock.mockRejectedValue(new Error('IndexedDB unavailable'))
-      const files = [new File(['%PDF-1.4'], 'a.pdf', { type: 'application/pdf' })]
-      const { result } = renderHook(() => useToolHandoffs('/workflows'))
-
-      let handed = true
-      await act(async () => {
-        handed = await result.current.chainResultFiles({
-          target: '/merge',
-          files,
-        })
-      })
-
-      expect(handed).toBe(false)
-      expect(result.current.chainError).toBe(
-        'Could not prepare these files for the next tool — download the ZIP below and open the target tool manually.',
       )
     })
   })

@@ -368,3 +368,41 @@ def test_edit_syncs_xmp_when_not_clearing(client):
     assert "Synced Title &amp; &lt;Co&gt;" in xmp
     assert ">Q3 Board Review<" not in xmp
     assert "Alex Rivera" in xmp
+
+
+def test_metadata_engine_and_routes_return_422_corrupt_pdf_on_damaged_file(tmp_path, client):
+    from app.tasks.pdf.metadata.engine import apply_metadata, inspect_metadata
+
+    corrupt_bytes = b"%PDF-1.4\ntruncated-or-corrupt-body"
+    corrupt_path = tmp_path / "damaged.pdf"
+    corrupt_path.write_bytes(corrupt_bytes)
+
+    with pytest.raises(InvalidRequest) as inspect_exc:
+        inspect_metadata(str(corrupt_path))
+    assert inspect_exc.value.http_status == 422
+    assert inspect_exc.value.code == "CORRUPT_PDF"
+
+    with pytest.raises(InvalidRequest) as apply_exc:
+        apply_metadata(
+            str(corrupt_path),
+            mode="scrub",
+            standard_fields={},
+            custom_fields={},
+        )
+    assert apply_exc.value.http_status == 422
+    assert apply_exc.value.code == "CORRUPT_PDF"
+
+    inspect_res = client.post(
+        "/api/v1/metadata/inspect",
+        files={"file": ("damaged.pdf", corrupt_bytes, "application/pdf")},
+    )
+    assert inspect_res.status_code == 422, inspect_res.text
+    assert inspect_res.json()["code"] == "CORRUPT_PDF"
+
+    apply_res = client.post(
+        "/api/v1/metadata/apply",
+        files={"file": ("damaged.pdf", corrupt_bytes, "application/pdf")},
+        data={"mode": "scrub"},
+    )
+    assert apply_res.status_code == 422, apply_res.text
+    assert apply_res.json()["code"] == "CORRUPT_PDF"

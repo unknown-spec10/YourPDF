@@ -875,6 +875,110 @@ describe('Custom Workflows page', () => {
     expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fworkflows')
   })
 
+  it('shows Repair PDF on single-file CORRUPT_PDF workflow errors, hands off to /repair?returnTo=%2Fworkflows, and shows dismissible handoff errors', async () => {
+    mocks.submitJob.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      headers: {
+        get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : null),
+      },
+      json: async () => ({
+        detail: 'Step 1 (flatten) failed: This file could not be read as a PDF. It may be corrupt or truncated.',
+        code: 'CORRUPT_PDF',
+      }),
+      blob: async () => new Blob(),
+    })
+
+    render(<WorkflowsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+    const [damagedFile] = dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    const repairButton = await screen.findByRole('button', { name: /Repair PDF/i })
+
+    // First click: IndexedDB stash fails -> dismissible AlertBanner shown
+    mocks.stashFile.mockRejectedValueOnce(new Error('IndexedDB unavailable'))
+    fireEvent.click(repairButton)
+    expect(await screen.findByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+    expect(mocks.push).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss alert' }))
+    expect(screen.queryByText(/Could not send this file to Repair PDF/i)).toBeNull()
+
+    // Second click: succeeds -> stashes for /repair and navigates with returnTo=/workflows
+    mocks.stashFile.mockResolvedValueOnce(undefined)
+    fireEvent.click(repairButton)
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/repair', damagedFile))
+    expect(mocks.push).toHaveBeenCalledWith('/repair?returnTo=%2Fworkflows')
+  })
+
+  it('supports Repair PDF handoff and dismissible stash error banner on CORRUPT_PDF batch rows in /workflows', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const form = init?.body as FormData
+      const file = form.get('files') as File
+      if (file.name === 'doc-2.pdf') {
+        return {
+          ok: false,
+          status: 422,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          json: async () => ({
+            detail: 'Step 1 (flatten) failed: This file could not be read as a PDF. It may be corrupt or truncated.',
+            code: 'CORRUPT_PDF',
+          }),
+          text: async () =>
+            JSON.stringify({
+              detail:
+                'Step 1 (flatten) failed: This file could not be read as a PDF. It may be corrupt or truncated.',
+              code: 'CORRUPT_PDF',
+            }),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `attachment; filename="workflow_${file.name}"`,
+        }),
+        blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(<WorkflowsPage />)
+      fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+      const dropped = dropPdfs(2)
+      expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+      expect(await screen.findByRole('button', { name: /Repair PDF/i })).toBeInTheDocument()
+
+      // First attempt: stash fails after confirmation -> dismissible AlertBanner
+      mocks.stashFile.mockRejectedValueOnce(new Error('QuotaExceededError'))
+      fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+      expect(
+        screen.getByText(/1 finished file has not been downloaded yet\. Leave this queue to repair\?/i),
+      ).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Open Repair PDF' }))
+
+      expect(await screen.findByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss alert' }))
+      expect(screen.queryByText(/Could not send this file to Repair PDF/i)).toBeNull()
+
+      // Second attempt: succeeds -> stashes for /repair and navigates with returnTo=/workflows
+      mocks.stashFile.mockResolvedValueOnce(undefined)
+      fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+      fireEvent.click(screen.getByRole('button', { name: 'Open Repair PDF' }))
+
+      await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/repair', dropped[1]))
+      expect(mocks.push).toHaveBeenCalledWith('/repair?returnTo=%2Fworkflows')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('validates out-of-range watermark Opacity (%) with percentage wording and min=0', async () => {
     render(<WorkflowsPage />)
 

@@ -9,6 +9,7 @@ import { useBatchZipStem } from '@/hooks/useBatchZipStem'
 import { MAX_BATCH_FILES, MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 import { getBatchChainableTools } from '@/lib/tools'
 import type { BatchItem, BatchJob } from '@/hooks/useBatchJob'
+import type { RecoveryCode } from '@/hooks/useToolHandoffs'
 
 interface BatchWorkspaceProps {
   batchJob: BatchJob
@@ -22,15 +23,19 @@ interface BatchWorkspaceProps {
   zipName: string
   route?: string
   busyChainKey?: string | null
+  busyRecoveryItemId?: string | null
   busyUnlockItemId?: string | null
   busyOcrItemId?: string | null
   chainError?: string | null
   onDismissChainError?: () => void
+  recoveryError?: string | null
+  onDismissRecoveryError?: () => void
   unlockError?: string | null
   ocrError?: string | null
   onDismissOcrError?: () => void
   onChainItem?: (item: BatchItem, href: string) => void
   onChainAll?: (items: BatchItem[], href: string) => void
+  onRecoverItem?: (item: BatchItem, code: RecoveryCode) => void
   onUnlockItem?: (item: BatchItem) => void
   onOcrItem?: (item: BatchItem) => void
   onClear: () => void
@@ -53,15 +58,19 @@ export default function BatchWorkspace({
   zipName,
   route = '',
   busyChainKey = null,
+  busyRecoveryItemId = null,
   busyUnlockItemId = null,
   busyOcrItemId = null,
   chainError = null,
   onDismissChainError,
+  recoveryError = null,
+  onDismissRecoveryError,
   unlockError = null,
   ocrError = null,
   onDismissOcrError,
   onChainItem,
   onChainAll,
+  onRecoverItem,
   onUnlockItem,
   onOcrItem,
   onClear,
@@ -127,15 +136,19 @@ export default function BatchWorkspace({
       busyChainAllTarget={busyChainAllTarget}
       onChainAll={onChainAll ? (href) => onChainAll(doneItems, href) : undefined}
       busyChainKey={busyChainKey}
+      busyRecoveryItemId={busyRecoveryItemId}
       busyUnlockItemId={busyUnlockItemId}
       busyOcrItemId={busyOcrItemId}
       onChainItem={onChainItem}
+      onRecoverItem={onRecoverItem}
       onUnlockItem={onUnlockItem}
       onOcrItem={onOcrItem}
       validationError={validationError}
       fileNotice={fileNotice}
       chainError={chainError}
       onDismissChainError={onDismissChainError}
+      recoveryError={recoveryError}
+      onDismissRecoveryError={onDismissRecoveryError}
       unlockError={unlockError}
       ocrError={ocrError}
       onDismissOcrError={onDismissOcrError}

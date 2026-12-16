@@ -21,6 +21,7 @@ import {
   Unlock,
   Upload,
   Workflow as WorkflowIcon,
+  Wrench,
   X,
 } from 'lucide-react'
 
@@ -41,7 +42,7 @@ import { useBatchZipStem } from '@/hooks/useBatchZipStem'
 import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useJobFocus } from '@/hooks/useJobFocus'
-import { useToolHandoffs } from '@/hooks/useToolHandoffs'
+import { isRecoveryCode, useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { submitJob } from '@/lib/api'
 import { COMPRESSION_PRESETS } from '@/lib/compressionPresets'
 import { buildEditedFileName } from '@/lib/filenames'
@@ -1435,11 +1436,8 @@ export default function WorkflowsPage() {
   const [focusedStepInputId, setFocusedStepInputId] = useState<string | null>(null)
 
   const {
-    unlockBusy,
-    busyUnlockItemId,
-    unlockError,
-    clearUnlockError,
-    handoffToUnlock,
+    recovery,
+    clearRecoveryErrors,
     chainBusy,
     busyChainAllTarget,
     chainError,
@@ -2072,7 +2070,7 @@ export default function WorkflowsPage() {
     }
     setUploadNotice(null)
     clearChainError()
-    clearUnlockError()
+    clearRecoveryErrors()
     void job.submit({ files, steps })
   }
 
@@ -2080,8 +2078,8 @@ export default function WorkflowsPage() {
     batchJob.reset()
     setUploadNotice(null)
     clearChainError()
-    clearUnlockError()
-  }, [batchJob, clearChainError, clearUnlockError])
+    clearRecoveryErrors()
+  }, [batchJob, clearChainError, clearRecoveryErrors])
 
   const requestClearBatch = useCallback(() => {
     if (!batchJob.hasUnprotectedResults) {
@@ -2535,15 +2533,15 @@ export default function WorkflowsPage() {
         busyChainAllTarget={busyChainAllTarget}
         onChainAll={(href) => void handleBatchChainAll(doneBatchItems, href)}
         busyChainKey={chainBusy}
-        busyUnlockItemId={busyUnlockItemId}
+        busyRecoveryItemId={recovery.busyItemId}
         onChainItem={(batchItem, href) => void handleBatchChain(batchItem, href)}
-        onUnlockItem={(batchItem) =>
-          void handoffToUnlock(batchItem.file, `batch:${batchItem.id}`)
+        onRecoverItem={(batchItem, code) =>
+          void recovery.handoff(code, batchItem.file, `batch:${batchItem.id}`)
         }
+        recoveryError={recovery.error}
+        onDismissRecoveryError={() => recovery.clearError()}
         chainError={chainError}
         onDismissChainError={clearChainError}
-        unlockError={unlockError}
-        onDismissUnlockError={clearUnlockError}
         listClassName="flex max-h-[60vh] flex-col gap-2 overflow-y-auto p-3"
         queueHeader={
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
@@ -2777,21 +2775,28 @@ export default function WorkflowsPage() {
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{job.submitError || 'The workflow could not be completed.'}</span>
           </p>
-          {job.errorCode === 'ENCRYPTED_PDF' && !mergeFirst && files.length === 1 && (
-            <button
-              type="button"
-              disabled={unlockBusy !== null}
-              onClick={() => void handoffToUnlock(files[0], 'single')}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
-            >
-              <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{unlockBusy === 'single' ? 'Opening Unlock PDF...' : 'Unlock this PDF'}</span>
-            </button>
-          )}
+          {isRecoveryCode(job.errorCode) && !mergeFirst && files.length === 1 && (() => {
+            const recoveryCode = job.errorCode
+            const isRepair = recoveryCode === 'CORRUPT_PDF'
+            const RecoveryIcon = isRepair ? Wrench : Unlock
+            const busyLabel = isRepair ? 'Opening Repair PDF...' : 'Opening Unlock PDF...'
+            const idleLabel = isRepair ? 'Repair PDF' : 'Unlock this PDF'
+            return (
+              <button
+                type="button"
+                disabled={recovery.busyKey !== null}
+                onClick={() => void recovery.handoff(recoveryCode, files[0], 'single')}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+              >
+                <RecoveryIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{recovery.busyKey === 'single' ? busyLabel : idleLabel}</span>
+              </button>
+            )
+          })()}
         </div>
       )}
-      {job.isError && unlockError && (
-        <AlertBanner onDismiss={clearUnlockError}>{unlockError}</AlertBanner>
+      {job.isError && recovery.error && (
+        <AlertBanner onDismiss={() => recovery.clearError()}>{recovery.error}</AlertBanner>
       )}
     </div>
   )

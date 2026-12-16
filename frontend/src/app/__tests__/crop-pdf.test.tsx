@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -224,7 +226,7 @@ describe('CropPdfPage', () => {
     render(<CropPdfPage />)
     await uploadPdf()
 
-    const handle = screen.getByTestId('crop-handle-nw')
+    const handle = await screen.findByTestId('crop-handle-nw')
     expect(handle.className).toContain('h-11')
     expect(handle.className).toContain('w-11')
 
@@ -269,7 +271,7 @@ describe('CropPdfPage', () => {
       expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
     })
 
-    const topLeftHandle = screen.getByTestId('crop-handle-nw')
+    const topLeftHandle = await screen.findByTestId('crop-handle-nw')
     fireEvent.keyDown(topLeftHandle, { key: 'ArrowRight', shiftKey: true })
     fireEvent.keyDown(topLeftHandle, { key: 'ArrowDown', shiftKey: true })
 
@@ -306,5 +308,25 @@ describe('CropPdfPage', () => {
     fireEvent.change(rangeInput, { target: { value: '1-9' } })
 
     expect(screen.getByRole('button', { name: /crop and save pdf/i })).toBeDisabled()
+  })
+
+  it('defers PdfCanvasViewer and pdfjs-dist imports until a PDF is loaded', () => {
+    const cropPageSource = readFileSync(join(process.cwd(), 'src/app/crop-pdf/page.tsx'), 'utf8')
+    const viewerSource = readFileSync(
+      join(process.cwd(), 'src/components/pdf/PdfCanvasViewer.tsx'),
+      'utf8',
+    )
+
+    expect(cropPageSource).not.toMatch(
+      /^\s*import\s+(?!type\b)[^'"]*from\s+['"]@\/components\/pdf\/PdfCanvasViewer['"]/m,
+    )
+    expect(cropPageSource).toMatch(
+      /dynamic\(\s*\(\)\s*=>\s*import\(['"]@\/components\/pdf\/PdfCanvasViewer['"]\)/,
+    )
+
+    expect(viewerSource).not.toMatch(
+      /^\s*import\s+(?!type\b)[^'"]*from\s+['"]pdfjs-dist['"]/m,
+    )
+    expect(viewerSource).toContain('await loadPdfjs()')
   })
 })

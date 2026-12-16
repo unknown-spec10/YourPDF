@@ -35,13 +35,31 @@ vi.mock('@/components/pdf/PdfFirstPage', () => ({
 vi.mock('@/components/PdfPreviewModal', () => ({
   default: ({
     isOpen,
+    onClose,
+    pdfUrl,
     fileName,
   }: {
     isOpen: boolean
     onClose: () => void
     pdfUrl: string
     fileName?: string
-  }) => (isOpen ? <div data-testid="mock-pdf-preview-modal">{fileName}</div> : null),
+  }) => (
+    <div
+      data-testid="mock-pdf-preview-modal"
+      data-open={String(isOpen)}
+      data-url={pdfUrl}
+      data-filename={fileName ?? ''}
+    >
+      {isOpen ? (
+        <>
+          <span>{fileName}</span>
+          <button type="button" onClick={onClose}>
+            Close modal
+          </button>
+        </>
+      ) : null}
+    </div>
+  ),
 }))
 
 import FlattenPage from '../flatten/page'
@@ -167,5 +185,36 @@ describe('FlattenPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
 
     expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveTextContent('signed_w9_final.pdf')
+  })
+
+  it('closes the preview modal on close, Adjust settings, and Start over', async () => {
+    URL.createObjectURL = vi.fn(() => 'blob:mock-flatten')
+    URL.revokeObjectURL = vi.fn()
+    mocks.submitJob.mockResolvedValue(pdfResponse('flattened_W-9_Signed_Form.pdf'))
+
+    render(<FlattenPage />)
+    await selectPdf()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Flatten PDF' }))
+    expect(await screen.findByRole('heading', { name: 'PDF Flattened!' })).toBeInTheDocument()
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close modal' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Adjust settings' }))
+    expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Flatten PDF' }))
+    expect(await screen.findByRole('heading', { name: 'PDF Flattened!' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    await screen.findByRole('button', { name: /drop/i })
+    expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
   })
 })

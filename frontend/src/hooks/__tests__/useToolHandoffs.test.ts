@@ -115,6 +115,86 @@ describe('useToolHandoffs', () => {
     })
   })
 
+  describe('handoffToOcr', () => {
+    it('stashes the file for /ocr and navigates with returnTo for the given route', async () => {
+      const file = new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' })
+      const { result } = renderHook(() => useToolHandoffs('/pdf-to-xlsx'))
+
+      await act(async () => {
+        await result.current.handoffToOcr(file)
+      })
+
+      expect(stashFileMock).toHaveBeenCalledWith('/ocr', file)
+      expect(pushMock).toHaveBeenCalledWith('/ocr?returnTo=%2Fpdf-to-xlsx')
+      expect(result.current.ocrBusy).toBeNull()
+      expect(result.current.ocrError).toBeNull()
+    })
+
+    it('tracks ocrBusy while stashing', async () => {
+      let resolveStash!: () => void
+      stashFileMock.mockReturnValue(
+        new Promise<void>((resolve) => {
+          resolveStash = resolve
+        }),
+      )
+      const file = new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' })
+      const { result } = renderHook(() => useToolHandoffs('/pdf-to-xlsx'))
+
+      let pending!: Promise<void>
+      act(() => {
+        pending = result.current.handoffToOcr(file)
+      })
+
+      expect(result.current.ocrBusy).toBe('single')
+
+      await act(async () => {
+        resolveStash()
+        await pending
+      })
+
+      expect(result.current.ocrBusy).toBeNull()
+      expect(pushMock).toHaveBeenCalledWith('/ocr?returnTo=%2Fpdf-to-xlsx')
+    })
+
+    it('rejects files over MAX_FILE_SIZE_BYTES without stashing or navigating', async () => {
+      const oversized = new File([new Uint8Array(MAX_FILE_SIZE_BYTES + 1)], 'huge-scan.pdf', {
+        type: 'application/pdf',
+      })
+      const { result } = renderHook(() => useToolHandoffs('/pdf-to-xlsx'))
+
+      await act(async () => {
+        await result.current.handoffToOcr(oversized)
+      })
+
+      expect(stashFileMock).not.toHaveBeenCalled()
+      expect(pushMock).not.toHaveBeenCalled()
+      expect(result.current.ocrError).toBe(
+        `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open OCR PDF and select it manually.`,
+      )
+
+      act(() => {
+        result.current.clearOcrError()
+      })
+      expect(result.current.ocrError).toBeNull()
+    })
+
+    it('surfaces an error message when stashing fails', async () => {
+      stashFileMock.mockRejectedValue(new Error('IndexedDB unavailable'))
+      const file = new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' })
+      const { result } = renderHook(() => useToolHandoffs('/pdf-to-xlsx'))
+
+      await act(async () => {
+        await result.current.handoffToOcr(file)
+      })
+
+      expect(pushMock).not.toHaveBeenCalled()
+      expect(result.current.ocrBusy).toBeNull()
+      expect(result.current.ocrError).toBe(
+        'Could not send this file to OCR PDF — open OCR PDF and upload it manually.',
+      )
+    })
+  })
+
   describe('chainResultFile', () => {
     it('delegates to handoffResultFile with fallbackName and tracks busyKey', async () => {
       let resolveHandoff!: (value: boolean) => void

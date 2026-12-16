@@ -29,13 +29,31 @@ vi.mock('@/lib/handoff', () => ({
 vi.mock('@/components/PdfPreviewModal', () => ({
   default: ({
     isOpen,
+    onClose,
+    pdfUrl,
     fileName,
   }: {
     isOpen: boolean
     onClose: () => void
     pdfUrl: string
     fileName?: string
-  }) => (isOpen ? <div data-testid="mock-pdf-preview-modal">{fileName}</div> : null),
+  }) => (
+    <div
+      data-testid="mock-pdf-preview-modal"
+      data-open={String(isOpen)}
+      data-url={pdfUrl}
+      data-filename={fileName ?? ''}
+    >
+      {isOpen ? (
+        <>
+          <span>{fileName}</span>
+          <button type="button" onClick={onClose}>
+            Close modal
+          </button>
+        </>
+      ) : null}
+    </div>
+  ),
 }))
 
 import RepairPage from '../repair/page'
@@ -116,5 +134,56 @@ describe('RepairPage', () => {
     expect(
       continueBtn.compareDocumentPosition(previewBtn) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
+  })
+
+  it('closes the preview modal on close, Adjust settings, and Start over', async () => {
+    mocks.submitJob.mockResolvedValue(pdfResponse('repaired_broken.pdf'))
+    render(<RepairPage />)
+    await selectPdf('broken.pdf')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Repair PDF' }))
+    expect(await screen.findByRole('heading', { name: 'PDF Repaired!' })).toBeInTheDocument()
+
+    const modal = screen.getByTestId('mock-pdf-preview-modal')
+    expect(modal).toHaveAttribute('data-open', 'false')
+    expect(modal).toHaveAttribute('data-url', 'blob:mock-repair')
+    expect(modal).toHaveAttribute('data-filename', 'repaired_broken.pdf')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close modal' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'false')
+
+    // Re-open, then Adjust settings closes the modal and unmounts the done view.
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Adjust settings' }))
+    expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
+
+    // Re-submit, re-open, then Start over closes the modal and returns to the dropzone.
+    fireEvent.click(await screen.findByRole('button', { name: 'Repair PDF' }))
+    expect(await screen.findByRole('heading', { name: 'PDF Repaired!' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    await screen.findByRole('button', { name: /drop/i })
+    expect(screen.queryByTestId('mock-pdf-preview-modal')).not.toBeInTheDocument()
+  })
+
+  it('ignores external returnTo values and still renders Preview PDF', async () => {
+    window.history.replaceState({}, '', '/repair?returnTo=https%3A%2F%2Fevil.example')
+    mocks.submitJob.mockResolvedValue(pdfResponse('repaired_broken.pdf'))
+
+    render(<RepairPage />)
+    await selectPdf('broken.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Repair PDF' }))
+
+    expect(await screen.findByRole('heading', { name: 'PDF Repaired!' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Continue in/i })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Preview PDF' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveAttribute('data-open', 'true')
   })
 })

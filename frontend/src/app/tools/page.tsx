@@ -14,12 +14,13 @@ import {
 import {
   AGGREGATE_TOOL_HREFS,
   IMAGE_TOOLS,
+  OFFICE_RELATED_PDF_EXPORT_HREFS,
   OFFICE_TOOLS,
   PDF_TOOLS,
-  SUITE_LABELS,
   TOOL_COUNT,
   TOOLS,
   detectInputFile,
+  getToolSearchBadgeLabel,
   groupToolsByTone,
   searchTools,
   type Tool,
@@ -42,6 +43,7 @@ interface DropNotice {
 }
 
 const CATEGORY_LABEL: Record<ToolCategory, string> = { pdf: 'PDF', image: 'image', office: 'Office' }
+const OFFICE_RELATED_PDF_EXPORT_HREF_SET = new Set<string>(OFFICE_RELATED_PDF_EXPORT_HREFS)
 
 function parseCategoryParam(value: string | null): Category {
   const normalized = value?.trim().toLowerCase()
@@ -230,7 +232,7 @@ function ToolsCatalogContent({
   const relatedOfficePdfExports = useMemo(
     () =>
       !isSearching && activeCategory === 'office'
-        ? PDF_TOOLS.filter((tool) => tool.href === '/pdf-to-xlsx' || tool.href === '/pdf-to-pptx')
+        ? PDF_TOOLS.filter((tool) => OFFICE_RELATED_PDF_EXPORT_HREF_SET.has(tool.href))
         : [],
     [isSearching, activeCategory],
   )
@@ -439,7 +441,7 @@ function ToolsCatalogContent({
               </CardHeading>
               {showSuiteBadge && (
                 <span className="shrink-0 rounded-full border border-border bg-surface-2 px-1.5 py-0.5 text-[10.5px] font-medium text-muted">
-                  {SUITE_LABELS[tool.suite]}
+                  {getToolSearchBadgeLabel(tool)}
                 </span>
               )}
             </div>

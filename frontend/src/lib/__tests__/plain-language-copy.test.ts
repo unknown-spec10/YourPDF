@@ -10,8 +10,12 @@ import { describe, expect, it } from 'vitest'
  * raw SNAKE_CASE warning output, mobile-broken directional text, or single-file
  * hints on batch-enabled tools.
  */
-const APP_DIR = resolve(process.cwd(), 'src', 'app')
-const BACKEND_NOTICES = resolve(process.cwd(), '..', 'backend', 'app', 'notices.py')
+// Works whether vitest was launched from frontend/ or the repository root.
+const FRONTEND_ROOT = existsSync(resolve(process.cwd(), 'src', 'app'))
+  ? process.cwd()
+  : resolve(process.cwd(), 'frontend')
+const APP_DIR = resolve(FRONTEND_ROOT, 'src', 'app')
+const BACKEND_NOTICES = resolve(FRONTEND_ROOT, '..', 'backend', 'app', 'notices.py')
 
 function toolPageFiles(): string[] {
   return readdirSync(APP_DIR, { withFileTypes: true }).flatMap((entry) => {

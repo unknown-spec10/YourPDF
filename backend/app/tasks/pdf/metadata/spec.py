@@ -106,9 +106,15 @@ def _parse_metadata_datetime(raw: str) -> datetime | None:
 
     # Fall back to ISO 8601 parsing (Python 3.11+ handles trailing 'Z').
     try:
-        return datetime.fromisoformat(text)
+        dt = datetime.fromisoformat(text)
     except ValueError:
         return None
+    # PDF date offsets are whole minutes (HH'mm'); reject ISO offsets carrying seconds
+    # instead of silently truncating/rounding them when formatting the PDF D: value.
+    offset = dt.utcoffset()
+    if offset is not None and offset.total_seconds() % 60 != 0:
+        return None
+    return dt
 
 
 def _format_pdf_date(dt: datetime) -> str:

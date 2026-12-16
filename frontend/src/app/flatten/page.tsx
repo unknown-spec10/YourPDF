@@ -2,14 +2,12 @@
 
 import { useState } from 'react'
 import { Info, Layers2 } from 'lucide-react'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import SegmentedControl from '@/components/tool/SegmentedControl'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
-import { outputFileName } from '@/lib/filenames'
 import { BATCH_CONCURRENCY } from '@/lib/limits'
 
 type FlattenMode = 'all' | 'custom'
@@ -35,11 +33,9 @@ export default function FlattenPage() {
   const [mode, setMode] = useState<FlattenMode>('all')
   const [flattenForms, setFlattenForms] = useState(true)
   const [flattenAnnotations, setFlattenAnnotations] = useState(true)
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
 
   const job = useFileJob<FlattenArgs>(flattenSubmitter)
   const hasSelection = flattenForms || flattenAnnotations
-  const downloadFileName = outputFileName('flattened', file?.name)
 
   const fileMeta =
     flattenForms && flattenAnnotations
@@ -78,13 +74,11 @@ export default function FlattenPage() {
     setMode('all')
     setFlattenForms(true)
     setFlattenAnnotations(true)
-    setIsPreviewOpen(false)
     job.reset()
   }
 
   return (
-    <>
-      <ToolShell
+    <ToolShell
         icon={<Layers2 className="h-5 w-5" />}
         title="Flatten PDF"
         subtitle="Lock filled form fields and annotations into static page content."
@@ -113,7 +107,7 @@ export default function FlattenPage() {
         doneTitle="PDF Flattened!"
         doneBody="Your selected form fields and annotations are now baked into static page content. Click below to download."
         downloadLabel="Download Flattened PDF"
-        doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
+        enablePdfPreview
         errorTitle="Flattening Failed"
         settings={
           <>
@@ -184,15 +178,5 @@ export default function FlattenPage() {
           ),
         }}
       />
-
-      {job.isDone && job.downloadUrl && (
-        <PdfPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={job.downloadUrl}
-          fileName={downloadFileName}
-        />
-      )}
-    </>
   )
 }

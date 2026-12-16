@@ -20,6 +20,16 @@ describe('pdfDate utilities', () => {
 
     const iso = parsePdfDateToDate('2026-10-12T09:14:22Z')
     expect(iso?.toISOString()).toBe('2026-10-12T09:14:22.000Z')
+
+    const negativePdfOffset = parsePdfDateToDate("D:20261014164005-05'30'")
+    expect(negativePdfOffset?.toISOString()).toBe('2026-10-14T22:10:05.000Z')
+
+    const negativeIsoOffset = parsePdfDateToDate('2026-10-14T16:40:05-05:30')
+    expect(negativeIsoOffset?.toISOString()).toBe('2026-10-14T22:10:05.000Z')
+
+    // ISO offsets carrying seconds are rejected rather than silently rounded.
+    expect(parsePdfDateToDate('2026-10-14T16:40:05+05:30:30')).toBeNull()
+    expect(isUnparseablePdfDate('2026-10-14T16:40:05+05:30:30')).toBe(true)
   })
 
   it('rejects empty, malformed, and out-of-range calendar dates', () => {

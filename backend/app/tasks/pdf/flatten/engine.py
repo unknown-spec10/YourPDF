@@ -3,16 +3,11 @@
 from __future__ import annotations
 
 import io
-import logging
-
-import pymupdf
 
 from app.errors import InvalidRequest
 from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_pymupdf
 from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
-
-logger = logging.getLogger(__name__)
 
 __all__ = ["EncryptedPdf", "flatten_pdf"]
 
@@ -29,15 +24,7 @@ def flatten_pdf(
     if not flatten_forms and not flatten_annotations:
         raise InvalidRequest("Select at least one option to flatten (form fields or annotations).")
 
-    try:
-        doc = open_unlocked(input_path)
-    except EncryptedPdf:
-        raise
-    except (pymupdf.FileDataError, RuntimeError, ValueError) as exc:
-        logger.warning("Flatten failed to open PDF: %s", type(exc).__name__)
-        raise InvalidRequest(
-            "This file could not be read as a PDF. It may be corrupt or truncated."
-        ) from exc
+    doc = open_unlocked(input_path)
 
     try:
         validate_source_pages(doc.page_count, limit=max_pages)

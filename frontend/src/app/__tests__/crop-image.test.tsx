@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   clearHandoff: vi.fn(),
   latestOnChange: null as ((pixelCrop: PixelCrop, percentCrop?: PercentCrop) => void) | null,
   latestCrop: undefined as Crop | undefined,
+  latestAspect: undefined as number | undefined,
 }))
 
 vi.mock('next/navigation', () => ({
@@ -36,16 +37,19 @@ vi.mock('@/lib/api', async (importOriginal) => {
 vi.mock('react-image-crop', () => ({
   default: ({
     crop,
+    aspect,
     onChange,
     children,
     className,
   }: {
     crop?: Crop
+    aspect?: number
     onChange: (pixelCrop: PixelCrop, percentCrop?: PercentCrop) => void
     children?: React.ReactNode
     className?: string
   }) => {
     mocks.latestCrop = crop
+    mocks.latestAspect = aspect
     mocks.latestOnChange = onChange
     return (
       <div data-testid="react-crop" className={`ReactCrop ${className ?? ''}`}>
@@ -125,6 +129,7 @@ describe('CropImagePage', () => {
     vi.clearAllMocks()
     mocks.latestOnChange = null
     mocks.latestCrop = undefined
+    mocks.latestAspect = undefined
     mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockResolvedValue(imageResponse())
     URL.createObjectURL = vi.fn(() => 'blob:photo')
@@ -303,6 +308,9 @@ describe('CropImagePage', () => {
 
 describe('CropImagePage single-pointer controls', () => {
   beforeEach(() => {
+    mocks.latestOnChange = null
+    mocks.latestCrop = undefined
+    mocks.latestAspect = undefined
     mocks.submitJob.mockReset()
     mocks.submitJob.mockResolvedValue({
       ok: true,
@@ -591,5 +599,159 @@ describe('CropImagePage single-pointer controls', () => {
     fireEvent.load(nextImg)
 
     await screen.findByText('1000 × 500 px source')
+  })
+
+  it('locks aspect ratio when selecting ratio presets and preserves preset across drags', async () => {
+    render(<CropImagePage />)
+    uploadImage()
+
+    const lockCheckbox = await screen.findByLabelText(/Lock aspect ratio/)
+    expect(lockCheckbox).toBeDisabled()
+    expect(lockCheckbox).not.toBeChecked()
+    expect(mocks.latestAspect).toBeUndefined()
+
+    const img = screen.getByAltText('Source image to crop') as HTMLImageElement
+    Object.defineProperty(img, 'naturalWidth', { configurable: true, value: 2400 })
+    Object.defineProperty(img, 'naturalHeight', { configurable: true, value: 1600 })
+    fireEvent.load(img)
+
+    await waitFor(() => expect(lockCheckbox).not.toBeDisabled())
+    expect(lockCheckbox).not.toBeChecked()
+    expect(mocks.latestAspect).toBeUndefined()
+
+    // Select 16:9 preset -> locks aspect, checks checkbox, shows ratio label
+    fireEvent.click(screen.getByRole('button', { name: '16:9' }))
+    expect(mocks.latestAspect).toBeCloseTo(16 / 9, 5)
+    expect(lockCheckbox).toBeChecked()
+    expect(screen.getByLabelText('Lock aspect ratio (16:9)')).toBe(lockCheckbox)
+    expect(screen.getByRole('button', { name: '16:9' })).toHaveAttribute('aria-pressed', 'true')
+
+    // Dragging via ReactCrop onChange keeps 16:9 preset active and aspect locked
+    act(() => {
+      mocks.latestOnChange?.(
+        { unit: 'px', x: 100, y: 100, width: 480, height: 270 },
+        { unit: '%', x: 10, y: 16.25, width: 80, height: 67.5 },
+      )
+    })
+    expect(mocks.latestAspect).toBeCloseTo(16 / 9, 5)
+    expect(screen.getByRole('button', { name: '16:9' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText('Lock aspect ratio (16:9)')).toBeChecked()
+
+    // Selecting 1:1 updates locked aspect and label
+    fireEvent.click(screen.getByRole('button', { name: '1:1' }))
+    expect(mocks.latestAspect).toBe(1)
+    expect(screen.getByLabelText('Lock aspect ratio (1:1)')).toBeChecked()
+
+    // Selecting Full or Center 80% unlocks aspect ratio
+    fireEvent.click(screen.getByRole('button', { name: 'Full' }))
+    expect(mocks.latestAspect).toBeUndefined()
+    expect(lockCheckbox).not.toBeChecked()
+    expect(screen.getByLabelText('Lock aspect ratio')).toBe(lockCheckbox)
+
+    fireEvent.click(screen.getByRole('button', { name: '4:3' }))
+    expect(mocks.latestAspect).toBeCloseTo(4 / 3, 5)
+    expect(screen.getByLabelText('Lock aspect ratio (4:3)')).toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Center 80%' }))
+    expect(mocks.latestAspect).toBeUndefined()
+    expect(lockCheckbox).not.toBeChecked()
+  })
+
+  it('links Width and Height edits and step clicks while locked and unlocks via checkbox', async () => {
+    render(<CropImagePage />)
+    await uploadAndLoadImage(800, 600)
+
+    fireEvent.click(screen.getByRole('button', { name: '16:9' }))
+    expect(screen.getByLabelText('Width (px)')).toHaveValue(800)
+    expect(screen.getByLabelText('Height (px)')).toHaveValue(450)
+
+    // Typing Width recalculates Height proportionally
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '320' } })
+    expect(screen.getByLabelText('Width (px)')).toHaveValue(320)
+    expect(screen.getByLabelText('Height (px)')).toHaveValue(180)
+    expect(screen.getByRole('button', { name: '16:9' })).toHaveAttribute('aria-pressed', 'true')
+
+    // Stepping Height recalculates Width proportionally
+    fireEvent.click(screen.getByRole('button', { name: 'Increase Height by 10 pixels' }))
+    expect(screen.getByLabelText('Height (px)')).toHaveValue(190)
+    expect(screen.getByLabelText('Width (px)')).toHaveValue(338)
+    expect(screen.getByRole('button', { name: '16:9' })).toHaveAttribute('aria-pressed', 'true')
+
+    // Unchecking Lock aspect ratio clears lockedAspect and clears active ratio preset
+    const lockCheckbox = screen.getByLabelText('Lock aspect ratio (16:9)')
+    fireEvent.click(lockCheckbox)
+    expect(lockCheckbox).not.toBeChecked()
+    expect(mocks.latestAspect).toBeUndefined()
+    expect(screen.getByRole('button', { name: '16:9' })).toHaveAttribute('aria-pressed', 'false')
+
+    // Edits are now independent again
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '400' } })
+    expect(screen.getByLabelText('Width (px)')).toHaveValue(400)
+    expect(screen.getByLabelText('Height (px)')).toHaveValue(190)
+
+    // Re-checking manually locks to current custom ratio (400 / 190) without a preset label
+    fireEvent.click(screen.getByLabelText('Lock aspect ratio'))
+    expect(mocks.latestAspect).toBeCloseTo(400 / 190, 5)
+    expect(screen.getByLabelText('Lock aspect ratio')).toBeChecked()
+
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '200' } })
+    expect(screen.getByLabelText('Width (px)')).toHaveValue(200)
+    expect(screen.getByLabelText('Height (px)')).toHaveValue(95)
+  })
+
+  it('clamps locked edits proportionally within bounds and preserves ratio on X/Y edge clamps', async () => {
+    render(<CropImagePage />)
+    await uploadAndLoadImage(800, 600)
+
+    fireEvent.click(screen.getByRole('button', { name: '16:9' }))
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '320' } })
+    expect(screen.getByLabelText('Width (px)')).toHaveValue(320)
+    expect(screen.getByLabelText('Height (px)')).toHaveValue(180)
+
+    // Pushing X past the right edge clamps X to 800 - 320 = 480 without shrinking Width or Height
+    fireEvent.change(screen.getByLabelText('X (px)'), { target: { value: '750' } })
+    expect(screen.getByLabelText('X (px)')).toHaveValue(480)
+    expect(screen.getByLabelText('Width (px)')).toHaveValue(320)
+    expect(screen.getByLabelText('Height (px)')).toHaveValue(180)
+
+    // Pushing Y past the bottom edge clamps Y to 600 - 180 = 420 without shrinking Height or Width
+    fireEvent.change(screen.getByLabelText('Y (px)'), { target: { value: '590' } })
+    expect(screen.getByLabelText('Y (px)')).toHaveValue(420)
+    expect(screen.getByLabelText('Width (px)')).toHaveValue(320)
+    expect(screen.getByLabelText('Height (px)')).toHaveValue(180)
+
+    // Expanding Width from (x=480, y=420) where availW=320, availH=180 scales both proportionally to fit
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '9999' } })
+    expect(screen.getByLabelText('Width (px)')).toHaveValue(320)
+    expect(screen.getByLabelText('Height (px)')).toHaveValue(180)
+
+    // Move to (x=0, y=400) where availW=800, availH=200; requesting Width=600 (needs Height=338 > 200) scales both down together
+    fireEvent.change(screen.getByLabelText('X (px)'), { target: { value: '0' } })
+    fireEvent.change(screen.getByLabelText('Y (px)'), { target: { value: '400' } })
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '600' } })
+    expect(screen.getByLabelText('Height (px)')).toHaveValue(200)
+    expect(screen.getByLabelText('Width (px)')).toHaveValue(356)
+
+    // Clearing a field while locked still disables submit until blur
+    const widthInput = screen.getByLabelText('Width (px)')
+    const submitButton = screen.getByRole('button', { name: /Crop and save image/ })
+    fireEvent.change(widthInput, { target: { value: '' } })
+    expect(submitButton).toBeDisabled()
+    fireEvent.blur(widthInput)
+    expect(widthInput).toHaveValue(356)
+    expect(submitButton).not.toBeDisabled()
+  })
+
+  it('clamps locked dimensions to at least 1 px on very small narrow images', async () => {
+    render(<CropImagePage />)
+    await uploadAndLoadImage(10, 2)
+
+    fireEvent.click(screen.getByRole('button', { name: '16:9' }))
+    expect(screen.getByLabelText('Width (px)')).toHaveValue(4)
+    expect(screen.getByLabelText('Height (px)')).toHaveValue(2)
+
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '0' } })
+    expect(screen.getByLabelText('Width (px)')).toHaveValue(1)
+    expect(screen.getByLabelText('Height (px)')).toHaveValue(1)
   })
 })

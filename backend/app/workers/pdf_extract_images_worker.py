@@ -19,7 +19,7 @@ def _handler(request: dict, output_dir: Path) -> dict:
         is_zip = False
     else:
         artifact_name = "result.zip"
-        with zipfile.ZipFile(output_dir / artifact_name, "w", zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(output_dir / artifact_name, "w", zipfile.ZIP_STORED) as archive:
             for arcname, path in result.image_files:
                 if path.is_file():
                     archive.write(path, arcname=arcname)

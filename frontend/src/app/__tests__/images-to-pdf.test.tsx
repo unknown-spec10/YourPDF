@@ -87,7 +87,7 @@ describe('Images to PDF page layout settings and multi-format submission', () =>
     fireEvent.change(orientationSelect, { target: { value: 'portrait' } })
     fireEvent.change(marginSelect, { target: { value: 'small' } })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Compile 4 Images to PDF' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create PDF from 4 Images' }))
 
     await waitFor(() => {
       expect(mocks.submitJob).toHaveBeenCalledTimes(1)
@@ -136,7 +136,7 @@ describe('Images to PDF page layout settings and multi-format submission', () =>
     fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
     expect(screen.getByText('photo.jpg')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Compile 1 Image to PDF' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create PDF from 1 Image' }))
     expect(await screen.findByText('PDF Created!')).toBeInTheDocument()
 
     const doneEvent = new Event('beforeunload', { cancelable: true })

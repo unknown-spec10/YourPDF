@@ -21,6 +21,7 @@ from app.tasks import (
     resolve_image_watermark_color,
     rotate_image_task,
     validate_image_watermark_font,
+    validate_rotate_options,
     watermark_image_task,
 )
 from app.tasks.watermark_spec import WATERMARK_POSITIONS
@@ -224,15 +225,27 @@ def convert_image(
 
 
 @router.post("/image/rotate")
-def rotate_image(file: UploadFile = File(...), angle: int = Form(...)):
+def rotate_image(
+    file: UploadFile = File(...),
+    angle: int = Form(0),
+    flip_horizontal: bool = Form(False),
+    flip_vertical: bool = Form(False),
+    background_color: str | None = Form(None),
+):
     validate_image_file(file)
     validate_image_content(file)
-    if angle not in [90, 180, 270]:
-        raise HTTPException(
-            status_code=400, detail="Invalid rotation angle. Must be 90, 180, or 270."
-        )
+    normalized_bg = validate_rotate_options(angle, flip_horizontal, flip_vertical, background_color)
     _, relative_path = save_uploaded_image(file, "rotate")
-    return file_response(rotate_image_task(relative_path, angle, original_filename=file.filename))
+    return file_response(
+        rotate_image_task(
+            relative_path,
+            angle,
+            original_filename=file.filename,
+            flip_horizontal=flip_horizontal,
+            flip_vertical=flip_vertical,
+            background_color=normalized_bg,
+        )
+    )
 
 
 @router.post("/image/watermark")

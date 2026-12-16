@@ -339,7 +339,7 @@ export default function Navbar() {
         <div
           id="desktop-tools-menu"
           ref={toolsMenuRef}
-          className="animate-panel-enter absolute top-full left-1/2 mt-2.5 hidden w-[min(46rem,calc(100vw-2rem))] -translate-x-1/2 rounded-2xl border border-border bg-surface p-4 shadow-lg md:block"
+          className="animate-panel-enter absolute top-full left-1/2 mt-2.5 hidden max-h-[calc(100dvh-5.5rem)] w-[min(46rem,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-2xl border border-border bg-surface p-4 shadow-lg md:flex md:flex-col"
         >
           <DesktopToolsMenu
             normalizedPathname={normalizedPathname}

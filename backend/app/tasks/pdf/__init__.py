@@ -75,7 +75,7 @@ _LAZY = {
     "repair_pdf_task": "app.tasks.pdf.repair",
     "pdf_to_pptx_task": "app.tasks.pdf.presentation",
     "pdf_to_xlsx_task": "app.tasks.pdf.spreadsheet",
-    "resolve_watermark_color": "app.tasks.pdf.annotate",
+    "resolve_watermark_color": "app.tasks.pdf.annotate_spec",
     "rotate_pdf_task": "app.tasks.pdf.transform",
     "sign_pdf_task": "app.tasks.pdf.annotate",
     "split_pdf_task": "app.tasks.pdf.merge_split",

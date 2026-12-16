@@ -22,6 +22,7 @@ interface DirectResult {
   matches?: Array<Record<string, unknown>>
   truncated?: boolean
   warnings?: string[]
+  warning_details?: Array<{ code: string; message: string }>
   warning?: string
   message?: string
   [key: string]: unknown

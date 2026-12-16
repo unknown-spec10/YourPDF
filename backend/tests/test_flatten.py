@@ -136,8 +136,31 @@ def test_engine_enforces_max_pages(tmp_path: Path):
 def test_engine_rejects_corrupt_pdf(tmp_path: Path):
     corrupt = tmp_path / "bad.pdf"
     corrupt.write_bytes(b"%PDF-1.4\nnot-a-valid-pdf-stream")
-    with pytest.raises(InvalidRequest, match="could not be read as a PDF"):
+    with pytest.raises(InvalidRequest, match="could not be read as a PDF") as exc_info:
         flatten_pdf(str(corrupt))
+    assert exc_info.value.http_status == 422
+    assert exc_info.value.code == "CORRUPT_PDF"
+
+
+def test_open_unlocked_rejects_corrupt_pdf_with_422_corrupt_code(tmp_path: Path):
+    from app.tasks.pdf.encrypted import open_unlocked
+
+    corrupt = tmp_path / "damaged.pdf"
+    corrupt.write_bytes(b"%PDF-1.4\ntruncated-stream")
+    with pytest.raises(InvalidRequest, match="could not be read as a PDF") as exc_info:
+        open_unlocked(str(corrupt))
+    assert exc_info.value.http_status == 422
+    assert exc_info.value.code == "CORRUPT_PDF"
+
+
+def test_flatten_route_returns_422_corrupt_pdf_on_damaged_upload():
+    client = TestClient(app)
+    response = client.post(
+        "/api/v1/flatten",
+        files={"file": ("broken.pdf", b"%PDF-1.4\nnot-a-valid-pdf-stream", "application/pdf")},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "CORRUPT_PDF"
 
 
 def test_workflow_flatten_rejects_both_flags_false(tmp_path: Path):

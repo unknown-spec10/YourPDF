@@ -17,16 +17,19 @@ def save_document(
     *,
     output_path: str | None,
     signatures_invalidated: bool,
-    deflate_images: bool = True,
+    garbage: int = 4,
+    deflate: bool = True,
+    deflate_images: bool | None = True,
+    clean: bool = True,
 ) -> dict | bytes:
     """Save ``doc`` to ``output_path`` or an in-memory buffer with canonical PDF flags."""
     save_kwargs: dict[str, object] = {
-        "garbage": 4,
-        "deflate": True,
-        "clean": True,
+        "garbage": garbage,
+        "deflate": deflate,
+        "clean": clean,
     }
-    if deflate_images:
-        save_kwargs["deflate_images"] = True
+    if deflate_images is not None:
+        save_kwargs["deflate_images"] = deflate_images
 
     if output_path is not None:
         doc.save(output_path, **save_kwargs)

@@ -24,8 +24,10 @@ from app.tasks.pdf.enhance_scan.engine import enhance_scan_path
 from app.tasks.pdf.enhance_scan.spec import EnhanceOptions
 from app.tasks.pdf.flatten.engine import flatten_pdf
 from app.tasks.pdf.merge_split import merge_pdfs_task, split_pdf_task
+from app.tasks.pdf.metadata.engine import apply_metadata
 from app.tasks.pdf.ocr import ocr_pdf_task
-from app.tasks.pdf.transform import organize_pdf_task, rotate_pdf_task
+from app.tasks.pdf.repair.task import repair_pdf_task
+from app.tasks.pdf.transform import crop_pdf_task, organize_pdf_task, rotate_pdf_task
 from app.tasks.pdf.workflow_spec import validate_files_for_steps, validate_steps
 
 logger = logging.getLogger(__name__)
@@ -63,7 +65,7 @@ def _step_failure(index: int, tool: str, exc: Exception) -> InvalidRequest:
         detail = exc.detail or str(exc)
         # A timeout is a 504 on the direct routes; the chain must not relabel it 400.
         status = exc.http_status
-        code = exc.code
+        code = getattr(exc, "code", None)
     elif isinstance(exc, ValueError):
         # pdf_security uses ValueError with user-facing copy for wrong/empty passwords.
         detail = str(exc)
@@ -102,7 +104,13 @@ def _unwrap_step_result(result: FileArtifact | bytes | tuple) -> FileArtifact | 
     return result
 
 
-def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | bytes:
+def _run_path_step(
+    tool: str,
+    options: dict,
+    input_path: str,
+    *,
+    assets: dict[str, str] | None = None,
+) -> FileArtifact | bytes:
     if tool == "split_range":
         return _unwrap_step_result(
             split_pdf_task(
@@ -126,13 +134,59 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
             options.get("level", "medium"),
             original_filename=None,
             target_kb=options.get("target_kb"),
+            grayscale=bool(options.get("grayscale", False)),
+            linearize=bool(options.get("linearize", False)),
         )
         return res.output
     if tool == "rotate":
+        angle = options.get("angle")
         return _unwrap_step_result(
-            rotate_pdf_task(input_path, float(options["angle"]), original_filename=None)
+            rotate_pdf_task(
+                input_path,
+                float(angle) if angle is not None else None,
+                original_filename=None,
+                page_rotations=options.get("page_rotations"),
+            )
+        )
+    if tool == "crop":
+        return _unwrap_step_result(
+            crop_pdf_task(
+                input_path,
+                x0=float(options["x0"]),
+                y0=float(options["y0"]),
+                x1=float(options["x1"]),
+                y1=float(options["y1"]),
+                pages=options.get("pages", "all"),
+                original_filename=None,
+            )
         )
     if tool == "watermark":
+        asset_key = options.get("asset_key")
+        if asset_key:
+            asset_path = (assets or {}).get(str(asset_key))
+            if not asset_path:
+                raise InvalidRequest(f"Missing watermark image for asset_key '{asset_key}'.")
+            source = Path(input_path)
+            staged_asset = source.with_name(f"{source.stem}_wm_asset{Path(asset_path).suffix}")
+            shutil.copyfile(asset_path, staged_asset)
+            try:
+                return _unwrap_step_result(
+                    watermark_pdf_task(
+                        input_path,
+                        text="",
+                        opacity=options["opacity"],
+                        rotation=options["rotation"],
+                        pages=options["pages"],
+                        original_filename=None,
+                        image_path=str(staged_asset),
+                        position=options["position"],
+                        tile=options["tile"],
+                        layer=options["layer"],
+                        image_scale=float(options.get("image_scale", 0.25)),
+                    )
+                )
+            finally:
+                cleanup_paths(str(staged_asset))
         return _unwrap_step_result(
             watermark_pdf_task(
                 input_path,
@@ -143,6 +197,7 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
                 font_size=options["font_size"],
                 pages=options["pages"],
                 original_filename=None,
+                font_name=options.get("font_name", "Helvetica"),
                 position=options["position"],
                 tile=options["tile"],
                 layer=options["layer"],
@@ -235,11 +290,37 @@ def _run_path_step(tool: str, options: dict, input_path: str) -> FileArtifact | 
         )
         assert isinstance(output, bytes)
         return output
+    if tool == "metadata":
+        output = apply_metadata(
+            input_path,
+            mode=str(options.get("mode", "edit")),
+            standard_fields=dict(options.get("standard_fields") or {}),
+            custom_fields=dict(options.get("custom_fields") or {}),
+            clear_xmp=bool(options.get("clear_xmp", False)),
+            max_pages=settings.max_source_pages,
+        )
+        assert isinstance(output, bytes)
+        return output
+    if tool == "repair":
+        # Run repair through its own isolated worker session (libqpdf/Ghostscript never
+        # execute inside the workflow worker process).
+        result = repair_pdf_task(
+            input_path,
+            mode=str(options.get("mode", "auto")),
+            original_filename=None,
+        )
+        return result.output
     # Unreachable: `validate_steps` rejects an unknown tool before this runs.
     raise InvalidRequest(f"Unsupported workflow step '{tool}'.")
 
 
-def run_workflow(input_paths: list[str], steps: list[dict], output_dir: str) -> None:
+def run_workflow(
+    input_paths: list[str],
+    steps: list[dict],
+    output_dir: str,
+    *,
+    assets: dict[str, str] | None = None,
+) -> None:
     """Run a validated chain and write ``result.pdf`` under ``output_dir``.
 
     Raises EncryptedPdf for an encrypted input at a non-unlock step, and InvalidRequest for
@@ -305,7 +386,7 @@ def run_workflow(input_paths: list[str], steps: list[dict], output_dir: str) -> 
                         current_paths = []
                     else:
                         input_path = current_file
-                    result = _run_path_step(tool, options, str(input_path))
+                    result = _run_path_step(tool, options, str(input_path), assets=assets)
                     current_file = _materialize_step_output(result, step_out)
                 if (
                     not current_file

@@ -65,7 +65,7 @@ from app.tasks import (
 )
 from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
-from app.tasks.pdf.markdown.warnings import notice_for
+from app.tasks.pdf.markdown.warnings import details_for, notice_for
 from app.tasks.pdf.metadata.spec import parse_metadata_request
 from app.tasks.pdf.ocr_languages import (
     list_ocr_languages_payload,
@@ -79,6 +79,7 @@ from app.tasks.pdf.redact.pii import parse_hex_color
 from app.tasks.pdf.redact.spec import parse_categories, parse_redactions
 from app.tasks.pdf.web_to_pdf import presets as web_presets
 from app.tasks.pdf.workflow_spec import (
+    MAX_STEPS,
     validate_files_for_steps as validate_workflow_files,
     validate_steps as validate_workflow_steps,
 )
@@ -448,6 +449,8 @@ def run_workflow(
     request: Request,
     files: list[UploadFile] = File(...),
     steps: str | None = Form(None),
+    assets: list[UploadFile] | None = File(None),
+    asset_keys: list[str] | None = Form(None),
 ):
     normalized_steps = validate_workflow_steps(steps)
     has_unlock = any(step["tool"] == "unlock" for step in normalized_steps)
@@ -458,20 +461,78 @@ def run_workflow(
             status_code=429,
         )
 
+    attached_assets = [asset for asset in (assets or []) if asset is not None and asset.filename]
+    if len(attached_assets) > MAX_STEPS:
+        raise InvalidRequest(f"A workflow can attach at most {MAX_STEPS} watermark images.")
+    asset_map: dict[str, UploadFile] = {}
+    if attached_assets:
+        if asset_keys is not None:
+            if len(asset_keys) != len(attached_assets):
+                raise InvalidRequest(
+                    "Each uploaded watermark asset must have a matching asset_keys entry."
+                )
+            keys_to_bind = [k.strip() for k in asset_keys]
+        else:
+            keys_to_bind = [(asset.filename or "").strip() for asset in attached_assets]
+
+        for asset_key, asset_upload in zip(keys_to_bind, attached_assets, strict=True):
+            if not asset_key:
+                raise InvalidRequest("Watermark asset key must not be empty.")
+            if asset_key in asset_map:
+                raise InvalidRequest(f"Duplicate watermark asset key '{asset_key}'.")
+            validate_file_size(asset_upload, 5)
+            validate_extension(
+                asset_upload.filename,
+                (".png", ".jpg", ".jpeg", ".webp"),
+                "Only PNG, JPG, JPEG, and WEBP watermark images are supported.",
+            )
+            validate_image_content(asset_upload)
+            asset_map[asset_key] = asset_upload
+
+    required_asset_keys = {
+        str(step["options"]["asset_key"])
+        for step in normalized_steps
+        if step["tool"] == "watermark" and step["options"].get("asset_key")
+    }
+    missing_assets = sorted(required_asset_keys - set(asset_map))
+    if missing_assets:
+        raise InvalidRequest(f"Missing watermark image for asset_key: {', '.join(missing_assets)}.")
+    unreferenced_assets = sorted(set(asset_map) - required_asset_keys)
+    if unreferenced_assets:
+        raise InvalidRequest(
+            f"Unreferenced watermark asset key(s): {', '.join(unreferenced_assets)}."
+        )
+
     for file in files:
         validate_file_size(file)
-    validate_total_size(files)
+    validate_total_size([*files, *attached_assets])
     for file in files:
         validate_pdf_upload(file)
 
     validate_workflow_files(normalized_steps, len(files))
 
     saved_paths = save_multi_upload(files, ".pdf", prefix="workflow")
+    saved_asset_paths: dict[str, str] = {}
     try:
+        for asset_key, asset_upload in asset_map.items():
+            _, asset_rel_path = save_uploaded_image(asset_upload, "workflow_asset")
+            saved_asset_paths[asset_key] = asset_rel_path
+    except Exception:
+        cleanup_paths(
+            *(resolve_path(p) for p in saved_paths),
+            *(resolve_path(p) for p in saved_asset_paths.values()),
+        )
+        raise
+
+    try:
+        workflow_kwargs: dict[str, object] = {}
+        if saved_asset_paths:
+            workflow_kwargs["asset_paths"] = saved_asset_paths
         result = workflow_task(
             saved_paths,
             steps=normalized_steps,
             original_filename=files[0].filename if files else None,
+            **workflow_kwargs,
         )
     except InvalidRequest as exc:
         if key is not None and exc.code == "UNLOCK_FAILED":
@@ -783,6 +844,7 @@ def pdf_to_markdown(
         "word_count": result.word_count,
         "scanned_pages": result.scanned_pages,
         "warnings": result.warnings,
+        "warning_details": details_for(result.warnings),
     }
     if "SCANNED_PAGES" in result.warnings and not result.markdown:
         payload["message"] = "No selectable text found. Run OCR PDF first."
@@ -919,7 +981,9 @@ def pdf_to_pptx(
         original_filename=file.filename,
         mode=resolved_mode,
     )
-    return file_response(artifact)
+    metadata = getattr(artifact, "metadata", None)
+    notice_code = metadata.get("notice_code") if isinstance(metadata, dict) else None
+    return file_response(artifact, headers=notices.headers(notice_code))
 
 
 @router.post("/docx-to-pdf")

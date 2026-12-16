@@ -44,13 +44,13 @@ def test_save_document_to_output_path_with_default_deflate_images():
     }
 
 
-def test_save_document_to_output_path_omits_deflate_images_when_false():
+def test_save_document_to_output_path_omits_deflate_images_when_none():
     doc = _FakeDoc()
     result = save_document(
         doc,
         output_path="/tmp/out.pdf",
         signatures_invalidated=False,
-        deflate_images=False,
+        deflate_images=None,
     )
 
     assert result == {"signatures_invalidated": False}
@@ -62,6 +62,30 @@ def test_save_document_to_output_path_omits_deflate_images_when_false():
         "garbage": 4,
         "deflate": True,
         "clean": True,
+    }
+
+
+def test_save_document_to_output_path_passes_explicit_false_and_custom_flags():
+    doc = _FakeDoc()
+    result = save_document(
+        doc,
+        output_path="/tmp/out.pdf",
+        signatures_invalidated=False,
+        garbage=1,
+        deflate=True,
+        deflate_images=False,
+        clean=False,
+    )
+
+    assert result == {"signatures_invalidated": False}
+    assert len(doc.save_calls) == 1
+    target, kwargs = doc.save_calls[0]
+    assert target == "/tmp/out.pdf"
+    assert kwargs == {
+        "garbage": 1,
+        "deflate": True,
+        "deflate_images": False,
+        "clean": False,
     }
 
 
@@ -86,13 +110,13 @@ def test_save_document_to_bytes_with_deflate_images_true():
     }
 
 
-def test_save_document_to_bytes_omits_deflate_images_when_false():
+def test_save_document_to_bytes_omits_deflate_images_when_none():
     doc = _FakeDoc(b"%PDF-1.7\nflatten")
     result = save_document(
         doc,
         output_path=None,
         signatures_invalidated=False,
-        deflate_images=False,
+        deflate_images=None,
     )
 
     assert result == b"%PDF-1.7\nflatten"

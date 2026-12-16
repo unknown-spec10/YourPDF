@@ -16,7 +16,7 @@ export default function DocxToPdfPage() {
       title="Word to PDF"
       subtitle="Convert Microsoft Word (.docx) documents into high-quality PDFs."
       dropzoneText="Drop your Word document (.docx) here"
-      dropzoneHint="Single .docx file converts to a print-ready PDF."
+      dropzoneHint="Drop one or more .docx files to convert them into print-ready PDFs."
       busyMessage="Converting document to PDF..."
       doneBody="Your PDF file is ready. Click the button below to download."
       settingsNote="No options to tune. Convert the document as-is into a high-quality PDF."

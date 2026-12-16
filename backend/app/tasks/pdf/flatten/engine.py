@@ -35,7 +35,7 @@ def flatten_pdf(
             doc,
             output_path=output_path,
             signatures_invalidated=signatures_invalidated,
-            deflate_images=False,
+            deflate_images=None,
         )
     finally:
         doc.close()

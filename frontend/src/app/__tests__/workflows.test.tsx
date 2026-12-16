@@ -190,7 +190,7 @@ describe('Custom Workflows page', () => {
     expect(merge?.disabled).toBe(true)
   })
 
-  it('offers 11 workflow tools including Extract Pages, Organize Pages, and Flatten', async () => {
+  it('offers 14 workflow tools including Repair, Crop, Metadata, Extract Pages, Organize Pages, and Flatten', async () => {
     render(<WorkflowsPage />)
 
     const add = screen.getByLabelText('Add step') as HTMLSelectElement
@@ -198,10 +198,13 @@ describe('Custom Workflows page', () => {
       .map((option) => option.value)
       .filter(Boolean)
 
-    expect(values).toHaveLength(11)
+    expect(values).toHaveLength(14)
     expect(values).toContain('split_range')
     expect(values).toContain('organize')
     expect(values).toContain('flatten')
+    expect(values).toContain('repair')
+    expect(values).toContain('crop')
+    expect(values).toContain('metadata')
 
     fireEvent.change(add, { target: { value: 'split_range' } })
     fireEvent.change(add, { target: { value: 'organize' } })
@@ -1467,5 +1470,122 @@ describe('Custom Workflows page', () => {
     expect(await screen.findByText('Batch queue')).toBeInTheDocument()
     expect(screen.getByText('handed-1.pdf')).toBeInTheDocument()
     expect(screen.getByText('handed-2.pdf')).toBeInTheDocument()
+  })
+
+  it('submits repair, compress grayscale/linearize, crop, and metadata scrub steps', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'repair' } })
+    fireEvent.change(add, { target: { value: 'compress' } })
+    fireEvent.change(add, { target: { value: 'crop' } })
+    fireEvent.change(add, { target: { value: 'metadata' } })
+
+    expect(stepLabels()).toEqual([
+      '1. Repair',
+      '2. Compress',
+      '3. Crop',
+      '4. Metadata',
+    ])
+
+    // Toggle Compress grayscale + linearize
+    fireEvent.click(screen.getByLabelText('Convert to grayscale'))
+    fireEvent.click(screen.getByLabelText('Linearize for fast web view'))
+
+    // Adjust Crop left coordinate (x0) to 0.1
+    fireEvent.change(screen.getByLabelText('Left (0–1)'), { target: { value: '0.1' } })
+
+    // Metadata defaults to Scrub all metadata
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    expect(JSON.parse(form.get('steps') as string)).toEqual([
+      { tool: 'repair', options: { mode: 'auto' } },
+      { tool: 'compress', options: { level: 'medium', grayscale: true, linearize: true } },
+      { tool: 'crop', options: { x0: 0.1, y0: 0.05, x1: 0.95, y1: 0.95, pages: 'all' } },
+      { tool: 'metadata', options: { mode: 'scrub' } },
+    ])
+  })
+
+  it('submits rotate per-page overrides and watermark image stamp assets', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'rotate' } })
+    fireEvent.change(add, { target: { value: 'watermark' } })
+
+    // Add per-page rotation override (page 2 -> -45)
+    fireEvent.click(screen.getByRole('button', { name: /Per-page overrides/i }))
+    fireEvent.change(screen.getByLabelText('Override page number'), { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('Override rotation angle'), { target: { value: '-45' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    // Switch Watermark to Image mode and attach a PNG stamp
+    const wmGroup = screen.getByRole('group', { name: 'Watermark mode' })
+    fireEvent.click(within(wmGroup).getByRole('button', { name: 'Image' }))
+
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+
+    // Run is blocked until stamp image is attached
+    expect(screen.getByText(/Attach a .*watermark image/i)).toBeInTheDocument()
+    expect((screen.getByRole('button', { name: 'Run Workflow' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+
+    const attachBtn = screen.getByRole('button', { name: 'Attach watermark image' })
+    const attachInput = attachBtn.nextElementSibling as HTMLInputElement
+    const stampFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'logo.png', {
+      type: 'image/png',
+    })
+    fireEvent.change(attachInput, { target: { files: [stampFile] } })
+
+    expect(await screen.findByText(/logo\.png/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    const stepsPayload = JSON.parse(form.get('steps') as string)
+    expect(stepsPayload[0]).toEqual({
+      tool: 'rotate',
+      options: { angle: 90, page_rotations: { '2': -45 } },
+    })
+    expect(stepsPayload[1].tool).toBe('watermark')
+    expect(stepsPayload[1].options.asset_key).toBe('wm_2')
+    expect(stepsPayload[1].options.image_scale).toBe(0.25)
+    expect(stepsPayload[1].options.watermark_mode).toBeUndefined()
+    expect(form.getAll('asset_keys')).toEqual(['wm_2'])
+    expect((form.getAll('assets') as File[]).map((f) => f.name)).toEqual(['logo.png'])
+  })
+
+  it('prompts to re-attach watermark image when loading a shared #r= image-watermark recipe', async () => {
+    const payload = {
+      id: 'shared-img',
+      name: 'Brand Stamp',
+      steps: [
+        {
+          tool: 'watermark',
+          options: { watermark_mode: 'image', image_scale: 0.25, opacity: 0.3, rotation: 0, pages: 'all' },
+        },
+      ],
+    }
+    const encoded = btoa(JSON.stringify(payload))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '')
+    window.history.replaceState(null, '', `#r=${encoded}`)
+
+    try {
+      render(<WorkflowsPage />)
+      expect(
+        await screen.findByText(/Re-attach your stamp image before running/i),
+      ).toBeInTheDocument()
+      expect(screen.getByText(/No stamp image attached/i)).toBeInTheDocument()
+    } finally {
+      window.history.replaceState(null, '', window.location.pathname)
+    }
   })
 })

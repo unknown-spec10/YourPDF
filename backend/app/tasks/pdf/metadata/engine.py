@@ -14,6 +14,7 @@ from lxml import etree
 from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_pymupdf
 from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
+from app.tasks.pdf.metadata.spec import pdf_date_to_iso8601
 from app.tasks.pdf.pymupdf_io import save_document, scrub_document
 
 logger = logging.getLogger(__name__)
@@ -227,7 +228,7 @@ def _sync_xmp_metadata(doc: pymupdf.Document, values: dict[str, str]) -> None:
             elem = desc.find(f"{{{_XMP_NS['xmp']}}}{tag}")
             if elem is None:
                 elem = etree.SubElement(desc, f"{{{_XMP_NS['xmp']}}}{tag}")
-            elem.text = values[api_key]
+            elem.text = pdf_date_to_iso8601(values[api_key])
 
     new_rdf = etree.tostring(rdf, encoding="unicode")
     doc.set_xml_metadata(raw[: match.start()] + new_rdf + raw[match.end() :])
@@ -319,11 +320,27 @@ def apply_metadata(
             else:
                 _sync_xmp_metadata(doc, merged_standard)
 
+        # Scrub keeps full structural cleanup (garbage=4, clean=True) and lighter edit mode
+        # skips clean/page-content rewriting. Image streams are not re-deflated in either mode
+        # (deflate_images=False): a small metadata edit or scrub can grow PDFs with
+        # uncompressed images, an accepted trade-off for speed.
+        if mode == "scrub":
+            return save_document(
+                doc,
+                output_path=output_path,
+                signatures_invalidated=signatures_invalidated,
+                garbage=4,
+                deflate_images=False,
+                clean=True,
+            )
+
         return save_document(
             doc,
             output_path=output_path,
             signatures_invalidated=signatures_invalidated,
-            deflate_images=True,
+            garbage=1,
+            deflate_images=False,
+            clean=False,
         )
     finally:
         doc.close()

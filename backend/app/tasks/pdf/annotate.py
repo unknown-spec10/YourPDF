@@ -36,6 +36,7 @@ from app.tasks.pdf.annotate_spec import (
     WATERMARK_COLORS as WATERMARK_COLORS,
     WATERMARK_LAYERS as WATERMARK_LAYERS,
     WATERMARK_POSITIONS as WATERMARK_POSITIONS,
+    resolve_watermark_color as resolve_watermark_color,
     validate_page_number_options as validate_page_number_options,
     validate_watermark_text_options as validate_watermark_text_options,
 )
@@ -44,7 +45,6 @@ from app.tasks.pdf.pages_spec import _parse_watermark_pages
 from app.tasks.watermark_spec import (
     WATERMARK_FONTS as WATERMARK_FONTS,
     WATERMARK_MARGIN as WATERMARK_MARGIN,
-    parse_hex_color,
     resolve_watermark_coords,
     tile_centers,
     validate_watermark_font as validate_watermark_font,
@@ -62,20 +62,6 @@ MAX_OVERLAY_CACHE_ENTRIES = 64
 # Bound decoded signature image dimensions before RGBA conversion (matching
 # watermark_pdf_task) so large uploads cannot allocate huge full-size RGBA buffers.
 MAX_SIGN_IMAGE_SIDE = 2000
-
-
-def resolve_watermark_color(color: str) -> str:
-    """Resolve a preset watermark color name or #RGB/#RRGGBB hex string to #RRGGBB."""
-    cleaned = (color or "").strip()
-    preset = WATERMARK_COLORS.get(cleaned.lower())
-    if preset is not None:
-        return preset
-    parsed = parse_hex_color(cleaned)
-    if parsed is not None:
-        return parsed
-    raise InvalidRequest(
-        "Invalid color. Choose red, green, blue, gray, black, or a #RGB/#RRGGBB hex color."
-    )
 
 
 def _watermark_font_size(text, font_size, width, height, rotation, font_name="Helvetica"):

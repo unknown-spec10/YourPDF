@@ -1,31 +1,32 @@
-"""PDF to PowerPoint (.pptx) conversion using PyMuPDF and python-pptx."""
+"""PyMuPDF and python-pptx conversion engine. Imported only by the worker process and tests."""
 
 from __future__ import annotations
 
 import io
 import logging
-import os
 import re
-import uuid
+from pathlib import Path
 
+import pymupdf
+from PIL import Image
+from pptx import Presentation
+from pptx.dml.color import RGBColor
+from pptx.util import Pt
+
+from app import notices
+from app.config import settings
 from app.errors import DomainError, InvalidRequest
 from app.limits import (
+    MAX_EXTRACTED_BYTES,
+    MAX_EXTRACTED_IMAGES,
     validate_render_budget,
     validate_render_page_pixels,
     validate_source_pages,
 )
-from app.tasks.common import (
-    FileArtifact,
-    cleanup_paths,
-    ensure_tmp_dir,
-    output_filename as output_name,
-    resolve_path,
-)
-from app.tasks.pdf.encrypted import (
-    EncryptedPdf,
-    classify_pdf_error,
-    open_unlocked,
-    require_pypdf_unlocked,
+from app.tasks.pdf.encrypted import EncryptedPdf, classify_pdf_error, open_unlocked
+from app.tasks.pdf.image_limits import (
+    check_dimensions,
+    ensure_xref_within_dimension_limits,
 )
 
 logger = logging.getLogger(__name__)
@@ -59,92 +60,131 @@ def _add_page_as_image(page, slide, slide_width, slide_height, *, dpi: int = 150
     )
 
 
-def _extract_image_stream(doc, xref: int) -> io.BytesIO | None:
+def _validate_pdf_embedded_images(doc: pymupdf.Document) -> None:
+    """Reject any embedded image XObject (or its ``/SMask``) exceeding ``MAX_IMAGE_DIMENSION``."""
+    seen_xrefs: set[int] = set()
+    seen_smasks: set[int] = set()
+    for page in doc:
+        for img_info in page.get_images(full=True):
+            xref = int(img_info[0])
+            if xref > 0 and xref not in seen_xrefs:
+                ensure_xref_within_dimension_limits(doc, xref)
+                seen_xrefs.add(xref)
+            smask_hint = int(img_info[1] or 0) if len(img_info) > 1 else 0
+            if smask_hint > 0 and smask_hint not in seen_smasks:
+                ensure_xref_within_dimension_limits(doc, smask_hint, check_smask=False)
+                seen_smasks.add(smask_hint)
+
+
+def _extract_image_stream(
+    doc: pymupdf.Document,
+    xref: int,
+    *,
+    smask_hint: int = 0,
+) -> bytes | None:
+    ensure_xref_within_dimension_limits(doc, xref)
+    if smask_hint > 0:
+        ensure_xref_within_dimension_limits(doc, smask_hint, check_smask=False)
     try:
         extracted = doc.extract_image(xref)
+    except InvalidRequest:
+        raise
     except Exception:
         return None
     if not extracted or not extracted.get("image"):
         return None
+
+    width = int(extracted.get("width") or 0)
+    height = int(extracted.get("height") or 0)
+    check_dimensions(width, height)
+
+    smask = int(extracted.get("smask") or 0)
+    if smask > 0:
+        ensure_xref_within_dimension_limits(doc, smask, check_smask=False)
+
     raw = extracted["image"]
     ext = (extracted.get("ext") or "").lower()
     if ext in _PPTX_NATIVE_IMAGE_EXTS:
-        return io.BytesIO(raw)
+        return raw if isinstance(raw, bytes) else bytes(raw)
     try:
-        from PIL import Image
-
         with Image.open(io.BytesIO(raw)) as img:
+            check_dimensions(*img.size)
             converted = io.BytesIO()
             img.convert("RGB").save(converted, format="PNG")
-            converted.seek(0)
-            return converted
+            return converted.getvalue()
+    except InvalidRequest:
+        raise
     except Exception:
         return None
 
 
-def pdf_to_pptx_task(
-    file_path: str,
-    *,
-    original_filename: str | None = None,
-    mode: str = "editable",
-) -> FileArtifact:
-    """Convert a PDF document into a PowerPoint (.pptx) presentation.
+def convert(request: dict, output_path: Path) -> dict:
+    """Convert a PDF into a PPTX file at ``output_path`` inside the worker process.
 
-    ``mode="editable"`` recreates text blocks as editable PowerPoint text boxes and places
-    embedded images at their original coordinates (falling back to a slide image on pages
-    with no extractable text or images). ``mode="images"`` renders each PDF page as a
-    full-slide image.
+    Returns metadata for the parent (e.g. a truncation notice code when the cumulative image
+    budget was exhausted and remaining images were skipped).
     """
-    resolved_mode = (mode or "editable").strip().lower()
+    resolved_mode = str(request.get("mode") or "editable").strip().lower()
     if resolved_mode not in _VALID_MODES:
         raise InvalidRequest("Invalid conversion mode. Choose editable or images.")
 
-    resolved_path = resolve_path(file_path)
-    if not os.path.exists(resolved_path):
-        raise FileNotFoundError(f"Input file not found: {resolved_path}")
+    input_path = Path(str(request["input_path"]))
+    raw_max_source = request.get("max_source_pages")
+    max_source_pages = settings.max_source_pages if raw_max_source is None else int(raw_max_source)
+    raw_max_render = request.get("max_render_pages")
+    max_render_pages = settings.max_render_pages if raw_max_render is None else int(raw_max_render)
+    max_images = int(request.get("max_images", MAX_EXTRACTED_IMAGES) or MAX_EXTRACTED_IMAGES)
+    if max_images <= 0:
+        max_images = MAX_EXTRACTED_IMAGES
+    max_bytes = int(request.get("max_bytes", MAX_EXTRACTED_BYTES) or MAX_EXTRACTED_BYTES)
+    if max_bytes <= 0:
+        max_bytes = MAX_EXTRACTED_BYTES
 
-    tmp_dir = ensure_tmp_dir()
-    output_path = os.path.join(tmp_dir, f"converted_{uuid.uuid4()}.pptx")
-    keep_output = False
-    doc = None
-
+    doc: pymupdf.Document | None = None
     try:
-        reader = require_pypdf_unlocked(
-            resolved_path,
-            "This PDF is password-protected. Unlock it first, then convert it to PowerPoint.",
-        )
-        page_count = len(reader.pages)
-        validate_source_pages(page_count)
-        if page_count == 0:
-            raise InvalidRequest("This PDF has no pages to convert.")
-        if resolved_mode == "images":
-            validate_render_budget(page_count, unit="slides")
-
-        from pptx import Presentation
-        from pptx.dml.color import RGBColor
-        from pptx.util import Pt
-
         try:
-            doc = open_unlocked(resolved_path)
+            doc = open_unlocked(input_path)
         except EncryptedPdf as exc:
             raise InvalidRequest(
                 "This PDF is password-protected. Unlock it first, then convert it to PowerPoint.",
                 status_code=422,
                 code="ENCRYPTED_PDF",
             ) from exc
-        if len(doc) == 0:
-            raise InvalidRequest("This PDF has no pages to convert.")
 
+        page_count = len(doc)
+        validate_source_pages(page_count, limit=max_source_pages)
+        if page_count == 0:
+            raise InvalidRequest("This PDF has no pages to convert.")
+        if resolved_mode == "images":
+            validate_render_budget(page_count, unit="slides", limit=max_render_pages)
+
+        # Pre-check all embedded image XObjects and /SMask dictionaries before any decompression.
+        _validate_pdf_embedded_images(doc)
+
+        editable_pages: list[tuple[list, list[dict]]] = []
         if resolved_mode == "editable":
             # Pages with neither text nor images fall back to full-page rasterization
             # below — count them against the render budget up front so a long scanned
             # document cannot rasterize unbounded pages in editable mode.
-            fallback_pages = sum(
-                1
-                for page in doc
-                if not page.get_text("text").strip() and len(page.get_images()) == 0
-            )
-            validate_render_budget(fallback_pages, unit="slides")
+            text_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+            fallback_pages = 0
+            for page in doc:
+                page_images = page.get_images(full=True)
+                text_blocks = [
+                    block
+                    for block in page.get_text("dict", flags=text_flags).get("blocks", [])
+                    if block.get("type") == 0
+                ]
+                has_text = any(
+                    span.get("text", "").strip()
+                    for block in text_blocks
+                    for line in block.get("lines") or ()
+                    for span in line.get("spans") or ()
+                )
+                if not has_text and not page_images:
+                    fallback_pages += 1
+                editable_pages.append((page_images, text_blocks))
+            validate_render_budget(fallback_pages, unit="slides", limit=max_render_pages)
 
         prs = Presentation()
         first_rect = doc[0].rect
@@ -154,36 +194,66 @@ def pdf_to_pptx_task(
         prs.slide_height = Pt(slide_h_pt)
         blank_layout = prs.slide_layouts[6]
         fallback_rasters = 0
+        image_cache: dict[int, bytes | None] = {}
+        total_extracted_images = 0
+        total_extracted_bytes = 0
+        image_budget_exhausted = False
+        truncated_code: str | None = None
 
-        for page in doc:
+        for page_idx, page in enumerate(doc):
             slide = prs.slides.add_slide(blank_layout)
             if resolved_mode == "images":
                 _add_page_as_image(page, slide, prs.slide_width, prs.slide_height)
                 continue
 
+            page_images, text_blocks = editable_pages[page_idx]
             page_w = max(1.0, float(page.rect.width))
             page_h = max(1.0, float(page.rect.height))
             scale_x = slide_w_pt / page_w
             scale_y = slide_h_pt / page_h
             font_scale = min(scale_x, scale_y)
             placed_anything = False
+            skipped_for_image_budget = False
 
             # 1. Place embedded images at their page rects.
             seen_xrefs: set[int] = set()
             images_placed = 0
-            for img_info in page.get_images(full=True):
+            for img_info in page_images:
                 if images_placed >= _MAX_IMAGES_PER_SLIDE:
                     break
-                xref = img_info[0]
+                xref = int(img_info[0])
+                smask_hint = int(img_info[1] or 0) if len(img_info) > 1 else 0
                 if xref in seen_xrefs:
                     continue
                 seen_xrefs.add(xref)
                 rects = page.get_image_rects(xref)
                 if not rects:
                     continue
-                stream = _extract_image_stream(doc, xref)
-                if stream is None:
-                    continue
+                if xref in image_cache:
+                    img_bytes = image_cache[xref]
+                    if img_bytes is None:
+                        continue
+                else:
+                    if image_budget_exhausted or total_extracted_images >= max_images:
+                        image_budget_exhausted = True
+                        skipped_for_image_budget = True
+                        if truncated_code is None:
+                            truncated_code = notices.IMAGES_TRUNCATED
+                        break
+                    img_bytes = _extract_image_stream(doc, xref, smask_hint=smask_hint)
+                    if img_bytes is None:
+                        image_cache[xref] = None
+                        continue
+                    stream_size = len(img_bytes)
+                    if total_extracted_bytes + stream_size > max_bytes:
+                        image_budget_exhausted = True
+                        skipped_for_image_budget = True
+                        if truncated_code is None:
+                            truncated_code = notices.IMAGES_SIZE_TRUNCATED
+                        break
+                    image_cache[xref] = img_bytes
+                    total_extracted_images += 1
+                    total_extracted_bytes += stream_size
                 for rect in rects:
                     if images_placed >= _MAX_IMAGES_PER_SLIDE:
                         break
@@ -193,10 +263,9 @@ def pdf_to_pptx_task(
                         continue
                     left = max(0.0, float(rect.x0) * scale_x)
                     top = max(0.0, float(rect.y0) * scale_y)
-                    stream.seek(0)
                     try:
                         slide.shapes.add_picture(
-                            stream,
+                            io.BytesIO(img_bytes),
                             Pt(left),
                             Pt(top),
                             width=Pt(min(rw, slide_w_pt - left)),
@@ -208,10 +277,7 @@ def pdf_to_pptx_task(
                         continue
 
             # 2. Place editable text blocks.
-            text_dict = page.get_text("dict")
-            for block in text_dict.get("blocks", []):
-                if block.get("type") != 0:
-                    continue
+            for block in text_blocks:
                 lines = block.get("lines") or []
                 non_empty_lines = [
                     line
@@ -260,19 +326,13 @@ def pdf_to_pptx_task(
                 placed_anything = True
 
             # 3. Fallback for vector-only or scanned pages so slides are never blank.
-            if not placed_anything:
+            if not placed_anything and not skipped_for_image_budget:
                 fallback_rasters += 1
-                validate_render_budget(fallback_rasters, unit="slides")
+                validate_render_budget(fallback_rasters, unit="slides", limit=max_render_pages)
                 _add_page_as_image(page, slide, prs.slide_width, prs.slide_height)
 
-        prs.save(output_path)
-        download_name = output_name("converted", original_filename, extension=".pptx")
-        keep_output = True
-        return FileArtifact(
-            path=output_path,
-            download_name=download_name,
-            cleanup_paths=(output_path,),
-        )
+        prs.save(str(output_path))
+        return {"notice_code": truncated_code}
     except DomainError:
         raise
     except OSError:
@@ -287,6 +347,3 @@ def pdf_to_pptx_task(
     finally:
         if doc is not None:
             doc.close()
-        cleanup_paths(resolved_path)
-        if not keep_output:
-            cleanup_paths(output_path)

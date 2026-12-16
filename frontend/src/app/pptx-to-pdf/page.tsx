@@ -15,7 +15,7 @@ export default function PptxToPdfPage() {
       title="PPT to PDF"
       subtitle="Convert PowerPoint presentations (.pptx) into high-quality PDF files."
       dropzoneText="Drop your PowerPoint presentation (.pptx) here"
-      dropzoneHint="Single .pptx file converts to a print-ready PDF."
+      dropzoneHint="Drop one or more .pptx files to convert them into print-ready PDFs."
       busyMessage="Converting slides to PDF..."
       doneBody="Your presentation PDF is ready. Click the button below to download."
       settingsNote="No options to tune. Convert the deck as-is into a high-quality PDF."

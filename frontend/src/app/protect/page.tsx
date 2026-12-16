@@ -5,6 +5,7 @@ import { CheckCircle2, ChevronDown, Eye, EyeOff, Key, Lock, ShieldCheck } from '
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import DisclosureSection from '@/components/tool/DisclosureSection'
 import FormField from '@/components/tool/FormField'
+import PasswordInput from '@/components/tool/PasswordInput'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -109,14 +110,11 @@ export default function ProtectPage() {
   const [file, setFile] = useState<File | null>(null)
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
+  const [visibilityResetKey, setVisibilityResetKey] = useState(0)
 
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [ownerPassword, setOwnerPassword] = useState('')
   const [confirmOwnerPassword, setConfirmOwnerPassword] = useState('')
-  const [showOwnerPassword, setShowOwnerPassword] = useState(false)
-  const [showConfirmOwnerPassword, setShowConfirmOwnerPassword] = useState(false)
   const [permissions, setPermissions] = useState<PermissionState>({ ...DEFAULT_PERMISSIONS })
 
   const [showPreviewPassword, setShowPreviewPassword] = useState(false)
@@ -168,19 +166,21 @@ export default function ProtectPage() {
     })
   }
 
+  const handleFileAccepted = (nextFile: File) => {
+    setFile(nextFile)
+    setVisibilityResetKey((k) => k + 1)
+  }
+
   const handleReset = () => {
     setFile(null)
     setPassword('')
     setConfirmPassword('')
-    setShowPassword(false)
-    setShowConfirmPassword(false)
     setShowAdvanced(false)
     setOwnerPassword('')
     setConfirmOwnerPassword('')
-    setShowOwnerPassword(false)
-    setShowConfirmOwnerPassword(false)
     setPermissions({ ...DEFAULT_PERMISSIONS })
     setShowPreviewPassword(false)
+    setVisibilityResetKey((k) => k + 1)
     job.reset()
   }
 
@@ -227,7 +227,7 @@ export default function ProtectPage() {
         title="Protect PDF"
         subtitle="Add a strong password to encrypt and secure your PDF document."
         file={file}
-        onFileAccepted={setFile}
+        onFileAccepted={handleFileAccepted}
         supportsBatch
         batch={{
           endpoint: '/api/v1/protect',
@@ -272,28 +272,16 @@ export default function ProtectPage() {
               labelClassName="flex items-center gap-2 text-[13px] font-semibold"
             >
               {(fieldProps) => (
-                <div className="relative">
-                  <input
-                    {...fieldProps}
-                    type={showPassword ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter a secure password to encrypt this file"
-                    className="w-full h-11 pl-3.5 pr-10 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute inset-y-0 right-0 px-3 flex items-center text-muted hover:text-foreground cursor-pointer transition-colors"
-                    aria-label={showPassword ? 'Hide open password' : 'Show open password'}
-                  >
-                    {showPassword ? (
-                      <EyeOff className="h-4 w-4" aria-hidden="true" />
-                    ) : (
-                      <Eye className="h-4 w-4" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
+                <PasswordInput
+                  key={`open-${visibilityResetKey}`}
+                  {...fieldProps}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter a secure password to encrypt this file"
+                  size="md"
+                  showLabel="Show open password"
+                  hideLabel="Hide open password"
+                />
               )}
             </FormField>
 
@@ -313,36 +301,16 @@ export default function ProtectPage() {
               }
             >
               {(fieldProps) => (
-                <div className="relative">
-                  <input
-                    {...fieldProps}
-                    type={showConfirmPassword ? 'text' : 'password'}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter your open password"
-                    className={`w-full h-11 pl-3.5 pr-10 rounded-lg border bg-surface text-foreground placeholder:text-muted focus:outline-none transition-colors text-sm ${
-                      openPasswordMismatch
-                        ? 'border-danger focus:border-danger'
-                        : 'border-input-border focus:border-accent'
-                    }`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                    className="absolute inset-y-0 right-0 px-3 flex items-center text-muted hover:text-foreground cursor-pointer transition-colors"
-                    aria-label={
-                      showConfirmPassword
-                        ? 'Hide confirm open password'
-                        : 'Show confirm open password'
-                    }
-                  >
-                    {showConfirmPassword ? (
-                      <EyeOff className="h-4 w-4" aria-hidden="true" />
-                    ) : (
-                      <Eye className="h-4 w-4" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
+                <PasswordInput
+                  key={`confirm-open-${visibilityResetKey}`}
+                  {...fieldProps}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter your open password"
+                  size="md"
+                  showLabel="Show confirm open password"
+                  hideLabel="Hide confirm open password"
+                />
               )}
             </FormField>
 
@@ -388,36 +356,16 @@ export default function ProtectPage() {
                   }
                 >
                   {(fieldProps) => (
-                    <div className="relative">
-                      <input
-                        {...fieldProps}
-                        type={showOwnerPassword ? 'text' : 'password'}
-                        value={ownerPassword}
-                        onChange={(e) => setOwnerPassword(e.target.value)}
-                        placeholder="Set permissions password"
-                        className={`w-full h-10 pl-3 pr-9 rounded-lg border bg-surface text-foreground placeholder:text-muted focus:outline-none transition-colors text-sm ${
-                          missingOwnerPasswordForRestrictions || sameOpenAndOwnerPassword
-                            ? 'border-danger focus:border-danger'
-                            : 'border-input-border focus:border-accent'
-                        }`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowOwnerPassword(!showOwnerPassword)}
-                        className="absolute inset-y-0 right-0 px-2.5 flex items-center text-muted hover:text-foreground cursor-pointer transition-colors"
-                        aria-label={
-                          showOwnerPassword
-                            ? 'Hide permissions password'
-                            : 'Show permissions password'
-                        }
-                      >
-                        {showOwnerPassword ? (
-                          <EyeOff className="h-4 w-4" aria-hidden="true" />
-                        ) : (
-                          <Eye className="h-4 w-4" aria-hidden="true" />
-                        )}
-                      </button>
-                    </div>
+                    <PasswordInput
+                      key={`owner-${visibilityResetKey}`}
+                      {...fieldProps}
+                      value={ownerPassword}
+                      onChange={(e) => setOwnerPassword(e.target.value)}
+                      placeholder="Set permissions password"
+                      size="sm"
+                      showLabel="Show permissions password"
+                      hideLabel="Hide permissions password"
+                    />
                   )}
                 </FormField>
 
@@ -429,36 +377,16 @@ export default function ProtectPage() {
                   }
                 >
                   {(fieldProps) => (
-                    <div className="relative">
-                      <input
-                        {...fieldProps}
-                        type={showConfirmOwnerPassword ? 'text' : 'password'}
-                        value={confirmOwnerPassword}
-                        onChange={(e) => setConfirmOwnerPassword(e.target.value)}
-                        placeholder="Re-enter permissions password"
-                        className={`w-full h-10 pl-3 pr-9 rounded-lg border bg-surface text-foreground placeholder:text-muted focus:outline-none transition-colors text-sm ${
-                          ownerPasswordMismatch
-                            ? 'border-danger focus:border-danger'
-                            : 'border-input-border focus:border-accent'
-                        }`}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowConfirmOwnerPassword(!showConfirmOwnerPassword)}
-                        className="absolute inset-y-0 right-0 px-2.5 flex items-center text-muted hover:text-foreground cursor-pointer transition-colors"
-                        aria-label={
-                          showConfirmOwnerPassword
-                            ? 'Hide confirm permissions password'
-                            : 'Show confirm permissions password'
-                        }
-                      >
-                        {showConfirmOwnerPassword ? (
-                          <EyeOff className="h-4 w-4" aria-hidden="true" />
-                        ) : (
-                          <Eye className="h-4 w-4" aria-hidden="true" />
-                        )}
-                      </button>
-                    </div>
+                    <PasswordInput
+                      key={`confirm-owner-${visibilityResetKey}`}
+                      {...fieldProps}
+                      value={confirmOwnerPassword}
+                      onChange={(e) => setConfirmOwnerPassword(e.target.value)}
+                      placeholder="Re-enter permissions password"
+                      size="sm"
+                      showLabel="Show confirm permissions password"
+                      hideLabel="Hide confirm permissions password"
+                    />
                   )}
                 </FormField>
               </div>

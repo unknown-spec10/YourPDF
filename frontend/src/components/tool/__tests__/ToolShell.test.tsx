@@ -487,6 +487,25 @@ describe('ToolShell result screen', () => {
     expect(stashedFile.type).toBe('image/png')
   })
 
+  it('infers .xlsx extension from spreadsheet MIME type when fileName has no extension', () => {
+    renderShell({
+      file: new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' }),
+      job: {
+        ...baseJob,
+        isDone: true,
+        downloadUrl: 'blob:xlsx-result',
+        fileName: null,
+        resultBlob: new Blob(['xlsx-bytes'], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        }),
+      },
+    })
+
+    expect(screen.getByText('.xlsx')).toBeInTheDocument()
+    const downloadLink = screen.getByRole('link', { name: /Download/i })
+    expect(downloadLink).toHaveAttribute('download', 'yourpdf-result.xlsx')
+  })
+
   it('does not trigger Escape-to-clear when typing in filename input or More tools search', () => {
     const onReset = vi.fn()
     renderShell({
@@ -1843,6 +1862,74 @@ describe('ToolShell encrypted PDF unlock handoff', () => {
 
     expect(await screen.findByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
     expect(mocks.push).not.toHaveBeenCalled()
+  })
+
+  it('clears repairError when Try again (retry) is clicked after a failed Repair PDF handoff', async () => {
+    mocks.stashFile.mockRejectedValueOnce(new Error('QuotaExceededError'))
+    const onRetry = vi.fn()
+    const damagedFile = new File(['%PDF-1.4\nbroken'], 'broken.pdf', { type: 'application/pdf' })
+    renderShell({
+      file: damagedFile,
+      onRetry,
+      job: {
+        ...baseJob,
+        isError: true,
+        submitError: 'This file could not be read as a PDF. It may be corrupt or truncated.',
+        errorCode: 'CORRUPT_PDF',
+      },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+    expect(await screen.findByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Try again/i }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(/Could not send this file to Repair PDF/i)).toBeNull()
+  })
+
+  it('hands off failed CORRUPT_PDF batch rows to /repair?returnTo=<route>', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const file = (init?.body as FormData).get('file') as File
+        if (file.name === 'damaged.pdf') {
+          return {
+            ok: false,
+            status: 422,
+            headers: { get: () => 'application/json' },
+            json: async () => ({
+              detail: 'This file could not be read as a PDF. It may be corrupt or truncated.',
+              code: 'CORRUPT_PDF',
+            }),
+            blob: async () => new Blob(),
+          }
+        }
+        return pdfResponse(`compressed_${file.name}`)
+      }),
+    )
+
+    try {
+      const okFile = new File(['%PDF-1.4'], 'clean.pdf', { type: 'application/pdf' })
+      const damagedFile = new File(['%PDF-1.4\nbroken'], 'damaged.pdf', { type: 'application/pdf' })
+      renderShell()
+
+      dropFiles([okFile, damagedFile])
+      expect(await screen.findByText('damaged.pdf')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+      expect(await screen.findByRole('button', { name: /Repair PDF/i })).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+      expect(
+        screen.getByText(/1 finished file has not been downloaded yet\. Leave this queue to repair\?/i),
+      ).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Open Repair PDF' }))
+
+      await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/repair', damagedFile))
+      expect(mocks.push).toHaveBeenCalledWith('/repair?returnTo=%2Fcompress')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('completes normal files and exposes an Unlock PDF handoff on failed encrypted batch rows', async () => {

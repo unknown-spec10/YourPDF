@@ -666,6 +666,19 @@ def test_cache_middleware_policies():
         == "public, max-age=31536000, immutable"
     )
     assert (
+        _drive_middleware(Cache, "/fonts/greatvibes.ttf").headers["cache-control"]
+        == "public, max-age=2592000"
+    )
+    assert (
+        _drive_middleware(Cache, "/fonts/inter.woff").headers["cache-control"]
+        == "public, max-age=2592000"
+    )
+    assert (
+        _drive_middleware(Cache, "/fonts/inter.woff2").headers["cache-control"]
+        == "public, max-age=2592000"
+    )
+    assert _drive_middleware(Cache, "/fonts/OFL-caveat.txt").headers["cache-control"] == "no-cache"
+    assert (
         _drive_middleware(Cache, "/brand/logo.png").headers["cache-control"]
         == "public, max-age=3600"
     )

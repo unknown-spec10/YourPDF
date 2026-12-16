@@ -329,12 +329,16 @@ def apply_metadata(
             else:
                 _sync_xmp_metadata(doc, merged_standard)
 
+        # Scrub keeps full structural cleanup (garbage=4, clean=True) and lighter edit mode
+        # skips clean/page-content rewriting. Image streams are not re-deflated in either mode
+        # (deflate_images=False): a small metadata edit or scrub can grow PDFs with
+        # uncompressed images, an accepted trade-off for speed.
         save_kwargs = (
             {
-                "garbage": 3,
+                "garbage": 4,
                 "deflate": True,
                 "deflate_images": False,
-                "clean": False,
+                "clean": True,
             }
             if mode == "scrub"
             else {

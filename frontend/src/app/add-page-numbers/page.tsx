@@ -477,6 +477,22 @@ export default function AddPageNumbersPage() {
     </div>
   )
 
+  const marginDirty = marginError ? marginInput !== '36' : parsedMargin !== 36
+  const hasUnsavedChanges =
+    Boolean(file) &&
+    !job.isDone &&
+    (pageMode !== 'single' ||
+      position !== 'bottom-center' ||
+      skipFirst !== 0 ||
+      pagesTrimmed.toLowerCase() !== 'all' ||
+      startNumber !== 1 ||
+      formatPreset !== 'Page {n} of {total}' ||
+      customTemplate !== 'Page {n} of {total}' ||
+      marginDirty ||
+      fontName !== 'Helvetica' ||
+      fontSize !== 10 ||
+      color !== 'gray')
+
   return (
     <>
       <ToolShell
@@ -506,6 +522,7 @@ export default function AddPageNumbersPage() {
         }}
         onReset={handleReset}
         onRetry={job.reset}
+        hasUnsavedChanges={hasUnsavedChanges}
         fileMeta={fileMetaParts.join(' · ')}
         job={job}
         validationError={formError}

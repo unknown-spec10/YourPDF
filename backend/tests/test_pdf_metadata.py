@@ -493,10 +493,10 @@ def test_apply_metadata_scrub_uses_scrub_save_flags_and_purges_raw_bytes(tmp_pat
     assert isinstance(scrubbed_nested, bytes)
 
     expected_scrub_kwargs = {
-        "garbage": 3,
+        "garbage": 4,
         "deflate": True,
         "deflate_images": False,
-        "clean": False,
+        "clean": True,
     }
     assert recorded_kwargs == [expected_scrub_kwargs, expected_scrub_kwargs]
 
@@ -520,3 +520,41 @@ def test_apply_metadata_scrub_uses_scrub_save_flags_and_purges_raw_bytes(tmp_pat
     nested_haystack = _all_pdf_bytes_including_streams(scrubbed_nested)
     for forbidden in (b"/JavaScript", b"app.alert"):
         assert forbidden not in nested_haystack, f"Found residual JS {forbidden!r} after scrub"
+
+
+def test_metadata_engine_and_routes_return_422_corrupt_pdf_on_damaged_file(tmp_path, client):
+    from app.tasks.pdf.metadata.engine import apply_metadata, inspect_metadata
+
+    corrupt_bytes = b"%PDF-1.4\ntruncated-or-corrupt-body"
+    corrupt_path = tmp_path / "damaged.pdf"
+    corrupt_path.write_bytes(corrupt_bytes)
+
+    with pytest.raises(InvalidRequest) as inspect_exc:
+        inspect_metadata(str(corrupt_path))
+    assert inspect_exc.value.http_status == 422
+    assert inspect_exc.value.code == "CORRUPT_PDF"
+
+    with pytest.raises(InvalidRequest) as apply_exc:
+        apply_metadata(
+            str(corrupt_path),
+            mode="scrub",
+            standard_fields={},
+            custom_fields={},
+        )
+    assert apply_exc.value.http_status == 422
+    assert apply_exc.value.code == "CORRUPT_PDF"
+
+    inspect_res = client.post(
+        "/api/v1/metadata/inspect",
+        files={"file": ("damaged.pdf", corrupt_bytes, "application/pdf")},
+    )
+    assert inspect_res.status_code == 422, inspect_res.text
+    assert inspect_res.json()["code"] == "CORRUPT_PDF"
+
+    apply_res = client.post(
+        "/api/v1/metadata/apply",
+        files={"file": ("damaged.pdf", corrupt_bytes, "application/pdf")},
+        data={"mode": "scrub"},
+    )
+    assert apply_res.status_code == 422, apply_res.text
+    assert apply_res.json()["code"] == "CORRUPT_PDF"

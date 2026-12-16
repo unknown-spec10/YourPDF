@@ -14,7 +14,7 @@ def _write_zip(output_dir: Path, image_files: list[tuple[str, Path]]) -> None:
         archive.write(output_dir / "output.md", arcname="output.md")
         for arcname, path in image_files:
             if path.is_file():
-                archive.write(path, arcname=arcname)
+                archive.write(path, arcname=arcname, compress_type=zipfile.ZIP_STORED)
 
 
 def _handler(request: dict, output_dir: Path) -> dict:

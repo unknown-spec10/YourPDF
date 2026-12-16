@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  Eye,
   FileArchive,
   FileText,
   Loader2,
@@ -70,8 +71,10 @@ export function BatchItemRow({
   route = '',
   busyChainTarget = null,
   isUnlocking = false,
+  isOcrBusy = false,
   retryDisabled = false,
   unlockDisabled = false,
+  ocrDisabled = false,
   undownloadedDoneCount = 0,
   isDownloaded = false,
   onDownload,
@@ -79,15 +82,19 @@ export function BatchItemRow({
   onRemove,
   onChain,
   onUnlock,
+  onOcr,
 }: {
   item: BatchItem
   route?: string
   busyChainTarget?: string | null
   isUnlocking?: boolean
+  isOcrBusy?: boolean
   /** Single-item retry is disabled while a batch run is already in flight. */
   retryDisabled?: boolean
   /** Unlocking navigates away and discards the queue; disabled while the batch is running. */
   unlockDisabled?: boolean
+  /** Running OCR navigates away and discards the queue; disabled while the batch is running. */
+  ocrDisabled?: boolean
   /** Finished items not yet downloaded; warns before leaving the queue. */
   undownloadedDoneCount?: number
   /** Whether this specific row's result has already been downloaded. */
@@ -97,9 +104,11 @@ export function BatchItemRow({
   onRemove: (id: string) => void
   onChain?: (item: BatchItem, href: string) => void
   onUnlock?: (item: BatchItem) => void
+  onOcr?: (item: BatchItem) => void
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [confirmUnlock, setConfirmUnlock] = useState(false)
+  const [confirmOcr, setConfirmOcr] = useState(false)
   const [pendingChainTool, setPendingChainTool] = useState<{ href: string; name: string } | null>(
     null,
   )
@@ -175,6 +184,11 @@ export function BatchItemRow({
     item.errorCode === 'ENCRYPTED_PDF' &&
     normalizeToolRoute(route) !== '/unlock' &&
     Boolean(onUnlock)
+  const canOcr =
+    item.status === 'done' &&
+    item.noticeCode === 'SCANNED_NO_TABLES' &&
+    normalizeToolRoute(route) !== '/ocr' &&
+    Boolean(onOcr)
 
   return (
     <li
@@ -408,10 +422,74 @@ export function BatchItemRow({
             </div>
           ) : null}
         </>
-      ) : item.notice ? (
-        <p className="mt-1.5 rounded-lg border border-warning/30 bg-warning-subtle px-2 py-1.5 text-[11px] leading-relaxed text-warning">
-          {item.notice}
-        </p>
+      ) : item.notice || canOcr ? (
+        <>
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-2 py-1.5 text-[11px] leading-relaxed text-warning">
+            {item.notice ? (
+              <p className="min-w-0 flex-1">{item.notice}</p>
+            ) : (
+              <span className="min-w-0 flex-1">
+                This PDF looks like a scanned image without selectable text.
+              </span>
+            )}
+            {canOcr && onOcr ? (
+              <button
+                type="button"
+                disabled={isOcrBusy || ocrDisabled}
+                title={
+                  ocrDisabled && !isOcrBusy
+                    ? 'Wait for the current batch to finish before running OCR'
+                    : undefined
+                }
+                onClick={() => {
+                  if (undownloadedDoneCount > 0) {
+                    setConfirmOcr(true)
+                  } else {
+                    setConfirmOcr(false)
+                    onOcr(item)
+                  }
+                }}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+              >
+                <Eye className="h-3 w-3" aria-hidden="true" />
+                <span>{isOcrBusy ? 'Opening...' : 'Run OCR PDF'}</span>
+              </button>
+            ) : null}
+          </div>
+          {canOcr &&
+          onOcr &&
+          confirmOcr &&
+          undownloadedDoneCount > 0 &&
+          !ocrDisabled ? (
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-2.5 py-2 text-[11px] text-foreground">
+              <p className="min-w-0 flex-1 text-muted">
+                {undownloadedDoneCount} finished{' '}
+                {undownloadedDoneCount === 1 ? 'file has' : 'files have'} not been downloaded yet.
+                Leave this queue to run OCR?
+              </p>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isOcrBusy}
+                  onClick={() => {
+                    setConfirmOcr(false)
+                    onOcr(item)
+                  }}
+                  className="inline-flex h-6 items-center rounded-md border border-border bg-surface-2 px-2.5 text-[11px] font-semibold text-foreground transition-colors hover:border-accent/50 hover:bg-background disabled:opacity-50 cursor-pointer"
+                >
+                  Open OCR PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmOcr(false)}
+                  className="inline-flex h-6 items-center rounded-md border border-border px-2.5 text-[11px] font-semibold text-muted transition-colors hover:bg-surface-2 hover:text-foreground cursor-pointer"
+                >
+                  Stay
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </>
       ) : null}
     </li>
   )

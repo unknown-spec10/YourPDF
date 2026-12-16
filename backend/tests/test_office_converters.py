@@ -285,14 +285,226 @@ def test_pdf_to_xlsx_scanned_pdf_returns_actionable_notice(client):
     response = client.post(
         "/api/v1/pdf-to-xlsx",
         files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+        data={"ocr_mode": "off"},
     )
     assert response.status_code == 200
     assert response.headers["x-tables-found"] == "0"
+    assert response.headers["x-ocr-applied"] == "0"
     assert response.headers[notices.CODE_HEADER.lower()] == notices.SCANNED_NO_TABLES
     assert "OCR PDF" in response.headers[notices.NOTICE_HEADER.lower()]
 
     wb = openpyxl.load_workbook(io.BytesIO(response.content))
     assert len(wb.sheetnames) == 1
+
+
+def _make_borderless_aligned_table_pdf() -> bytes:
+    """Create a PDF with aligned text columns and no ruled lines (exercises text table fallback)."""
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    c.setFont("Helvetica", 12)
+    rows = [
+        ("Description", "Qty", "Amount"),
+        ("Freight", "4", "$1,680.00"),
+        ("Customs", "1", "$185.00"),
+        ("Storage", "12", "$342.00"),
+    ]
+    y = 700
+    for col1, col2, col3 in rows:
+        c.drawString(72, y, col1)
+        c.drawString(260, y, col2)
+        c.drawString(360, y, col3)
+        y -= 24
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def test_pdf_to_xlsx_digital_pdf_skips_ocr_in_auto_mode(client, monkeypatch):
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def _fail_if_called(*args, **kwargs):
+        raise AssertionError("OCR should not run on a digital PDF in auto mode")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_called)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", _make_pdf_with_tables(1), PDF_CT)},
+    )
+    assert response.status_code == 200
+    assert response.headers["x-ocr-applied"] == "0"
+    assert int(response.headers["x-tables-found"]) >= 1
+    assert notices.CODE_HEADER.lower() not in response.headers
+
+
+def test_pdf_to_xlsx_auto_ocr_runs_cleanup_and_text_table_fallback(client, monkeypatch):
+    from app.tasks.pdf import ocr as ocr_tasks
+    from app.tasks.pdf.enhance_scan import task as enhance_task_mod
+    from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
+
+    seen: dict[str, object] = {}
+    ocr_output_bytes = _make_borderless_aligned_table_pdf()
+
+    def _fake_enhance(file_path, *, options, keep_input=False):
+        seen["enhance_called"] = True
+        seen["enhance_keep_input"] = keep_input
+        return EnhanceScanResult(
+            data=Path(file_path).read_bytes(),
+            mode="ocr_clean",
+            pages_processed=1,
+            pages_skipped_digital=0,
+            max_deskew_deg=1.25,
+            signatures_invalidated=False,
+        )
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["ocr_language"] = language
+        seen["ocr_lossless"] = lossless
+        seen["ocr_mode"] = ocr_mode
+        Path(output_path).write_bytes(ocr_output_bytes)
+
+    monkeypatch.setattr(enhance_task_mod, "enhance_scan_task", _fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("invoice_scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+    )
+    assert response.status_code == 200, response.text
+    assert seen["enhance_called"] is True
+    assert seen["enhance_keep_input"] is True
+    assert seen["ocr_mode"] == "skip"
+    assert seen["ocr_language"] == "eng"
+    assert seen["ocr_lossless"] is True
+
+    assert response.headers["x-ocr-applied"] == "1"
+    assert int(response.headers["x-tables-found"]) >= 1
+    assert response.headers["x-enhance-mode"] == "ocr_clean"
+    assert response.headers["x-pages-processed"] == "1"
+    assert response.headers["x-pages-skipped-digital"] == "0"
+    assert response.headers["x-max-deskew-deg"] == "1.25"
+    assert response.headers[notices.CODE_HEADER.lower()] == notices.OCR_APPLIED
+
+    wb = openpyxl.load_workbook(io.BytesIO(response.content))
+    assert wb.sheetnames == ["Page 1"]
+    rows = [
+        [cell for cell in row if cell is not None]
+        for row in wb["Page 1"].iter_rows(values_only=True)
+    ]
+    assert any(len(row) >= 3 and "Freight" in row[0] for row in rows)
+
+
+def test_pdf_to_xlsx_always_ocr_forces_mode_and_language_without_preprocess(client, monkeypatch):
+    from app.tasks.pdf import ocr as ocr_tasks, spreadsheet as spreadsheet_tasks
+
+    seen: dict[str, object] = {}
+
+    def _fail_layout(*args, **kwargs):
+        raise AssertionError("_pdf_text_layout should be skipped when ocr_mode=always")
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["language"] = language
+        seen["lossless"] = lossless
+        seen["ocr_mode"] = ocr_mode
+        Path(output_path).write_bytes(_make_pdf_with_tables(1))
+
+    monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout", _fail_layout)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("garbled.pdf", _make_pdf_with_tables(1), PDF_CT)},
+        data={"ocr_mode": "always", "language": "eng+deu", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert seen == {"language": "eng+deu", "lossless": False, "ocr_mode": "force"}
+    assert response.headers["x-ocr-applied"] == "1"
+    assert "x-enhance-mode" not in response.headers
+    assert response.headers[notices.CODE_HEADER.lower()] == notices.OCR_APPLIED
+
+
+def test_pdf_to_xlsx_cleanup_failure_is_best_effort(client, monkeypatch):
+    from app.tasks.pdf import ocr as ocr_tasks
+    from app.tasks.pdf.enhance_scan import task as enhance_task_mod
+
+    def _fail_enhance(*args, **kwargs):
+        raise RuntimeError("cleanup worker crashed")
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        assert lossless is False
+        Path(output_path).write_bytes(_make_pdf_with_tables(1))
+
+    monkeypatch.setattr(enhance_task_mod, "enhance_scan_task", _fail_enhance)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["x-ocr-applied"] == "1"
+    assert "x-enhance-mode" not in response.headers
+    assert response.headers[notices.CODE_HEADER.lower()] == notices.CLEANUP_SKIPPED
+
+
+def test_pdf_to_xlsx_missing_ocr_tool_and_timeout_return_500(client, monkeypatch):
+    import subprocess
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def _raise_missing(*args, **kwargs):
+        raise FileNotFoundError(2, "ocrmypdf not found")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _raise_missing)
+    resp_missing = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+        data={"preprocess": "false"},
+    )
+    assert resp_missing.status_code == 500
+    assert "OCR tool could not be started" in resp_missing.json()["detail"]
+
+    def _raise_timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="ocrmypdf", timeout=60)
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _raise_timeout)
+    resp_timeout = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+        data={"preprocess": "false"},
+    )
+    assert resp_timeout.status_code == 500
+    assert "timed out" in resp_timeout.json()["detail"]
+
+
+def test_pdf_to_xlsx_validates_ocr_mode_and_language(client):
+    resp_ocr_mode = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", _make_pdf_with_tables(1), PDF_CT)},
+        data={"ocr_mode": "bogus"},
+    )
+    assert resp_ocr_mode.status_code == 400
+    assert "Invalid OCR mode" in resp_ocr_mode.json()["detail"]
+
+    resp_lang = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", _make_pdf_with_tables(1), PDF_CT)},
+        data={"language": "zzz_not_installed"},
+    )
+    assert resp_lang.status_code == 400
+
+    # Invalid language must be ignored when ocr_mode=off.
+    resp_off = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", _make_pdf_with_tables(1), PDF_CT)},
+        data={"ocr_mode": "off", "language": "zzz_not_installed"},
+    )
+    assert resp_off.status_code == 200
+    assert response_header_zero(resp_off, "x-ocr-applied")
+
+
+def response_header_zero(response, name: str) -> bool:
+    return response.headers.get(name) == "0"
 
 
 def test_pdf_to_xlsx_rejects_invalid_mode_and_encrypted_pdf(client):

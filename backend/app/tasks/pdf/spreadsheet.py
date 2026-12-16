@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import subprocess
 import uuid
 
 from app import notices
@@ -17,24 +18,34 @@ from app.limits import (
 )
 from app.tasks.artifacts import ArtifactResultBase
 from app.tasks.common import (
+    SUBPROCESS_TIMEOUT,
     FileArtifact,
     cleanup_paths,
     ensure_tmp_dir,
     output_filename as output_name,
     resolve_path,
+    write_bytes,
 )
+from app.tasks.pdf import ocr as ocr_tasks
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
+from app.tasks.pdf.ocr import validate_ocr_language
+from app.tasks.pdf.text import _pdf_text_layout
 
 logger = logging.getLogger(__name__)
 
 _XML_ILLEGAL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _VALID_SHEET_MODES = frozenset({"per_page", "single_sheet"})
+_VALID_OCR_MODES = frozenset({"auto", "always", "off"})
+_TEXT_TABLE_SETTINGS = {
+    "vertical_strategy": "text",
+    "horizontal_strategy": "text",
+}
 _MAX_COL_WIDTH = 50
 _MIN_COL_WIDTH = 8
 
 
 class PdfToXlsxResult(ArtifactResultBase):
-    """Result wrapper for PDF-to-Excel conversion carrying table count and advisory notice code."""
+    """Result wrapper for PDF-to-Excel conversion carrying table count, OCR, and notice metadata."""
 
     def __init__(
         self,
@@ -43,10 +54,26 @@ class PdfToXlsxResult(ArtifactResultBase):
         *,
         tables_found: int = 0,
         notice_code: str | None = None,
+        ocr_applied: bool = False,
+        cleanup_applied: bool = False,
+        enhance_mode: str | None = None,
+        pages_processed: int = 0,
+        pages_skipped_digital: int = 0,
+        max_deskew_deg: float = 0.0,
+        signatures_invalidated: bool = False,
+        cleanup_skipped: bool = False,
     ) -> None:
         super().__init__(data=data, download_name=download_name)
         self.tables_found = tables_found
         self.notice_code = notice_code
+        self.ocr_applied = ocr_applied
+        self.cleanup_applied = cleanup_applied
+        self.enhance_mode = enhance_mode
+        self.pages_processed = pages_processed
+        self.pages_skipped_digital = pages_skipped_digital
+        self.max_deskew_deg = max_deskew_deg
+        self.signatures_invalidated = signatures_invalidated
+        self.cleanup_skipped = cleanup_skipped
 
 
 def _clean_cell(value: object) -> str:
@@ -108,16 +135,28 @@ def pdf_to_xlsx_task(
     *,
     original_filename: str | None = None,
     sheet_mode: str = "per_page",
+    preprocess: bool = True,
+    language: str = "eng",
+    ocr_mode: str = "auto",
 ) -> PdfToXlsxResult:
     """Extract tables from a PDF into an Excel (.xlsx) workbook.
 
     Streams pages one by one with ``pdfplumber`` and flushes each page's cache immediately to
-    keep memory bounded. Returns ``NO_TABLES_FOUND`` when text exists without structured tables,
-    and ``SCANNED_NO_TABLES`` when the PDF has no selectable text or tables.
+    keep memory bounded. In ``auto`` OCR mode, scanned and mixed PDFs are cleaned (best-effort)
+    and OCR'd automatically before table extraction, with a text-alignment table fallback for
+    OCR'd pages without ruled lines. Returns ``NO_TABLES_FOUND`` when text exists without
+    structured tables, ``SCANNED_NO_TABLES`` when the PDF has no selectable text or tables,
+    and ``OCR_APPLIED`` when inline OCR extracted tables.
     """
     resolved_mode = (sheet_mode or "per_page").strip().lower()
     if resolved_mode not in _VALID_SHEET_MODES:
         raise InvalidRequest("Invalid sheet mode. Choose per_page or single_sheet.")
+
+    resolved_ocr_mode = (ocr_mode or "").strip().lower() or "auto"
+    if resolved_ocr_mode not in _VALID_OCR_MODES:
+        raise InvalidRequest("Invalid OCR mode. Choose auto, always, or off.")
+    if resolved_ocr_mode != "off":
+        language = validate_ocr_language(language)
 
     resolved_path = resolve_path(file_path)
     if not os.path.exists(resolved_path):
@@ -126,6 +165,17 @@ def pdf_to_xlsx_task(
     tmp_dir = ensure_tmp_dir()
     output_path = os.path.join(tmp_dir, f"converted_{uuid.uuid4()}.xlsx")
     keep_output = False
+    ocr_path: str | None = None
+    enhanced_path: str | None = None
+    enhanced_artifact = None
+    ocr_applied = False
+    cleanup_applied = False
+    enhance_mode: str | None = None
+    pages_processed = 0
+    pages_skipped_digital = 0
+    max_deskew_deg = 0.0
+    signatures_invalidated = False
+    cleanup_skipped = False
 
     try:
         reader = require_pypdf_unlocked(
@@ -136,6 +186,73 @@ def pdf_to_xlsx_task(
         validate_source_pages(page_count)
         if page_count == 0:
             raise InvalidRequest("This PDF has no pages to convert.")
+
+        layout = None if resolved_ocr_mode == "always" else _pdf_text_layout(resolved_path)
+        source_path = resolved_path
+        should_run_ocr = resolved_ocr_mode == "always" or (
+            resolved_ocr_mode == "auto" and layout in ("scan", "mixed")
+        )
+
+        if should_run_ocr:
+            ocr_path = os.path.join(tmp_dir, f"ocr_{uuid.uuid4()}.pdf")
+            ocr_source = resolved_path
+            if preprocess:
+                from app.tasks.pdf.enhance_scan.spec import default_ocr_options
+                from app.tasks.pdf.enhance_scan.task import enhance_scan_task
+
+                try:
+                    cleaned = enhance_scan_task(
+                        resolved_path,
+                        options=default_ocr_options(),
+                        keep_input=True,
+                    )
+                except (DomainError, RuntimeError):
+                    logger.warning("Scan cleanup skipped for %s", resolved_path)
+                    cleanup_skipped = True
+                else:
+                    enhanced_artifact = getattr(cleaned, "artifact", None)
+                    if enhanced_artifact is not None and os.path.exists(enhanced_artifact.path):
+                        ocr_source = enhanced_artifact.path
+                    else:
+                        enhanced_path = os.path.join(tmp_dir, f"enhanced_{uuid.uuid4()}.pdf")
+                        write_bytes(enhanced_path, cleaned.data)
+                        ocr_source = enhanced_path
+                    cleanup_applied = True
+                    enhance_mode = cleaned.mode
+                    pages_processed = cleaned.pages_processed
+                    pages_skipped_digital = cleaned.pages_skipped_digital
+                    max_deskew_deg = cleaned.max_deskew_deg
+                    signatures_invalidated = cleaned.signatures_invalidated
+
+            ocrmypdf_mode = "force" if resolved_ocr_mode == "always" else "skip"
+            try:
+                ocr_tasks._run_ocrmypdf(
+                    ocr_source,
+                    ocr_path,
+                    language=language,
+                    lossless=cleanup_applied,
+                    ocr_mode=ocrmypdf_mode,
+                )
+            except FileNotFoundError as e:
+                logger.error("OCR could not run for %s: %r", resolved_path, e)
+                raise InvalidRequest(
+                    status_code=500,
+                    detail=(
+                        "OCR is required to convert this scanned PDF, but the OCR tool "
+                        "could not be started on this machine."
+                    ),
+                ) from e
+            except subprocess.TimeoutExpired as e:
+                logger.error("OCR timed out after %s seconds", SUBPROCESS_TIMEOUT)
+                raise InvalidRequest(
+                    status_code=500,
+                    detail=(
+                        "OCR timed out while converting this scanned PDF. Try again, or "
+                        "run it through the OCR tool first."
+                    ),
+                ) from e
+            source_path = ocr_path
+            ocr_applied = True
 
         import openpyxl
         import pdfplumber
@@ -152,13 +269,18 @@ def pdf_to_xlsx_task(
             combined_ws = default_ws
             combined_ws.title = "Combined"
 
-        with pdfplumber.open(resolved_path) as pdf:
+        with pdfplumber.open(source_path) as pdf:
             for page_num, page in enumerate(pdf.pages, start=1):
                 try:
                     raw_tables = page.extract_tables() or []
                     normalized_tables = [
                         rows for raw in raw_tables if (rows := _normalize_table(raw))
                     ]
+                    if ocr_applied and not normalized_tables:
+                        raw_tables = page.extract_tables(table_settings=_TEXT_TABLE_SETTINGS) or []
+                        normalized_tables = [
+                            rows for raw in raw_tables if (rows := _normalize_table(raw))
+                        ]
                     if normalized_tables:
                         tables_found += len(normalized_tables)
                         if resolved_mode == "single_sheet":
@@ -194,6 +316,8 @@ def pdf_to_xlsx_task(
 
         notice_code: str | None = None
         if tables_found > 0:
+            if ocr_applied:
+                notice_code = notices.OCR_APPLIED
             for page_num, lines in fallback_pages:
                 if resolved_mode == "single_sheet":
                     assert combined_ws is not None
@@ -251,6 +375,14 @@ def pdf_to_xlsx_task(
             download_name,
             tables_found=tables_found,
             notice_code=notice_code,
+            ocr_applied=ocr_applied,
+            cleanup_applied=cleanup_applied,
+            enhance_mode=enhance_mode,
+            pages_processed=pages_processed,
+            pages_skipped_digital=pages_skipped_digital,
+            max_deskew_deg=max_deskew_deg,
+            signatures_invalidated=signatures_invalidated,
+            cleanup_skipped=cleanup_skipped,
         )
     except DomainError:
         raise
@@ -262,6 +394,8 @@ def pdf_to_xlsx_task(
             "This PDF could not be converted to Excel. It may be corrupt or unsupported."
         ) from e
     finally:
-        cleanup_paths(resolved_path)
+        if enhanced_artifact is not None:
+            enhanced_artifact.cleanup()
+        cleanup_paths(resolved_path, ocr_path, enhanced_path)
         if not keep_output:
             cleanup_paths(output_path)

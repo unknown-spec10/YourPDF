@@ -24,6 +24,7 @@ from app.tasks.common import (
     resolve_path,
 )
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
+from app.tasks.pdf.pages_spec import parse_page_selection
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,7 @@ def pdf_to_xlsx_task(
     file_path: str,
     *,
     original_filename: str | None = None,
+    pages: str = "all",
     sheet_mode: str = "per_page",
 ) -> PdfToXlsxResult:
     """Extract tables from a PDF into an Excel (.xlsx) workbook.
@@ -133,9 +135,10 @@ def pdf_to_xlsx_task(
             "This PDF is password-protected. Unlock it first, then convert it to Excel.",
         )
         page_count = len(reader.pages)
-        validate_source_pages(page_count)
         if page_count == 0:
             raise InvalidRequest("This PDF has no pages to convert.")
+        selected_indices = sorted(set(parse_page_selection(pages, page_count)))
+        validate_source_pages(len(selected_indices))
 
         import openpyxl
         import pdfplumber
@@ -153,7 +156,9 @@ def pdf_to_xlsx_task(
             combined_ws.title = "Combined"
 
         with pdfplumber.open(resolved_path) as pdf:
-            for page_num, page in enumerate(pdf.pages, start=1):
+            for page_idx in selected_indices:
+                page = pdf.pages[page_idx]
+                page_num = page_idx + 1
                 try:
                     raw_tables = page.extract_tables() or []
                     normalized_tables = [

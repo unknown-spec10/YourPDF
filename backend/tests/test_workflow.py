@@ -658,3 +658,40 @@ def test_workflow_run_accepts_open_start_pages_for_watermark_and_page_numbers(cl
     assert "Page 1 of 2" in reader.pages[0].extract_text()
     assert "Page 2 of 2" in reader.pages[1].extract_text()
     assert "Page " not in reader.pages[2].extract_text()
+
+
+def test_step_failure_preserves_domain_error_code_and_unlock_failed():
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.workflow_engine import _step_failure
+
+    corrupt = _step_failure(
+        0,
+        "flatten",
+        InvalidRequest(
+            "This file could not be read as a PDF. It may be corrupt or truncated.",
+            status_code=422,
+            code="CORRUPT_PDF",
+        ),
+    )
+    assert corrupt.http_status == 422
+    assert corrupt.code == "CORRUPT_PDF"
+    assert "Step 1 (flatten) failed:" in corrupt.detail
+
+    unlock_failed = _step_failure(0, "unlock", ValueError("Incorrect password."))
+    assert unlock_failed.http_status == 400
+    assert unlock_failed.code == "UNLOCK_FAILED"
+
+
+def test_workflow_run_preserves_corrupt_pdf_code_from_failing_step(client: TestClient):
+    corrupt_bytes = b"%PDF-1.4\nnot-a-valid-pdf-stream"
+    response = _post(
+        client,
+        _steps(
+            {"tool": "flatten", "options": {"flatten_forms": True, "flatten_annotations": True}}
+        ),
+        _one(corrupt_bytes),
+    )
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body["code"] == "CORRUPT_PDF"
+    assert "Step 1 (flatten) failed:" in body["detail"]

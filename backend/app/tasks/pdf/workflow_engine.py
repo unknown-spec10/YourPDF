@@ -63,6 +63,7 @@ def _step_failure(index: int, tool: str, exc: Exception) -> InvalidRequest:
         detail = exc.detail or str(exc)
         # A timeout is a 504 on the direct routes; the chain must not relabel it 400.
         status = exc.http_status
+        code = exc.code
     elif isinstance(exc, ValueError):
         # pdf_security uses ValueError with user-facing copy for wrong/empty passwords.
         detail = str(exc)

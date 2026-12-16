@@ -21,7 +21,12 @@ from app.tasks.common import (
     output_filename as output_name,
     resolve_path,
 )
-from app.tasks.pdf.encrypted import require_pypdf_unlocked
+from app.tasks.pdf.encrypted import (
+    EncryptedPdf,
+    classify_pdf_error,
+    open_unlocked,
+    require_pypdf_unlocked,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -115,12 +120,18 @@ def pdf_to_pptx_task(
         if resolved_mode == "images":
             validate_render_budget(page_count, unit="slides")
 
-        import pymupdf
         from pptx import Presentation
         from pptx.dml.color import RGBColor
         from pptx.util import Pt
 
-        doc = pymupdf.open(resolved_path)
+        try:
+            doc = open_unlocked(resolved_path)
+        except EncryptedPdf as exc:
+            raise InvalidRequest(
+                "This PDF is password-protected. Unlock it first, then convert it to PowerPoint.",
+                status_code=422,
+                code="ENCRYPTED_PDF",
+            ) from exc
         if len(doc) == 0:
             raise InvalidRequest("This PDF has no pages to convert.")
 
@@ -268,8 +279,10 @@ def pdf_to_pptx_task(
         raise
     except Exception as e:
         logger.exception("PDF to PPTX conversion failed")
-        raise InvalidRequest(
-            "This PDF could not be converted to PowerPoint. It may be corrupt or unsupported."
+        raise classify_pdf_error(
+            e,
+            corrupt_message="This PDF could not be converted to PowerPoint. It may be corrupt or truncated.",
+            fallback_message="This PDF could not be converted to PowerPoint. It may be corrupt or unsupported.",
         ) from e
     finally:
         if doc is not None:

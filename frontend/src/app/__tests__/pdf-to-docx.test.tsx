@@ -139,7 +139,8 @@ describe('PDF to Word OCR controls', () => {
     fireEvent.click(await screen.findByRole('option', { name: /German/ }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Always OCR' }))
-    fireEvent.click(screen.getByLabelText('Clean up scans before OCR'))
+    expect(screen.getByLabelText('Clean up scans before OCR')).toBeDisabled()
+    expect(screen.getByLabelText('Clean up scans before OCR')).not.toBeChecked()
 
     fireEvent.click(screen.getByRole('button', { name: 'Convert to Word' }))
 
@@ -185,7 +186,7 @@ describe('PDF to Word OCR controls', () => {
     fireEvent.click(await screen.findByRole('option', { name: /German/ }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Always OCR' }))
-    fireEvent.click(screen.getByLabelText('Clean up scans before OCR'))
+    expect(screen.getByLabelText('Clean up scans before OCR')).toBeDisabled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
 

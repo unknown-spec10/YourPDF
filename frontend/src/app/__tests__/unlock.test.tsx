@@ -116,4 +116,44 @@ describe('unlock page', () => {
     expect(await screen.findByRole('heading', { name: 'PDF Unlocked!' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Continue in/i })).toBeNull()
   })
+
+  it('toggles password visibility and resets visibility on file replacement and reset', async () => {
+    render(<UnlockPage />)
+    upload()
+
+    const passwordInput = await screen.findByLabelText('Enter current password')
+    const toggle = screen.getByRole('button', { name: 'Show password' })
+
+    expect(passwordInput).toHaveAttribute('type', 'password')
+    expect(toggle).toHaveAttribute('title', 'Show password')
+
+    fireEvent.click(toggle)
+    expect(passwordInput).toHaveAttribute('type', 'text')
+    expect(toggle).toHaveAttribute('aria-label', 'Hide password')
+    expect(toggle).toHaveAttribute('title', 'Hide password')
+
+    // Replace file while settings stay mounted
+    const replaceButton = screen.getByRole('button', { name: 'Replace' })
+    const replaceInput = replaceButton.nextElementSibling as HTMLInputElement
+    const replacement = new File(['%PDF-1.4'], 'other.pdf', { type: 'application/pdf' })
+    fireEvent.change(replaceInput, { target: { files: [replacement] } })
+
+    expect(screen.getByLabelText('Enter current password')).toHaveAttribute('type', 'password')
+    expect(screen.getByRole('button', { name: 'Show password' })).toHaveAttribute(
+      'title',
+      'Show password',
+    )
+
+    // Reveal again, then remove file and re-upload
+    fireEvent.click(screen.getByRole('button', { name: 'Show password' }))
+    expect(screen.getByLabelText('Enter current password')).toHaveAttribute('type', 'text')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    upload()
+
+    expect(await screen.findByLabelText('Enter current password')).toHaveAttribute(
+      'type',
+      'password',
+    )
+  })
 })

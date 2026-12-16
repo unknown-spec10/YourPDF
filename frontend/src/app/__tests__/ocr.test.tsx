@@ -94,8 +94,10 @@ function selectFile() {
 describe('OCR page controls and language picker', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    window.history.replaceState({}, '', '/ocr')
     mockLanguagesFetch()
     mocks.takeFile.mockResolvedValue(null)
+    mocks.stashFile.mockResolvedValue(undefined)
     mocks.submitJob.mockResolvedValue(pdfResponse())
     URL.createObjectURL = vi.fn(() => 'blob:scan')
     URL.revokeObjectURL = vi.fn()
@@ -298,5 +300,60 @@ describe('OCR page controls and language picker', () => {
 
     await screen.findByLabelText('Document language')
     expect(screen.queryByText(/installed on server/)).not.toBeInTheDocument()
+  })
+
+  it('shows returnTo context banner and hands off the searchable PDF back to PDF to Excel', async () => {
+    window.history.replaceState({}, '', '/ocr?returnTo=%2Fpdf-to-xlsx')
+    render(<OcrPage />)
+    selectFile()
+
+    expect(
+      await screen.findByText(
+        /Sent from PDF to Excel to add a searchable text layer\. Once OCR finishes, you can continue directly in PDF to Excel\./,
+      ),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Make Searchable' }))
+
+    const continueBtn = await screen.findByRole('button', { name: /Continue in PDF to Excel/i })
+    fireEvent.click(continueBtn)
+
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledTimes(1))
+    const [targetRoute, stashedFile] = mocks.stashFile.mock.calls[0] as [string, File]
+    expect(targetRoute).toBe('/pdf-to-xlsx')
+    expect(stashedFile.name).toBe('ocr_scan.pdf')
+    expect(mocks.push).toHaveBeenCalledWith('/pdf-to-xlsx')
+  })
+
+  it('surfaces an inline error if returning the searchable PDF fails to stash', async () => {
+    window.history.replaceState({}, '', '/ocr?returnTo=%2Fpdf-to-xlsx')
+    mocks.stashFile.mockRejectedValue(new Error('quota exceeded'))
+    render(<OcrPage />)
+    selectFile()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Make Searchable' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Continue in PDF to Excel/i }))
+
+    expect(
+      await screen.findByText(
+        'Could not prepare this file for PDF to Excel — download it and open it there manually.',
+      ),
+    ).toBeInTheDocument()
+    expect(mocks.push).not.toHaveBeenCalled()
+  })
+
+  it('hides the Continue in PDF to Excel button when output format is plain text (.txt)', async () => {
+    window.history.replaceState({}, '', '/ocr?returnTo=%2Fpdf-to-xlsx')
+    mocks.submitJob.mockResolvedValue(txtResponse())
+    render(<OcrPage />)
+    selectFile()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Plain text (.txt)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Extract Text' }))
+
+    expect(await screen.findByText('Download Plain Text (.txt)')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /Continue in PDF to Excel/i }),
+    ).not.toBeInTheDocument()
   })
 })

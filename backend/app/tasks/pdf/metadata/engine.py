@@ -329,24 +329,28 @@ def apply_metadata(
             else:
                 _sync_xmp_metadata(doc, merged_standard)
 
+        save_kwargs = (
+            {
+                "garbage": 3,
+                "deflate": True,
+                "deflate_images": False,
+                "clean": False,
+            }
+            if mode == "scrub"
+            else {
+                "garbage": 1,
+                "deflate": True,
+                "deflate_images": False,
+                "clean": False,
+            }
+        )
+
         if output_path is not None:
-            doc.save(
-                output_path,
-                garbage=4,
-                deflate=True,
-                deflate_images=True,
-                clean=True,
-            )
+            doc.save(output_path, **save_kwargs)
             return {"signatures_invalidated": signatures_invalidated}
 
         output = io.BytesIO()
-        doc.save(
-            output,
-            garbage=4,
-            deflate=True,
-            deflate_images=True,
-            clean=True,
-        )
+        doc.save(output, **save_kwargs)
         return output.getvalue()
     finally:
         doc.close()

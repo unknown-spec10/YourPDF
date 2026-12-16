@@ -345,6 +345,13 @@ def test_endpoint_partial_scan_notice(client, tmp_path):
     body = response.json()
     assert "digital page" in body["markdown"]
     assert body["scanned_pages"] == [1]
+    assert body["warnings"] == ["SCANNED_PAGES"]
+    assert body["warning_details"] == [
+        {
+            "code": "SCANNED_PAGES",
+            "message": "Some pages have no text layer. Run OCR PDF first for those pages.",
+        }
+    ]
     assert "Some pages have no text layer" in response.headers["x-job-notice"]
 
 

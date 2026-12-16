@@ -25,13 +25,13 @@ const REPAIR_STRATEGIES: ReadonlyArray<{
     id: 'auto',
     label: 'Automatic (recommended)',
     description:
-      'Tries lossless structural rebuild first, then falls back to deep Ghostscript rebuild if needed.',
+      'Tries a standard repair first to preserve quality, then falls back to a deep page rebuild if needed.',
   },
   {
     id: 'deep',
     label: 'Deep rebuild',
     description:
-      'Reconstructs pages with Ghostscript for severely damaged files. Re-encodes streams and invalidates digital signatures.',
+      'Rebuilds every page from scratch for severely damaged files. May remove interactive features and clears digital signatures.',
   },
 ]
 
@@ -124,16 +124,14 @@ export default function RepairPage() {
         job={job}
         onSubmit={handleSubmit}
         submitLabel="Repair PDF"
-        dropzoneHint="Tries a lossless structural rebuild first, then falls back to a deep Ghostscript rebuild if needed."
-        busyMessage={
-          mode === 'deep' ? 'Running deep Ghostscript rebuild...' : 'Repairing PDF structure...'
-        }
+        dropzoneHint="Tries a standard repair first, then falls back to a deep page rebuild if needed."
+        busyMessage={mode === 'deep' ? 'Running deep page rebuild...' : 'Repairing PDF...'}
         doneTitle="PDF Repaired!"
         doneBody={
           returnTool ? (
             <>
               {deepRebuildUsed
-                ? `Your PDF was recovered using deep Ghostscript reconstruction. Continue in ${returnTool.name} or download it below.`
+                ? `Your PDF was recovered using a deep page rebuild. Continue in ${returnTool.name} or download it below.`
                 : `Your PDF structure has been rebuilt. Continue in ${returnTool.name} or download it below.`}
               {returnError ? (
                 <span role="alert" className="mt-2 block text-xs font-medium text-danger">
@@ -142,7 +140,7 @@ export default function RepairPage() {
               ) : null}
             </>
           ) : deepRebuildUsed ? (
-            'Your PDF was recovered using deep Ghostscript reconstruction. Preview or download the repaired file below.'
+            'Your PDF was recovered using a deep page rebuild. Preview or download the repaired file below.'
           ) : (
             'Your PDF structure has been rebuilt and verified. Click below to preview or download.'
           )
@@ -268,7 +266,7 @@ export default function RepairPage() {
                       mode === 'auto' ? 'text-muted' : 'text-muted/60 line-through'
                     }`}
                   >
-                    Lossless structure rebuild (xref &amp; trailer)
+                    Standard structure repair
                   </span>
                 </div>
                 <div className="flex items-start gap-3">
@@ -281,8 +279,8 @@ export default function RepairPage() {
                   </span>
                   <span className="pt-0.5 text-xs text-muted">
                     {mode === 'deep'
-                      ? 'Deep Ghostscript page rebuild (forced)'
-                      : 'Ghostscript fallback (if needed)'}
+                      ? 'Deep page rebuild (selected)'
+                      : 'Deep page rebuild fallback (if needed)'}
                   </span>
                 </div>
               </div>

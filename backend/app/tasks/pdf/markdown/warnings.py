@@ -38,3 +38,12 @@ def notice_for(warnings: list[str]) -> str | None:
     """One ASCII sentence for the response header, or None."""
     messages = [_MESSAGES[w] for w in warnings if w in _MESSAGES]
     return " ".join(dict.fromkeys(messages)) or None
+
+
+def details_for(warnings: list[str]) -> list[dict[str, str]]:
+    """Structured warning items with stable code and plain-language message."""
+    details: list[dict[str, str]] = []
+    for code in dict.fromkeys(warnings):
+        message = _MESSAGES.get(code, "A conversion notice was reported.")
+        details.append({"code": code, "message": message})
+    return details

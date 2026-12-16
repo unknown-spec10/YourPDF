@@ -8,6 +8,7 @@ import {
   HOMEPAGE_QUICK_TOOLS,
   HOMEPAGE_SUITES,
   IMAGE_TOOLS,
+  OFFICE_RELATED_PDF_EXPORT_HREFS,
   OFFICE_TOOLS,
   PDF_TOOLS,
   SEARCHABLE_TOOLS,
@@ -15,6 +16,7 @@ import {
   TOOLS,
   getBatchChainableTools,
   getChainableTools,
+  getToolSearchBadgeLabel,
   groupToolsByTone,
   searchTools,
 } from '@/lib/tools'
@@ -377,5 +379,25 @@ describe('tool catalog', () => {
       totalBytes: 30 * 1024 * 1024,
     }).all.map((tool) => tool.href)
     expect(atCapHrefs).toContain('/merge')
+  })
+
+  it('exposes Office related PDF exports including PDF to Word and badges Custom Workflows as Workflow', () => {
+    expect(OFFICE_RELATED_PDF_EXPORT_HREFS).toEqual([
+      '/pdf-to-docx',
+      '/pdf-to-xlsx',
+      '/pdf-to-pptx',
+    ])
+
+    const pdfHrefs = new Set(PDF_TOOLS.map((tool) => tool.href))
+    for (const href of OFFICE_RELATED_PDF_EXPORT_HREFS) {
+      expect(pdfHrefs.has(href)).toBe(true)
+    }
+
+    const workflowsTool = SEARCHABLE_TOOLS.find((tool) => tool.href === '/workflows')
+    expect(workflowsTool).toBeDefined()
+    expect(getToolSearchBadgeLabel(workflowsTool!)).toBe('Workflow')
+    expect(getToolSearchBadgeLabel(PDF_TOOLS[0])).toBe('PDF')
+    expect(getToolSearchBadgeLabel(IMAGE_TOOLS[0])).toBe('Image')
+    expect(getToolSearchBadgeLabel(OFFICE_TOOLS[0])).toBe('Office')
   })
 })

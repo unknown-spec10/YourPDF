@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
+import dynamic from 'next/dynamic'
 import { ChevronLeft, ChevronRight, Crop as CropIcon, Minus, Plus } from 'lucide-react'
-import { PdfPageCanvas, type NormalizedRect } from '@/components/pdf/PdfCanvasViewer'
+import type { NormalizedRect } from '@/components/pdf/PdfCanvasViewer'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import SegmentedControl from '@/components/tool/SegmentedControl'
@@ -13,6 +14,20 @@ import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { parsePageSpec } from '@/lib/pageRanges'
 
 import './crop-pdf.css'
+
+// PDF.js and its viewer CSS stay out of the route's first paint: the canvas only mounts once
+// a PDF document loads, so the viewer chunk is deferred until then.
+const PdfPageCanvas = dynamic(
+  () => import('@/components/pdf/PdfCanvasViewer').then((module) => module.PdfPageCanvas),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex min-h-[240px] items-center justify-center text-xs text-muted">
+        Loading PDF…
+      </div>
+    ),
+  },
+)
 
 type ApplyScope = 'all' | 'current' | 'range'
 type MarginUnit = 'pt' | 'mm'

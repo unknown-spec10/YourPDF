@@ -255,6 +255,7 @@ const BLOB_MIME_EXTENSIONS: Record<string, string> = {
   'text/markdown': '.md',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
 }
 
 function inferExtensionFromMime(mime?: string | null): string {

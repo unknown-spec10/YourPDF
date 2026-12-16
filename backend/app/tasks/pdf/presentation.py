@@ -54,7 +54,7 @@ def _add_page_as_image(page, slide, slide_width, slide_height, *, dpi: int = 150
     )
 
 
-def _extract_image_stream(doc, xref: int) -> io.BytesIO | None:
+def _extract_image_stream(doc, xref: int) -> bytes | None:
     try:
         extracted = doc.extract_image(xref)
     except Exception:
@@ -64,15 +64,14 @@ def _extract_image_stream(doc, xref: int) -> io.BytesIO | None:
     raw = extracted["image"]
     ext = (extracted.get("ext") or "").lower()
     if ext in _PPTX_NATIVE_IMAGE_EXTS:
-        return io.BytesIO(raw)
+        return raw if isinstance(raw, bytes) else bytes(raw)
     try:
         from PIL import Image
 
         with Image.open(io.BytesIO(raw)) as img:
             converted = io.BytesIO()
             img.convert("RGB").save(converted, format="PNG")
-            converted.seek(0)
-            return converted
+            return converted.getvalue()
     except Exception:
         return None
 
@@ -124,15 +123,29 @@ def pdf_to_pptx_task(
         if len(doc) == 0:
             raise InvalidRequest("This PDF has no pages to convert.")
 
+        editable_pages: list[tuple[list, list[dict]]] = []
         if resolved_mode == "editable":
             # Pages with neither text nor images fall back to full-page rasterization
             # below — count them against the render budget up front so a long scanned
             # document cannot rasterize unbounded pages in editable mode.
-            fallback_pages = sum(
-                1
-                for page in doc
-                if not page.get_text("text").strip() and len(page.get_images()) == 0
-            )
+            text_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+            fallback_pages = 0
+            for page in doc:
+                page_images = page.get_images(full=True)
+                text_blocks = [
+                    block
+                    for block in page.get_text("dict", flags=text_flags).get("blocks", [])
+                    if block.get("type") == 0
+                ]
+                has_text = any(
+                    span.get("text", "").strip()
+                    for block in text_blocks
+                    for line in block.get("lines") or ()
+                    for span in line.get("spans") or ()
+                )
+                if not has_text and not page_images:
+                    fallback_pages += 1
+                editable_pages.append((page_images, text_blocks))
             validate_render_budget(fallback_pages, unit="slides")
 
         prs = Presentation()
@@ -143,13 +156,15 @@ def pdf_to_pptx_task(
         prs.slide_height = Pt(slide_h_pt)
         blank_layout = prs.slide_layouts[6]
         fallback_rasters = 0
+        image_cache: dict[int, bytes | None] = {}
 
-        for page in doc:
+        for page_idx, page in enumerate(doc):
             slide = prs.slides.add_slide(blank_layout)
             if resolved_mode == "images":
                 _add_page_as_image(page, slide, prs.slide_width, prs.slide_height)
                 continue
 
+            page_images, text_blocks = editable_pages[page_idx]
             page_w = max(1.0, float(page.rect.width))
             page_h = max(1.0, float(page.rect.height))
             scale_x = slide_w_pt / page_w
@@ -160,7 +175,7 @@ def pdf_to_pptx_task(
             # 1. Place embedded images at their page rects.
             seen_xrefs: set[int] = set()
             images_placed = 0
-            for img_info in page.get_images(full=True):
+            for img_info in page_images:
                 if images_placed >= _MAX_IMAGES_PER_SLIDE:
                     break
                 xref = img_info[0]
@@ -170,8 +185,10 @@ def pdf_to_pptx_task(
                 rects = page.get_image_rects(xref)
                 if not rects:
                     continue
-                stream = _extract_image_stream(doc, xref)
-                if stream is None:
+                if xref not in image_cache:
+                    image_cache[xref] = _extract_image_stream(doc, xref)
+                img_bytes = image_cache[xref]
+                if img_bytes is None:
                     continue
                 for rect in rects:
                     if images_placed >= _MAX_IMAGES_PER_SLIDE:
@@ -182,10 +199,9 @@ def pdf_to_pptx_task(
                         continue
                     left = max(0.0, float(rect.x0) * scale_x)
                     top = max(0.0, float(rect.y0) * scale_y)
-                    stream.seek(0)
                     try:
                         slide.shapes.add_picture(
-                            stream,
+                            io.BytesIO(img_bytes),
                             Pt(left),
                             Pt(top),
                             width=Pt(min(rw, slide_w_pt - left)),
@@ -197,10 +213,7 @@ def pdf_to_pptx_task(
                         continue
 
             # 2. Place editable text blocks.
-            text_dict = page.get_text("dict")
-            for block in text_dict.get("blocks", []):
-                if block.get("type") != 0:
-                    continue
+            for block in text_blocks:
                 lines = block.get("lines") or []
                 non_empty_lines = [
                     line

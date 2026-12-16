@@ -447,7 +447,7 @@ def test_pdf_to_xlsx_cleanup_failure_is_best_effort(client, monkeypatch):
     assert response.headers[notices.CODE_HEADER.lower()] == notices.CLEANUP_SKIPPED
 
 
-def test_pdf_to_xlsx_missing_ocr_tool_and_timeout_return_500(client, monkeypatch):
+def test_pdf_to_xlsx_missing_ocr_tool_500_and_timeout_504(client, monkeypatch):
     import subprocess
 
     from app.tasks.pdf import ocr as ocr_tasks
@@ -473,8 +473,132 @@ def test_pdf_to_xlsx_missing_ocr_tool_and_timeout_return_500(client, monkeypatch
         files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
         data={"preprocess": "false"},
     )
-    assert resp_timeout.status_code == 500
+    assert resp_timeout.status_code == 504
     assert "timed out" in resp_timeout.json()["detail"]
+
+
+def test_pdf_to_xlsx_rejects_preprocess_with_always_ocr(client, monkeypatch):
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def _fail_if_called(*args, **kwargs):
+        raise AssertionError("OCR must not run for rejected preprocess + Always OCR")
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fail_if_called)
+    for data in (
+        {"ocr_mode": "always", "preprocess": "true"},
+        {"ocr_mode": "always"},
+    ):
+        response = client.post(
+            "/api/v1/pdf-to-xlsx",
+            files={"file": ("scan.pdf", _make_scanned_pdf_bytes(), PDF_CT)},
+            data=data,
+        )
+        assert response.status_code == 400
+        assert "Always OCR" in response.json()["detail"]
+
+
+def test_pdf_to_xlsx_ocrs_only_selected_pages_and_preserves_page_numbers(client, monkeypatch):
+    """A page selection OCRs just those pages (subset PDF), keeping original sheet titles."""
+    from pypdf import PdfReader, PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+    from app.tasks.pdf.enhance_scan import task as enhance_task_mod
+    from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
+
+    combined = io.BytesIO()
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.add_page(PdfReader(io.BytesIO(_make_scanned_pdf_bytes())).pages[0])
+    writer.write(combined)
+    three_page_scan = combined.getvalue()
+
+    seen: dict[str, object] = {}
+
+    def _fake_enhance(file_path, *, options, keep_input=False):
+        with open(file_path, "rb") as fh:
+            data = fh.read()
+        seen["enhance_pages"] = len(PdfReader(io.BytesIO(data)).pages)
+        return EnhanceScanResult(
+            data=data,
+            mode="ocr_clean",
+            pages_processed=1,
+            pages_skipped_digital=0,
+            max_deskew_deg=0.0,
+            signatures_invalidated=False,
+        )
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["ocr_pages"] = len(PdfReader(input_path).pages)
+        Path(output_path).write_bytes(_make_borderless_aligned_table_pdf())
+
+    monkeypatch.setattr(enhance_task_mod, "enhance_scan_task", _fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("three_page_scan.pdf", three_page_scan, PDF_CT)},
+        data={"pages": "2", "sheet_mode": "per_page"},
+    )
+    assert response.status_code == 200, response.text
+    assert seen["enhance_pages"] == 1
+    assert seen["ocr_pages"] == 1
+    wb = openpyxl.load_workbook(io.BytesIO(response.content))
+    assert wb.sheetnames == ["Page 2"]
+    assert int(response.headers["x-tables-found"]) >= 1
+
+
+def test_pdf_to_xlsx_mixed_pdf_text_table_fallback_stays_off_digital_pages(client, monkeypatch):
+    """Auto OCR on a mixed PDF only applies text-table fallback to pages that needed OCR."""
+    from pypdf import PdfReader, PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+    from app.tasks.pdf.enhance_scan import task as enhance_task_mod
+    from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
+
+    # Mixed input: page 1 has digital selectable text; page 2 is a scanned image.
+    mixed_reader = PdfReader(io.BytesIO(_make_borderless_aligned_table_pdf()))
+    scan_page = PdfReader(io.BytesIO(_make_scanned_pdf_bytes())).pages[0]
+    input_buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_page(mixed_reader.pages[0])
+    writer.add_page(scan_page)
+    writer.write(input_buf)
+
+    def _fake_enhance(file_path, *, options, keep_input=False):
+        with open(file_path, "rb") as fh:
+            data = fh.read()
+        return EnhanceScanResult(
+            data=data,
+            mode="ocr_clean",
+            pages_processed=1,
+            pages_skipped_digital=1,
+            max_deskew_deg=0.0,
+            signatures_invalidated=False,
+        )
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        # OCR output: both pages now carry aligned text columns; only page 2 was scanned.
+        aligned = PdfReader(io.BytesIO(_make_borderless_aligned_table_pdf())).pages[0]
+        out_writer = PdfWriter()
+        out_writer.add_page(aligned)
+        out_writer.add_page(aligned)
+        with open(output_path, "wb") as fh:
+            out_writer.write(fh)
+
+    monkeypatch.setattr(enhance_task_mod, "enhance_scan_task", _fake_enhance)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed_digital_scan.pdf", input_buf.getvalue(), PDF_CT)},
+        data={"sheet_mode": "per_page", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    wb = openpyxl.load_workbook(io.BytesIO(response.content))
+    # Page 2 (needed OCR) became a text-table sheet; Page 1 (digital) kept its text sheet.
+    assert "Page 2" in wb.sheetnames
+    assert "Page 1 (text)" in wb.sheetnames
+    assert int(response.headers["x-tables-found"]) >= 1
 
 
 def test_pdf_to_xlsx_validates_ocr_mode_and_language(client):
@@ -522,6 +646,161 @@ def test_pdf_to_xlsx_rejects_invalid_mode_and_encrypted_pdf(client):
     )
     assert resp_enc.status_code == 422
     assert resp_enc.json().get("code") == "ENCRYPTED_PDF"
+
+
+def test_pdf_to_xlsx_page_range_selection_per_page_and_single_sheet(client):
+    pdf_bytes = _make_pdf_with_tables(pages=4)
+
+    # Explicit "all" keeps all 4 pages.
+    resp_all = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "all", "sheet_mode": "per_page"},
+    )
+    assert resp_all.status_code == 200
+    assert openpyxl.load_workbook(io.BytesIO(resp_all.content)).sheetnames == [
+        "Page 1",
+        "Page 2",
+        "Page 3",
+        "Page 4",
+    ]
+
+    # Single page keeps original 1-based page number.
+    resp_single_page = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "2", "sheet_mode": "per_page"},
+    )
+    assert resp_single_page.status_code == 200
+    assert resp_single_page.headers["x-tables-found"] == "1"
+    wb_single_page = openpyxl.load_workbook(io.BytesIO(resp_single_page.content))
+    assert wb_single_page.sheetnames == ["Page 2"]
+    assert wb_single_page["Page 2"]["A2"].value == "North-2"
+
+    # Closed range in per_page mode.
+    resp_closed = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "2-3", "sheet_mode": "per_page"},
+    )
+    assert resp_closed.status_code == 200
+    assert resp_closed.headers["x-tables-found"] == "2"
+    wb_closed = openpyxl.load_workbook(io.BytesIO(resp_closed.content))
+    assert wb_closed.sheetnames == ["Page 2", "Page 3"]
+    assert wb_closed["Page 2"]["A2"].value == "North-2"
+    assert wb_closed["Page 3"]["A2"].value == "North-3"
+
+    # Open-ended range in single_sheet mode.
+    resp_open = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "3-", "sheet_mode": "single_sheet"},
+    )
+    assert resp_open.status_code == 200
+    assert resp_open.headers["x-tables-found"] == "2"
+    wb_open = openpyxl.load_workbook(io.BytesIO(resp_open.content))
+    assert wb_open.sheetnames == ["Combined"]
+    values_open = [
+        cell
+        for row in wb_open["Combined"].iter_rows(values_only=True)
+        for cell in row
+        if cell is not None
+    ]
+    assert "North-1" not in values_open
+    assert "North-2" not in values_open
+    assert "North-3" in values_open
+    assert "North-4" in values_open
+
+    # Duplicate and out-of-order pages are deduplicated in ascending order.
+    resp_dup = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "4, 2, 2", "sheet_mode": "per_page"},
+    )
+    assert resp_dup.status_code == 200
+    assert resp_dup.headers["x-tables-found"] == "2"
+    wb_dup = openpyxl.load_workbook(io.BytesIO(resp_dup.content))
+    assert wb_dup.sheetnames == ["Page 2", "Page 4"]
+
+
+@pytest.mark.parametrize(
+    ("bad_pages", "expected_fragment"),
+    [
+        ("   ", "Invalid pages specification"),
+        ("1--3", "Invalid pages specification"),
+        ("abc", "Invalid pages specification"),
+        ("-2", "Invalid pages specification"),
+        ("99", "out of range"),
+        ("3-2", "Invalid pages specification"),
+    ],
+)
+def test_pdf_to_xlsx_rejects_invalid_page_specs(client, bad_pages, expected_fragment):
+    pdf_bytes = _make_pdf_with_tables(pages=3)
+    resp = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("sales.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": bad_pages, "sheet_mode": "per_page"},
+    )
+    assert resp.status_code == 400
+    assert expected_fragment in resp.json()["detail"]
+
+
+def test_pdf_to_xlsx_notices_scoped_to_selected_pages(client):
+    # Page 1 has a table, page 2 has text only: selecting page 2 triggers NO_TABLES_FOUND.
+    resp_text = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed.pdf", _make_mixed_table_and_text_pdf(), PDF_CT)},
+        data={"pages": "2", "sheet_mode": "per_page"},
+    )
+    assert resp_text.status_code == 200
+    assert resp_text.headers["x-tables-found"] == "0"
+    assert resp_text.headers[notices.CODE_HEADER.lower()] == notices.NO_TABLES_FOUND
+    wb_text = openpyxl.load_workbook(io.BytesIO(resp_text.content))
+    assert wb_text.sheetnames == ["Page 2"]
+
+    # Page 1 has a table, page 2 is scanned: selecting page 2 triggers SCANNED_NO_TABLES.
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter()
+    writer.add_page(PdfReader(io.BytesIO(_make_pdf_with_tables(1))).pages[0])
+    writer.add_page(PdfReader(io.BytesIO(_make_scanned_pdf_bytes())).pages[0])
+    combined_buf = io.BytesIO()
+    writer.write(combined_buf)
+
+    resp_scan = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed_scan.pdf", combined_buf.getvalue(), PDF_CT)},
+        data={"pages": "2", "sheet_mode": "per_page", "ocr_mode": "off"},
+    )
+    assert resp_scan.status_code == 200
+    assert resp_scan.headers["x-tables-found"] == "0"
+    assert resp_scan.headers[notices.CODE_HEADER.lower()] == notices.SCANNED_NO_TABLES
+
+
+def test_pdf_to_xlsx_rejects_over_budget_source_but_allows_selected_subset(client):
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for _ in range(350):
+        writer.add_blank_page(width=200, height=200)
+    buf = io.BytesIO()
+    writer.write(buf)
+    pdf_bytes = buf.getvalue()
+
+    resp_all = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("huge.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "all", "sheet_mode": "per_page"},
+    )
+    assert resp_all.status_code == 400
+    assert "300" in resp_all.json()["detail"]
+
+    resp_subset = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("huge.pdf", pdf_bytes, PDF_CT)},
+        data={"pages": "1-2", "sheet_mode": "per_page", "ocr_mode": "off"},
+    )
+    assert resp_subset.status_code == 200, resp_subset.text
 
 
 # --- PDF to PPTX route -----------------------------------------------------------------

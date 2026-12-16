@@ -14,6 +14,7 @@ from app.limits import (
     MAX_EXCEL_CELL_CHARS,
     MAX_EXCEL_COLS,
     MAX_EXCEL_ROWS,
+    validate_pdf_page_pixels,
     validate_source_pages,
 )
 from app.tasks.artifacts import ArtifactResultBase
@@ -29,7 +30,9 @@ from app.tasks.common import (
 from app.tasks.pdf import ocr as ocr_tasks
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
 from app.tasks.pdf.ocr import validate_ocr_language
-from app.tasks.pdf.text import _pdf_text_layout
+from app.tasks.pdf.ocr_languages import validate_doc_ocr_preprocess
+from app.tasks.pdf.pages_spec import parse_page_selection
+from app.tasks.pdf.text import _pdf_text_layout, validate_pdf_embedded_images
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +45,7 @@ _TEXT_TABLE_SETTINGS = {
 }
 _MAX_COL_WIDTH = 50
 _MIN_COL_WIDTH = 8
+_XLSX_PAGE_BUDGET_DPI = 150
 
 
 class PdfToXlsxResult(ArtifactResultBase):
@@ -62,10 +66,12 @@ class PdfToXlsxResult(ArtifactResultBase):
         max_deskew_deg: float = 0.0,
         signatures_invalidated: bool = False,
         cleanup_skipped: bool = False,
+        notice_message: str | None = None,
     ) -> None:
         super().__init__(data=data, download_name=download_name)
         self.tables_found = tables_found
         self.notice_code = notice_code
+        self.notice_message = notice_message
         self.ocr_applied = ocr_applied
         self.cleanup_applied = cleanup_applied
         self.enhance_mode = enhance_mode
@@ -134,6 +140,7 @@ def pdf_to_xlsx_task(
     file_path: str,
     *,
     original_filename: str | None = None,
+    pages: str = "all",
     sheet_mode: str = "per_page",
     preprocess: bool = True,
     language: str = "eng",
@@ -155,6 +162,7 @@ def pdf_to_xlsx_task(
     resolved_ocr_mode = (ocr_mode or "").strip().lower() or "auto"
     if resolved_ocr_mode not in _VALID_OCR_MODES:
         raise InvalidRequest("Invalid OCR mode. Choose auto, always, or off.")
+    validate_doc_ocr_preprocess(preprocess, resolved_ocr_mode)
     if resolved_ocr_mode != "off":
         language = validate_ocr_language(language)
 
@@ -166,6 +174,7 @@ def pdf_to_xlsx_task(
     output_path = os.path.join(tmp_dir, f"converted_{uuid.uuid4()}.xlsx")
     keep_output = False
     ocr_path: str | None = None
+    subset_path: str | None = None
     enhanced_path: str | None = None
     enhanced_artifact = None
     ocr_applied = False
@@ -183,31 +192,64 @@ def pdf_to_xlsx_task(
             "This PDF is password-protected. Unlock it first, then convert it to Excel.",
         )
         page_count = len(reader.pages)
-        validate_source_pages(page_count)
         if page_count == 0:
             raise InvalidRequest("This PDF has no pages to convert.")
+        selected_indices = sorted(set(parse_page_selection(pages, page_count)))
+        validate_source_pages(len(selected_indices))
+        for idx in selected_indices:
+            validate_pdf_page_pixels(reader.pages[idx], _XLSX_PAGE_BUDGET_DPI, page_number=idx + 1)
 
-        layout = None if resolved_ocr_mode == "always" else _pdf_text_layout(resolved_path)
-        source_path = resolved_path
+        # OCR only the selected pages: extract them into a subset PDF when needed so
+        # cleanup/OCR work and its page budget follow the user's selection.
+        if selected_indices == list(range(page_count)):
+            selected_path = resolved_path
+        else:
+            subset_path = os.path.join(tmp_dir, f"subset_{uuid.uuid4()}.pdf")
+            from pypdf import PdfWriter
+
+            subset_writer = PdfWriter()
+            for idx in selected_indices:
+                subset_writer.add_page(reader.pages[idx])
+            with open(subset_path, "wb") as subset_file:
+                subset_writer.write(subset_file)
+            selected_path = subset_path
+
+        layout = (
+            None
+            if resolved_ocr_mode == "always"
+            else _pdf_text_layout(selected_path, validate_images=True)
+        )
+        if resolved_ocr_mode == "always":
+            validate_pdf_embedded_images(selected_path)
+        source_path = selected_path
         should_run_ocr = resolved_ocr_mode == "always" or (
             resolved_ocr_mode == "auto" and layout in ("scan", "mixed")
         )
+        pages_needing_ocr: set[int] = set()
+        if should_run_ocr and resolved_ocr_mode == "auto":
+            for idx in selected_indices:
+                try:
+                    has_text = bool((reader.pages[idx].extract_text() or "").strip())
+                except Exception:
+                    has_text = False
+                if not has_text:
+                    pages_needing_ocr.add(idx)
 
         if should_run_ocr:
             ocr_path = os.path.join(tmp_dir, f"ocr_{uuid.uuid4()}.pdf")
-            ocr_source = resolved_path
+            ocr_source = selected_path
             if preprocess:
                 from app.tasks.pdf.enhance_scan.spec import default_ocr_options
                 from app.tasks.pdf.enhance_scan.task import enhance_scan_task
 
                 try:
                     cleaned = enhance_scan_task(
-                        resolved_path,
+                        selected_path,
                         options=default_ocr_options(),
                         keep_input=True,
                     )
                 except (DomainError, RuntimeError):
-                    logger.warning("Scan cleanup skipped for %s", resolved_path)
+                    logger.warning("Scan cleanup skipped for %s", selected_path)
                     cleanup_skipped = True
                 else:
                     enhanced_artifact = getattr(cleaned, "artifact", None)
@@ -234,7 +276,7 @@ def pdf_to_xlsx_task(
                     ocr_mode=ocrmypdf_mode,
                 )
             except FileNotFoundError as e:
-                logger.error("OCR could not run for %s: %r", resolved_path, e)
+                logger.error("OCR could not run for %s: %r", selected_path, e)
                 raise InvalidRequest(
                     status_code=500,
                     detail=(
@@ -245,7 +287,7 @@ def pdf_to_xlsx_task(
             except subprocess.TimeoutExpired as e:
                 logger.error("OCR timed out after %s seconds", SUBPROCESS_TIMEOUT)
                 raise InvalidRequest(
-                    status_code=500,
+                    status_code=504,
                     detail=(
                         "OCR timed out while converting this scanned PDF. Try again, or "
                         "run it through the OCR tool first."
@@ -269,14 +311,25 @@ def pdf_to_xlsx_task(
             combined_ws = default_ws
             combined_ws.title = "Combined"
 
+        notice_message: str | None = None
         with pdfplumber.open(source_path) as pdf:
-            for page_num, page in enumerate(pdf.pages, start=1):
+            if len(pdf.pages) != len(selected_indices):
+                raise ValueError("Unexpected page count after OCR/selection.")
+            for local_idx, page in enumerate(pdf.pages):
+                page_idx = selected_indices[local_idx]
+                page_num = page_idx + 1
                 try:
                     raw_tables = page.extract_tables() or []
                     normalized_tables = [
                         rows for raw in raw_tables if (rows := _normalize_table(raw))
                     ]
-                    if ocr_applied and not normalized_tables:
+                    # Text-line table fallback applies only to pages that genuinely needed OCR
+                    # (all pages in Always mode, or pages without selectable text in Auto mode);
+                    # digital pages keep their previous extraction semantics on mixed PDFs.
+                    allow_text_table_fallback = ocr_applied and (
+                        resolved_ocr_mode == "always" or page_idx in pages_needing_ocr
+                    )
+                    if allow_text_table_fallback and not normalized_tables:
                         raw_tables = page.extract_tables(table_settings=_TEXT_TABLE_SETTINGS) or []
                         normalized_tables = [
                             rows for raw in raw_tables if (rows := _normalize_table(raw))
@@ -318,6 +371,18 @@ def pdf_to_xlsx_task(
         if tables_found > 0:
             if ocr_applied:
                 notice_code = notices.OCR_APPLIED
+                if resolved_ocr_mode == "always":
+                    notice_message = "OCR was forced on all pages before converting to Excel."
+                elif layout == "mixed":
+                    notice_message = (
+                        "Some pages had no text layer, so we ran OCR on them automatically "
+                        "while keeping digital pages intact."
+                    )
+                else:
+                    notice_message = (
+                        "This PDF had no text layer, so we ran OCR automatically before "
+                        "extracting tables."
+                    )
             for page_num, lines in fallback_pages:
                 if resolved_mode == "single_sheet":
                     assert combined_ws is not None
@@ -352,12 +417,16 @@ def pdf_to_xlsx_task(
             ws = combined_ws if combined_ws is not None else default_ws
             if ws.title == "Sheet":
                 ws.title = "Notice"
-            ws.append(
-                [
-                    "No selectable tables or text were found in this PDF. "
-                    "If this is a scanned document, run OCR PDF first and try again."
-                ]
-            )
+            if ocr_applied:
+                notice_message = "OCR ran on this PDF but no selectable tables or text were found."
+                ws.append([notice_message])
+            else:
+                ws.append(
+                    [
+                        "No selectable tables or text were found in this PDF. "
+                        "If this is a scanned document, run OCR PDF first and try again."
+                    ]
+                )
 
         for ws in wb.worksheets:
             _auto_fit_columns(ws)
@@ -383,6 +452,7 @@ def pdf_to_xlsx_task(
             max_deskew_deg=max_deskew_deg,
             signatures_invalidated=signatures_invalidated,
             cleanup_skipped=cleanup_skipped,
+            notice_message=notice_message,
         )
     except DomainError:
         raise
@@ -396,6 +466,6 @@ def pdf_to_xlsx_task(
     finally:
         if enhanced_artifact is not None:
             enhanced_artifact.cleanup()
-        cleanup_paths(resolved_path, ocr_path, enhanced_path)
+        cleanup_paths(resolved_path, ocr_path, subset_path, enhanced_path)
         if not keep_output:
             cleanup_paths(output_path)

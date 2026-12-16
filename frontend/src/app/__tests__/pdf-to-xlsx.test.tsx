@@ -31,6 +31,10 @@ vi.mock('@/components/pdf/PdfFirstPage', () => ({
   ),
 }))
 
+vi.mock('@/components/pdf/usePdfDocument', () => ({
+  usePdfPageCount: () => ({ pageCount: 12, loading: false, error: null }),
+}))
+
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>()
   return { ...actual, submitJob: mocks.submitJob }
@@ -109,6 +113,9 @@ describe('PDF to Excel OCR controls', () => {
     selectFiles(['invoice_scan.pdf'])
 
     await screen.findByText('invoice_scan.pdf')
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Convert to Excel' })).not.toBeDisabled(),
+    )
     expect(screen.getByText('3 languages installed on server')).toBeInTheDocument()
     expect(
       screen.getByText(/One sheet per page · Auto OCR · English · Clean scans/),
@@ -136,6 +143,9 @@ describe('PDF to Excel OCR controls', () => {
 
     const singleSheetBtn = await screen.findByRole('button', { name: /Single combined sheet/i })
     fireEvent.click(singleSheetBtn)
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Convert to Excel' })).not.toBeDisabled(),
+    )
 
     const search = screen.getByLabelText('Document language')
     fireEvent.focus(search)
@@ -143,7 +153,8 @@ describe('PDF to Excel OCR controls', () => {
     fireEvent.click(await screen.findByRole('option', { name: /German/ }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Always OCR' }))
-    fireEvent.click(screen.getByLabelText('Clean up scans before OCR'))
+    expect(screen.getByLabelText('Clean up scans before OCR')).toBeDisabled()
+    expect(screen.getByLabelText('Clean up scans before OCR')).not.toBeChecked()
 
     expect(
       screen.getByText(/Single combined sheet · Always OCR · English \+ German/),
@@ -172,7 +183,9 @@ describe('PDF to Excel OCR controls', () => {
 
     expect(screen.getByLabelText('Document language')).toBeDisabled()
     expect(screen.getByLabelText('Clean up scans before OCR')).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Convert to Excel' })).not.toBeDisabled()
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Convert to Excel' })).not.toBeDisabled(),
+    )
     expect(screen.getByText(/One sheet per page · No OCR/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Convert to Excel' }))
@@ -197,7 +210,7 @@ describe('PDF to Excel OCR controls', () => {
     fireEvent.click(await screen.findByRole('option', { name: /German/ }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Always OCR' }))
-    fireEvent.click(screen.getByLabelText('Clean up scans before OCR'))
+    expect(screen.getByLabelText('Clean up scans before OCR')).toBeDisabled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
 

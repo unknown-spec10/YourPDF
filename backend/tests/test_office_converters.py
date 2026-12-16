@@ -1315,3 +1315,147 @@ def test_pdf_to_pptx_worker_timeout_propagates_as_504(client, monkeypatch):
 
     assert response.status_code == 504, response.text
     assert response.json().get("code") == "PROCESSING_TIMEOUT"
+
+
+def _make_shared_image_pdf_bytes(pages: int = 3) -> bytes:
+    import pymupdf
+    from PIL import Image
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (120, 80), (40, 120, 200)).save(img_buf, format="PNG")
+    img_bytes = img_buf.getvalue()
+
+    doc = pymupdf.open()
+    shared_xref = 0
+    for idx in range(1, pages + 1):
+        page = doc.new_page(width=612, height=792)
+        if shared_xref == 0:
+            shared_xref = page.insert_image(pymupdf.Rect(72, 72, 272, 172), stream=img_bytes)
+        else:
+            page.insert_image(pymupdf.Rect(72, 72, 272, 172), xref=shared_xref)
+        page.insert_text((72, 240), f"Slide {idx} shared logo", fontsize=14)
+    out = doc.tobytes()
+    doc.close()
+    return out
+
+
+def test_pdf_to_pptx_caches_shared_image_xrefs_across_slides(tmp_path):
+    import pymupdf
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+    from app.tasks.pdf.presentation.engine import convert
+
+    src = tmp_path / "shared.pdf"
+    src.write_bytes(_make_shared_image_pdf_bytes(pages=4))
+    out = tmp_path / "shared.pptx"
+
+    orig_extract = pymupdf.Document.extract_image
+    extracted_xrefs: list[int] = []
+
+    def spy_extract(self, xref, *args, **kwargs):
+        extracted_xrefs.append(xref)
+        return orig_extract(self, xref, *args, **kwargs)
+
+    with patch.object(pymupdf.Document, "extract_image", spy_extract):
+        meta = convert({"input_path": str(src), "mode": "editable"}, out)
+
+    assert meta["notice_code"] is None
+    assert len(extracted_xrefs) == 1
+    prs = Presentation(str(out))
+    assert len(prs.slides) == 4
+    for idx, slide in enumerate(prs.slides, start=1):
+        pictures = [s for s in slide.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+        assert len(pictures) == 1
+        text = " ".join(s.text for s in slide.shapes if s.has_text_frame)
+        assert f"Slide {idx} shared logo" in text
+
+
+def test_pdf_to_pptx_caches_failed_image_extraction_and_skips_unplaced_xrefs(tmp_path):
+    import pymupdf
+
+    from app.tasks.pdf.presentation.engine import convert
+
+    # Corrupt/failed extraction is cached as None so retries are skipped across slides.
+    src_corrupt = tmp_path / "corrupt_img.pdf"
+    src_corrupt.write_bytes(_make_shared_image_pdf_bytes(pages=3))
+    failed_calls: list[int] = []
+
+    def failing_extract(self, xref, *args, **kwargs):
+        failed_calls.append(xref)
+        raise RuntimeError("corrupt image stream")
+
+    with patch.object(pymupdf.Document, "extract_image", failing_extract):
+        convert({"input_path": str(src_corrupt), "mode": "editable"}, tmp_path / "corrupt.pptx")
+    assert len(failed_calls) == 1
+    prs = Presentation(str(tmp_path / "corrupt.pptx"))
+    assert len(prs.slides) == 3
+
+    # Images without visible rects on any page are not extracted or cached.
+    src_unplaced = tmp_path / "unplaced_img.pdf"
+    src_unplaced.write_bytes(_make_shared_image_pdf_bytes(pages=3))
+    extract_calls: list[int] = []
+
+    def spy_extract(self, xref, *args, **kwargs):
+        extract_calls.append(xref)
+        return None
+
+    with (
+        patch.object(pymupdf.Page, "get_image_rects", lambda self, *a, **kw: []),
+        patch.object(pymupdf.Document, "extract_image", spy_extract),
+    ):
+        convert(
+            {"input_path": str(src_unplaced), "mode": "editable"},
+            tmp_path / "unplaced.pptx",
+        )
+    assert extract_calls == []
+
+
+def test_pdf_to_pptx_editable_parses_page_text_once_without_image_preservation(tmp_path):
+    import pymupdf
+
+    from app.tasks.pdf.presentation.engine import convert
+
+    src = tmp_path / "deck.pdf"
+    src.write_bytes(_make_shared_image_pdf_bytes(pages=3))
+    out = tmp_path / "deck.pptx"
+
+    orig_get_text = pymupdf.Page.get_text
+    calls: list[tuple[int, str, int | None]] = []
+
+    def spy_get_text(self, option="text", *args, **kwargs):
+        calls.append((self.number, option, kwargs.get("flags")))
+        return orig_get_text(self, option, *args, **kwargs)
+
+    expected_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    with patch.object(pymupdf.Page, "get_text", spy_get_text):
+        convert({"input_path": str(src), "mode": "editable"}, out)
+
+    assert calls == [
+        (0, "dict", expected_flags),
+        (1, "dict", expected_flags),
+        (2, "dict", expected_flags),
+    ]
+    prs = Presentation(str(out))
+    assert len(prs.slides) == 3
+
+
+def test_pdf_to_pptx_whitespace_only_text_counts_as_fallback_for_render_budget(
+    tmp_path, monkeypatch
+):
+    from app.config import settings
+    from app.limits import RenderBudgetExceeded
+    from app.tasks.pdf.presentation import pdf_to_pptx_task
+
+    pdf_buf = io.BytesIO()
+    c = canvas.Canvas(pdf_buf, pagesize=letter)
+    for _ in range(3):
+        c.setFont("Helvetica", 12)
+        c.drawString(72, 700, "     ")
+        c.showPage()
+    c.save()
+
+    src = tmp_path / "whitespace.pdf"
+    src.write_bytes(pdf_buf.getvalue())
+    monkeypatch.setattr(settings, "max_render_pages", 2)
+    with pytest.raises(RenderBudgetExceeded):
+        pdf_to_pptx_task(str(src), original_filename="whitespace.pdf", mode="editable")

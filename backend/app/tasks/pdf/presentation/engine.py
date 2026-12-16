@@ -81,11 +81,10 @@ def _extract_image_stream(
     xref: int,
     *,
     smask_hint: int = 0,
-) -> io.BytesIO | None:
+) -> bytes | None:
     ensure_xref_within_dimension_limits(doc, xref)
     if smask_hint > 0:
         ensure_xref_within_dimension_limits(doc, smask_hint, check_smask=False)
-
     try:
         extracted = doc.extract_image(xref)
     except InvalidRequest:
@@ -106,14 +105,13 @@ def _extract_image_stream(
     raw = extracted["image"]
     ext = (extracted.get("ext") or "").lower()
     if ext in _PPTX_NATIVE_IMAGE_EXTS:
-        return io.BytesIO(raw)
+        return raw if isinstance(raw, bytes) else bytes(raw)
     try:
         with Image.open(io.BytesIO(raw)) as img:
             check_dimensions(*img.size)
             converted = io.BytesIO()
             img.convert("RGB").save(converted, format="PNG")
-            converted.seek(0)
-            return converted
+            return converted.getvalue()
     except InvalidRequest:
         raise
     except Exception:
@@ -163,15 +161,29 @@ def convert(request: dict, output_path: Path) -> dict:
         # Pre-check all embedded image XObjects and /SMask dictionaries before any decompression.
         _validate_pdf_embedded_images(doc)
 
+        editable_pages: list[tuple[list, list[dict]]] = []
         if resolved_mode == "editable":
             # Pages with neither text nor images fall back to full-page rasterization
             # below — count them against the render budget up front so a long scanned
             # document cannot rasterize unbounded pages in editable mode.
-            fallback_pages = sum(
-                1
-                for page in doc
-                if not page.get_text("text").strip() and len(page.get_images()) == 0
-            )
+            text_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+            fallback_pages = 0
+            for page in doc:
+                page_images = page.get_images(full=True)
+                text_blocks = [
+                    block
+                    for block in page.get_text("dict", flags=text_flags).get("blocks", [])
+                    if block.get("type") == 0
+                ]
+                has_text = any(
+                    span.get("text", "").strip()
+                    for block in text_blocks
+                    for line in block.get("lines") or ()
+                    for span in line.get("spans") or ()
+                )
+                if not has_text and not page_images:
+                    fallback_pages += 1
+                editable_pages.append((page_images, text_blocks))
             validate_render_budget(fallback_pages, unit="slides", limit=max_render_pages)
 
         prs = Presentation()
@@ -182,17 +194,19 @@ def convert(request: dict, output_path: Path) -> dict:
         prs.slide_height = Pt(slide_h_pt)
         blank_layout = prs.slide_layouts[6]
         fallback_rasters = 0
+        image_cache: dict[int, bytes | None] = {}
         total_extracted_images = 0
         total_extracted_bytes = 0
         image_budget_exhausted = False
         truncated_code: str | None = None
 
-        for page in doc:
+        for page_idx, page in enumerate(doc):
             slide = prs.slides.add_slide(blank_layout)
             if resolved_mode == "images":
                 _add_page_as_image(page, slide, prs.slide_width, prs.slide_height)
                 continue
 
+            page_images, text_blocks = editable_pages[page_idx]
             page_w = max(1.0, float(page.rect.width))
             page_h = max(1.0, float(page.rect.height))
             scale_x = slide_w_pt / page_w
@@ -204,7 +218,7 @@ def convert(request: dict, output_path: Path) -> dict:
             # 1. Place embedded images at their page rects.
             seen_xrefs: set[int] = set()
             images_placed = 0
-            for img_info in page.get_images(full=True):
+            for img_info in page_images:
                 if images_placed >= _MAX_IMAGES_PER_SLIDE:
                     break
                 xref = int(img_info[0])
@@ -215,24 +229,31 @@ def convert(request: dict, output_path: Path) -> dict:
                 rects = page.get_image_rects(xref)
                 if not rects:
                     continue
-                if image_budget_exhausted or total_extracted_images >= max_images:
-                    image_budget_exhausted = True
-                    skipped_for_image_budget = True
-                    if truncated_code is None:
-                        truncated_code = notices.IMAGES_TRUNCATED
-                    break
-                stream = _extract_image_stream(doc, xref, smask_hint=smask_hint)
-                if stream is None:
-                    continue
-                stream_size = len(stream.getbuffer())
-                if total_extracted_bytes + stream_size > max_bytes:
-                    image_budget_exhausted = True
-                    skipped_for_image_budget = True
-                    if truncated_code is None:
-                        truncated_code = notices.IMAGES_SIZE_TRUNCATED
-                    break
-                total_extracted_images += 1
-                total_extracted_bytes += stream_size
+                if xref in image_cache:
+                    img_bytes = image_cache[xref]
+                    if img_bytes is None:
+                        continue
+                else:
+                    if image_budget_exhausted or total_extracted_images >= max_images:
+                        image_budget_exhausted = True
+                        skipped_for_image_budget = True
+                        if truncated_code is None:
+                            truncated_code = notices.IMAGES_TRUNCATED
+                        break
+                    img_bytes = _extract_image_stream(doc, xref, smask_hint=smask_hint)
+                    if img_bytes is None:
+                        image_cache[xref] = None
+                        continue
+                    stream_size = len(img_bytes)
+                    if total_extracted_bytes + stream_size > max_bytes:
+                        image_budget_exhausted = True
+                        skipped_for_image_budget = True
+                        if truncated_code is None:
+                            truncated_code = notices.IMAGES_SIZE_TRUNCATED
+                        break
+                    image_cache[xref] = img_bytes
+                    total_extracted_images += 1
+                    total_extracted_bytes += stream_size
                 for rect in rects:
                     if images_placed >= _MAX_IMAGES_PER_SLIDE:
                         break
@@ -242,10 +263,9 @@ def convert(request: dict, output_path: Path) -> dict:
                         continue
                     left = max(0.0, float(rect.x0) * scale_x)
                     top = max(0.0, float(rect.y0) * scale_y)
-                    stream.seek(0)
                     try:
                         slide.shapes.add_picture(
-                            stream,
+                            io.BytesIO(img_bytes),
                             Pt(left),
                             Pt(top),
                             width=Pt(min(rw, slide_w_pt - left)),
@@ -257,10 +277,7 @@ def convert(request: dict, output_path: Path) -> dict:
                         continue
 
             # 2. Place editable text blocks.
-            text_dict = page.get_text("dict")
-            for block in text_dict.get("blocks", []):
-                if block.get("type") != 0:
-                    continue
+            for block in text_blocks:
                 lines = block.get("lines") or []
                 non_empty_lines = [
                     line

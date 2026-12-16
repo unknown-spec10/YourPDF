@@ -1284,3 +1284,160 @@ def test_precompress_out_script_creates_smaller_sidecars_only(tmp_path):
     assert not (tmp_path / "tiny.txt.gz").exists()
     assert not (tmp_path / "logo.png.br").exists()
     assert not (tmp_path / "logo.png.gz").exists()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_precompress_out_script_compresses_ttf_signature_fonts(tmp_path):
+    """precompress-out.mjs emits .ttf.br and .ttf.gz sidecars cutting size by >45%."""
+    script = REPO / "frontend" / "scripts" / "precompress-out.mjs"
+    fonts_src = REPO / "frontend" / "public" / "fonts"
+    fonts_dst = tmp_path / "fonts"
+    fonts_dst.mkdir()
+
+    font_names = ("caveat.ttf", "greatvibes.ttf", "homemadeapple.ttf")
+    for name in font_names:
+        shutil.copy2(fonts_src / name, fonts_dst / name)
+
+    proc = subprocess.run(
+        ["node", str(script), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert f"Pre-compressed {len(font_names)} files" in proc.stdout
+
+    total_raw = 0
+    total_br = 0
+    total_gz = 0
+    for name in font_names:
+        raw_file = fonts_dst / name
+        br_file = fonts_dst / f"{name}.br"
+        gz_file = fonts_dst / f"{name}.gz"
+        assert br_file.is_file()
+        assert gz_file.is_file()
+        raw_size = raw_file.stat().st_size
+        br_size = br_file.stat().st_size
+        gz_size = gz_file.stat().st_size
+        assert br_size < raw_size * 0.55
+        assert gz_size < raw_size * 0.60
+        total_raw += raw_size
+        total_br += br_size
+        total_gz += gz_size
+
+    assert total_br < total_raw * 0.55
+    assert total_gz < total_raw * 0.55
+
+
+def test_ttf_font_mime_runtime_gzip_fallback_and_cache_policy(tmp_path):
+    """TTF fonts serve as font/ttf, compress at runtime if un-precompressed, and cache 30 days."""
+    fonts_dir = tmp_path / "fonts"
+    fonts_dir.mkdir()
+
+    raw_ttf = b"\x00\x01\x00\x00" + (b"TrueTypeGlyphTablePadding" * 100)
+    (fonts_dir / "signature.ttf").write_bytes(raw_ttf)
+
+    raw_woff = b"wOFF" + (b"\x00\x01\x02\x03\x04\x05\x06\x07" * 200)
+    (fonts_dir / "body.woff").write_bytes(raw_woff)
+
+    (fonts_dir / "OFL-signature.txt").write_text("SIL Open Font License\n", encoding="utf-8")
+
+    static_app = StaticCacheHeadersMiddleware(
+        SelectiveGzipMiddleware(PrecompressedStaticFiles(directory=str(tmp_path), html=True))
+    )
+
+    # Un-precompressed .ttf gets runtime gzip fallback, font/ttf MIME, and 30-day cache.
+    status, headers, body = _asgi_request(
+        static_app,
+        "/fonts/signature.ttf",
+        headers=[(b"accept-encoding", b"br, gzip")],
+    )
+    assert status == 200
+    assert headers["content-type"] == "font/ttf"
+    assert headers["content-encoding"] == "gzip"
+    assert headers["cache-control"] == "public, max-age=2592000"
+    assert gzip.decompress(body) == raw_ttf
+
+    # Range requests bypass compression and return raw identity bytes.
+    status_range, headers_range, body_range = _asgi_request(
+        static_app,
+        "/fonts/signature.ttf",
+        headers=[(b"accept-encoding", b"br, gzip"), (b"range", b"bytes=0-15")],
+    )
+    assert status_range in (200, 206)
+    assert headers_range["content-type"] == "font/ttf"
+    assert "content-encoding" not in headers_range
+    assert body_range == (raw_ttf[:16] if status_range == 206 else raw_ttf)
+
+    # WOFF stays raw without runtime gzip and gets 30-day cache.
+    status_woff, headers_woff, body_woff = _asgi_request(
+        static_app,
+        "/fonts/body.woff",
+        headers=[(b"accept-encoding", b"br, gzip")],
+    )
+    assert status_woff == 200
+    assert headers_woff["content-type"] == "font/woff"
+    assert "content-encoding" not in headers_woff
+    assert headers_woff["cache-control"] == "public, max-age=2592000"
+    assert body_woff == raw_woff
+
+    # License .txt files under /fonts/ keep no-cache.
+    status_txt, headers_txt, _body_txt = _asgi_request(
+        static_app,
+        "/fonts/OFL-signature.txt",
+        headers=[(b"accept-encoding", b"identity")],
+    )
+    assert status_txt == 200
+    assert headers_txt["cache-control"] == "no-cache"
+
+
+def test_ttf_font_precompressed_sidecars_negotiation(tmp_path):
+    """Pre-compressed .ttf sidecars serve font/ttf with br/gzip negotiation and 30-day cache."""
+    fonts_dir = tmp_path / "fonts"
+    fonts_dir.mkdir()
+
+    raw_ttf = b"\x00\x01\x00\x00" + (b"TrueTypePrecompressedData" * 100)
+    gz_ttf = gzip.compress(raw_ttf, compresslevel=9)
+    br_ttf = b"\x1b" + b"synthetic-br-ttf" * 4
+
+    (fonts_dir / "greatvibes.ttf").write_bytes(raw_ttf)
+    (fonts_dir / "greatvibes.ttf.gz").write_bytes(gz_ttf)
+    (fonts_dir / "greatvibes.ttf.br").write_bytes(br_ttf)
+
+    static_app = StaticCacheHeadersMiddleware(
+        SelectiveGzipMiddleware(PrecompressedStaticFiles(directory=str(tmp_path), html=True))
+    )
+
+    status_br, headers_br, body_br = _asgi_request(
+        static_app,
+        "/fonts/greatvibes.ttf",
+        headers=[(b"accept-encoding", b"br, gzip")],
+    )
+    assert status_br == 200
+    assert headers_br["content-type"] == "font/ttf"
+    assert headers_br["content-encoding"] == "br"
+    assert headers_br["cache-control"] == "public, max-age=2592000"
+    assert "accept-encoding" in headers_br["vary"].lower()
+    assert "-br" in headers_br["etag"]
+    assert body_br == br_ttf
+
+    status_gz, headers_gz, body_gz = _asgi_request(
+        static_app,
+        "/fonts/greatvibes.ttf",
+        headers=[(b"accept-encoding", b"gzip")],
+    )
+    assert status_gz == 200
+    assert headers_gz["content-type"] == "font/ttf"
+    assert headers_gz["content-encoding"] == "gzip"
+    assert headers_gz["cache-control"] == "public, max-age=2592000"
+    assert "-gzip" in headers_gz["etag"]
+    assert body_gz == gz_ttf
+
+    status_raw, headers_raw, body_raw = _asgi_request(
+        static_app,
+        "/fonts/greatvibes.ttf",
+    )
+    assert status_raw == 200
+    assert headers_raw["content-type"] == "font/ttf"
+    assert "content-encoding" not in headers_raw
+    assert headers_raw["cache-control"] == "public, max-age=2592000"
+    assert body_raw == raw_ttf

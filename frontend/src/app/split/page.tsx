@@ -7,6 +7,7 @@ import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import EncryptedPdfBanner from '@/components/pdf/EncryptedPdfBanner'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import { PREVIEW_TILE_LIMIT, ScrollableRegion } from '@/components/tool/PreviewPane'
@@ -115,7 +116,11 @@ export default function SplitPage() {
 
   // Shared preview & modal state
   const fileUrl = useObjectUrl(file)
-  const { pageCount: numPages, loading: hookPageCountLoading } = usePdfPageCount(fileUrl, file)
+  const {
+    pageCount: numPages,
+    loading: hookPageCountLoading,
+    isEncrypted,
+  } = usePdfPageCount(fileUrl, file)
   const pageCountLoading = Boolean(file) && (!fileUrl || hookPageCountLoading)
   // An override captured before the page count resolved seeds its initial range with the
   // placeholder `to: '1'`. Once the count lands, that untouched placeholder re-seeds to the
@@ -296,6 +301,7 @@ export default function SplitPage() {
   ])
 
   const submitDisabled = useMemo(() => {
+    if (isEncrypted) return true
     if (activeTab === 'ranges') {
       return rangeSubMode === 'custom' ? !customValidation.valid : !fixedValidation.valid
     }
@@ -304,6 +310,7 @@ export default function SplitPage() {
     }
     return !sizeValidation.valid
   }, [
+    isEncrypted,
     activeTab,
     rangeSubMode,
     customValidation.valid,
@@ -347,6 +354,7 @@ export default function SplitPage() {
   ])
 
   const fileMeta = useMemo(() => {
+    if (isEncrypted) return 'Password-protected'
     const pagesLabel =
       numPages !== null ? formatPages(numPages) : pageCountLoading ? 'reading…' : 'page count unavailable'
     if (activeTab === 'ranges' && expectedOutputCount && expectedOutputCount > 0) {
@@ -361,6 +369,7 @@ export default function SplitPage() {
     }
     return pagesLabel
   }, [
+    isEncrypted,
     numPages,
     pageCountLoading,
     activeTab,
@@ -757,6 +766,16 @@ export default function SplitPage() {
         </div>
       )
     }
+    if (isEncrypted && file) {
+      return (
+        <EncryptedPdfBanner
+          file={file}
+          returnRoute="/split"
+          onReset={handleReset}
+          message="This PDF is password-protected. Unlock it first before splitting its pages."
+        />
+      )
+    }
     if (numPages === null) {
       return (
         <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center text-xs text-muted p-6">
@@ -1001,6 +1020,7 @@ export default function SplitPage() {
         validationError={formError ?? activeValidationError}
         onSubmit={handleSubmit}
         submitDisabled={submitDisabled}
+        submitHint={isEncrypted ? 'Unlock this PDF first before splitting.' : undefined}
         submitLabel={submitLabel}
         dropzoneHint="Thumbnails load immediately after upload. Split by custom ranges, fixed chunks, page clicks, or max file size."
         busyMessage="Splitting PDF..."

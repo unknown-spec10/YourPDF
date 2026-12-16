@@ -18,6 +18,7 @@ from app.limits import (
     validate_total_size,
 )
 from app.pdf_security import (
+    PdfAlreadyEncryptedError,
     permissions_flag_restricts,
     protect_pdf_bytes,
     unlock_pdf_bytes,
@@ -1080,6 +1081,8 @@ def protect_pdf(
             )
         else:
             result = protect_pdf_bytes(data, user_pw)
+    except PdfAlreadyEncryptedError as e:
+        raise InvalidRequest(str(e), status_code=422, code="ENCRYPTED_PDF") from e
     except ValueError as e:
         raise InvalidRequest(str(e)) from e
     except Exception:

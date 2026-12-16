@@ -282,6 +282,11 @@ WORKER_BOUNDARIES = [
     ),
     (
         "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/edit/task.py",
+        [r"^\s*(from|import)\s+(pymupdf|fitz)\b", r"edit\.engine", r"edit import engine"],
+    ),
+    (
+        "backend/app/routers/pdf.py",
         "backend/app/tasks/pdf/metadata/task.py",
         [r"^\s*(from|import)\s+(pymupdf|fitz)\b", r"metadata\.engine", r"metadata import engine"],
     ),
@@ -352,6 +357,16 @@ WORKER_BOUNDARIES = [
         [
             r"^\s*(from|import)\s+(pymupdf|fitz|pdf2docx)\b",
             r"^\s*(from|import)\s+app\.workers\.pdf_docx_worker\b",
+        ],
+    ),
+    (
+        # PDF to PPTX runs PyMuPDF and python-pptx inside pdf_pptx_worker only.
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/presentation/task.py",
+        [
+            r"^\s*(from|import)\s+(pymupdf|fitz|pptx)\b",
+            r"presentation\.engine",
+            r"presentation import engine",
         ],
     ),
     (

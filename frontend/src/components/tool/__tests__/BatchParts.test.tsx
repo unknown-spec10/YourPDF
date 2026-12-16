@@ -486,6 +486,93 @@ describe('BatchItemRow unlock handoff', () => {
   })
 })
 
+describe('BatchItemRow repair handoff', () => {
+  const damagedFile = new File(['%PDF-1.4\nbroken'], 'damaged.pdf', { type: 'application/pdf' })
+
+  const corruptErrorItem: BatchItem = {
+    id: 'row-corrupt-1',
+    file: damagedFile,
+    status: 'error',
+    error: 'This file could not be read as a PDF. It may be corrupt or truncated.',
+    errorCode: 'CORRUPT_PDF',
+  }
+
+  it('renders a Repair PDF button (not Unlock PDF) for CORRUPT_PDF rows and invokes onRepair', () => {
+    const onRepair = vi.fn()
+    render(
+      <ul>
+        <BatchItemRow
+          item={corruptErrorItem}
+          route="/compress"
+          onRemove={vi.fn()}
+          onUnlock={vi.fn()}
+          onRepair={onRepair}
+        />
+      </ul>,
+    )
+
+    expect(screen.queryByRole('button', { name: /Unlock PDF/i })).toBeNull()
+    const repairButton = screen.getByRole('button', { name: /Repair PDF/i })
+    fireEvent.click(repairButton)
+    expect(onRepair).toHaveBeenCalledWith(corruptErrorItem)
+  })
+
+  it('triggers unified onRecover with CORRUPT_PDF and confirms when undownloaded results remain', () => {
+    const onRecover = vi.fn()
+    render(
+      <ul>
+        <BatchItemRow
+          item={corruptErrorItem}
+          route="/flatten"
+          undownloadedDoneCount={1}
+          onRemove={vi.fn()}
+          onRecover={onRecover}
+        />
+      </ul>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+    expect(onRecover).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(/1 finished file has not been downloaded yet\. Leave this queue to repair\?/i),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
+    expect(screen.queryByRole('button', { name: 'Open Repair PDF' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open Repair PDF' }))
+    expect(onRecover).toHaveBeenCalledWith(corruptErrorItem, 'CORRUPT_PDF')
+  })
+
+  it('hides Repair PDF when the current route normalizes to /repair and disables while running', () => {
+    const { rerender } = render(
+      <ul>
+        <BatchItemRow
+          item={corruptErrorItem}
+          route="/repair/"
+          onRemove={vi.fn()}
+          onRepair={vi.fn()}
+        />
+      </ul>,
+    )
+    expect(screen.queryByRole('button', { name: /Repair PDF/i })).toBeNull()
+
+    rerender(
+      <ul>
+        <BatchItemRow
+          item={corruptErrorItem}
+          route="/compress"
+          recoveryDisabled
+          onRemove={vi.fn()}
+          onRepair={vi.fn()}
+        />
+      </ul>,
+    )
+    expect(screen.getByRole('button', { name: /Repair PDF/i })).toBeDisabled()
+  })
+})
+
 describe('BatchItemRow OCR handoff', () => {
   const scannedFile = new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' })
   const scannedDoneItem: BatchItem = {

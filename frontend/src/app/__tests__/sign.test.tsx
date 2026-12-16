@@ -9,6 +9,31 @@ const mocks = vi.hoisted(() => ({
   takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
+  encryptedFile: null as File | null,
+}))
+
+vi.mock('@/components/pdf/usePdfDocument', () => ({
+  usePdfDocument: (file: File | null) => {
+    if (!file) {
+      return { doc: null, pageCount: 0, error: null, isEncrypted: false, loading: false }
+    }
+    if (file === mocks.encryptedFile) {
+      return {
+        doc: null,
+        pageCount: 0,
+        error: 'This PDF is password-protected. Unlock it first before continuing.',
+        isEncrypted: true,
+        loading: false,
+      }
+    }
+    return {
+      doc: null,
+      pageCount: 0,
+      error: 'Invalid PDF structure.',
+      isEncrypted: false,
+      loading: false,
+    }
+  },
 }))
 
 vi.mock('next/navigation', () => ({
@@ -85,6 +110,7 @@ describe('Sign PDF multi-field workspace', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
+    mocks.encryptedFile = null
     mocks.takeFile.mockResolvedValue(null)
     mocks.pdfPageCount.mockResolvedValue(4)
     mocks.submitJob.mockResolvedValue(pdfResponse())
@@ -109,6 +135,29 @@ describe('Sign PDF multi-field workspace', () => {
 
     expect(await screen.findByText('Alex Morgan')).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: 'Draw' })).not.toBeInTheDocument()
+  })
+
+  it('skips /pdf-info for encrypted PDFs, disables signing, and unlocks in place', async () => {
+    const lockedFile = new File(['%PDF-encrypted'], 'locked.pdf', { type: 'application/pdf' })
+    mocks.encryptedFile = lockedFile
+
+    render(<SignPage />)
+    const dropzone = screen.getByRole('button', { name: /drop/i })
+    fireEvent.drop(dropzone, { dataTransfer: { files: [lockedFile], types: ['Files'] } })
+
+    expect(await screen.findByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sign PDF' })).toBeDisabled()
+    expect(mocks.pdfPageCount).not.toHaveBeenCalled()
+
+    mocks.submitJob.mockResolvedValueOnce(pdfResponse())
+    fireEvent.change(screen.getByLabelText('PDF password'), { target: { value: 'secret' } })
+    fireEvent.click(screen.getByRole('button', { name: /unlock & continue/i }))
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('inline-pdf-unlock-card')).not.toBeInTheDocument()
+    })
+    const [endpoint] = mocks.submitJob.mock.calls[0] as [string]
+    expect(endpoint).toBe('/api/v1/unlock')
   })
 
   it('supports click-to-place, rejects reversed repeat range 5-2, and submits placements', async () => {

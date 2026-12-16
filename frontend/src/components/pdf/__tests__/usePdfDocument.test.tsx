@@ -16,6 +16,7 @@ vi.mock('pdfjs-dist', () => ({
 import PdfPagePreview from '../PdfPagePreview'
 import {
   usePdfDocument,
+  usePdfDocumentCache,
   usePdfPageCount,
   usePdfPageCounts,
   type PdfPageCountEntry,
@@ -672,5 +673,67 @@ describe('usePdfPageCount and usePdfPageCounts', () => {
     unmount()
     expect(signals[0].aborted).toBe(true)
     await flushMicrotasks()
+  })
+
+  it('exposes isEncrypted and skips /api/v1/pdf-info fallback when usePdfPageCount hits PasswordException', async () => {
+    const passwordErr = Object.assign(new Error('No password given'), { name: 'PasswordException' })
+    pdf.getDocument.mockReturnValue({
+      promise: Promise.reject(passwordErr),
+      destroy: vi.fn(),
+    })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const lockedFile = new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })
+    const { result, unmount } = renderHook(() =>
+      usePdfPageCount('blob:locked-page-count', lockedFile),
+    )
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false)
+      expect(result.current.isEncrypted).toBe(true)
+    })
+    expect(result.current.pageCount).toBeNull()
+    expect(result.current.error).toMatch(/password-protected/i)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    unmount()
+    await flushMicrotasks()
+  })
+
+  it('re-parses a source in usePdfDocumentCache when its File instance is replaced under the same id', async () => {
+    const lockedFile = new File(['locked-bytes'], 'secret.pdf', { type: 'application/pdf' })
+    const unlockedFile = new File(['unlocked-bytes'], 'secret.pdf', { type: 'application/pdf' })
+
+    const passwordErr = new Error('Password required')
+    passwordErr.name = 'PasswordException'
+    const destroyLocked = vi.fn()
+    const destroyUnlocked = vi.fn()
+
+    pdf.getDocument
+      .mockReturnValueOnce({ promise: Promise.reject(passwordErr), destroy: destroyLocked })
+      .mockReturnValueOnce({ promise: Promise.resolve(makeFakeDoc(5)), destroy: destroyUnlocked })
+
+    const { result, rerender, unmount } = renderHook(
+      ({ entries }: { entries: Array<{ id: string; file: File }> }) =>
+        usePdfDocumentCache(entries),
+      { initialProps: { entries: [{ id: 'pdf-1', file: lockedFile }] } },
+    )
+
+    await waitFor(() => {
+      expect(result.current['pdf-1']?.isEncrypted).toBe(true)
+    })
+
+    rerender({ entries: [{ id: 'pdf-1', file: unlockedFile }] })
+
+    await waitFor(() => {
+      expect(result.current['pdf-1']?.isEncrypted).toBe(false)
+      expect(result.current['pdf-1']?.pageCount).toBe(5)
+    })
+    expect(destroyLocked).toHaveBeenCalledTimes(1)
+    expect(pdf.getDocument).toHaveBeenCalledTimes(2)
+
+    unmount()
+    expect(destroyUnlocked).toHaveBeenCalledTimes(1)
   })
 })

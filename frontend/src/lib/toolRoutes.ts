@@ -33,6 +33,7 @@ export const KNOWN_TOOL_ROUTES = [
   '/add-page-numbers',
   '/ocr',
   '/sign',
+  '/edit',
   // Image suite
   '/compress-image',
   '/resize-image',

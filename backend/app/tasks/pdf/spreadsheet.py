@@ -28,7 +28,7 @@ from app.tasks.common import (
     write_bytes,
 )
 from app.tasks.pdf import ocr as ocr_tasks
-from app.tasks.pdf.encrypted import require_pypdf_unlocked
+from app.tasks.pdf.encrypted import classify_pdf_error, require_pypdf_unlocked
 from app.tasks.pdf.ocr import validate_ocr_language
 from app.tasks.pdf.ocr_languages import validate_doc_ocr_preprocess
 from app.tasks.pdf.pages_spec import parse_page_selection
@@ -460,8 +460,10 @@ def pdf_to_xlsx_task(
         raise
     except Exception as e:
         logger.exception("PDF to XLSX conversion failed")
-        raise InvalidRequest(
-            "This PDF could not be converted to Excel. It may be corrupt or unsupported."
+        raise classify_pdf_error(
+            e,
+            corrupt_message="This PDF could not be converted to Excel. It may be corrupt or truncated.",
+            fallback_message="This PDF could not be converted to Excel. It may be corrupt or unsupported.",
         ) from e
     finally:
         if enhanced_artifact is not None:

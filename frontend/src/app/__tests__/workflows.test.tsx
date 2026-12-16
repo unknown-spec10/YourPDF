@@ -190,7 +190,7 @@ describe('Custom Workflows page', () => {
     expect(merge?.disabled).toBe(true)
   })
 
-  it('offers 11 workflow tools including Extract Pages, Organize Pages, and Flatten', async () => {
+  it('offers 14 workflow tools including Repair, Crop, Metadata, Extract Pages, Organize Pages, and Flatten', async () => {
     render(<WorkflowsPage />)
 
     const add = screen.getByLabelText('Add step') as HTMLSelectElement
@@ -198,10 +198,13 @@ describe('Custom Workflows page', () => {
       .map((option) => option.value)
       .filter(Boolean)
 
-    expect(values).toHaveLength(11)
+    expect(values).toHaveLength(14)
     expect(values).toContain('split_range')
     expect(values).toContain('organize')
     expect(values).toContain('flatten')
+    expect(values).toContain('repair')
+    expect(values).toContain('crop')
+    expect(values).toContain('metadata')
 
     fireEvent.change(add, { target: { value: 'split_range' } })
     fireEvent.change(add, { target: { value: 'organize' } })
@@ -875,6 +878,110 @@ describe('Custom Workflows page', () => {
     expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fworkflows')
   })
 
+  it('shows Repair PDF on single-file CORRUPT_PDF workflow errors, hands off to /repair?returnTo=%2Fworkflows, and shows dismissible handoff errors', async () => {
+    mocks.submitJob.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      headers: {
+        get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : null),
+      },
+      json: async () => ({
+        detail: 'Step 1 (flatten) failed: This file could not be read as a PDF. It may be corrupt or truncated.',
+        code: 'CORRUPT_PDF',
+      }),
+      blob: async () => new Blob(),
+    })
+
+    render(<WorkflowsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+    const [damagedFile] = dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    const repairButton = await screen.findByRole('button', { name: /Repair PDF/i })
+
+    // First click: IndexedDB stash fails -> dismissible AlertBanner shown
+    mocks.stashFile.mockRejectedValueOnce(new Error('IndexedDB unavailable'))
+    fireEvent.click(repairButton)
+    expect(await screen.findByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+    expect(mocks.push).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss alert' }))
+    expect(screen.queryByText(/Could not send this file to Repair PDF/i)).toBeNull()
+
+    // Second click: succeeds -> stashes for /repair and navigates with returnTo=/workflows
+    mocks.stashFile.mockResolvedValueOnce(undefined)
+    fireEvent.click(repairButton)
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/repair', damagedFile))
+    expect(mocks.push).toHaveBeenCalledWith('/repair?returnTo=%2Fworkflows')
+  })
+
+  it('supports Repair PDF handoff and dismissible stash error banner on CORRUPT_PDF batch rows in /workflows', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const form = init?.body as FormData
+      const file = form.get('files') as File
+      if (file.name === 'doc-2.pdf') {
+        return {
+          ok: false,
+          status: 422,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          json: async () => ({
+            detail: 'Step 1 (flatten) failed: This file could not be read as a PDF. It may be corrupt or truncated.',
+            code: 'CORRUPT_PDF',
+          }),
+          text: async () =>
+            JSON.stringify({
+              detail:
+                'Step 1 (flatten) failed: This file could not be read as a PDF. It may be corrupt or truncated.',
+              code: 'CORRUPT_PDF',
+            }),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `attachment; filename="workflow_${file.name}"`,
+        }),
+        blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(<WorkflowsPage />)
+      fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+      const dropped = dropPdfs(2)
+      expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+      expect(await screen.findByRole('button', { name: /Repair PDF/i })).toBeInTheDocument()
+
+      // First attempt: stash fails after confirmation -> dismissible AlertBanner
+      mocks.stashFile.mockRejectedValueOnce(new Error('QuotaExceededError'))
+      fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+      expect(
+        screen.getByText(/1 finished file has not been downloaded yet\. Leave this queue to repair\?/i),
+      ).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Open Repair PDF' }))
+
+      expect(await screen.findByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss alert' }))
+      expect(screen.queryByText(/Could not send this file to Repair PDF/i)).toBeNull()
+
+      // Second attempt: succeeds -> stashes for /repair and navigates with returnTo=/workflows
+      mocks.stashFile.mockResolvedValueOnce(undefined)
+      fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+      fireEvent.click(screen.getByRole('button', { name: 'Open Repair PDF' }))
+
+      await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/repair', dropped[1]))
+      expect(mocks.push).toHaveBeenCalledWith('/repair?returnTo=%2Fworkflows')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('validates out-of-range watermark Opacity (%) with percentage wording and min=0', async () => {
     render(<WorkflowsPage />)
 
@@ -1363,5 +1470,122 @@ describe('Custom Workflows page', () => {
     expect(await screen.findByText('Batch queue')).toBeInTheDocument()
     expect(screen.getByText('handed-1.pdf')).toBeInTheDocument()
     expect(screen.getByText('handed-2.pdf')).toBeInTheDocument()
+  })
+
+  it('submits repair, compress grayscale/linearize, crop, and metadata scrub steps', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'repair' } })
+    fireEvent.change(add, { target: { value: 'compress' } })
+    fireEvent.change(add, { target: { value: 'crop' } })
+    fireEvent.change(add, { target: { value: 'metadata' } })
+
+    expect(stepLabels()).toEqual([
+      '1. Repair',
+      '2. Compress',
+      '3. Crop',
+      '4. Metadata',
+    ])
+
+    // Toggle Compress grayscale + linearize
+    fireEvent.click(screen.getByLabelText('Convert to grayscale'))
+    fireEvent.click(screen.getByLabelText('Linearize for fast web view'))
+
+    // Adjust Crop left coordinate (x0) to 0.1
+    fireEvent.change(screen.getByLabelText('Left (0–1)'), { target: { value: '0.1' } })
+
+    // Metadata defaults to Scrub all metadata
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    expect(JSON.parse(form.get('steps') as string)).toEqual([
+      { tool: 'repair', options: { mode: 'auto' } },
+      { tool: 'compress', options: { level: 'medium', grayscale: true, linearize: true } },
+      { tool: 'crop', options: { x0: 0.1, y0: 0.05, x1: 0.95, y1: 0.95, pages: 'all' } },
+      { tool: 'metadata', options: { mode: 'scrub' } },
+    ])
+  })
+
+  it('submits rotate per-page overrides and watermark image stamp assets', async () => {
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'rotate' } })
+    fireEvent.change(add, { target: { value: 'watermark' } })
+
+    // Add per-page rotation override (page 2 -> -45)
+    fireEvent.click(screen.getByRole('button', { name: /Per-page overrides/i }))
+    fireEvent.change(screen.getByLabelText('Override page number'), { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('Override rotation angle'), { target: { value: '-45' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    // Switch Watermark to Image mode and attach a PNG stamp
+    const wmGroup = screen.getByRole('group', { name: 'Watermark mode' })
+    fireEvent.click(within(wmGroup).getByRole('button', { name: 'Image' }))
+
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+
+    // Run is blocked until stamp image is attached
+    expect(screen.getByText(/Attach a .*watermark image/i)).toBeInTheDocument()
+    expect((screen.getByRole('button', { name: 'Run Workflow' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+
+    const attachBtn = screen.getByRole('button', { name: 'Attach watermark image' })
+    const attachInput = attachBtn.nextElementSibling as HTMLInputElement
+    const stampFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'logo.png', {
+      type: 'image/png',
+    })
+    fireEvent.change(attachInput, { target: { files: [stampFile] } })
+
+    expect(await screen.findByText(/logo\.png/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const form = mocks.submitJob.mock.calls[0][1] as FormData
+    const stepsPayload = JSON.parse(form.get('steps') as string)
+    expect(stepsPayload[0]).toEqual({
+      tool: 'rotate',
+      options: { angle: 90, page_rotations: { '2': -45 } },
+    })
+    expect(stepsPayload[1].tool).toBe('watermark')
+    expect(stepsPayload[1].options.asset_key).toBe('wm_2')
+    expect(stepsPayload[1].options.image_scale).toBe(0.25)
+    expect(stepsPayload[1].options.watermark_mode).toBeUndefined()
+    expect(form.getAll('asset_keys')).toEqual(['wm_2'])
+    expect((form.getAll('assets') as File[]).map((f) => f.name)).toEqual(['logo.png'])
+  })
+
+  it('prompts to re-attach watermark image when loading a shared #r= image-watermark recipe', async () => {
+    const payload = {
+      id: 'shared-img',
+      name: 'Brand Stamp',
+      steps: [
+        {
+          tool: 'watermark',
+          options: { watermark_mode: 'image', image_scale: 0.25, opacity: 0.3, rotation: 0, pages: 'all' },
+        },
+      ],
+    }
+    const encoded = btoa(JSON.stringify(payload))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '')
+    window.history.replaceState(null, '', `#r=${encoded}`)
+
+    try {
+      render(<WorkflowsPage />)
+      expect(
+        await screen.findByText(/Re-attach your stamp image before running/i),
+      ).toBeInTheDocument()
+      expect(screen.getByText(/No stamp image attached/i)).toBeInTheDocument()
+    } finally {
+      window.history.replaceState(null, '', window.location.pathname)
+    }
   })
 })

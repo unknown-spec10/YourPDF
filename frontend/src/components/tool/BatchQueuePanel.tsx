@@ -7,6 +7,7 @@ import AlertBanner from '@/components/tool/AlertBanner'
 import { BatchItemRow, BatchToolbar } from '@/components/tool/BatchParts'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import type { BatchItem, BatchJob } from '@/hooks/useBatchJob'
+import type { RecoveryCode } from '@/hooks/useToolHandoffs'
 import type { Tool } from '@/lib/tools'
 
 export interface BatchQueuePanelProps {
@@ -23,11 +24,13 @@ export interface BatchQueuePanelProps {
   chainableTools?: Tool[]
   busyChainAllTarget?: string | null
   onChainAll?: (href: string) => void
-  /** Per-row chaining/unlock state. */
+  /** Per-row chaining/recovery state. */
   busyChainKey?: string | null
+  busyRecoveryItemId?: string | null
   busyUnlockItemId?: string | null
   busyOcrItemId?: string | null
   onChainItem?: (item: BatchItem, href: string) => void
+  onRecoverItem?: (item: BatchItem, code: RecoveryCode) => void
   onUnlockItem?: (item: BatchItem) => void
   onOcrItem?: (item: BatchItem) => void
   /** Alert banners rendered between the toolbar and queue card. */
@@ -35,6 +38,8 @@ export interface BatchQueuePanelProps {
   fileNotice?: string | null
   chainError?: string | null
   onDismissChainError?: () => void
+  recoveryError?: string | null
+  onDismissRecoveryError?: () => void
   unlockError?: string | null
   onDismissUnlockError?: () => void
   ocrError?: string | null
@@ -70,15 +75,19 @@ export default function BatchQueuePanel({
   busyChainAllTarget = null,
   onChainAll,
   busyChainKey = null,
+  busyRecoveryItemId = null,
   busyUnlockItemId = null,
   busyOcrItemId = null,
   onChainItem,
+  onRecoverItem,
   onUnlockItem,
   onOcrItem,
   validationError = null,
   fileNotice = null,
   chainError = null,
   onDismissChainError,
+  recoveryError = null,
+  onDismissRecoveryError,
   unlockError = null,
   onDismissUnlockError,
   ocrError = null,
@@ -117,10 +126,10 @@ export default function BatchQueuePanel({
               item={item}
               route={route}
               busyChainTarget={busyTarget}
-              isUnlocking={busyUnlockItemId === item.id}
+              isRecovering={busyRecoveryItemId === item.id || busyUnlockItemId === item.id}
               isOcrBusy={busyOcrItemId === item.id}
               retryDisabled={batchJob.isRunning}
-              unlockDisabled={batchJob.isRunning}
+              recoveryDisabled={batchJob.isRunning}
               ocrDisabled={batchJob.isRunning}
               undownloadedDoneCount={batchJob.undownloadedDoneCount}
               isDownloaded={batchJob.downloadedIds.has(item.id)}
@@ -128,6 +137,7 @@ export default function BatchQueuePanel({
               onRetry={(id) => void batchJob.retryItem(id)}
               onRemove={onRemove}
               onChain={onChainItem}
+              onRecover={onRecoverItem}
               onUnlock={onUnlockItem}
               onOcr={onOcrItem}
             />
@@ -168,8 +178,10 @@ export default function BatchQueuePanel({
       {chainError ? (
         <AlertBanner onDismiss={onDismissChainError}>{chainError}</AlertBanner>
       ) : null}
-      {unlockError ? (
-        <AlertBanner onDismiss={onDismissUnlockError}>{unlockError}</AlertBanner>
+      {recoveryError ?? unlockError ? (
+        <AlertBanner onDismiss={onDismissRecoveryError ?? onDismissUnlockError}>
+          {recoveryError ?? unlockError}
+        </AlertBanner>
       ) : null}
       {ocrError ? <AlertBanner onDismiss={onDismissOcrError}>{ocrError}</AlertBanner> : null}
 

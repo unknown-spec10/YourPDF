@@ -252,6 +252,7 @@ export interface PdfPageCountState {
   pageCount: number | null
   loading: boolean
   error: string | null
+  isEncrypted: boolean
 }
 
 function normalizePageCount(numPages: unknown): number | null {
@@ -264,8 +265,9 @@ function normalizePageCount(numPages: unknown): number | null {
  *
  * Passing the same object URL key used by `PdfFirstPage` / `PdfPagePreview` ensures `pdfjs-dist`
  * parses the file once into `urlCache` instead of once for counting and once for rendering.
- * When local parsing fails (e.g. encrypted or malformed PDF), falls back once to
+ * When local parsing fails (e.g. malformed PDF), falls back once to
  * `/api/v1/pdf-info` via `fetchServerPdfPageCount` and aborts the request on change or unmount.
+ * Password-protected PDFs (`PasswordException`) set `isEncrypted` and skip the server fallback.
  */
 export function usePdfPageCount(
   source: PdfSource,
@@ -274,6 +276,7 @@ export function usePdfPageCount(
   const [pageCount, setPageCount] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [isEncrypted, setIsEncrypted] = useState(false)
   const fallbackFileRef = useRef(fallbackFile)
 
   // Synced in a preceding effect so a 1-render lag in `useObjectUrl(file)` during file
@@ -287,6 +290,7 @@ export function usePdfPageCount(
       setPageCount(null)
       setLoading(false)
       setError(null)
+      setIsEncrypted(false)
       return
     }
 
@@ -320,16 +324,19 @@ export function usePdfPageCount(
       if (count !== null) {
         setPageCount(count)
         setError(null)
+        setIsEncrypted(false)
         setLoading(false)
       } else {
         setPageCount(null)
         setError(null)
+        setIsEncrypted(false)
         setLoading(true)
         resolveFallback('Could not open this PDF.')
       }
     } else {
       setPageCount(null)
       setError(null)
+      setIsEncrypted(false)
       setLoading(true)
 
       entry.promise.then(
@@ -339,6 +346,7 @@ export function usePdfPageCount(
           if (count !== null) {
             setPageCount(count)
             setError(null)
+            setIsEncrypted(false)
             setLoading(false)
           } else {
             resolveFallback('Could not open this PDF.')
@@ -346,7 +354,15 @@ export function usePdfPageCount(
         },
         (reason) => {
           if (cancelled) return
-          const message = (reason as Error)?.message || 'Could not open this PDF.'
+          const err = reason as { name?: string; message?: string } | undefined
+          if (err?.name === 'PasswordException') {
+            setPageCount(null)
+            setIsEncrypted(true)
+            setError('This PDF is password-protected. Unlock it first before continuing.')
+            setLoading(false)
+            return
+          }
+          const message = err?.message || 'Could not open this PDF.'
           resolveFallback(message)
         },
       )
@@ -359,7 +375,7 @@ export function usePdfPageCount(
     }
   }, [source])
 
-  return { pageCount, loading, error }
+  return { pageCount, loading, error, isEncrypted }
 }
 
 export interface PdfPageCountEntry {
@@ -506,6 +522,7 @@ export interface CachedPdfDocument {
 }
 
 interface MultiFileCacheEntry {
+  file: File
   loadingTask: ReturnType<PdfjsModule['getDocument']> | null
   cancelled: boolean
   state: CachedPdfDocument
@@ -515,8 +532,8 @@ interface MultiFileCacheEntry {
  * Shared PDF.js document cache for multi-file and multi-page workspaces.
  *
  * Parses each uploaded `File` once and keeps its `PDFDocumentProxy` alive until that file
- * entry is removed or the caller unmounts, so rendering dozens of page thumbnails never
- * re-parses the PDF bytes.
+ * entry is removed, replaced with a new `File` instance (e.g. after inline unlock), or the
+ * caller unmounts, so rendering dozens of page thumbnails never re-parses the PDF bytes.
  */
 export function usePdfDocumentCache(
   entries: ReadonlyArray<{ id: string; file: File }>,
@@ -534,12 +551,16 @@ export function usePdfDocumentCache(
 
   useEffect(() => {
     const cache = cacheRef.current
-    const activeIds = new Set(entries.map((entry) => entry.id))
+    const activeFilesById = new Map<string, File>()
+    for (const entry of entries) {
+      activeFilesById.set(entry.id, entry.file)
+    }
     let changed = false
 
-    // Destroy documents for removed files.
+    // Destroy documents for removed or replaced files.
     for (const [id, entry] of Array.from(cache.entries())) {
-      if (!activeIds.has(id)) {
+      const nextFile = activeFilesById.get(id)
+      if (!nextFile || nextFile !== entry.file) {
         entry.cancelled = true
         void entry.loadingTask?.destroy()
         cache.delete(id)
@@ -547,10 +568,11 @@ export function usePdfDocumentCache(
       }
     }
 
-    // Parse newly added files once.
+    // Parse newly added or replaced files once.
     for (const { id, file } of entries) {
       if (cache.has(id)) continue
       const record: MultiFileCacheEntry = {
+        file,
         loadingTask: null,
         cancelled: false,
         state: {

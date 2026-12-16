@@ -466,8 +466,9 @@ export default function ToolShell({
     : ''
   const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
   const {
+    recovery,
+    clearRecoveryErrors,
     unlockBusy,
-    busyUnlockItemId,
     unlockError,
     clearUnlockError,
     handoffToUnlock,
@@ -533,15 +534,22 @@ export default function ToolShell({
     batchJob.reset()
     setShareStatus(null)
     setFileNotice(null)
-    clearUnlockError()
-    clearRepairError()
+    clearRecoveryErrors()
     clearChainError()
     setBatchChainError(null)
     resetStem()
     setIsPreviewOpen(false)
     void clearHandoff(route)
     onReset()
-  }, [dismissDirtyGuard, batchJob, clearUnlockError, clearRepairError, clearChainError, resetStem, route, onReset])
+  }, [
+    dismissDirtyGuard,
+    batchJob,
+    clearRecoveryErrors,
+    clearChainError,
+    resetStem,
+    route,
+    onReset,
+  ])
   const requestReset = useCallback(() => {
     if (batchJob.isRunning) {
       guardAction(
@@ -602,10 +610,10 @@ export default function ToolShell({
     [requestReset, guardAction],
   )
   const retry = useCallback(() => {
-    clearUnlockError()
+    clearRecoveryErrors()
     if (onRetry) onRetry()
     else reset()
-  }, [clearUnlockError, onRetry, reset])
+  }, [clearRecoveryErrors, onRetry, reset])
   // Adjust settings must keep file+settings: default to the job's own reset,
   // never onRetry (several pages wire onRetry to file-clearing resets).
   const handleAdjustSettings = useCallback(() => {
@@ -1249,23 +1257,24 @@ export default function ToolShell({
               zipName={batchZipName}
               route={route}
               busyChainKey={effectiveChainBusy}
-              busyUnlockItemId={busyUnlockItemId}
+              busyRecoveryItemId={recovery.busyItemId}
               chainError={effectiveBatchChainError}
               onDismissChainError={() => {
                 setBatchChainError(null)
                 clearChainError()
               }}
+              recoveryError={recovery.error}
+              onDismissRecoveryError={() => recovery.clearError()}
               busyOcrItemId={busyOcrItemId}
-              unlockError={unlockError}
               ocrError={ocrError}
               onDismissOcrError={clearOcrError}
               onChainItem={(item, href) => void chainBatchItem(item, href)}
               onChainAll={(items, href) => void chainBatchAll(items, href)}
-              onUnlockItem={
-                isUnlockRoute
-                  ? undefined
-                  : (item) => void handoffToUnlock(item.file, `batch:${item.id}`)
-              }
+              onRecoverItem={(item, recoveryCode) => {
+                if (recoveryCode === 'ENCRYPTED_PDF' && isUnlockRoute) return
+                if (recoveryCode === 'CORRUPT_PDF' && isRepairRoute) return
+                void recovery.handoff(recoveryCode, item.file, `batch:${item.id}`)
+              }}
               onOcrItem={
                 isOcrRoute ? undefined : (item) => void handoffToOcr(item.file, `batch:${item.id}`)
               }
@@ -1764,10 +1773,14 @@ export default function ToolShell({
             </p>
           )}
           {showError && unlockError && (
-            <AlertBanner className="w-full max-w-md text-left">{unlockError}</AlertBanner>
+            <AlertBanner onDismiss={clearUnlockError} className="w-full max-w-md text-left">
+              {unlockError}
+            </AlertBanner>
           )}
           {showError && repairError && (
-            <AlertBanner className="w-full max-w-md text-left">{repairError}</AlertBanner>
+            <AlertBanner onDismiss={clearRepairError} className="w-full max-w-md text-left">
+              {repairError}
+            </AlertBanner>
           )}
         </div>
       </div>

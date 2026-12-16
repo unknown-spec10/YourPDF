@@ -943,3 +943,119 @@ def test_prefetch_images_serves_hits_replays_errors_on_demand_and_enforces_limit
     # 5 calls already consumed max_assets=5; 6th call hits the asset cap.
     with pytest.raises(SsrfError, match="Too many remote images"):
         fetcher("http://example.com/ok.png")
+
+
+def test_prefetch_images_single_worker_cleans_up_reservations_on_base_exception(monkeypatch):
+    fetcher = SafeUrlFetcher(
+        allow_remote=True,
+        max_assets=4,
+        resolver=_resolver({"example.com": "93.184.216.34"}),
+    )
+    urls = [
+        "http://example.com/one.png",
+        "http://example.com/two.png",
+        "http://example.com/three.png",
+    ]
+
+    def interrupt(_url):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(fetcher, "_fetch_remote_image", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        fetcher.prefetch_images(urls, max_workers=1)
+
+    # Every reserved slot must be released, including URLs not reached before the interrupt.
+    assert fetcher._prefetch_inflight == set()
+    assert fetcher._prefetched == {}
+
+    # A later prefetch must not be blocked by stale inflight entries.
+    fetched: list[str] = []
+    monkeypatch.setattr(fetcher, "_fetch_remote_image", lambda url: fetched.append(url) or {})
+    fetcher.prefetch_images(urls, max_workers=1)
+    assert fetched == urls
+
+
+def test_prefetch_image_single_thread_safe_budget_and_error_replay(monkeypatch):
+    import concurrent.futures
+    import threading
+    import time
+
+    png_bytes = base64.b64decode(PNG_1PX)
+
+    # allow_remote=False must be a strict no-op.
+    disabled_calls = 0
+    disabled_fetcher = SafeUrlFetcher(
+        allow_remote=False,
+        resolver=_resolver({"example.com": "93.184.216.34"}),
+    )
+
+    def fail_if_called(parsed, addresses):
+        nonlocal disabled_calls
+        disabled_calls += 1
+        return (200, {"content-type": "image/png"}, png_bytes)
+
+    monkeypatch.setattr(disabled_fetcher, "_fetch", fail_if_called)
+    disabled_fetcher.prefetch_image("http://example.com/blocked.png")
+    assert disabled_calls == 0
+
+    # Concurrent deduplication, max_assets cap, and SsrfError replay.
+    fetch_counts: dict[str, int] = {}
+    counts_lock = threading.Lock()
+    fetcher = SafeUrlFetcher(
+        allow_remote=True,
+        max_bytes=128,
+        max_assets=3,
+        resolver=_resolver(
+            {
+                "example.com": "93.184.216.34",
+                "private.example": "127.0.0.1",
+            }
+        ),
+    )
+
+    def fake_fetch(parsed, addresses):
+        key = f"{parsed.host}{parsed.path}"
+        time.sleep(0.02)
+        with counts_lock:
+            fetch_counts[key] = fetch_counts.get(key, 0) + 1
+        if parsed.path == "/dup.png":
+            return (200, {"content-type": "image/png"}, png_bytes)
+        if parsed.path == "/redir-private.png":
+            return (302, {"location": "http://private.example/secret.png"}, b"")
+        if parsed.path == "/wrong-mime.png":
+            return (200, {"content-type": "text/html"}, b"<html>nope</html>")
+        return (200, {"content-type": "image/png"}, png_bytes)
+
+    monkeypatch.setattr(fetcher, "_fetch", fake_fetch)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+        futures = [
+            executor.submit(fetcher.prefetch_image, "http://example.com/dup.png"),
+            executor.submit(fetcher.prefetch_image, "http://example.com/dup.png"),
+            executor.submit(fetcher.prefetch_image, "http://example.com/redir-private.png"),
+            executor.submit(fetcher.prefetch_image, "http://example.com/wrong-mime.png"),
+        ]
+        for fut in futures:
+            fut.result()
+
+    # Budget of 3 is now full; additional prefetch_image and prefetch_images must be no-ops.
+    fetcher.prefetch_image("http://example.com/over-budget-1.png")
+    fetcher.prefetch_images(["http://example.com/over-budget-2.png"], max_workers=2)
+
+    assert fetch_counts == {
+        "example.com/dup.png": 1,
+        "example.com/redir-private.png": 1,
+        "example.com/wrong-mime.png": 1,
+    }
+
+    # Replay cached hit and cached SsrfErrors without extra network calls.
+    assert fetcher("http://example.com/dup.png")["string"] == png_bytes
+    with pytest.raises(SsrfError):
+        fetcher("http://example.com/redir-private.png")
+    with pytest.raises(SsrfError):
+        fetcher("http://example.com/wrong-mime.png")
+    assert fetch_counts == {
+        "example.com/dup.png": 1,
+        "example.com/redir-private.png": 1,
+        "example.com/wrong-mime.png": 1,
+    }

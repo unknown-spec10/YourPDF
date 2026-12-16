@@ -658,3 +658,409 @@ def test_workflow_run_accepts_open_start_pages_for_watermark_and_page_numbers(cl
     assert "Page 1 of 2" in reader.pages[0].extract_text()
     assert "Page 2 of 2" in reader.pages[1].extract_text()
     assert "Page " not in reader.pages[2].extract_text()
+
+
+# --- parity: repair, crop, metadata, and expanded compress/rotate/watermark ------------
+
+
+def _png_bytes() -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGBA", (32, 32), (220, 60, 40, 200)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_workflow_spec_preserves_parent_worker_import_boundary():
+    import ast
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parent.parent / "app" / "tasks" / "pdf" / "workflow_spec.py"
+    ).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    for forbidden in ("pypdf", "pymupdf", "fitz", "pikepdf", "reportlab"):
+        assert forbidden not in imported
+
+
+def test_repair_crop_and_metadata_chain_end_to_end(client: TestClient):
+    response = _post(
+        client,
+        _steps(
+            {"tool": "repair", "options": {"mode": "auto"}},
+            {
+                "tool": "crop",
+                "options": {"x0": 0.1, "y0": 0.1, "x1": 0.9, "y1": 0.9, "pages": "1"},
+            },
+            {
+                "tool": "metadata",
+                "options": {
+                    "mode": "edit",
+                    "standard_fields": {"title": "Invoice Q4", "author": "YourPDF"},
+                    "custom_fields": {"Department": "Finance"},
+                    "clear_xmp": False,
+                },
+            },
+        ),
+        _one(_pdf("invoice", pages=2)),
+    )
+
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 2
+    p0_w = float(reader.pages[0].cropbox.width)
+    p1_w = float(reader.pages[1].cropbox.width)
+    assert p0_w < p1_w
+    meta = reader.metadata
+    assert meta is not None
+    assert meta.title == "Invoice Q4"
+    assert meta.author == "YourPDF"
+    assert meta.get("/Department") == "Finance"
+
+
+def test_workflow_repair_step_recovers_corrupt_xref_pdf(client: TestClient):
+    """The workflow repair step runs through the isolated repair worker and recovers pages."""
+    raw = _pdf("recover me")
+    xref_idx = raw.rfind(b"xref")
+    assert xref_idx != -1
+    damaged = raw[:xref_idx] + b"\n%%EOF\n"
+
+    response = _post(
+        client,
+        _steps({"tool": "repair", "options": {"mode": "auto"}}),
+        _one(damaged),
+    )
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 1
+
+
+def test_workflow_rejects_unreferenced_watermark_asset(client: TestClient):
+    before = _workflow_debris()
+    response = client.post(
+        "/api/v1/workflow/run",
+        files=[
+            ("files", ("one.pdf", _pdf(), PDF)),
+            ("assets", ("company-logo.png", _png_bytes(), "image/png")),
+        ],
+        data={
+            "steps": _steps({"tool": "compress", "options": {"level": "medium"}}),
+            "asset_keys": ["logo_1"],
+        },
+    )
+    assert response.status_code == 400
+    assert "Unreferenced" in response.json()["detail"]
+    assert _workflow_debris() == before
+
+
+def test_rotate_page_rotations_allows_zero_entry_with_nonzero_sibling(client: TestClient):
+    response = _post(
+        client,
+        _steps({"tool": "rotate", "options": {"page_rotations": {"1": 0, "2": 90}}}),
+        _one(_pdf(pages=2)),
+    )
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 2
+
+
+def test_metadata_scrub_mode_removes_metadata(client: TestClient):
+    edited = _post(
+        client,
+        _steps(
+            {
+                "tool": "metadata",
+                "options": {
+                    "mode": "edit",
+                    "standard_fields": {"title": "Secret Title", "author": "Secret Author"},
+                },
+            }
+        ),
+        _one(),
+    )
+    assert edited.status_code == 200, edited.text
+
+    scrubbed = _post(
+        client,
+        _steps({"tool": "metadata", "options": {"mode": "scrub"}}),
+        _one(edited.content),
+    )
+    assert scrubbed.status_code == 200, scrubbed.text
+    meta = PdfReader(io.BytesIO(scrubbed.content)).metadata
+    assert not meta or not (meta.title or meta.author)
+
+
+@pytest.mark.parametrize(
+    "tool_step",
+    [
+        {"tool": "repair", "options": {"mode": "auto"}},
+        {"tool": "crop", "options": {"x0": 0.1, "y0": 0.1, "x1": 0.9, "y1": 0.9}},
+        {"tool": "metadata", "options": {"mode": "scrub"}},
+    ],
+)
+def test_repair_crop_metadata_reject_encrypted_input_without_unlock(
+    client: TestClient, tool_step: dict
+):
+    response = _post(client, _steps(tool_step), _one(_encrypted_pdf("secret")))
+    assert response.status_code == 422
+    assert response.json()["code"] == "ENCRYPTED_PDF"
+
+
+def test_rotate_page_rotations_only_and_combined_with_angle(client: TestClient):
+    only_overrides = _post(
+        client,
+        _steps({"tool": "rotate", "options": {"page_rotations": {"2": 90}}}),
+        _one(_pdf("multi", pages=2)),
+    )
+    assert only_overrides.status_code == 200, only_overrides.text
+    reader = PdfReader(io.BytesIO(only_overrides.content))
+    assert (reader.pages[0].rotation or 0) % 360 == 0
+    assert (reader.pages[1].rotation or 0) % 360 == 90
+
+    combined = _post(
+        client,
+        _steps({"tool": "rotate", "options": {"angle": 180, "page_rotations": {"2": 90}}}),
+        _one(_pdf("multi", pages=2)),
+    )
+    assert combined.status_code == 200, combined.text
+    reader2 = PdfReader(io.BytesIO(combined.content))
+    assert (reader2.pages[0].rotation or 0) % 360 == 180
+    assert (reader2.pages[1].rotation or 0) % 360 == 90
+
+
+def test_compress_forwards_grayscale_and_linearize_to_compress_task(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    from types import SimpleNamespace
+
+    from app.tasks.common import FileArtifact
+    from app.tasks.pdf import workflow_engine
+
+    src = tmp_path / "in.pdf"
+    src.write_bytes(_pdf())
+    out = tmp_path / "out.pdf"
+    out.write_bytes(_pdf())
+    captured: dict = {}
+
+    def fake_compress(
+        file_path,
+        quality,
+        original_filename=None,
+        target_kb=None,
+        *,
+        grayscale=False,
+        linearize=False,
+    ):
+        captured.update(
+            {
+                "quality": quality,
+                "target_kb": target_kb,
+                "grayscale": grayscale,
+                "linearize": linearize,
+            }
+        )
+        return SimpleNamespace(
+            output=FileArtifact(path=str(out), download_name="compressed.pdf"),
+        )
+
+    monkeypatch.setattr(workflow_engine, "compress_pdf_task", fake_compress)
+    workflow_engine._run_path_step(
+        "compress",
+        {"level": "high", "grayscale": True, "linearize": True},
+        str(src),
+    )
+    assert captured == {
+        "quality": "high",
+        "target_kb": None,
+        "grayscale": True,
+        "linearize": True,
+    }
+
+
+def test_compress_accepts_grayscale_and_linearize_flags(client: TestClient):
+    import shutil
+
+    if not shutil.which("gs") and not shutil.which("gswin64c"):
+        pytest.skip("Ghostscript not installed")
+    response = _post(
+        client,
+        _steps(
+            {
+                "tool": "compress",
+                "options": {"level": "medium", "grayscale": True, "linearize": True},
+            }
+        ),
+        _one(),
+    )
+    assert response.status_code == 200, response.text
+    assert len(PdfReader(io.BytesIO(response.content)).pages) == 1
+
+
+def test_watermark_supports_font_name_and_hex_colors(client: TestClient):
+    response = _post(
+        client,
+        _steps(
+            {
+                "tool": "watermark",
+                "options": {
+                    "text": "SERIF HEX",
+                    "font_name": "Times-Bold",
+                    "color": "#1A5",
+                    "opacity": 0.4,
+                },
+            }
+        ),
+        _one(),
+    )
+    assert response.status_code == 200, response.text
+    assert "SERIF HEX" in PdfReader(io.BytesIO(response.content)).pages[0].extract_text()
+
+
+def test_watermark_image_upload_succeeds_and_cleans_up_temp_files(client: TestClient):
+    before = _workflow_debris()
+    response = client.post(
+        "/api/v1/workflow/run",
+        files=[
+            ("files", ("one.pdf", _pdf("logo target"), PDF)),
+            ("assets", ("company-logo.png", _png_bytes(), "image/png")),
+        ],
+        data={
+            "steps": _steps(
+                {"tool": "metadata", "options": {"mode": "scrub"}},
+                {
+                    "tool": "watermark",
+                    "options": {
+                        "asset_key": "logo_1",
+                        "image_scale": 0.3,
+                        "opacity": 0.35,
+                        "rotation": 0,
+                        "pages": "all",
+                    },
+                },
+            ),
+            "asset_keys": ["logo_1"],
+        },
+    )
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 1
+    assert _workflow_debris() == before
+
+
+def test_watermark_image_missing_or_invalid_asset_returns_400_and_cleans_up(client: TestClient):
+    before = _workflow_debris()
+    missing = _post(
+        client,
+        _steps({"tool": "watermark", "options": {"asset_key": "logo_1", "image_scale": 0.25}}),
+        _one(),
+    )
+    assert missing.status_code == 400
+    assert "logo_1" in missing.json()["detail"]
+
+    bad_image = client.post(
+        "/api/v1/workflow/run",
+        files=[
+            ("files", ("one.pdf", _pdf(), PDF)),
+            ("assets", ("fake.png", b"not a real png", "image/png")),
+        ],
+        data={
+            "steps": _steps({"tool": "watermark", "options": {"asset_key": "logo_1"}}),
+            "asset_keys": ["logo_1"],
+        },
+    )
+    assert bad_image.status_code == 400
+    assert _workflow_debris() == before
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        # repair invalid mode
+        _steps({"tool": "repair", "options": {"mode": "turbo"}}),
+        # crop invalid bounds & pages
+        _steps({"tool": "crop", "options": {"x0": 0.8, "y0": 0.1, "x1": 0.2, "y1": 0.9}}),
+        _steps({"tool": "crop", "options": {"x0": -0.1, "y0": 0.1, "x1": 0.9, "y1": 0.9}}),
+        _steps({"tool": "crop", "options": {"x0": 0.1, "y0": 0.1, "x1": 0.9}}),
+        _steps(
+            {
+                "tool": "crop",
+                "options": {"x0": 0.1, "y0": 0.1, "x1": 0.9, "y1": 0.9, "pages": "5-2"},
+            }
+        ),
+        # metadata invalid mode & fields
+        _steps({"tool": "metadata", "options": {"mode": "erase"}}),
+        _steps(
+            {
+                "tool": "metadata",
+                "options": {"mode": "edit", "standard_fields": {"unknown_field": "x"}},
+            }
+        ),
+        _steps(
+            {
+                "tool": "metadata",
+                "options": {"mode": "edit", "custom_fields": {"Bad Key": "x"}},
+            }
+        ),
+        _steps({"tool": "metadata", "options": {"mode": "edit", "clear_xmp": "yes"}}),
+        # compress invalid booleans
+        _steps({"tool": "compress", "options": {"grayscale": "yes"}}),
+        _steps({"tool": "compress", "options": {"linearize": 1}}),
+        # rotate invalid page_rotations
+        _steps({"tool": "rotate", "options": {}}),
+        _steps({"tool": "rotate", "options": {"page_rotations": {}}}),
+        _steps({"tool": "rotate", "options": {"page_rotations": {"0": 90}}}),
+        _steps({"tool": "rotate", "options": {"page_rotations": {"1": 0}}}),
+        _steps({"tool": "rotate", "options": {"page_rotations": {"1": 360}}}),
+        # watermark invalid font, hex, image_scale, asset_key
+        _steps({"tool": "watermark", "options": {"text": "X", "font_name": "ComicSans"}}),
+        _steps({"tool": "watermark", "options": {"text": "X", "color": "#12345"}}),
+        _steps({"tool": "watermark", "options": {"asset_key": "../evil"}}),
+        _steps({"tool": "watermark", "options": {"asset_key": "logo", "image_scale": 1.5}}),
+    ],
+)
+def test_new_parity_invalid_options_are_400(client: TestClient, steps: str):
+    response = _post(client, steps, _one())
+    assert response.status_code == 400, response.text
+
+
+def test_step_failure_preserves_domain_error_code_and_unlock_failed():
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.workflow_engine import _step_failure
+
+    corrupt = _step_failure(
+        0,
+        "flatten",
+        InvalidRequest(
+            "This file could not be read as a PDF. It may be corrupt or truncated.",
+            status_code=422,
+            code="CORRUPT_PDF",
+        ),
+    )
+    assert corrupt.http_status == 422
+    assert corrupt.code == "CORRUPT_PDF"
+    assert "Step 1 (flatten) failed:" in corrupt.detail
+
+    unlock_failed = _step_failure(0, "unlock", ValueError("Incorrect password."))
+    assert unlock_failed.http_status == 400
+    assert unlock_failed.code == "UNLOCK_FAILED"
+
+
+def test_workflow_run_preserves_corrupt_pdf_code_from_failing_step(client: TestClient):
+    corrupt_bytes = b"%PDF-1.4\nnot-a-valid-pdf-stream"
+    response = _post(
+        client,
+        _steps(
+            {"tool": "flatten", "options": {"flatten_forms": True, "flatten_annotations": True}}
+        ),
+        _one(corrupt_bytes),
+    )
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body["code"] == "CORRUPT_PDF"
+    assert "Step 1 (flatten) failed:" in body["detail"]

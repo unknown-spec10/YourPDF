@@ -102,7 +102,7 @@ export default function FlattenPage() {
         validationError={
           !hasSelection ? 'Select at least one option to flatten (form fields or annotations).' : undefined
         }
-        dropzoneHint="Lock interactive AcroForm fields and review annotations into static, searchable vector page content."
+        dropzoneHint="Lock filled form fields and review annotations into static, searchable page content."
         busyMessage="Flattening PDF..."
         doneTitle="PDF Flattened!"
         doneBody="Your selected form fields and annotations are now baked into static page content. Click below to download."
@@ -167,7 +167,7 @@ export default function FlattenPage() {
         }
         preview={{
           title: '02 — First page preview',
-          aside: 'Vector flatten',
+          aside: 'Searchable text',
           children: (
             <ScrollableRegion variant="pdf" aria-label="First page preview">
               <PdfFirstPage file={file} />

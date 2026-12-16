@@ -115,6 +115,63 @@ describe('useToolHandoffs', () => {
     })
   })
 
+  describe('unified recovery controller (CORRUPT_PDF)', () => {
+    it('stashes damaged files for /repair, tracks busyItemId, and navigates with returnTo', async () => {
+      let resolveStash!: () => void
+      stashFileMock.mockReturnValue(
+        new Promise<void>((resolve) => {
+          resolveStash = resolve
+        }),
+      )
+      const file = new File(['%PDF-1.4\nbroken'], 'damaged.pdf', { type: 'application/pdf' })
+      const { result } = renderHook(() => useToolHandoffs('/workflows'))
+
+      let pending!: Promise<void>
+      act(() => {
+        pending = result.current.recovery.handoff('CORRUPT_PDF', file, 'batch:row-99')
+      })
+
+      expect(result.current.recovery.busyCode).toBe('CORRUPT_PDF')
+      expect(result.current.recovery.busyKey).toBe('batch:row-99')
+      expect(result.current.recovery.busyItemId).toBe('row-99')
+      expect(result.current.busyRepairItemId).toBe('row-99')
+
+      await act(async () => {
+        resolveStash()
+        await pending
+      })
+
+      expect(stashFileMock).toHaveBeenCalledWith('/repair', file)
+      expect(pushMock).toHaveBeenCalledWith('/repair?returnTo=%2Fworkflows')
+      expect(result.current.recovery.busyItemId).toBeNull()
+      expect(result.current.recovery.error).toBeNull()
+    })
+
+    it('enforces MAX_FILE_SIZE_BYTES and clears all recovery errors via clearRecoveryErrors', async () => {
+      const oversized = new File([new Uint8Array(MAX_FILE_SIZE_BYTES + 1)], 'huge.pdf', {
+        type: 'application/pdf',
+      })
+      const { result } = renderHook(() => useToolHandoffs('/flatten'))
+
+      await act(async () => {
+        await result.current.recovery.handoff('CORRUPT_PDF', oversized)
+      })
+
+      expect(stashFileMock).not.toHaveBeenCalled()
+      expect(pushMock).not.toHaveBeenCalled()
+      expect(result.current.recovery.errorCode).toBe('CORRUPT_PDF')
+      expect(result.current.recovery.error).toBe(
+        `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Repair PDF and select it manually.`,
+      )
+
+      act(() => {
+        result.current.clearRecoveryErrors()
+      })
+      expect(result.current.recovery.error).toBeNull()
+      expect(result.current.repairError).toBeNull()
+    })
+  })
+
   describe('chainResultFile', () => {
     it('delegates to handoffResultFile with fallbackName and tracks busyKey', async () => {
       let resolveHandoff!: (value: boolean) => void

@@ -23,7 +23,7 @@ from app.tasks.common import (
     output_filename as output_name,
     resolve_path,
 )
-from app.tasks.pdf.encrypted import require_pypdf_unlocked
+from app.tasks.pdf.encrypted import classify_pdf_error, require_pypdf_unlocked
 
 logger = logging.getLogger(__name__)
 
@@ -258,8 +258,10 @@ def pdf_to_xlsx_task(
         raise
     except Exception as e:
         logger.exception("PDF to XLSX conversion failed")
-        raise InvalidRequest(
-            "This PDF could not be converted to Excel. It may be corrupt or unsupported."
+        raise classify_pdf_error(
+            e,
+            corrupt_message="This PDF could not be converted to Excel. It may be corrupt or truncated.",
+            fallback_message="This PDF could not be converted to Excel. It may be corrupt or unsupported.",
         ) from e
     finally:
         cleanup_paths(resolved_path)

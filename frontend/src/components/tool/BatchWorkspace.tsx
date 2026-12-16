@@ -9,6 +9,7 @@ import { useBatchZipStem } from '@/hooks/useBatchZipStem'
 import { MAX_BATCH_FILES, MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 import { getBatchChainableTools } from '@/lib/tools'
 import type { BatchItem, BatchJob } from '@/hooks/useBatchJob'
+import type { RecoveryCode } from '@/hooks/useToolHandoffs'
 
 interface BatchWorkspaceProps {
   batchJob: BatchJob
@@ -22,12 +23,16 @@ interface BatchWorkspaceProps {
   zipName: string
   route?: string
   busyChainKey?: string | null
+  busyRecoveryItemId?: string | null
   busyUnlockItemId?: string | null
   chainError?: string | null
   onDismissChainError?: () => void
+  recoveryError?: string | null
+  onDismissRecoveryError?: () => void
   unlockError?: string | null
   onChainItem?: (item: BatchItem, href: string) => void
   onChainAll?: (items: BatchItem[], href: string) => void
+  onRecoverItem?: (item: BatchItem, code: RecoveryCode) => void
   onUnlockItem?: (item: BatchItem) => void
   onClear: () => void
 }
@@ -49,12 +54,16 @@ export default function BatchWorkspace({
   zipName,
   route = '',
   busyChainKey = null,
+  busyRecoveryItemId = null,
   busyUnlockItemId = null,
   chainError = null,
   onDismissChainError,
+  recoveryError = null,
+  onDismissRecoveryError,
   unlockError = null,
   onChainItem,
   onChainAll,
+  onRecoverItem,
   onUnlockItem,
   onClear,
 }: BatchWorkspaceProps) {
@@ -119,13 +128,17 @@ export default function BatchWorkspace({
       busyChainAllTarget={busyChainAllTarget}
       onChainAll={onChainAll ? (href) => onChainAll(doneItems, href) : undefined}
       busyChainKey={busyChainKey}
+      busyRecoveryItemId={busyRecoveryItemId}
       busyUnlockItemId={busyUnlockItemId}
       onChainItem={onChainItem}
+      onRecoverItem={onRecoverItem}
       onUnlockItem={onUnlockItem}
       validationError={validationError}
       fileNotice={fileNotice}
       chainError={chainError}
       onDismissChainError={onDismissChainError}
+      recoveryError={recoveryError}
+      onDismissRecoveryError={onDismissRecoveryError}
       unlockError={unlockError}
       sidebar={
         <div className="order-1 flex min-w-0 flex-col gap-4 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1">

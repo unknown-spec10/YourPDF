@@ -1,12 +1,52 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
-import { useCallback, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
 import { handoffResultFile } from '@/lib/chainHandoff'
 import { stashFile } from '@/lib/handoff'
 import { MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 import { buildRepairHandoffHref, buildUnlockHandoffHref } from '@/lib/tools'
+
+export type RecoveryCode = 'ENCRYPTED_PDF' | 'CORRUPT_PDF'
+
+export function isRecoveryCode(errorCode: string | null | undefined): errorCode is RecoveryCode {
+  return errorCode === 'ENCRYPTED_PDF' || errorCode === 'CORRUPT_PDF'
+}
+
+const RECOVERY_TARGETS: Record<
+  RecoveryCode,
+  {
+    targetRoute: '/unlock' | '/repair'
+    toolName: string
+    buildHref: (route: string) => string
+  }
+> = {
+  ENCRYPTED_PDF: {
+    targetRoute: '/unlock',
+    toolName: 'Unlock PDF',
+    buildHref: buildUnlockHandoffHref,
+  },
+  CORRUPT_PDF: {
+    targetRoute: '/repair',
+    toolName: 'Repair PDF',
+    buildHref: buildRepairHandoffHref,
+  },
+}
+
+function extractBatchItemId(busyKey: string | null): string | null {
+  return busyKey && busyKey.startsWith('batch:') ? busyKey.slice('batch:'.length) : null
+}
+
+export interface RecoveryHandoffController {
+  busyKey: string | null
+  busyItemId: string | null
+  busyCode: RecoveryCode | null
+  error: string | null
+  errorCode: RecoveryCode | null
+  clearError: (code?: RecoveryCode) => void
+  handoff: (code: RecoveryCode, targetFile: File, busyKey?: string) => Promise<void>
+}
 
 export interface ChainResultFileOptions {
   target: string
@@ -24,12 +64,15 @@ const DEFAULT_CHAIN_ERROR_MESSAGE =
   'Could not prepare this result for the next tool. Download it and open it there manually.'
 
 export interface UseToolHandoffsResult {
+  recovery: RecoveryHandoffController
+  clearRecoveryErrors: () => void
   unlockBusy: string | null
   busyUnlockItemId: string | null
   unlockError: string | null
   clearUnlockError: () => void
   handoffToUnlock: (targetFile: File, busyKey?: string) => Promise<void>
   repairBusy: string | null
+  busyRepairItemId: string | null
   repairError: string | null
   clearRepairError: () => void
   handoffToRepair: (targetFile: File, busyKey?: string) => Promise<void>
@@ -40,78 +83,89 @@ export interface UseToolHandoffsResult {
 }
 
 /**
- * Shared unlock handoff and single-result chaining state for tool pages.
+ * Shared recovery handoff (Unlock PDF / Repair PDF) and single-result chaining state for tool pages.
  *
  * Encapsulates size validation, IndexedDB stashing, navigation, busy keys,
  * and error strings so `ToolShell` and `Custom Workflows` share one implementation.
  */
 export function useToolHandoffs(route: string): UseToolHandoffsResult {
   const router = useRouter()
-  const [unlockBusy, setUnlockBusy] = useState<string | null>(null)
-  const [unlockError, setUnlockError] = useState<string | null>(null)
-  const [repairBusy, setRepairBusy] = useState<string | null>(null)
-  const [repairError, setRepairError] = useState<string | null>(null)
+  const [recoveryBusy, setRecoveryBusy] = useState<Record<RecoveryCode, string | null>>({
+    ENCRYPTED_PDF: null,
+    CORRUPT_PDF: null,
+  })
+  const [recoveryErrors, setRecoveryErrors] = useState<Record<RecoveryCode, string | null>>({
+    ENCRYPTED_PDF: null,
+    CORRUPT_PDF: null,
+  })
   const [chainBusy, setChainBusy] = useState<string | null>(null)
   const [chainError, setChainError] = useState<string | null>(null)
 
-  const clearUnlockError = useCallback(() => {
-    setUnlockError(null)
+  const clearRecoveryError = useCallback((code?: RecoveryCode) => {
+    if (code) {
+      setRecoveryErrors((prev) => (prev[code] === null ? prev : { ...prev, [code]: null }))
+      return
+    }
+    setRecoveryErrors((prev) =>
+      prev.ENCRYPTED_PDF === null && prev.CORRUPT_PDF === null
+        ? prev
+        : { ENCRYPTED_PDF: null, CORRUPT_PDF: null },
+    )
   }, [])
 
+  const clearRecoveryErrors = useCallback(() => {
+    clearRecoveryError()
+  }, [clearRecoveryError])
+
+  const clearUnlockError = useCallback(() => {
+    clearRecoveryError('ENCRYPTED_PDF')
+  }, [clearRecoveryError])
+
   const clearRepairError = useCallback(() => {
-    setRepairError(null)
-  }, [])
+    clearRecoveryError('CORRUPT_PDF')
+  }, [clearRecoveryError])
 
   const clearChainError = useCallback(() => {
     setChainError(null)
   }, [])
 
-  const handoffToUnlock = useCallback(
-    async (targetFile: File, busyKey = 'single') => {
+  const handoffToRecovery = useCallback(
+    async (code: RecoveryCode, targetFile: File, busyKey = 'single') => {
+      const target = RECOVERY_TARGETS[code]
       if (targetFile.size > MAX_FILE_SIZE_BYTES) {
-        setUnlockError(
-          `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Unlock PDF and select it manually.`,
-        )
+        setRecoveryErrors((prev) => ({
+          ...prev,
+          [code]: `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open ${target.toolName} and select it manually.`,
+        }))
         return
       }
-      setUnlockBusy(busyKey)
-      setUnlockError(null)
+      setRecoveryBusy((prev) => ({ ...prev, [code]: busyKey }))
+      setRecoveryErrors((prev) => (prev[code] === null ? prev : { ...prev, [code]: null }))
       try {
-        await stashFile('/unlock', targetFile)
-        router.push(buildUnlockHandoffHref(route))
+        await stashFile(target.targetRoute, targetFile)
+        router.push(target.buildHref(route))
       } catch {
-        setUnlockError(
-          'Could not send this file to Unlock PDF — open Unlock PDF and upload it manually.',
-        )
+        setRecoveryErrors((prev) => ({
+          ...prev,
+          [code]: `Could not send this file to ${target.toolName} — open ${target.toolName} and upload it manually.`,
+        }))
       } finally {
-        setUnlockBusy(null)
+        setRecoveryBusy((prev) => ({ ...prev, [code]: null }))
       }
     },
     [route, router],
   )
 
+  const handoffToUnlock = useCallback(
+    (targetFile: File, busyKey = 'single') =>
+      handoffToRecovery('ENCRYPTED_PDF', targetFile, busyKey),
+    [handoffToRecovery],
+  )
+
   const handoffToRepair = useCallback(
-    async (targetFile: File, busyKey = 'single') => {
-      if (targetFile.size > MAX_FILE_SIZE_BYTES) {
-        setRepairError(
-          `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Repair PDF and select it manually.`,
-        )
-        return
-      }
-      setRepairBusy(busyKey)
-      setRepairError(null)
-      try {
-        await stashFile('/repair', targetFile)
-        router.push(buildRepairHandoffHref(route))
-      } catch {
-        setRepairError(
-          'Could not send this file to Repair PDF — open Repair PDF and upload it manually.',
-        )
-      } finally {
-        setRepairBusy(null)
-      }
-    },
-    [route, router],
+    (targetFile: File, busyKey = 'single') =>
+      handoffToRecovery('CORRUPT_PDF', targetFile, busyKey),
+    [handoffToRecovery],
   )
 
   const chainResultFile = useCallback(
@@ -149,16 +203,56 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
     [router],
   )
 
-  const busyUnlockItemId =
-    unlockBusy && unlockBusy.startsWith('batch:') ? unlockBusy.slice('batch:'.length) : null
+  const unlockBusy = recoveryBusy.ENCRYPTED_PDF
+  const repairBusy = recoveryBusy.CORRUPT_PDF
+  const busyUnlockItemId = extractBatchItemId(unlockBusy)
+  const busyRepairItemId = extractBatchItemId(repairBusy)
+  const unlockError = recoveryErrors.ENCRYPTED_PDF
+  const repairError = recoveryErrors.CORRUPT_PDF
+
+  const activeBusyCode: RecoveryCode | null = unlockBusy
+    ? 'ENCRYPTED_PDF'
+    : repairBusy
+      ? 'CORRUPT_PDF'
+      : null
+  const activeBusyKey = activeBusyCode ? recoveryBusy[activeBusyCode] : null
+  const activeErrorCode: RecoveryCode | null = unlockError
+    ? 'ENCRYPTED_PDF'
+    : repairError
+      ? 'CORRUPT_PDF'
+      : null
+  const activeError = activeErrorCode ? recoveryErrors[activeErrorCode] : null
+
+  const recovery = useMemo<RecoveryHandoffController>(
+    () => ({
+      busyKey: activeBusyKey,
+      busyItemId: extractBatchItemId(activeBusyKey),
+      busyCode: activeBusyCode,
+      error: activeError,
+      errorCode: activeErrorCode,
+      clearError: clearRecoveryError,
+      handoff: handoffToRecovery,
+    }),
+    [
+      activeBusyCode,
+      activeBusyKey,
+      activeError,
+      activeErrorCode,
+      clearRecoveryError,
+      handoffToRecovery,
+    ],
+  )
 
   return {
+    recovery,
+    clearRecoveryErrors,
     unlockBusy,
     busyUnlockItemId,
     unlockError,
     clearUnlockError,
     handoffToUnlock,
     repairBusy,
+    busyRepairItemId,
     repairError,
     clearRepairError,
     handoffToRepair,

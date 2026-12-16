@@ -441,3 +441,80 @@ def test_clean_cell_truncates_and_prefixes_formula_leads():
     assert _clean_cell("@SUM(A1)").startswith("'")
     assert _clean_cell("=1+1").startswith("'")
     assert _clean_cell("-5") == "-5"
+
+
+def test_pdf_to_xlsx_classifies_post_open_pdf_parser_errors_as_corrupt_pdf(tmp_path, monkeypatch):
+    import pdfplumber
+    from pdfminer.pdfparser import PDFSyntaxError
+
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.spreadsheet import pdf_to_xlsx_task
+
+    src = tmp_path / "valid.pdf"
+    src.write_bytes(_make_mixed_table_and_text_pdf())
+
+    def _raise_pdf_syntax(*_args, **_kwargs):
+        raise PDFSyntaxError("Unexpected EOF in content stream")
+
+    monkeypatch.setattr(pdfplumber, "open", _raise_pdf_syntax)
+    with pytest.raises(InvalidRequest) as exc_info:
+        pdf_to_xlsx_task(str(src), original_filename="valid.pdf")
+    assert exc_info.value.http_status == 422
+    assert exc_info.value.code == "CORRUPT_PDF"
+
+
+def test_pdf_to_xlsx_keeps_non_pdf_internal_errors_distinct(tmp_path, monkeypatch):
+    import openpyxl
+
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.spreadsheet import pdf_to_xlsx_task
+
+    src = tmp_path / "valid.pdf"
+    src.write_bytes(_make_mixed_table_and_text_pdf())
+
+    def _raise_internal(*_args, **_kwargs):
+        raise RuntimeError("openpyxl serialization bug")
+
+    monkeypatch.setattr(openpyxl.Workbook, "save", _raise_internal)
+    with pytest.raises(InvalidRequest) as exc_info:
+        pdf_to_xlsx_task(str(src), original_filename="valid.pdf")
+    assert exc_info.value.http_status == 400
+    assert exc_info.value.code is None
+
+
+def test_pdf_to_pptx_classifies_post_open_pdf_parser_errors_as_corrupt_pdf(tmp_path, monkeypatch):
+    import pymupdf
+
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.presentation import pdf_to_pptx_task
+
+    src = tmp_path / "valid.pdf"
+    src.write_bytes(_make_mixed_table_and_text_pdf())
+
+    def _raise_file_data(*_args, **_kwargs):
+        raise pymupdf.FileDataError("cannot parse page stream")
+
+    monkeypatch.setattr(pymupdf.Page, "get_text", _raise_file_data)
+    with pytest.raises(InvalidRequest) as exc_info:
+        pdf_to_pptx_task(str(src), original_filename="valid.pdf", mode="editable")
+    assert exc_info.value.http_status == 422
+    assert exc_info.value.code == "CORRUPT_PDF"
+
+
+def test_pdf_to_pptx_keeps_non_pdf_internal_errors_distinct(tmp_path, monkeypatch):
+    from pptx.presentation import Presentation as PresentationClass
+
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.presentation import pdf_to_pptx_task
+
+    src = tmp_path / "valid.pdf"
+    src.write_bytes(_make_mixed_table_and_text_pdf())
+
+    def _raise_internal(*_args, **_kwargs):
+        raise RuntimeError("pptx packaging failure")
+
+    monkeypatch.setattr(PresentationClass, "save", _raise_internal)
+    with pytest.raises(InvalidRequest) as exc_info:
+        pdf_to_pptx_task(str(src), original_filename="valid.pdf", mode="editable")
+    assert exc_info.value.http_status == 400
+    assert exc_info.value.code is None

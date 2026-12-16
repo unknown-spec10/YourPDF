@@ -281,6 +281,45 @@ describe('PdfPageCanvas lazy TextLayer, HiDPI pixel caps, and memoization', () =
     expect(pageRender).toHaveBeenCalledTimes(1)
   })
 
+  it('does not construct TextLayer when leaving select-text before loadPdfjs resolves', async () => {
+    pdfMocks.textLayerCtor.mockClear()
+    pdfMocks.textLayerRender.mockClear()
+
+    let resolvePdfjs!: (module: Awaited<ReturnType<typeof pdfjsModule.loadPdfjs>>) => void
+    const pendingPdfjs = new Promise<Awaited<ReturnType<typeof pdfjsModule.loadPdfjs>>>(
+      (resolve) => {
+        resolvePdfjs = resolve
+      },
+    )
+    const loadSpy = vi.spyOn(pdfjsModule, 'loadPdfjs').mockReturnValue(pendingPdfjs)
+
+    const doc = createMockDoc()
+    const { rerender } = render(
+      <PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="select-text" />,
+    )
+
+    await waitFor(() => expect(loadSpy).toHaveBeenCalledTimes(1))
+
+    // Exit select-text before loadPdfjs() settles
+    rerender(<PdfPageCanvas doc={doc} pageIndex={0} scale={1} mode="idle" />)
+
+    await act(async () => {
+      resolvePdfjs({
+        TextLayer: class DeferredMockTextLayer {
+          constructor(...args: unknown[]) {
+            pdfMocks.textLayerCtor(...args)
+          }
+          render = pdfMocks.textLayerRender
+          cancel = pdfMocks.textLayerCancel
+        },
+      } as unknown as Awaited<ReturnType<typeof pdfjsModule.loadPdfjs>>)
+      await Promise.resolve()
+    })
+
+    expect(pdfMocks.textLayerCtor).not.toHaveBeenCalled()
+    expect(pdfMocks.textLayerRender).not.toHaveBeenCalled()
+  })
+
   it('passes HiDPI pixel cap options to renderPdfPageToCanvas and keeps A4 at 3x DPR and 2.5x zoom within 2400px', async () => {
     Object.defineProperty(window, 'devicePixelRatio', { value: 3, configurable: true })
     const renderSpy = vi.spyOn(pdfjsModule, 'renderPdfPageToCanvas')

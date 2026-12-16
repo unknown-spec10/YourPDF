@@ -2,14 +2,14 @@
 
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
-import {
-  TextLayer,
-  type PDFDocumentProxy,
-  type PDFPageProxy,
-  type RenderTask,
+import type {
+  PDFDocumentProxy,
+  PDFPageProxy,
+  RenderTask,
+  TextLayer as PdfjsTextLayer,
 } from 'pdfjs-dist'
 import 'pdfjs-dist/web/pdf_viewer.css'
-import { isRenderCancelledError, renderPdfPageToCanvas } from '@/lib/pdfjs'
+import { isRenderCancelledError, loadPdfjs, renderPdfPageToCanvas } from '@/lib/pdfjs'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { createCenteredNormalizedRect } from './CanvasPositionControls'
 import { usePdfDocument } from './usePdfDocument'
@@ -261,7 +261,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
       return
     }
     let cancelled = false
-    let textLayer: TextLayer | null = null
+    let textLayer: PdfjsTextLayer | null = null
 
     const buildTextLayer = async () => {
       const page: PDFPageProxy = await doc.getPage(pageIndex + 1)
@@ -275,6 +275,8 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
       }
       const viewport = page.getViewport({ scale: renderScale })
       const textContent = await page.getTextContent()
+      if (cancelled || !container) return
+      const { TextLayer } = await loadPdfjs()
       if (cancelled || !container) return
 
       container.replaceChildren()

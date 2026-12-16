@@ -201,4 +201,35 @@ describe('RotateImagePage', () => {
       expect(form.get('background_color')).toBe('black')
     }
   })
+
+  it('applies each file format default corner fill in batch mode until the user chooses one', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const file = (init?.body as FormData).get('file') as File
+      return makeBinaryResponse(
+        file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png',
+        `rotated_${file.name}`,
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<RotateImagePage />)
+    dropFiles([
+      new File(['j'], 'opaque.jpg', { type: 'image/jpeg' }),
+      new File(['p'], 'alpha.png', { type: 'image/png' }),
+    ])
+
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Custom angle slider'), { target: { value: '12' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+
+    const colorsByFile = new Map<string, FormDataEntryValue | null>()
+    for (const [, init] of fetchMock.mock.calls) {
+      const form = init?.body as FormData
+      const file = form.get('file') as File
+      colorsByFile.set(file.name, form.get('background_color'))
+    }
+    expect(colorsByFile.get('opaque.jpg')).toBe('white')
+    expect(colorsByFile.get('alpha.png')).toBe('transparent')
+  })
 })

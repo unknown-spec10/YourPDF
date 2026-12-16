@@ -60,6 +60,55 @@ def test_legacy_quarter_turn_without_flip_params(client, angle):
             assert out.size == (80, 40)
 
 
+def test_legacy_270_and_180_rotate_pixels_clockwise(client):
+    payload = _quadrant_image(80, 40, "PNG")
+
+    resp_270 = client.post(
+        "/api/v1/image/rotate",
+        files={"file": ("quad.png", payload, "image/png")},
+        data={"angle": "270"},
+    )
+    assert resp_270.status_code == 200, resp_270.text
+    with Image.open(io.BytesIO(resp_270.content)) as out:
+        assert out.size == (40, 80)
+        # 270° CW: TL=Green, TR=Yellow, BL=Red, BR=Blue
+        assert out.getpixel((5, 5)) == (0, 255, 0)
+        assert out.getpixel((35, 5)) == (255, 255, 0)
+        assert out.getpixel((5, 75)) == (255, 0, 0)
+        assert out.getpixel((35, 75)) == (0, 0, 255)
+
+    resp_180 = client.post(
+        "/api/v1/image/rotate",
+        files={"file": ("quad.png", payload, "image/png")},
+        data={"angle": "180"},
+    )
+    assert resp_180.status_code == 200, resp_180.text
+    with Image.open(io.BytesIO(resp_180.content)) as out:
+        assert out.size == (80, 40)
+        assert out.getpixel((5, 5)) == (255, 255, 0)
+        assert out.getpixel((75, 5)) == (0, 0, 255)
+        assert out.getpixel((5, 35)) == (0, 255, 0)
+        assert out.getpixel((75, 35)) == (255, 0, 0)
+
+
+def test_custom_angle_rgba_png_white_fill_preserves_interior_alpha(client):
+    payload = _solid_image(100, 60, (200, 40, 40, 160), "PNG")
+    resp = client.post(
+        "/api/v1/image/rotate",
+        files={"file": ("alpha.png", payload, "image/png")},
+        data={"angle": "15", "background_color": "white"},
+    )
+    assert resp.status_code == 200, resp.text
+    with Image.open(io.BytesIO(resp.content)) as out:
+        assert out.mode == "RGBA"
+        corner = out.getpixel((0, 0))
+        assert corner[:3] == (255, 255, 255)
+        assert corner[3] == 255
+        # Interior alpha is preserved from the source image.
+        center = out.getpixel((out.width // 2, out.height // 2))
+        assert center[3] == 160
+
+
 def test_flip_horizontal_only_at_zero_degrees(client):
     payload = _quadrant_image(80, 40, "PNG")
     resp = client.post(

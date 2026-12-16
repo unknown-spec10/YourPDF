@@ -48,6 +48,16 @@ function formatTransformSummary(angle: number, flipH: boolean, flipV: boolean): 
   return parts.join(' · ')
 }
 
+function defaultCornerFill(file: File): CornerFill {
+  return isOpaqueImageFile(file) ? 'white' : 'transparent'
+}
+
+/** Resolve the corner fill for a specific file: explicit choice wins, else format default. */
+function resolveCornerFill(choice: CornerFill | null, file: File | null): CornerFill | null {
+  if (choice) return choice
+  return file ? defaultCornerFill(file) : null
+}
+
 function buildRotateFormData(
   file: File,
   {
@@ -83,7 +93,8 @@ export default function RotateImagePage() {
   const [angleInput, setAngleInput] = useState<string>('0')
   const [flipHorizontal, setFlipHorizontal] = useState<boolean>(false)
   const [flipVertical, setFlipVertical] = useState<boolean>(false)
-  const [cornerFill, setCornerFill] = useState<CornerFill>('white')
+  // null = no explicit choice yet; each file resolves its own format default.
+  const [cornerFill, setCornerFill] = useState<CornerFill | null>(null)
 
   const job = useFileJob<RotateImageArgs>(rotateImageSubmitter)
 
@@ -91,6 +102,7 @@ export default function RotateImagePage() {
   const isCustomAngle = angle % 90 !== 0
   const transformSummary = formatTransformSummary(angle, flipHorizontal, flipVertical)
   const isJpegSingleFile = file !== null && isOpaqueImageFile(file)
+  const effectiveSingleFill = resolveCornerFill(cornerFill, file)
 
   const applyAngle = (next: number) => {
     const clamped = clampAngle(next)
@@ -100,7 +112,7 @@ export default function RotateImagePage() {
 
   const handleFileAccepted = (accepted: File) => {
     setFile(accepted)
-    setCornerFill(isOpaqueImageFile(accepted) ? 'white' : 'transparent')
+    setCornerFill(null)
   }
 
   const handleRotateLeft = () => {
@@ -142,7 +154,7 @@ export default function RotateImagePage() {
       angle,
       flipHorizontal,
       flipVertical,
-      backgroundColor: cornerFill,
+      backgroundColor: resolveCornerFill(cornerFill, file) ?? 'white',
     })
   }
 
@@ -150,7 +162,7 @@ export default function RotateImagePage() {
     setFile(null)
     job.reset()
     handleResetTransform()
-    setCornerFill('white')
+    setCornerFill(null)
   }
 
   return (
@@ -172,7 +184,7 @@ export default function RotateImagePage() {
             angle,
             flipHorizontal,
             flipVertical,
-            backgroundColor: cornerFill,
+            backgroundColor: resolveCornerFill(cornerFill, forFile) ?? 'white',
           }),
         concurrency: LIGHT_BATCH_CONCURRENCY,
         operation: 'rotated',
@@ -322,7 +334,7 @@ export default function RotateImagePage() {
                   className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-background p-1"
                 >
                   {CORNER_FILL_OPTIONS.map((option) => {
-                    const active = cornerFill === option.id
+                    const active = effectiveSingleFill === option.id
                     return (
                       <button
                         key={option.id}
@@ -340,7 +352,7 @@ export default function RotateImagePage() {
                     )
                   })}
                 </div>
-                {isJpegSingleFile && cornerFill === 'transparent' && (
+                {isJpegSingleFile && effectiveSingleFill === 'transparent' && (
                   <p className="text-[11px] text-muted">
                     JPEG does not support transparency; corners will save as white.
                   </p>
@@ -361,7 +373,7 @@ export default function RotateImagePage() {
             rotation={angle}
             flipHorizontal={flipHorizontal}
             flipVertical={flipVertical}
-            cornerFill={isCustomAngle ? cornerFill : undefined}
+            cornerFill={isCustomAngle ? (effectiveSingleFill ?? undefined) : undefined}
             imgClassName="transition-transform duration-150 ease-out rounded-md shadow-sm"
           />
         ),

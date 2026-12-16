@@ -21,6 +21,7 @@ from app.tasks import (
     resolve_image_watermark_color,
     rotate_image_task,
     validate_image_watermark_font,
+    validate_rotate_options,
     watermark_image_task,
 )
 from app.tasks.watermark_spec import WATERMARK_POSITIONS
@@ -223,9 +224,6 @@ def convert_image(
     )
 
 
-_ROTATE_BACKGROUND_COLORS = frozenset({"transparent", "white", "black"})
-
-
 @router.post("/image/rotate")
 def rotate_image(
     file: UploadFile = File(...),
@@ -236,24 +234,7 @@ def rotate_image(
 ):
     validate_image_file(file)
     validate_image_content(file)
-    if not (-180 <= angle <= 180 or angle == 270):
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid rotation angle. Must be an integer between -180 and 180 degrees (or 270).",
-        )
-    if angle % 360 == 0 and not flip_horizontal and not flip_vertical:
-        raise HTTPException(
-            status_code=400,
-            detail="Specify a non-zero rotation angle or enable at least one flip.",
-        )
-    normalized_bg: str | None = None
-    if background_color is not None:
-        normalized_bg = background_color.strip().lower()
-        if normalized_bg not in _ROTATE_BACKGROUND_COLORS:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid background_color. Must be transparent, white, or black.",
-            )
+    normalized_bg = validate_rotate_options(angle, flip_horizontal, flip_vertical, background_color)
     _, relative_path = save_uploaded_image(file, "rotate")
     return file_response(
         rotate_image_task(

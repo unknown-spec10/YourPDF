@@ -1085,6 +1085,27 @@ _ALPHA_CAPABLE_ROTATE_EXTS = frozenset({".png", ".webp", ".heic", ".heif", ".avi
 _ROTATE_BACKGROUND_COLORS = frozenset({"transparent", "white", "black"})
 
 
+def validate_rotate_options(
+    angle: int,
+    flip_horizontal: bool,
+    flip_vertical: bool,
+    background_color: str | None,
+) -> str | None:
+    """Validate rotate-image options and return the normalized background color."""
+    if not (-180 <= angle <= 180 or angle == 270):
+        raise InvalidRequest(
+            "Invalid rotation angle. Must be an integer between -180 and 180 degrees (or 270)."
+        )
+    if angle % 360 == 0 and not flip_horizontal and not flip_vertical:
+        raise InvalidRequest("Specify a non-zero rotation angle or enable at least one flip.")
+    if background_color is None:
+        return None
+    normalized_bg = background_color.strip().lower()
+    if normalized_bg not in _ROTATE_BACKGROUND_COLORS:
+        raise InvalidRequest("Invalid background_color. Must be transparent, white, or black.")
+    return normalized_bg
+
+
 def _resolve_rotate_corner_fill(
     img: Image.Image, ext: str, background_color: str | None
 ) -> tuple[Image.Image, int | tuple[int, int, int] | tuple[int, int, int, int]]:
@@ -1144,13 +1165,10 @@ def rotate_image_task(
         f"background_color={background_color}"
     )
 
-    if not (-180 <= angle <= 180 or angle == 270):
-        raise InvalidRequest(
-            "Invalid rotation angle. Must be an integer between -180 and 180 degrees (or 270)."
-        )
+    background_color = validate_rotate_options(
+        angle, flip_horizontal, flip_vertical, background_color
+    )
     norm_angle = angle % 360
-    if norm_angle == 0 and not flip_horizontal and not flip_vertical:
-        raise InvalidRequest("Specify a non-zero rotation angle or enable at least one flip.")
 
     file_path = resolve_path(file_path)
     if not os.path.exists(file_path):

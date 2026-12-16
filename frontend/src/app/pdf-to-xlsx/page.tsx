@@ -2,6 +2,7 @@
 
 import { useId, useMemo, useState } from 'react'
 import { AlertTriangle, ArrowRight, Eye, SlidersHorizontal, Table2 } from 'lucide-react'
+import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
@@ -13,9 +14,15 @@ import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { formatPages } from '@/lib/format'
 import { BATCH_CONCURRENCY, MAX_SOURCE_PAGES } from '@/lib/limits'
+import {
+  formatLanguageCodes,
+  formatLanguageLabels,
+  useOcrLanguages,
+} from '@/lib/ocr'
 import { parsePageSpec } from '@/lib/pageRanges'
 
 type SheetMode = 'per_page' | 'single_sheet'
+type PdfToXlsxOcrMode = 'auto' | 'always' | 'off'
 
 const SHEET_MODE_OPTIONS: ReadonlyArray<{
   value: SheetMode
@@ -34,16 +41,38 @@ const SHEET_MODE_OPTIONS: ReadonlyArray<{
   },
 ]
 
+const PDF_TO_XLSX_OCR_MODE_OPTIONS: ReadonlyArray<{
+  value: PdfToXlsxOcrMode
+  label: string
+}> = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'always', label: 'Always OCR' },
+  { value: 'off', label: 'No OCR' },
+]
+
 type PdfToXlsxArgs = {
   file: File
   pages: string
   sheetMode: SheetMode
+  language: string
+  ocrMode: PdfToXlsxOcrMode
+  preprocess: boolean
 }
 
-function buildPdfToXlsxFormData({ file, pages, sheetMode }: PdfToXlsxArgs): FormData {
+function buildPdfToXlsxFormData({
+  file,
+  pages,
+  sheetMode,
+  language,
+  ocrMode,
+  preprocess,
+}: PdfToXlsxArgs): FormData {
   return buildSingleFileFormData(file, {
     pages,
     sheet_mode: sheetMode,
+    language,
+    ocr_mode: ocrMode,
+    preprocess,
   })
 }
 
@@ -51,9 +80,13 @@ const pdfToXlsxSubmitter = (args: PdfToXlsxArgs) =>
   submitJob('/api/v1/pdf-to-xlsx', buildPdfToXlsxFormData(args))
 
 export default function PdfToXlsxPage() {
+  const { languages: availableLanguages, maxLanguages, loadedFromServer } = useOcrLanguages()
   const [file, setFile] = useState<File | null>(null)
   const [pages, setPages] = useState('all')
   const [sheetMode, setSheetMode] = useState<SheetMode>('per_page')
+  const [selectedLanguages, setSelectedLanguages] = useState<string[]>(['eng'])
+  const [ocrMode, setOcrMode] = useState<PdfToXlsxOcrMode>('auto')
+  const [preprocess, setPreprocess] = useState(true)
 
   const fileUrl = useObjectUrl(file)
   const { pageCount, loading: hookCountingPages } = usePdfPageCount(fileUrl, file)
@@ -89,10 +122,30 @@ export default function PdfToXlsxPage() {
     setPages('all')
   }
 
+  const ocrDisabled = ocrMode === 'off'
+  const preprocessDisabled = ocrDisabled || ocrMode === 'always'
+  const languageCode = formatLanguageCodes(selectedLanguages)
+  const plusLanguageLabels = formatLanguageLabels(selectedLanguages, availableLanguages, ' + ')
+  const missingLanguage = !ocrDisabled && selectedLanguages.length === 0
+
+  const ocrSummary =
+    ocrMode === 'off'
+      ? 'No OCR'
+      : `${ocrMode === 'always' ? 'Always OCR' : 'Auto OCR'} · ${plusLanguageLabels || 'No language'}${preprocess ? ' · Clean scans' : ''}`
+
+  const fileMeta = `${isAllPages ? 'All pages' : `Pages ${effectivePages}`} · ${selectedOption.label} · ${ocrSummary}`
+
   const handleSubmit = async () => {
-    if (!file || pagesError) return
+    if (!file || pagesError || missingLanguage) return
     clearOcrError()
-    await job.submit({ file, pages: effectivePages, sheetMode })
+    await job.submit({
+      file,
+      pages: effectivePages,
+      sheetMode,
+      language: languageCode || 'eng',
+      ocrMode,
+      preprocess: preprocessDisabled ? false : preprocess,
+    })
   }
 
   const handleRetry = () => {
@@ -104,6 +157,9 @@ export default function PdfToXlsxPage() {
     setFile(null)
     setPages('all')
     setSheetMode('per_page')
+    setSelectedLanguages(['eng'])
+    setOcrMode('auto')
+    setPreprocess(true)
     clearOcrError()
     job.reset()
   }
@@ -168,18 +224,28 @@ export default function PdfToXlsxPage() {
       batch={{
         endpoint: '/api/v1/pdf-to-xlsx',
         buildFormData: (forFile) =>
-          buildPdfToXlsxFormData({ file: forFile, pages: effectivePages, sheetMode }),
+          buildPdfToXlsxFormData({
+            file: forFile,
+            pages: effectivePages,
+            sheetMode,
+            language: languageCode || 'eng',
+            ocrMode,
+            preprocess: preprocessDisabled ? false : preprocess,
+          }),
         concurrency: BATCH_CONCURRENCY,
         operation: 'converted',
       }}
       onReset={handleReset}
       onRetry={handleRetry}
-      fileMeta={`${isAllPages ? 'All pages' : `Pages ${effectivePages}`} · ${selectedOption.label} · .xlsx`}
+      fileMeta={fileMeta}
       job={job}
       onSubmit={handleSubmit}
-      submitDisabled={Boolean(pagesError) || countingPages}
+      submitDisabled={Boolean(pagesError) || countingPages || missingLanguage}
       submitLabel="Convert to Excel"
-      dropzoneHint="Source first page shown for confirmation. Works best on digital PDFs with tables."
+      validationError={
+        missingLanguage ? 'Select at least one document language.' : null
+      }
+      dropzoneHint="Source first page shown for confirmation. Scanned PDFs are OCR'd automatically in Auto mode."
       busyMessage="Extracting tables to Excel..."
       doneTitle={isScannedNoTables ? 'No Tables Found' : 'Conversion Done!'}
       doneBody="Your Excel workbook is ready. Click the button below to download."
@@ -188,7 +254,7 @@ export default function PdfToXlsxPage() {
       errorTitle="Conversion Failed"
       settings={
         <div className="flex flex-col gap-4 min-w-0">
-          <span className="text-[13px] font-semibold">01 — Sheet layout</span>
+          <span className="text-[13px] font-semibold">01 — Sheet & OCR</span>
 
           <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
             <span className="flex items-center justify-between gap-2">
@@ -260,10 +326,92 @@ export default function PdfToXlsxPage() {
             </div>
           </div>
 
-          <p className="text-xs text-muted leading-relaxed">
-            If your PDF is a scanned image without selectable text, run OCR PDF first for accurate
-            table extraction.
-          </p>
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-semibold uppercase tracking-wider text-muted">
+              OCR Mode
+            </span>
+            <div
+              role="group"
+              aria-label="OCR Mode"
+              className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-surface p-1"
+            >
+              {PDF_TO_XLSX_OCR_MODE_OPTIONS.map((option) => {
+                const active = ocrMode === option.value
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setOcrMode(option.value)
+                      if (option.value === 'always') setPreprocess(false)
+                    }}
+                    className={`rounded-md px-2 py-1.5 text-xs transition-colors focus:outline-none focus:ring-2 focus:ring-ring ${
+                      active
+                        ? 'bg-accent font-semibold text-accent-foreground shadow-sm'
+                        : 'font-medium text-muted hover:text-foreground'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor="pdf-to-xlsx-language-search"
+              className="text-xs font-semibold uppercase tracking-wider text-muted"
+            >
+              Document Language
+            </label>
+            <OcrLanguagePicker
+              languages={availableLanguages}
+              selected={selectedLanguages}
+              onChange={setSelectedLanguages}
+              maxLanguages={maxLanguages}
+              inputId="pdf-to-xlsx-language-search"
+              ariaLabel="Document language"
+              showServerCount={loadedFromServer}
+              disabled={ocrDisabled}
+            />
+          </div>
+
+          <div
+            className={`rounded-lg border border-border bg-surface p-3.5 space-y-1.5 ${
+              ocrDisabled ? 'opacity-50' : ''
+            }`}
+          >
+            <label
+              className={`flex items-center gap-2.5 ${
+                preprocessDisabled ? 'cursor-not-allowed' : 'cursor-pointer'
+              }`}
+            >
+              <input
+                type="checkbox"
+                aria-label="Clean up scans before OCR"
+                checked={preprocessDisabled ? false : preprocess}
+                disabled={preprocessDisabled}
+                onChange={(event) => setPreprocess(event.target.checked)}
+                className="h-4 w-4 rounded accent-accent disabled:cursor-not-allowed"
+              />
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                Clean up scans before OCR
+                <span
+                  role="img"
+                  aria-label="Deskews scans and removes shadows. Digital pages stay untouched."
+                  title="Deskews scans and removes shadows. Digital pages stay untouched."
+                  className="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-border text-[10px] font-bold text-muted"
+                >
+                  ?
+                </span>
+              </span>
+            </label>
+            <p className="pl-6 text-xs text-muted leading-relaxed">
+              Deskews scans and removes shadows. Digital pages stay untouched.
+            </p>
+          </div>
         </div>
       }
       preview={{

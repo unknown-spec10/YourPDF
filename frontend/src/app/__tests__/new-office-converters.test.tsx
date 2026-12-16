@@ -279,7 +279,9 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
         'Tables from pages 2-4, 7 will be written into your downloadable Excel workbook.',
       ),
     ).toBeInTheDocument()
-    expect(screen.getByText(/Pages 2-4, 7 · One sheet per page · \.xlsx/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/Pages 2-4, 7 · One sheet per page · Auto OCR · English · Clean scans/),
+    ).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Convert to Excel' }))
 
@@ -341,6 +343,8 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
 
   it('disables submit while the page count is still loading on /pdf-to-xlsx', async () => {
     mocks.pathname = '/pdf-to-xlsx'
+    // Distinct object URL so the shared document cache does not reuse a prior test's doc.
+    URL.createObjectURL = vi.fn(() => 'blob:slow-loading')
     mocks.getDocument.mockImplementation(() => ({
       promise: new Promise(() => {}),
       destroy: vi.fn(),

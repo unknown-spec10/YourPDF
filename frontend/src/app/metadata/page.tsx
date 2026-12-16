@@ -2,13 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Loader2, Plus, ShieldAlert, SlidersHorizontal, X } from 'lucide-react'
-import PdfPreviewModal from '@/components/PdfPreviewModal'
 import FormField from '@/components/tool/FormField'
 import SegmentedControl from '@/components/tool/SegmentedControl'
-import ToolShell, { PreviewAction } from '@/components/tool/ToolShell'
+import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
-import { outputFileName } from '@/lib/filenames'
 import { networkErrorMessage, parseJobError } from '@/lib/job-errors'
 
 type MetadataMode = 'edit' | 'scrub'
@@ -189,7 +187,6 @@ export default function MetadataPage() {
   const [customRows, setCustomRows] = useState<CustomFieldRow[]>([])
   const [clearXmp, setClearXmp] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false)
 
   const inspectAbortRef = useRef<AbortController | null>(null)
   const nextRowIdRef = useRef(1)
@@ -268,7 +265,6 @@ export default function MetadataPage() {
       job.reset()
       setFile(nextFile)
       setMode('edit')
-      setIsPreviewOpen(false)
       void runInspect(nextFile)
     },
     [job, runInspect],
@@ -286,7 +282,6 @@ export default function MetadataPage() {
     setCustomRows([])
     setClearXmp(false)
     setValidationError(null)
-    setIsPreviewOpen(false)
     job.reset()
   }, [job])
 
@@ -441,7 +436,6 @@ export default function MetadataPage() {
     return job
   }, [inspectError, inspectErrorCode, job])
 
-  const downloadFileName = outputFileName(mode === 'scrub' ? 'scrubbed' : 'metadata', file?.name)
   const fileMeta = inspectData
     ? `${inspectData.num_pages} ${inspectData.num_pages === 1 ? 'page' : 'pages'}`
     : isInspecting
@@ -452,8 +446,7 @@ export default function MetadataPage() {
     'w-full h-8 px-2.5 rounded-lg border border-input-border bg-background text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-xs'
 
   return (
-    <>
-      <ToolShell
+    <ToolShell
         icon={<SlidersHorizontal className="h-5 w-5" />}
         title="Edit Metadata"
         subtitle="Inspect and edit document properties, or scrub metadata, embedded files, thumbnails, and JavaScript actions."
@@ -502,7 +495,7 @@ export default function MetadataPage() {
             : 'Your updated PDF metadata has been written to the document. Download it below or chain it to another tool.'
         }
         downloadLabel={mode === 'scrub' ? 'Download Clean PDF' : 'Download Updated PDF'}
-        doneActions={<PreviewAction onClick={() => setIsPreviewOpen(true)} />}
+        enablePdfPreview
         errorTitle={inspectError ? 'Could Not Inspect PDF' : 'Metadata Update Failed'}
         settings={
           <div className="flex flex-col gap-3">
@@ -870,15 +863,5 @@ export default function MetadataPage() {
           ),
         }}
       />
-
-      {job.isDone && job.downloadUrl && (
-        <PdfPreviewModal
-          isOpen={isPreviewOpen}
-          onClose={() => setIsPreviewOpen(false)}
-          pdfUrl={job.downloadUrl}
-          fileName={downloadFileName}
-        />
-      )}
-    </>
   )
 }

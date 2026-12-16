@@ -99,6 +99,7 @@ export interface PdfPageCanvasProps {
   doc: PDFDocumentProxy
   pageIndex: number
   scale: number
+  fitWidth?: number
   mode: PdfViewerMode
   renderOverlay?: PdfCanvasViewerProps['renderOverlay']
   overlayData?: unknown
@@ -107,6 +108,8 @@ export interface PdfPageCanvasProps {
   onTextSelection?: PdfCanvasViewerProps['onTextSelection']
   onRegisterCommitTextSelection?: (pageIndex: number, commit: (() => boolean) | null) => void
 }
+
+type PageRenderStatus = 'idle' | 'loading' | 'rendered' | 'error'
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
@@ -148,6 +151,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
   doc,
   pageIndex,
   scale,
+  fitWidth,
   mode,
   renderOverlay,
   overlayData,
@@ -161,7 +165,18 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
   const textRef = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(false)
   const [baseSize, setBaseSize] = useState({ width: 595, height: 842 })
-  const size = { width: baseSize.width * scale, height: baseSize.height * scale }
+  const [renderStatus, setRenderStatus] = useState<PageRenderStatus>('idle')
+  const [hasPaintedFrame, setHasPaintedFrame] = useState(false)
+  const [retryCount, setRetryCount] = useState(0)
+  const baseFitScale =
+    fitWidth !== undefined && fitWidth > 0 && baseSize.width > 0
+      ? Math.min(1, fitWidth / baseSize.width)
+      : 1
+  const effectiveScale = baseFitScale * scale
+  const size = {
+    width: baseSize.width * effectiveScale,
+    height: baseSize.height * effectiveScale,
+  }
   const [draft, setDraft] = useState<NormalizedRect | null>(null)
   const drawing = useRef<{ x: number; y: number } | null>(null)
 
@@ -184,10 +199,13 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
         canvas.width = 0
         canvas.height = 0
       }
+      setHasPaintedFrame(false)
+      setRenderStatus('idle')
       return
     }
     let cancelled = false
     let renderTask: RenderTask | null = null
+    setRenderStatus('loading')
 
     const render = async () => {
       const page: PDFPageProxy = await doc.getPage(pageIndex + 1)
@@ -198,19 +216,29 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
           ? prev
           : { width: baseViewport.width, height: baseViewport.height },
       )
-      const viewport = page.getViewport({ scale })
+      const pageFitScale =
+        fitWidth !== undefined && fitWidth > 0 && baseViewport.width > 0
+          ? Math.min(1, fitWidth / baseViewport.width)
+          : 1
+      const viewport = page.getViewport({ scale: pageFitScale * scale })
       const currentCanvas = canvasRef.current
       if (!currentCanvas) return
 
       renderTask = renderPdfPageToCanvas(page, currentCanvas, viewport, PAGE_CANVAS_RENDER_OPTIONS)
-      if (!renderTask) return
+      if (!renderTask) {
+        throw new Error('Could not initialize canvas render task')
+      }
       await renderTask.promise
+      if (!cancelled) {
+        setHasPaintedFrame(true)
+        setRenderStatus('rendered')
+      }
     }
 
     render().catch((error) => {
-      if (!isRenderCancelledError(error)) {
-        console.error('PDF page render failed', error)
-      }
+      if (cancelled || isRenderCancelledError(error)) return
+      console.error('PDF page render failed', error)
+      setRenderStatus('error')
     })
 
     return () => {
@@ -219,7 +247,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
       // No zeroing here: dep changes (e.g. zoom) would flash a blank canvas, and
       // eviction zeroing already happens in the !visible branch above.
     }
-  }, [doc, pageIndex, scale, visible])
+  }, [doc, pageIndex, scale, fitWidth, visible, retryCount])
 
   // A11y decision (recorded): the TextLayer DOM exists only in select-text mode. In idle/draw
   // the canvas is paint-only, so screen-reader text browsing of the page is unavailable there —
@@ -238,7 +266,14 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     const buildTextLayer = async () => {
       const page: PDFPageProxy = await doc.getPage(pageIndex + 1)
       if (cancelled) return
-      const viewport = page.getViewport({ scale })
+      let renderScale = scale
+      if (fitWidth !== undefined && fitWidth > 0) {
+        const baseViewport = page.getViewport({ scale: 1 })
+        if (baseViewport.width > 0) {
+          renderScale = Math.min(1, fitWidth / baseViewport.width) * scale
+        }
+      }
+      const viewport = page.getViewport({ scale: renderScale })
       const textContent = await page.getTextContent()
       if (cancelled || !container) return
 
@@ -265,7 +300,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
       textLayer?.cancel()
       container?.replaceChildren()
     }
-  }, [doc, pageIndex, scale, visible, mode])
+  }, [doc, pageIndex, scale, fitWidth, visible, mode])
 
   const normalizedPoint = (event: React.PointerEvent) => {
     const rect = rootRef.current?.getBoundingClientRect()
@@ -393,6 +428,31 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
           }}
         />
       )}
+      {visible && renderStatus === 'loading' && !hasPaintedFrame && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-surface/80 text-xs font-medium text-muted"
+        >
+          Rendering page…
+        </div>
+      )}
+      {visible && renderStatus === 'error' && (
+        <div
+          role="alert"
+          onPointerDown={(event) => event.stopPropagation()}
+          className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-2 bg-surface/95 px-4 text-center"
+        >
+          <p className="text-xs font-medium text-danger">Could not render page {pageIndex + 1}.</p>
+          <button
+            type="button"
+            onClick={() => setRetryCount((count) => count + 1)}
+            className="inline-flex h-8 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface px-3 text-xs font-medium text-foreground shadow-sm hover:bg-surface-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       <span className="pointer-events-none absolute bottom-1.5 right-2 z-30 rounded bg-black/55 px-1.5 py-0.5 font-mono text-[10px] text-white">
         {pageIndex + 1}
       </span>
@@ -421,6 +481,27 @@ export default function PdfCanvasViewer({
     ariaLabel ?? (file.name ? `PDF document viewer: ${file.name}` : 'PDF document viewer')
   const scrollRegionRef = useRef<HTMLDivElement>(null)
   const pageCommittersRef = useRef(new Map<number, () => boolean>())
+  const [containerWidth, setContainerWidth] = useState(0)
+
+  useEffect(() => {
+    const node = scrollRegionRef.current
+    if (!node) return
+    const apply = (width: number) => {
+      setContainerWidth((previous) => (Math.abs(previous - width) < 1 ? previous : width))
+    }
+    apply(node.clientWidth)
+    if (typeof ResizeObserver === 'undefined') {
+      const measure = () => apply(node.clientWidth)
+      window.addEventListener('resize', measure)
+      return () => window.removeEventListener('resize', measure)
+    }
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect
+      if (rect) apply(rect.width)
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
 
   const handleRegisterPageCommit = useCallback(
     (pageIndex: number, commit: (() => boolean) | null) => {
@@ -505,6 +586,16 @@ export default function PdfCanvasViewer({
           >
             +
           </button>
+          {Math.abs(zoom - 1) > 0.001 && (
+            <button
+              type="button"
+              onClick={() => onZoomChange(1)}
+              className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs font-medium shadow-sm hover:bg-surface-2"
+              aria-label="Reset zoom to fit"
+            >
+              Fit
+            </button>
+          )}
         </div>
       )}
 
@@ -525,6 +616,7 @@ export default function PdfCanvasViewer({
             doc={doc}
             pageIndex={index}
             scale={zoom}
+            fitWidth={containerWidth > 0 ? containerWidth : undefined}
             mode={mode}
             renderOverlay={renderPageOverlay ? undefined : renderOverlay}
             overlayData={pageOverlayData?.get(index)}

@@ -45,12 +45,21 @@ export interface PdfToOfficePageProps<TMode extends string> {
   downloadLabel: string
   settingsHeading: string
   modeGroupLabel: string
-  settingsNote: string
+  settingsNote?: string
+  settingsBeforeMode?: ReactNode
+  settingsAfterMode?: ReactNode
   previewNote: string
+  file?: File | null
+  fileUrl?: string | null
+  onFileChange?: (file: File | null) => void
+  fileMeta?: string | ((selectedOption: PdfToOfficeModeOption<TMode>) => string)
+  submitDisabled?: boolean
+  validationError?: string | null
   getDoneOverride?: (
     context: PdfToOfficeDoneOverrideContext,
   ) => PdfToOfficeDoneOverride | null | undefined
   onStateTransition?: () => void
+  onReset?: () => void
 }
 
 type PdfToOfficeArgs<TMode extends string> = {
@@ -75,14 +84,26 @@ export function PdfToOfficePage<TMode extends string>({
   settingsHeading,
   modeGroupLabel,
   settingsNote,
+  settingsBeforeMode,
+  settingsAfterMode,
   previewNote,
+  file: controlledFile,
+  fileUrl: controlledFileUrl,
+  onFileChange,
+  fileMeta,
+  submitDisabled,
+  validationError,
   getDoneOverride,
   onStateTransition,
+  onReset,
 }: PdfToOfficePageProps<TMode>) {
-  const [file, setFile] = useState<File | null>(null)
+  const isControlledFile = controlledFile !== undefined
+  const [internalFile, setInternalFile] = useState<File | null>(null)
   const [mode, setMode] = useState<TMode>(defaultMode)
 
-  const fileUrl = useObjectUrl(file)
+  const file = isControlledFile ? controlledFile : internalFile
+  const internalFileUrl = useObjectUrl(isControlledFile ? null : internalFile)
+  const fileUrl = controlledFileUrl !== undefined ? controlledFileUrl : internalFileUrl
 
   const submitter = useCallback(
     ({ file: selectedFile, mode: selectedMode }: PdfToOfficeArgs<TMode>) =>
@@ -103,14 +124,22 @@ export function PdfToOfficePage<TMode extends string>({
   )
 
   const selectedOption = options.find((opt) => opt.value === mode) ?? options[0]
+  const resolvedFileMeta =
+    typeof fileMeta === 'function'
+      ? fileMeta(selectedOption)
+      : (fileMeta ?? `${selectedOption.label} · ${extension}`)
 
   const handleFileAccepted = (nextFile: File | null) => {
     onStateTransition?.()
-    setFile(nextFile)
+    if (isControlledFile) {
+      onFileChange?.(nextFile)
+    } else {
+      setInternalFile(nextFile)
+    }
   }
 
   const handleSubmit = async () => {
-    if (!file) return
+    if (!file || submitDisabled) return
     onStateTransition?.()
     await job.submit({ file, mode })
   }
@@ -121,8 +150,13 @@ export function PdfToOfficePage<TMode extends string>({
   }
 
   const handleReset = () => {
-    setFile(null)
+    if (isControlledFile) {
+      onFileChange?.(null)
+    } else {
+      setInternalFile(null)
+    }
     setMode(defaultMode)
+    onReset?.()
     onStateTransition?.()
     job.reset()
   }
@@ -145,10 +179,12 @@ export function PdfToOfficePage<TMode extends string>({
       batch={batch}
       onReset={handleReset}
       onRetry={handleRetry}
-      fileMeta={`${selectedOption.label} · ${extension}`}
+      fileMeta={resolvedFileMeta}
       job={job}
       onSubmit={handleSubmit}
+      submitDisabled={submitDisabled}
       submitLabel={submitLabel}
+      validationError={validationError}
       dropzoneHint={dropzoneHint}
       busyMessage={busyMessage}
       doneTitle={doneOverride?.doneTitle ?? 'Conversion Done!'}
@@ -159,6 +195,8 @@ export function PdfToOfficePage<TMode extends string>({
       settings={
         <div className="flex flex-col gap-4 min-w-0">
           <span className="text-[13px] font-semibold">{settingsHeading}</span>
+
+          {settingsBeforeMode}
 
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-semibold uppercase tracking-wider text-muted">
@@ -195,7 +233,11 @@ export function PdfToOfficePage<TMode extends string>({
             </div>
           </div>
 
-          <p className="text-xs text-muted leading-relaxed">{settingsNote}</p>
+          {settingsAfterMode}
+
+          {settingsNote ? (
+            <p className="text-xs text-muted leading-relaxed">{settingsNote}</p>
+          ) : null}
         </div>
       }
       preview={{

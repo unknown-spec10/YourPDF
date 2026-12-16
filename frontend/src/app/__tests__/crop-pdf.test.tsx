@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
@@ -64,7 +64,44 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
   ),
 }))
 
+vi.mock('@/components/PdfPreviewModal', () => ({
+  default: ({
+    isOpen,
+    fileName,
+  }: {
+    isOpen: boolean
+    onClose: () => void
+    pdfUrl: string
+    fileName?: string
+  }) => (isOpen ? <div data-testid="mock-pdf-preview-modal">{fileName}</div> : null),
+}))
+
+vi.mock('@/components/compare/ResultCompare', () => ({
+  default: ({ beforeLabel, afterLabel }: { beforeLabel: string; afterLabel: string }) => (
+    <div data-testid="mock-result-compare">
+      {beforeLabel} | {afterLabel}
+    </div>
+  ),
+}))
+
 import CropPdfPage from '../crop-pdf/page'
+
+function mockMobileViewport(matches: boolean) {
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    configurable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  })
+}
 
 function pdfResponse() {
   return {
@@ -94,8 +131,15 @@ async function uploadPdf() {
 describe('CropPdfPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockMobileViewport(false)
     mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockResolvedValue(pdfResponse())
+    URL.createObjectURL = vi.fn(() => 'blob:mock-crop')
+    URL.revokeObjectURL = vi.fn()
+  })
+
+  afterEach(() => {
+    mockMobileViewport(false)
   })
 
   it('syncs presets and margin steppers with output dimensions and submits normalized bounds', async () => {
@@ -106,8 +150,21 @@ describe('CropPdfPage', () => {
       expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
     })
 
+    // Initially no preset is active and Reset is disabled with secondary styling
+    const resetBtn = screen.getByRole('button', { name: 'Reset' })
+    expect(resetBtn).toBeDisabled()
+    expect(resetBtn.className).not.toContain('bg-accent')
+    for (const pctLabel of ['5%', '10%', '15%']) {
+      expect(screen.getByRole('button', { name: pctLabel })).toHaveAttribute('aria-pressed', 'false')
+    }
+
     // Click 10% preset -> 60pt left/right, 80pt top/bottom -> 480 x 640 pt
-    fireEvent.click(screen.getByRole('button', { name: '10%' }))
+    const preset10 = screen.getByRole('button', { name: '10%' })
+    fireEvent.click(preset10)
+    expect(preset10).toHaveAttribute('aria-pressed', 'true')
+    expect(preset10.className).toContain('bg-accent/15')
+    expect(preset10.className).toContain('text-accent-text')
+    expect(resetBtn).toBeEnabled()
     expect(screen.getByLabelText('Top')).toHaveValue(80)
     expect(screen.getByLabelText('Left')).toHaveValue(60)
     expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('480 × 640 pt')
@@ -120,6 +177,7 @@ describe('CropPdfPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'pt' }))
     fireEvent.click(screen.getByRole('button', { name: 'Increase Top margin' }))
     expect(screen.getByLabelText('Top')).toHaveValue(82)
+    expect(preset10).toHaveAttribute('aria-pressed', 'false')
 
     // Submit to /api/v1/crop
     fireEvent.click(screen.getByRole('button', { name: /crop and save pdf/i }))
@@ -134,6 +192,75 @@ describe('CropPdfPage', () => {
     expect(Number(formData.get('x1'))).toBeCloseTo(0.9, 3)
     expect(Number(formData.get('y0'))).toBeCloseTo(82 / 800, 3)
     expect(Number(formData.get('y1'))).toBeCloseTo(0.9, 3)
+
+    // Done screen renders before/after compare and ToolShell preview modal with edited filename
+    expect(await screen.findByTestId('mock-result-compare')).toBeInTheDocument()
+    const filenameInput = screen.getByLabelText('Output filename')
+    fireEvent.change(filenameInput, { target: { value: 'trimmed_q4_report' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Preview PDF' }))
+    expect(screen.getByTestId('mock-pdf-preview-modal')).toHaveTextContent('trimmed_q4_report.pdf')
+  })
+
+  it('resets crop margins to zero and disables Reset again when clicked', async () => {
+    render(<CropPdfPage />)
+    await uploadPdf()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
+    })
+
+    const resetBtn = screen.getByRole('button', { name: 'Reset' })
+    expect(resetBtn).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: '15%' }))
+    expect(resetBtn).toBeEnabled()
+    expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('420 × 560 pt')
+
+    fireEvent.click(resetBtn)
+    expect(resetBtn).toBeDisabled()
+    expect(screen.getByRole('button', { name: '15%' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByTestId('crop-dimensions')).toHaveTextContent('600 × 800 pt')
+  })
+
+  it('uses accessible touch target sizes for crop handles, page steppers, and zoom buttons', async () => {
+    render(<CropPdfPage />)
+    await uploadPdf()
+
+    const handle = await screen.findByTestId('crop-handle-nw')
+    expect(handle.className).toContain('h-11')
+    expect(handle.className).toContain('w-11')
+
+    for (const label of ['Previous page', 'Next page', 'Zoom out', 'Zoom in']) {
+      const btn = screen.getByRole('button', { name: label })
+      expect(btn.className).toContain('h-11')
+      expect(btn.className).toContain('w-11')
+      expect(btn.className).toContain('sm:h-9')
+      expect(btn.className).toContain('sm:w-9')
+    }
+  })
+
+  it('renders mobileQuickBar with presets, Reset, and live dimensions on mobile viewports', async () => {
+    mockMobileViewport(true)
+    render(<CropPdfPage />)
+    await uploadPdf()
+
+    const quickBar = await screen.findByTestId('crop-mobile-quick-bar')
+    expect(within(quickBar).getByTestId('crop-mobile-dimensions')).toHaveTextContent('600 × 800 pt')
+    const resetBtn = within(quickBar).getByRole('button', { name: 'Reset' })
+    expect(resetBtn).toBeDisabled()
+
+    const preset5 = within(quickBar).getByRole('button', { name: '5%' })
+    fireEvent.click(preset5)
+    expect(preset5).toHaveAttribute('aria-pressed', 'true')
+    expect(resetBtn).toBeEnabled()
+    expect(within(quickBar).getByTestId('crop-mobile-dimensions')).toHaveTextContent('540 × 720 pt')
+
+    fireEvent.click(resetBtn)
+    expect(resetBtn).toBeDisabled()
+    expect(within(quickBar).getByTestId('crop-mobile-dimensions')).toHaveTextContent('600 × 800 pt')
+
+    // Mobile settings sheet trigger uses "Crop settings"
+    expect(screen.getByRole('button', { name: 'Crop settings' })).toBeInTheDocument()
   })
 
   it('supports keyboard arrow keys on focused crop handles', async () => {

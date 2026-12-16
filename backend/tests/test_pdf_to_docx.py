@@ -546,35 +546,14 @@ def test_mixed_auto_with_preprocess_runs_cleanup_then_ocr(client, monkeypatch):
     assert response.headers["x-job-code"] == "OCR_APPLIED"
 
 
-def test_always_with_preprocess_on_digital_pdf_runs_cleanup_then_forced_ocr(client, monkeypatch):
-    """Always + preprocess=true on a digital PDF: cleanup copies through, then forced OCR."""
-    from pathlib import Path
-
-    import app.tasks.pdf.enhance_scan.task as enhance_task
+def test_always_mode_rejects_preprocess_combination(client, monkeypatch):
+    """Always (forced) OCR cannot be combined with scan cleanup, matching standalone OCR."""
     from app.tasks.pdf import ocr as ocr_tasks
-    from app.tasks.pdf.enhance_scan.task import EnhanceScanResult
 
-    seen = {}
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("No OCR/cleanup should run for a rejected option combination")
 
-    def fake_enhance(path, *, options, keep_input=False):
-        seen["enhance_called"] = True
-        return EnhanceScanResult(
-            data=_make_digital_pdf("digital"),
-            mode="ocr_clean",
-            pages_processed=0,
-            pages_skipped_digital=1,
-            max_deskew_deg=0.0,
-            signatures_invalidated=False,
-        )
-
-    def fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
-        seen["lossless"] = lossless
-        seen["ocr_mode"] = ocr_mode
-        Path(output_path).write_bytes(_make_digital_pdf("Forced OCR output"))
-
-    monkeypatch.setattr(enhance_task, "enhance_scan_task", fake_enhance)
-    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
-    _install_fake_convert_worker(monkeypatch, docx_text="Forced OCR output")
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fail_if_called)
 
     response = _post(
         client,
@@ -583,10 +562,74 @@ def test_always_with_preprocess_on_digital_pdf_runs_cleanup_then_forced_ocr(clie
         data={"ocr_mode": "always", "preprocess": "true"},
     )
 
+    assert response.status_code == 400
+    assert "Always OCR" in response.json()["detail"]
+
+    # Default preprocess is true, so omitting it with Always OCR is also rejected.
+    response_default = _post(
+        client,
+        _make_digital_pdf(),
+        name="digital.pdf",
+        data={"ocr_mode": "always"},
+    )
+    assert response_default.status_code == 400
+
+
+def test_always_mode_with_preprocess_off_runs_forced_ocr(client, monkeypatch):
+    from pathlib import Path
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    seen: dict[str, object] = {}
+
+    def fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        seen["lossless"] = lossless
+        seen["ocr_mode"] = ocr_mode
+        Path(output_path).write_bytes(_make_digital_pdf("Forced OCR output"))
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
+    _install_fake_convert_worker(monkeypatch, docx_text="Forced OCR output")
+
+    response = _post(
+        client,
+        _make_digital_pdf(),
+        name="digital.pdf",
+        data={"ocr_mode": "always", "preprocess": "false"},
+    )
+
     assert response.status_code == 200, response.text
-    assert seen["enhance_called"] is True
-    assert seen["lossless"] is True
+    assert seen["lossless"] is False
     assert seen["ocr_mode"] == "force"
+
+
+def test_ocr_timeout_returns_504(client, monkeypatch):
+    import subprocess
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    def _raise_timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="ocrmypdf", timeout=60)
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _raise_timeout)
+
+    response = _post(
+        client,
+        _make_scan_pdf(),
+        name="scan.pdf",
+        data={"preprocess": "false"},
+    )
+    assert response.status_code == 504
+    assert "timed out" in response.json()["detail"]
+
+
+def test_task_rejects_preprocess_with_always_ocr(tmp_path):
+    from app.errors import InvalidRequest
+    from app.tasks.pdf import text as text_tasks
+
+    source = tmp_path / "digital.pdf"
+    source.write_bytes(_make_digital_pdf())
+    with pytest.raises(InvalidRequest, match="Always OCR"):
+        text_tasks.pdf_to_docx_task(str(source), ocr_mode="always", preprocess=True)
 
 
 def test_off_mode_ignores_invalid_language(client, monkeypatch):

@@ -13,6 +13,7 @@ import { isRenderCancelledError, loadPdfjs, renderPdfPageToCanvas } from '@/lib/
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { createCenteredNormalizedRect } from './CanvasPositionControls'
 import { usePdfDocument } from './usePdfDocument'
+import { observeVisibility } from './visibilityObserver'
 
 export interface NormalizedRect {
   x0: number
@@ -31,46 +32,12 @@ const PAGE_CANVAS_RENDER_OPTIONS = {
 
 const PAGE_VISIBILITY_ROOT_MARGIN = '800px 0px 800px 0px'
 
-interface SharedVisibilityObserver {
-  observer: IntersectionObserver
-  callbacks: Map<Element, (isIntersecting: boolean) => void>
-}
-
-const sharedVisibilityObservers = new Map<string, SharedVisibilityObserver>()
-
 function observePageVisibility(
   element: Element,
   rootMargin: string,
   onChange: (isIntersecting: boolean) => void,
 ): () => void {
-  let entry = sharedVisibilityObservers.get(rootMargin)
-  if (!entry) {
-    const callbacks = new Map<Element, (isIntersecting: boolean) => void>()
-    const observer = new IntersectionObserver(
-      (ioEntries) => {
-        for (const ioEntry of ioEntries) {
-          callbacks.get(ioEntry.target)?.(ioEntry.isIntersecting)
-        }
-      },
-      { rootMargin },
-    )
-    entry = { observer, callbacks }
-    sharedVisibilityObservers.set(rootMargin, entry)
-  }
-
-  entry.callbacks.set(element, onChange)
-  entry.observer.observe(element)
-
-  return () => {
-    entry.callbacks.delete(element)
-    entry.observer.unobserve(element)
-    if (entry.callbacks.size === 0) {
-      entry.observer.disconnect()
-      if (sharedVisibilityObservers.get(rootMargin) === entry) {
-        sharedVisibilityObservers.delete(rootMargin)
-      }
-    }
-  }
+  return observeVisibility(element, rootMargin, onChange)
 }
 
 interface PdfCanvasViewerProps {

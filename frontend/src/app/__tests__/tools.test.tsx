@@ -119,9 +119,10 @@ describe('ToolsPage', () => {
     const relatedSection = screen
       .getByRole('heading', { name: 'Related PDF exports', level: 2 })
       .closest('section')!
+    expect(within(relatedSection).getByRole('link', { name: /PDF to Word/i })).toBeInTheDocument()
     expect(within(relatedSection).getByRole('link', { name: /PDF to Excel/i })).toBeInTheDocument()
     expect(within(relatedSection).getByRole('link', { name: /PDF to PPT/i })).toBeInTheDocument()
-    expect(screen.getAllByRole('link')).toHaveLength(OFFICE_TOOLS.length + 2)
+    expect(screen.getAllByRole('link')).toHaveLength(OFFICE_TOOLS.length + 3)
   })
 
   it('shows a visible heading and drag-and-drop tip and highlights cards on file drag-over', () => {

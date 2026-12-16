@@ -477,6 +477,7 @@ export default function AddPageNumbersPage() {
     </div>
   )
 
+  const marginDirty = marginError ? marginInput !== '36' : parsedMargin !== 36
   const hasUnsavedChanges =
     Boolean(file) &&
     !job.isDone &&
@@ -487,8 +488,7 @@ export default function AddPageNumbersPage() {
       startNumber !== 1 ||
       formatPreset !== 'Page {n} of {total}' ||
       customTemplate !== 'Page {n} of {total}' ||
-      margin !== 36 ||
-      marginInput !== '36' ||
+      marginDirty ||
       fontName !== 'Helvetica' ||
       fontSize !== 10 ||
       color !== 'gray')

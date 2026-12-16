@@ -295,10 +295,12 @@ export default function RotatePage() {
   const effectiveBatchRotation = normalizeAngle(batchRotation + batchCustomAngle)
   const invalidBatchRotation = effectiveBatchRotation === 0
   const submitDisabled = isSingleFile ? rotatedCount === 0 : invalidBatchRotation
+  // An empty custom-angle input is equivalent to 0, not an edit of its own.
+  const customAngleDirty = (customAngle === '' ? 0 : customAngle) !== 0
   const canReset = isSingleFile
-    ? rotatedCount > 0 || customAngle !== 0
+    ? rotatedCount > 0 || customAngleDirty
     : effectiveBatchRotation !== 90 || batchCustomAngle !== 0
-  const hasUnsavedChanges = isSingleFile && !job.isDone && (rotatedCount > 0 || customAngle !== 0)
+  const hasUnsavedChanges = isSingleFile && !job.isDone && (rotatedCount > 0 || customAngleDirty)
 
   const totalWindows = Math.max(1, Math.ceil(pageCount / PREVIEW_TILE_LIMIT))
   const safeWindow = Math.min(windowIndex, totalWindows - 1)

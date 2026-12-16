@@ -814,6 +814,20 @@ describe('RotatePage dirty guard and empty orientation targets', () => {
     window.dispatchEvent(customAngleUnload)
     expect(customAngleUnload.defaultPrevented).toBe(true)
 
+    // Clearing the custom angle field back to empty is not an unsaved edit.
+    fireEvent.change(screen.getByLabelText('Custom rotation angle in degrees (clockwise)'), {
+      target: { value: '' },
+    })
+    const clearedAngleUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(clearedAngleUnload)
+    expect(clearedAngleUnload.defaultPrevented).toBe(false)
+    expect(screen.getByRole('button', { name: 'Reset all' })).toBeDisabled()
+
+    // Re-enter a custom angle so completion clears a dirty state.
+    fireEvent.change(screen.getByLabelText('Custom rotation angle in degrees (clockwise)'), {
+      target: { value: '12' },
+    })
+
     // Completing the job clears the dirty guard so Remove proceeds without prompting
     fireEvent.click(screen.getByRole('button', { name: 'Rotate PDF' }))
     expect(await screen.findByText('PDF Rotated!')).toBeInTheDocument()

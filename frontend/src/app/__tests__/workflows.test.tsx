@@ -5,7 +5,9 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   submitJob: vi.fn(),
   takeFile: vi.fn(),
+  takeFiles: vi.fn(),
   stashFile: vi.fn(),
+  stashFiles: vi.fn(),
   clearHandoff: vi.fn(),
   failZip: false,
 }))
@@ -37,9 +39,11 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/lib/handoff', () => ({
   stashFile: mocks.stashFile,
-  stashFiles: vi.fn().mockResolvedValue(undefined),
+  stashFiles: mocks.stashFiles,
   takeFile: mocks.takeFile,
   takeFiles: async (path: string) => {
+    const multi = await mocks.takeFiles(path)
+    if (Array.isArray(multi)) return multi
     const file = await mocks.takeFile(path)
     return file ? [file] : []
   },
@@ -90,6 +94,8 @@ describe('Custom Workflows page', () => {
     vi.clearAllMocks()
     window.localStorage.clear()
     mocks.takeFile.mockResolvedValue(null)
+    mocks.takeFiles.mockResolvedValue(undefined)
+    mocks.stashFiles.mockResolvedValue(undefined)
     mocks.submitJob.mockResolvedValue(pdfResponse())
     mocks.failZip = false
     URL.createObjectURL = vi.fn(() => 'blob:workflow')
@@ -872,6 +878,110 @@ describe('Custom Workflows page', () => {
     expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fworkflows')
   })
 
+  it('shows Repair PDF on single-file CORRUPT_PDF workflow errors, hands off to /repair?returnTo=%2Fworkflows, and shows dismissible handoff errors', async () => {
+    mocks.submitJob.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      headers: {
+        get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : null),
+      },
+      json: async () => ({
+        detail: 'Step 1 (flatten) failed: This file could not be read as a PDF. It may be corrupt or truncated.',
+        code: 'CORRUPT_PDF',
+      }),
+      blob: async () => new Blob(),
+    })
+
+    render(<WorkflowsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+    const [damagedFile] = dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    const repairButton = await screen.findByRole('button', { name: /Repair PDF/i })
+
+    // First click: IndexedDB stash fails -> dismissible AlertBanner shown
+    mocks.stashFile.mockRejectedValueOnce(new Error('IndexedDB unavailable'))
+    fireEvent.click(repairButton)
+    expect(await screen.findByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+    expect(mocks.push).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss alert' }))
+    expect(screen.queryByText(/Could not send this file to Repair PDF/i)).toBeNull()
+
+    // Second click: succeeds -> stashes for /repair and navigates with returnTo=/workflows
+    mocks.stashFile.mockResolvedValueOnce(undefined)
+    fireEvent.click(repairButton)
+    await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/repair', damagedFile))
+    expect(mocks.push).toHaveBeenCalledWith('/repair?returnTo=%2Fworkflows')
+  })
+
+  it('supports Repair PDF handoff and dismissible stash error banner on CORRUPT_PDF batch rows in /workflows', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const form = init?.body as FormData
+      const file = form.get('files') as File
+      if (file.name === 'doc-2.pdf') {
+        return {
+          ok: false,
+          status: 422,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          json: async () => ({
+            detail: 'Step 1 (flatten) failed: This file could not be read as a PDF. It may be corrupt or truncated.',
+            code: 'CORRUPT_PDF',
+          }),
+          text: async () =>
+            JSON.stringify({
+              detail:
+                'Step 1 (flatten) failed: This file could not be read as a PDF. It may be corrupt or truncated.',
+              code: 'CORRUPT_PDF',
+            }),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `attachment; filename="workflow_${file.name}"`,
+        }),
+        blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(<WorkflowsPage />)
+      fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+      const dropped = dropPdfs(2)
+      expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+      expect(await screen.findByRole('button', { name: /Repair PDF/i })).toBeInTheDocument()
+
+      // First attempt: stash fails after confirmation -> dismissible AlertBanner
+      mocks.stashFile.mockRejectedValueOnce(new Error('QuotaExceededError'))
+      fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+      expect(
+        screen.getByText(/1 finished file has not been downloaded yet\. Leave this queue to repair\?/i),
+      ).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Open Repair PDF' }))
+
+      expect(await screen.findByText(/Could not send this file to Repair PDF/i)).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss alert' }))
+      expect(screen.queryByText(/Could not send this file to Repair PDF/i)).toBeNull()
+
+      // Second attempt: succeeds -> stashes for /repair and navigates with returnTo=/workflows
+      mocks.stashFile.mockResolvedValueOnce(undefined)
+      fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+      fireEvent.click(screen.getByRole('button', { name: 'Open Repair PDF' }))
+
+      await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/repair', dropped[1]))
+      expect(mocks.push).toHaveBeenCalledWith('/repair?returnTo=%2Fworkflows')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('validates out-of-range watermark Opacity (%) with percentage wording and min=0', async () => {
     render(<WorkflowsPage />)
 
@@ -967,15 +1077,13 @@ describe('Custom Workflows page', () => {
     expect(newBtn.disabled).toBe(true)
   })
 
-  it('orders Input PDFs first on mobile and uses 36px mobile touch targets for step and file controls', async () => {
+  it('orders presets and Step chain first on mobile and uses 36px mobile touch targets for step and file controls', async () => {
     const { container } = render(<WorkflowsPage />)
 
     const aside = container.querySelector('aside')!
     const section = container.querySelector('section')!
-    expect(aside.className).toContain('order-2')
-    expect(aside.className).toContain('lg:order-1')
-    expect(section.className).toContain('order-1')
-    expect(section.className).toContain('lg:order-2')
+    expect(aside.className).toContain('order-1')
+    expect(section.className).toContain('order-2')
 
     fireEvent.click(await screen.findByRole('button', { name: /Merge, Compress & Number/ }))
     dropPdfs(2)
@@ -1234,6 +1342,134 @@ describe('Custom Workflows page', () => {
     expect((screen.getByRole('button', { name: 'Run Workflow' }) as HTMLButtonElement).disabled).toBe(
       false,
     )
+  })
+
+  it('shows calm first-run guidance with zero red danger alerts before any step is added', () => {
+    const { container } = render(<WorkflowsPage />)
+
+    expect(
+      screen.getByText('Choose a preset or add a step above to build your pipeline.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Add at least one workflow step.')).not.toBeInTheDocument()
+    expect(container.querySelector('.bg-danger-subtle')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Run Workflow' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+  })
+
+  it('supports editable output filename, Web Share, Adjust settings preservation, and sorted ChainBar on single-file completion', async () => {
+    const originalCanShare = Object.getOwnPropertyDescriptor(navigator, 'canShare')
+    const originalShare = Object.getOwnPropertyDescriptor(navigator, 'share')
+    const shareMock = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'canShare', {
+      configurable: true,
+      value: vi.fn(() => true),
+    })
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: shareMock,
+    })
+
+    try {
+      render(<WorkflowsPage />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+      dropPdfs(1)
+      await screen.findByText('doc-1.pdf')
+      fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+      expect(await screen.findByText('Workflow complete')).toBeInTheDocument()
+
+      // Editable output filename updates Download link and Share title
+      const filenameInput = screen.getByLabelText('Output filename') as HTMLInputElement
+      expect(filenameInput.value).toBe('report_workflow')
+      fireEvent.change(filenameInput, { target: { value: 'final_invoice' } })
+
+      const downloadLink = screen.getByRole('link', { name: 'Download PDF' })
+      expect(downloadLink).toHaveAttribute('download', 'final_invoice.pdf')
+
+      // Feature-detected Web Share button shares the edited filename
+      const shareBtn = screen.getByRole('button', { name: 'Share' })
+      fireEvent.click(shareBtn)
+      await waitFor(() => expect(shareMock).toHaveBeenCalledTimes(1))
+      expect(shareMock.mock.calls[0][0].title).toBe('final_invoice.pdf')
+      expect(await screen.findByText('Shared successfully.')).toBeInTheDocument()
+
+      // Priority-sorted ChainBar quick targets include Compress, Redact, Protect, Page Numbers
+      expect(screen.getByRole('button', { name: 'Compress' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Redact' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Protect' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Page Numbers' })).toBeInTheDocument()
+
+      // Adjust settings resets only the job state and keeps uploaded file and steps intact
+      fireEvent.click(screen.getByRole('button', { name: 'Adjust settings' }))
+      expect(screen.queryByText('Workflow complete')).not.toBeInTheDocument()
+      expect(screen.getByText('doc-1.pdf')).toBeInTheDocument()
+      expect(stepLabels()).toEqual(['1. OCR', '2. Compress'])
+    } finally {
+      if (originalCanShare) {
+        Object.defineProperty(navigator, 'canShare', originalCanShare)
+      } else {
+        delete (navigator as Partial<Navigator>).canShare
+      }
+      if (originalShare) {
+        Object.defineProperty(navigator, 'share', originalShare)
+      } else {
+        delete (navigator as Partial<Navigator>).share
+      }
+    }
+  })
+
+  it('chains all completed batch workflow outputs to a compatible multi-file tool', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/v1/workflow/run')) {
+        return pdfResponse()
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({ languages: [], max_languages: 3 }),
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(<WorkflowsPage />)
+
+      fireEvent.click(await screen.findByRole('button', { name: /OCR English & Compress/ }))
+      dropPdfs(2)
+      await screen.findByText('Batch queue')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+      await waitFor(() => expect(screen.getByText('2 / 2 completed')).toBeInTheDocument())
+
+      const continueAllBtn = await screen.findByRole('button', { name: /Continue all with/i })
+      fireEvent.click(continueAllBtn)
+      fireEvent.click(screen.getByRole('button', { name: 'Merge PDF' }))
+
+      await waitFor(() => expect(mocks.stashFiles).toHaveBeenCalledTimes(1))
+      expect(mocks.stashFiles.mock.calls[0][0]).toBe('/merge')
+      expect(mocks.stashFiles.mock.calls[0][1]).toHaveLength(2)
+      expect(mocks.push).toHaveBeenCalledWith('/merge')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('picks up multiple handed-off PDFs via takeFiles and loads them into the batch queue', async () => {
+    const handed = [
+      new File(['%PDF-1.4'], 'handed-1.pdf', { type: 'application/pdf' }),
+      new File(['%PDF-1.4'], 'handed-2.pdf', { type: 'application/pdf' }),
+    ]
+    mocks.takeFiles.mockResolvedValue(handed)
+
+    render(<WorkflowsPage />)
+
+    expect(await screen.findByText('Batch queue')).toBeInTheDocument()
+    expect(screen.getByText('handed-1.pdf')).toBeInTheDocument()
+    expect(screen.getByText('handed-2.pdf')).toBeInTheDocument()
   })
 
   it('submits repair, compress grayscale/linearize, crop, and metadata scrub steps', async () => {

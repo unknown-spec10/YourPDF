@@ -32,7 +32,7 @@ from app.tasks.common import (
 from app.tasks.libreoffice import convert_office_to_pdf
 from app.tasks.pdf import ocr as ocr_tasks
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
-from app.tasks.pdf.ocr_languages import validate_ocr_language
+from app.tasks.pdf.ocr_languages import validate_doc_ocr_preprocess, validate_ocr_language
 from app.tasks.pdf.textlayer import page_is_scanned as _page_is_scanned, page_text_flags
 from app.workers.runner import run_json_worker
 
@@ -179,7 +179,7 @@ def _pdf_text_layout(file_path: str, *, validate_images: bool = False) -> str:
         return str(session.payload.get("layout") or "digital")
 
 
-def _validate_pdf_embedded_images(file_path: str) -> None:
+def validate_pdf_embedded_images(file_path: str) -> None:
     """Validate all embedded image XObjects in ``file_path`` inside the worker process."""
     with run_worker_session(
         _PDF_DOCX_WORKER,
@@ -226,6 +226,7 @@ def pdf_to_docx_task(
     resolved_ocr_mode = (ocr_mode or "").strip().lower() or "auto"
     if resolved_ocr_mode not in _PDF_TO_DOCX_OCR_MODES:
         raise InvalidRequest("Invalid OCR mode. Choose auto, always, or off.")
+    validate_doc_ocr_preprocess(preprocess, resolved_ocr_mode)
     if resolved_ocr_mode != "off":
         # Closed-registry gate at the task boundary too (the router validates first, and
         # _run_ocrmypdf re-validates before building argv): a direct task caller can never
@@ -264,7 +265,7 @@ def pdf_to_docx_task(
 
         if resolved_ocr_mode == "always":
             layout = None
-            _validate_pdf_embedded_images(file_path)
+            validate_pdf_embedded_images(file_path)
         else:
             layout = _pdf_text_layout(file_path, validate_images=True)
         ocr_applied = False
@@ -330,7 +331,7 @@ def pdf_to_docx_task(
             except subprocess.TimeoutExpired as e:
                 logger.error("OCR timed out after %s seconds", SUBPROCESS_TIMEOUT)
                 raise InvalidRequest(
-                    status_code=500,
+                    status_code=504,
                     detail=(
                         "OCR timed out while converting this scanned PDF. Try again, or "
                         "run it through the OCR tool first."

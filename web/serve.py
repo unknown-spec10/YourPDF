@@ -52,6 +52,7 @@ SERVE_STATIC = os.environ.get("YOURPDF_SERVE_STATIC", "1") != "0"
 # so modern web font and image extensions must be registered explicitly to prevent
 # falling back to a generic type or triggering runtime gzip on already-compressed assets.
 for _media_type, _ext in (
+    ("font/ttf", ".ttf"),
     ("font/woff2", ".woff2"),
     ("font/woff", ".woff"),
     ("image/webp", ".webp"),
@@ -84,6 +85,8 @@ class StaticCacheHeadersMiddleware:
 
         if path.startswith("/_next/static/"):
             cache = "public, max-age=31536000, immutable"
+        elif path.startswith("/fonts/") and path.lower().endswith((".ttf", ".woff", ".woff2")):
+            cache = "public, max-age=2592000"
         elif path.endswith("/") or path.endswith((".html", ".txt")):
             # Route documents and their RSC payloads: always revalidate.
             cache = "no-cache"

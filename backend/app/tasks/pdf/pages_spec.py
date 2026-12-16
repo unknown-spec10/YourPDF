@@ -782,10 +782,9 @@ def validate_page_rotations_syntax(raw: str | dict) -> dict[str, float]:
             raise InvalidRequest(
                 f"Invalid rotation angle {val} for page {page_num}: must be between -360 and 360 degrees."
             )
-        if angle == 0:
-            raise InvalidRequest(
-                f"Invalid rotation angle {val} for page {page_num}: must be non-zero."
-            )
         normalized[str(page_num)] = angle
+
+    if all(angle == 0 for angle in normalized.values()):
+        raise InvalidRequest("At least one page must have a non-zero rotation angle.")
 
     return normalized

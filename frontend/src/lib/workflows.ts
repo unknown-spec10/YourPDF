@@ -29,7 +29,7 @@ export type WorkflowOptionValue =
   | string
   | number
   | boolean
-  | Record<string, string | number>
+  | Record<string, string | number | boolean>
 
 export interface WorkflowStep {
   id: string
@@ -304,7 +304,9 @@ export function hasImageWatermarkStep(steps: WorkflowStep[]): boolean {
   return steps.some(isImageWatermarkStep)
 }
 
-export function isPlainRecord(value: unknown): value is Record<string, string | number> {
+export function isPlainRecord(
+  value: unknown,
+): value is Record<string, string | number | boolean> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
@@ -881,9 +883,9 @@ function sanitizeImportedOptions(raw: Record<string, unknown>): Record<string, W
     if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
       options[key] = val
     } else if (isPlainRecord(val)) {
-      const nested: Record<string, string | number> = {}
+      const nested: Record<string, string | number | boolean> = {}
       for (const [nk, nv] of Object.entries(val)) {
-        if (typeof nv === 'string' || typeof nv === 'number') {
+        if (typeof nv === 'string' || typeof nv === 'number' || typeof nv === 'boolean') {
           nested[nk] = nv
         }
       }

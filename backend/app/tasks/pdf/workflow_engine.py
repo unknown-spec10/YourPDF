@@ -26,8 +26,7 @@ from app.tasks.pdf.flatten.engine import flatten_pdf
 from app.tasks.pdf.merge_split import merge_pdfs_task, split_pdf_task
 from app.tasks.pdf.metadata.engine import apply_metadata
 from app.tasks.pdf.ocr import ocr_pdf_task
-from app.tasks.pdf.repair.engine import check_not_encrypted, repair_stage1
-from app.tasks.pdf.repair.task import UNRECOVERABLE_REPAIR_DETAIL, _repair_stage2_ghostscript
+from app.tasks.pdf.repair.task import repair_pdf_task
 from app.tasks.pdf.transform import crop_pdf_task, organize_pdf_task, rotate_pdf_task
 from app.tasks.pdf.workflow_spec import validate_files_for_steps, validate_steps
 
@@ -170,21 +169,24 @@ def _run_path_step(
             source = Path(input_path)
             staged_asset = source.with_name(f"{source.stem}_wm_asset{Path(asset_path).suffix}")
             shutil.copyfile(asset_path, staged_asset)
-            return _unwrap_step_result(
-                watermark_pdf_task(
-                    input_path,
-                    text="",
-                    opacity=options["opacity"],
-                    rotation=options["rotation"],
-                    pages=options["pages"],
-                    original_filename=None,
-                    image_path=str(staged_asset),
-                    position=options["position"],
-                    tile=options["tile"],
-                    layer=options["layer"],
-                    image_scale=float(options.get("image_scale", 0.25)),
+            try:
+                return _unwrap_step_result(
+                    watermark_pdf_task(
+                        input_path,
+                        text="",
+                        opacity=options["opacity"],
+                        rotation=options["rotation"],
+                        pages=options["pages"],
+                        original_filename=None,
+                        image_path=str(staged_asset),
+                        position=options["position"],
+                        tile=options["tile"],
+                        layer=options["layer"],
+                        image_scale=float(options.get("image_scale", 0.25)),
+                    )
                 )
-            )
+            finally:
+                cleanup_paths(str(staged_asset))
         return _unwrap_step_result(
             watermark_pdf_task(
                 input_path,
@@ -300,40 +302,14 @@ def _run_path_step(
         assert isinstance(output, bytes)
         return output
     if tool == "repair":
-        mode = str(options.get("mode", "auto"))
-        source = Path(input_path)
-        stage1_out = source.with_name(f"{source.stem}_repaired_s1.pdf")
-        stage2_out = source.with_name(f"{source.stem}_repaired_s2.pdf")
-        if mode == "auto":
-            try:
-                repair_stage1(input_path, str(stage1_out), max_pages=settings.max_source_pages)
-                return FileArtifact(
-                    path=str(stage1_out),
-                    download_name="repaired.pdf",
-                    cleanup_paths=(str(stage1_out),),
-                )
-            except DomainError as exc:
-                if getattr(exc, "code", None) == "ENCRYPTED_PDF":
-                    raise
-                logger.info("Workflow stage 1 pikepdf repair failed; falling back to Ghostscript")
-            except Exception:
-                logger.info("Workflow stage 1 pikepdf repair failed; falling back to Ghostscript")
-        else:
-            check_not_encrypted(input_path)
-
-        try:
-            _repair_stage2_ghostscript(input_path, str(stage2_out))
-        except DomainError:
-            raise
-        except Exception as exc:
-            logger.info("Workflow stage 2 Ghostscript repair could not recover input")
-            raise InvalidRequest(UNRECOVERABLE_REPAIR_DETAIL, status_code=422) from exc
-
-        return FileArtifact(
-            path=str(stage2_out),
-            download_name="repaired.pdf",
-            cleanup_paths=(str(stage2_out),),
+        # Run repair through its own isolated worker session (libqpdf/Ghostscript never
+        # execute inside the workflow worker process).
+        result = repair_pdf_task(
+            input_path,
+            mode=str(options.get("mode", "auto")),
+            original_filename=None,
         )
+        return result.output
     # Unreachable: `validate_steps` rejects an unknown tool before this runs.
     raise InvalidRequest(f"Unsupported workflow step '{tool}'.")
 

@@ -9,7 +9,6 @@ import {
   CheckCircle2,
   ChevronDown,
   Download,
-  Eye,
   FileText,
   GripVertical,
   Image as ImageIcon,
@@ -23,6 +22,7 @@ import {
   Unlock,
   Upload,
   Workflow as WorkflowIcon,
+  Wrench,
   X,
 } from 'lucide-react'
 
@@ -32,10 +32,10 @@ import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
 import AlertBanner from '@/components/tool/AlertBanner'
 import BatchQueuePanel from '@/components/tool/BatchQueuePanel'
-import ChainBar from '@/components/tool/ChainBar'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import DisclosureSection from '@/components/tool/DisclosureSection'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
+import ResultCompletionCard, { useEditableFileName } from '@/components/tool/ResultCompletionCard'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import FormField from '@/components/tool/FormField'
 import { useBatchJob, type BatchItem } from '@/hooks/useBatchJob'
@@ -43,13 +43,14 @@ import { useBatchZipStem } from '@/hooks/useBatchZipStem'
 import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useJobFocus } from '@/hooks/useJobFocus'
-import { useToolHandoffs } from '@/hooks/useToolHandoffs'
+import { isRecoveryCode, useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { submitJob } from '@/lib/api'
 import { COMPRESSION_PRESETS } from '@/lib/compressionPresets'
 import { buildEditedFileName } from '@/lib/filenames'
-import { takeFile } from '@/lib/handoff'
+import { takeFiles } from '@/lib/handoff'
 import {
   MAX_BATCH_FILES,
+  MAX_FILE_SIZE_BYTES,
   MAX_FILE_SIZE_MB,
   MAX_TOTAL_UPLOAD_BYTES,
   MAX_TOTAL_UPLOAD_MB,
@@ -59,6 +60,7 @@ import {
   totalBytes,
 } from '@/lib/limits'
 import { formatBytes } from '@/lib/format'
+import { getBatchChainableTools } from '@/lib/tools'
 import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
 import {
   CLEANUP_MODE_OPTIONS,
@@ -2122,7 +2124,11 @@ function Pipeline({
   stepErrors?: Record<string, StepFieldErrors>
 }) {
   if (!steps.length) {
-    return <p className="text-xs text-muted">Add a step to see the pipeline.</p>
+    return (
+      <p className="text-xs text-muted">
+        Choose a preset or add a step above to build your pipeline.
+      </p>
+    )
   }
   return (
     <div className="flex flex-wrap items-center gap-1.5" aria-label="Workflow pipeline">
@@ -2181,15 +2187,14 @@ export default function WorkflowsPage() {
   const [focusedStepInputId, setFocusedStepInputId] = useState<string | null>(null)
 
   const {
-    unlockBusy,
-    busyUnlockItemId,
-    unlockError,
-    clearUnlockError,
-    handoffToUnlock,
+    recovery,
+    clearRecoveryErrors,
     chainBusy,
+    busyChainAllTarget,
     chainError,
     clearChainError,
     chainResultFile,
+    chainResultFiles,
   } = useToolHandoffs('/workflows')
   const chainNotice: FeedbackNotice | null = chainError
     ? { tone: 'danger', text: chainError }
@@ -2200,6 +2205,19 @@ export default function WorkflowsPage() {
   })
 
   const job = useFileJob<RunArgs>(submitter)
+  const {
+    currentStem: outputStem,
+    extension: outputExtension,
+    resolvedFileName: resolvedOutputFileName,
+    setStem: setOutputStem,
+    resetStem: resetOutputStem,
+  } = useEditableFileName({
+    downloadUrl: job.downloadUrl,
+    fileName: job.fileName,
+    mimeType: job.resultBlob?.type,
+    fallbackStem: 'workflow',
+    fallbackExtension: '.pdf',
+  })
   const buildBatchFormData = useCallback(
     (file: File) => buildWorkflowFormData([file], steps, stepAssets),
     [stepAssets, steps],
@@ -2243,10 +2261,13 @@ export default function WorkflowsPage() {
   )
   const totalSize = totalBytes(files) + assetSize
   const batchTotalSize = useMemo(
-    () => totalBytes(batchJob.items.map((item) => item.file)),
-    [batchJob.items],
+    () => totalBytes(batchJob.items.map((item) => item.file)) + assetSize,
+    [batchJob.items, assetSize],
   )
   const overBudget = totalSize > MAX_TOTAL_UPLOAD_BYTES
+  const batchRequestOverBudget = batchJob.items.some(
+    (item) => item.file.size + assetSize > MAX_TOTAL_UPLOAD_BYTES,
+  )
 
   const structuralError = validateSteps(steps)
   const validation = useMemo(
@@ -2257,8 +2278,15 @@ export default function WorkflowsPage() {
     () => formatStepIssuesSummary(steps, validation.stepErrors),
     [steps, validation.stepErrors],
   )
-  const batchRunError = validation.workflowError ?? stepSummaryError
-  const fileError = steps.length
+  const hasSteps = steps.length > 0
+  const batchRunError =
+    validation.workflowError ??
+    stepSummaryError ??
+    (batchRequestOverBudget
+      ? `Each batch file plus watermark images must stay within the ${MAX_TOTAL_UPLOAD_MB} MB request limit.`
+      : null)
+  const activeStepError = hasSteps ? batchRunError : null
+  const fileError = hasSteps
     ? mergeFirst
       ? files.length < 2
         ? 'Merge needs at least 2 PDFs.'
@@ -2267,12 +2295,15 @@ export default function WorkflowsPage() {
         ? 'Upload at least one PDF to run this workflow.'
         : null
     : null
-  const runError =
-    batchRunError ??
+  const activeRunError =
+    activeStepError ??
     fileError ??
     (overBudget
       ? `These files total ${formatBytes(totalSize)}, over the ${MAX_TOTAL_UPLOAD_MB} MB limit.`
       : null)
+  const displayRunError = activeRunError
+  const displayRunErrorIsDanger = Boolean(activeStepError)
+  const canRunWorkflow = hasSteps && !activeRunError && !job.isSubmitting
 
   const recipes = useMemo(
     () => [...BUILTIN_RECIPES, ...customRecipes],
@@ -2309,10 +2340,14 @@ export default function WorkflowsPage() {
     }
   }, [])
 
+  const addFilesRef = useRef<(incoming: File[]) => void>(() => {})
+
   useEffect(() => {
     let cancelled = false
-    void takeFile('/workflows').then((handed) => {
-      if (!cancelled && handed) setFiles([handed])
+    void takeFiles('/workflows').then((handed) => {
+      if (!cancelled && handed.length > 0) {
+        addFilesRef.current(handed)
+      }
     })
     return () => {
       cancelled = true
@@ -2394,6 +2429,10 @@ export default function WorkflowsPage() {
     },
     [batchJob, files, mergeFirst],
   )
+
+  useEffect(() => {
+    addFilesRef.current = addFiles
+  }, [addFiles])
 
   const moveFile = (index: number, direction: -1 | 1) => {
     const target = index + direction
@@ -2900,13 +2939,14 @@ export default function WorkflowsPage() {
   }
 
   const handleRun = () => {
-    if (runError) {
-      setUploadNotice({ tone: 'warning', text: runError })
+    if (!hasSteps) return
+    if (activeRunError) {
+      setUploadNotice({ tone: 'warning', text: activeRunError })
       return
     }
     setUploadNotice(null)
     clearChainError()
-    clearUnlockError()
+    clearRecoveryErrors()
     void job.submit({ files, steps, stepAssets })
   }
 
@@ -2914,8 +2954,8 @@ export default function WorkflowsPage() {
     batchJob.reset()
     setUploadNotice(null)
     clearChainError()
-    clearUnlockError()
-  }, [batchJob, clearChainError, clearUnlockError])
+    clearRecoveryErrors()
+  }, [batchJob, clearChainError, clearRecoveryErrors])
 
   const requestClearBatch = useCallback(() => {
     if (!batchJob.hasUnprotectedResults) {
@@ -2947,6 +2987,28 @@ export default function WorkflowsPage() {
     guardAction,
   ])
 
+  const doneBatchItems = useMemo(
+    () => batchJob.items.filter((item) => item.status === 'done' && Boolean(item.resultBlob)),
+    [batchJob.items],
+  )
+  const batchChainTools = useMemo(() => {
+    if (
+      doneBatchItems.length === 0 ||
+      doneBatchItems.length > MAX_BATCH_FILES ||
+      doneBatchItems.some((item) => (item.resultBlob?.size ?? 0) > MAX_FILE_SIZE_BYTES)
+    ) {
+      return []
+    }
+    return getBatchChainableTools({
+      route: '/workflows',
+      files: doneBatchItems.map((item) => ({
+        mimeType: item.resultBlob?.type,
+        fileName: item.downloadName ?? item.file.name,
+      })),
+      totalBytes: doneBatchItems.reduce((sum, item) => sum + (item.resultBlob?.size ?? 0), 0),
+    }).all
+  }, [doneBatchItems])
+
   const handleBatchChain = useCallback(
     (item: BatchItem, target: string) =>
       chainResultFile({
@@ -2959,21 +3021,51 @@ export default function WorkflowsPage() {
     [chainResultFile],
   )
 
+  const handleBatchChainAll = useCallback(
+    async (items: BatchItem[], target: string) => {
+      const filesToStash = items
+        .filter(
+          (item): item is BatchItem & { resultBlob: Blob } =>
+            item.status === 'done' && Boolean(item.resultBlob),
+        )
+        .map((item) => {
+          const itemFileName = item.downloadName ?? item.file.name
+          return new File([item.resultBlob], itemFileName, {
+            type: item.resultBlob.type || 'application/pdf',
+          })
+        })
+      if (filesToStash.length === 0) return
+      await chainResultFiles({
+        target,
+        files: filesToStash,
+        busyKey: `all:${target}`,
+      })
+    },
+    [chainResultFiles],
+  )
+
   const chainTo = useCallback(
     (target: string) =>
       chainResultFile({
         target,
         blob: job.resultBlob,
-        fileName: job.fileName,
+        fileName: resolvedOutputFileName,
         fallbackName: 'workflow.pdf',
       }),
-    [chainResultFile, job.fileName, job.resultBlob],
+    [chainResultFile, job.resultBlob, resolvedOutputFileName],
   )
+
+  const handleAdjustSettings = () => {
+    setPreviewOpen(false)
+    clearChainError()
+    job.reset()
+  }
 
   const startOver = () => {
     setFiles([])
     setUploadNotice(null)
     clearChainError()
+    resetOutputStem()
     setPreviewOpen(false)
     job.reset()
     batchJob.reset()
@@ -3004,6 +3096,7 @@ export default function WorkflowsPage() {
     setBuilderNotice(null)
     setUploadNotice(null)
     clearChainError()
+    resetOutputStem()
     setPreviewOpen(false)
     job.reset()
     batchJob.reset()
@@ -3045,14 +3138,14 @@ export default function WorkflowsPage() {
           </button>
         </div>
       </div>
-      <div className="mt-2 flex max-h-72 flex-col gap-1.5 overflow-y-auto pr-1">
+      <div className="mt-2 flex gap-2 overflow-x-auto pb-1 lg:max-h-72 lg:flex-col lg:gap-1.5 lg:overflow-x-visible lg:overflow-y-auto lg:pb-0 lg:pr-1">
         {recipes.map((recipe) => (
-          <div key={recipe.id} className="flex items-stretch gap-1">
+          <div key={recipe.id} className="flex shrink-0 items-stretch gap-1 lg:shrink">
             <button
               type="button"
               onClick={() => selectRecipe(recipe)}
               aria-pressed={selectedId === recipe.id}
-              className={`min-w-0 flex-1 rounded-lg border px-2.5 py-2 text-left text-[11px] transition-colors ${
+              className={`min-w-0 flex-1 rounded-full border px-3.5 py-1.5 text-left text-[11px] transition-colors lg:rounded-lg lg:px-2.5 lg:py-2 ${
                 selectedId === recipe.id
                   ? 'border-accent bg-accent/10 text-foreground'
                   : 'border-border bg-background hover:bg-surface-2'
@@ -3322,14 +3415,19 @@ export default function WorkflowsPage() {
         onClear={requestClearBatch}
         onRemove={batchJob.removeFile}
         route="/workflows"
+        chainableTools={batchChainTools}
+        busyChainAllTarget={busyChainAllTarget}
+        onChainAll={(href) => void handleBatchChainAll(doneBatchItems, href)}
         busyChainKey={chainBusy}
-        busyUnlockItemId={busyUnlockItemId}
+        busyRecoveryItemId={recovery.busyItemId}
         onChainItem={(batchItem, href) => void handleBatchChain(batchItem, href)}
-        onUnlockItem={(batchItem) =>
-          void handoffToUnlock(batchItem.file, `batch:${batchItem.id}`)
+        onRecoverItem={(batchItem, code) =>
+          void recovery.handoff(code, batchItem.file, `batch:${batchItem.id}`)
         }
-        unlockError={unlockError}
-        onDismissUnlockError={clearUnlockError}
+        recoveryError={recovery.error}
+        onDismissRecoveryError={() => recovery.clearError()}
+        chainError={chainError}
+        onDismissChainError={clearChainError}
         listClassName="flex max-h-[60vh] flex-col gap-2 overflow-y-auto p-3"
         queueHeader={
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
@@ -3366,61 +3464,47 @@ export default function WorkflowsPage() {
           </div>
         }
       />
-
-      <NoticeCallout notice={chainNotice} />
     </div>
   ) : job.isDone && job.downloadUrl ? (
-    <div className="flex flex-col items-center rounded-xl border border-card-border bg-surface px-5 py-10 text-center shadow-sm">
-      <div className="flex h-14 w-14 items-center justify-center rounded-full bg-success-subtle text-success">
-        <Download className="h-7 w-7" />
-      </div>
-      <h2 ref={doneHeadingRef} tabIndex={-1} className="mt-4 text-xl font-bold focus:outline-none">
-        Workflow complete
-      </h2>
-      <p className="mt-1 max-w-md text-xs text-muted">
-        The final PDF is ready. Download it and check the result before sharing.
-      </p>
-      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-        <a
-          href={job.downloadUrl}
-          download={job.fileName ?? undefined}
-          className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-foreground hover:bg-accent-hover"
-        >
-          <Download className="h-4 w-4" />
-          Download PDF
-        </a>
-        <button
-          type="button"
-          onClick={() => setPreviewOpen(true)}
-          className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold hover:bg-surface-2"
-        >
-          <Eye className="h-4 w-4" />
-          Preview
-        </button>
-        <button
-          type="button"
-          onClick={startOver}
-          className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold hover:bg-surface-2"
-        >
-          <RotateCcw className="h-4 w-4" />
-          Run another file
-        </button>
-        <button
-          type="button"
-          onClick={newWorkflow}
-          className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border px-4 text-sm font-semibold hover:bg-surface-2"
-        >
-          New workflow
-        </button>
-      </div>
-      {job.resultBlob && (
-        <ChainBar
-          route="/workflows"
-          busyTarget={chainBusy}
-          onChain={(href) => void chainTo(href)}
-        />
-      )}
-      <NoticeCallout notice={chainNotice} className="mt-3 w-full max-w-md text-left" />
+    <div className="rounded-xl border border-card-border bg-surface px-5 py-10 text-center shadow-sm">
+      <ResultCompletionCard
+        route="/workflows"
+        title="Workflow complete"
+        body="The final PDF is ready. Download it and check the result before sharing."
+        headingRef={doneHeadingRef}
+        downloadUrl={job.downloadUrl}
+        downloadLabel="Download PDF"
+        resultBlob={job.resultBlob}
+        stem={outputStem}
+        extension={outputExtension}
+        resolvedFileName={resolvedOutputFileName}
+        onStemChange={setOutputStem}
+        onPreview={() => setPreviewOpen(true)}
+        previewLabel="Preview"
+        onAdjustSettings={handleAdjustSettings}
+        secondaryActions={
+          <>
+            <button
+              type="button"
+              onClick={startOver}
+              className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-border px-4 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="h-4 w-4" aria-hidden="true" />
+              <span>Run another file</span>
+            </button>
+            <button
+              type="button"
+              onClick={newWorkflow}
+              className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl px-4 text-sm font-medium text-muted hover:text-foreground hover:bg-surface-2 transition-colors cursor-pointer"
+            >
+              <span>New workflow</span>
+            </button>
+          </>
+        }
+        busyChainTarget={chainBusy}
+        onChain={(href) => void chainTo(href)}
+        footer={<NoticeCallout notice={chainNotice} className="mt-3 w-full max-w-md text-left" />}
+      />
     </div>
   ) : job.isSubmitting ? (
     <div className="rounded-xl border border-card-border bg-surface px-4 py-4 shadow-sm">
@@ -3530,28 +3614,28 @@ export default function WorkflowsPage() {
           <Pipeline steps={steps} stepErrors={validation.stepErrors} />
         </div>
         <div className="mt-3 flex flex-col gap-2">
-          <LiveStatusRegion politeness="polite" visuallyHidden={!runError}>
-            {runError && (
+          <LiveStatusRegion politeness="polite" visuallyHidden={!displayRunError}>
+            {displayRunError && (
               <p
                 className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-[11px] ${
-                  batchRunError
+                  displayRunErrorIsDanger
                     ? 'border-danger/40 bg-danger-subtle text-danger'
                     : 'border-warning/40 bg-warning-subtle text-warning'
                 }`}
               >
-                {batchRunError ? (
+                {displayRunErrorIsDanger ? (
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 ) : (
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 )}
-                <span>{runError}</span>
+                <span>{displayRunError}</span>
               </p>
             )}
           </LiveStatusRegion>
           <button
             type="button"
             onClick={handleRun}
-            disabled={Boolean(runError) || job.isSubmitting}
+            disabled={!canRunWorkflow}
             className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
           >
             {job.isSubmitting ? (
@@ -3577,21 +3661,28 @@ export default function WorkflowsPage() {
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{job.submitError || 'The workflow could not be completed.'}</span>
           </p>
-          {job.errorCode === 'ENCRYPTED_PDF' && !mergeFirst && files.length === 1 && (
-            <button
-              type="button"
-              disabled={unlockBusy !== null}
-              onClick={() => void handoffToUnlock(files[0], 'single')}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
-            >
-              <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{unlockBusy === 'single' ? 'Opening Unlock PDF...' : 'Unlock this PDF'}</span>
-            </button>
-          )}
+          {isRecoveryCode(job.errorCode) && !mergeFirst && files.length === 1 && (() => {
+            const recoveryCode = job.errorCode
+            const isRepair = recoveryCode === 'CORRUPT_PDF'
+            const RecoveryIcon = isRepair ? Wrench : Unlock
+            const busyLabel = isRepair ? 'Opening Repair PDF...' : 'Opening Unlock PDF...'
+            const idleLabel = isRepair ? 'Repair PDF' : 'Unlock this PDF'
+            return (
+              <button
+                type="button"
+                disabled={recovery.busyKey !== null}
+                onClick={() => void recovery.handoff(recoveryCode, files[0], 'single')}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+              >
+                <RecoveryIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{recovery.busyKey === 'single' ? busyLabel : idleLabel}</span>
+              </button>
+            )
+          })()}
         </div>
       )}
-      {job.isError && unlockError && (
-        <AlertBanner onDismiss={clearUnlockError}>{unlockError}</AlertBanner>
+      {job.isError && recovery.error && (
+        <AlertBanner onDismiss={() => recovery.clearError()}>{recovery.error}</AlertBanner>
       )}
     </div>
   )
@@ -3655,7 +3746,7 @@ export default function WorkflowsPage() {
         <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">
           {/* The shell's scrollport is the only one: the recipe list used to nest its own
               sticky max-height region, which scrolled independently of the workspace. */}
-          <aside className="order-2 flex min-w-0 flex-col gap-3 lg:order-1">
+          <aside className="order-1 flex min-w-0 flex-col gap-3">
             {recipesPanel}
             {builderPanel}
             <p className="text-center text-[10px] leading-relaxed text-muted">
@@ -3664,7 +3755,7 @@ export default function WorkflowsPage() {
             </p>
           </aside>
 
-          <section ref={sectionRef} className="order-1 min-w-0 lg:order-2">
+          <section ref={sectionRef} className="order-2 min-w-0">
             {inputPanel}
           </section>
         </div>
@@ -3675,7 +3766,7 @@ export default function WorkflowsPage() {
           isOpen={previewOpen}
           onClose={() => setPreviewOpen(false)}
           pdfUrl={job.downloadUrl}
-          fileName={job.fileName ?? 'workflow.pdf'}
+          fileName={resolvedOutputFileName}
         />
       )}
 

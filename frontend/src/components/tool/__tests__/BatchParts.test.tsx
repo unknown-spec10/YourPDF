@@ -485,3 +485,191 @@ describe('BatchItemRow unlock handoff', () => {
     expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled()
   })
 })
+
+describe('BatchItemRow repair handoff', () => {
+  const damagedFile = new File(['%PDF-1.4\nbroken'], 'damaged.pdf', { type: 'application/pdf' })
+
+  const corruptErrorItem: BatchItem = {
+    id: 'row-corrupt-1',
+    file: damagedFile,
+    status: 'error',
+    error: 'This file could not be read as a PDF. It may be corrupt or truncated.',
+    errorCode: 'CORRUPT_PDF',
+  }
+
+  it('renders a Repair PDF button (not Unlock PDF) for CORRUPT_PDF rows and invokes onRepair', () => {
+    const onRepair = vi.fn()
+    render(
+      <ul>
+        <BatchItemRow
+          item={corruptErrorItem}
+          route="/compress"
+          onRemove={vi.fn()}
+          onUnlock={vi.fn()}
+          onRepair={onRepair}
+        />
+      </ul>,
+    )
+
+    expect(screen.queryByRole('button', { name: /Unlock PDF/i })).toBeNull()
+    const repairButton = screen.getByRole('button', { name: /Repair PDF/i })
+    fireEvent.click(repairButton)
+    expect(onRepair).toHaveBeenCalledWith(corruptErrorItem)
+  })
+
+  it('triggers unified onRecover with CORRUPT_PDF and confirms when undownloaded results remain', () => {
+    const onRecover = vi.fn()
+    render(
+      <ul>
+        <BatchItemRow
+          item={corruptErrorItem}
+          route="/flatten"
+          undownloadedDoneCount={1}
+          onRemove={vi.fn()}
+          onRecover={onRecover}
+        />
+      </ul>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+    expect(onRecover).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(/1 finished file has not been downloaded yet\. Leave this queue to repair\?/i),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
+    expect(screen.queryByRole('button', { name: 'Open Repair PDF' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Repair PDF/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open Repair PDF' }))
+    expect(onRecover).toHaveBeenCalledWith(corruptErrorItem, 'CORRUPT_PDF')
+  })
+
+  it('hides Repair PDF when the current route normalizes to /repair and disables while running', () => {
+    const { rerender } = render(
+      <ul>
+        <BatchItemRow
+          item={corruptErrorItem}
+          route="/repair/"
+          onRemove={vi.fn()}
+          onRepair={vi.fn()}
+        />
+      </ul>,
+    )
+    expect(screen.queryByRole('button', { name: /Repair PDF/i })).toBeNull()
+
+    rerender(
+      <ul>
+        <BatchItemRow
+          item={corruptErrorItem}
+          route="/compress"
+          recoveryDisabled
+          onRemove={vi.fn()}
+          onRepair={vi.fn()}
+        />
+      </ul>,
+    )
+    expect(screen.getByRole('button', { name: /Repair PDF/i })).toBeDisabled()
+  })
+})
+
+describe('BatchItemRow OCR handoff', () => {
+  const scannedFile = new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' })
+  const scannedDoneItem: BatchItem = {
+    id: 'row-ocr',
+    file: scannedFile,
+    status: 'done',
+    downloadUrl: 'blob:scan',
+    downloadName: 'converted_scan.xlsx',
+    resultBlob: new Blob(['x'], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    notice:
+      'This PDF appears to be scanned and contains no selectable tables. Run OCR PDF first, then convert to Excel.',
+    noticeCode: 'SCANNED_NO_TABLES',
+  }
+
+  it('renders a Run OCR PDF action for SCANNED_NO_TABLES rows and invokes onOcr', () => {
+    const onOcr = vi.fn()
+    render(
+      <ul>
+        <BatchItemRow
+          item={scannedDoneItem}
+          route="/pdf-to-xlsx"
+          onRemove={vi.fn()}
+          onOcr={onOcr}
+        />
+      </ul>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Run OCR PDF/i }))
+    expect(onOcr).toHaveBeenCalledWith(scannedDoneItem)
+  })
+
+  it('hides the Run OCR PDF action on /ocr or for other notices and respects ocrDisabled', () => {
+    const { rerender } = render(
+      <ul>
+        <BatchItemRow
+          item={scannedDoneItem}
+          route="/ocr"
+          onRemove={vi.fn()}
+          onOcr={vi.fn()}
+        />
+      </ul>,
+    )
+    expect(screen.queryByRole('button', { name: /Run OCR PDF/i })).toBeNull()
+
+    rerender(
+      <ul>
+        <BatchItemRow
+          item={{ ...scannedDoneItem, noticeCode: 'NO_TABLES_FOUND' }}
+          route="/pdf-to-xlsx"
+          onRemove={vi.fn()}
+          onOcr={vi.fn()}
+        />
+      </ul>,
+    )
+    expect(screen.queryByRole('button', { name: /Run OCR PDF/i })).toBeNull()
+
+    rerender(
+      <ul>
+        <BatchItemRow
+          item={scannedDoneItem}
+          route="/pdf-to-xlsx"
+          ocrDisabled
+          onRemove={vi.fn()}
+          onOcr={vi.fn()}
+        />
+      </ul>,
+    )
+    expect(screen.getByRole('button', { name: /Run OCR PDF/i })).toBeDisabled()
+  })
+
+  it('confirms before leaving the queue when other finished items are undownloaded', () => {
+    const onOcr = vi.fn()
+    render(
+      <ul>
+        <BatchItemRow
+          item={scannedDoneItem}
+          route="/pdf-to-xlsx"
+          undownloadedDoneCount={2}
+          onRemove={vi.fn()}
+          onOcr={onOcr}
+        />
+      </ul>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Run OCR PDF/i }))
+    expect(onOcr).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(/2 finished files have not been downloaded yet\. Leave this queue to run OCR\?/i),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }))
+    expect(screen.queryByRole('button', { name: 'Open OCR PDF' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Run OCR PDF/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open OCR PDF' }))
+    expect(onOcr).toHaveBeenCalledWith(scannedDoneItem)
+  })
+})

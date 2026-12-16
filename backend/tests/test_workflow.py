@@ -724,6 +724,52 @@ def test_repair_crop_and_metadata_chain_end_to_end(client: TestClient):
     assert meta.get("/Department") == "Finance"
 
 
+def test_workflow_repair_step_recovers_corrupt_xref_pdf(client: TestClient):
+    """The workflow repair step runs through the isolated repair worker and recovers pages."""
+    raw = _pdf("recover me")
+    xref_idx = raw.rfind(b"xref")
+    assert xref_idx != -1
+    damaged = raw[:xref_idx] + b"\n%%EOF\n"
+
+    response = _post(
+        client,
+        _steps({"tool": "repair", "options": {"mode": "auto"}}),
+        _one(damaged),
+    )
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 1
+
+
+def test_workflow_rejects_unreferenced_watermark_asset(client: TestClient):
+    before = _workflow_debris()
+    response = client.post(
+        "/api/v1/workflow/run",
+        files=[
+            ("files", ("one.pdf", _pdf(), PDF)),
+            ("assets", ("company-logo.png", _png_bytes(), "image/png")),
+        ],
+        data={
+            "steps": _steps({"tool": "compress", "options": {"level": "medium"}}),
+            "asset_keys": ["logo_1"],
+        },
+    )
+    assert response.status_code == 400
+    assert "Unreferenced" in response.json()["detail"]
+    assert _workflow_debris() == before
+
+
+def test_rotate_page_rotations_allows_zero_entry_with_nonzero_sibling(client: TestClient):
+    response = _post(
+        client,
+        _steps({"tool": "rotate", "options": {"page_rotations": {"1": 0, "2": 90}}}),
+        _one(_pdf(pages=2)),
+    )
+    assert response.status_code == 200, response.text
+    reader = PdfReader(io.BytesIO(response.content))
+    assert len(reader.pages) == 2
+
+
 def test_metadata_scrub_mode_removes_metadata(client: TestClient):
     edited = _post(
         client,
@@ -981,3 +1027,40 @@ def test_watermark_image_missing_or_invalid_asset_returns_400_and_cleans_up(clie
 def test_new_parity_invalid_options_are_400(client: TestClient, steps: str):
     response = _post(client, steps, _one())
     assert response.status_code == 400, response.text
+
+
+def test_step_failure_preserves_domain_error_code_and_unlock_failed():
+    from app.errors import InvalidRequest
+    from app.tasks.pdf.workflow_engine import _step_failure
+
+    corrupt = _step_failure(
+        0,
+        "flatten",
+        InvalidRequest(
+            "This file could not be read as a PDF. It may be corrupt or truncated.",
+            status_code=422,
+            code="CORRUPT_PDF",
+        ),
+    )
+    assert corrupt.http_status == 422
+    assert corrupt.code == "CORRUPT_PDF"
+    assert "Step 1 (flatten) failed:" in corrupt.detail
+
+    unlock_failed = _step_failure(0, "unlock", ValueError("Incorrect password."))
+    assert unlock_failed.http_status == 400
+    assert unlock_failed.code == "UNLOCK_FAILED"
+
+
+def test_workflow_run_preserves_corrupt_pdf_code_from_failing_step(client: TestClient):
+    corrupt_bytes = b"%PDF-1.4\nnot-a-valid-pdf-stream"
+    response = _post(
+        client,
+        _steps(
+            {"tool": "flatten", "options": {"flatten_forms": True, "flatten_annotations": True}}
+        ),
+        _one(corrupt_bytes),
+    )
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body["code"] == "CORRUPT_PDF"
+    assert "Step 1 (flatten) failed:" in body["detail"]

@@ -621,6 +621,19 @@ def build_cases(pdf: bytes) -> list[Case]:
             expect_type="image/",
         ),
         Case(
+            "image/metadata-inspect",
+            "/api/v1/image/metadata/inspect",
+            jpg_file,
+            expect_type="application/json",
+        ),
+        Case(
+            "image/metadata-scrub",
+            "/api/v1/image/metadata/scrub",
+            jpg_file,
+            {"preserve_icc_profile": "true"},
+            expect_type="image/",
+        ),
+        Case(
             "image/resize",
             "/api/v1/image/resize",
             jpg_file,

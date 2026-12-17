@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, Hash, ZoomIn } from 'lucide-react'
-import EncryptedPdfBanner from '@/components/pdf/EncryptedPdfBanner'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
@@ -957,36 +956,27 @@ export default function AddPageNumbersPage() {
               aria-label="Page number placement preview"
               className="flex flex-col items-center"
             >
-              {isEncrypted && file ? (
-                <EncryptedPdfBanner
-                  file={file}
-                  returnRoute="/add-page-numbers"
-                  onReset={handleReset}
-                  message="This PDF is password-protected. Unlock it first before adding page numbers."
-                />
-              ) : (
-                <>
-                  <div
-                    className="relative mx-auto w-full max-w-[560px]"
-                    style={{ containerType: 'inline-size' }}
-                  >
-                    <PdfFirstPage
-                      url={fileUrl}
-                      page={currentPreviewPage}
-                      title="Page Numbering Preview Viewport"
-                      buttonAriaLabel="Zoom page number placement preview"
-                      onClick={fileUrl ? () => setIsZoomOpen(true) : undefined}
-                      className={`transition-colors ${fileUrl ? 'hover:border-accent' : ''}`}
-                    >
-                      {fileUrl && (
-                        <div aria-hidden="true" className={PREVIEW_ZOOM_OVERLAY_CLASS}>
-                          <div className="p-2 rounded-full bg-accent text-accent-foreground">
-                            <ZoomIn className="h-4 w-4" />
-                          </div>
-                        </div>
-                      )}
-                    </PdfFirstPage>
-                    {fileUrl && !allSkipped && isCurrentPageNumbered && (
+              <div
+                className="relative mx-auto w-full max-w-[560px]"
+                style={{ containerType: 'inline-size' }}
+              >
+                <PdfFirstPage
+                  url={fileUrl}
+                  page={currentPreviewPage}
+                  title="Page Numbering Preview Viewport"
+                  buttonAriaLabel="Zoom page number placement preview"
+                  onClick={fileUrl ? () => setIsZoomOpen(true) : undefined}
+                  className={`transition-colors ${fileUrl ? 'hover:border-accent' : ''}`}
+                >
+                  {fileUrl && (
+                    <div aria-hidden="true" className={PREVIEW_ZOOM_OVERLAY_CLASS}>
+                      <div className="p-2 rounded-full bg-accent text-accent-foreground">
+                        <ZoomIn className="h-4 w-4" />
+                      </div>
+                    </div>
+                  )}
+                </PdfFirstPage>
+                {fileUrl && !allSkipped && isCurrentPageNumbered && (
                       <div
                         aria-hidden="true"
                         data-testid="page-number-preview-overlay"
@@ -1013,8 +1003,6 @@ export default function AddPageNumbersPage() {
                       {previewCaption}
                     </p>
                   </div>
-                </>
-              )}
             </ScrollableRegion>
           ),
         }}

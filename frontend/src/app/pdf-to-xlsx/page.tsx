@@ -51,8 +51,17 @@ export default function PdfToXlsxPage() {
   const [preprocess, setPreprocess] = useState(true)
 
   const fileUrl = useObjectUrl(file)
-  const { pageCount, loading: hookCountingPages } = usePdfPageCount(fileUrl, file)
-  const countingPages = Boolean(file) && (!fileUrl || hookCountingPages || pageCount === null)
+  const {
+    pageCount,
+    loading: hookCountingPages,
+    error: pageCountError,
+    isEncrypted,
+  } = usePdfPageCount(fileUrl, file)
+  const countingPages =
+    Boolean(file) &&
+    !isEncrypted &&
+    !pageCountError &&
+    (!fileUrl || hookCountingPages || pageCount === null)
   const pagesHintId = useId()
   const pagesErrorId = useId()
 
@@ -185,7 +194,7 @@ export default function PdfToXlsxPage() {
       fileMeta={(selectedOption) =>
         `${isAllPages ? 'All pages' : `Pages ${effectivePages}`} · ${selectedOption.label} · ${ocrSummary}`
       }
-      submitDisabled={Boolean(pagesError) || countingPages || missingLanguage}
+      submitDisabled={Boolean(pagesError) || countingPages || missingLanguage || isEncrypted}
       submitLabel="Convert to Excel"
       validationError={missingLanguage ? 'Select at least one document language.' : null}
       dropzoneHint="Source first page shown for confirmation. Scanned PDFs are OCR'd automatically in Auto mode."
@@ -199,11 +208,13 @@ export default function PdfToXlsxPage() {
           <span className="flex items-center justify-between gap-2">
             <span>Page range</span>
             <span className="font-mono text-[11px] tabular-nums text-muted">
-              {countingPages
-                ? 'counting…'
-                : pageCount !== null
-                  ? formatPages(pageCount)
-                  : `up to ${MAX_SOURCE_PAGES} per job`}
+              {isEncrypted
+                ? 'Password-protected'
+                : countingPages
+                  ? 'counting…'
+                  : pageCount !== null
+                    ? formatPages(pageCount)
+                    : `up to ${MAX_SOURCE_PAGES} per job`}
             </span>
           </span>
           <input

@@ -19,7 +19,6 @@ import {
   RotateCcw,
   Save,
   Trash2,
-  Unlock,
   Upload,
   Workflow as WorkflowIcon,
   Wrench,
@@ -30,6 +29,8 @@ import DropZone from '@/components/DropZone'
 import FilePickerButton from '@/components/FilePickerButton'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
+import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
+import { usePdfEncryptedFiles } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
 import BatchQueuePanel from '@/components/tool/BatchQueuePanel'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
@@ -43,7 +44,7 @@ import { useBatchZipStem } from '@/hooks/useBatchZipStem'
 import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useJobFocus } from '@/hooks/useJobFocus'
-import { isRecoveryCode, useToolHandoffs } from '@/hooks/useToolHandoffs'
+import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { submitJob } from '@/lib/api'
 import { COMPRESSION_PRESETS } from '@/lib/compressionPresets'
 import { buildEditedFileName } from '@/lib/filenames'
@@ -2279,6 +2280,15 @@ export default function WorkflowsPage() {
     [steps, validation.stepErrors],
   )
   const hasSteps = steps.length > 0
+  const unlockFirst = steps[0]?.tool === 'unlock'
+  const encryptedFiles = usePdfEncryptedFiles(files, !unlockFirst)
+  const encryptedFileCount = encryptedFiles.size
+  const encryptedFileError =
+    encryptedFileCount > 0
+      ? encryptedFileCount === 1
+        ? 'Unlock the password-protected PDF before running this workflow.'
+        : `Unlock ${encryptedFileCount} password-protected PDFs before running this workflow.`
+      : null
   const batchRunError =
     validation.workflowError ??
     stepSummaryError ??
@@ -2298,6 +2308,7 @@ export default function WorkflowsPage() {
   const activeRunError =
     activeStepError ??
     fileError ??
+    encryptedFileError ??
     (overBudget
       ? `These files total ${formatBytes(totalSize)}, over the ${MAX_TOTAL_UPLOAD_MB} MB limit.`
       : null)
@@ -3545,60 +3556,91 @@ export default function WorkflowsPage() {
         </p>
         <NoticeCallout notice={uploadNotice} className="mt-2" />
         {files.length > 0 && (
-          <ul className="mt-2 flex flex-col gap-1">
-            {files.map((file, index) => (
-              <li
-                key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
-                className="flex items-center gap-2 rounded-lg border border-border bg-background px-2 py-1.5 text-[11px]"
-              >
-                {mergeFirst ? (
-                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-surface-2 font-mono text-[10px] font-semibold text-muted">
-                    {index + 1}
-                  </span>
-                ) : (
-                  <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
-                )}
-                <span className="min-w-0 flex-1 truncate">{file.name}</span>
-                <span className="shrink-0 font-mono text-[10px] text-muted">
-                  {formatBytes(file.size)}
-                </span>
-                {mergeFirst && (
-                  <>
-                    <button
-                      type="button"
-                      aria-label={`Move ${file.name} up`}
-                      title="Move up"
-                      disabled={index === 0}
-                      onClick={() => moveFile(index, -1)}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 cursor-pointer sm:h-7 sm:w-7"
-                    >
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Move ${file.name} down`}
-                      title="Move down"
-                      disabled={index === files.length - 1}
-                      onClick={() => moveFile(index, 1)}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 cursor-pointer sm:h-7 sm:w-7"
-                    >
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  aria-label={`Remove ${file.name}`}
-                  onClick={() => {
-                    setFiles((current) => current.filter((_, item) => item !== index))
-                    setUploadNotice(null)
-                  }}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:border-danger/40 hover:text-danger cursor-pointer sm:h-7 sm:w-7"
+          <ul className="mt-2 flex flex-col gap-1.5">
+            {files.map((file, index) => {
+              const isLocked = encryptedFiles.has(file)
+              return (
+                <li
+                  key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
+                  className={`flex flex-col gap-2 rounded-lg border bg-background px-2 py-1.5 text-[11px] ${
+                    isLocked ? 'border-danger/40' : 'border-border'
+                  }`}
                 >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </li>
-            ))}
+                  <div className="flex items-center gap-2">
+                    {mergeFirst ? (
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-surface-2 font-mono text-[10px] font-semibold text-muted">
+                        {index + 1}
+                      </span>
+                    ) : (
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                    {isLocked && (
+                      <span className="shrink-0 rounded-full border border-danger/30 bg-danger-subtle px-2 py-0.5 text-[10px] font-semibold text-danger">
+                        Password-protected
+                      </span>
+                    )}
+                    <span className="shrink-0 font-mono text-[10px] text-muted">
+                      {formatBytes(file.size)}
+                    </span>
+                    {mergeFirst && (
+                      <>
+                        <button
+                          type="button"
+                          aria-label={`Move ${file.name} up`}
+                          title="Move up"
+                          disabled={index === 0}
+                          onClick={() => moveFile(index, -1)}
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 cursor-pointer sm:h-7 sm:w-7"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Move ${file.name} down`}
+                          title="Move down"
+                          disabled={index === files.length - 1}
+                          onClick={() => moveFile(index, 1)}
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 cursor-pointer sm:h-7 sm:w-7"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Remove ${file.name}`}
+                      onClick={() => {
+                        setFiles((current) => current.filter((_, item) => item !== index))
+                        setUploadNotice(null)
+                      }}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:border-danger/40 hover:text-danger cursor-pointer sm:h-7 sm:w-7"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  {isLocked && (
+                    <InlinePdfUnlockCard
+                      file={file}
+                      onUnlocked={(unlockedFile) => {
+                        setFiles((current) =>
+                          current.map((item, idx) => (idx === index ? unlockedFile : item)),
+                        )
+                        setUploadNotice(null)
+                        job.reset()
+                      }}
+                      onChooseAnotherFile={() => {
+                        setFiles((current) => current.filter((_, item) => item !== index))
+                        setUploadNotice(null)
+                      }}
+                      route="/workflows"
+                      actionVerb="running this workflow"
+                      compact
+                    />
+                  )}
+                </li>
+              )
+            })}
           </ul>
         )}
       </div>
@@ -3655,30 +3697,43 @@ export default function WorkflowsPage() {
         <div
           ref={errorRef}
           tabIndex={-1}
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger focus:outline-none"
+          className="flex flex-col gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger focus:outline-none"
         >
-          <p className="flex min-w-0 flex-1 items-start gap-2">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{job.submitError || 'The workflow could not be completed.'}</span>
-          </p>
-          {isRecoveryCode(job.errorCode) && !mergeFirst && files.length === 1 && (() => {
-            const recoveryCode = job.errorCode
-            const isRepair = recoveryCode === 'CORRUPT_PDF'
-            const RecoveryIcon = isRepair ? Wrench : Unlock
-            const busyLabel = isRepair ? 'Opening Repair PDF...' : 'Opening Unlock PDF...'
-            const idleLabel = isRepair ? 'Repair PDF' : 'Unlock this PDF'
-            return (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="flex min-w-0 flex-1 items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{job.submitError || 'The workflow could not be completed.'}</span>
+            </p>
+            {job.errorCode === 'CORRUPT_PDF' && !mergeFirst && files.length === 1 && (
               <button
                 type="button"
                 disabled={recovery.busyKey !== null}
-                onClick={() => void recovery.handoff(recoveryCode, files[0], 'single')}
+                onClick={() => void recovery.handoff('CORRUPT_PDF', files[0], 'single')}
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
               >
-                <RecoveryIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{recovery.busyKey === 'single' ? busyLabel : idleLabel}</span>
+                <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{recovery.busyKey === 'single' ? 'Opening Repair PDF...' : 'Repair PDF'}</span>
               </button>
-            )
-          })()}
+            )}
+          </div>
+          {job.errorCode === 'ENCRYPTED_PDF' && !mergeFirst && files.length === 1 && (
+            <InlinePdfUnlockCard
+              file={files[0]}
+              onUnlocked={(unlockedFile) => {
+                setFiles([unlockedFile])
+                setUploadNotice(null)
+                job.reset()
+              }}
+              onChooseAnotherFile={() => {
+                setFiles([])
+                setUploadNotice(null)
+                job.reset()
+              }}
+              route="/workflows"
+              actionVerb="running this workflow"
+              compact
+            />
+          )}
         </div>
       )}
       {job.isError && recovery.error && (

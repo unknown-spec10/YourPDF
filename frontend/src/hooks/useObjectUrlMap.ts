@@ -15,7 +15,7 @@ export function useObjectUrlMap<T>(
   keyOf: (item: T, index: number) => string,
 ): Record<string, string> {
   const [urls, setUrls] = useState<Record<string, string>>({})
-  const active = useRef<Record<string, string>>({})
+  const active = useRef<Record<string, { item: T; url: string }>>({})
   const keyOfRef = useRef(keyOf)
   // Synced in an effect (declared before the map effect, so it runs first in the same
   // commit): writing a ref during render is exactly what the React lint rule forbids.
@@ -24,27 +24,52 @@ export function useObjectUrlMap<T>(
   })
 
   useEffect(() => {
-    const next: Record<string, string> = {}
+    const nextEntries: Record<string, { item: T; url: string }> = {}
+    const nextUrls: Record<string, string> = {}
+    const urlsToRevoke: string[] = []
+
     items.forEach((item, index) => {
       const key = keyOfRef.current(item, index)
-      next[key] = active.current[key] ?? URL.createObjectURL(item as Blob)
+      const existing = active.current[key]
+      const isReplacedBlob =
+        existing !== undefined &&
+        existing.item instanceof Blob &&
+        item instanceof Blob &&
+        existing.item !== item
+      if (existing && !isReplacedBlob) {
+        nextEntries[key] = existing
+        nextUrls[key] = existing.url
+      } else {
+        if (existing) {
+          urlsToRevoke.push(existing.url)
+        }
+        const created = URL.createObjectURL(item as Blob)
+        nextEntries[key] = { item, url: created }
+        nextUrls[key] = created
+      }
     })
-    let changed = Object.keys(next).length !== Object.keys(active.current).length
+
+    for (const [key, entry] of Object.entries(active.current)) {
+      if (!(key in nextEntries)) {
+        urlsToRevoke.push(entry.url)
+      }
+    }
+
+    let changed = Object.keys(nextEntries).length !== Object.keys(active.current).length
     if (!changed) {
-      changed = Object.entries(next).some(([key, url]) => active.current[key] !== url)
+      changed = Object.entries(nextEntries).some(([key, entry]) => active.current[key]?.url !== entry.url)
     }
-    for (const [key, url] of Object.entries(active.current)) {
-      if (!(key in next)) URL.revokeObjectURL(url)
-    }
-    active.current = next
+
+    urlsToRevoke.forEach((url) => URL.revokeObjectURL(url))
+    active.current = nextEntries
     // Callers may pass a freshly derived array every render; only a real change updates
     // state, otherwise this would re-render forever.
-    if (changed) setUrls(next)
+    if (changed) setUrls(nextUrls)
   }, [items])
 
   useEffect(
     () => () => {
-      Object.values(active.current).forEach((url) => URL.revokeObjectURL(url))
+      Object.values(active.current).forEach(({ url }) => URL.revokeObjectURL(url))
       active.current = {}
     },
     [],

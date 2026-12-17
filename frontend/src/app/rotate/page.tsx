@@ -10,7 +10,6 @@ import {
   RotateCw,
   ZoomIn,
 } from 'lucide-react'
-import EncryptedPdfBanner from '@/components/pdf/EncryptedPdfBanner'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
@@ -774,29 +773,20 @@ export default function RotatePage() {
                   </div>
                 </div>
               ) : docError ? (
-                isEncrypted && file ? (
-                  <EncryptedPdfBanner
-                    file={file}
-                    returnRoute="/rotate"
-                    onReset={handleReset}
-                    message="This PDF is password-protected. Unlock it first before rotating its pages."
-                  />
-                ) : (
-                  <div className="mx-auto flex w-full max-w-md flex-col items-center gap-4 py-8 text-center">
-                    <AlertBanner tone="danger" className="w-full">
-                      {docError}
-                    </AlertBanner>
-                    <div className="flex flex-wrap items-center justify-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={handleReset}
-                        className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-accent px-5 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover cursor-pointer"
-                      >
-                        <span>Choose another file</span>
-                      </button>
-                    </div>
+                <div className="mx-auto flex w-full max-w-md flex-col items-center gap-4 py-8 text-center">
+                  <AlertBanner tone="danger" className="w-full">
+                    {docError}
+                  </AlertBanner>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleReset}
+                      className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-accent px-5 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover cursor-pointer"
+                    >
+                      <span>Choose another file</span>
+                    </button>
                   </div>
-                )
+                </div>
               ) : (
                 <div className="flex aspect-[3/4] w-full max-w-[320px] mx-auto items-center justify-center rounded-lg border border-card-border bg-background text-xs text-muted">
                   {docLoading ? 'Loading page thumbnails…' : 'No document loaded'}

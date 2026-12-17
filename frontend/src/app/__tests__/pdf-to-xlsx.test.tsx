@@ -7,6 +7,19 @@ const mocks = vi.hoisted(() => ({
   takeFile: vi.fn(),
   stashFile: vi.fn(),
   clearHandoff: vi.fn(),
+  pageCountState: {
+    pageCount: 12 as number | null,
+    loading: false,
+    error: null as string | null,
+    isEncrypted: false,
+  },
+  pdfDocState: {
+    doc: null as unknown,
+    pageCount: 12,
+    loading: false,
+    error: null as string | null,
+    isEncrypted: false,
+  },
 }))
 
 vi.mock('next/navigation', () => ({
@@ -32,7 +45,8 @@ vi.mock('@/components/pdf/PdfFirstPage', () => ({
 }))
 
 vi.mock('@/components/pdf/usePdfDocument', () => ({
-  usePdfPageCount: () => ({ pageCount: 12, loading: false, error: null }),
+  usePdfDocument: () => mocks.pdfDocState,
+  usePdfPageCount: () => mocks.pageCountState,
 }))
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -100,6 +114,19 @@ describe('PDF to Excel OCR controls', () => {
     fetchMock = mockFetch()
     mocks.takeFile.mockResolvedValue(null)
     mocks.submitJob.mockResolvedValue(xlsxResponse())
+    mocks.pageCountState = {
+      pageCount: 12,
+      loading: false,
+      error: null,
+      isEncrypted: false,
+    }
+    mocks.pdfDocState = {
+      doc: null,
+      pageCount: 12,
+      loading: false,
+      error: null,
+      isEncrypted: false,
+    }
     URL.createObjectURL = vi.fn(() => 'blob:invoice')
     URL.revokeObjectURL = vi.fn()
   })
@@ -231,5 +258,28 @@ describe('PDF to Excel OCR controls', () => {
       expect(form.get('ocr_mode')).toBe('always')
       expect(form.get('preprocess')).toBe('false')
     }
+  })
+
+  it('never deadlocks on counting for encrypted PDFs and shows inline unlock card', async () => {
+    mocks.pageCountState = {
+      pageCount: null,
+      loading: false,
+      error: 'This PDF is password-protected.',
+      isEncrypted: true,
+    }
+    mocks.pdfDocState = {
+      doc: null,
+      pageCount: 0,
+      loading: false,
+      error: 'This PDF is password-protected.',
+      isEncrypted: true,
+    }
+
+    render(<PdfToXlsxPage />)
+    selectFiles(['locked-statement.pdf'])
+
+    expect(await screen.findByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    expect(screen.queryByText(/counting…/i)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Convert to Excel' })).toBeNull()
   })
 })

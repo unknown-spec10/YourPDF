@@ -231,6 +231,8 @@ export default function PdfBeforeAfter({
   const scale = zoom === 'fit' ? fitScale : Math.min(fitScale * 2, 4)
   const contentWidth = Math.max(availableWidth, maxWidth * scale)
   const contentHeight = Math.max(viewportHeight, maxHeight * scale)
+  const isOverflowing =
+    zoom === '200' || contentWidth > availableWidth + 1 || contentHeight > viewportHeight + 1
 
   // Both sides share one scroll origin: reset it whenever the page or zoom changes.
   useEffect(() => {
@@ -325,6 +327,7 @@ export default function PdfBeforeAfter({
         afterLabel={afterLabel}
         initialPosition={initialPosition}
         ariaLabel={ariaLabel}
+        handleOnly={isOverflowing}
         footer={footer}
         before={
           <div className="h-full w-full overflow-hidden">

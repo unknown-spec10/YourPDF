@@ -433,6 +433,13 @@ def _is_multi_file_function(node) -> bool:
     return sum(annotation.count("UploadFile") for annotation in annotations) >= 2
 
 
+def test_repair_verify_stays_a_leaf_module():
+    """Repair verification is shared by worker and parent; it must stay native/FastAPI-free."""
+    source = (APP / "tasks" / "pdf" / "repair" / "verify.py").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(from|import)\s+(pikepdf|fastapi)\b", source, re.MULTILINE)
+    assert not re.search(r"^\s*(from|import)\s+app\.tasks", source, re.MULTILINE)
+
+
 def test_textlayer_stays_a_leaf_module():
     """The three PyMuPDF engines import `textlayer`; it must not pull `app.tasks` back in.
 

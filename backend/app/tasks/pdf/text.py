@@ -11,27 +11,26 @@ with JSON.
 import io
 import logging
 import os
-import subprocess
-import uuid
 
 from pypdf import PdfReader
 
 from app.config import settings
 from app.errors import DomainError, InvalidRequest
 from app.limits import validate_pdf_page_pixels, validate_source_pages
-from app.tasks.artifacts import ArtifactResultBase, run_worker_session
+from app.tasks.artifacts import run_worker_session
 from app.tasks.common import (
-    SUBPROCESS_TIMEOUT,
     FileArtifact,
     cleanup_paths,
     output_filename as output_name,
     resolve_path,
-    write_bytes,
 )
 from app.tasks.libreoffice import convert_office_to_pdf, run_office_to_pdf_task
-from app.tasks.pdf import ocr as ocr_tasks
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
-from app.tasks.pdf.ocr_languages import validate_doc_ocr_preprocess, validate_ocr_language
+from app.tasks.pdf.inline_ocr import (
+    InlineOcrResultBase,
+    run_inline_ocr,
+    validate_doc_ocr_options,
+)
 from app.tasks.pdf.textlayer import page_is_scanned as _page_is_scanned
 from app.workers.runner import run_json_worker
 
@@ -100,7 +99,7 @@ def extract_text_task(
         cleanup_paths(file_path)
 
 
-class PdfToDocxResult(ArtifactResultBase):
+class PdfToDocxResult(InlineOcrResultBase):
     def __init__(
         self,
         data: bytes | FileArtifact | None = None,
@@ -117,16 +116,20 @@ class PdfToDocxResult(ArtifactResultBase):
         *,
         artifact: FileArtifact | None = None,
     ) -> None:
-        super().__init__(data=data, download_name=download_name, artifact=artifact)
-        self.ocr_applied = ocr_applied
+        super().__init__(
+            data=data,
+            download_name=download_name,
+            artifact=artifact,
+            ocr_applied=ocr_applied,
+            cleanup_applied=cleanup_applied,
+            enhance_mode=enhance_mode,
+            pages_processed=pages_processed,
+            pages_skipped_digital=pages_skipped_digital,
+            max_deskew_deg=max_deskew_deg,
+            signatures_invalidated=signatures_invalidated,
+            cleanup_skipped=cleanup_skipped,
+        )
         self.notice = notice
-        self.cleanup_applied = cleanup_applied
-        self.enhance_mode = enhance_mode
-        self.pages_processed = pages_processed
-        self.pages_skipped_digital = pages_skipped_digital
-        self.max_deskew_deg = max_deskew_deg
-        self.signatures_invalidated = signatures_invalidated
-        self.cleanup_skipped = cleanup_skipped
 
 
 def page_is_scanned(page) -> bool:
@@ -185,9 +188,6 @@ def _docx_has_text(source: str | os.PathLike[str] | bytes) -> bool:
     return any(t.text.strip() for t in body.iter(qn("w:t")) if t.text)
 
 
-_PDF_TO_DOCX_OCR_MODES = frozenset({"auto", "always", "off"})
-
-
 def pdf_to_docx_task(
     file_path: str,
     original_filename: str | None = None,
@@ -205,15 +205,7 @@ def pdf_to_docx_task(
     """
     logger.info(f"Starting PDF to DOCX task for {file_path}")
 
-    resolved_ocr_mode = (ocr_mode or "").strip().lower() or "auto"
-    if resolved_ocr_mode not in _PDF_TO_DOCX_OCR_MODES:
-        raise InvalidRequest("Invalid OCR mode. Choose auto, always, or off.")
-    validate_doc_ocr_preprocess(preprocess, resolved_ocr_mode)
-    if resolved_ocr_mode != "off":
-        # Closed-registry gate at the task boundary too (the router validates first, and
-        # _run_ocrmypdf re-validates before building argv): a direct task caller can never
-        # smuggle an unvalidated language into ocrmypdf. Off mode never reads the value.
-        language = validate_ocr_language(language)
+    resolved_ocr_mode, language = validate_doc_ocr_options(preprocess, ocr_mode, language)
 
     file_path = resolve_path(file_path)
 
@@ -223,16 +215,6 @@ def pdf_to_docx_task(
     reader = require_pypdf_unlocked(file_path, "Unlock this PDF before converting it to Word.")
 
     output_dir = os.path.dirname(file_path)
-    ocr_path = None
-    enhanced_path = None
-    enhanced_artifact = None
-    cleanup_applied = False
-    enhance_mode = None
-    pages_processed = 0
-    pages_skipped_digital = 0
-    max_deskew_deg = 0.0
-    signatures_invalidated = False
-    cleanup_skipped = False
 
     try:
         try:
@@ -250,152 +232,86 @@ def pdf_to_docx_task(
             validate_pdf_embedded_images(file_path)
         else:
             layout = _pdf_text_layout(file_path, validate_images=True)
-        ocr_applied = False
-        notice = None
-        source_path = file_path
-        converter_ocr = 0
 
         should_run_ocr = resolved_ocr_mode == "always" or (
             resolved_ocr_mode == "auto" and layout in ("scan", "mixed")
         )
 
-        if should_run_ocr:
-            ocr_path = os.path.join(output_dir, f"ocr_{uuid.uuid4()}.pdf")
-            ocr_source = file_path
-            if preprocess:
-                from app.tasks.pdf.enhance_scan.spec import default_ocr_options
-                from app.tasks.pdf.enhance_scan.task import enhance_scan_task
-
-                try:
-                    cleaned = enhance_scan_task(
-                        file_path,
-                        options=default_ocr_options(),
-                        keep_input=True,
+        with run_inline_ocr(
+            file_path,
+            output_dir,
+            should_run=should_run_ocr,
+            ocr_mode=resolved_ocr_mode,
+            preprocess=preprocess,
+            language=language,
+        ) as ocr:
+            notice = None
+            converter_ocr = 0
+            if ocr.ocr_applied:
+                converter_ocr = 2
+                if resolved_ocr_mode == "always":
+                    notice = "OCR was forced on all pages before converting to Word."
+                elif layout == "mixed":
+                    notice = (
+                        "Some pages had no text layer, so we ran OCR on them automatically "
+                        "while keeping digital pages intact."
                     )
-                except (DomainError, RuntimeError):
-                    # Cleanup is best-effort: a 41-page scan, a slow page or a crashed cleanup
-                    # worker must still convert with OCR on the original rather than failing
-                    # the whole request (RuntimeError is how the worker reports a crash).
-                    logger.warning("Scan cleanup skipped for %s", file_path)
-                    cleanup_skipped = True
                 else:
-                    enhanced_artifact = getattr(cleaned, "artifact", None)
-                    if enhanced_artifact is not None and os.path.exists(enhanced_artifact.path):
-                        ocr_source = enhanced_artifact.path
-                    else:
-                        enhanced_path = os.path.join(output_dir, f"enhanced_{uuid.uuid4()}.pdf")
-                        write_bytes(enhanced_path, cleaned.data)
-                        ocr_source = enhanced_path
-                    cleanup_applied = True
-                    enhance_mode = cleaned.mode
-                    pages_processed = cleaned.pages_processed
-                    pages_skipped_digital = cleaned.pages_skipped_digital
-                    max_deskew_deg = cleaned.max_deskew_deg
-                    signatures_invalidated = cleaned.signatures_invalidated
-            ocrmypdf_mode = "force" if resolved_ocr_mode == "always" else "skip"
-            try:
-                ocr_tasks._run_ocrmypdf(
-                    ocr_source,
-                    ocr_path,
-                    language=language,
-                    lossless=cleanup_applied,
-                    ocr_mode=ocrmypdf_mode,
-                )
-            except FileNotFoundError as e:
-                logger.error(f"OCR could not run for {file_path}: {e!r}")
-                raise InvalidRequest(
-                    status_code=500,
-                    detail=(
-                        "OCR is required to convert this scanned PDF, but the OCR tool "
-                        "could not be started on this machine."
-                    ),
-                ) from e
-            except subprocess.TimeoutExpired as e:
-                logger.error("OCR timed out after %s seconds", SUBPROCESS_TIMEOUT)
-                raise InvalidRequest(
-                    status_code=504,
-                    detail=(
-                        "OCR timed out while converting this scanned PDF. Try again, or "
-                        "run it through the OCR tool first."
-                    ),
-                ) from e
-            source_path = ocr_path
-            converter_ocr = 2
-            ocr_applied = True
-            if resolved_ocr_mode == "always":
-                notice = "OCR was forced on all pages before converting to Word."
+                    notice = (
+                        "This PDF had no text layer, so we ran OCR automatically. The Word file "
+                        "contains the recognized text only; the scanned page images are not included."
+                    )
+            elif layout == "ocr":
+                # The text is already there, just invisible: extract it instead of the image.
+                converter_ocr = 2
             elif layout == "mixed":
-                notice = (
-                    "Some pages had no text layer, so we ran OCR on them automatically "
-                    "while keeping digital pages intact."
-                )
-            else:
-                notice = (
-                    "This PDF had no text layer, so we ran OCR automatically. The Word file "
-                    "contains the recognized text only; the scanned page images are not included."
-                )
-        elif layout == "ocr":
-            # The text is already there, just invisible: extract it instead of the image.
-            converter_ocr = 2
-        elif layout == "mixed":
-            notice = (
-                "Some pages had no readable text, so they are kept as page images in the Word file."
-            )
+                notice = "Some pages had no readable text, so they are kept as page images in the Word file."
 
-        download_name = output_name("converted", original_filename, extension=".docx")
-        with run_worker_session(
-            _PDF_DOCX_WORKER,
-            {
-                "version": 1,
-                "action": "convert",
-                "input_path": source_path,
-                "converter_ocr": converter_ocr,
-            },
-            timeout_sec=settings.heavy_task_timeout_sec,
-            worker=run_json_worker,
-        ) as session:
-            output = session.take_artifact(
-                "docx",
-                download_name=download_name,
-                missing_error="The PDF to DOCX worker returned no document.",
-            )
-            docx_source = output.path if isinstance(output, FileArtifact) else output
-            assert docx_source is not None
-            if not _docx_has_text(docx_source):
-                if ocr_applied:
-                    detail = (
-                        "OCR ran on this PDF but produced no readable text. "
-                        "Try a clearer scan, or a different OCR language."
-                    )
-                else:
-                    detail = (
-                        "This PDF looks like a scan and we could not read any text from it. "
-                        "Try a clearer scan, or run it through the OCR tool first."
-                    )
-                raise InvalidRequest(status_code=422, detail=detail)
+            download_name = output_name("converted", original_filename, extension=".docx")
+            with run_worker_session(
+                _PDF_DOCX_WORKER,
+                {
+                    "version": 1,
+                    "action": "convert",
+                    "input_path": ocr.source_path,
+                    "converter_ocr": converter_ocr,
+                },
+                timeout_sec=settings.heavy_task_timeout_sec,
+                worker=run_json_worker,
+            ) as session:
+                output = session.take_artifact(
+                    "docx",
+                    download_name=download_name,
+                    missing_error="The PDF to DOCX worker returned no document.",
+                )
+                docx_source = output.path if isinstance(output, FileArtifact) else output
+                assert docx_source is not None
+                if not _docx_has_text(docx_source):
+                    if ocr.ocr_applied:
+                        detail = (
+                            "OCR ran on this PDF but produced no readable text. "
+                            "Try a clearer scan, or a different OCR language."
+                        )
+                    else:
+                        detail = (
+                            "This PDF looks like a scan and we could not read any text from it. "
+                            "Try a clearer scan, or run it through the OCR tool first."
+                        )
+                    raise InvalidRequest(status_code=422, detail=detail)
 
-            return PdfToDocxResult(
-                output,
-                download_name=download_name,
-                ocr_applied=ocr_applied,
-                notice=notice,
-                cleanup_applied=cleanup_applied,
-                enhance_mode=enhance_mode,
-                pages_processed=pages_processed,
-                pages_skipped_digital=pages_skipped_digital,
-                max_deskew_deg=max_deskew_deg,
-                signatures_invalidated=signatures_invalidated,
-                cleanup_skipped=cleanup_skipped,
-            )
+                return PdfToDocxResult(
+                    output,
+                    download_name=download_name,
+                    notice=notice,
+                    **ocr.telemetry_kwargs(),
+                )
     except DomainError:
         raise
     except Exception as e:
         logger.error(f"PDF to DOCX conversion failed: {e}")
         raise e
     finally:
-        if enhanced_artifact is not None:
-            enhanced_artifact.cleanup()
-        cleanup_paths(file_path, ocr_path, enhanced_path)
+        cleanup_paths(file_path)
 
 
 def docx_to_pdf_task(file_path: str, original_filename: str | None = None) -> FileArtifact:

@@ -1674,6 +1674,10 @@ export default function EditPdfPage() {
                       `Selectable text on page ${pageNumber}. Select text and press Enter to highlight.`
                     }
                     registerScrollToPage={handleRegisterScrollToPage}
+                    onFileUnlocked={handleFileAccepted}
+                    onChooseAnotherFile={handleReset}
+                    unlockRoute="/edit"
+                    unlockActionVerb="editing"
                     className="flex-1"
                   />
                 </div>

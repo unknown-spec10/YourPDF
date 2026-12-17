@@ -195,7 +195,7 @@ describe('Edit Metadata page', () => {
     expect(await screen.findByText('Metadata Scrubbed!')).toBeInTheDocument()
   })
 
-  it('surfaces ENCRYPTED_PDF error so ToolShell offers Unlock PDF handoff', async () => {
+  it('surfaces ENCRYPTED_PDF error so ToolShell offers inline PDF unlock', async () => {
     mocks.submitJob.mockResolvedValueOnce(
       jsonResponse(
         {
@@ -210,7 +210,9 @@ describe('Edit Metadata page', () => {
     uploadPdf('locked.pdf')
 
     expect(await screen.findByText('Could Not Inspect PDF')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Unlock this PDF' })).toBeInTheDocument()
+    expect(screen.getByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Unlock & continue/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Open Unlock PDF/i })).toBeInTheDocument()
   })
 
   it('closes the preview modal on close, Adjust settings, and Start over; scrub updates the filename', async () => {

@@ -22,6 +22,8 @@ import DropZone, { type RejectedFile } from '@/components/DropZone'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
+import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
+import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import ProgressBar from '@/components/ProgressBar'
 import ResultCompare from '@/components/compare/ResultCompare'
 import AlertBanner from '@/components/tool/AlertBanner'
@@ -37,6 +39,7 @@ import { useDirtyGuard, type DirtyGuardPrompt, type UseDirtyGuardResult } from '
 import { useAppStore } from '@/lib/store'
 import { useJobFocus } from '@/hooks/useJobFocus'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { formatBytes } from '@/lib/format'
 import { outputFileName } from '@/lib/filenames'
@@ -117,6 +120,10 @@ export interface ToolShellProps {
   file?: File | null
   files?: File[]
   onFileAccepted?: (file: File) => void
+  /** Optional callback invoked when `ToolShell`'s inline unlock decrypts a locked PDF. Defaults to `onFileAccepted`. */
+  onFileUnlocked?: (unlockedFile: File) => void
+  /** Optional verb for the inline unlock card ("Enter the password to unlock and continue <verb> in place."). */
+  unlockActionVerb?: string
   onFilesAccepted?: (files: File[]) => void
   onReset: () => void
   /** Shown under the filename in the file bar, e.g. "12.4 MB · 90°". */
@@ -244,6 +251,42 @@ const NO_BATCH: BatchConfig = {
 
 const DEFAULT_PDF_ACCEPT: Accept = { 'application/pdf': ['.pdf'] }
 
+const UNLOCK_ACTION_VERBS: Record<string, string> = {
+  '/compress': 'compressing',
+  '/rotate': 'rotating',
+  '/split': 'splitting',
+  '/watermark': 'watermarking',
+  '/add-page-numbers': 'numbering',
+  '/protect': 'protecting',
+  '/repair': 'repairing',
+  '/metadata': 'editing metadata',
+  '/ocr': 'running OCR',
+  '/flatten': 'flattening',
+  '/extract-text': 'extracting text',
+  '/pdf-to-docx': 'converting',
+  '/pdf-to-xlsx': 'converting',
+  '/pdf-to-pptx': 'converting',
+  '/pdf-to-images': 'converting',
+  '/pdf-to-markdown': 'converting',
+  '/edit': 'editing',
+  '/redact': 'redacting',
+  '/sign': 'signing',
+  '/crop-pdf': 'cropping',
+  '/organize': 'organizing',
+  '/compare': 'comparing',
+  '/merge': 'merging',
+  '/workflows': 'running your workflow',
+}
+
+function acceptsPdf(accept?: Accept): boolean {
+  if (!accept) return true
+  return Object.entries(accept).some(([mime, patterns]) => {
+    if (mime === 'application/pdf') return true
+    const list: readonly string[] = Array.isArray(patterns) ? patterns : [patterns]
+    return list.some((pattern) => pattern.toLowerCase() === '.pdf')
+  })
+}
+
 
 const INTERACTIVE_SELECTOR = [
   'a[href]',
@@ -311,6 +354,8 @@ export default function ToolShell({
   file,
   files,
   onFileAccepted,
+  onFileUnlocked,
+  unlockActionVerb,
   onFilesAccepted,
   onReset,
   fileMeta,
@@ -427,21 +472,6 @@ export default function ToolShell({
     () => setMobileSettingsOpen(false),
     [setMobileSettingsOpen],
   )
-  const handleMobileSheetSubmit = useCallback(() => {
-    if (!onSubmit || isSubmitting || submitDisabled || overBudget) return
-    if (!isMobileSettingsControlled) {
-      setUncontrolledMobileSettingsOpen(false)
-    }
-    onMobileSettingsOpenChange?.(false)
-    onSubmit()
-  }, [
-    onSubmit,
-    isSubmitting,
-    submitDisabled,
-    overBudget,
-    isMobileSettingsControlled,
-    onMobileSettingsOpenChange,
-  ])
 
   useEffect(() => {
     const sheetBlocked = !isWorkspace || (mediaResolved && !useMobilePreviewFirst)
@@ -517,12 +547,51 @@ export default function ToolShell({
   const isUnlockRoute = normalizedRoute === '/unlock'
   const isRepairRoute = normalizedRoute === '/repair'
   const isOcrRoute = normalizedRoute === '/ocr'
+  const isPdfTool = useMemo(() => acceptsPdf(accept), [accept])
+  const canInlineUnlockSingleFile = Boolean(onFileUnlocked || onFileAccepted)
+  const singlePdfForEncryptionCheck =
+    isWorkspace && !isMulti && !batchMode && !editorMode && !isUnlockRoute && isPdfTool && file
+      ? file
+      : null
+  const singlePdfUrl = useObjectUrl(singlePdfForEncryptionCheck)
+  const pdfCheckSource =
+    singlePdfUrl ??
+    (singlePdfForEncryptionCheck &&
+    (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function')
+      ? singlePdfForEncryptionCheck
+      : null)
+  const { isEncrypted: isSinglePdfEncrypted } = usePdfDocument(pdfCheckSource)
+  const isLockedWorkspace =
+    isWorkspace &&
+    Boolean(file) &&
+    isSinglePdfEncrypted &&
+    !isUnlockRoute &&
+    canInlineUnlockSingleFile
+  const effectiveSubmitDisabled = submitDisabled || isLockedWorkspace
+  const handleMobileSheetSubmit = useCallback(() => {
+    if (!onSubmit || isSubmitting || effectiveSubmitDisabled || overBudget) return
+    if (!isMobileSettingsControlled) {
+      setUncontrolledMobileSettingsOpen(false)
+    }
+    onMobileSettingsOpenChange?.(false)
+    onSubmit()
+  }, [
+    onSubmit,
+    isSubmitting,
+    effectiveSubmitDisabled,
+    overBudget,
+    isMobileSettingsControlled,
+    onMobileSettingsOpenChange,
+  ])
+  const resolvedUnlockActionVerb =
+    unlockActionVerb ?? UNLOCK_ACTION_VERBS[normalizedRoute] ?? 'processing'
   const unlockCandidateFile = selected.length === 1 ? selected[0] : null
   const canUnlockHandoff =
     showError &&
     job.errorCode === 'ENCRYPTED_PDF' &&
     !isUnlockRoute &&
     Boolean(unlockCandidateFile)
+  const canInlineUnlockError = canUnlockHandoff && canInlineUnlockSingleFile
   const canRepairHandoff =
     showError &&
     job.errorCode === 'CORRUPT_PDF' &&
@@ -655,6 +724,17 @@ export default function ToolShell({
     if (onRetry) onRetry()
     else reset()
   }, [clearRecoveryErrors, onRetry, reset])
+  const handleInlineUnlocked = useCallback(
+    (unlockedFile: File) => {
+      clearRecoveryErrors()
+      setFileNotice(null)
+      if (isError) {
+        ;(job.reset ?? onRetry)?.()
+      }
+      ;(onFileUnlocked ?? onFileAccepted)?.(unlockedFile)
+    },
+    [clearRecoveryErrors, isError, job.reset, onRetry, onFileUnlocked, onFileAccepted],
+  )
   // Adjust settings must keep file+settings: default to the job's own reset,
   // never onRetry (several pages wire onRetry to file-clearing resets).
   const handleAdjustSettings = useCallback(() => {
@@ -1147,7 +1227,7 @@ export default function ToolShell({
         !batchMode &&
         !isError &&
         !isSubmitting &&
-        !submitDisabled &&
+        !effectiveSubmitDisabled &&
         !isDone &&
         !overBudget &&
         !isInteractiveTarget(event.target) &&
@@ -1160,7 +1240,7 @@ export default function ToolShell({
 
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [isActive, batchMode, isError, isSubmitting, batchJob.isRunning, submitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
+  }, [isActive, batchMode, isError, isSubmitting, batchJob.isRunning, effectiveSubmitDisabled, isDone, downloadUrl, resolvedFileName, requestReset, onSubmit, overBudget, escapeClears])
 
   const handlePaste = useCallback(
     (pasted: File[]) => {
@@ -1335,7 +1415,8 @@ export default function ToolShell({
             role="region"
             aria-label={`${title} workspace`}
             className={`${editorMode ? '' : 'animate-panel-enter '}flex flex-col gap-3 sm:gap-5 min-w-0 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-              useMobilePreviewFirst || (useMobileFormFirst && Boolean(submitLabel))
+              (useMobilePreviewFirst || (useMobileFormFirst && Boolean(submitLabel))) &&
+              !isLockedWorkspace
                 ? 'pb-28 lg:pb-0'
                 : ''
             }`}
@@ -1362,7 +1443,11 @@ export default function ToolShell({
                       of {MAX_TOTAL_UPLOAD_MB} MB
                     </span>
                   )}
-                  {fileMeta ? <> · {fileMeta}</> : null}
+                  {isLockedWorkspace ? (
+                    <> · Password-protected</>
+                  ) : fileMeta ? (
+                    <> · {fileMeta}</>
+                  ) : null}
                 </span>
               </div>
               {isMulti ? (
@@ -1440,7 +1525,17 @@ export default function ToolShell({
               <AlertBanner>{budgetNotice ?? UPLOAD_LIMIT_MESSAGE}</AlertBanner>
             )}
 
-            {workspace ? (
+            {isLockedWorkspace && file ? (
+              <div className="flex flex-1 items-center justify-center py-6 sm:py-10">
+                <InlinePdfUnlockCard
+                  file={file}
+                  route={normalizedRoute || route}
+                  actionVerb={resolvedUnlockActionVerb}
+                  onUnlocked={handleInlineUnlocked}
+                  onChooseAnotherFile={requestReset}
+                />
+              </div>
+            ) : workspace ? (
               <div className="flex min-w-0 flex-col gap-4">
                 {/* Coarse boundary by necessity: `workspace` is an opaque node
                     (editor chrome + preview together), so a crash here replaces
@@ -1497,7 +1592,7 @@ export default function ToolShell({
                       <div className="sticky bottom-3 [@media(max-height:800px)]:static lg:bottom-0 lg:-mx-1 lg:px-1 lg:pb-1 lg:bg-background/90 lg:backdrop-blur-sm">
                         <button
                           onClick={onSubmit}
-                          disabled={isSubmitting || submitDisabled || overBudget}
+                          disabled={isSubmitting || effectiveSubmitDisabled || overBudget}
                           className="w-full h-11 flex items-center justify-center rounded-xl bg-accent text-accent-foreground text-sm font-semibold hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
                         >
                           {submitLabel}
@@ -1546,7 +1641,7 @@ export default function ToolShell({
           </div>
         )}
 
-        {isWorkspace && useMobileFormFirst && submitLabel && (
+        {isWorkspace && useMobileFormFirst && !isLockedWorkspace && submitLabel && (
           <div
             role="region"
             aria-label="Mobile workspace actions"
@@ -1556,7 +1651,7 @@ export default function ToolShell({
             <button
               type="button"
               onClick={onSubmit}
-              disabled={isSubmitting || submitDisabled || overBudget}
+              disabled={isSubmitting || effectiveSubmitDisabled || overBudget}
               className="flex h-11 w-full cursor-pointer items-center justify-center rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitLabel}
@@ -1567,7 +1662,7 @@ export default function ToolShell({
           </div>
         )}
 
-        {isWorkspace && useMobilePreviewFirst && (
+        {isWorkspace && useMobilePreviewFirst && !isLockedWorkspace && (
           <>
             <div
               role="region"
@@ -1592,7 +1687,7 @@ export default function ToolShell({
                 <button
                   type="button"
                   onClick={onSubmit}
-                  disabled={isSubmitting || submitDisabled || overBudget}
+                  disabled={isSubmitting || effectiveSubmitDisabled || overBudget}
                   className="flex h-11 flex-1 cursor-pointer items-center justify-center rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {submitLabel}
@@ -1612,7 +1707,7 @@ export default function ToolShell({
                       <button
                         type="button"
                         onClick={handleMobileSheetSubmit}
-                        disabled={isSubmitting || submitDisabled || overBudget}
+                        disabled={isSubmitting || effectiveSubmitDisabled || overBudget}
                         className="flex h-11 w-full cursor-pointer items-center justify-center rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {submitLabel}
@@ -1775,7 +1870,18 @@ export default function ToolShell({
               </>
             ) : null}
           </LiveStatusRegion>
-          {showError && canUnlockHandoff && unlockCandidateFile && (
+          {showError && canUnlockHandoff && unlockCandidateFile && canInlineUnlockError && (
+            <InlinePdfUnlockCard
+              file={unlockCandidateFile}
+              route={normalizedRoute || route}
+              actionVerb={resolvedUnlockActionVerb}
+              fileLabel={`${unlockCandidateFile.name} · ${formatBytes(unlockCandidateFile.size)}`}
+              onUnlocked={handleInlineUnlocked}
+              onChooseAnotherFile={reset}
+              className="mt-1"
+            />
+          )}
+          {showError && canUnlockHandoff && unlockCandidateFile && !canInlineUnlockError && (
             <div className="w-full max-w-md mt-1 rounded-xl border border-card-border bg-surface px-4 py-3 flex items-center justify-between gap-3 text-left shadow-sm">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-surface-2 text-muted">
@@ -1813,7 +1919,7 @@ export default function ToolShell({
           )}
           {showError && (
             <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-center gap-2.5 sm:gap-3 mt-2">
-              {canUnlockHandoff && unlockCandidateFile && (
+              {canUnlockHandoff && unlockCandidateFile && !canInlineUnlockError && (
                 <button
                   type="button"
                   disabled={unlockBusy !== null}
@@ -1847,20 +1953,22 @@ export default function ToolShell({
                 <RefreshCw className="h-4 w-4" aria-hidden="true" />
                 <span>Try again</span>
               </button>
-              <button
-                type="button"
-                onClick={reset}
-                className={
-                  hasErrorHandoff
-                    ? 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border/70 px-5 text-sm font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors cursor-pointer'
-                    : 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer'
-                }
-              >
-                <span>{editorMode ? 'Reset editor' : 'Choose another file'}</span>
-              </button>
+              {!canInlineUnlockError && (
+                <button
+                  type="button"
+                  onClick={reset}
+                  className={
+                    hasErrorHandoff
+                      ? 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border/70 px-5 text-sm font-semibold text-muted hover:text-foreground hover:bg-surface-2 transition-colors cursor-pointer'
+                      : 'inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border px-6 text-sm font-semibold hover:bg-surface-2 transition-colors cursor-pointer'
+                  }
+                >
+                  <span>{editorMode ? 'Reset editor' : 'Choose another file'}</span>
+                </button>
+              )}
             </div>
           )}
-          {showError && canUnlockHandoff && (
+          {showError && canUnlockHandoff && !canInlineUnlockError && (
             <p className="text-xs text-muted max-w-md">
               {unlockReturnTool
                 ? `Your file opens in Unlock PDF and returns to ${unlockReturnTool.name} once unlocked.`

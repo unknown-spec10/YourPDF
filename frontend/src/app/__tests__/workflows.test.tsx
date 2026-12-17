@@ -851,7 +851,7 @@ describe('Custom Workflows page', () => {
     }
   })
 
-  it('shows Unlock this PDF on single-file ENCRYPTED_PDF workflow errors and hands off with returnTo=/workflows', async () => {
+  it('shows inline unlock card on single-file ENCRYPTED_PDF workflow errors and hands off with returnTo=/workflows', async () => {
     mocks.submitJob.mockResolvedValueOnce({
       ok: false,
       status: 422,
@@ -871,8 +871,11 @@ describe('Custom Workflows page', () => {
     await screen.findByText('doc-1.pdf')
     fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
 
-    const unlockButton = await screen.findByRole('button', { name: /Unlock this PDF/i })
-    fireEvent.click(unlockButton)
+    expect(await screen.findByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Unlock & continue/i })).toBeInTheDocument()
+
+    const fallbackButton = screen.getByRole('button', { name: /Open Unlock PDF/i })
+    fireEvent.click(fallbackButton)
 
     await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', lockedFile))
     expect(mocks.push).toHaveBeenCalledWith('/unlock?returnTo=%2Fworkflows')

@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation'
 import { useCallback, useMemo, useState } from 'react'
 
 import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
+import { useAppStore } from '@/lib/store'
 import { stashFile } from '@/lib/handoff'
 import { MAX_BATCH_FILES, MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 import {
@@ -170,6 +171,7 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
       setRecoveryErrors((prev) => (prev[code] === null ? prev : { ...prev, [code]: null }))
       try {
         await stashFile(target.targetRoute, targetFile)
+        useAppStore.getState().clearDirtyWorkspace(route)
         router.push(target.buildHref(route))
       } catch {
         setRecoveryErrors((prev) => ({
@@ -207,6 +209,7 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
       setOcrError(null)
       try {
         await stashFile('/ocr', targetFile)
+        useAppStore.getState().clearDirtyWorkspace(route)
         router.push(buildOcrHandoffHref(route))
       } catch {
         setOcrError('Could not send this file to OCR PDF — open OCR PDF and upload it manually.')
@@ -234,7 +237,10 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
           target,
           blob,
           fileName,
-          (href) => router.push(href),
+          (href) => {
+            useAppStore.getState().clearDirtyWorkspace(route)
+            router.push(href)
+          },
           fallbackName,
         )
         if (!handed) {
@@ -249,7 +255,7 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
         setChainBusy(null)
       }
     },
-    [router],
+    [route, router],
   )
 
   const chainResultFiles = useCallback(
@@ -264,7 +270,10 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
       setChainBusy(busyKey ?? `all:${target}`)
       setChainError(null)
       try {
-        const handed = await handoffResultFiles(target, files, (href) => router.push(href))
+        const handed = await handoffResultFiles(target, files, (href) => {
+          useAppStore.getState().clearDirtyWorkspace(route)
+          router.push(href)
+        })
         if (!handed) {
           setChainError(
             tooLargeMessage ??
@@ -279,7 +288,7 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
         setChainBusy(null)
       }
     },
-    [router],
+    [route, router],
   )
 
   const unlockBusy = recoveryBusy.ENCRYPTED_PDF

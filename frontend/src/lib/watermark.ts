@@ -37,7 +37,7 @@ export const WATERMARK_REF_WIDTH = 612
 
 export const MAX_WATERMARK_IMAGE_BYTES = 5 * 1024 * 1024
 
-export const ACCEPTED_IMAGE_TYPES: readonly string[] = [
+const ACCEPTED_IMAGE_TYPES: readonly string[] = [
   'image/png',
   'image/jpeg',
   'image/webp',
@@ -46,7 +46,7 @@ export const ACCEPTED_IMAGE_TYPES: readonly string[] = [
   'image/avif',
 ]
 
-export const ACCEPTED_IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|heic|heif|avif)$/i
+const ACCEPTED_IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|heic|heif|avif)$/i
 
 export const POSITION_OPTIONS: { value: WatermarkPosition; label: string }[] = [
   { value: 'top-left', label: 'Top Left' },

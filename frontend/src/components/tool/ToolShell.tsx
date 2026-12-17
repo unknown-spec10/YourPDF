@@ -275,7 +275,7 @@ const ToolShellGuardContext = createContext<ToolShellGuardContextValue | null>(n
  * Access `ToolShell`'s shared dirty-state guard (`requestReset` and `guardAction`) from
  * custom `hideFileBar` or `editorMode` workspaces rendered inside `ToolShell`.
  */
-export function useToolShellGuard(): ToolShellGuardContextValue | null {
+function useToolShellGuard(): ToolShellGuardContextValue | null {
   return useContext(ToolShellGuardContext)
 }
 

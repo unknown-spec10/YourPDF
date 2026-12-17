@@ -96,7 +96,7 @@ export interface OcrOptionState {
   preprocess: boolean
 }
 
-export type OcrOptionAutoSwitchReason =
+type OcrOptionAutoSwitchReason =
   | 'preprocess_disabled_for_mode'
   | 'mode_reset_for_preprocess'
   | null

@@ -52,7 +52,7 @@ export interface RecoveryHandoffController {
   handoff: (code: RecoveryCode, targetFile: File, busyKey?: string) => Promise<void>
 }
 
-export interface ChainResultFileOptions {
+interface ChainResultFileOptions {
   target: string
   blob: Blob | null | undefined
   fileName: string | null | undefined

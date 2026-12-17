@@ -1,7 +1,7 @@
 import type { ComponentProps } from 'react'
 import Link from 'next/link'
 
-export type AppLinkProps = ComponentProps<typeof Link>
+type AppLinkProps = ComponentProps<typeof Link>
 
 /**
  * Shared internal link wrapper that disables eager Next.js viewport and hover
@@ -13,8 +13,6 @@ export type AppLinkProps = ComponentProps<typeof Link>
  * perceived-speed gain on a same-origin static deployment. Blanket-off is the
  * policy; do not "optimize" individual links back on without measuring.
  */
-export function AppLink({ prefetch = false, ...props }: AppLinkProps) {
+export default function AppLink({ prefetch = false, ...props }: AppLinkProps) {
   return <Link prefetch={prefetch} {...props} />
 }
-
-export default AppLink

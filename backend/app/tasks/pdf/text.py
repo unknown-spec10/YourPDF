@@ -11,7 +11,6 @@ with JSON.
 import io
 import logging
 import os
-import shutil
 import subprocess
 import uuid
 
@@ -29,11 +28,11 @@ from app.tasks.common import (
     resolve_path,
     write_bytes,
 )
-from app.tasks.libreoffice import convert_office_to_pdf
+from app.tasks.libreoffice import convert_office_to_pdf, run_office_to_pdf_task
 from app.tasks.pdf import ocr as ocr_tasks
 from app.tasks.pdf.encrypted import require_pypdf_unlocked
-from app.tasks.pdf.ocr_languages import validate_ocr_language
-from app.tasks.pdf.textlayer import page_is_scanned as _page_is_scanned, page_text_flags
+from app.tasks.pdf.ocr_languages import validate_doc_ocr_preprocess, validate_ocr_language
+from app.tasks.pdf.textlayer import page_is_scanned as _page_is_scanned
 from app.workers.runner import run_json_worker
 
 logger = logging.getLogger(__name__)
@@ -63,14 +62,6 @@ def extract_text_task(
         for i, page in enumerate(reader.pages):
             try:
                 text = page.extract_text(extraction_mode="layout")
-            except TypeError:
-                try:
-                    text = page.extract_text(layout_mode=True)
-                except Exception:
-                    logger.warning(
-                        f"Layout extraction failed for page {i + 1}; falling back to plain mode."
-                    )
-                    text = page.extract_text()
             except Exception:
                 logger.warning(
                     f"Layout extraction failed for page {i + 1}; falling back to plain mode."
@@ -138,15 +129,6 @@ class PdfToDocxResult(ArtifactResultBase):
         self.cleanup_skipped = cleanup_skipped
 
 
-def _page_text_flags(page) -> tuple[bool, bool]:
-    """Return ``(displayed, hidden)`` for one PyMuPDF page.
-
-    Thin wrapper over :mod:`app.tasks.pdf.textlayer` so existing callers keep working while the
-    engine-side copy no longer imports this module.
-    """
-    return page_text_flags(page)
-
-
 def page_is_scanned(page) -> bool:
     """True when this page has neither displayed nor hidden text.
 
@@ -179,7 +161,7 @@ def _pdf_text_layout(file_path: str, *, validate_images: bool = False) -> str:
         return str(session.payload.get("layout") or "digital")
 
 
-def _validate_pdf_embedded_images(file_path: str) -> None:
+def validate_pdf_embedded_images(file_path: str) -> None:
     """Validate all embedded image XObjects in ``file_path`` inside the worker process."""
     with run_worker_session(
         _PDF_DOCX_WORKER,
@@ -226,6 +208,7 @@ def pdf_to_docx_task(
     resolved_ocr_mode = (ocr_mode or "").strip().lower() or "auto"
     if resolved_ocr_mode not in _PDF_TO_DOCX_OCR_MODES:
         raise InvalidRequest("Invalid OCR mode. Choose auto, always, or off.")
+    validate_doc_ocr_preprocess(preprocess, resolved_ocr_mode)
     if resolved_ocr_mode != "off":
         # Closed-registry gate at the task boundary too (the router validates first, and
         # _run_ocrmypdf re-validates before building argv): a direct task caller can never
@@ -264,7 +247,7 @@ def pdf_to_docx_task(
 
         if resolved_ocr_mode == "always":
             layout = None
-            _validate_pdf_embedded_images(file_path)
+            validate_pdf_embedded_images(file_path)
         else:
             layout = _pdf_text_layout(file_path, validate_images=True)
         ocr_applied = False
@@ -330,7 +313,7 @@ def pdf_to_docx_task(
             except subprocess.TimeoutExpired as e:
                 logger.error("OCR timed out after %s seconds", SUBPROCESS_TIMEOUT)
                 raise InvalidRequest(
-                    status_code=500,
+                    status_code=504,
                     detail=(
                         "OCR timed out while converting this scanned PDF. Try again, or "
                         "run it through the OCR tool first."
@@ -423,37 +406,11 @@ def docx_to_pdf_task(file_path: str, original_filename: str | None = None) -> Fi
     requirements) and produced a different render than production. A missing LibreOffice is
     an actionable 500, not a silent switch to another engine.
     """
-    logger.info(f"Starting DOCX to PDF task for {file_path}")
-
-    file_path = resolve_path(file_path)
-
-    if not os.path.exists(file_path):
-        raise FileNotFoundError(f"Input file not found: {file_path}")
-
-    output_dir = os.path.dirname(file_path)
-    output_filename = f"converted_{uuid.uuid4()}.pdf"
-    output_path = os.path.join(output_dir, output_filename)
-    keep_output = False
-
-    try:
-        generated_pdf = convert_office_to_pdf(
-            file_path,
-            output_dir,
-            document_label="Word document",
-            missing_message=(
-                "Could not convert DOCX to PDF. LibreOffice headless is not installed."
-            ),
-        )
-        if generated_pdf != output_path:
-            shutil.move(generated_pdf, output_path)
-
-        download_name = output_name("converted", original_filename, extension=".pdf")
-        keep_output = True
-        return FileArtifact(path=output_path, download_name=download_name)
-    except Exception as e:
-        logger.error(f"DOCX to PDF conversion failed: {e}")
-        raise e
-    finally:
-        cleanup_paths(file_path)
-        if not keep_output:
-            cleanup_paths(output_path)
+    return run_office_to_pdf_task(
+        file_path,
+        original_filename=original_filename,
+        format_label="DOCX",
+        document_label="Word document",
+        missing_message=("Could not convert DOCX to PDF. LibreOffice headless is not installed."),
+        converter=convert_office_to_pdf,
+    )

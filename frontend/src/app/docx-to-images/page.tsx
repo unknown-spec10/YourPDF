@@ -17,7 +17,7 @@ export default function DocxToImagesPage() {
       subtitle="Convert your Word document (.docx) pages into clean PNG, JPG, or WebP files."
       dropzoneText="Drop your Word document (.docx) here"
       dropzoneHint="Each page renders to PNG, JPG, or WebP with an in-browser thumbnail gallery and ZIP download."
-      busyMessage="Rasterizing Word pages..."
+      busyMessage="Converting Word pages to images..."
       zipDoneBody="Preview and download individual page images above, or download the full ZIP archive."
       previewTitle="02 — Source preview"
       fileTypeLabel="Word document"

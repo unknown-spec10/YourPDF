@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import logging
 import os
 import re
@@ -15,6 +14,7 @@ from app.errors import DomainError, InvalidRequest
 from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_pymupdf
 from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
+from app.tasks.pdf.pymupdf_io import save_document, scrub_document
 from app.tasks.pdf.redact import pii
 from app.tasks.pdf.textlayer import page_is_scanned
 
@@ -289,36 +289,13 @@ def apply_redactions(
                     logger.warning("Could not delete a form widget on page %s", page_index + 1)
 
         if strip_metadata:
-            doc.scrub(
-                metadata=True,
-                xml_metadata=True,
-                javascript=True,
-                embedded_files=True,
-                thumbnails=True,
-                hidden_text=False,
-                remove_links=False,
-                reset_fields=False,
-                redactions=False,
-            )
+            scrub_document(doc)
 
-        if output_path is not None:
-            doc.save(
-                output_path,
-                garbage=4,
-                deflate=True,
-                deflate_images=True,
-                clean=True,
-            )
-            return {"signatures_invalidated": signatures_invalidated}
-
-        output = io.BytesIO()
-        doc.save(
-            output,
-            garbage=4,
-            deflate=True,
+        return save_document(
+            doc,
+            output_path=output_path,
+            signatures_invalidated=signatures_invalidated,
             deflate_images=True,
-            clean=True,
         )
-        return output.getvalue()
     finally:
         doc.close()

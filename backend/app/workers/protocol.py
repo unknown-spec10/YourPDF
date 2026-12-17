@@ -23,6 +23,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from app.errors import DomainError
+from app.limits import RenderBudgetExceeded
 from app.tasks.pdf.encrypted import EncryptedPdf
 
 # Optional soft cap on *virtual address space*. OFF by default.
@@ -115,6 +116,17 @@ def _run_one(handler: Handler, request_path: Path, result_path: Path) -> int:
         payload = handler(request, output_dir)
     except EncryptedPdf as exc:
         write_result(result_path, _error("encrypted", describe_error(exc)))
+        return 0
+    except RenderBudgetExceeded as exc:
+        write_result(
+            result_path,
+            _error(
+                "render_budget",
+                exc.detail or describe_error(exc),
+                status=exc.http_status,
+                code=exc.code,
+            ),
+        )
         return 0
     except DomainError as exc:
         write_result(

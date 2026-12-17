@@ -31,6 +31,7 @@ from app.tasks.common import (
     run_tool,
 )
 from app.tasks.pdf.compress import _resolve_ghostscript_binary
+from app.tasks.pdf.repair.verify import verify_repaired_pdf
 from app.workers.runner import run_json_worker
 
 logger = logging.getLogger(__name__)
@@ -63,28 +64,6 @@ def _input_page_count(path: str) -> int | None:
         return None
 
 
-def _count_repaired_pages(output_path: str) -> int:
-    """Verify a Ghostscript-rebuilt PDF the same way the worker verifies stage 1."""
-    from pypdf import PdfReader
-
-    if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
-        raise ValueError("Repaired output is missing or empty.")
-    reader = PdfReader(output_path)
-    if reader.is_encrypted:
-        raise InvalidRequest(
-            "This PDF is password-protected. Remove the password with the Unlock tool, "
-            "then repair it.",
-            status_code=422,
-            code="ENCRYPTED_PDF",
-        )
-    page_count = len(reader.pages)
-    if page_count < 1:
-        raise ValueError("Repaired PDF has no readable pages.")
-    validate_source_pages(page_count)
-    _ = reader.pages[0].mediabox
-    return page_count
-
-
 def _repair_stage2_ghostscript(src_path: str, output_path: str) -> int:
     """Stage 2: deep page reconstruction via Ghostscript pdfwrite (subprocess)."""
     try:
@@ -98,9 +77,15 @@ def _repair_stage2_ghostscript(src_path: str, output_path: str) -> int:
         "-dBATCH",
         "-dSAFER",
         "-sDEVICE=pdfwrite",
-        f"-sOutputFile={output_path}",
-        src_path,
     ]
+    if settings.max_source_pages > 0:
+        cmd.append(f"-dLastPage={settings.max_source_pages + 1}")
+    cmd.extend(
+        [
+            f"-sOutputFile={output_path}",
+            src_path,
+        ]
+    )
     try:
         completed = run_tool(cmd, timeout=SUBPROCESS_TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
@@ -122,7 +107,7 @@ def _repair_stage2_ghostscript(src_path: str, output_path: str) -> int:
     ):
         raise ValueError("Ghostscript could not recover any pages from the input PDF.")
 
-    return _count_repaired_pages(output_path)
+    return verify_repaired_pdf(output_path)
 
 
 def _run_repair_worker(request: dict):
@@ -154,6 +139,8 @@ def repair_pdf_task(
         signatures_invalidated = has_digital_signature(src_path)
         download_name = output_filename("repaired", original_filename, extension=".pdf")
         input_pages = _input_page_count(src_path)
+        if input_pages is not None:
+            validate_source_pages(input_pages)
 
         if mode_norm == "auto":
             try:
@@ -187,7 +174,7 @@ def repair_pdf_task(
                         signatures_invalidated=signatures_invalidated,
                     )
             except DomainError as e:
-                if getattr(e, "code", None) == "ENCRYPTED_PDF":
+                if getattr(e, "code", None) in {"ENCRYPTED_PDF", "SOURCE_BUDGET_EXCEEDED"}:
                     raise
                 logger.info(
                     "Stage 1 pikepdf repair failed for %s; falling back to Ghostscript",
@@ -200,7 +187,12 @@ def repair_pdf_task(
                 )
         else:
             with _run_repair_worker(
-                {"version": 1, "op": "check_encrypted", "input_path": src_path}
+                {
+                    "version": 1,
+                    "op": "check_encrypted",
+                    "input_path": src_path,
+                    "max_pages": settings.max_source_pages,
+                }
             ):
                 pass
 

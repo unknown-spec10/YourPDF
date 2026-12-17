@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import AppLink from '@/components/AppLink'
 import { useRouter } from 'next/navigation'
 import {
@@ -15,20 +15,21 @@ import {
   EyeOff,
   X,
 } from 'lucide-react'
+import { useToolSearchNavigation } from '@/hooks/useToolSearchNavigation'
 import { PRIVACY_COPY } from '@/lib/privacyCopy'
 import {
   HOMEPAGE_QUICK_TOOLS,
   HOMEPAGE_SUITES,
-  SUITE_LABELS,
   TOOL_COUNT,
+  getToolSearchBadgeLabel,
   searchTools,
+  type Tool,
 } from '@/lib/tools'
 
 export default function Home() {
   const router = useRouter()
   const [query, setQuery] = useState('')
   const [isSearchOpen, setIsSearchOpen] = useState(false)
-  const [activeIndex, setActiveIndex] = useState(0)
   const searchContainerRef = useRef<HTMLDivElement>(null)
 
   const trimmedQuery = query.trim()
@@ -62,11 +63,16 @@ export default function Home() {
     router.push(`/tools?q=${encodeURIComponent(trimmedQuery)}`)
   }
 
-  // Results render as a plain link list (not a listbox/combobox): links are Tab-reachable,
-  // and the sr-only live status announces the match count. Arrow keys only move the visual
-  // highlight, which follows the same order Tab would.
-  const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Escape') {
+  const handleSelectSearchTool = useCallback(
+    (tool: Tool) => {
+      setIsSearchOpen(false)
+      router.push(tool.href)
+    },
+    [router],
+  )
+
+  const handleSearchEscape = useCallback(
+    (event: React.KeyboardEvent<HTMLInputElement>) => {
       if (isSearchOpen) {
         event.preventDefault()
         setIsSearchOpen(false)
@@ -74,24 +80,24 @@ export default function Home() {
         event.preventDefault()
         setQuery('')
       }
-      return
-    }
-    if (!showResults || searchResults.length === 0) return
-    if (event.key === 'Enter') {
-      const target = searchResults[activeIndex] ?? searchResults[0]
-      if (target) {
-        event.preventDefault()
-        setIsSearchOpen(false)
-        router.push(target.href)
-      }
-    } else if (event.key === 'ArrowDown') {
-      event.preventDefault()
-      setActiveIndex((prev) => (prev + 1) % searchResults.length)
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault()
-      setActiveIndex((prev) => (prev - 1 + searchResults.length) % searchResults.length)
-    }
-  }
+    },
+    [isSearchOpen, query.length],
+  )
+
+  // Results render as a plain link list (not a listbox/combobox): links are Tab-reachable,
+  // and the sr-only live status announces the match count. Arrow keys only move the visual
+  // highlight, which follows the same order Tab would.
+  const {
+    activeIndex,
+    setActiveIndex,
+    resetActiveIndex,
+    handleKeyDown: handleSearchKeyDown,
+  } = useToolSearchNavigation({
+    results: searchResults,
+    isOpen: showResults,
+    onSelect: handleSelectSearchTool,
+    onEscape: handleSearchEscape,
+  })
 
   return (
     <div className="mx-auto w-full max-w-6xl px-5 pt-6 pb-14 sm:px-6 md:pt-8 md:pb-20">
@@ -124,7 +130,7 @@ export default function Home() {
                 value={query}
                 onChange={(event) => {
                   setQuery(event.target.value)
-                  setActiveIndex(0)
+                  resetActiveIndex()
                   setIsSearchOpen(true)
                 }}
                 onFocus={() => {
@@ -141,7 +147,7 @@ export default function Home() {
                   type="button"
                   onClick={() => {
                     setQuery('')
-                    setActiveIndex(0)
+                    resetActiveIndex()
                     setIsSearchOpen(false)
                   }}
                   aria-label="Clear search"
@@ -214,7 +220,7 @@ export default function Home() {
                             </span>
                           </span>
                           <span className="shrink-0 rounded-full border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-muted">
-                            {SUITE_LABELS[tool.suite]}
+                            {getToolSearchBadgeLabel(tool)}
                           </span>
                         </AppLink>
                       </li>

@@ -7,7 +7,8 @@ import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { useImagePreview } from '@/hooks/useImagePreview'
 import { formatBytes } from '@/lib/format'
 
-export type ImageRotation = 0 | 90 | 180 | 270
+type ImageRotation = number
+export type CornerFill = 'transparent' | 'white' | 'black'
 
 interface ImageSourcePreviewProps {
   file: Blob | null | undefined
@@ -17,6 +18,9 @@ interface ImageSourcePreviewProps {
   imgClassName?: string
   overlay?: ReactNode
   rotation?: ImageRotation
+  flipHorizontal?: boolean
+  flipVertical?: boolean
+  cornerFill?: CornerFill
   onDimensionsLoad?: (dims: { width: number; height: number }) => void
 }
 
@@ -67,6 +71,9 @@ export default function ImageSourcePreview({
   imgClassName,
   overlay,
   rotation,
+  flipHorizontal = false,
+  flipVertical = false,
+  cornerFill,
   onDimensionsLoad,
 }: ImageSourcePreviewProps) {
   const {
@@ -91,6 +98,9 @@ export default function ImageSourcePreview({
       ? { width: naturalState.width, height: naturalState.height }
       : null
 
+  const hasTransform = rotation !== undefined || flipHorizontal || flipVertical
+  const angleDeg = rotation ?? 0
+
   const updateContainerBox = useCallback(() => {
     const node = containerRef.current
     if (!node) return
@@ -101,7 +111,7 @@ export default function ImageSourcePreview({
   }, [])
 
   useEffect(() => {
-    if (rotation === undefined) return
+    if (!hasTransform) return
     const node = containerRef.current
     if (!node) return
     updateContainerBox()
@@ -115,10 +125,13 @@ export default function ImageSourcePreview({
       observer?.disconnect()
       window.removeEventListener('resize', updateContainerBox)
     }
-  }, [rotation, updateContainerBox])
+  }, [hasTransform, updateContainerBox])
 
-  const isRotated = rotation !== undefined
-  const isQuarterTurn = rotation === 90 || rotation === 270
+  const mod180 = ((angleDeg % 180) + 180) % 180
+  const isCustomAngle = mod180 !== 0 && mod180 !== 90
+  const rad = (angleDeg * Math.PI) / 180
+  const cosA = mod180 === 0 ? 1 : mod180 === 90 ? 0 : Math.abs(Math.cos(rad))
+  const sinA = mod180 === 0 ? 0 : mod180 === 90 ? 1 : Math.abs(Math.sin(rad))
 
   let rotatedMetrics: {
     boxWidth: number
@@ -128,7 +141,7 @@ export default function ImageSourcePreview({
   } | null = null
 
   if (
-    isRotated &&
+    hasTransform &&
     naturalDims &&
     containerBox &&
     containerBox.width > 0 &&
@@ -136,14 +149,14 @@ export default function ImageSourcePreview({
   ) {
     const { width: natW, height: natH } = naturalDims
     const { width: availW, height: availH } = containerBox
-    const scale = isQuarterTurn
-      ? Math.min(availH / natW, availW / natH, 1)
-      : Math.min(availW / natW, availH / natH, 1)
+    const rotNatW = natW * cosA + natH * sinA
+    const rotNatH = natW * sinA + natH * cosA
+    const scale = Math.min(availW / rotNatW, availH / rotNatH, 1)
     const imgWidth = Math.max(1, Math.round(natW * scale))
     const imgHeight = Math.max(1, Math.round(natH * scale))
     rotatedMetrics = {
-      boxWidth: isQuarterTurn ? imgHeight : imgWidth,
-      boxHeight: isQuarterTurn ? imgWidth : imgHeight,
+      boxWidth: Math.max(1, Math.round(rotNatW * scale)),
+      boxHeight: Math.max(1, Math.round(rotNatH * scale)),
       imgWidth,
       imgHeight,
     }
@@ -156,10 +169,19 @@ export default function ImageSourcePreview({
     .filter(Boolean)
     .join(' ')
 
-  const computedImgStyle: CSSProperties | undefined = isRotated
+  const scaleX = flipHorizontal ? -1 : 1
+  const scaleY = flipVertical ? -1 : 1
+  // CSS applies transforms right-to-left on element coordinates, so `rotate(...) scale(...)`
+  // flips first and rotates second, matching Pillow's flip-then-rotate pipeline.
+  const transformValue =
+    flipHorizontal || flipVertical
+      ? `rotate(${angleDeg}deg) scale(${scaleX}, ${scaleY})`
+      : `rotate(${angleDeg}deg)`
+
+  const computedImgStyle: CSSProperties | undefined = hasTransform
     ? {
         ...imgStyle,
-        transform: `rotate(${rotation}deg)`,
+        transform: transformValue,
         ...(rotatedMetrics
           ? {
               width: `${rotatedMetrics.imgWidth}px`,
@@ -170,6 +192,23 @@ export default function ImageSourcePreview({
           : null),
       }
     : imgStyle
+
+  const cornerFillStyle: CSSProperties | undefined =
+    isCustomAngle && cornerFill
+      ? cornerFill === 'white'
+        ? { backgroundColor: '#ffffff' }
+        : cornerFill === 'black'
+          ? { backgroundColor: '#000000' }
+          : {
+              backgroundImage:
+                'linear-gradient(45deg, rgba(128,128,128,0.18) 25%, transparent 25%), ' +
+                'linear-gradient(-45deg, rgba(128,128,128,0.18) 25%, transparent 25%), ' +
+                'linear-gradient(45deg, transparent 75%, rgba(128,128,128,0.18) 75%), ' +
+                'linear-gradient(-45deg, transparent 75%, rgba(128,128,128,0.18) 75%)',
+              backgroundSize: '16px 16px',
+              backgroundPosition: '0 0, 0 8px, 8px -8px, -8px 0px',
+            }
+      : undefined
 
   const imageElement =
     status === 'ready' && imgSrc ? (
@@ -206,8 +245,11 @@ export default function ImageSourcePreview({
             style={{
               width: `${rotatedMetrics.boxWidth}px`,
               height: `${rotatedMetrics.boxHeight}px`,
+              ...cornerFillStyle,
             }}
-            className="relative flex shrink-0 items-center justify-center overflow-hidden"
+            className={`relative flex shrink-0 items-center justify-center overflow-hidden ${
+              cornerFillStyle ? 'rounded-md' : ''
+            }`}
           >
             {imageElement}
           </div>
@@ -227,8 +269,11 @@ export default function ImageSourcePreview({
         style={{
           width: `${rotatedMetrics.boxWidth}px`,
           height: `${rotatedMetrics.boxHeight}px`,
+          ...cornerFillStyle,
         }}
-        className="relative flex shrink-0 items-center justify-center overflow-hidden"
+        className={`relative flex shrink-0 items-center justify-center overflow-hidden ${
+          cornerFillStyle ? 'rounded-md' : ''
+        }`}
       >
         {imageElement}
       </div>

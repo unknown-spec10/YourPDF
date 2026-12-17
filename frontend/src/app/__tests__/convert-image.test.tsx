@@ -161,6 +161,8 @@ describe('ConvertImagePage validation, preview fallback, and completion copy', (
     await waitFor(() => expect(screen.getByText('Conversion complete')).toBeInTheDocument())
 
     expect(screen.getByText(/This file is larger than the original/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Try PNG/i)).toBeNull()
+    expect(screen.getByText(/Try JPG, WEBP, or AVIF/i)).toBeInTheDocument()
     expect(
       screen.getByText(/Browsers cannot preview TIFF; download it to inspect the result\./i),
     ).toBeInTheDocument()

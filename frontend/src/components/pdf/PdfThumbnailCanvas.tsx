@@ -4,7 +4,7 @@ import { memo, useRef } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { usePdfPageCanvas, useViewportVisibility } from './usePdfPageCanvas'
 
-export interface PdfThumbnailCanvasProps {
+interface PdfThumbnailCanvasProps {
   /** Shared PDF.js document handle parsed once by `usePdfDocumentCache`. */
   doc: PDFDocumentProxy | null
   /** 1-based page number. */
@@ -36,7 +36,11 @@ function PdfThumbnailCanvas({
 }: PdfThumbnailCanvasProps) {
   const frameRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const visible = useViewportVisibility(frameRef, { eager, rootMargin: '400px 0px 400px 0px' })
+  const visible = useViewportVisibility(frameRef, {
+    eager,
+    rootMargin: '400px 0px 400px 0px',
+    once: false,
+  })
   const { renderError, rendered } = usePdfPageCanvas({
     frameRef,
     canvasRef,

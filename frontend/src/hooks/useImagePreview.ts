@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { API_URL, apiKeyHeaders, withBusyRetry } from '@/lib/api'
 
-export interface ImageDimensions {
+interface ImageDimensions {
   width: number
   height: number
 }
@@ -78,7 +78,7 @@ function filenameForBlob(blob: Blob): string {
   return MIME_TO_FALLBACK_FILENAME[mime] ?? 'preview.heic'
 }
 
-export function formatLabelForBlob(blob: Blob | null | undefined): string {
+function formatLabelForBlob(blob: Blob | null | undefined): string {
   if (!blob) return 'IMAGE'
   if ('name' in blob && typeof (blob as File).name === 'string') {
     const ext = (blob as File).name.split('.').pop()?.trim().toUpperCase()

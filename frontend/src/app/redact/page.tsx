@@ -1070,6 +1070,7 @@ export default function RedactPage() {
         submitLabel="Apply Redaction"
         submitDisabled={!boxes.present.length || job.isSubmitting}
         submitHint={`${boxes.present.length}/500 boxes · irreversible`}
+        mobileLayout="canvas-first"
         mobileSettingsLabel="Redaction tools"
         mobileSettingsOpen={mobileSettingsOpen}
         onMobileSettingsOpenChange={setMobileSettingsOpen}

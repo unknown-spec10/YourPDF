@@ -142,6 +142,12 @@ export interface ToolShellProps {
   settings?: ReactNode
   preview?: { title: string; aside?: ReactNode; children: ReactNode }
   /**
+   * Compact viewport (`< lg`) layout mode:
+   * - `'form-first'` (default): renders `settings` inline above `preview` with a sticky bottom submit bar.
+   * - `'canvas-first'`: keeps `preview` prominent with `mobileQuickBar` and moves `settings` into `MobileSettingsSheet`.
+   */
+  mobileLayout?: 'form-first' | 'canvas-first'
+  /**
    * Optional compact control strip rendered above the preview on viewports below `lg`
    * (for example, Sign PDF's horizontal field tool pills).
    */
@@ -318,6 +324,7 @@ export default function ToolShell({
   contextBanner,
   settings,
   preview,
+  mobileLayout = 'form-first',
   mobileQuickBar,
   mobileSettingsLabel = 'Settings',
   mobileSettingsOpen: controlledMobileSettingsOpen,
@@ -409,11 +416,32 @@ export default function ToolShell({
   const overBudget = exceedsUploadBudget(selected)
   const isWorkspace = isActive && !batchMode && !isDone && !isError && !isSubmitting
   const useMobilePreviewFirst =
-    mediaResolved && isCompactViewport && Boolean(preview) && !workspace
+    mediaResolved &&
+    isCompactViewport &&
+    mobileLayout === 'canvas-first' &&
+    Boolean(preview) &&
+    !workspace
+  const useMobileFormFirst =
+    mediaResolved && isCompactViewport && mobileLayout === 'form-first' && !workspace
   const closeMobileSettings = useCallback(
     () => setMobileSettingsOpen(false),
     [setMobileSettingsOpen],
   )
+  const handleMobileSheetSubmit = useCallback(() => {
+    if (!onSubmit || isSubmitting || submitDisabled || overBudget) return
+    if (!isMobileSettingsControlled) {
+      setUncontrolledMobileSettingsOpen(false)
+    }
+    onMobileSettingsOpenChange?.(false)
+    onSubmit()
+  }, [
+    onSubmit,
+    isSubmitting,
+    submitDisabled,
+    overBudget,
+    isMobileSettingsControlled,
+    onMobileSettingsOpenChange,
+  ])
 
   useEffect(() => {
     const sheetBlocked = !isWorkspace || (mediaResolved && !useMobilePreviewFirst)
@@ -1291,7 +1319,9 @@ export default function ToolShell({
             role="region"
             aria-label={`${title} workspace`}
             className={`${editorMode ? '' : 'animate-panel-enter '}flex flex-col gap-3 sm:gap-5 min-w-0 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-              useMobilePreviewFirst ? 'pb-24 lg:pb-0' : ''
+              useMobilePreviewFirst || (useMobileFormFirst && Boolean(submitLabel))
+                ? 'pb-28 lg:pb-0'
+                : ''
             }`}
           >
             {contextBanner}
@@ -1431,27 +1461,45 @@ export default function ToolShell({
                 {!useMobilePreviewFirst && (
                   <div
                     className={`${
-                      preview && mediaResolved ? 'hidden lg:flex' : 'flex'
-                    } flex-col gap-4 min-w-0 order-2 lg:order-1 pb-16 [scroll-padding-block-end:4.5rem] lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1 lg:pb-14 lg:[scrollbar-gutter:stable]`}
+                      mobileLayout === 'canvas-first' && preview && mediaResolved
+                        ? 'hidden lg:flex'
+                        : 'flex'
+                    } flex-col gap-4 min-w-0 ${
+                      mobileLayout === 'form-first'
+                        ? 'order-1 lg:pb-14 lg:[scroll-padding-block-end:4.5rem]'
+                        : 'order-2 lg:order-1 pb-16 [scroll-padding-block-end:4.5rem] lg:pb-14'
+                    } lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1 lg:[scrollbar-gutter:stable]`}
                   >
-                    {settings}
-                    <div className="sticky bottom-3 [@media(max-height:800px)]:static lg:bottom-0 lg:-mx-1 lg:px-1 lg:pb-1 lg:bg-background/90 lg:backdrop-blur-sm">
-                      <button
-                        onClick={onSubmit}
-                        disabled={isSubmitting || submitDisabled || overBudget}
-                        className="w-full h-11 flex items-center justify-center rounded-xl bg-accent text-accent-foreground text-sm font-semibold hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
-                      >
-                        {submitLabel}
-                      </button>
-                      {submitHint && (
-                        <p className="mt-1.5 text-center text-[11px] text-muted">{submitHint}</p>
-                      )}
-                    </div>
+                    {settings && mobileLayout === 'form-first' ? (
+                      <div className="flex flex-col gap-4 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 sm:p-4 shadow-sm lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none">
+                        {settings}
+                      </div>
+                    ) : (
+                      settings
+                    )}
+                    {!useMobileFormFirst && (
+                      <div className="sticky bottom-3 [@media(max-height:800px)]:static lg:bottom-0 lg:-mx-1 lg:px-1 lg:pb-1 lg:bg-background/90 lg:backdrop-blur-sm">
+                        <button
+                          onClick={onSubmit}
+                          disabled={isSubmitting || submitDisabled || overBudget}
+                          className="w-full h-11 flex items-center justify-center rounded-xl bg-accent text-accent-foreground text-sm font-semibold hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                        >
+                          {submitLabel}
+                        </button>
+                        {submitHint && (
+                          <p className="mt-1.5 text-center text-[11px] text-muted">{submitHint}</p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {preview && (
-                  <div className="min-w-0 order-1 lg:order-2 rounded-xl border border-card-border bg-surface shadow-sm overflow-hidden">
+                  <div
+                    className={`min-w-0 ${
+                      mobileLayout === 'form-first' ? 'order-2' : 'order-1 lg:order-2'
+                    } rounded-xl border border-card-border bg-surface shadow-sm overflow-hidden`}
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 min-w-0 px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-border">
                       <span className="text-[13px] font-semibold sm:truncate">{preview.title}</span>
                       {preview.aside && (
@@ -1478,6 +1526,27 @@ export default function ToolShell({
                 )}
               </div>
             </>
+            )}
+          </div>
+        )}
+
+        {isWorkspace && useMobileFormFirst && submitLabel && (
+          <div
+            role="region"
+            aria-label="Mobile workspace actions"
+            data-testid="mobile-bottom-bar"
+            className="fixed inset-x-0 bottom-0 z-30 flex flex-col gap-1.5 border-t border-border bg-background/95 px-4 py-3 backdrop-blur-md lg:hidden"
+          >
+            <button
+              type="button"
+              onClick={onSubmit}
+              disabled={isSubmitting || submitDisabled || overBudget}
+              className="flex h-11 w-full cursor-pointer items-center justify-center rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {submitLabel}
+            </button>
+            {submitHint && (
+              <p className="text-center text-[11px] text-muted">{submitHint}</p>
             )}
           </div>
         )}
@@ -1521,9 +1590,26 @@ export default function ToolShell({
                 onClose={closeMobileSettings}
                 title={mobileSettingsLabel}
                 returnFocusRef={mobileSettingsTriggerRef}
+                footer={
+                  submitLabel ? (
+                    <div className="flex flex-col gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleMobileSheetSubmit}
+                        disabled={isSubmitting || submitDisabled || overBudget}
+                        className="flex h-11 w-full cursor-pointer items-center justify-center rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {submitLabel}
+                      </button>
+                      {submitHint && (
+                        <p className="text-center text-xs text-muted">{submitHint}</p>
+                      )}
+                    </div>
+                  ) : undefined
+                }
               >
                 {settings}
-                {submitHint && (
+                {!submitLabel && submitHint && (
                   <p className="text-center text-xs text-muted">{submitHint}</p>
                 )}
               </MobileSettingsSheet>

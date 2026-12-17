@@ -461,8 +461,8 @@ def _verify_office_zip_entries(
     therefore hide a >200 MB deflate stream behind a tiny declared size and matching prefix
     CRC-32. Reading from each local file header directly and decompressing with a bounded
     ``zlib.decompressobj`` enforces the real byte caps, deflate EOF, size, and CRC-32 in
-    O(chunk size) memory for non-XML entries, while buffering only verified OOXML ``.rels``
-    and ``word/*.xml``/``ppt/*.xml``/``xl/*.xml`` parts one at a time for immediate XML inspection.
+    O(chunk size) memory for non-XML entries, while buffering only verified OOXML ``.rels``,
+    ``.xml``, and ``.svg`` parts one at a time for immediate XML inspection.
     """
     max_part_bytes = MAX_OFFICE_PART_MB * 1024 * 1024
     effective_max_total_bytes = (
@@ -544,13 +544,12 @@ def _verify_office_zip_entries(
         )
 
         is_rels = False
-        is_doc_xml = False
         is_xml = False
         is_svg = False
         if not info.is_dir():
-            # Normalize dotted/duplicate segments so spellings like
-            # "./word/header1.xml" or "word//header1.xml" cannot dodge the
-            # word//ppt//xl/ prefix check after package readers resolve them.
+            # Normalize dotted/duplicate segments and case so path-spelling tricks
+            # cannot bypass extension checks; all .xml parts are validated regardless
+            # of directory prefix.
             norm_name = posixpath.normpath(info.filename.replace("\\", "/").lstrip("/").lower())
             while norm_name.startswith("../"):
                 norm_name = norm_name[3:]
@@ -558,7 +557,6 @@ def _verify_office_zip_entries(
                 raise InvalidRequest(_EXTERNAL_LINK_DETAIL)
             is_rels = norm_name.endswith(".rels")
             is_xml = norm_name.endswith(".xml")
-            is_doc_xml = is_xml and norm_name.startswith(("word/", "ppt/", "xl/"))
             is_svg = norm_name.endswith(".svg")
         part_buffer = bytearray() if (is_rels or is_xml or is_svg) else None
 
@@ -628,10 +626,8 @@ def _verify_office_zip_entries(
                 xml_parser = _make_ooxml_xml_parser()
             if is_rels:
                 _validate_ooxml_rels(part_buffer, detail, parser=xml_parser)
-            elif is_doc_xml:
-                _validate_ooxml_xml_part(part_buffer, detail, parser=xml_parser)
             elif is_xml:
-                _parse_ooxml_xml(part_buffer, detail, parser=xml_parser)
+                _validate_ooxml_xml_part(part_buffer, detail, parser=xml_parser)
             elif is_svg:
                 validate_svg_security(bytes(part_buffer))
             part_buffer = None
@@ -652,7 +648,7 @@ def validate_office_content(
     A plain-text file named ``.docx`` either crashes ``python-docx`` (merge) or is rendered as
     text by LibreOffice and returned as a plausible-looking PDF (single-file conversion).
     Requiring the package marker plus its main part gives one deterministic 400 for both.
-    Also inspects OOXML relationships and document XML parts to reject external resource links
+    Also inspects OOXML relationships and all XML parts to reject external resource links
     and dynamic fields before LibreOffice sees the file.
     """
     main_parts = {

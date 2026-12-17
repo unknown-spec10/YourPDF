@@ -26,6 +26,7 @@ from app.limits import (
     MAX_OFFICE_PART_MB,
     MAX_OFFICE_TOTAL_MB,
     UploadTooLarge,
+    validate_animated_image_budget,
     validate_file_size,
     validate_total_size,
 )
@@ -171,6 +172,9 @@ def validate_image_file(file: UploadFile) -> None:
 _JPEG_EOI_MARKER = b"\xff\xd9"
 _PNG_IEND_CHUNK = b"\x00\x00\x00\x00IEND\xaeB`\x82"
 _TRAILER_TAIL_BYTES = 64
+# HEIC/HEIF/AVIF tasks always select only frame 0 (primary image) and ignore Live Photo
+# auxiliary frames, so multi-frame containers in these formats do not multiply decode work.
+_SINGLE_FRAME_FORMATS = frozenset({"HEIF", "HEIC", "AVIF"})
 
 
 def _has_valid_image_trailer(stream, fmt: str) -> bool:
@@ -250,6 +254,10 @@ def validate_image_content(
                 raise InvalidRequest(
                     f"Image must be at most {max_pixels // 1_000_000} megapixels for this operation."
                 )
+            if (fmt or "").upper() not in _SINGLE_FRAME_FORMATS:
+                n_frames = int(getattr(image, "n_frames", 1) or 1)
+                if n_frames > 1:
+                    validate_animated_image_budget(width, height, n_frames)
         if fmt is not None and not _has_valid_image_trailer(file.file, fmt):
             raise InvalidRequest(IMAGE_CONTENT_DETAIL)
     except InvalidRequest:

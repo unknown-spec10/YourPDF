@@ -1,21 +1,20 @@
 'use client'
 
-import { useCallback, useId, useMemo, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { AlertTriangle, ArrowRight, Eye, SlidersHorizontal, Table2 } from 'lucide-react'
 import InlineOcrSettings from '@/components/ocr/InlineOcrSettings'
-import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
+import PageRangeInput from '@/components/tool/PageRangeInput'
 import PdfToOfficePage, {
   type PdfToOfficeDoneOverrideContext,
   type PdfToOfficeModeOption,
 } from '@/components/tool/PdfToOfficePage'
 import { useInlineOcrOptions } from '@/hooks/useInlineOcrOptions'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { usePdfPageRange } from '@/hooks/usePdfPageRange'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { buildSingleFileFormData } from '@/lib/api'
-import { formatPages } from '@/lib/format'
-import { MAX_SOURCE_PAGES } from '@/lib/limits'
-import { parsePageSpec } from '@/lib/pageRanges'
+
 
 type SheetMode = 'per_page' | 'single_sheet'
 
@@ -38,24 +37,12 @@ export default function PdfToXlsxPage() {
   const [pages, setPages] = useState('all')
 
   const fileUrl = useObjectUrl(file)
-  const { pageCount, loading: hookCountingPages } = usePdfPageCount(fileUrl, file)
-  const countingPages = Boolean(file) && (!fileUrl || hookCountingPages || pageCount === null)
-  const pagesHintId = useId()
-  const pagesErrorId = useId()
-
-  const effectivePages = pages.trim() || 'all'
-  const parsedPages = useMemo(
-    () => parsePageSpec(effectivePages, countingPages ? null : pageCount),
-    [effectivePages, countingPages, pageCount],
-  )
-  const overSourceBudget = parsedPages.valid && parsedPages.pages.length > MAX_SOURCE_PAGES
-  const pagesError = !parsedPages.valid
-    ? parsedPages.error
-    : overSourceBudget
-      ? effectivePages.toLowerCase() === 'all' && pageCount !== null
-        ? `This PDF has ${pageCount} pages. Pick a range of ${MAX_SOURCE_PAGES} or fewer.`
-        : `Selected ${parsedPages.pages.length} pages. Pick a range of ${MAX_SOURCE_PAGES} or fewer.`
-      : null
+  const { pageCount, countingPages, effectivePages, pagesError } = usePdfPageRange({
+    file,
+    fileUrl,
+    pages,
+    treatNullCountAsCounting: true,
+  })
 
   const { ocrBusy, ocrError, clearOcrError, handoffToOcr } = useToolHandoffs('/pdf-to-xlsx')
 
@@ -171,40 +158,13 @@ export default function PdfToXlsxPage() {
       settingsHeading="01 — Sheet & OCR"
       modeGroupLabel="Worksheet Organization"
       settingsBeforeMode={
-        <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
-          <span className="flex items-center justify-between gap-2">
-            <span>Page range</span>
-            <span className="font-mono text-[11px] tabular-nums text-muted">
-              {countingPages
-                ? 'counting…'
-                : pageCount !== null
-                  ? formatPages(pageCount)
-                  : `up to ${MAX_SOURCE_PAGES} per job`}
-            </span>
-          </span>
-          <input
-            type="text"
-            value={pages}
-            onChange={(event) => setPages(event.target.value)}
-            placeholder="all, or 1-3, 5"
-            aria-invalid={Boolean(pagesError) || undefined}
-            aria-describedby={pagesError ? `${pagesErrorId} ${pagesHintId}` : pagesHintId}
-            className={`h-10 rounded-lg border bg-background px-3 text-sm text-foreground placeholder:text-muted focus:ring-2 focus:ring-ring focus:outline-none ${
-              pagesError
-                ? 'border-danger focus:border-danger'
-                : 'border-input-border focus:border-accent'
-            }`}
-          />
-          {pagesError && (
-            <span id={pagesErrorId} role="alert" className="text-xs font-semibold text-danger">
-              {pagesError}
-            </span>
-          )}
-          <span id={pagesHintId} className="text-[11px] font-normal text-muted">
-            <code>all</code>, or a range like <code>1-3, 5</code>. Up to {MAX_SOURCE_PAGES} pages
-            per job.
-          </span>
-        </label>
+        <PageRangeInput
+          value={pages}
+          onChange={setPages}
+          pageCount={pageCount}
+          countingPages={countingPages}
+          error={pagesError}
+        />
       }
       settingsAfterMode={
         <InlineOcrSettings

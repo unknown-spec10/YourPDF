@@ -430,6 +430,7 @@ export default function CropImagePage() {
       busyMessage="Cropping image on server..."
       doneTitle="Cropping complete"
       doneBody="Your cropped image is ready. Preview it below, then download."
+      mobileLayout="canvas-first"
       downloadLabel="Download image"
       doneCompare={
         file && job.resultBlob ? (

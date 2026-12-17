@@ -1764,6 +1764,7 @@ export default function SignPage() {
         previewFileName={outputFileName('signed', file?.name)}
         enableResultCompare
         errorTitle="Signing Failed"
+        mobileLayout="canvas-first"
         mobileSettingsLabel="Signatures"
         mobileSettingsOpen={mobileSettingsOpen}
         onMobileSettingsOpenChange={setMobileSettingsOpen}

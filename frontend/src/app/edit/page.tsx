@@ -569,7 +569,7 @@ export default function EditPdfPage() {
 
       return (
         <div className="relative h-full w-full">
-          {/* Interactive AcroForm widgets */}
+          {/* Interactive form field widgets */}
           {data.fields.map((field) => {
             const currentVal = data.formValues[field.field_name] ?? field.value
             const isFormInteractive = data.interactiveOverlays && !field.read_only
@@ -1360,11 +1360,11 @@ export default function EditPdfPage() {
           {inspectingForms ? (
             <div className="flex items-center gap-2 py-2 text-xs text-muted">
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              Inspecting AcroForm fields…
+              Inspecting form fields…
             </div>
           ) : formFields.length === 0 ? (
             <p className="text-xs text-muted">
-              No interactive AcroForm fields were detected in this PDF. Switch to Annotate to add
+              No fillable form fields were detected in this PDF. Switch to Annotate to add
               text boxes, highlights, or notes.
             </p>
           ) : (
@@ -1462,7 +1462,7 @@ export default function EditPdfPage() {
                 <div className="flex items-center gap-2">
                   <span className="h-2 w-2 shrink-0 rounded-full bg-sky-400" aria-hidden="true" />
                   <span className="text-foreground">
-                    {changedFormUpdates.length} AcroForm{' '}
+                    {changedFormUpdates.length} form{' '}
                     {changedFormUpdates.length === 1 ? 'field' : 'fields'} filled
                   </span>
                 </div>
@@ -1548,7 +1548,7 @@ export default function EditPdfPage() {
       title="Edit PDF"
       subtitle="Annotate pages and fill interactive PDF forms."
       dropzoneText="Drop a PDF to annotate or fill forms"
-      dropzoneHint="Supports highlights, shapes, sticky notes, freehand ink, and AcroForm fields."
+      dropzoneHint="Supports highlights, shapes, sticky notes, freehand ink, and fillable form fields."
       file={file}
       onFileAccepted={handleFileAccepted}
       onReset={handleReset}

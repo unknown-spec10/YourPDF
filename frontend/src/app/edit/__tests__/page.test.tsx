@@ -129,7 +129,7 @@ describe('EditPdfPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Place point on page 1' }))
 
     expect(screen.getByText('Sticky Note · Page 1')).toBeInTheDocument()
-    expect(screen.getByText('1 AcroForm field filled')).toBeInTheDocument()
+    expect(screen.getByText('1 form field filled')).toBeInTheDocument()
 
     // Toggle flatten and apply
     fireEvent.click(screen.getByLabelText(/Flatten annotations and form fields/i))

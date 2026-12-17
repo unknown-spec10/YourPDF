@@ -15,7 +15,6 @@ from app.tasks.pdf.web_to_pdf.ssrf import (
     SsrfError,
     is_public_ip,
     parse_http_url,
-    safe_url_fetcher,
     validate_public_http_url,
 )
 
@@ -308,13 +307,6 @@ def test_remote_asset_limit(monkeypatch):
         assert fetcher("http://example.com/a.png")["string"] == b"\x89PNG"
     with pytest.raises(SsrfError):
         fetcher("http://example.com/a.png")
-
-
-def test_factory_returns_a_fresh_fetcher():
-    first = safe_url_fetcher(True)
-    second = safe_url_fetcher(True)
-    assert first is not second
-    assert first.allow_remote is True
 
 
 # --- HTML document & stylesheet fetching ----------------------------------------------

@@ -199,6 +199,41 @@ describe('Protect PDF page', () => {
     }
   })
 
+  it('hides Preview PDF on the done screen when an open password is set and explains why', async () => {
+    render(<ProtectPage />)
+    uploadFiles(['report.pdf'])
+
+    fireEvent.change(await screen.findByLabelText('Choose open password'), {
+      target: { value: 'Secret123!' },
+    })
+    fireEvent.change(screen.getByLabelText('Confirm open password'), {
+      target: { value: 'Secret123!' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Encrypt PDF/ }))
+
+    expect(await screen.findByText('PDF Encrypted!')).toBeInTheDocument()
+    expect(screen.getByText(/browser preview is unavailable/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Preview PDF/i })).not.toBeInTheDocument()
+  })
+
+  it('keeps Preview PDF enabled on the done screen when only owner restrictions are set', async () => {
+    render(<ProtectPage />)
+    uploadFiles(['report.pdf'])
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Advanced permissions' }))
+    fireEvent.change(screen.getByLabelText('Permissions password'), {
+      target: { value: 'Owner#99' },
+    })
+    fireEvent.change(screen.getByLabelText('Confirm permissions password'), {
+      target: { value: 'Owner#99' },
+    })
+    fireEvent.click(screen.getByLabelText('Allow printing'))
+    fireEvent.click(screen.getByRole('button', { name: /Encrypt PDF/ }))
+
+    expect(await screen.findByText('PDF Encrypted!')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Preview PDF/i })).toBeInTheDocument()
+  })
+
   it('toggles password visibility with title tooltips and resets visibility on file replacement and reset', async () => {
     render(<ProtectPage />)
     uploadFiles(['report.pdf'])

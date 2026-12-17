@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import {
   COLOR_PRESETS,
+  EMPTY_PAGE_OVERLAYS,
+  buildEditPageOverlays,
   collectOrderedImageAssets,
   computeClampedPopoverPosition,
   createDefaultToolStyles,
@@ -417,5 +419,185 @@ describe('editPdf state and serialization', () => {
     state = editHistoryReducer(state, { type: 'undo' })
     expect(state.present.annotations).toHaveLength(0)
     expect(state.present.formValues).toEqual({ client_name: 'Default Name', agree: false })
+  })
+})
+
+
+describe('buildEditPageOverlays', () => {
+  const makeField = (
+    overrides: Partial<AcroFormField> & Pick<AcroFormField, 'id' | 'page' | 'field_name'>,
+  ): AcroFormField => ({
+    xref: 1,
+    field_label: overrides.field_name,
+    field_type: 'text',
+    rect: { x0: 0.1, y0: 0.1, x1: 0.4, y1: 0.2 },
+    value: '',
+    on_state: '',
+    options: [],
+    multiline: false,
+    read_only: false,
+    ...overrides,
+  })
+
+  const makeNote = (id: string, page: number, text = 'Note'): AnnotationItem => ({
+    id,
+    type: 'sticky_note',
+    page,
+    color: '#d46537',
+    opacity: 1,
+    strokeWidth: 2,
+    x: 0.3,
+    y: 0.4,
+    text,
+  })
+
+  const makeTextbox = (id: string, page: number): AnnotationItem => ({
+    id,
+    type: 'textbox',
+    page,
+    color: '#27272a',
+    opacity: 1,
+    strokeWidth: 2,
+    x0: 0.1,
+    y0: 0.2,
+    x1: 0.5,
+    y1: 0.3,
+    text: 'Hello',
+    fontSize: 14,
+  })
+
+  it('reuses unchanged page payloads and updates shared-name form fields across all matching pages', () => {
+    const formFields: AcroFormField[] = [
+      makeField({ id: 'p0_radio', page: 0, field_name: 'plan', field_type: 'radio', on_state: 'A' }),
+      makeField({ id: 'p1_radio', page: 1, field_name: 'plan', field_type: 'radio', on_state: 'B' }),
+      makeField({ id: 'p2_notes', page: 2, field_name: 'notes', field_type: 'text' }),
+    ]
+
+    const initial = buildEditPageOverlays(EMPTY_PAGE_OVERLAYS, {
+      annotations: [],
+      formFields,
+      formValues: { plan: 'A', notes: 'Original' },
+      selectedId: null,
+      openNoteId: null,
+      editingTextId: null,
+      pageCount: 3,
+      annotationsInteractive: true,
+      formsInteractive: false,
+    })
+
+    expect(initial.get(0)?.formValues).toEqual({ plan: 'A' })
+    expect(initial.get(1)?.formValues).toEqual({ plan: 'A' })
+    expect(initial.get(2)?.formValues).toEqual({ notes: 'Original' })
+
+    const same = buildEditPageOverlays(initial, {
+      annotations: [],
+      formFields,
+      formValues: { plan: 'A', notes: 'Original' },
+      selectedId: null,
+      openNoteId: null,
+      editingTextId: null,
+      pageCount: 3,
+      annotationsInteractive: true,
+      formsInteractive: false,
+    })
+    expect(same).toBe(initial)
+
+    const afterRadioChange = buildEditPageOverlays(initial, {
+      annotations: [],
+      formFields,
+      formValues: { plan: 'B', notes: 'Original' },
+      selectedId: null,
+      openNoteId: null,
+      editingTextId: null,
+      pageCount: 3,
+      annotationsInteractive: true,
+      formsInteractive: false,
+    })
+    expect(afterRadioChange.get(0)).not.toBe(initial.get(0))
+    expect(afterRadioChange.get(1)).not.toBe(initial.get(1))
+    expect(afterRadioChange.get(0)?.formValues).toEqual({ plan: 'B' })
+    expect(afterRadioChange.get(1)?.formValues).toEqual({ plan: 'B' })
+    expect(afterRadioChange.get(2)).toBe(initial.get(2))
+  })
+
+  it('scopes selection, open-note, and editing ids to owning pages and reuses unchanged arrays', () => {
+    const noteA = makeNote('note_a', 0, 'Page 1 note')
+    const noteB = makeNote('note_b', 1, 'Page 2 note')
+    const annotations: AnnotationItem[] = [noteA, noteB]
+
+    const first = buildEditPageOverlays(EMPTY_PAGE_OVERLAYS, {
+      annotations,
+      formFields: [],
+      formValues: {},
+      selectedId: 'note_a',
+      openNoteId: 'note_a',
+      editingTextId: null,
+      pageCount: 3,
+      annotationsInteractive: false,
+      formsInteractive: false,
+    })
+    expect(first.get(0)?.selectedId).toBe('note_a')
+    expect(first.get(0)?.openNoteId).toBe('note_a')
+    expect(first.get(1)?.selectedId).toBeNull()
+    expect(first.get(1)?.openNoteId).toBeNull()
+    expect(first.get(2)?.selectedId).toBeNull()
+
+    const moved = buildEditPageOverlays(first, {
+      annotations,
+      formFields: [],
+      formValues: {},
+      selectedId: 'note_b',
+      openNoteId: 'note_b',
+      editingTextId: null,
+      pageCount: 3,
+      annotationsInteractive: false,
+      formsInteractive: false,
+    })
+    expect(moved.get(0)).not.toBe(first.get(0))
+    expect(moved.get(0)?.selectedId).toBeNull()
+    expect(moved.get(0)?.openNoteId).toBeNull()
+    expect(moved.get(0)?.annotations).toBe(first.get(0)?.annotations)
+    expect(moved.get(1)).not.toBe(first.get(1))
+    expect(moved.get(1)?.selectedId).toBe('note_b')
+    expect(moved.get(1)?.openNoteId).toBe('note_b')
+    expect(moved.get(1)?.annotations).toBe(first.get(1)?.annotations)
+    expect(moved.get(1)?.annotationsInteractive).toBe(false)
+    expect(moved.get(2)).toBe(first.get(2))
+
+    const withTextbox = [...annotations, makeTextbox('tb_1', 2)]
+    const editing = buildEditPageOverlays(moved, {
+      annotations: withTextbox,
+      formFields: [],
+      formValues: {},
+      selectedId: 'tb_1',
+      openNoteId: null,
+      editingTextId: 'tb_1',
+      pageCount: 3,
+      annotationsInteractive: true,
+      formsInteractive: false,
+    })
+    expect(editing.get(2)?.editingTextId).toBe('tb_1')
+    expect(editing.get(2)?.selectedId).toBe('tb_1')
+    expect(editing.get(0)?.editingTextId).toBeNull()
+    expect(editing.get(0)?.annotations).toBe(first.get(0)?.annotations)
+    expect(editing.get(1)?.annotations).toBe(first.get(1)?.annotations)
+
+    // An editing id that does not belong to a textbox is never exposed to a page.
+    const invalidEditing = buildEditPageOverlays(editing, {
+      annotations: withTextbox,
+      formFields: [],
+      formValues: {},
+      selectedId: null,
+      openNoteId: null,
+      editingTextId: 'note_a',
+      pageCount: 3,
+      annotationsInteractive: true,
+      formsInteractive: true,
+    })
+    expect(invalidEditing.get(0)?.editingTextId).toBeNull()
+    expect(invalidEditing.get(1)?.formsInteractive).toBe(true)
+    // Changing per-page interactivity flags updates payloads but reuses annotation arrays.
+    expect(invalidEditing.get(0)?.annotations).toBe(editing.get(0)?.annotations)
+    expect(invalidEditing.get(2)?.annotations).toBe(editing.get(2)?.annotations)
   })
 })

@@ -36,8 +36,9 @@ const clamp = (value: number) => Math.min(100, Math.max(0, value))
  * their content has different intrinsic sizes, and means the divider never changes layout.
  *
  * The before layer is pointer-transparent on purpose: in a zoomed PDF view the wheel must reach
- * the scroll container underneath it, and dragging anywhere on the surface is handled by the
- * track itself.
+ * the scroll container underneath it. Dragging the track moves the divider by default; with
+ * `handleOnly`, only dragging the handle moves it so the track stays free for panning and
+ * scrollbar drags.
  */
 export default function BeforeAfterSlider({
   before,

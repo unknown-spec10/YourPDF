@@ -1477,6 +1477,23 @@ describe('ToolShell keyboard shortcuts', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  it('does not intercept Enter on focusable role="group" canvas overlays', () => {
+    const onSubmit = vi.fn()
+    renderShell({
+      file: new File(['%PDF-1.4'], 'doc.pdf', { type: 'application/pdf' }),
+      onSubmit,
+      settings: (
+        <div role="group" tabIndex={0} aria-label="Rectangle on page 1">
+          <span>Canvas overlay</span>
+        </div>
+      ),
+    })
+
+    const overlay = screen.getByRole('group', { name: 'Rectangle on page 1' })
+    expect(fireEvent.keyDown(overlay, { key: 'Enter' })).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('does not intercept Enter on ARIA slider, spinbutton, or combobox widgets', () => {
     const onSubmit = vi.fn()
     renderShell({

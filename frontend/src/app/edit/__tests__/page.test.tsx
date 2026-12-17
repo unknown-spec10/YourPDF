@@ -255,8 +255,8 @@ describe('EditPdfPage', () => {
     const png = new File(['png-bytes'], 'logo.png', { type: 'image/png' })
     fireEvent.change(imageInput(), { target: { files: [png] } })
 
-    const overlay = await screen.findByRole('button', { name: 'Image logo.png on page 1' })
-    expect(overlay).toHaveAttribute('aria-pressed', 'true')
+    const overlay = await screen.findByRole('group', { name: 'Image logo.png on page 1' })
+    expect(overlay).toHaveAttribute('data-selected', 'true')
     expect(screen.getByRole('button', { name: 'Replace Image' })).toBeInTheDocument()
     expect(screen.getByLabelText('Lock aspect ratio')).toBeChecked()
     expect(screen.getByRole('button', { name: 'Remove Image on page 1' })).toBeInTheDocument()
@@ -294,8 +294,8 @@ describe('EditPdfPage', () => {
       target: { files: [new File(['png'], 'page-two.png', { type: 'image/png' })] },
     })
 
-    const overlay = await screen.findByRole('button', { name: 'Image page-two.png on page 2' })
-    expect(overlay).toHaveAttribute('aria-pressed', 'true')
+    const overlay = await screen.findByRole('group', { name: 'Image page-two.png on page 2' })
+    expect(overlay).toHaveAttribute('data-selected', 'true')
   })
 
   it('keeps the whiteout tool fixed white and converts a selected whiteout when fill is disabled', async () => {
@@ -308,15 +308,15 @@ describe('EditPdfPage', () => {
     expect(screen.queryByLabelText('Enable shape fill')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Draw box on page 1' }))
-    const whiteout = await screen.findByRole('button', { name: 'Whiteout on page 1' })
-    expect(whiteout).toHaveAttribute('aria-pressed', 'true')
+    const whiteout = await screen.findByRole('group', { name: 'Whiteout on page 1' })
+    expect(whiteout).toHaveAttribute('data-selected', 'true')
     const fillToggle = screen.getByLabelText('Enable shape fill') as HTMLInputElement
     expect(fillToggle).toBeChecked()
     expect(screen.getByRole('group', { name: 'Fill color' })).toBeInTheDocument()
 
     fireEvent.click(fillToggle)
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Rectangle on page 1' })).toBeInTheDocument()
+      expect(screen.getByRole('group', { name: 'Rectangle on page 1' })).toBeInTheDocument()
     })
     expect(screen.getByLabelText('Enable shape fill')).not.toBeChecked()
 
@@ -336,19 +336,21 @@ describe('EditPdfPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Draw box on page 1' }))
     fireEvent.click(screen.getByRole('button', { name: 'Draw box on page 1' }))
     fireEvent.click(screen.getByRole('button', { name: 'Select' }))
-    const rectangles = screen.getAllByRole('button', { name: 'Rectangle on page 1' })
+    const rectangles = screen.getAllByRole('group', { name: 'Rectangle on page 1' })
     expect(rectangles).toHaveLength(2)
-    expect(rectangles[0]).toHaveAttribute('aria-pressed', 'false')
-    expect(rectangles[1]).toHaveAttribute('aria-pressed', 'true')
+    expect(rectangles[0]).toHaveAttribute('data-selected', 'false')
+    expect(rectangles[1]).toHaveAttribute('data-selected', 'true')
 
     rectangles[0].focus()
     fireEvent.keyDown(rectangles[0], { key: 'Enter' })
-    expect(rectangles[0]).toHaveAttribute('aria-pressed', 'true')
-    expect(rectangles[1]).toHaveAttribute('aria-pressed', 'false')
+    let updated = screen.getAllByRole('group', { name: 'Rectangle on page 1' })
+    expect(updated[0]).toHaveAttribute('data-selected', 'true')
+    expect(updated[1]).toHaveAttribute('data-selected', 'false')
 
-    rectangles[1].focus()
-    fireEvent.keyDown(rectangles[1], { key: ' ' })
-    expect(rectangles[1]).toHaveAttribute('aria-pressed', 'true')
+    updated[1].focus()
+    fireEvent.keyDown(updated[1], { key: ' ' })
+    updated = screen.getAllByRole('group', { name: 'Rectangle on page 1' })
+    expect(updated[1]).toHaveAttribute('data-selected', 'true')
   })
 
   it('revokes a pending replacement image when its target is removed while decoding', async () => {
@@ -359,7 +361,7 @@ describe('EditPdfPage', () => {
     fireEvent.change(imageInput(), {
       target: { files: [new File(['first'], 'first.png', { type: 'image/png' })] },
     })
-    await screen.findByRole('button', { name: 'Image first.png on page 1' })
+    await screen.findByRole('group', { name: 'Image first.png on page 1' })
 
     const pending = stubImageLoad(40, 20, { defer: true })
     fireEvent.click(screen.getByRole('button', { name: 'Replace Image' }))
@@ -374,6 +376,6 @@ describe('EditPdfPage', () => {
     await waitFor(() => {
       expect(urlMocks.revokeObjectURL).toHaveBeenCalledWith(pendingPreviewUrl)
     })
-    expect(screen.queryByRole('button', { name: /Image .* on page 1/ })).toBeNull()
+    expect(screen.queryByRole('group', { name: /Image .* on page 1/ })).toBeNull()
   })
 })

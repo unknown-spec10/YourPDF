@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   COLOR_PRESETS,
   collectOrderedImageAssets,
+  computeClampedPopoverPosition,
+  createDefaultToolStyles,
   createInitialEditHistory,
   editHistoryReducer,
   getAnnotationBounds,
@@ -291,5 +293,59 @@ describe('editPdf state and serialization', () => {
       expect.objectContaining({ type: 'image', asset_index: 0 }),
       expect.objectContaining({ type: 'image', asset_index: 1 }),
     ])
+  })
+
+  it('creates isolated per-tool default styles', () => {
+    const styles = createDefaultToolStyles()
+    expect(styles.highlight.color).toBe(COLOR_PRESETS[0].hex)
+    expect(styles.highlight.opacity).toBe(45)
+    expect(styles.sticky_note.color).toBe(COLOR_PRESETS[1].hex)
+    expect(styles.sticky_note.opacity).toBe(100)
+    expect(styles.textbox.color).toBe(COLOR_PRESETS[4].hex)
+    expect(styles.textbox.fontSize).toBe(14)
+    expect(styles.whiteout.color).toBe(COLOR_PRESETS[5].hex)
+    expect(styles.whiteout.strokeWidth).toBe(1)
+    expect(styles.image.color).toBe(COLOR_PRESETS[5].hex)
+    expect(styles.image.opacity).toBe(100)
+
+    // Mutating one tool entry does not affect others
+    styles.highlight.color = '#38bdf8'
+    expect(styles.rect.color).toBe(COLOR_PRESETS[1].hex)
+  })
+
+  it('clamps sticky note popover coordinates inside desktop and mobile viewport bounds for all corners', () => {
+    const popoverSize = { width: 240, height: 140 }
+    const desktopViewport = { left: 0, top: 0, right: 1280, bottom: 800 }
+    const mobileViewport = { left: 0, top: 0, right: 390, bottom: 844 }
+
+    const desktopCorners = [
+      { left: 10, top: 10, right: 34, bottom: 34 }, // top-left
+      { left: 1240, top: 10, right: 1264, bottom: 34 }, // top-right
+      { left: 10, top: 760, right: 34, bottom: 784 }, // bottom-left
+      { left: 1240, top: 760, right: 1264, bottom: 784 }, // bottom-right
+    ]
+
+    for (const anchor of desktopCorners) {
+      const pos = computeClampedPopoverPosition(anchor, popoverSize, desktopViewport)
+      expect(pos.left).toBeGreaterThanOrEqual(16)
+      expect(pos.left + popoverSize.width).toBeLessThanOrEqual(1280 - 16)
+      expect(pos.top).toBeGreaterThanOrEqual(16)
+      expect(pos.top + popoverSize.height).toBeLessThanOrEqual(800 - 16)
+    }
+
+    const mobileCorners = [
+      { left: 8, top: 12, right: 32, bottom: 36 },
+      { left: 356, top: 12, right: 380, bottom: 36 },
+      { left: 8, top: 800, right: 32, bottom: 824 },
+      { left: 356, top: 800, right: 380, bottom: 824 },
+    ]
+
+    for (const anchor of mobileCorners) {
+      const pos = computeClampedPopoverPosition(anchor, popoverSize, mobileViewport)
+      expect(pos.left).toBeGreaterThanOrEqual(16)
+      expect(pos.left + popoverSize.width).toBeLessThanOrEqual(390 - 16)
+      expect(pos.top).toBeGreaterThanOrEqual(16)
+      expect(pos.top + popoverSize.height).toBeLessThanOrEqual(844 - 16)
+    }
   })
 })

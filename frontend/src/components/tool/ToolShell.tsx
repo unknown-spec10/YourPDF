@@ -294,6 +294,7 @@ const INTERACTIVE_SELECTOR = [
   'button',
   'summary',
   '[role="button"]',
+  '[role="group"][tabindex]',
   '[role="link"]',
   '[role="menuitem"]',
   '[role="tab"]',

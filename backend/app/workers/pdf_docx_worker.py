@@ -6,7 +6,6 @@ import logging
 from pathlib import Path
 
 import pymupdf
-from pdf2docx import Converter
 
 from app.errors import DomainError, InvalidRequest
 from app.tasks.pdf.image_limits import ensure_xref_within_dimension_limits
@@ -32,17 +31,15 @@ def validate_pdf_embedded_images(doc: pymupdf.Document) -> None:
                 seen_smasks.add(smask_hint)
 
 
-def classify_pdf_text_layout(file_path: str, *, validate_images: bool = False) -> str:
-    """Classify a PDF's text layer as ``digital``, ``ocr``, ``scan`` or ``mixed``.
-
-    When ``validate_images`` is true, every embedded image XObject is checked against
-    ``MAX_IMAGE_DIMENSION`` before classifying the text layer so oversized images fail with
-    ``InvalidRequest`` (HTTP 400) before any OCR or conversion work runs.
-    """
+def _classify_pdf_text_layout_with_status(
+    file_path: str, *, validate_images: bool = False
+) -> tuple[str, bool]:
+    images_validated = False
     try:
         with pymupdf.open(file_path) as doc:
             if validate_images:
                 validate_pdf_embedded_images(doc)
+                images_validated = True
             total = doc.page_count
             displayed = 0
             not_displayed = 0
@@ -55,18 +52,29 @@ def classify_pdf_text_layout(file_path: str, *, validate_images: bool = False) -
                     not_displayed += 1
                 hidden += page_hidden
                 if displayed and not_displayed:
-                    return "mixed"
+                    return "mixed", images_validated
     except DomainError:
         raise
     except Exception as exc:
         logger.warning("Could not inspect the text layer of %s: %s", file_path, exc)
-        return "digital"
+        return "digital", False
 
     if total == 0 or displayed == total:
-        return "digital"
+        return "digital", images_validated
     if displayed == 0:
-        return "ocr" if hidden else "scan"
-    return "mixed"
+        return ("ocr" if hidden else "scan"), images_validated
+    return "mixed", images_validated
+
+
+def classify_pdf_text_layout(file_path: str, *, validate_images: bool = False) -> str:
+    """Classify a PDF's text layer as ``digital``, ``ocr``, ``scan`` or ``mixed``.
+
+    When ``validate_images`` is true, every embedded image XObject is checked against
+    ``MAX_IMAGE_DIMENSION`` before classifying the text layer so oversized images fail with
+    ``InvalidRequest`` (HTTP 400) before any OCR or conversion work runs.
+    """
+    layout, _ = _classify_pdf_text_layout_with_status(file_path, validate_images=validate_images)
+    return layout
 
 
 def _open_and_validate_images(input_path: str) -> None:
@@ -87,18 +95,21 @@ def _handler(request: dict, output_dir: Path) -> dict:
     input_path = str(request["input_path"])
 
     if action == "layout":
-        layout = classify_pdf_text_layout(
+        layout, images_validated = _classify_pdf_text_layout_with_status(
             input_path,
             validate_images=bool(request.get("validate_images", False)),
         )
-        return {"layout": layout}
+        return {"layout": layout, "images_validated": images_validated}
 
     if action == "validate_images":
         _open_and_validate_images(input_path)
         return {"validated": True}
 
     if action == "convert":
-        _open_and_validate_images(input_path)
+        if bool(request.get("validate_images", True)):
+            _open_and_validate_images(input_path)
+        from pdf2docx import Converter
+
         output_path = output_dir / "output.docx"
         converter_ocr = int(request.get("converter_ocr", 0))
         cv = Converter(input_path)

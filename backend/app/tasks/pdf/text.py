@@ -142,8 +142,10 @@ _DOCX_PAGE_BUDGET_DPI = 150
 _PDF_DOCX_WORKER = "app.workers.pdf_docx_worker"
 
 
-def _pdf_text_layout(file_path: str, *, validate_images: bool = False) -> str:
-    """Classify a PDF's text layer as ``digital``, ``ocr``, ``scan`` or ``mixed``.
+def _pdf_text_layout_with_status(
+    file_path: str, *, validate_images: bool = False
+) -> tuple[str, bool]:
+    """Classify a PDF's text layer and report whether embedded images were validated.
 
     Runs inside ``app.workers.pdf_docx_worker`` so PyMuPDF stays out of the main FastAPI process.
     """
@@ -158,7 +160,18 @@ def _pdf_text_layout(file_path: str, *, validate_images: bool = False) -> str:
         timeout_sec=settings.heavy_task_timeout_sec,
         worker=run_json_worker,
     ) as session:
-        return str(session.payload.get("layout") or "digital")
+        layout = str(session.payload.get("layout") or "digital")
+        images_validated = bool(session.payload.get("images_validated", False))
+        return layout, images_validated
+
+
+def _pdf_text_layout(file_path: str, *, validate_images: bool = False) -> str:
+    """Classify a PDF's text layer as ``digital``, ``ocr``, ``scan`` or ``mixed``.
+
+    Runs inside ``app.workers.pdf_docx_worker`` so PyMuPDF stays out of the main FastAPI process.
+    """
+    layout, _ = _pdf_text_layout_with_status(file_path, validate_images=validate_images)
+    return layout
 
 
 def validate_pdf_embedded_images(file_path: str) -> None:
@@ -245,11 +258,12 @@ def pdf_to_docx_task(
         for idx, page in enumerate(reader.pages):
             validate_pdf_page_pixels(page, _DOCX_PAGE_BUDGET_DPI, page_number=idx + 1)
 
+        images_validated = False
         if resolved_ocr_mode == "always":
             layout = None
             validate_pdf_embedded_images(file_path)
         else:
-            layout = _pdf_text_layout(file_path, validate_images=True)
+            layout, images_validated = _pdf_text_layout_with_status(file_path, validate_images=True)
         ocr_applied = False
         notice = None
         source_path = file_path
@@ -342,6 +356,7 @@ def pdf_to_docx_task(
                 "Some pages had no readable text, so they are kept as page images in the Word file."
             )
 
+        validate_convert_images = not (source_path == file_path and images_validated)
         download_name = output_name("converted", original_filename, extension=".docx")
         with run_worker_session(
             _PDF_DOCX_WORKER,
@@ -350,6 +365,7 @@ def pdf_to_docx_task(
                 "action": "convert",
                 "input_path": source_path,
                 "converter_ocr": converter_ocr,
+                "validate_images": validate_convert_images,
             },
             timeout_sec=settings.heavy_task_timeout_sec,
             worker=run_json_worker,

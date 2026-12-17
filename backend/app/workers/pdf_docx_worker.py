@@ -32,13 +32,14 @@ def validate_pdf_embedded_images(doc: pymupdf.Document) -> None:
                 seen_smasks.add(smask_hint)
 
 
-def classify_pdf_text_layout(file_path: str, *, validate_images: bool = False) -> str:
-    """Classify a PDF's text layer as ``digital``, ``ocr``, ``scan`` or ``mixed``.
-
-    When ``validate_images`` is true, every embedded image XObject is checked against
-    ``MAX_IMAGE_DIMENSION`` before classifying the text layer so oversized images fail with
-    ``InvalidRequest`` (HTTP 400) before any OCR or conversion work runs.
-    """
+def _classify_pdf_text_layout(
+    file_path: str,
+    *,
+    validate_images: bool = False,
+    include_scanned_pages: bool = False,
+) -> tuple[str, list[int]]:
+    """Classify a PDF's text layer and optionally collect 0-based scanned page indices."""
+    scanned_pages: list[int] = []
     try:
         with pymupdf.open(file_path) as doc:
             if validate_images:
@@ -47,26 +48,62 @@ def classify_pdf_text_layout(file_path: str, *, validate_images: bool = False) -
             displayed = 0
             not_displayed = 0
             hidden = 0
-            for page in doc:
+            for page_idx, page in enumerate(doc):
                 page_displayed, page_hidden = page_text_flags(page)
                 if page_displayed:
                     displayed += 1
                 else:
                     not_displayed += 1
                 hidden += page_hidden
-                if displayed and not_displayed:
-                    return "mixed"
+                if include_scanned_pages:
+                    if not page_displayed and not page_hidden:
+                        scanned_pages.append(page_idx)
+                elif displayed and not_displayed:
+                    return "mixed", []
     except DomainError:
         raise
     except Exception as exc:
         logger.warning("Could not inspect the text layer of %s: %s", file_path, exc)
-        return "digital"
+        return "digital", []
 
     if total == 0 or displayed == total:
-        return "digital"
+        return "digital", scanned_pages
     if displayed == 0:
-        return "ocr" if hidden else "scan"
-    return "mixed"
+        return ("ocr" if hidden else "scan"), scanned_pages
+    return "mixed", scanned_pages
+
+
+def classify_pdf_text_layout(file_path: str, *, validate_images: bool = False) -> str:
+    """Classify a PDF's text layer as ``digital``, ``ocr``, ``scan`` or ``mixed``.
+
+    When ``validate_images`` is true, every embedded image XObject is checked against
+    ``MAX_IMAGE_DIMENSION`` before classifying the text layer so oversized images fail with
+    ``InvalidRequest`` (HTTP 400) before any OCR or conversion work runs.
+    """
+    layout, _ = _classify_pdf_text_layout(
+        file_path,
+        validate_images=validate_images,
+        include_scanned_pages=False,
+    )
+    return layout
+
+
+def classify_pdf_text_layout_with_scanned_pages(
+    file_path: str,
+    *,
+    validate_images: bool = False,
+) -> tuple[str, list[int]]:
+    """Classify a PDF's text layer and return all 0-based pages without any text layer.
+
+    Unlike :func:`classify_pdf_text_layout`, this scans every page so mixed PDFs report
+    each page where ``page_text_flags(page)`` returns ``(False, False)``. Pages with
+    hidden OCR text are excluded from ``scanned_pages``.
+    """
+    return _classify_pdf_text_layout(
+        file_path,
+        validate_images=validate_images,
+        include_scanned_pages=True,
+    )
 
 
 def _open_and_validate_images(input_path: str) -> None:
@@ -87,9 +124,16 @@ def _handler(request: dict, output_dir: Path) -> dict:
     input_path = str(request["input_path"])
 
     if action == "layout":
+        validate_images = bool(request.get("validate_images", False))
+        if request.get("include_scanned_pages"):
+            layout, scanned_pages = classify_pdf_text_layout_with_scanned_pages(
+                input_path,
+                validate_images=validate_images,
+            )
+            return {"layout": layout, "scanned_pages": scanned_pages}
         layout = classify_pdf_text_layout(
             input_path,
-            validate_images=bool(request.get("validate_images", False)),
+            validate_images=validate_images,
         )
         return {"layout": layout}
 

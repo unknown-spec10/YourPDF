@@ -34,6 +34,7 @@ import ResultCompletionCard, { useEditableFileName } from '@/components/tool/Res
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { dedupeFilename, useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
 import { useDirtyGuard, type DirtyGuardPrompt, type UseDirtyGuardResult } from '@/hooks/useDirtyGuard'
+import { useAppStore } from '@/lib/store'
 import { useJobFocus } from '@/hooks/useJobFocus'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
@@ -212,9 +213,8 @@ export interface ToolShellProps {
   escapeClears?: boolean
   /**
    * When true, removing or clearing files opens a confirmation dialog before discarding edits,
-   * and tab close/reload is guarded via `beforeunload`. In-app tool-switch navigation is NOT
-   * intercepted (Next.js client routing) — pages with precious state confirm at their own
-   * destructive actions (recipe switches, dismiss buttons) as well.
+   * tab close/reload is guarded via `beforeunload`, and in-app navigation via `AppLink` or the
+   * Tools menu opens the global leave confirmation dialog.
    */
   hasUnsavedChanges?: boolean
   /**
@@ -552,11 +552,24 @@ export default function ToolShell({
     [route, isMulti, file, fileResetKey],
   )
   const isDirty = (hasUnsavedChanges && !isDone) || batchJob.hasUnprotectedResults
+  const dirtyReason =
+    batchJob.undownloadedDoneCount > 0
+      ? 'batch-results'
+      : batchJob.isRunning
+        ? 'batch-running'
+        : 'edits'
   const {
     guardAction,
     dismiss: dismissDirtyGuard,
     dialogProps: dirtyDialogProps,
-  } = useDirtyGuard({ isDirty })
+  } = useDirtyGuard({
+    isDirty,
+    route,
+    toolTitle: title,
+    reason: dirtyReason,
+    undownloadedBatchCount: batchJob.undownloadedDoneCount,
+    fileName: !isMulti && !batchMode && selected[0] ? selected[0].name : null,
+  })
   const reset = useCallback(() => {
     dismissDirtyGuard()
     batchJob.reset()
@@ -982,9 +995,10 @@ export default function ToolShell({
           )
           return
         }
-        const handed = await handoffResultFiles(target, extractedFiles, (href) =>
-          router.push(href),
-        )
+        const handed = await handoffResultFiles(target, extractedFiles, (href) => {
+          useAppStore.getState().clearDirtyWorkspace(route)
+          router.push(href)
+        })
         if (!handed) {
           setShareStatus(
             `These files exceed the handoff limit (max ${MAX_BATCH_FILES} files, ${MAX_FILE_SIZE_MB} MB each) — download the ZIP and open them manually.`,
@@ -992,9 +1006,10 @@ export default function ToolShell({
         }
         return
       }
-      const handed = await handoffResultFile(target, resultBlob, resolvedFileName, (href) =>
-        router.push(href),
-      )
+      const handed = await handoffResultFile(target, resultBlob, resolvedFileName, (href) => {
+        useAppStore.getState().clearDirtyWorkspace(route)
+        router.push(href)
+      })
       if (!handed) {
         setShareStatus(
           'This result is too large for another tool (30 MB limit) — download it and open it there manually.',
@@ -1023,6 +1038,7 @@ export default function ToolShell({
       setBatchChainError(null)
       try {
         await stashFile(target, fileToStash)
+        useAppStore.getState().clearDirtyWorkspace(route)
         router.push(target)
       } catch {
         setBatchChainError(
@@ -1032,7 +1048,7 @@ export default function ToolShell({
         setChainBusy(null)
       }
     },
-    [router],
+    [route, router],
   )
 
   const chainBatchAll = useCallback(

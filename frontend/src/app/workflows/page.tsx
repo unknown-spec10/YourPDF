@@ -35,6 +35,7 @@ import BatchQueuePanel from '@/components/tool/BatchQueuePanel'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import DisclosureSection from '@/components/tool/DisclosureSection'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
+import PasswordInput from '@/components/tool/PasswordInput'
 import ResultCompletionCard, { useEditableFileName } from '@/components/tool/ResultCompletionCard'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import FormField from '@/components/tool/FormField'
@@ -237,6 +238,31 @@ function opacityPercentToDecimal(raw: string): string | number {
   const numeric = Number(trimmed)
   if (!Number.isFinite(numeric)) return trimmed
   return Math.round(numeric * 100) / 10000
+}
+
+const CROP_PRESETS = [5, 10, 15] as const
+
+function cropCoordToMarginPercent(
+  value: WorkflowOptionValue | undefined,
+  invert: boolean,
+): string {
+  if (value === undefined) return ''
+  const raw = String(value).trim()
+  if (raw === '') return ''
+  const numeric = Number(raw)
+  if (!Number.isFinite(numeric)) return raw
+  const pct = invert ? (1 - numeric) * 100 : numeric * 100
+  return String(Math.round(pct * 100) / 100)
+}
+
+function cropMarginPercentToCoord(raw: string, invert: boolean): string | number {
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  const numeric = Number(trimmed)
+  if (!Number.isFinite(numeric)) return trimmed
+  return invert
+    ? Math.round((100 - numeric) * 100) / 10000
+    : Math.round(numeric * 100) / 10000
 }
 
 function buildWorkflowFormData(
@@ -475,12 +501,16 @@ function StepOptions({
 }) {
   const preprocessId = useId()
   const preprocessErrorId = useId()
+  const cropErrorId = useId()
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [customFormatMode, setCustomFormatMode] = useState(false)
   const [newRotatePage, setNewRotatePage] = useState('')
   const [newRotateAngle, setNewRotateAngle] = useState('90')
+  const [rotateOverrideError, setRotateOverrideError] = useState<string | null>(null)
+  const [rotateErrorField, setRotateErrorField] = useState<'page' | 'angle' | null>(null)
   const [newMetaKey, setNewMetaKey] = useState('')
   const [newMetaVal, setNewMetaVal] = useState('')
+  const [metaKeyError, setMetaKeyError] = useState<string | null>(null)
   const [assetError, setAssetError] = useState<string | null>(null)
 
   const disclosureButtonClass =
@@ -635,7 +665,7 @@ function StepOptions({
             onChange={(event) => onChange('linearize', event.target.checked)}
             className="h-3.5 w-3.5 rounded border border-input-border bg-background accent-accent cursor-pointer"
           />
-          <span>Linearize for fast web view</span>
+          <span>Optimize for Fast Web View</span>
         </label>
       </div>
     )
@@ -649,9 +679,20 @@ function StepOptions({
     const angleValue = step.options.angle === undefined ? '' : String(step.options.angle)
     const addOverride = () => {
       const pageStr = newRotatePage.trim()
-      if (!/^[1-9][0-9]*$/.test(pageStr)) return
-      const angleNum = Number(newRotateAngle)
-      if (!Number.isFinite(angleNum) || angleNum === 0 || angleNum <= -360 || angleNum >= 360) return
+      if (!/^[1-9][0-9]*$/.test(pageStr)) {
+        setRotateOverrideError('Enter a page number of 1 or higher.')
+        setRotateErrorField('page')
+        return
+      }
+      const angleStr = newRotateAngle.trim()
+      const angleNum = Number(angleStr)
+      if (!angleStr || !Number.isFinite(angleNum) || angleNum === 0 || angleNum <= -360 || angleNum >= 360) {
+        setRotateOverrideError('Enter a non-zero angle between -359° and 359°.')
+        setRotateErrorField('angle')
+        return
+      }
+      setRotateOverrideError(null)
+      setRotateErrorField(null)
       onChange('page_rotations', { ...overrides, [pageStr]: angleNum })
       setNewRotatePage('')
     }
@@ -734,20 +775,34 @@ function StepOptions({
               type="number"
               min={1}
               aria-label="Override page number"
+              aria-invalid={rotateErrorField === 'page' ? true : undefined}
               placeholder="Page #"
               value={newRotatePage}
-              onChange={(event) => setNewRotatePage(event.target.value)}
-              className="h-7 w-16 rounded-md border border-input-border bg-background px-1.5 font-mono text-xs tabular-nums"
+              onChange={(event) => {
+                setNewRotatePage(event.target.value)
+                if (rotateOverrideError) {
+                  setRotateOverrideError(null)
+                  setRotateErrorField(null)
+                }
+              }}
+              className={`h-7 w-16 rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(rotateErrorField === 'page')}`}
             />
             <input
               type="number"
               min={-359}
               max={359}
               aria-label="Override rotation angle"
+              aria-invalid={rotateErrorField === 'angle' ? true : undefined}
               placeholder="Angle °"
               value={newRotateAngle}
-              onChange={(event) => setNewRotateAngle(event.target.value)}
-              className="h-7 w-18 rounded-md border border-input-border bg-background px-1.5 font-mono text-xs tabular-nums"
+              onChange={(event) => {
+                setNewRotateAngle(event.target.value)
+                if (rotateOverrideError) {
+                  setRotateOverrideError(null)
+                  setRotateErrorField(null)
+                }
+              }}
+              className={`h-7 w-18 rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(rotateErrorField === 'angle')}`}
             />
             <button
               type="button"
@@ -757,6 +812,11 @@ function StepOptions({
               Add
             </button>
           </div>
+          {rotateOverrideError && (
+            <p role="alert" className={STEP_ERROR_CLASS}>
+              {rotateOverrideError}
+            </p>
+          )}
           {fieldErrors.page_rotations && (
             <p className={STEP_ERROR_CLASS}>{fieldErrors.page_rotations}</p>
           )}
@@ -766,40 +826,174 @@ function StepOptions({
   }
 
   if (step.tool === 'crop') {
+    const topPct = cropCoordToMarginPercent(step.options.y0, false)
+    const rightPct = cropCoordToMarginPercent(step.options.x1, true)
+    const bottomPct = cropCoordToMarginPercent(step.options.y1, true)
+    const leftPct = cropCoordToMarginPercent(step.options.x0, false)
+
+    const topNum = Number(topPct)
+    const rightNum = Number(rightPct)
+    const bottomNum = Number(bottomPct)
+    const leftNum = Number(leftPct)
+    const marginsValid =
+      topPct !== '' &&
+      rightPct !== '' &&
+      bottomPct !== '' &&
+      leftPct !== '' &&
+      Number.isFinite(topNum) &&
+      Number.isFinite(rightNum) &&
+      Number.isFinite(bottomNum) &&
+      Number.isFinite(leftNum) &&
+      topNum >= 0 &&
+      rightNum >= 0 &&
+      bottomNum >= 0 &&
+      leftNum >= 0 &&
+      leftNum + rightNum < 100 &&
+      topNum + bottomNum < 100
+
+    const activePreset =
+      marginsValid && topNum === rightNum && topNum === bottomNum && topNum === leftNum
+        ? topNum
+        : null
+
+    const horizontalOverlap = Boolean(
+      !fieldErrors.x0 && fieldErrors.x1 && fieldErrors.x1.includes('Left and right'),
+    )
+    const verticalOverlap = Boolean(
+      !fieldErrors.y0 && fieldErrors.y1 && fieldErrors.y1.includes('Top and bottom'),
+    )
+
+    const cropErrorMessages = Array.from(
+      new Set(
+        (['y0', 'x1', 'y1', 'x0'] as const)
+          .map((coordKey) => fieldErrors[coordKey])
+          .filter((msg): msg is string => Boolean(msg)),
+      ),
+    )
+
+    const marginFields = [
+      {
+        coordKey: 'y0' as const,
+        label: 'Top (%)',
+        value: topPct,
+        invert: false,
+        hasError: Boolean(fieldErrors.y0 || verticalOverlap),
+      },
+      {
+        coordKey: 'x1' as const,
+        label: 'Right (%)',
+        value: rightPct,
+        invert: true,
+        hasError: Boolean(fieldErrors.x1 || horizontalOverlap),
+      },
+      {
+        coordKey: 'y1' as const,
+        label: 'Bottom (%)',
+        value: bottomPct,
+        invert: true,
+        hasError: Boolean(fieldErrors.y1 || verticalOverlap),
+      },
+      {
+        coordKey: 'x0' as const,
+        label: 'Left (%)',
+        value: leftPct,
+        invert: false,
+        hasError: Boolean(fieldErrors.x0 || horizontalOverlap),
+      },
+    ]
+
     return (
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Crop margin presets">
+            {CROP_PRESETS.map((pct) => {
+              const active = activePreset === pct
+              return (
+                <button
+                  key={pct}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onChange('__crop_preset', pct)}
+                  className={`rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'border-accent bg-accent-subtle text-accent-text'
+                      : 'border-border bg-surface text-muted hover:text-foreground hover:bg-surface-2'
+                  }`}
+                >
+                  {pct}%
+                </button>
+              )
+            })}
+            <button
+              type="button"
+              onClick={() => onChange('__crop_preset', 0)}
+              className="rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-muted hover:text-foreground hover:bg-surface-2 transition-colors cursor-pointer"
+            >
+              Reset
+            </button>
+          </div>
+          <div
+            data-testid="crop-inset-preview"
+            aria-hidden="true"
+            title={
+              marginsValid
+                ? `Crop preview: ${topNum}% top, ${rightNum}% right, ${bottomNum}% bottom, ${leftNum}% left`
+                : 'Invalid crop margins'
+            }
+            className={`relative h-12 w-9 shrink-0 overflow-hidden rounded-md border ${
+              marginsValid ? 'border-border bg-surface-2' : 'border-danger bg-danger-subtle'
+            }`}
+          >
+            {marginsValid && (
+              <div
+                data-testid="crop-inset-preview-keep"
+                className="absolute rounded-[1px] bg-foreground/85 transition-all duration-150"
+                style={{
+                  top: `${topNum}%`,
+                  right: `${rightNum}%`,
+                  bottom: `${bottomNum}%`,
+                  left: `${leftNum}%`,
+                }}
+              />
+            )}
+          </div>
+        </div>
         <div className="grid grid-cols-2 gap-1.5">
-          {(
-            [
-              ['x0', 'Left (0–1)'],
-              ['y0', 'Top (0–1)'],
-              ['x1', 'Right (0–1)'],
-              ['y1', 'Bottom (0–1)'],
-            ] as const
-          ).map(([coordKey, label]) => (
+          {marginFields.map(({ coordKey, label, value, invert, hasError }) => (
             <FormField
               key={coordKey}
               label={label}
-              error={fieldErrors[coordKey]}
               className="flex flex-col gap-1 min-w-0"
               labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
             >
               {(fieldProps) => (
                 <input
                   {...fieldProps}
                   type="number"
                   min={0}
-                  max={1}
-                  step={0.05}
-                  value={step.options[coordKey] === undefined ? '' : String(step.options[coordKey])}
-                  onChange={(event) => onChange(coordKey, event.target.value)}
-                  className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors[coordKey]))}`}
+                  max={100}
+                  step={1}
+                  aria-invalid={hasError ? true : undefined}
+                  aria-describedby={hasError && cropErrorMessages.length > 0 ? cropErrorId : undefined}
+                  value={value}
+                  onChange={(event) =>
+                    onChange(coordKey, cropMarginPercentToCoord(event.target.value, invert))
+                  }
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(hasError)}`}
                 />
               )}
             </FormField>
           ))}
         </div>
+        {cropErrorMessages.length > 0 && (
+          <div id={cropErrorId} role="alert" className="flex flex-col gap-0.5">
+            {cropErrorMessages.map((message) => (
+              <p key={message} className={STEP_ERROR_CLASS}>
+                {message}
+              </p>
+            ))}
+          </div>
+        )}
         <FormField
           label="Pages"
           layout="inline"
@@ -876,7 +1070,11 @@ function StepOptions({
 
     const addCustomField = () => {
       const k = newMetaKey.trim()
-      if (!k) return
+      if (!k) {
+        setMetaKeyError('Enter a custom field key before adding.')
+        return
+      }
+      setMetaKeyError(null)
       onChange('custom_fields', { ...customFields, [k]: newMetaVal })
       setNewMetaKey('')
       setNewMetaVal('')
@@ -916,7 +1114,7 @@ function StepOptions({
         </div>
         {mode === 'scrub' ? (
           <p className="text-[11px] leading-relaxed text-muted">
-            Removes Info fields, XMP, JavaScript, and thumbnails.
+            Removes all document properties, hidden metadata, interactive scripts, and page thumbnails.
           </p>
         ) : (
           <div className="flex flex-col gap-1.5">
@@ -945,7 +1143,7 @@ function StepOptions({
                 onChange={(event) => onChange('clear_xmp', event.target.checked)}
                 className="h-3.5 w-3.5 rounded border border-input-border bg-background accent-accent cursor-pointer"
               />
-              <span>Clear XMP metadata</span>
+              <span>Clear hidden metadata</span>
             </label>
             <DisclosureSection
               open={advancedOpen}
@@ -1008,10 +1206,14 @@ function StepOptions({
                 <input
                   type="text"
                   aria-label="Custom metadata key"
+                  aria-invalid={metaKeyError ? true : undefined}
                   placeholder="Key"
                   value={newMetaKey}
-                  onChange={(event) => setNewMetaKey(event.target.value)}
-                  className="h-7 w-20 rounded-md border border-input-border bg-background px-1.5 font-mono text-[11px]"
+                  onChange={(event) => {
+                    setNewMetaKey(event.target.value)
+                    if (metaKeyError) setMetaKeyError(null)
+                  }}
+                  className={`h-7 w-20 rounded-md border bg-background px-1.5 font-mono text-[11px] ${controlBorderClass(Boolean(metaKeyError))}`}
                 />
                 <input
                   type="text"
@@ -1029,6 +1231,11 @@ function StepOptions({
                   Add
                 </button>
               </div>
+              {metaKeyError && (
+                <p role="alert" className={STEP_ERROR_CLASS}>
+                  {metaKeyError}
+                </p>
+              )}
               {fieldErrors.standard_fields && (
                 <p className={STEP_ERROR_CLASS}>{fieldErrors.standard_fields}</p>
               )}
@@ -2022,14 +2229,15 @@ function StepOptions({
           errorClassName={STEP_ERROR_CLASS}
         >
           {(fieldProps) => (
-            <input
+            <PasswordInput
               {...fieldProps}
-              type="password"
               aria-label="Protect password"
               value={openPw}
               onChange={(event) => onChange('password', event.target.value)}
               placeholder="Never saved or shared"
-              className={`h-8 rounded-md border bg-background px-2 text-xs ${controlBorderClass(Boolean(fieldErrors.password))}`}
+              size="xs"
+              showLabel="Show open password"
+              hideLabel="Hide open password"
             />
           )}
         </FormField>
@@ -2055,14 +2263,15 @@ function StepOptions({
             errorClassName={STEP_ERROR_CLASS}
           >
             {(fieldProps) => (
-              <input
+              <PasswordInput
                 {...fieldProps}
-                type="password"
                 aria-label="Protect permissions password"
                 value={ownerPw}
                 onChange={(event) => onChange('owner_password', event.target.value)}
                 placeholder="Optional owner password"
-                className={`h-8 rounded-md border bg-background px-2 text-xs ${controlBorderClass(Boolean(fieldErrors.owner_password))}`}
+                size="xs"
+                showLabel="Show permissions password"
+                hideLabel="Hide permissions password"
               />
             )}
           </FormField>
@@ -2102,14 +2311,15 @@ function StepOptions({
       errorClassName={STEP_ERROR_CLASS}
     >
       {(fieldProps) => (
-        <input
+        <PasswordInput
           {...fieldProps}
-          type="password"
           aria-label={`${TOOL_LABELS[step.tool]} password`}
           value={String(step.options.password ?? '')}
           onChange={(event) => onChange('password', event.target.value)}
           placeholder="Enter when running"
-          className={`h-8 rounded-md border bg-background px-2 text-xs ${controlBorderClass(Boolean(fieldErrors.password))}`}
+          size="xs"
+          showLabel="Show unlock password"
+          hideLabel="Hide unlock password"
         />
       )}
     </FormField>
@@ -2313,8 +2523,19 @@ export default function WorkflowsPage() {
     () => recipeSignature(name, steps) !== savedBaseline,
     [name, steps, savedBaseline],
   )
+  const isWorkflowDirty = hasUnsavedSteps || batchJob.hasUnprotectedResults
+  const workflowDirtyReason =
+    batchJob.undownloadedDoneCount > 0
+      ? 'batch-results'
+      : batchJob.isRunning
+        ? 'batch-running'
+        : 'edits'
   const { guardAction, dialogProps: dirtyDialogProps } = useDirtyGuard({
-    isDirty: hasUnsavedSteps,
+    isDirty: isWorkflowDirty,
+    route: '/workflows',
+    toolTitle: 'Custom Workflows',
+    reason: workflowDirtyReason,
+    undownloadedBatchCount: batchJob.undownloadedDoneCount,
   })
 
   useEffect(() => {
@@ -2353,15 +2574,6 @@ export default function WorkflowsPage() {
       cancelled = true
     }
   }, [])
-
-  useEffect(() => {
-    if (!batchJob.hasUnprotectedResults) return
-    const handler = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-    }
-    window.addEventListener('beforeunload', handler)
-    return () => window.removeEventListener('beforeunload', handler)
-  }, [batchJob.hasUnprotectedResults])
 
   const syncFilesForSteps = useCallback(
     (nextSteps: WorkflowStep[], requeueExistingBatch = false) => {
@@ -2603,6 +2815,21 @@ export default function WorkflowsPage() {
     setSteps((current) =>
       current.map((step, item) => {
         if (item !== index) return step
+        if (key === '__crop_preset') {
+          const pct = Number(value)
+          const frac = Number.isFinite(pct) ? Math.round(pct * 100) / 10000 : 0
+          const far = Number.isFinite(pct) ? Math.round((100 - pct) * 100) / 10000 : 1
+          return {
+            ...step,
+            options: {
+              ...step.options,
+              x0: frac,
+              y0: frac,
+              x1: far,
+              y1: far,
+            },
+          }
+        }
         if (key === '__compress_mode') {
           // Level and target_kb are mutually exclusive in the backend contract.
           const nextOptions: Record<string, WorkflowOptionValue> =

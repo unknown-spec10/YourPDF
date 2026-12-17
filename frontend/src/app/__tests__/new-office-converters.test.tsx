@@ -410,6 +410,32 @@ describe('Excel to PDF, PDF to Excel, and PDF to PPTX pages', () => {
     expect(imagesBtnAfterReset).toHaveAttribute('aria-pressed', 'false')
   })
 
+  it('restores the default sheet mode when reset is triggered on /pdf-to-xlsx', async () => {
+    mocks.pathname = '/pdf-to-xlsx'
+    render(<PdfToXlsxPage />)
+
+    const firstFile = new File(['%PDF-1.4'], 'report-1.pdf', { type: 'application/pdf' })
+    dropFiles([firstFile])
+
+    const singleSheetBtn = await screen.findByRole('button', {
+      name: /Single combined sheet/i,
+    })
+    fireEvent.click(singleSheetBtn)
+    expect(singleSheetBtn).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+
+    const secondFile = new File(['%PDF-1.4'], 'report-2.pdf', { type: 'application/pdf' })
+    dropFiles([secondFile])
+
+    const perPageBtn = await screen.findByRole('button', { name: /One sheet per page/i })
+    expect(perPageBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /Single combined sheet/i })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
+  })
+
   it('sends the active mode key in batch FormData on /pdf-to-pptx and /pdf-to-xlsx', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input)

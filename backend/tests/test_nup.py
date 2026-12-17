@@ -1,0 +1,432 @@
+"""Unit, API, and workflow tests for vector N-up PDF layout."""
+
+from __future__ import annotations
+
+import json
+import math
+from io import BytesIO
+from pathlib import Path
+
+import pymupdf
+import pytest
+from pypdf import PdfReader, PdfWriter
+
+from app.errors import InvalidRequest
+from app.tasks.pdf.nup import nup_pdf_task, validate_nup_options
+from app.tasks.pdf.workflow_engine import run_workflow
+from app.tasks.pdf.workflow_spec import validate_steps
+
+
+def _make_numbered_pdf(
+    num_pages: int,
+    *,
+    width: float = 595.276,
+    height: float = 841.89,
+    rotations: dict[int, int] | None = None,
+    cropboxes: dict[int, tuple[float, float, float, float]] | None = None,
+) -> bytes:
+    doc = pymupdf.open()
+    for i in range(num_pages):
+        page = doc.new_page(width=width, height=height)
+        marker = f"PAGE_{i + 1:02d}_MARKER"
+        page.insert_text((72, 120), marker, fontsize=24)
+        if cropboxes and i in cropboxes:
+            page.set_cropbox(pymupdf.Rect(*cropboxes[i]))
+        if rotations and i in rotations:
+            page.set_rotation(rotations[i])
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _encrypt_pdf(pdf_bytes: bytes, secret_value: str = "secret") -> bytes:
+    reader = PdfReader(BytesIO(pdf_bytes))
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    writer.encrypt(secret_value)
+    buf = BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+def _text_center(page: pymupdf.Page, needle: str) -> tuple[float, float]:
+    rects = page.search_for(needle)
+    assert rects, f"Expected to find {needle!r} on page"
+    r = rects[0]
+    return ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0)
+
+
+@pytest.mark.parametrize("pages_per_sheet", [2, 4, 6, 9, 16])
+def test_nup_endpoint_grid_counts_and_vector_text(client, pages_per_sheet: int):
+    total_pages = 12
+    pdf_bytes = _make_numbered_pdf(total_pages)
+
+    response = client.post(
+        "/api/v1/nup",
+        files={"file": ("slides.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "pages_per_sheet": str(pages_per_sheet),
+            "paper_size": "a4",
+            "orientation": "landscape",
+            "order": "ltr",
+            "margin": "18",
+            "spacing": "12",
+            "border": "true",
+            "border_color": "gray",
+            "pages": "all",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/pdf"
+    assert "nup_slides.pdf" in response.headers.get("content-disposition", "")
+
+    out = pymupdf.open(stream=response.content, filetype="pdf")
+    try:
+        expected_sheets = math.ceil(total_pages / pages_per_sheet)
+        assert out.page_count == expected_sheets
+        # A4 landscape dimensions
+        assert abs(out[0].rect.width - 841.89) < 1.0
+        assert abs(out[0].rect.height - 595.276) < 1.0
+        # Verify selectable vector text from all source pages is preserved
+        combined_text = "\n".join(out[i].get_text() for i in range(out.page_count))
+        for i in range(1, total_pages + 1):
+            assert f"PAGE_{i:02d}_MARKER" in combined_text
+        # Verify vector border drawings exist on sheet 1
+        assert len(out[0].get_drawings()) >= min(pages_per_sheet, total_pages)
+    finally:
+        out.close()
+
+
+@pytest.mark.parametrize(
+    ("paper_size", "expected_short", "expected_long"),
+    [
+        ("a4", 595.276, 841.89),
+        ("letter", 612.0, 792.0),
+        ("a3", 841.89, 1190.55),
+    ],
+)
+def test_nup_paper_sizes_and_orientations(
+    client, paper_size: str, expected_short: float, expected_long: float
+):
+    pdf_bytes = _make_numbered_pdf(4)
+
+    for orient, exp_w, exp_h in (
+        ("portrait", expected_short, expected_long),
+        ("landscape", expected_long, expected_short),
+    ):
+        response = client.post(
+            "/api/v1/nup",
+            files={"file": ("doc.pdf", pdf_bytes, "application/pdf")},
+            data={
+                "pages_per_sheet": "4",
+                "paper_size": paper_size,
+                "orientation": orient,
+            },
+        )
+        assert response.status_code == 200, response.text
+        out = pymupdf.open(stream=response.content, filetype="pdf")
+        try:
+            assert out.page_count == 1
+            assert abs(out[0].rect.width - exp_w) < 1.0
+            assert abs(out[0].rect.height - exp_h) < 1.0
+        finally:
+            out.close()
+
+
+def test_nup_auto_paper_size_matches_source(client):
+    pdf_bytes = _make_numbered_pdf(4, width=500.0, height=700.0)
+    response = client.post(
+        "/api/v1/nup",
+        files={"file": ("custom.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "pages_per_sheet": "4",
+            "paper_size": "auto",
+            "orientation": "auto",
+        },
+    )
+    assert response.status_code == 200, response.text
+    out = pymupdf.open(stream=response.content, filetype="pdf")
+    try:
+        assert out.page_count == 1
+        assert abs(out[0].rect.width - 500.0) < 1.0
+        assert abs(out[0].rect.height - 700.0) < 1.0
+    finally:
+        out.close()
+
+
+def test_nup_reading_orders(client):
+    pdf_bytes = _make_numbered_pdf(4)
+
+    # LTR: 1 top-left, 2 top-right, 3 bottom-left, 4 bottom-right
+    resp_ltr = client.post(
+        "/api/v1/nup",
+        files={"file": ("order.pdf", pdf_bytes, "application/pdf")},
+        data={"pages_per_sheet": "4", "orientation": "landscape", "order": "ltr"},
+    )
+    assert resp_ltr.status_code == 200
+    doc_ltr = pymupdf.open(stream=resp_ltr.content, filetype="pdf")
+    try:
+        p1 = _text_center(doc_ltr[0], "PAGE_01_MARKER")
+        p2 = _text_center(doc_ltr[0], "PAGE_02_MARKER")
+        p3 = _text_center(doc_ltr[0], "PAGE_03_MARKER")
+        p4 = _text_center(doc_ltr[0], "PAGE_04_MARKER")
+        assert p1[0] < p2[0] and abs(p1[1] - p2[1]) < 5.0
+        assert p1[1] < p3[1] and abs(p1[0] - p3[0]) < 5.0
+        assert p3[0] < p4[0]
+    finally:
+        doc_ltr.close()
+
+    # RTL: 1 top-right, 2 top-left, 3 bottom-right, 4 bottom-left
+    resp_rtl = client.post(
+        "/api/v1/nup",
+        files={"file": ("order.pdf", pdf_bytes, "application/pdf")},
+        data={"pages_per_sheet": "4", "orientation": "landscape", "order": "rtl"},
+    )
+    assert resp_rtl.status_code == 200
+    doc_rtl = pymupdf.open(stream=resp_rtl.content, filetype="pdf")
+    try:
+        p1 = _text_center(doc_rtl[0], "PAGE_01_MARKER")
+        p2 = _text_center(doc_rtl[0], "PAGE_02_MARKER")
+        p3 = _text_center(doc_rtl[0], "PAGE_03_MARKER")
+        assert p1[0] > p2[0] and abs(p1[1] - p2[1]) < 5.0
+        assert p1[1] < p3[1] and abs(p1[0] - p3[0]) < 5.0
+    finally:
+        doc_rtl.close()
+
+    # TTB: 1 top-left, 2 bottom-left, 3 top-right, 4 bottom-right
+    resp_ttb = client.post(
+        "/api/v1/nup",
+        files={"file": ("order.pdf", pdf_bytes, "application/pdf")},
+        data={"pages_per_sheet": "4", "orientation": "landscape", "order": "ttb"},
+    )
+    assert resp_ttb.status_code == 200
+    doc_ttb = pymupdf.open(stream=resp_ttb.content, filetype="pdf")
+    try:
+        p1 = _text_center(doc_ttb[0], "PAGE_01_MARKER")
+        p2 = _text_center(doc_ttb[0], "PAGE_02_MARKER")
+        p3 = _text_center(doc_ttb[0], "PAGE_03_MARKER")
+        assert p1[1] < p2[1] and abs(p1[0] - p2[0]) < 5.0
+        assert p1[0] < p3[0] and abs(p1[1] - p3[1]) < 5.0
+    finally:
+        doc_ttb.close()
+
+
+def test_nup_honors_rotated_pages_and_nonzero_cropbox(client):
+    pdf_bytes = _make_numbered_pdf(
+        2,
+        width=400.0,
+        height=600.0,
+        rotations={0: 90},
+        cropboxes={1: (50.0, 50.0, 350.0, 300.0)},
+    )
+    response = client.post(
+        "/api/v1/nup",
+        files={"file": ("rotcrop.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "pages_per_sheet": "2",
+            "paper_size": "a4",
+            "orientation": "landscape",
+            "border": "false",
+        },
+    )
+    assert response.status_code == 200, response.text
+    out = pymupdf.open(stream=response.content, filetype="pdf")
+    try:
+        assert out.page_count == 1
+        text = out[0].get_text()
+        assert "PAGE_01_MARKER" in text
+        assert "PAGE_02_MARKER" in text
+    finally:
+        out.close()
+
+
+def test_nup_page_range_selection(client):
+    pdf_bytes = _make_numbered_pdf(8)
+    response = client.post(
+        "/api/v1/nup",
+        files={"file": ("range.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "pages_per_sheet": "2",
+            "pages": "1-2, 5, 7-8",
+        },
+    )
+    assert response.status_code == 200, response.text
+    out = pymupdf.open(stream=response.content, filetype="pdf")
+    try:
+        # 5 selected pages at 2-up -> 3 sheets
+        assert out.page_count == 3
+        text = "\n".join(out[i].get_text() for i in range(out.page_count))
+        assert "PAGE_01_MARKER" in text
+        assert "PAGE_02_MARKER" in text
+        assert "PAGE_05_MARKER" in text
+        assert "PAGE_07_MARKER" in text
+        assert "PAGE_08_MARKER" in text
+        assert "PAGE_03_MARKER" not in text
+        assert "PAGE_04_MARKER" not in text
+        assert "PAGE_06_MARKER" not in text
+    finally:
+        out.close()
+
+
+def test_nup_encrypted_pdf_returns_422(client):
+    locked = _encrypt_pdf(_make_numbered_pdf(4))
+    response = client.post(
+        "/api/v1/nup",
+        files={"file": ("locked.pdf", locked, "application/pdf")},
+        data={"pages_per_sheet": "4"},
+    )
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "ENCRYPTED_PDF"
+    assert "unlock" in body["detail"].lower()
+
+
+@pytest.mark.parametrize(
+    "bad_data",
+    [
+        {"pages_per_sheet": "3"},
+        {"pages_per_sheet": "0"},
+        {"paper_size": "tabloid"},
+        {"orientation": "diagonal"},
+        {"order": "btt"},
+        {"margin": "-5"},
+        {"spacing": "-1"},
+        {"margin": "300", "paper_size": "a4", "orientation": "portrait"},
+        {"border_color": "purple"},
+        {"pages": "abc"},
+    ],
+)
+def test_nup_rejects_invalid_parameters(client, bad_data: dict[str, str]):
+    pdf_bytes = _make_numbered_pdf(4)
+    response = client.post(
+        "/api/v1/nup",
+        files={"file": ("bad.pdf", pdf_bytes, "application/pdf")},
+        data=bad_data,
+    )
+    assert response.status_code == 400, f"Expected 400 for {bad_data}, got {response.status_code}"
+
+
+def test_nup_task_cleans_up_temp_files_on_failure(tmp_path: Path):
+    input_file = tmp_path / "sample.pdf"
+    input_file.write_bytes(_make_numbered_pdf(4))
+    with pytest.raises(InvalidRequest):
+        nup_pdf_task(
+            str(input_file),
+            pages_per_sheet=4,
+            paper_size="a4",
+            orientation="portrait",
+            margin=300.0,
+            spacing=0.0,
+        )
+    assert not input_file.exists()
+    assert list(tmp_path.glob("nup_*.pdf")) == []
+
+
+def test_validate_nup_options_rejects_bool_pages_per_sheet():
+    with pytest.raises(InvalidRequest):
+        validate_nup_options(pages_per_sheet=True)
+
+
+def test_workflow_spec_accepts_and_validates_nup_step():
+    steps = validate_steps(
+        [
+            {"tool": "rotate", "options": {"angle": 90}},
+            {
+                "tool": "nup",
+                "options": {
+                    "pages_per_sheet": 2,
+                    "paper_size": "letter",
+                    "orientation": "landscape",
+                    "order": "rtl",
+                    "margin": 12,
+                    "spacing": 8,
+                    "border": True,
+                    "border_color": "blue",
+                    "pages": "1-4",
+                },
+            },
+            {"tool": "page_numbers", "options": {"position": "bottom-center"}},
+        ]
+    )
+    assert steps[1]["tool"] == "nup"
+    assert steps[1]["options"] == {
+        "pages_per_sheet": 2,
+        "paper_size": "letter",
+        "orientation": "landscape",
+        "order": "rtl",
+        "margin": 12.0,
+        "spacing": 8.0,
+        "border": True,
+        "border_color": "blue",
+        "pages": "1-4",
+    }
+
+    with pytest.raises(InvalidRequest):
+        validate_steps([{"tool": "nup", "options": {"pages_per_sheet": 5}}])
+
+    with pytest.raises(InvalidRequest):
+        validate_steps([{"tool": "nup", "options": {"border": "yes"}}])
+
+
+def test_workflow_engine_chains_rotate_nup_page_numbers(tmp_path: Path):
+    src = tmp_path / "deck.pdf"
+    src.write_bytes(_make_numbered_pdf(6))
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    run_workflow(
+        [str(src)],
+        [
+            {"tool": "rotate", "options": {"angle": 90}},
+            {
+                "tool": "nup",
+                "options": {
+                    "pages_per_sheet": 2,
+                    "paper_size": "a4",
+                    "orientation": "landscape",
+                    "border": True,
+                },
+            },
+            {"tool": "page_numbers", "options": {"position": "bottom-center"}},
+        ],
+        str(out_dir),
+    )
+
+    result_path = out_dir / "result.pdf"
+    assert result_path.exists()
+    doc = pymupdf.open(str(result_path))
+    try:
+        assert doc.page_count == 3
+        text = "\n".join(doc[i].get_text() for i in range(doc.page_count))
+        assert "PAGE_01_MARKER" in text
+        assert "PAGE_06_MARKER" in text
+        assert "Page 1 of 3" in text
+    finally:
+        doc.close()
+
+
+def test_workflow_endpoint_with_nup_step(client):
+    pdf_bytes = _make_numbered_pdf(4)
+    steps = json.dumps(
+        [
+            {"tool": "nup", "options": {"pages_per_sheet": 4, "paper_size": "a4", "border": True}},
+            {"tool": "page_numbers", "options": {"position": "bottom-center"}},
+        ]
+    )
+    response = client.post(
+        "/api/v1/workflow/run",
+        files=[("files", ("slides.pdf", pdf_bytes, "application/pdf"))],
+        data={"steps": steps},
+    )
+    assert response.status_code == 200, response.text
+    doc = pymupdf.open(stream=response.content, filetype="pdf")
+    try:
+        assert doc.page_count == 1
+        text = doc[0].get_text()
+        assert "PAGE_01_MARKER" in text
+        assert "PAGE_04_MARKER" in text
+        assert "Page 1 of 1" in text
+    finally:
+        doc.close()

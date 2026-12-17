@@ -46,6 +46,7 @@ from app.tasks import (
     inspect_metadata_task,
     markdown_to_pdf_task,
     merge_pdfs_task,
+    nup_pdf_task,
     ocr_pdf_task,
     organize_pdf_task,
     pdf_to_docx_task,
@@ -60,6 +61,7 @@ from app.tasks import (
     sign_pdf_task,
     split_pdf_task,
     validate_crop_bounds,
+    validate_nup_options,
     validate_page_number_options,
     validate_sign_placements,
     validate_watermark_font,
@@ -133,6 +135,49 @@ def flatten_pdf(
     )
     headers = signature_headers_for(result.signatures_invalidated)
     return file_response(result.output, result.download_name, headers=headers)
+
+
+@router.post("/nup")
+def nup_pdf(
+    file: UploadFile = File(...),
+    pages_per_sheet: int = Form(4),
+    paper_size: str = Form("a4"),
+    orientation: str = Form("auto"),
+    order: str = Form("ltr"),
+    margin: float = Form(18.0),
+    spacing: float = Form(12.0),
+    border: bool = Form(False),
+    border_color: str = Form("gray"),
+    pages: str = Form("all"),
+):
+    validate_pdf_upload(file)
+    opts = validate_nup_options(
+        pages_per_sheet=pages_per_sheet,
+        paper_size=paper_size,
+        orientation=orientation,
+        order=order,
+        margin=margin,
+        spacing=spacing,
+        border=border,
+        border_color=border_color,
+        pages=pages,
+    )
+
+    relative_path = save_upload_file(file, ".pdf")
+    artifact = nup_pdf_task(
+        relative_path,
+        pages_per_sheet=opts.pages_per_sheet,
+        paper_size=opts.paper_size,
+        orientation=opts.orientation,
+        order=opts.order,
+        margin=opts.margin,
+        spacing=opts.spacing,
+        border=opts.border,
+        border_color=opts.border_color,
+        pages=opts.pages,
+        original_filename=file.filename,
+    )
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
 
 
 @router.post("/edit/inspect-forms")

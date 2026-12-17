@@ -96,10 +96,10 @@ def _raise_if_decode_error(
 _SINGLE_FRAME_FORMATS = frozenset({"HEIF", "HEIC", "AVIF"})
 
 
-def _validate_animated_budget(img: Image.Image, *, ext: str = "") -> None:
+def _validate_animated_budget(img: Image.Image) -> None:
     """Enforce frame count and cumulative pixel limits for multi-frame images."""
     fmt = (getattr(img, "format", None) or "").upper()
-    if ext.lower() in _HEIF_AVIF_EXTS or fmt in _SINGLE_FRAME_FORMATS:
+    if fmt in _SINGLE_FRAME_FORMATS:
         return
     n_frames = int(getattr(img, "n_frames", 1) or 1)
     if n_frames > 1:
@@ -207,7 +207,7 @@ def _save_image_for_ext(
         out.save(output_path, "JPEG", **kwargs)
     elif ext_lower == ".gif":
         if save_all:
-            _validate_animated_budget(img, ext=ext_lower)
+            _validate_animated_budget(img)
         img.save(output_path, save_all=save_all)
     else:
         img.save(output_path)
@@ -259,7 +259,7 @@ def _encode_lossy_bytes(
     elif ext == ".webp":
         save_options: dict = {"quality": quality, "optimize": optimize}
         if getattr(img, "is_animated", False):
-            _validate_animated_budget(img, ext=ext)
+            _validate_animated_budget(img)
             img.seek(0)
             save_options["save_all"] = True
         img.save(buf, "WEBP", **save_options)
@@ -497,7 +497,7 @@ def compress_image_task(
 
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
-            _validate_animated_budget(img, ext=ext)
+            _validate_animated_budget(img)
             if ext in [".jpg", ".jpeg"] and img.mode == "RGB":
                 # Decode oversized phone photos at a reduced DCT scale instead of allocating the
                 # full raster. No-op for images already inside the working size.
@@ -599,7 +599,7 @@ def compress_image_task(
                     )
                     gif_frames = None
                     if is_animated_gif:
-                        _validate_animated_budget(img, ext=ext)
+                        _validate_animated_budget(img)
                         gif_frames = _extract_gif_frames(img)
                     # Probe unquantized palette first, then progressively smaller palettes
                     # with optimize=False, and optimize only the winning selection once.
@@ -739,7 +739,7 @@ def compress_image_task(
                 )
                 gif_frames = None
                 if is_animated_gif:
-                    _validate_animated_budget(img, ext=ext)
+                    _validate_animated_budget(img)
                     if palette_colors is not None:
                         gif_frames = _extract_gif_frames(img)
                 optimized = _encode_gif_bytes(img, None, gif_frames=gif_frames)
@@ -852,6 +852,7 @@ def resize_image_task(
     try:
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
+            _validate_animated_budget(img)
             img = _apply_exif_orientation(img, ext=ext)
             img.load()
             orig_w, orig_h = img.size
@@ -955,6 +956,7 @@ def crop_image_task(
     try:
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
+            _validate_animated_budget(img)
             # Transpose first: the crop rectangle arrives orientation-relative. Since
             # image-orientation: from-image became the browser default, naturalWidth/
             # naturalHeight report the *oriented* dimensions, so the box the user drew on a
@@ -1380,6 +1382,7 @@ def rotate_image_task(
     try:
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
+            _validate_animated_budget(img)
             img = _apply_exif_orientation(img, ext=ext)
             img.load()
 
@@ -1811,6 +1814,7 @@ def watermark_image_task(
         source_had_alpha = False
         with Image.open(file_path) as opened_img:
             _select_primary_frame(opened_img, ext)
+            _validate_animated_budget(opened_img)
             candidate = _apply_exif_orientation(opened_img, ext=ext)
             candidate.load()
             source_had_alpha = _has_alpha(candidate)
@@ -1886,6 +1890,7 @@ def preview_image_task(
     try:
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
+            _validate_animated_budget(img)
             raw_w, raw_h = img.size
             if raw_w * raw_h > MAX_GATE_DECODE_PIXELS:
                 raise InvalidRequest(

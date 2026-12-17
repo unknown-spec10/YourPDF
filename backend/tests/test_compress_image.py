@@ -481,20 +481,21 @@ def test_target_animated_gif_runs_fast_probes_and_single_optimize_pass(client, m
 
 
 @pytest.mark.parametrize(
-    "form_data",
+    "kwargs",
     [
-        {"quality": "40"},
-        {"quality": "85"},
-        {"target_kb": str(TARGET_KB_MIN)},
+        {"quality": 40},
+        {"quality": 85},
+        {"quality": 75, "target_kb": TARGET_KB_MIN},
     ],
 )
-def test_over_budget_animated_gif_fails_closed_without_gif_save(client, monkeypatch, form_data):
-    from app import limits
+def test_over_budget_animated_gif_fails_closed_without_gif_save(tmp_path, monkeypatch, kwargs):
     from app.tasks import image_tasks
 
     original = _animated_gif_bytes(200, 150, n_frames=4)
-    # Force budget exceeded without allocating >64 MP in unit tests.
-    monkeypatch.setattr(limits, "MAX_ANIMATED_IMAGE_PIXELS", 100_000)
+    src = tmp_path / "over-budget.gif"
+    src.write_bytes(original)
+    # Force budget exceeded without allocating >64 MP in unit tests; call the task directly
+    # so the HTTP upload gate cannot mask whether the task itself fails closed.
     monkeypatch.setattr(image_tasks, "MAX_ANIMATED_IMAGE_PIXELS", 100_000)
 
     gif_save_calls: list[dict] = []
@@ -507,13 +508,36 @@ def test_over_budget_animated_gif_fails_closed_without_gif_save(client, monkeypa
 
     monkeypatch.setattr(Image.Image, "save", spy_save)
 
-    response = client.post(
-        "/api/v1/image/compress",
-        files={"file": ("over-budget.gif", original, "image/gif")},
-        data=form_data,
-    )
-    assert response.status_code == 400, response.text
+    with pytest.raises(InvalidRequest, match="pixel|megapixel"):
+        compress_image_task(str(src), original_filename="over-budget.gif", **kwargs)
     assert gif_save_calls == []
+
+
+def test_animated_budget_uses_actual_format_not_extension(tmp_path, monkeypatch):
+    from app.tasks import image_tasks
+
+    src = tmp_path / "disguised.heic"
+    src.write_bytes(_animated_gif_bytes(200, 150, n_frames=4))
+    monkeypatch.setattr(image_tasks, "MAX_ANIMATED_IMAGE_PIXELS", 100_000)
+
+    with Image.open(src) as img:
+        assert img.format == "GIF"
+        with pytest.raises(InvalidRequest):
+            image_tasks._validate_animated_budget(img)
+
+    animated = _animated_gif_bytes(200, 150, n_frames=4)
+    task_calls = (
+        lambda path: image_tasks.resize_image_task(path, width=100),
+        lambda path: image_tasks.crop_image_task(path, 0, 0, 50, 50),
+        lambda path: image_tasks.rotate_image_task(path, angle=90),
+        lambda path: image_tasks.watermark_image_task(path, text="COPY"),
+        lambda path: image_tasks.preview_image_task(path),
+    )
+    for idx, task_call in enumerate(task_calls):
+        target = tmp_path / f"disguised-{idx}.heic"
+        target.write_bytes(animated)
+        with pytest.raises(InvalidRequest):
+            task_call(str(target))
 
 
 def test_target_lossy_marks_reached_when_final_optimize_drops_under_target(tmp_path, monkeypatch):

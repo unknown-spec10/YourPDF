@@ -177,6 +177,33 @@ def _pdf_text_layout(file_path: str, *, validate_images: bool = False) -> str:
     return layout
 
 
+def _pdf_text_layout_with_scanned_pages(
+    file_path: str,
+    *,
+    validate_images: bool = False,
+) -> tuple[str, list[int]]:
+    """Classify a PDF's text layer and return 0-based indices of pages without any text layer.
+
+    Runs inside ``app.workers.pdf_docx_worker`` so PyMuPDF stays out of the main FastAPI process.
+    """
+    with run_worker_session(
+        _PDF_DOCX_WORKER,
+        {
+            "version": 1,
+            "action": "layout",
+            "input_path": file_path,
+            "validate_images": validate_images,
+            "include_scanned_pages": True,
+        },
+        timeout_sec=settings.heavy_task_timeout_sec,
+        worker=run_json_worker,
+    ) as session:
+        layout = str(session.payload.get("layout") or "digital")
+        raw_scanned = session.payload.get("scanned_pages") or []
+        scanned_pages = [int(i) for i in raw_scanned]
+        return layout, scanned_pages
+
+
 def validate_pdf_embedded_images(file_path: str) -> None:
     """Validate all embedded image XObjects in ``file_path`` inside the worker process."""
     with run_worker_session(

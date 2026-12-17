@@ -30,7 +30,11 @@ from app.tasks.pdf.inline_ocr import (
     validate_doc_ocr_options,
 )
 from app.tasks.pdf.pages_spec import parse_page_selection
-from app.tasks.pdf.text import _pdf_text_layout, validate_pdf_embedded_images
+from app.tasks.pdf.text import (
+    _pdf_text_layout,
+    _pdf_text_layout_with_scanned_pages,
+    validate_pdf_embedded_images,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -203,25 +207,25 @@ def pdf_to_xlsx_task(
                 subset_writer.write(subset_file)
             selected_path = subset_path
 
-        layout = (
-            None
-            if resolved_ocr_mode == "always"
-            else _pdf_text_layout(selected_path, validate_images=True)
-        )
+        scanned_local_indices: list[int] = []
         if resolved_ocr_mode == "always":
+            layout = None
             validate_pdf_embedded_images(selected_path)
+        elif resolved_ocr_mode == "auto":
+            layout, scanned_local_indices = _pdf_text_layout_with_scanned_pages(
+                selected_path,
+                validate_images=True,
+            )
+        else:
+            layout = _pdf_text_layout(selected_path, validate_images=True)
         should_run_ocr = resolved_ocr_mode == "always" or (
             resolved_ocr_mode == "auto" and layout in ("scan", "mixed")
         )
         pages_needing_ocr: set[int] = set()
         if should_run_ocr and resolved_ocr_mode == "auto":
-            for idx in selected_indices:
-                try:
-                    has_text = bool((reader.pages[idx].extract_text() or "").strip())
-                except Exception:
-                    has_text = False
-                if not has_text:
-                    pages_needing_ocr.add(idx)
+            pages_needing_ocr = {
+                selected_indices[i] for i in scanned_local_indices if 0 <= i < len(selected_indices)
+            }
 
         import openpyxl
         import pdfplumber

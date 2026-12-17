@@ -811,6 +811,122 @@ def test_pdf_text_layout_preserves_all_classifications(tmp_path):
     assert text_tasks._pdf_text_layout(str(ocr_path)) == "ocr"
 
 
+def test_pdf_text_layout_with_scanned_pages_classifications_and_fallback(tmp_path):
+    import pymupdf
+
+    from app.tasks.pdf import text as text_tasks
+    from app.workers import pdf_docx_worker
+
+    # Full scan (3 blank/scanned pages)
+    scan_path = tmp_path / "full_scan.pdf"
+    doc = pymupdf.open()
+    try:
+        for _ in range(3):
+            doc.new_page(width=400, height=400)
+        doc.save(scan_path)
+    finally:
+        doc.close()
+    assert pdf_docx_worker.classify_pdf_text_layout_with_scanned_pages(str(scan_path)) == (
+        "scan",
+        [0, 1, 2],
+    )
+    assert text_tasks._pdf_text_layout_with_scanned_pages(str(scan_path)) == ("scan", [0, 1, 2])
+
+    # Digital PDF
+    digital_path = tmp_path / "digital.pdf"
+    digital_path.write_bytes(_make_digital_pdf())
+    assert text_tasks._pdf_text_layout_with_scanned_pages(str(digital_path)) == ("digital", [])
+
+    # Already-OCR'd hidden-text PDF
+    ocr_path = tmp_path / "ocr.pdf"
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=400, height=400)
+        page.insert_text((72, 72), "Hidden OCR text", fontsize=14, render_mode=3)
+        doc.save(ocr_path)
+    finally:
+        doc.close()
+    assert text_tasks._pdf_text_layout_with_scanned_pages(str(ocr_path)) == ("ocr", [])
+
+    # Mixed PDF: page 0 digital, page 1 scan, page 2 hidden OCR, page 3 digital, page 4 scan
+    mixed_path = tmp_path / "mixed_all.pdf"
+    doc = pymupdf.open()
+    try:
+        p0 = doc.new_page(width=400, height=400)
+        p0.insert_text((72, 72), "Digital 0", fontsize=14)
+        doc.new_page(width=400, height=400)
+        p2 = doc.new_page(width=400, height=400)
+        p2.insert_text((72, 72), "Hidden OCR 2", fontsize=14, render_mode=3)
+        p3 = doc.new_page(width=400, height=400)
+        p3.insert_text((72, 72), "Digital 3", fontsize=14)
+        doc.new_page(width=400, height=400)
+        doc.save(mixed_path)
+    finally:
+        doc.close()
+    assert pdf_docx_worker.classify_pdf_text_layout_with_scanned_pages(str(mixed_path)) == (
+        "mixed",
+        [1, 4],
+    )
+    assert text_tasks._pdf_text_layout_with_scanned_pages(str(mixed_path)) == ("mixed", [1, 4])
+
+    # Corrupt/unreadable file falls back to ("digital", [])
+    corrupt_path = tmp_path / "corrupt.pdf"
+    corrupt_path.write_bytes(b"not a valid pdf")
+    assert pdf_docx_worker.classify_pdf_text_layout_with_scanned_pages(str(corrupt_path)) == (
+        "digital",
+        [],
+    )
+
+
+def test_layout_worker_handler_early_exit_vs_include_scanned_pages(tmp_path, monkeypatch):
+    import pymupdf
+
+    from app.workers import pdf_docx_worker
+
+    pdf_path = tmp_path / "mixed_handler.pdf"
+    doc = pymupdf.open()
+    try:
+        p0 = doc.new_page(width=400, height=400)
+        p0.insert_text((72, 72), "Digital page 0", fontsize=14)
+        doc.new_page(width=400, height=400)
+        for i in range(2, 6):
+            p = doc.new_page(width=400, height=400)
+            p.insert_text((72, 72), f"Digital page {i}", fontsize=14)
+        doc.save(pdf_path)
+    finally:
+        doc.close()
+
+    real_flags = pdf_docx_worker.page_text_flags
+    inspected: list[int] = []
+
+    def tracking_flags(page):
+        inspected.append(page.number)
+        return real_flags(page)
+
+    monkeypatch.setattr(pdf_docx_worker, "page_text_flags", tracking_flags)
+
+    # Default (include_scanned_pages omitted/False): early exit on mixed, no scanned_pages key
+    result_default = pdf_docx_worker._handler(
+        {"action": "layout", "input_path": str(pdf_path)},
+        tmp_path,
+    )
+    assert result_default == {"layout": "mixed", "images_validated": False}
+    assert inspected == [0, 1]
+
+    # include_scanned_pages=True: scans all pages and returns scanned_pages
+    inspected.clear()
+    result_with_scanned = pdf_docx_worker._handler(
+        {"action": "layout", "input_path": str(pdf_path), "include_scanned_pages": True},
+        tmp_path,
+    )
+    assert result_with_scanned == {
+        "layout": "mixed",
+        "images_validated": False,
+        "scanned_pages": [1],
+    }
+    assert inspected == [0, 1, 2, 3, 4, 5]
+
+
 def _make_pdf_with_embedded_image(width: int, height: int) -> bytes:
     """Create a 1-page PDF with text and an embedded PNG XObject of the given dimensions."""
     import pymupdf

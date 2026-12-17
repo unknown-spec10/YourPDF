@@ -1,20 +1,36 @@
 import { memo } from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PDFDocumentProxy } from 'pdfjs-dist'
 
-const { submitJobMock, pageRenderCounts, observedPropRefs } = vi.hoisted(() => ({
-  submitJobMock: vi.fn(),
-  pageRenderCounts: new Map<number, number>(),
-  observedPropRefs: {
-    renderPageOverlay: new Set<unknown>(),
-    onDrawBox: new Set<unknown>(),
-    onDrawLine: new Set<unknown>(),
-    onDrawInk: new Set<unknown>(),
-    onPointClick: new Set<unknown>(),
-    onTextSelection: new Set<unknown>(),
-    textLayerAriaLabel: new Set<unknown>(),
-  },
+const { submitJobMock, getDocumentMock, pageRenderCounts, observedPropRefs } = vi.hoisted(
+  () => ({
+    submitJobMock: vi.fn(),
+    getDocumentMock: vi.fn(),
+    pageRenderCounts: new Map<number, number>(),
+    observedPropRefs: {
+      renderPageOverlay: new Set<unknown>(),
+      onDrawBox: new Set<unknown>(),
+      onDrawLine: new Set<unknown>(),
+      onDrawInk: new Set<unknown>(),
+      onPointClick: new Set<unknown>(),
+      onTextSelection: new Set<unknown>(),
+      textLayerAriaLabel: new Set<unknown>(),
+    },
+  }),
+)
+
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  getDocument: getDocumentMock,
 }))
+
+const urlMocks = vi.hoisted(() => {
+  let urlSeq = 0
+  const createObjectURL = vi.fn(() => `blob:test-${++urlSeq}`)
+  const revokeObjectURL = vi.fn()
+  return { createObjectURL, revokeObjectURL }
+})
 
 vi.mock('next/navigation', () => ({
   usePathname: () => '/edit',
@@ -42,11 +58,11 @@ interface MockPdfPageProps {
   mode: string
   overlayData: unknown
   renderPageOverlay?: (pageIndex: number, w: number, h: number, data: unknown) => React.ReactNode
-  onDrawBox?: unknown
-  onDrawLine?: unknown
-  onDrawInk?: unknown
+  onDrawBox?: (
+    pageIndex: number,
+    rect: { x0: number; y0: number; x1: number; y1: number },
+  ) => void
   onPointClick?: (pageIndex: number, point: { x: number; y: number }) => void
-  onTextSelection?: unknown
   textLayerAriaLabel?: (pageNumber: number) => string
 }
 
@@ -54,6 +70,7 @@ const MockPdfPageCanvas = memo(function MockPdfPageCanvas({
   pageIndex,
   overlayData,
   renderPageOverlay,
+  onDrawBox,
   onPointClick,
   textLayerAriaLabel,
 }: MockPdfPageProps) {
@@ -63,8 +80,29 @@ const MockPdfPageCanvas = memo(function MockPdfPageCanvas({
       data-testid={`mock-pdf-page-${pageIndex}`}
       aria-label={textLayerAriaLabel?.(pageIndex + 1)}
     >
-      <button type="button" onClick={() => onPointClick?.(pageIndex, { x: 0.4, y: 0.3 })}>
+      <button
+        type="button"
+        onClick={() =>
+          onPointClick?.(
+            pageIndex,
+            pageIndex === 0 ? { x: 0.4, y: 0.3 } : { x: 0.5, y: 0.5 },
+          )
+        }
+      >
         Place point on page {pageIndex + 1}
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          onDrawBox?.(
+            pageIndex,
+            pageIndex === 0
+              ? { x0: 0.1, y0: 0.12, x1: 0.4, y1: 0.22 }
+              : { x0: 0.2, y0: 0.2, x1: 0.5, y1: 0.3 },
+          )
+        }
+      >
+        Draw box on page {pageIndex + 1}
       </button>
       {renderPageOverlay?.(pageIndex, 600, 800, overlayData)}
     </div>
@@ -116,11 +154,8 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
             mode={mode}
             overlayData={pageOverlayData?.get(index)}
             renderPageOverlay={renderPageOverlay}
-            onDrawBox={onDrawBox}
-            onDrawLine={onDrawLine}
-            onDrawInk={onDrawInk}
+            onDrawBox={onDrawBox as MockPdfPageProps['onDrawBox']}
             onPointClick={onPointClick}
-            onTextSelection={onTextSelection}
             textLayerAriaLabel={textLayerAriaLabel}
           />
         ))}
@@ -131,16 +166,148 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
 
 import EditPdfPage from '../page'
 
+function createDeferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function makePdfFile(name: string, content = '%PDF-1.4'): File {
+  const file = new File([content], name, { type: 'application/pdf' })
+  vi.spyOn(file, 'arrayBuffer').mockResolvedValue(new TextEncoder().encode(content).buffer)
+  return file
+}
+
+function makeMockPdfDoc(
+  numPages = 2,
+  getFieldObjects: () => Promise<unknown> = async () => null,
+): PDFDocumentProxy {
+  return {
+    numPages,
+    getFieldObjects: vi.fn(getFieldObjects),
+    getPage: vi.fn(),
+  } as unknown as PDFDocumentProxy
+}
+
+function mockLoadedDoc(doc: PDFDocumentProxy = makeMockPdfDoc(2)) {
+  getDocumentMock.mockImplementationOnce(() => ({
+    promise: Promise.resolve(doc),
+    destroy: vi.fn(),
+  }))
+  return doc
+}
+
+const SAMPLE_INSPECT_RESPONSE = {
+  page_count: 2,
+  has_signatures: false,
+  fields: [
+    {
+      id: 'p0_w0',
+      xref: 10,
+      page: 0,
+      field_name: 'client_name',
+      field_label: 'Client Name',
+      field_type: 'text',
+      rect: { x0: 0.1, y0: 0.15, x1: 0.45, y1: 0.2 },
+      value: 'Initial Corp',
+      on_state: '',
+      options: [],
+      multiline: false,
+      read_only: false,
+    },
+  ],
+}
+
 describe('EditPdfPage', () => {
   const fetchMock = vi.fn()
 
+  function makeEditedResponse() {
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': 'attachment; filename="edited_contract.pdf"',
+      }),
+      blob: async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+    }
+  }
+
+  function stubImageLoad(
+    width = 40,
+    height = 20,
+    options: { defer?: boolean } = {},
+  ): { resolve: () => void } {
+    let pendingResolve: (() => void) | null = null
+    class MockImage {
+      naturalWidth = width
+      naturalHeight = height
+      width = width
+      height = height
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      set src(_value: string) {
+        if (options.defer) {
+          pendingResolve = () => this.onload?.()
+        } else {
+          queueMicrotask(() => this.onload?.())
+        }
+      }
+    }
+    vi.stubGlobal('Image', MockImage)
+    return {
+      resolve: () => {
+        pendingResolve?.()
+      },
+    }
+  }
+
+  async function uploadPdf() {
+    const pdf = makePdfFile('contract.pdf')
+    const dropInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(dropInput, { target: { files: [pdf] } })
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/edit/inspect-forms'),
+        expect.objectContaining({ method: 'POST' }),
+      )
+    })
+    await screen.findByTestId('mock-pdf-viewer')
+  }
+
+  function imageInput(): HTMLInputElement {
+    return screen.getByLabelText('Upload image to PDF') as HTMLInputElement
+  }
+
   beforeEach(() => {
+    fetchMock.mockReset()
     vi.stubGlobal('fetch', fetchMock)
     submitJobMock.mockReset()
+    getDocumentMock.mockReset()
     pageRenderCounts.clear()
     for (const set of Object.values(observedPropRefs)) {
       set.clear()
     }
+    getDocumentMock.mockImplementation(() => ({
+      promise: Promise.resolve(makeMockPdfDoc(2)),
+      destroy: vi.fn(),
+    }))
+    urlMocks.createObjectURL.mockClear()
+    urlMocks.revokeObjectURL.mockClear()
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: urlMocks.createObjectURL,
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: urlMocks.revokeObjectURL,
+    })
     fetchMock.mockResolvedValue({
       ok: true,
       status: 200,
@@ -162,20 +329,6 @@ describe('EditPdfPage', () => {
             multiline: false,
             read_only: false,
           },
-          {
-            id: 'p1_w0',
-            xref: 11,
-            page: 1,
-            field_name: 'sign_date',
-            field_label: 'Sign Date',
-            field_type: 'text',
-            rect: { x0: 0.1, y0: 0.15, x1: 0.45, y1: 0.2 },
-            value: '2026-01-01',
-            on_state: '',
-            options: [],
-            multiline: false,
-            read_only: false,
-          },
         ],
       }),
     })
@@ -183,6 +336,7 @@ describe('EditPdfPage', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 
   it('inspects AcroForms on upload, places a sticky note, fills a form field, and submits /api/v1/edit/apply', async () => {
@@ -201,7 +355,7 @@ describe('EditPdfPage', () => {
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
     expect(fileInput).toBeTruthy()
 
-    const pdf = new File(['%PDF-1.4'], 'contract.pdf', { type: 'application/pdf' })
+    const pdf = makePdfFile('contract.pdf')
     fireEvent.change(fileInput, { target: { files: [pdf] } })
 
     await waitFor(() => {
@@ -241,12 +395,317 @@ describe('EditPdfPage', () => {
     expect(forms).toEqual([{ field_name: 'client_name', page: 0, value: 'Acme Corp' }])
   })
 
-  it('keeps viewer callbacks stable and avoids re-rendering unaffected pages on edits', async () => {
+  it('uploads an image, shows image properties, and submits it as an ordered asset', async () => {
+    stubImageLoad(40, 20)
+    submitJobMock.mockResolvedValue(makeEditedResponse())
     render(<EditPdfPage />)
+    await uploadPdf()
 
+    const png = new File(['png-bytes'], 'logo.png', { type: 'image/png' })
+    fireEvent.change(imageInput(), { target: { files: [png] } })
+
+    const overlay = await screen.findByRole('group', { name: 'Image logo.png on page 1' })
+    expect(overlay).toHaveAttribute('data-selected', 'true')
+    expect(screen.getByRole('button', { name: 'Replace Image' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Lock aspect ratio')).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Remove Image on page 1' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }))
+    await waitFor(() => expect(submitJobMock).toHaveBeenCalledTimes(1))
+
+    const form = submitJobMock.mock.calls[0][1] as FormData
+    const assets = form.getAll('assets') as File[]
+    expect(assets).toHaveLength(1)
+    expect(assets[0].name).toBe('logo.png')
+    const annotations = JSON.parse(String(form.get('annotations')))
+    expect(annotations).toEqual([
+      expect.objectContaining({
+        type: 'image',
+        page: 0,
+        asset_index: 0,
+        x0: 0.68,
+      }),
+    ])
+  })
+
+  it('places a new image on the active page after a page-2 note is placed and removed', async () => {
+    stubImageLoad(20, 20)
+    submitJobMock.mockResolvedValue(makeEditedResponse())
+    render(<EditPdfPage />)
+    await uploadPdf()
+    fireEvent.click(screen.getByRole('button', { name: 'Load 2 pages' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sticky Note' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Place point on page 2' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Sticky Note on page 2' }))
+
+    fireEvent.change(imageInput(), {
+      target: { files: [new File(['png'], 'page-two.png', { type: 'image/png' })] },
+    })
+
+    const overlay = await screen.findByRole('group', { name: 'Image page-two.png on page 2' })
+    expect(overlay).toHaveAttribute('data-selected', 'true')
+  })
+
+  it('keeps the whiteout tool fixed white and converts a selected whiteout when fill is disabled', async () => {
+    submitJobMock.mockResolvedValue(makeEditedResponse())
+    render(<EditPdfPage />)
+    await uploadPdf()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Whiteout' }))
+    expect(screen.getByText(/Whiteout draws a solid white box/i)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Enable shape fill')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Draw box on page 1' }))
+    const whiteout = await screen.findByRole('group', { name: 'Whiteout on page 1' })
+    expect(whiteout).toHaveAttribute('data-selected', 'true')
+    const fillToggle = screen.getByLabelText('Enable shape fill') as HTMLInputElement
+    expect(fillToggle).toBeChecked()
+    expect(screen.getByRole('group', { name: 'Fill color' })).toBeInTheDocument()
+
+    fireEvent.click(fillToggle)
+    await waitFor(() => {
+      expect(screen.getByRole('group', { name: 'Rectangle on page 1' })).toBeInTheDocument()
+    })
+    expect(screen.getByLabelText('Enable shape fill')).not.toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Changes' }))
+    await waitFor(() => expect(submitJobMock).toHaveBeenCalledTimes(1))
+    const form = submitJobMock.mock.calls[0][1] as FormData
+    expect(JSON.parse(String(form.get('annotations')))).toEqual([
+      expect.objectContaining({ type: 'rect', color: '#ffffff', fill_color: null }),
+    ])
+  })
+
+  it('selects rectangle overlays with Enter and Space from the keyboard', async () => {
+    render(<EditPdfPage />)
+    await uploadPdf()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Shape' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Draw box on page 1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Draw box on page 1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }))
+    const rectangles = screen.getAllByRole('group', { name: 'Rectangle on page 1' })
+    expect(rectangles).toHaveLength(2)
+    expect(rectangles[0]).toHaveAttribute('data-selected', 'false')
+    expect(rectangles[1]).toHaveAttribute('data-selected', 'true')
+
+    rectangles[0].focus()
+    fireEvent.keyDown(rectangles[0], { key: 'Enter' })
+    let updated = screen.getAllByRole('group', { name: 'Rectangle on page 1' })
+    expect(updated[0]).toHaveAttribute('data-selected', 'true')
+    expect(updated[1]).toHaveAttribute('data-selected', 'false')
+
+    updated[1].focus()
+    fireEvent.keyDown(updated[1], { key: ' ' })
+    updated = screen.getAllByRole('group', { name: 'Rectangle on page 1' })
+    expect(updated[1]).toHaveAttribute('data-selected', 'true')
+  })
+
+  it('revokes a pending replacement image when its target is removed while decoding', async () => {
+    stubImageLoad(40, 20)
+    render(<EditPdfPage />)
+    await uploadPdf()
+
+    fireEvent.change(imageInput(), {
+      target: { files: [new File(['first'], 'first.png', { type: 'image/png' })] },
+    })
+    await screen.findByRole('group', { name: 'Image first.png on page 1' })
+
+    const pending = stubImageLoad(40, 20, { defer: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Replace Image' }))
+    fireEvent.change(imageInput(), {
+      target: { files: [new File(['second'], 'second.png', { type: 'image/png' })] },
+    })
+    const pendingPreviewUrl = urlMocks.createObjectURL.mock.results.at(-1)?.value as string
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Image on page 1' }))
+    pending.resolve()
+
+    await waitFor(() => {
+      expect(urlMocks.revokeObjectURL).toHaveBeenCalledWith(pendingPreviewUrl)
+    })
+    expect(screen.queryByRole('group', { name: /Image .* on page 1/ })).toBeNull()
+  })
+
+  it('falls back to server inspection when the PDF.js field map is empty', async () => {
+    for (const emptyFields of [null, new Map(), {}]) {
+      fetchMock.mockClear()
+      const doc = makeMockPdfDoc(2, async () => emptyFields)
+      mockLoadedDoc(doc)
+      const view = render(<EditPdfPage />)
+
+      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
+      fireEvent.change(fileInput, { target: { files: [makePdfFile('plain.pdf')] } })
+
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(
+          expect.stringContaining('/api/v1/edit/inspect-forms'),
+          expect.objectContaining({ method: 'POST' }),
+        )
+      })
+      view.unmount()
+    }
+  })
+
+  it('skips server inspection and disables apply when local PDF.js parsing reports a password-protected PDF', async () => {
+    const passwordError = new Error('Document is encrypted')
+    passwordError.name = 'PasswordException'
+    // Return rejected loading tasks whenever PDF.js opens the file or its blob URL.
+    getDocumentMock.mockImplementation(() => ({
+      promise: Promise.reject(passwordError),
+      destroy: vi.fn(),
+    }))
+
+    render(<EditPdfPage />)
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
-    const pdf = new File(['%PDF-1.4'], 'contract.pdf', { type: 'application/pdf' })
-    fireEvent.change(fileInput, { target: { files: [pdf] } })
+    fireEvent.change(fileInput, { target: { files: [makePdfFile('locked.pdf')] } })
+
+    expect(
+      await screen.findByRole('heading', { name: 'This PDF is password-protected' }),
+    ).toBeInTheDocument()
+    expect(getDocumentMock).toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Apply Changes' })).not.toBeInTheDocument()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('falls back to server inspection when local PDF.js parsing fails for a non-password reason', async () => {
+    const parseError = new Error('Invalid PDF structure')
+    parseError.name = 'InvalidPDFException'
+    getDocumentMock.mockImplementation(() => ({
+      promise: Promise.reject(parseError),
+      destroy: vi.fn(),
+    }))
+
+    render(<EditPdfPage />)
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(fileInput, { target: { files: [makePdfFile('quirky.pdf')] } })
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/edit/inspect-forms'),
+        expect.objectContaining({ method: 'POST' }),
+      )
+    })
+    expect(await screen.findByRole('tab', { name: /Fill Forms \(1\)/i })).toBeInTheDocument()
+  })
+
+  it('aborts a stale local preflight when switching files mid-load', async () => {
+    const deferredDoc = createDeferred<PDFDocumentProxy>()
+    getDocumentMock
+      .mockImplementationOnce(() => ({ promise: deferredDoc.promise, destroy: vi.fn() }))
+      .mockImplementationOnce(() => ({
+        promise: Promise.resolve(makeMockPdfDoc(3)),
+        destroy: vi.fn(),
+      }))
+
+    render(<EditPdfPage />)
+    const initialInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(initialInput, { target: { files: [makePdfFile('form-a.pdf')] } })
+    await waitFor(() => expect(getDocumentMock).toHaveBeenCalledTimes(1))
+
+    const replaceInput = document.querySelector(
+      'input[type="file"][accept*=".pdf"]',
+    ) as HTMLInputElement
+    fireEvent.change(replaceInput, { target: { files: [makePdfFile('plain-b.pdf')] } })
+
+    await waitFor(() => {
+      expect(getDocumentMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    // Resolving the stale first document must not trigger a second server inspection.
+    await act(async () => {
+      deferredDoc.resolve(makeMockPdfDoc(2))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('aborts an in-flight inspect-forms request when switching to a password-protected PDF', async () => {
+    const docWithFields = makeMockPdfDoc(2, async () => new Map([['client_name', [{ id: '1' }]]]))
+    mockLoadedDoc(docWithFields)
+    const passwordError = new Error('Document is encrypted')
+    passwordError.name = 'PasswordException'
+    getDocumentMock.mockImplementationOnce(() => ({
+      promise: Promise.reject(passwordError),
+      destroy: vi.fn(),
+    }))
+
+    let capturedSignal: AbortSignal | undefined
+    const pendingFetch = createDeferred<{
+      ok: boolean
+      status: number
+      json: () => Promise<typeof SAMPLE_INSPECT_RESPONSE>
+    }>()
+    fetchMock.mockImplementationOnce((_url: string, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined
+      return pendingFetch.promise
+    })
+
+    render(<EditPdfPage />)
+    const initialInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(initialInput, { target: { files: [makePdfFile('form-a.pdf')] } })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(capturedSignal?.aborted).toBe(false)
+
+    const replaceInput = document.querySelector(
+      'input[type="file"][accept*=".pdf"]',
+    ) as HTMLInputElement
+    getDocumentMock.mockImplementation(() => ({
+      promise: Promise.reject(passwordError),
+      destroy: vi.fn(),
+    }))
+    fireEvent.change(replaceInput, { target: { files: [makePdfFile('locked-b.pdf')] } })
+    await waitFor(() => expect(capturedSignal?.aborted).toBe(true))
+
+    // Even if the stale fetch resolves after abort, its fields are never applied.
+    await act(async () => {
+      pendingFetch.resolve({
+        ok: true,
+        status: 200,
+        json: async () => SAMPLE_INSPECT_RESPONSE,
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(
+      await screen.findByRole('heading', { name: 'This PDF is password-protected' }),
+    ).toBeInTheDocument()
+  })
+
+  it('keeps viewer callbacks stable and avoids re-rendering unaffected pages on edits', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        page_count: 2,
+        has_signatures: false,
+        fields: [
+          SAMPLE_INSPECT_RESPONSE.fields[0],
+          {
+            id: 'p1_w0',
+            xref: 11,
+            page: 1,
+            field_name: 'sign_date',
+            field_label: 'Sign Date',
+            field_type: 'text',
+            rect: { x0: 0.1, y0: 0.15, x1: 0.45, y1: 0.2 },
+            value: '2026-01-01',
+            on_state: '',
+            options: [],
+            multiline: false,
+            read_only: false,
+          },
+        ],
+      }),
+    })
+
+    render(<EditPdfPage />)
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(fileInput, { target: { files: [makePdfFile('contract.pdf')] } })
 
     const clientInput = await screen.findByLabelText('Client Name')
     expect(screen.getByLabelText('Sign Date')).toBeInTheDocument()
@@ -292,7 +751,9 @@ describe('EditPdfPage', () => {
     fireEvent.keyDown(noteBtn, { key: 'Delete' })
     expect(pageRenderCounts.get(0)).toBeGreaterThan(p1BeforeKey)
     expect(pageRenderCounts.get(1)).toBe(p2BeforeKey)
-    expect(screen.queryByText('Sticky Note · Page 1')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Remove Sticky Note on page 1' }),
+    ).not.toBeInTheDocument()
 
     // Changing presets with no selection should not re-render either page.
     const p1BeforeIdleStyle = pageRenderCounts.get(0) ?? 0

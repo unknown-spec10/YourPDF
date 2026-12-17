@@ -42,6 +42,7 @@ type ConvertImageArgs = {
   render_width?: string
   quality?: string
   background_color?: string
+  strip_metadata: boolean
 }
 
 const convertImageSubmitter = ({
@@ -50,8 +51,9 @@ const convertImageSubmitter = ({
   render_width,
   quality,
   background_color,
+  strip_metadata,
 }: ConvertImageArgs) => {
-  const fields: Record<string, string> = { target_format }
+  const fields: Record<string, string | boolean> = { target_format, strip_metadata }
   if (render_width) fields.render_width = render_width
   if (quality) fields.quality = quality
   if (background_color) fields.background_color = background_color
@@ -66,6 +68,7 @@ export default function ConvertImagePage() {
   const [renderWidth, setRenderWidth] = useState<string>('')
   const [backgroundColor, setBackgroundColor] = useState<string>(DEFAULT_BACKGROUND_COLOR)
   const [quality, setQuality] = useState<number>(DEFAULT_QUALITY)
+  const [stripMetadata, setStripMetadata] = useState<boolean>(true)
 
   const job = useFileJob<ConvertImageArgs>(convertImageSubmitter)
 
@@ -98,6 +101,7 @@ export default function ConvertImagePage() {
     await job.submit({
       file,
       target_format: targetFormat,
+      strip_metadata: stripMetadata,
       ...(targetFormat !== 'svg' && isSvg && trimmedWidth !== ''
         ? { render_width: trimmedWidth }
         : {}),
@@ -142,7 +146,10 @@ export default function ConvertImagePage() {
         endpoint: '/api/v1/image/convert',
         buildFormData: (forFile) => {
           const isSvgFile = forFile.name.toLowerCase().endsWith('.svg')
-          const fields: Record<string, string> = { target_format: targetFormat }
+          const fields: Record<string, string | boolean> = {
+            target_format: targetFormat,
+            strip_metadata: stripMetadata,
+          }
           if (targetFormat !== 'svg' && isSvgFile && trimmedWidth !== '') {
             fields.render_width = trimmedWidth
           }
@@ -358,6 +365,26 @@ export default function ConvertImagePage() {
                   ? 'SVG is vector — it renders at this width with aspect preserved. Leave empty for the original size.'
                   : 'Applies only to SVG files in the batch — renders at this width with aspect preserved. Leave empty for the original size.'}
               </p>
+            </div>
+          )}
+
+          {!isSvg && targetFormat !== 'svg' && (
+            <div className="border-t border-border pt-3">
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={stripMetadata}
+                  onChange={(e) => setStripMetadata(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border border-input-border bg-surface accent-accent cursor-pointer"
+                />
+                <span className="flex flex-col gap-0.5">
+                  <span className="text-xs font-medium text-foreground">Strip metadata</span>
+                  <span className="text-[11px] text-muted leading-relaxed">
+                    Remove EXIF, GPS location, and camera tags while keeping visual orientation
+                    and color profile when the output format supports it.
+                  </span>
+                </span>
+              </label>
             </div>
           )}
         </>

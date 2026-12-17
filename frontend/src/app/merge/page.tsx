@@ -17,8 +17,9 @@ import { outputFileName } from '@/lib/filenames'
 import { parsePageSpec } from '@/lib/pageRanges'
 import { formatBytes, formatPages } from '@/lib/format'
 import { MAX_MERGE_PLAN_BLOCKS, MAX_MERGE_PLAN_PAGES } from '@/lib/limits'
+import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
-import { usePdfPageCounts } from '@/components/pdf/usePdfDocument'
+import { usePdfPageCountsWithStatus } from '@/components/pdf/usePdfDocument'
 import { PREVIEW_TILE_LIMIT, PreviewOverflowTile } from '@/components/tool/PreviewPane'
 import {
   PREVIEW_ZOOM_OVERLAY_CLASS,
@@ -67,6 +68,7 @@ export default function MergePage() {
     sortBy: sortFilesBy,
     remove: removeFile,
     removeByKey: removeFileByKey,
+    replaceByKey: replaceFileByKey,
     reset: resetFiles,
   } = useOrderedList<File>()
   const [mode, setMode] = useState<MergeMode>('simple')
@@ -86,7 +88,8 @@ export default function MergePage() {
       })),
     [fileEntries, fileUrls],
   )
-  const pageCounts = usePdfPageCounts(pageCountEntries)
+  const { counts: pageCounts, encryptedKeys } = usePdfPageCountsWithStatus(pageCountEntries)
+  const hasEncryptedFiles = fileKeys.some((key) => Boolean(encryptedKeys[key]))
   const [blocks, setBlocks] = useState<SequenceBlock[]>([])
   // "Interleave pages" emits one block per page of every file, and the API refuses a plan above
   // MAX_MERGE_PLAN_BLOCKS blocks, so the preset says why instead of building one it cannot send.
@@ -119,6 +122,16 @@ export default function MergePage() {
     if (added.length === 0) return
     setBlocks((prev) => [...prev, ...added.map(({ key }) => makeBlock(key, 'all'))])
   }
+
+  const [formError, setFormError] = useState<string | null>(null)
+
+  const handleFileUnlocked = useCallback(
+    (key: string, unlockedFile: File) => {
+      replaceFileByKey(key, unlockedFile)
+      setFormError(null)
+    },
+    [replaceFileByKey],
+  )
 
   const handleRemove = (index: number) => {
     const key = fileEntries[index]?.key
@@ -200,25 +213,41 @@ export default function MergePage() {
     [moveFile],
   )
 
-  const {
-    dragIndex: fileDragIndex,
-    dragOverIndex: fileDragOverIndex,
-    handleDragEnd: resetFileDrag,
-    getItemProps: getFileDragProps,
-  } = useDragReorder(handleFileMove)
-
-  const canStartBlockDrag = useCallback(
+  const canStartFileDrag = useCallback(
     (index: number, event: DragEvent<HTMLElement>) => {
-      const block = blocks[index]
+      const key = fileEntries[index]?.key
       if (
-        (block && focusedBlockInputId === block.id) ||
-        (event.target instanceof HTMLElement && event.target.closest('input, textarea, select'))
+        (key && encryptedKeys[key]) ||
+        (event.target instanceof HTMLElement &&
+          event.target.closest('input, textarea, select, button, a, form'))
       ) {
         return false
       }
       return true
     },
-    [blocks, focusedBlockInputId],
+    [fileEntries, encryptedKeys],
+  )
+
+  const {
+    dragIndex: fileDragIndex,
+    dragOverIndex: fileDragOverIndex,
+    handleDragEnd: resetFileDrag,
+    getItemProps: getFileDragProps,
+  } = useDragReorder(handleFileMove, { canDragStart: canStartFileDrag })
+
+  const canStartBlockDrag = useCallback(
+    (index: number, event: DragEvent<HTMLElement>) => {
+      const block = blocks[index]
+      if (
+        (block && (focusedBlockInputId === block.id || encryptedKeys[block.fileKey])) ||
+        (event.target instanceof HTMLElement &&
+          event.target.closest('input, textarea, select, button, a, form'))
+      ) {
+        return false
+      }
+      return true
+    },
+    [blocks, focusedBlockInputId, encryptedKeys],
   )
 
   const {
@@ -283,7 +312,7 @@ export default function MergePage() {
     return { block, fileIndex, file, total, parsed }
   })
 
-  const countsLoading = blockDetails.some((d) => d.total === undefined)
+  const countsLoading = blockDetails.some((d) => d.total === undefined && !encryptedKeys[d.block.fileKey])
   const hasInvalidBlock = blockDetails.some((d) => !d.parsed.valid)
   const totalOutputPages = blockDetails.reduce((sum, d) => sum + (d.parsed.valid ? d.parsed.pages.length : 0), 0)
 
@@ -320,11 +349,13 @@ export default function MergePage() {
   const visibleTiles = outputTiles.slice(0, PREVIEW_TILE_LIMIT)
   const hiddenCount = Math.max(0, outputTiles.length - visibleTiles.length)
 
-  const [formError, setFormError] = useState<string | null>(null)
-
 
   const handleSubmit = async () => {
     setFormError(null)
+    if (hasEncryptedFiles) {
+      setFormError('Unlock password-protected PDFs before merging.')
+      return
+    }
     if (files.length < 2) {
       setFormError('Please select at least 2 PDF files to merge.')
       return
@@ -475,12 +506,18 @@ export default function MergePage() {
                       </div>
                     )}
                     {blockDetails.map(({ block, file, fileIndex, total, parsed }, blockIndex) => {
-                      const invalid = !parsed.valid
+                      const isLocked = Boolean(encryptedKeys[block.fileKey])
+                      const invalid = !isLocked && !parsed.valid
                       const url = fileUrls[block.fileKey]
                       const color = fileColor(fileIndex)
                       const isDragging = blockDragIndex === blockIndex
                       const isDragTarget = blockDragOverIndex === blockIndex
-                      const isEditingRange = focusedBlockInputId === block.id
+                      const isEditingRange = focusedBlockInputId === block.id || isLocked
+                      const showBlockUnlock =
+                        isLocked &&
+                        Boolean(file) &&
+                        blockDetails.findIndex((entry) => entry.block.fileKey === block.fileKey) ===
+                          blockIndex
                       return (
                         <div
                           key={block.id}
@@ -537,8 +574,18 @@ export default function MergePage() {
                                 </p>
                               </div>
                               <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                                <span className="inline-flex items-center rounded-full bg-accent/10 border border-accent/20 px-2.5 py-0.5 text-xs font-bold text-accent-text">
-                                  {total !== undefined ? formatPages(total) : 'Reading pages…'}
+                                <span
+                                  className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                                    isLocked
+                                      ? 'border-danger/30 bg-danger-subtle text-danger'
+                                      : 'border-accent/20 bg-accent/10 text-accent-text'
+                                  }`}
+                                >
+                                  {isLocked
+                                    ? 'Password-protected'
+                                    : total !== undefined
+                                      ? formatPages(total)
+                                      : 'Reading pages…'}
                                 </span>
                                 {file && <span className="text-xs text-muted">{formatBytes(file.size)}</span>}
                               </div>
@@ -593,6 +640,22 @@ export default function MergePage() {
 
                           {invalid && (
                             <p id={`${block.id}-error`} className="text-xs text-danger leading-relaxed">{parsed.error}</p>
+                          )}
+                          {showBlockUnlock && file && (
+                            <InlinePdfUnlockCard
+                              compact
+                              file={file}
+                              route="/merge"
+                              actionVerb="merging"
+                              onUnlocked={(unlockedFile) =>
+                                handleFileUnlocked(block.fileKey, unlockedFile)
+                              }
+                              onChooseAnotherFile={() => {
+                                if (fileIndex >= 0) handleRemove(fileIndex)
+                              }}
+                              chooseAnotherLabel="Remove file"
+                              className="mt-1"
+                            />
                           )}
                         </div>
                       )
@@ -653,19 +716,24 @@ export default function MergePage() {
                       {fileEntries.map(({ key, item: file }, index) => {
                         const url = fileUrls[key]
                         const total = pageCounts[key]
+                        const isLocked = Boolean(encryptedKeys[key])
                         const color = fileColor(index)
                         const isDragging = fileDragIndex === index
                         const isDragTarget = fileDragOverIndex === index
                         return (
                           <div
                             key={key}
-                            {...getFileDragProps(index)}
+                            {...getFileDragProps(index, { disabled: isLocked })}
                             data-testid={`merge-file-row-${index}`}
-                            className={`flex flex-col gap-2 rounded-xl border p-2.5 sm:p-3 bg-surface transition-colors select-none ${
+                            className={`flex flex-col gap-2 rounded-xl border p-2.5 sm:p-3 bg-surface transition-colors ${
+                              isLocked ? '' : 'select-none'
+                            } ${
                               isDragTarget
                                 ? 'border-accent ring-2 ring-accent/25'
-                                : 'border-border hover:bg-surface-2/40'
-                            } ${isDragging ? 'opacity-60 cursor-grabbing' : 'cursor-grab'}`}
+                                : isLocked
+                                  ? 'border-danger/40'
+                                  : 'border-border hover:bg-surface-2/40'
+                            } ${isDragging ? 'opacity-60 cursor-grabbing' : isLocked ? '' : 'cursor-grab'}`}
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <span
@@ -710,8 +778,18 @@ export default function MergePage() {
                                   </p>
                                 </div>
                                 <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                                  <span className="inline-flex items-center rounded-full bg-accent/10 border border-accent/20 px-2.5 py-0.5 text-xs font-bold text-accent-text">
-                                    {total !== undefined ? formatPages(total) : 'Reading pages…'}
+                                  <span
+                                    className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                                      isLocked
+                                        ? 'border-danger/30 bg-danger-subtle text-danger'
+                                        : 'border-accent/20 bg-accent/10 text-accent-text'
+                                    }`}
+                                  >
+                                    {isLocked
+                                      ? 'Password-protected'
+                                      : total !== undefined
+                                        ? formatPages(total)
+                                        : 'Reading pages…'}
                                   </span>
                                   <span className="text-xs text-muted">{formatBytes(file.size)}</span>
                                   <span className="text-xs font-semibold text-muted">Whole file · all pages</span>
@@ -735,6 +813,16 @@ export default function MergePage() {
                                 removeTitle="Remove file"
                               />
                             </div>
+                            {isLocked && (
+                              <InlinePdfUnlockCard
+                                file={file}
+                                onUnlocked={(unlockedFile) => handleFileUnlocked(key, unlockedFile)}
+                                onChooseAnotherFile={() => handleRemove(index)}
+                                route="/merge"
+                                actionVerb="merging"
+                                compact
+                              />
+                            )}
                           </div>
                         )
                       })}
@@ -896,6 +984,7 @@ export default function MergePage() {
                   onClick={handleSubmit}
                   disabled={
                     files.length < 2 ||
+                    hasEncryptedFiles ||
                     job.isSubmitting ||
                     planCapError !== null ||
                     (mode === 'custom' && (hasInvalidBlock || countsLoading || blocks.length === 0))
@@ -908,9 +997,13 @@ export default function MergePage() {
                       ? `Merge sequence (${formatPages(totalOutputPages)})`
                       : `Merge ${files.length} ${files.length === 1 ? 'PDF' : 'PDFs'}`}
                 </button>
-                {files.length < 2 && (
+                {hasEncryptedFiles ? (
+                  <p className="text-xs text-muted text-center leading-relaxed">
+                    Unlock password-protected PDFs above before merging.
+                  </p>
+                ) : files.length < 2 ? (
                   <p className="text-xs text-muted text-center leading-relaxed">Add at least 2 PDFs to enable the merge button.</p>
-                )}
+                ) : null}
                 </section>
                 </div>
               </div>

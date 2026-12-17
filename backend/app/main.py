@@ -90,6 +90,7 @@ app.add_middleware(
         "X-Max-Deskew-Deg",
         "X-Original-Width",
         "X-Original-Height",
+        "X-Metadata-Stripped",
     ],
 )
 

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
+import { getBlobForObjectUrl, getObjectUrlForBlob } from '@/hooks/useObjectUrl'
 import { fetchServerPdfPageCount } from '@/lib/api'
 import { loadPdfjs, type PdfjsModule } from '@/lib/pdfjs'
 
@@ -47,7 +48,16 @@ const urlCache = new Map<string, CacheEntry>()
 const blobCache = new WeakMap<Blob, CacheEntry>()
 
 function getCachedEntry(source: NonNullPdfSource): CacheEntry | undefined {
-  return typeof source === 'string' ? urlCache.get(source) : blobCache.get(source)
+  if (typeof source === 'string') {
+    const direct = urlCache.get(source)
+    if (direct) return direct
+    const blob = getBlobForObjectUrl(source)
+    return blob ? blobCache.get(blob) : undefined
+  }
+  const direct = blobCache.get(source)
+  if (direct) return direct
+  const url = getObjectUrlForBlob(source)
+  return url ? urlCache.get(url) : undefined
 }
 
 function setCachedEntry(source: NonNullPdfSource, entry: CacheEntry): void {
@@ -177,6 +187,7 @@ export function usePdfDocument(
   source: PdfSource,
   onDocumentLoaded?: (pageCount: number) => void,
 ): PdfDocumentState {
+  const [stateSource, setStateSource] = useState<PdfSource>(null)
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
   const [pageCount, setPageCount] = useState(0)
   const [error, setError] = useState<string | null>(null)
@@ -190,6 +201,7 @@ export function usePdfDocument(
 
   useEffect(() => {
     if (!source) {
+      setStateSource(null)
       setDoc(null)
       setPageCount(0)
       setError(null)
@@ -202,6 +214,7 @@ export function usePdfDocument(
     const entry = acquireDocument(source)
 
     if (entry.doc) {
+      setStateSource(source)
       setDoc(entry.doc)
       setPageCount(entry.doc.numPages)
       setError(null)
@@ -209,6 +222,7 @@ export function usePdfDocument(
       setLoading(false)
       loadedCallback.current?.(entry.doc.numPages)
     } else {
+      setStateSource(source)
       setLoading(true)
       setError(null)
       setIsEncrypted(false)
@@ -244,6 +258,16 @@ export function usePdfDocument(
       releaseDocument(entry)
     }
   }, [source])
+
+  if (source !== stateSource) {
+    return {
+      doc: null,
+      pageCount: 0,
+      error: null,
+      isEncrypted: false,
+      loading: Boolean(source),
+    }
+  }
 
   return { doc, pageCount, error, isEncrypted, loading }
 }
@@ -391,19 +415,27 @@ interface ActivePageCountRecord {
   cancelled: boolean
 }
 
+export interface PdfPageCountsWithStatus {
+  counts: Record<string, number>
+  encryptedKeys: Record<string, boolean>
+}
+
 /**
- * Shared ref-counted page-count hook for multi-file workspaces (e.g. `/merge`).
+ * Shared ref-counted page-count and encryption-status hook for multi-file workspaces (e.g. `/merge`).
  *
  * Each `{ key, url, file }` entry acquires one `urlCache` subscription keyed by `url` so page
  * counting and `PdfPagePreview` tiles share a single `PDFDocumentProxy` per file. Reordering
  * entries keeps surviving subscriptions alive without re-parsing; removing an entry or unmounting
  * releases the cached document and aborts any in-flight `/api/v1/pdf-info` fallback.
+ * Password-protected PDFs (`PasswordException`) set `encryptedKeys[key] = true` and skip the
+ * server fallback.
  */
-export function usePdfPageCounts(
+export function usePdfPageCountsWithStatus(
   entries: ReadonlyArray<PdfPageCountEntry>,
-): Record<string, number> {
+): PdfPageCountsWithStatus {
   const activeRef = useRef<Map<string, ActivePageCountRecord>>(new Map())
   const [counts, setCounts] = useState<Record<string, number>>({})
+  const [encryptedKeys, setEncryptedKeys] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
     const active = activeRef.current
@@ -464,12 +496,23 @@ export function usePdfPageCounts(
             const count = normalizePageCount(loaded?.numPages)
             if (count !== null) {
               setCounts((prev) => (prev[key] === count ? prev : { ...prev, [key]: count }))
+              setEncryptedKeys((prev) => {
+                if (!prev[key]) return prev
+                const next = { ...prev }
+                delete next[key]
+                return next
+              })
             } else {
               runFallback()
             }
           },
-          () => {
+          (reason) => {
             if (record.cancelled) return
+            const err = reason as { name?: string } | undefined
+            if (err?.name === 'PasswordException') {
+              setEncryptedKeys((prev) => (prev[key] ? prev : { ...prev, [key]: true }))
+              return
+            }
             runFallback()
           },
         )
@@ -495,6 +538,24 @@ export function usePdfPageCounts(
         }
         return next
       })
+      setEncryptedKeys((prev) => {
+        let next = prev
+        for (const key of removedKeys) {
+          if (key in next) {
+            if (next === prev) next = { ...prev }
+            delete next[key]
+          }
+        }
+        if (hasImmediateCounts) {
+          for (const key of Object.keys(immediateCounts)) {
+            if (key in next) {
+              if (next === prev) next = { ...prev }
+              delete next[key]
+            }
+          }
+        }
+        return next
+      })
     }
   }, [entries])
 
@@ -510,7 +571,16 @@ export function usePdfPageCounts(
     }
   }, [])
 
-  return counts
+  return { counts, encryptedKeys }
+}
+
+/**
+ * Shared ref-counted page-count hook for multi-file workspaces (e.g. `/merge`).
+ */
+export function usePdfPageCounts(
+  entries: ReadonlyArray<PdfPageCountEntry>,
+): Record<string, number> {
+  return usePdfPageCountsWithStatus(entries).counts
 }
 
 export interface CachedPdfDocument {
@@ -641,3 +711,100 @@ export function usePdfDocumentCache(
 
   return snapshot
 }
+
+interface ActiveEncryptionRecord {
+  cacheEntry: CacheEntry
+  cancelled: boolean
+}
+
+/**
+ * Shared ref-counted encryption detector for multi-file workspaces (e.g. `/workflows`).
+ * Acquires entries from the shared PDF.js document cache without issuing `/api/v1/pdf-info`
+ * fallbacks and returns the set of `File` instances that triggered `PasswordException`.
+ */
+function isPdfFile(file: File): boolean {
+  return file.type === 'application/pdf' || /\.pdf$/i.test(file.name)
+}
+
+export function usePdfEncryptedFiles(
+  files: ReadonlyArray<File>,
+  enabled = true,
+): ReadonlySet<File> {
+  const [encryptedFiles, setEncryptedFiles] = useState<Set<File>>(() => new Set())
+  const activeRef = useRef<Map<File, ActiveEncryptionRecord>>(new Map())
+
+  useEffect(() => {
+    const active = activeRef.current
+    const targetFiles = enabled ? new Set(files.filter(isPdfFile)) : new Set<File>()
+
+    let removedAny = false
+    for (const [file, record] of active.entries()) {
+      if (!targetFiles.has(file)) {
+        record.cancelled = true
+        releaseDocument(record.cacheEntry)
+        active.delete(file)
+        removedAny = true
+      }
+    }
+    if (removedAny) {
+      setEncryptedFiles((prev) => {
+        let changed = false
+        const next = new Set<File>()
+        for (const file of prev) {
+          if (targetFiles.has(file)) {
+            next.add(file)
+          } else {
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
+    }
+
+    if (!enabled) return
+
+    for (const file of targetFiles) {
+      if (active.has(file)) continue
+      const cacheEntry = acquireDocument(file)
+      const record: ActiveEncryptionRecord = {
+        cacheEntry,
+        cancelled: false,
+      }
+      active.set(file, record)
+
+      if (cacheEntry.doc) continue
+
+      cacheEntry.promise.then(
+        () => {
+          // Opened cleanly — not encrypted.
+        },
+        (reason) => {
+          if (record.cancelled) return
+          const err = reason as { name?: string } | undefined
+          if (err?.name === 'PasswordException') {
+            setEncryptedFiles((prev) => {
+              if (prev.has(file)) return prev
+              const next = new Set(prev)
+              next.add(file)
+              return next
+            })
+          }
+        },
+      )
+    }
+  }, [enabled, files])
+
+  useEffect(() => {
+    const active = activeRef.current
+    return () => {
+      for (const record of active.values()) {
+        record.cancelled = true
+        releaseDocument(record.cacheEntry)
+      }
+      active.clear()
+    }
+  }, [])
+
+  return encryptedFiles
+}
+

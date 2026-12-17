@@ -16,7 +16,13 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from app.errors import DomainError, InvalidRequest
 from app.image_formats import register_image_formats
-from app.limits import MAX_GATE_DECODE_PIXELS, MAX_IMAGE_DIMENSION
+from app.limits import (
+    MAX_ANIMATED_IMAGE_FRAMES,
+    MAX_ANIMATED_IMAGE_PIXELS,
+    MAX_GATE_DECODE_PIXELS,
+    MAX_IMAGE_DIMENSION,
+    validate_animated_image_budget,
+)
 from app.notices import (
     IMAGE_ALREADY_OPTIMIZED,
     IMAGE_ALREADY_SMALLER,
@@ -32,6 +38,12 @@ from app.tasks.common import (
     write_text,
 )
 from app.tasks.image_decode import decode_bounded_rgba
+from app.tasks.image_metadata import (
+    _save_clean_image,
+    clean_image_info,
+    extract_preserved_exif_bytes,
+    image_has_metadata,
+)
 from app.tasks.watermark_spec import (
     WATERMARK_MARGIN,
     parse_hex_rgb,
@@ -87,15 +99,55 @@ def _raise_if_decode_error(
     raise exc
 
 
+_SINGLE_FRAME_FORMATS = frozenset({"HEIF", "HEIC", "AVIF"})
+
+
+def _validate_animated_budget(img: Image.Image) -> None:
+    """Enforce frame count and cumulative pixel limits for multi-frame images."""
+    fmt = (getattr(img, "format", None) or "").upper()
+    if fmt in _SINGLE_FRAME_FORMATS:
+        return
+    n_frames = int(getattr(img, "n_frames", 1) or 1)
+    if n_frames > 1:
+        validate_animated_image_budget(
+            img.width,
+            img.height,
+            n_frames,
+            max_frames=MAX_ANIMATED_IMAGE_FRAMES,
+            max_pixels=MAX_ANIMATED_IMAGE_PIXELS,
+        )
+
+
 def _load_all_frames(img: Image.Image) -> None:
     """Decode every frame so truncated/corrupt payloads fail here (as 400), not downstream.
 
     Used before returning original bytes untouched on passthrough paths, where a
-    first-frame-only decode would let corrupt later frames through.
+    first-frame-only decode would let corrupt later frames through. Enforces both the
+    header-declared budget and a per-frame loop bound so crafted streams that under-report
+    ``n_frames`` cannot loop indefinitely.
     """
-    while True:
+    _validate_animated_budget(img)
+    fmt = (getattr(img, "format", None) or "").upper()
+    if fmt in _SINGLE_FRAME_FORMATS:
         img.load()
-        if not getattr(img, "is_animated", False):
+        return
+    is_animated = bool(getattr(img, "is_animated", False))
+    frame_count = 0
+    total_pixels = 0
+    while True:
+        frame_count += 1
+        total_pixels += img.width * img.height
+        if frame_count > 1:
+            validate_animated_image_budget(
+                img.width,
+                img.height,
+                frame_count,
+                total_pixels=total_pixels,
+                max_frames=MAX_ANIMATED_IMAGE_FRAMES,
+                max_pixels=MAX_ANIMATED_IMAGE_PIXELS,
+            )
+        img.load()
+        if not is_animated and not getattr(img, "is_animated", False):
             return
         try:
             img.seek(img.tell() + 1)
@@ -134,6 +186,9 @@ def _save_image_for_ext(
     *,
     quality: int | None = None,
     save_all: bool = False,
+    exif: bytes | None = None,
+    icc_profile: bytes | None = None,
+    strip_metadata: bool = True,
 ) -> None:
     """Save ``img`` to ``output_path`` with safe color-mode conversion for ``ext``."""
     ext_lower = ext.lower()
@@ -144,6 +199,13 @@ def _save_image_for_ext(
         kwargs: dict = {}
         if quality is not None:
             kwargs["quality"] = quality
+        if strip_metadata:
+            kwargs["exif"] = None
+            kwargs["xmp"] = None
+        elif exif:
+            kwargs["exif"] = exif
+        if icc_profile:
+            kwargs["icc_profile"] = icc_profile
         out.save(output_path, "HEIF", **kwargs)
     elif ext_lower == ".avif":
         out = img
@@ -152,14 +214,24 @@ def _save_image_for_ext(
         kwargs = {}
         if quality is not None:
             kwargs["quality"] = quality
+        if not strip_metadata and exif:
+            kwargs["exif"] = exif
+        if icc_profile:
+            kwargs["icc_profile"] = icc_profile
         out.save(output_path, "AVIF", **kwargs)
     elif ext_lower in (".jpg", ".jpeg"):
         out = img if img.mode in ("RGB", "L", "CMYK") else img.convert("RGB")
         kwargs = {"optimize": True}
         if quality is not None:
             kwargs["quality"] = quality
+        if not strip_metadata and exif:
+            kwargs["exif"] = exif
+        if icc_profile:
+            kwargs["icc_profile"] = icc_profile
         out.save(output_path, "JPEG", **kwargs)
     elif ext_lower == ".gif":
+        if save_all:
+            _validate_animated_budget(img)
         img.save(output_path, save_all=save_all)
     else:
         img.save(output_path)
@@ -202,28 +274,55 @@ def _encode_lossy_bytes(
     ext: str,
     quality: int,
     optimize: bool = True,
+    *,
+    exif: bytes | None = None,
+    icc_profile: bytes | None = None,
+    strip_metadata: bool = True,
 ) -> bytes:
     """Encode a lossy image (JPEG, WEBP, HEIC/HEIF, AVIF) into memory at ``quality``."""
     buf = io.BytesIO()
     if ext in (".jpg", ".jpeg"):
         out = img if img.mode in ("RGB", "L", "CMYK") else img.convert("RGB")
-        out.save(buf, "JPEG", quality=quality, optimize=optimize)
-    elif ext == ".webp":
         save_options: dict = {"quality": quality, "optimize": optimize}
+        if not strip_metadata and exif:
+            save_options["exif"] = exif
+        if icc_profile:
+            save_options["icc_profile"] = icc_profile
+        out.save(buf, "JPEG", **save_options)
+    elif ext == ".webp":
+        save_options = {"quality": quality, "optimize": optimize}
         if getattr(img, "is_animated", False):
+            _validate_animated_budget(img)
             img.seek(0)
             save_options["save_all"] = True
+        if not strip_metadata and exif:
+            save_options["exif"] = exif
+        if icc_profile:
+            save_options["icc_profile"] = icc_profile
         img.save(buf, "WEBP", **save_options)
     elif ext in (".heic", ".heif"):
         out = img
         if out.mode not in ("RGB", "RGBA", "L"):
             out = out.convert("RGBA" if _has_alpha(out) else "RGB")
-        out.save(buf, "HEIF", quality=quality)
+        save_options = {"quality": quality}
+        if strip_metadata:
+            save_options["exif"] = None
+            save_options["xmp"] = None
+        elif exif:
+            save_options["exif"] = exif
+        if icc_profile:
+            save_options["icc_profile"] = icc_profile
+        out.save(buf, "HEIF", **save_options)
     elif ext == ".avif":
         out = img
         if out.mode not in ("RGB", "RGBA"):
             out = out.convert("RGBA" if _has_alpha(out) else "RGB")
-        out.save(buf, "AVIF", quality=quality)
+        save_options = {"quality": quality}
+        if not strip_metadata and exif:
+            save_options["exif"] = exif
+        if icc_profile:
+            save_options["icc_profile"] = icc_profile
+        out.save(buf, "AVIF", **save_options)
     return buf.getvalue()
 
 
@@ -231,6 +330,10 @@ def _encode_png_bytes(
     img: Image.Image,
     palette_colors: int | None,
     optimize: bool = True,
+    *,
+    exif: bytes | None = None,
+    icc_profile: bytes | None = None,
+    strip_metadata: bool = True,
 ) -> bytes:
     """Encode a PNG into memory, optionally reducing to an indexed palette."""
     buf = io.BytesIO()
@@ -245,36 +348,25 @@ def _encode_png_bytes(
             out = palette_source.quantize(colors=palette_colors)
         except ValueError:
             logger.warning("PNG palette reduction skipped for mode %s", img.mode)
-    if optimize:
-        out.save(buf, "PNG", optimize=True)
-    else:
-        out.save(buf, "PNG", optimize=False, compress_level=1)
+    save_options: dict = (
+        {"optimize": True} if optimize else {"optimize": False, "compress_level": 1}
+    )
+    if not strip_metadata and exif:
+        save_options["exif"] = exif
+    if icc_profile:
+        save_options["icc_profile"] = icc_profile
+    out.save(buf, "PNG", **save_options)
     return buf.getvalue()
-
-
-# Animated-GIF extraction materializes a copy of every frame. The upload gate only
-# bounds the first frame, so summed frame pixels (and frame count) get their own
-# budget here — the same 64 MP decode budget the gate applies to a single frame.
-_MAX_GIF_FRAMES = 4096
-
-
-class _GifFrameBudgetExceeded(Exception):
-    """Raised when an animated GIF exceeds the frame-extraction budget."""
 
 
 def _extract_gif_frames(img: Image.Image) -> tuple[list[Image.Image], dict]:
     """Read every frame and animation metadata from a GIF image.
 
-    Raises ``_GifFrameBudgetExceeded`` before copying anything when the summed
-    frame pixels exceed ``MAX_GATE_DECODE_PIXELS`` or the frame count is absurd;
-    callers fall back to Pillow's streamed ``save_all`` encode for those.
+    Raises ``InvalidRequest`` before copying anything when the frame count or summed
+    frame pixels exceed the animated image budget.
     """
-    n_frames = getattr(img, "n_frames", 1)
-    frame_pixels = img.width * img.height
-    if n_frames > _MAX_GIF_FRAMES or n_frames * frame_pixels > MAX_GATE_DECODE_PIXELS:
-        raise _GifFrameBudgetExceeded(
-            f"animated GIF has {n_frames} frames at {frame_pixels}px each"
-        )
+    _validate_animated_budget(img)
+    n_frames = int(getattr(img, "n_frames", 1) or 1)
     frames: list[Image.Image] = []
     durations: list[int] = []
     default_duration = int(img.info.get("duration", 100))
@@ -308,6 +400,7 @@ def _quantize_gif_frame(frame: Image.Image, colors: int) -> Image.Image:
 def _save_gif_image_bytes(img: Image.Image, *, optimize: bool = True) -> bytes:
     buf = io.BytesIO()
     if getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1:
+        _validate_animated_budget(img)
         img.seek(0)
     img.save(buf, "GIF", save_all=True, optimize=optimize)
     return buf.getvalue()
@@ -335,14 +428,10 @@ def _encode_gif_bytes(
     """Encode a static or animated GIF into memory with optimization and optional quantization."""
     is_animated = getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1
     if is_animated:
+        _validate_animated_budget(img)
         if palette_colors is None:
             return _save_gif_image_bytes(img, optimize=optimize)
-        try:
-            frames, save_meta = gif_frames if gif_frames is not None else _extract_gif_frames(img)
-        except _GifFrameBudgetExceeded:
-            # Over the extraction budget: streamed encode without quantization
-            # rather than materializing every frame in the light lane.
-            return _save_gif_image_bytes(img, optimize=optimize)
+        frames, save_meta = gif_frames if gif_frames is not None else _extract_gif_frames(img)
         quantized = [_quantize_gif_frame(frame, palette_colors) for frame in frames]
         return _save_gif_frames_bytes(quantized, save_meta, optimize=optimize)
 
@@ -398,6 +487,7 @@ def compress_image_task(
     quality: int,
     original_filename: str | None = None,
     target_kb: int | None = None,
+    strip_metadata: bool = True,
 ) -> ImageCompressResult:
     """Compress an image (JPEG, PNG, WEBP, HEIC, AVIF, GIF), never returning a larger file.
 
@@ -434,38 +524,73 @@ def compress_image_task(
     keep_output = False
     try:
         if target_bytes is not None and original_size <= target_bytes:
-            logger.info(
-                "Image already at or below target size (%s <= %s bytes); returning original.",
-                original_size,
-                target_bytes,
-            )
-            # Decode before returning the original bytes untouched so a truncated upload
-            # that passed the header-only gate fails with 400 instead of 200.
+            # Decode before returning so a truncated upload fails with 400 instead of 200.
             with Image.open(file_path) as verify_img:
                 _select_primary_frame(verify_img, ext)
+                has_meta = image_has_metadata(verify_img)
+                icc_profile_early = (verify_img.info or {}).get("icc_profile")
                 _load_all_frames(verify_img)
-            os.replace(file_path, output_path)
-            keep_output = True
-            return ImageCompressResult(
-                artifact=FileArtifact(
-                    path=output_path,
-                    download_name=download_name,
-                    cleanup_paths=(output_path,),
-                ),
-                download_name=download_name,
-                original_size=original_size,
-                output_size=original_size,
-                notice_code=TARGET_ALREADY_MET,
-                already_optimized=True,
-                target_bytes=target_bytes,
-                target_reached=True,
-            )
+                if not strip_metadata or not has_meta or ext == ".gif":
+                    if strip_metadata and has_meta and ext == ".gif":
+                        # Animated/static GIF with comment metadata falls through to clean encode.
+                        pass
+                    else:
+                        logger.info(
+                            "Image already at or below target size (%s <= %s bytes); returning original.",
+                            original_size,
+                            target_bytes,
+                        )
+                        os.replace(file_path, output_path)
+                        keep_output = True
+                        return ImageCompressResult(
+                            artifact=FileArtifact(
+                                path=output_path,
+                                download_name=download_name,
+                                cleanup_paths=(output_path,),
+                            ),
+                            download_name=download_name,
+                            original_size=original_size,
+                            output_size=original_size,
+                            notice_code=TARGET_ALREADY_MET,
+                            already_optimized=True,
+                            target_bytes=target_bytes,
+                            target_reached=True,
+                        )
+                else:
+                    # Target is already met, but strip_metadata=True and metadata is present:
+                    # re-encode cleanly instead of leaking raw bytes with EXIF/GPS intact.
+                    oriented = _apply_exif_orientation(verify_img, ext=ext)
+                    oriented.load()
+                    _save_clean_image(oriented, output_path, ext, icc_profile=icc_profile_early)
+                    clean_size = os.path.getsize(output_path)
+                    if clean_size <= target_bytes:
+                        keep_output = True
+                        return ImageCompressResult(
+                            artifact=FileArtifact(
+                                path=output_path,
+                                download_name=download_name,
+                                cleanup_paths=(output_path,),
+                            ),
+                            download_name=download_name,
+                            original_size=original_size,
+                            output_size=clean_size,
+                            notice_code=TARGET_ALREADY_MET,
+                            already_optimized=True,
+                            target_bytes=target_bytes,
+                            target_reached=True,
+                        )
 
         replace_with_original = False
+        had_metadata = False
+        smallest_clean_bytes: bytes | None = None
         target_fallback_result: ImageCompressResult | None = None
 
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
+            _validate_animated_budget(img)
+            had_metadata = image_has_metadata(img)
+            icc_profile = (img.info or {}).get("icc_profile")
+            preserved_exif = None if strip_metadata else extract_preserved_exif_bytes(img)
             if ext in [".jpg", ".jpeg"] and img.mode == "RGB":
                 # Decode oversized phone photos at a reduced DCT scale instead of allocating the
                 # full raster. No-op for images already inside the working size.
@@ -473,6 +598,20 @@ def compress_image_task(
             img = _apply_exif_orientation(img, ext=ext)
             img.load()
             is_animated_non_heif = ext not in _HEIF_AVIF_EXTS and getattr(img, "is_animated", False)
+            if strip_metadata:
+                if is_animated_non_heif:
+                    for _meta_key in (
+                        "exif",
+                        "xmp",
+                        "XML:com.adobe.xmp",
+                        "iptc",
+                        "photoshop",
+                        "comment",
+                        "metadata",
+                    ):
+                        img.info.pop(_meta_key, None)
+                else:
+                    img = clean_image_info(img)
             if max(img.size) > MAX_IMAGE_DIMENSION and not is_animated_non_heif:
                 # The router admits larger photos for this tool only; clamp the output to the
                 # normal working size so the result is genuinely smaller.
@@ -486,10 +625,23 @@ def compress_image_task(
                     lossy_img = _prepare_lossy_image(img, ext)
                     best_meeting_quality: int | None = None
                     smallest_quality: int | None = None
+                    lossy_meta_kwargs: dict = {}
+                    if not strip_metadata or icc_profile is not None:
+                        lossy_meta_kwargs = {
+                            "exif": preserved_exif,
+                            "icc_profile": icc_profile,
+                            "strip_metadata": strip_metadata,
+                        }
                     lo, hi = 1, 95
                     while lo <= hi:
                         mid = (lo + hi) // 2
-                        candidate = _encode_lossy_bytes(lossy_img, ext, mid, optimize=False)
+                        candidate = _encode_lossy_bytes(
+                            lossy_img,
+                            ext,
+                            mid,
+                            optimize=False,
+                            **lossy_meta_kwargs,
+                        )
                         if smallest is None or len(candidate) < len(smallest):
                             smallest = candidate
                             smallest_quality = mid
@@ -506,7 +658,11 @@ def compress_image_task(
                     )
                     if selected_quality is not None and ext in _LOSSY_OPTIMIZE_EXTS:
                         optimized = _encode_lossy_bytes(
-                            lossy_img, ext, selected_quality, optimize=True
+                            lossy_img,
+                            ext,
+                            selected_quality,
+                            optimize=True,
+                            **lossy_meta_kwargs,
                         )
                         if best_meeting is not None:
                             if len(optimized) < len(best_meeting):
@@ -528,14 +684,28 @@ def compress_image_task(
                                 logger.warning(
                                     "PNG palette reduction skipped for mode %s", img.mode
                                 )
-                                candidate = _encode_png_bytes(img, None, optimize=True)
+                                candidate = _encode_png_bytes(
+                                    img,
+                                    None,
+                                    optimize=True,
+                                    exif=preserved_exif,
+                                    icc_profile=icc_profile,
+                                    strip_metadata=strip_metadata,
+                                )
                                 smallest = candidate
                                 smallest_img = None
                                 if len(candidate) <= target_bytes:
                                     best_meeting = candidate
                                     best_meeting_img = None
                                 break
-                            candidate = _encode_png_bytes(quantized, None, optimize=False)
+                            candidate = _encode_png_bytes(
+                                quantized,
+                                None,
+                                optimize=False,
+                                exif=preserved_exif,
+                                icc_profile=icc_profile,
+                                strip_metadata=strip_metadata,
+                            )
                             if smallest is None or len(candidate) < len(smallest):
                                 smallest = candidate
                                 smallest_img = quantized
@@ -547,7 +717,14 @@ def compress_image_task(
                             best_meeting_img if best_meeting_img is not None else smallest_img
                         )
                         if selected_img is not None:
-                            optimized = _encode_png_bytes(selected_img, None, optimize=True)
+                            optimized = _encode_png_bytes(
+                                selected_img,
+                                None,
+                                optimize=True,
+                                exif=preserved_exif,
+                                icc_profile=icc_profile,
+                                strip_metadata=strip_metadata,
+                            )
                             if best_meeting is not None:
                                 if len(optimized) < len(best_meeting):
                                     best_meeting = optimized
@@ -557,7 +734,14 @@ def compress_image_task(
                                 if len(optimized) <= target_bytes:
                                     best_meeting = optimized
                     else:
-                        candidate = _encode_png_bytes(img, None, optimize=True)
+                        candidate = _encode_png_bytes(
+                            img,
+                            None,
+                            optimize=True,
+                            exif=preserved_exif,
+                            icc_profile=icc_profile,
+                            strip_metadata=strip_metadata,
+                        )
                         smallest = candidate
                         if len(candidate) <= target_bytes:
                             best_meeting = candidate
@@ -566,84 +750,72 @@ def compress_image_task(
                         getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1
                     )
                     gif_frames = None
-                    budget_exceeded = False
                     if is_animated_gif:
-                        try:
-                            gif_frames = _extract_gif_frames(img)
-                        except _GifFrameBudgetExceeded:
-                            budget_exceeded = True
-                    if budget_exceeded:
-                        # Over-budget animated GIF: single streamed encode, skip palette loop.
-                        unquantized = _encode_gif_bytes(img, None, optimize=True)
-                        smallest = unquantized
-                        if len(unquantized) <= target_bytes:
-                            best_meeting = unquantized
+                        _validate_animated_budget(img)
+                        gif_frames = _extract_gif_frames(img)
+                    # Probe unquantized palette first, then progressively smaller palettes
+                    # with optimize=False, and optimize only the winning selection once.
+                    unquantized = _encode_gif_bytes(
+                        img, None, gif_frames=gif_frames, optimize=False
+                    )
+                    smallest = unquantized
+                    best_meeting_gif: str | list[Image.Image] | Image.Image | None = None
+                    smallest_gif: str | list[Image.Image] | Image.Image = "unquantized"
+                    if len(unquantized) <= target_bytes:
+                        best_meeting = unquantized
+                        best_meeting_gif = "unquantized"
                     else:
-                        # Probe unquantized palette first, then progressively smaller palettes
-                        # with optimize=False, and optimize only the winning selection once.
-                        unquantized = _encode_gif_bytes(
-                            img, None, gif_frames=gif_frames, optimize=False
+                        static_src = (
+                            None
+                            if is_animated_gif
+                            else (
+                                img
+                                if img.mode in ("RGB", "RGBA")
+                                else img.convert("RGBA" if _has_alpha(img) else "RGB")
+                            )
                         )
-                        smallest = unquantized
-                        best_meeting_gif: str | list[Image.Image] | Image.Image | None = None
-                        smallest_gif: str | list[Image.Image] | Image.Image = "unquantized"
-                        if len(unquantized) <= target_bytes:
-                            best_meeting = unquantized
-                            best_meeting_gif = "unquantized"
-                        else:
-                            static_src = (
-                                None
-                                if is_animated_gif
-                                else (
-                                    img
-                                    if img.mode in ("RGB", "RGBA")
-                                    else img.convert("RGBA" if _has_alpha(img) else "RGB")
+                        for colors in _TARGET_PALETTE_SIZES:
+                            if is_animated_gif and gif_frames is not None:
+                                frames, save_meta = gif_frames
+                                quantized_frames = [
+                                    _quantize_gif_frame(frame, colors) for frame in frames
+                                ]
+                                candidate = _save_gif_frames_bytes(
+                                    quantized_frames, save_meta, optimize=False
                                 )
-                            )
-                            for colors in _TARGET_PALETTE_SIZES:
-                                if is_animated_gif and gif_frames is not None:
-                                    frames, save_meta = gif_frames
-                                    quantized_frames = [
-                                        _quantize_gif_frame(frame, colors) for frame in frames
-                                    ]
-                                    candidate = _save_gif_frames_bytes(
-                                        quantized_frames, save_meta, optimize=False
-                                    )
-                                    selection: list[Image.Image] | Image.Image = quantized_frames
-                                else:
-                                    assert static_src is not None
-                                    quantized_static = static_src.quantize(colors=colors)
-                                    candidate = _save_gif_image_bytes(
-                                        quantized_static, optimize=False
-                                    )
-                                    selection = quantized_static
-                                if len(candidate) < len(smallest):
-                                    smallest = candidate
-                                    smallest_gif = selection
-                                if len(candidate) <= target_bytes:
-                                    best_meeting = candidate
-                                    best_meeting_gif = selection
-                                    break
-                        selected_gif = (
-                            best_meeting_gif if best_meeting_gif is not None else smallest_gif
+                                selection: list[Image.Image] | Image.Image = quantized_frames
+                            else:
+                                assert static_src is not None
+                                quantized_static = static_src.quantize(colors=colors)
+                                candidate = _save_gif_image_bytes(quantized_static, optimize=False)
+                                selection = quantized_static
+                            if len(candidate) < len(smallest):
+                                smallest = candidate
+                                smallest_gif = selection
+                            if len(candidate) <= target_bytes:
+                                best_meeting = candidate
+                                best_meeting_gif = selection
+                                break
+                    selected_gif = (
+                        best_meeting_gif if best_meeting_gif is not None else smallest_gif
+                    )
+                    if selected_gif == "unquantized":
+                        optimized = _save_gif_image_bytes(img, optimize=True)
+                    elif isinstance(selected_gif, list):
+                        assert gif_frames is not None
+                        optimized = _save_gif_frames_bytes(
+                            selected_gif, gif_frames[1], optimize=True
                         )
-                        if selected_gif == "unquantized":
-                            optimized = _save_gif_image_bytes(img, optimize=True)
-                        elif isinstance(selected_gif, list):
-                            assert gif_frames is not None
-                            optimized = _save_gif_frames_bytes(
-                                selected_gif, gif_frames[1], optimize=True
-                            )
-                        else:
-                            optimized = _save_gif_image_bytes(selected_gif, optimize=True)
-                        if best_meeting is not None:
-                            if len(optimized) < len(best_meeting):
-                                best_meeting = optimized
-                        else:
-                            if smallest is None or len(optimized) < len(smallest):
-                                smallest = optimized
-                            if len(optimized) <= target_bytes:
-                                best_meeting = optimized
+                    else:
+                        optimized = _save_gif_image_bytes(selected_gif, optimize=True)
+                    if best_meeting is not None:
+                        if len(optimized) < len(best_meeting):
+                            best_meeting = optimized
+                    else:
+                        if smallest is None or len(optimized) < len(smallest):
+                            smallest = optimized
+                        if len(optimized) <= target_bytes:
+                            best_meeting = optimized
 
                 if best_meeting is not None:
                     with open(output_path, "wb") as out_file:
@@ -679,20 +851,39 @@ def compress_image_task(
                         target_reached=False,
                     )
                 else:
+                    smallest_clean_bytes = smallest
                     replace_with_original = True
             elif ext in [".jpg", ".jpeg"]:
                 if img.mode not in ("RGB", "L", "CMYK"):
                     img = img.convert("RGB")
-                img.save(output_path, "JPEG", quality=quality, optimize=True)
+                jpg_options: dict = {"quality": quality, "optimize": True}
+                if not strip_metadata and preserved_exif:
+                    jpg_options["exif"] = preserved_exif
+                if icc_profile:
+                    jpg_options["icc_profile"] = icc_profile
+                img.save(output_path, "JPEG", **jpg_options)
             elif ext == ".webp":
                 save_options = {"quality": quality, "optimize": True}
                 if getattr(img, "is_animated", False):
                     # Without save_all Pillow writes only the first frame and the animation is
                     # silently lost — a much worse outcome than a slightly larger file.
+                    img.seek(0)
                     save_options["save_all"] = True
+                if not strip_metadata and preserved_exif:
+                    save_options["exif"] = preserved_exif
+                if icc_profile:
+                    save_options["icc_profile"] = icc_profile
                 img.save(output_path, "WEBP", **save_options)
             elif ext in (".heic", ".heif", ".avif"):
-                _save_image_for_ext(img, output_path, ext, quality=quality)
+                _save_image_for_ext(
+                    img,
+                    output_path,
+                    ext,
+                    quality=quality,
+                    exif=preserved_exif,
+                    icc_profile=icc_profile,
+                    strip_metadata=strip_metadata,
+                )
             elif ext == ".png":
                 if (
                     quality < _PNG_PALETTE_CUTOFF
@@ -709,7 +900,12 @@ def compress_image_task(
                         # A mode Pillow cannot palette-reduce: keep the pixels rather than
                         # failing the request; PNG optimisation still applies.
                         logger.warning("PNG palette reduction skipped for mode %s", img.mode)
-                img.save(output_path, "PNG", optimize=True)
+                png_options: dict = {"optimize": True}
+                if not strip_metadata and preserved_exif:
+                    png_options["exif"] = preserved_exif
+                if icc_profile:
+                    png_options["icc_profile"] = icc_profile
+                img.save(output_path, "PNG", **png_options)
             elif ext == ".gif":
                 palette_colors = (
                     (128 if quality < 50 else 256) if quality < _PNG_PALETTE_CUTOFF else None
@@ -718,15 +914,13 @@ def compress_image_task(
                     getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1
                 )
                 gif_frames = None
-                budget_exceeded = False
-                if is_animated_gif and palette_colors is not None:
-                    try:
+                if is_animated_gif:
+                    _validate_animated_budget(img)
+                    if palette_colors is not None:
                         gif_frames = _extract_gif_frames(img)
-                    except _GifFrameBudgetExceeded:
-                        budget_exceeded = True
                 optimized = _encode_gif_bytes(img, None, gif_frames=gif_frames)
                 best_gif = optimized
-                if palette_colors is not None and not budget_exceeded:
+                if palette_colors is not None:
                     quantized_gif = _encode_gif_bytes(img, palette_colors, gif_frames=gif_frames)
                     if len(quantized_gif) < len(best_gif):
                         best_gif = quantized_gif
@@ -737,7 +931,13 @@ def compress_image_task(
             return target_fallback_result
 
         if replace_with_original:
-            os.replace(file_path, output_path)
+            if strip_metadata and had_metadata and smallest_clean_bytes is not None:
+                with open(output_path, "wb") as out_file:
+                    out_file.write(smallest_clean_bytes)
+                output_size_val = len(smallest_clean_bytes)
+            else:
+                os.replace(file_path, output_path)
+                output_size_val = original_size
             keep_output = True
             return ImageCompressResult(
                 artifact=FileArtifact(
@@ -747,7 +947,7 @@ def compress_image_task(
                 ),
                 download_name=download_name,
                 original_size=original_size,
-                output_size=original_size,
+                output_size=output_size_val,
                 notice_code=TARGET_NOT_REACHED,
                 already_optimized=True,
                 target_bytes=target_bytes,
@@ -756,6 +956,25 @@ def compress_image_task(
 
         compressed_size = os.path.getsize(output_path)
         if compressed_size >= original_size:
+            if strip_metadata and had_metadata:
+                logger.info(
+                    "Image compression made no size improvement (%s -> %s bytes); returning clean metadata-stripped copy.",
+                    original_size,
+                    compressed_size,
+                )
+                keep_output = True
+                return ImageCompressResult(
+                    artifact=FileArtifact(
+                        path=output_path,
+                        download_name=download_name,
+                        cleanup_paths=(output_path,),
+                    ),
+                    download_name=download_name,
+                    original_size=original_size,
+                    output_size=compressed_size,
+                    notice_code=IMAGE_ALREADY_OPTIMIZED,
+                    already_optimized=True,
+                )
             logger.info(
                 "Image compression made no size improvement (%s -> %s bytes); returning original.",
                 original_size,
@@ -834,6 +1053,7 @@ def resize_image_task(
     try:
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
+            _validate_animated_budget(img)
             img = _apply_exif_orientation(img, ext=ext)
             img.load()
             orig_w, orig_h = img.size
@@ -937,6 +1157,7 @@ def crop_image_task(
     try:
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
+            _validate_animated_budget(img)
             # Transpose first: the crop rectangle arrives orientation-relative. Since
             # image-orientation: from-image became the browser default, naturalWidth/
             # naturalHeight report the *oriented* dimensions, so the box the user drew on a
@@ -1007,6 +1228,9 @@ def _save_converted_image(
     *,
     quality: int | None,
     matte_rgb: tuple[int, int, int],
+    exif: bytes | None = None,
+    icc_profile: bytes | None = None,
+    strip_metadata: bool = True,
 ) -> None:
     """Convert color mode safely and save an image to ``pillow_format``."""
     if pillow_format == "jpeg":
@@ -1017,6 +1241,10 @@ def _save_converted_image(
         save_kwargs: dict = {"optimize": True}
         if quality is not None:
             save_kwargs["quality"] = quality
+        if not strip_metadata and exif:
+            save_kwargs["exif"] = exif
+        if icc_profile:
+            save_kwargs["icc_profile"] = icc_profile
         img.save(output_path, "JPEG", **save_kwargs)
     elif pillow_format == "bmp":
         if _has_alpha(img):
@@ -1030,6 +1258,15 @@ def _save_converted_image(
         save_kwargs = {"optimize": True}
         if quality is not None:
             save_kwargs["quality"] = quality
+        if getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1:
+            # Preserve multi-frame animations (e.g. animated WebP -> WebP or GIF -> WebP).
+            _validate_animated_budget(img)
+            img.seek(0)
+            save_kwargs["save_all"] = True
+        if not strip_metadata and exif:
+            save_kwargs["exif"] = exif
+        if icc_profile:
+            save_kwargs["icc_profile"] = icc_profile
         img.save(output_path, "WEBP", **save_kwargs)
     elif pillow_format == "avif":
         if img.mode not in ("RGB", "RGBA"):
@@ -1037,9 +1274,15 @@ def _save_converted_image(
         save_kwargs = {}
         if quality is not None:
             save_kwargs["quality"] = quality
+        if not strip_metadata and exif:
+            save_kwargs["exif"] = exif
+        if icc_profile:
+            save_kwargs["icc_profile"] = icc_profile
         img.save(output_path, "AVIF", **save_kwargs)
     elif pillow_format == "gif":
         if getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1:
+            _validate_animated_budget(img)
+            img.seek(0)
             img.save(output_path, "GIF", save_all=True)
         else:
             if img.mode not in ("RGB", "RGBA", "L", "P"):
@@ -1072,7 +1315,13 @@ def _save_converted_image(
     else:
         if img.mode == "P" and pillow_format not in ("png", "gif"):
             img = img.convert("RGBA" if "transparency" in img.info else "RGB")
-        img.save(output_path, pillow_format.upper())
+        save_kwargs = {}
+        if pillow_format in ("png", "tiff"):
+            if not strip_metadata and exif:
+                save_kwargs["exif"] = exif
+            if icc_profile:
+                save_kwargs["icc_profile"] = icc_profile
+        img.save(output_path, pillow_format.upper(), **save_kwargs)
 
 
 def convert_image_task(
@@ -1082,6 +1331,7 @@ def convert_image_task(
     render_width: int | None = None,
     quality: int | None = None,
     background_color: str = "#ffffff",
+    strip_metadata: bool = True,
 ) -> FileArtifact:
     """Convert an image to the target format and return a FileArtifact."""
     logger.info(f"Starting image conversion task for {file_path} to format {target_format}")
@@ -1117,6 +1367,10 @@ def convert_image_task(
 
     input_ext = os.path.splitext(file_path)[1].lower()
     output_dir = os.path.dirname(file_path)
+    # SVG conversion paths never apply the raster EXIF-stripping step: SVG->SVG is a byte
+    # passthrough (metadata preserved), while SVG rasterisation and PNG-in-SVG wrapping do
+    # not carry EXIF metadata at all, so do not claim it was stripped.
+    metadata_stripped = bool(strip_metadata) and input_ext != ".svg" and target_format != "svg"
 
     # SVG target: pass-through for SVG inputs, PNG-in-SVG wrapper otherwise.
     if target_format == "svg":
@@ -1157,6 +1411,7 @@ def convert_image_task(
                 path=output_path,
                 download_name=download_name,
                 cleanup_paths=(output_path,),
+                metadata={"metadata_stripped": metadata_stripped},
             )
         except Exception as e:
             logger.error(f"Image conversion failed: {e}")
@@ -1233,14 +1488,33 @@ def convert_image_task(
         else:
             with Image.open(file_path) as img:
                 _select_primary_frame(img, input_ext)
+                icc_profile = (img.info or {}).get("icc_profile")
+                preserved_exif = None if strip_metadata else extract_preserved_exif_bytes(img)
                 img = _apply_exif_orientation(img, ext=input_ext)
                 img.load()
+                if strip_metadata:
+                    if input_ext not in _HEIF_AVIF_EXTS and getattr(img, "is_animated", False):
+                        for _meta_key in (
+                            "exif",
+                            "xmp",
+                            "XML:com.adobe.xmp",
+                            "iptc",
+                            "photoshop",
+                            "comment",
+                            "metadata",
+                        ):
+                            img.info.pop(_meta_key, None)
+                    else:
+                        img = clean_image_info(img)
                 _save_converted_image(
                     img,
                     output_path,
                     pillow_format,
                     quality=quality,
                     matte_rgb=matte_rgb,
+                    exif=preserved_exif,
+                    icc_profile=icc_profile,
+                    strip_metadata=strip_metadata,
                 )
 
         download_name = output_name("converted", original_filename, extension=out_ext)
@@ -1249,6 +1523,7 @@ def convert_image_task(
             path=output_path,
             download_name=download_name,
             cleanup_paths=(output_path,),
+            metadata={"metadata_stripped": metadata_stripped},
         )
     except Exception as e:
         logger.error(f"Image conversion failed: {e}")
@@ -1361,6 +1636,7 @@ def rotate_image_task(
     try:
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
+            _validate_animated_budget(img)
             img = _apply_exif_orientation(img, ext=ext)
             img.load()
 
@@ -1792,6 +2068,7 @@ def watermark_image_task(
         source_had_alpha = False
         with Image.open(file_path) as opened_img:
             _select_primary_frame(opened_img, ext)
+            _validate_animated_budget(opened_img)
             candidate = _apply_exif_orientation(opened_img, ext=ext)
             candidate.load()
             source_had_alpha = _has_alpha(candidate)
@@ -1867,6 +2144,7 @@ def preview_image_task(
     try:
         with Image.open(file_path) as img:
             _select_primary_frame(img, ext)
+            _validate_animated_budget(img)
             raw_w, raw_h = img.size
             if raw_w * raw_h > MAX_GATE_DECODE_PIXELS:
                 raise InvalidRequest(

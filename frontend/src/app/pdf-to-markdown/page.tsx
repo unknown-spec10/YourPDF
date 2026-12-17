@@ -21,6 +21,7 @@ import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { usePdfPageRange } from '@/hooks/usePdfPageRange'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import { useAppStore } from '@/lib/store'
 import { outputFileName } from '@/lib/filenames'
 import { stashFile } from '@/lib/handoff'
 import { BATCH_CONCURRENCY, MAX_SOURCE_PAGES } from '@/lib/limits'
@@ -134,6 +135,7 @@ export default function PdfToMarkdownPage() {
   const handleOcrHandoff = async () => {
     if (!file) return
     await stashFile('/ocr', file)
+    useAppStore.getState().clearDirtyWorkspace('/pdf-to-markdown')
     router.push('/ocr')
   }
 

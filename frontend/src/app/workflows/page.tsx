@@ -2523,8 +2523,19 @@ export default function WorkflowsPage() {
     () => recipeSignature(name, steps) !== savedBaseline,
     [name, steps, savedBaseline],
   )
+  const isWorkflowDirty = hasUnsavedSteps || batchJob.hasUnprotectedResults
+  const workflowDirtyReason =
+    batchJob.undownloadedDoneCount > 0
+      ? 'batch-results'
+      : batchJob.isRunning
+        ? 'batch-running'
+        : 'edits'
   const { guardAction, dialogProps: dirtyDialogProps } = useDirtyGuard({
-    isDirty: hasUnsavedSteps,
+    isDirty: isWorkflowDirty,
+    route: '/workflows',
+    toolTitle: 'Custom Workflows',
+    reason: workflowDirtyReason,
+    undownloadedBatchCount: batchJob.undownloadedDoneCount,
   })
 
   useEffect(() => {
@@ -2563,15 +2574,6 @@ export default function WorkflowsPage() {
       cancelled = true
     }
   }, [])
-
-  useEffect(() => {
-    if (!batchJob.hasUnprotectedResults) return
-    const handler = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-    }
-    window.addEventListener('beforeunload', handler)
-    return () => window.removeEventListener('beforeunload', handler)
-  }, [batchJob.hasUnprotectedResults])
 
   const syncFilesForSteps = useCallback(
     (nextSteps: WorkflowStep[], requeueExistingBatch = false) => {

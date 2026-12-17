@@ -8,6 +8,7 @@ import AlertBanner from '@/components/tool/AlertBanner'
 import { stashFile } from '@/lib/handoff'
 import { MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 import { buildUnlockHandoffHref, resolveReturnTool } from '@/lib/tools'
+import { useAppStore } from '@/lib/store'
 
 export interface UseUnlockHandoffResult {
   unlockHref: string
@@ -43,6 +44,7 @@ export function useUnlockHandoff(returnRoute: string): UseUnlockHandoffResult {
       setError(null)
       try {
         await stashFile('/unlock', file)
+        useAppStore.getState().clearDirtyWorkspace(returnRoute)
         router.push(unlockHref)
       } catch {
         setError(
@@ -52,7 +54,7 @@ export function useUnlockHandoff(returnRoute: string): UseUnlockHandoffResult {
         setBusyKey(null)
       }
     },
-    [router, unlockHref],
+    [returnRoute, router, unlockHref],
   )
 
   return {

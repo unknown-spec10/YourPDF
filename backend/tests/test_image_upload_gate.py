@@ -14,7 +14,12 @@ from reportlab.pdfgen import canvas
 from starlette.datastructures import UploadFile
 
 from app.errors import InvalidRequest
-from app.limits import MAX_COMPRESS_IMAGE_DIMENSION, MAX_GATE_DECODE_PIXELS, MAX_IMAGE_DIMENSION
+from app.limits import (
+    MAX_ANIMATED_IMAGE_FRAMES,
+    MAX_COMPRESS_IMAGE_DIMENSION,
+    MAX_GATE_DECODE_PIXELS,
+    MAX_IMAGE_DIMENSION,
+)
 from app.storage import ensure_tmp_dir
 from app.validation import validate_image_content
 
@@ -194,6 +199,65 @@ def test_validate_image_content_enforces_decompression_bomb_limit(
     with pytest.raises(InvalidRequest) as exc_info:
         validate_image_content(upload)
     assert exc_info.value.http_status == 400
+
+
+def test_validate_image_content_enforces_animated_frame_and_pixel_budgets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeMultiFrameImage:
+        def __init__(self, dims: tuple[int, int], n_frames: int, fmt: str) -> None:
+            self.size = dims
+            self.n_frames = n_frames
+            self.is_animated = n_frames > 1
+            self.format = fmt
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    # Exceeds cumulative 64 MP animated pixel budget (80 * 1000 * 1000 = 80 MP).
+    monkeypatch.setattr(
+        "app.validation.Image.open",
+        lambda *_a, **_kw: _FakeMultiFrameImage((1000, 1000), 80, "GIF"),
+    )
+    with pytest.raises(InvalidRequest, match="megapixel"):
+        validate_image_content(UploadFile(file=io.BytesIO(b"gif"), filename="big.gif"))
+
+    # Exceeds frame count budget.
+    monkeypatch.setattr(
+        "app.validation.Image.open",
+        lambda *_a, **_kw: _FakeMultiFrameImage((10, 10), MAX_ANIMATED_IMAGE_FRAMES + 1, "GIF"),
+    )
+    with pytest.raises(InvalidRequest, match="frames"):
+        validate_image_content(UploadFile(file=io.BytesIO(b"gif"), filename="many.gif"))
+
+    # HEIF/HEIC/AVIF multi-frame containers (Live Photos) remain allowed because tasks decode frame 0 only.
+    for fmt, fname in (("HEIF", "live.heic"), ("HEIC", "live.heic"), ("AVIF", "live.avif")):
+        monkeypatch.setattr(
+            "app.validation.Image.open",
+            lambda *_a, _fmt=fmt, **_kw: _FakeMultiFrameImage((1000, 1000), 80, _fmt),
+        )
+        validate_image_content(UploadFile(file=io.BytesIO(b"heif"), filename=fname))
+
+
+def test_validate_image_content_animated_gif_never_calls_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frames = [Image.new("RGB", (64, 48), (idx * 50, 20, 80)) for idx in range(4)]
+    buf = io.BytesIO()
+    frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:], duration=50)
+    upload = UploadFile(file=io.BytesIO(buf.getvalue()), filename="anim.gif")
+
+    def _forbid_load(self, *args, **kwargs):
+        raise AssertionError(f"validate_image_content called load() on {type(self).__name__}")
+
+    monkeypatch.setattr(Image.Image, "load", _forbid_load)
+    monkeypatch.setattr(ImageFile.ImageFile, "load", _forbid_load)
+
+    validate_image_content(upload)
+    assert upload.file.tell() == 0
 
 
 # --- Truncated & corrupt payload regression suite across all 10 endpoints --------------

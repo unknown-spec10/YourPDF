@@ -67,7 +67,7 @@ from app.tasks import (
     workflow_task,
 )
 from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
-from app.tasks.pdf.edit.spec import parse_annotations, parse_form_updates
+from app.tasks.pdf.edit.spec import MAX_EDIT_ASSETS, parse_annotations, parse_form_updates
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
 from app.tasks.pdf.markdown.warnings import details_for, notice_for
 from app.tasks.pdf.metadata.spec import parse_metadata_request
@@ -152,21 +152,53 @@ def edit_inspect_forms(file: UploadFile = File(...)):
 @router.post("/edit/apply")
 def edit_apply(
     file: UploadFile = File(...),
+    assets: list[UploadFile] | None = File(None),
     annotations: str = Form("[]"),
     form_updates: str = Form("[]"),
     flatten_output: bool = Form(False),
 ):
     validate_pdf_upload(file)
-    parsed_annotations = parse_annotations(annotations)
+    asset_files = list(assets or [])
+    if len(asset_files) > MAX_EDIT_ASSETS:
+        raise InvalidRequest(
+            f"Too many image assets ({len(asset_files)}). Maximum is {MAX_EDIT_ASSETS}."
+        )
+
+    for asset in asset_files:
+        validate_file_size(asset, 5)
+        validate_extension(
+            asset.filename or "",
+            (".png", ".jpg", ".jpeg"),
+            "Only PNG, JPG, and JPEG images are supported.",
+        )
+        validate_image_content(asset)
+
+    # Enforce the 30 MB aggregate limit across the PDF and every uploaded image asset.
+    validate_total_size([file, *asset_files])
+
+    parsed_annotations = parse_annotations(annotations, asset_count=len(asset_files))
     parsed_form_updates = parse_form_updates(form_updates)
     if not parsed_annotations and not parsed_form_updates and not flatten_output:
         raise InvalidRequest("Add at least one annotation or form field update before applying.")
 
     relative_path = save_upload_file(file, ".pdf")
+    saved_asset_paths: list[str] = []
+    try:
+        for asset in asset_files:
+            _, asset_rel = save_uploaded_image(asset, "edit")
+            saved_asset_paths.append(asset_rel)
+    except Exception:
+        cleanup_paths(
+            resolve_path(relative_path),
+            *[resolve_path(p) for p in saved_asset_paths],
+        )
+        raise
+
     result = apply_pdf_edits_task(
         relative_path,
         annotations=parsed_annotations,
         form_updates=parsed_form_updates,
+        asset_paths=saved_asset_paths,
         flatten_output=flatten_output,
         original_filename=file.filename,
     )

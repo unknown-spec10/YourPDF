@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import io
 import json
+from pathlib import Path
 
 import pymupdf
 import pytest
+from PIL import Image
 
 from app import notices
 from app.errors import InvalidRequest
+from app.storage import tmp_root
 from app.tasks.pdf.edit.spec import (
     MAX_ANNOTATIONS,
+    MAX_EDIT_ASSETS,
     MAX_FORM_UPDATES,
     parse_annotations,
     parse_form_updates,
@@ -580,3 +585,384 @@ def test_apply_rejects_out_of_range_page_and_empty_edits_and_encrypted(client):
     )
     assert enc_resp.status_code == 422
     assert enc_resp.json()["code"] == "ENCRYPTED_PDF"
+
+
+def _make_test_image(fmt: str = "PNG", color: tuple[int, int, int] = (210, 45, 35)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (80, 40), color).save(buf, format=fmt)
+    return buf.getvalue()
+
+
+def test_parse_annotations_validates_image_annotations():
+    valid = parse_annotations(
+        json.dumps(
+            [
+                {
+                    "type": "image",
+                    "page": 0,
+                    "x0": 0.1,
+                    "y0": 0.1,
+                    "x1": 0.4,
+                    "y1": 0.3,
+                    "asset_index": 0,
+                }
+            ]
+        ),
+        asset_count=1,
+    )
+    assert len(valid) == 1
+    assert valid[0]["type"] == "image"
+    assert valid[0]["asset_index"] == 0
+
+    with pytest.raises(InvalidRequest, match="out of range"):
+        parse_annotations(
+            json.dumps(
+                [
+                    {
+                        "type": "image",
+                        "page": 0,
+                        "x0": 0.1,
+                        "y0": 0.1,
+                        "x1": 0.4,
+                        "y1": 0.3,
+                        "asset_index": 0,
+                    }
+                ]
+            ),
+            asset_count=0,
+        )
+
+    with pytest.raises(InvalidRequest, match="out of range"):
+        parse_annotations(
+            json.dumps(
+                [
+                    {
+                        "type": "image",
+                        "page": 0,
+                        "x0": 0.1,
+                        "y0": 0.1,
+                        "x1": 0.4,
+                        "y1": 0.3,
+                        "asset_index": 2,
+                    }
+                ]
+            ),
+            asset_count=1,
+        )
+
+    with pytest.raises(InvalidRequest, match="non-negative integer"):
+        parse_annotations(
+            json.dumps(
+                [
+                    {
+                        "type": "image",
+                        "page": 0,
+                        "x0": 0.1,
+                        "y0": 0.1,
+                        "x1": 0.4,
+                        "y1": 0.3,
+                        "asset_index": True,
+                    }
+                ]
+            ),
+            asset_count=2,
+        )
+
+    with pytest.raises(InvalidRequest, match="x0 < x1"):
+        parse_annotations(
+            json.dumps(
+                [
+                    {
+                        "type": "image",
+                        "page": 0,
+                        "x0": 0.5,
+                        "y0": 0.1,
+                        "x1": 0.5,
+                        "y1": 0.3,
+                        "asset_index": 0,
+                    }
+                ]
+            ),
+            asset_count=1,
+        )
+
+
+def test_apply_image_whiteout_and_filled_rect_persist(client):
+    pdf_bytes = _make_plain_pdf()
+    png_bytes = _make_test_image("PNG", (220, 40, 40))
+    jpg_bytes = _make_test_image("JPEG", (35, 140, 220))
+
+    annotations = [
+        {
+            "type": "image",
+            "page": 0,
+            "color": "#ffffff",
+            "opacity": 1.0,
+            "x0": 0.65,
+            "y0": 0.05,
+            "x1": 0.90,
+            "y1": 0.15,
+            "asset_index": 0,
+        },
+        {
+            "type": "image",
+            "page": 0,
+            "color": "#ffffff",
+            "opacity": 0.6,
+            "x0": 0.65,
+            "y0": 0.20,
+            "x1": 0.90,
+            "y1": 0.30,
+            "asset_index": 1,
+        },
+        {
+            "type": "rect",
+            "page": 0,
+            "color": "#ffffff",
+            "fill_color": "#ffffff",
+            "opacity": 1.0,
+            "stroke_width": 1,
+            "x0": 0.10,
+            "y0": 0.07,
+            "x1": 0.55,
+            "y1": 0.12,
+        },
+        {
+            "type": "rect",
+            "page": 0,
+            "color": "#38bdf8",
+            "fill_color": "#f5c842",
+            "opacity": 0.8,
+            "stroke_width": 2,
+            "x0": 0.10,
+            "y0": 0.40,
+            "x1": 0.45,
+            "y1": 0.52,
+        },
+    ]
+
+    tmp_dir = Path(tmp_root())
+    before_tmp = set(tmp_dir.iterdir()) if tmp_dir.exists() else set()
+    resp = client.post(
+        "/api/v1/edit/apply",
+        files=[
+            ("file", ("report.pdf", pdf_bytes, "application/pdf")),
+            ("assets", ("logo.png", png_bytes, "image/png")),
+            ("assets", ("photo.jpg", jpg_bytes, "image/jpeg")),
+        ],
+        data={
+            "annotations": json.dumps(annotations),
+            "form_updates": "[]",
+            "flatten_output": "false",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    after_tmp = set(tmp_dir.iterdir()) if tmp_dir.exists() else set()
+    assert after_tmp == before_tmp
+
+    out = pymupdf.open(stream=resp.content, filetype="pdf")
+    try:
+        page = out[0]
+        images = page.get_images(full=True)
+        assert len(images) == 2
+
+        annots = list(page.annots() or [])
+        assert len(annots) == 2
+        whiteout_annot = annots[0]
+        assert whiteout_annot.colors["fill"] == pytest.approx((1.0, 1.0, 1.0), abs=0.01)
+        assert whiteout_annot.colors["stroke"] == pytest.approx((1.0, 1.0, 1.0), abs=0.01)
+
+        filled_annot = annots[1]
+        assert filled_annot.colors["fill"] == pytest.approx(
+            (0xF5 / 255.0, 0xC8 / 255.0, 0x42 / 255.0), abs=0.01
+        )
+    finally:
+        out.close()
+
+
+def test_apply_image_and_whiteout_on_rotated_and_flattened_page(client):
+    pdf_bytes = _make_acroform_pdf(rotation=90)
+    png_bytes = _make_test_image("PNG", (220, 30, 30))
+
+    annotations = [
+        {
+            "type": "image",
+            "page": 0,
+            "color": "#ffffff",
+            "opacity": 1.0,
+            "x0": 0.1,
+            "y0": 0.1,
+            "x1": 0.3,
+            "y1": 0.3,
+            "asset_index": 0,
+        },
+        {
+            "type": "rect",
+            "page": 0,
+            "color": "#ffffff",
+            "fill_color": "#ffffff",
+            "opacity": 1.0,
+            "stroke_width": 1,
+            "x0": 0.4,
+            "y0": 0.4,
+            "x1": 0.7,
+            "y1": 0.5,
+        },
+    ]
+
+    resp = client.post(
+        "/api/v1/edit/apply",
+        files=[
+            ("file", ("rotated.pdf", pdf_bytes, "application/pdf")),
+            ("assets", ("badge.png", png_bytes, "image/png")),
+        ],
+        data={
+            "annotations": json.dumps(annotations),
+            "form_updates": "[]",
+            "flatten_output": "true",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+
+    out = pymupdf.open(stream=resp.content, filetype="pdf")
+    try:
+        page = out[0]
+        assert list(page.annots() or []) == []
+        assert len(page.get_images(full=True)) >= 1
+        pix = page.get_pixmap(dpi=72)
+        rendered = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+        # Sample center of [0.1..0.3, 0.1..0.3] in displayed coordinates -> should be red
+        r, g, b = rendered.getpixel((int(rendered.width * 0.2), int(rendered.height * 0.2)))
+        assert r > 180 and g < 80 and b < 80
+    finally:
+        out.close()
+
+
+def test_apply_rejects_invalid_assets_and_cleans_up_temp_files(client, monkeypatch):
+    from app.config import settings
+
+    pdf_bytes = _make_plain_pdf()
+    png_bytes = _make_test_image("PNG")
+    tmp_dir = Path(tmp_root())
+    before_tmp = set(tmp_dir.iterdir()) if tmp_dir.exists() else set()
+
+    # Invalid image bytes with .png extension
+    bad_img_resp = client.post(
+        "/api/v1/edit/apply",
+        files=[
+            ("file", ("plain.pdf", pdf_bytes, "application/pdf")),
+            ("assets", ("fake.png", b"not a real png file", "image/png")),
+        ],
+        data={
+            "annotations": json.dumps(
+                [
+                    {
+                        "type": "image",
+                        "page": 0,
+                        "x0": 0.1,
+                        "y0": 0.1,
+                        "x1": 0.3,
+                        "y1": 0.3,
+                        "asset_index": 0,
+                    }
+                ]
+            ),
+            "form_updates": "[]",
+        },
+    )
+    assert bad_img_resp.status_code == 400
+
+    # Unsupported extension
+    bad_ext_resp = client.post(
+        "/api/v1/edit/apply",
+        files=[
+            ("file", ("plain.pdf", pdf_bytes, "application/pdf")),
+            ("assets", ("anim.gif", png_bytes, "image/gif")),
+        ],
+        data={
+            "annotations": json.dumps(
+                [
+                    {
+                        "type": "image",
+                        "page": 0,
+                        "x0": 0.1,
+                        "y0": 0.1,
+                        "x1": 0.3,
+                        "y1": 0.3,
+                        "asset_index": 0,
+                    }
+                ]
+            ),
+            "form_updates": "[]",
+        },
+    )
+    assert bad_ext_resp.status_code == 400
+
+    # Out-of-range asset_index
+    oob_asset_resp = client.post(
+        "/api/v1/edit/apply",
+        files=[
+            ("file", ("plain.pdf", pdf_bytes, "application/pdf")),
+            ("assets", ("logo.png", png_bytes, "image/png")),
+        ],
+        data={
+            "annotations": json.dumps(
+                [
+                    {
+                        "type": "image",
+                        "page": 0,
+                        "x0": 0.1,
+                        "y0": 0.1,
+                        "x1": 0.3,
+                        "y1": 0.3,
+                        "asset_index": 5,
+                    }
+                ]
+            ),
+            "form_updates": "[]",
+        },
+    )
+    assert oob_asset_resp.status_code == 400
+    assert "out of range" in oob_asset_resp.json()["detail"]
+
+    # Too many assets (> 20)
+    too_many_files = [("file", ("plain.pdf", pdf_bytes, "application/pdf"))] + [
+        ("assets", (f"img_{i}.png", png_bytes, "image/png")) for i in range(MAX_EDIT_ASSETS + 1)
+    ]
+    too_many_resp = client.post(
+        "/api/v1/edit/apply",
+        files=too_many_files,
+        data={"annotations": "[]", "form_updates": "[]", "flatten_output": "true"},
+    )
+    assert too_many_resp.status_code == 400
+    assert str(MAX_EDIT_ASSETS) in too_many_resp.json()["detail"]
+
+    # Aggregate upload limit exceeded
+    monkeypatch.setattr(settings, "max_total_upload_mb", 0.0001)
+    agg_resp = client.post(
+        "/api/v1/edit/apply",
+        files=[
+            ("file", ("plain.pdf", pdf_bytes, "application/pdf")),
+            ("assets", ("logo.png", png_bytes, "image/png")),
+        ],
+        data={
+            "annotations": json.dumps(
+                [
+                    {
+                        "type": "image",
+                        "page": 0,
+                        "x0": 0.1,
+                        "y0": 0.1,
+                        "x1": 0.3,
+                        "y1": 0.3,
+                        "asset_index": 0,
+                    }
+                ]
+            ),
+            "form_updates": "[]",
+        },
+    )
+    assert agg_resp.status_code == 413
+
+    after_tmp = set(tmp_dir.iterdir()) if tmp_dir.exists() else set()
+    assert after_tmp == before_tmp

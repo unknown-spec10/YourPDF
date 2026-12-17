@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  COLOR_PRESETS,
+  collectOrderedImageAssets,
   createInitialEditHistory,
   editHistoryReducer,
+  getAnnotationBounds,
+  getAnnotationLabel,
   getChangedFormUpdates,
   moveAnnotationBy,
   serializeAnnotations,
@@ -159,5 +163,106 @@ describe('editPdf state and serialization', () => {
       { client_name: 'Acme Corp', locked: 'Changed' },
     )
     expect(updates).toEqual([{ field_name: 'client_name', page: 0, value: 'Acme Corp' }])
+  })
+
+  it('includes white in COLOR_PRESETS and supports image and whiteout annotations with undo/redo and serialization', () => {
+    expect(COLOR_PRESETS.some((preset) => preset.hex === '#ffffff')).toBe(true)
+
+    let state = createInitialEditHistory()
+    const whiteout: AnnotationItem = {
+      id: 'w1',
+      type: 'rect',
+      page: 0,
+      color: '#ffffff',
+      fillColor: '#ffffff',
+      isWhiteout: true,
+      opacity: 1,
+      strokeWidth: 1,
+      x0: 0.1,
+      y0: 0.1,
+      x1: 0.4,
+      y1: 0.15,
+    }
+    const img: AnnotationItem = {
+      id: 'i1',
+      type: 'image',
+      page: 0,
+      color: '#ffffff',
+      opacity: 1,
+      strokeWidth: 1,
+      x0: 0.6,
+      y0: 0.05,
+      x1: 0.85,
+      y1: 0.2,
+      assetId: 'asset-1',
+      fileName: 'logo.png',
+      previewUrl: 'blob:test-logo',
+      naturalWidth: 200,
+      naturalHeight: 100,
+      lockAspectRatio: true,
+    }
+
+    expect(getAnnotationLabel(whiteout)).toBe('Whiteout')
+    expect(getAnnotationLabel(img)).toBe('Image')
+
+    state = editHistoryReducer(state, { type: 'add-annotation', annotation: whiteout })
+    state = editHistoryReducer(state, { type: 'add-annotation', annotation: img })
+    expect(state.present.annotations).toHaveLength(2)
+    expect(state.selectedId).toBe('i1')
+
+    const movedImg = moveAnnotationBy(img, 0.3, -0.2)
+    expect(getAnnotationBounds(movedImg)).toEqual({
+      x0: 0.75,
+      y0: 0,
+      x1: 1,
+      y1: 0.15,
+    })
+
+    // Undo / redo / remove image
+    state = editHistoryReducer(state, { type: 'undo' })
+    expect(state.present.annotations).toHaveLength(1)
+    state = editHistoryReducer(state, { type: 'redo' })
+    expect(state.present.annotations).toHaveLength(2)
+    state = editHistoryReducer(state, { type: 'remove-annotation', id: 'w1' })
+    expect(state.present.annotations).toHaveLength(1)
+    state = editHistoryReducer(state, { type: 'undo' })
+    expect(state.present.annotations).toHaveLength(2)
+
+    const logoFile = new File(['png-bytes'], 'logo.png', { type: 'image/png' })
+    const assetMap = new Map<string, File>([['asset-1', logoFile]])
+    const { assetIndexById, orderedFiles } = collectOrderedImageAssets(
+      state.present.annotations,
+      assetMap,
+    )
+    expect(orderedFiles).toEqual([logoFile])
+    expect(assetIndexById.get('asset-1')).toBe(0)
+
+    const serialized = serializeAnnotations(state.present.annotations, assetIndexById)
+    expect(serialized).toEqual([
+      {
+        type: 'rect',
+        page: 0,
+        color: '#ffffff',
+        fill_color: '#ffffff',
+        opacity: 1,
+        stroke_width: 1,
+        x0: 0.1,
+        y0: 0.1,
+        x1: 0.4,
+        y1: 0.15,
+      },
+      {
+        type: 'image',
+        page: 0,
+        color: '#ffffff',
+        opacity: 1,
+        stroke_width: 1,
+        x0: 0.6,
+        y0: 0.05,
+        x1: 0.85,
+        y1: 0.2,
+        asset_index: 0,
+      },
+    ])
   })
 })

@@ -1696,6 +1696,7 @@ export default function EditPdfPage() {
         </>
       }
       downloadLabel="Download Edited PDF"
+      mobileLayout="canvas-first"
       enablePdfPreview
       enableResultCompare
     />

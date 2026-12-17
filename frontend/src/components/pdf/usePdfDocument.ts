@@ -177,6 +177,7 @@ export function usePdfDocument(
   source: PdfSource,
   onDocumentLoaded?: (pageCount: number) => void,
 ): PdfDocumentState {
+  const [stateSource, setStateSource] = useState<PdfSource>(null)
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
   const [pageCount, setPageCount] = useState(0)
   const [error, setError] = useState<string | null>(null)
@@ -190,6 +191,7 @@ export function usePdfDocument(
 
   useEffect(() => {
     if (!source) {
+      setStateSource(null)
       setDoc(null)
       setPageCount(0)
       setError(null)
@@ -202,6 +204,7 @@ export function usePdfDocument(
     const entry = acquireDocument(source)
 
     if (entry.doc) {
+      setStateSource(source)
       setDoc(entry.doc)
       setPageCount(entry.doc.numPages)
       setError(null)
@@ -209,6 +212,7 @@ export function usePdfDocument(
       setLoading(false)
       loadedCallback.current?.(entry.doc.numPages)
     } else {
+      setStateSource(source)
       setLoading(true)
       setError(null)
       setIsEncrypted(false)
@@ -244,6 +248,16 @@ export function usePdfDocument(
       releaseDocument(entry)
     }
   }, [source])
+
+  if (source !== stateSource) {
+    return {
+      doc: null,
+      pageCount: 0,
+      error: null,
+      isEncrypted: false,
+      loading: Boolean(source),
+    }
+  }
 
   return { doc, pageCount, error, isEncrypted, loading }
 }

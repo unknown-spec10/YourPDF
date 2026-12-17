@@ -36,6 +36,7 @@ import type {
   NormalizedRect,
   PdfViewerMode,
 } from '@/components/pdf/PdfCanvasViewer'
+import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import ToolShell from '@/components/tool/ToolShell'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
 import { API_URL, apiKeyHeaders, buildSingleFileFormData, submitJob } from '@/lib/api'
@@ -69,6 +70,18 @@ const PdfCanvasViewer = dynamic(() => import('@/components/pdf/PdfCanvasViewer')
 })
 
 const MAX_ANNOTATIONS = 500
+const ENCRYPTED_PDF_MESSAGE = 'This PDF is password-protected. Unlock it before editing.'
+
+function hasDetectedFormFields(fieldObjects: unknown): boolean {
+  if (!fieldObjects) return false
+  if (fieldObjects instanceof Map) {
+    return fieldObjects.size > 0
+  }
+  if (typeof fieldObjects === 'object') {
+    return Object.keys(fieldObjects).length > 0
+  }
+  return false
+}
 
 interface PageOverlayPayload {
   annotations: AnnotationItem[]
@@ -115,6 +128,13 @@ export default function EditPdfPage() {
   const inspectAbortRef = useRef<AbortController | null>(null)
   const scrollToPageRef = useRef<((pageIndex: number) => boolean) | null>(null)
   const formInputRefs = useRef<Map<string, HTMLElement>>(new Map())
+
+  const {
+    doc: pdfDoc,
+    error: pdfDocError,
+    isEncrypted: pdfDocEncrypted,
+    loading: pdfDocLoading,
+  } = usePdfDocument(file, setPageCount)
 
   const job = useFileJob<{
     file: File
@@ -180,9 +200,7 @@ export default function EditPdfPage() {
           }
           if (errorCode === 'ENCRYPTED_PDF' || response.status === 422) {
             setInspectEncrypted(true)
-            setInspectError(
-              detailToMessage(detail) ?? 'This PDF is password-protected. Unlock it before editing.',
-            )
+            setInspectError(detailToMessage(detail) ?? ENCRYPTED_PDF_MESSAGE)
           } else {
             setInspectError(
               detailToMessage(detail) ??
@@ -231,6 +249,80 @@ export default function EditPdfPage() {
   )
 
   useEffect(() => {
+    if (!file) {
+      inspectAbortRef.current?.abort()
+      setInspectingForms(false)
+      return
+    }
+
+    if (pdfDocLoading) {
+      setInspectingForms(true)
+      return
+    }
+
+    if (pdfDocEncrypted) {
+      inspectAbortRef.current?.abort()
+      setFormFields([])
+      setInitialFormValues({})
+      setInspectEncrypted(true)
+      setInspectError(ENCRYPTED_PDF_MESSAGE)
+      setInspectingForms(false)
+      return
+    }
+
+    if (pdfDocError) {
+      void inspectUploadedForms(file)
+      return () => {
+        inspectAbortRef.current?.abort()
+      }
+    }
+
+    if (!pdfDoc) {
+      return
+    }
+
+    inspectAbortRef.current?.abort()
+    const controller = new AbortController()
+    inspectAbortRef.current = controller
+    setInspectingForms(true)
+    setInspectError(null)
+    setInspectEncrypted(false)
+
+    void (async () => {
+      try {
+        if (typeof pdfDoc.getFieldObjects !== 'function') {
+          if (!controller.signal.aborted) {
+            await inspectUploadedForms(file)
+          }
+          return
+        }
+
+        const fieldObjects = await pdfDoc.getFieldObjects()
+        if (controller.signal.aborted) return
+
+        if (hasDetectedFormFields(fieldObjects)) {
+          await inspectUploadedForms(file)
+          return
+        }
+
+        setFormFields([])
+        setInitialFormValues({})
+        setInspectError(null)
+        setInspectEncrypted(false)
+        setInspectingForms(false)
+      } catch {
+        if (controller.signal.aborted) return
+        await inspectUploadedForms(file)
+      }
+    })()
+
+    return () => {
+      controller.abort()
+      inspectAbortRef.current?.abort()
+    }
+  }, [file, inspectUploadedForms, pdfDoc, pdfDocEncrypted, pdfDocError, pdfDocLoading])
+
+  useEffect(() => {
     return () => {
       inspectAbortRef.current?.abort()
     }
@@ -238,17 +330,20 @@ export default function EditPdfPage() {
 
   const handleFileAccepted = useCallback(
     (nextFile: File) => {
+      inspectAbortRef.current?.abort()
       job.reset()
       setFile(nextFile)
       setPageCount(0)
       setFormFields([])
       setInitialFormValues({})
+      setInspectingForms(true)
+      setInspectError(null)
+      setInspectEncrypted(false)
       setOpenNoteId(null)
       setValidationError(null)
       dispatch({ type: 'reset-all' })
-      void inspectUploadedForms(nextFile)
     },
-    [inspectUploadedForms, job],
+    [job],
   )
 
   const handleReset = useCallback(() => {
@@ -258,6 +353,7 @@ export default function EditPdfPage() {
     setPageCount(0)
     setFormFields([])
     setInitialFormValues({})
+    setInspectingForms(false)
     setInspectError(null)
     setInspectEncrypted(false)
     setOpenNoteId(null)

@@ -33,8 +33,10 @@ def workflow_task(
     *,
     steps: list[dict],
     original_filename: str | None = None,
+    asset_paths: dict[str, str] | None = None,
 ) -> WorkflowResult:
     resolved = [resolve_path(path) for path in file_paths]
+    resolved_assets = {str(key): resolve_path(path) for key, path in (asset_paths or {}).items()}
     timeout = settings.workflow_timeout_sec or settings.heavy_task_timeout_sec
     # Scan cleanup plus OCR is two passes over the document. The default 60-second chain
     # deadline is too tight; Cloud Run's own request timeout is 900 seconds.
@@ -45,13 +47,16 @@ def workflow_task(
     ):
         timeout = max(timeout, ENHANCE_OCR_WORKFLOW_TIMEOUT_SEC)
     try:
+        payload: dict[str, object] = {
+            "version": 1,
+            "input_paths": resolved,
+            "steps": steps,
+        }
+        if resolved_assets:
+            payload["assets"] = resolved_assets
         with run_worker_session(
             "app.workers.workflow_worker",
-            {
-                "version": 1,
-                "input_paths": resolved,
-                "steps": steps,
-            },
+            payload,
             timeout_sec=timeout,
             worker=run_json_worker,
         ) as session:
@@ -63,7 +68,7 @@ def workflow_task(
             )
             return WorkflowResult(output, download_name=download_name)
     finally:
-        cleanup_paths(*resolved)
+        cleanup_paths(*resolved, *resolved_assets.values())
 
 
 __all__ = ["EncryptedPdf", "WorkflowResult", "workflow_task"]

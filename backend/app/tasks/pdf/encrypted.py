@@ -9,6 +9,29 @@ from __future__ import annotations
 
 from app.errors import InvalidRequest
 
+CORRUPT_PDF_MESSAGE = "This file could not be read as a PDF. It may be corrupt or truncated."
+
+# Explicit parser/stream failure allowlists: generic module-prefix matching also caught
+# password, encryption-permission, dependency and limit errors and mislabelled them as corrupt.
+_CORRUPT_PDFMINER_ERRORS = frozenset(
+    {
+        "PDFSyntaxError",
+        "PSEOF",
+        "PDFNoValidXRef",
+        "PDFTypeError",
+        "PDFValueError",
+        "PDFKeyError",
+        "PDFObjectNotFound",
+        "PDFFontError",
+        "PDFUnicodeNotDefined",
+        "PDFNotImplementedError",
+    }
+)
+_CORRUPT_PYPDF_ERRORS = frozenset(
+    {"ParseError", "PdfReadError", "PdfStreamError", "EmptyFileError"}
+)
+_CORRUPT_PDFPLUMBER_ERRORS = frozenset({"MalformedPDFException"})
+
 
 class EncryptedPdf(Exception):
     """Raised when a document needs a password we were not given.
@@ -18,15 +41,60 @@ class EncryptedPdf(Exception):
     """
 
 
+def is_corrupt_pdf_error(exc: BaseException) -> bool:
+    """Return True when ``exc`` originates from a PDF stream or parser failure.
+
+    Inspects exception MRO metadata without importing native PDF libraries at module level,
+    so request-process callers stay lightweight and non-PDF internal errors stay distinct.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        mod = type(current).__module__ or ""
+        name = type(current).__name__
+        if mod.startswith("pdfminer.") and name in _CORRUPT_PDFMINER_ERRORS:
+            return True
+        if mod.startswith("pypdf.errors") and name in _CORRUPT_PYPDF_ERRORS:
+            return True
+        if mod.startswith("pdfplumber.utils.exceptions") and name in _CORRUPT_PDFPLUMBER_ERRORS:
+            return True
+        if mod in ("pymupdf", "fitz") and name in ("FileDataError", "EmptyFileError"):
+            return True
+        if mod == "zlib" and name == "error":
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def classify_pdf_error(
+    exc: BaseException,
+    *,
+    corrupt_message: str = CORRUPT_PDF_MESSAGE,
+    fallback_message: str,
+) -> InvalidRequest:
+    """Map PDF stream/parser failures to HTTP 422 ``CORRUPT_PDF``, keeping other failures 400."""
+    if is_corrupt_pdf_error(exc):
+        return InvalidRequest(corrupt_message, status_code=422, code="CORRUPT_PDF")
+    return InvalidRequest(fallback_message)
+
+
 def open_unlocked(path_or_bytes):
-    """Open with PyMuPDF, refusing a password-protected document.
+    """Open with PyMuPDF, refusing corrupt or password-protected documents.
 
     ``pymupdf`` is imported inside the function so the parent modules can import this file (for
     the exception class) without pulling the engine's native dependency into the request process.
     """
     import pymupdf
 
-    doc = pymupdf.open(path_or_bytes)
+    try:
+        doc = pymupdf.open(path_or_bytes)
+    except (pymupdf.FileDataError, RuntimeError, ValueError) as exc:
+        raise InvalidRequest(
+            CORRUPT_PDF_MESSAGE,
+            status_code=422,
+            code="CORRUPT_PDF",
+        ) from exc
     if doc.needs_pass and not doc.authenticate(""):
         doc.close()
         raise EncryptedPdf("Unlock this PDF before processing.")
@@ -50,7 +118,7 @@ def require_pypdf_unlocked(file_path: str, message: str):
         reader = PdfReader(file_path)
     except Exception:
         raise InvalidRequest(
-            "This file could not be read as a PDF. It may be corrupt or truncated.",
+            CORRUPT_PDF_MESSAGE,
             status_code=422,
             code="CORRUPT_PDF",
         )

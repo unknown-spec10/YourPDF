@@ -16,7 +16,132 @@ vi.mock('@/lib/pdfjs', async (importOriginal) => {
   }
 })
 
+import PdfThumbnailCanvas from '../PdfThumbnailCanvas'
 import { usePdfPageCanvas, useViewportVisibility } from '../usePdfPageCanvas'
+
+interface ControlledIORecord {
+  callback: IntersectionObserverCallback
+  options?: IntersectionObserverInit
+  observed: Set<Element>
+  observe: ReturnType<typeof vi.fn<(target: Element) => void>>
+  unobserve: ReturnType<typeof vi.fn<(target: Element) => void>>
+  disconnect: ReturnType<typeof vi.fn<() => void>>
+}
+
+function installControllableIO() {
+  const records: ControlledIORecord[] = []
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      private readonly record: ControlledIORecord
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        const observed = new Set<Element>()
+        const record: ControlledIORecord = {
+          callback,
+          options,
+          observed,
+          observe: vi.fn((target: Element) => {
+            observed.add(target)
+          }),
+          unobserve: vi.fn((target: Element) => {
+            observed.delete(target)
+          }),
+          disconnect: vi.fn(() => {
+            observed.clear()
+          }),
+        }
+        this.record = record
+        records.push(record)
+      }
+      observe(target: Element) {
+        this.record.observe(target)
+      }
+      unobserve(target: Element) {
+        this.record.unobserve(target)
+      }
+      disconnect() {
+        this.record.disconnect()
+      }
+    },
+  )
+
+  const trigger = (updates: Array<[Element, boolean]>, recordIndex = 0) => {
+    const record = records[recordIndex]
+    if (!record) return
+    act(() => {
+      record.callback(
+        updates.map(
+          ([target, isIntersecting]) =>
+            ({ isIntersecting, target }) as unknown as IntersectionObserverEntry,
+        ),
+        {} as IntersectionObserver,
+      )
+    })
+  }
+
+  return { records, trigger }
+}
+
+interface ControlledRORecord {
+  callback: ResizeObserverCallback
+  observed: Set<Element>
+  observe: ReturnType<typeof vi.fn<(target: Element) => void>>
+  unobserve: ReturnType<typeof vi.fn<(target: Element) => void>>
+  disconnect: ReturnType<typeof vi.fn<() => void>>
+}
+
+function installControllableRO() {
+  const records: ControlledRORecord[] = []
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      private readonly record: ControlledRORecord
+      constructor(callback: ResizeObserverCallback) {
+        const observed = new Set<Element>()
+        const record: ControlledRORecord = {
+          callback,
+          observed,
+          observe: vi.fn((target: Element) => {
+            observed.add(target)
+          }),
+          unobserve: vi.fn((target: Element) => {
+            observed.delete(target)
+          }),
+          disconnect: vi.fn(() => {
+            observed.clear()
+          }),
+        }
+        this.record = record
+        records.push(record)
+      }
+      observe(target: Element) {
+        this.record.observe(target)
+      }
+      unobserve(target: Element) {
+        this.record.unobserve(target)
+      }
+      disconnect() {
+        this.record.disconnect()
+      }
+    },
+  )
+
+  const trigger = (updates: Array<[Element, number, number]>, recordIndex = records.length - 1) => {
+    const record = records[recordIndex]
+    if (!record) return
+    act(() => {
+      record.callback(
+        updates.map(
+          ([target, width, height]) =>
+            ({ target, contentRect: { width, height } }) as unknown as ResizeObserverEntry,
+        ),
+        {} as ResizeObserver,
+      )
+    })
+  }
+
+  return { records, trigger }
+}
 
 function createDeferred<T>() {
   let resolve!: (value: T) => void
@@ -78,14 +203,18 @@ function setClientSize(el: HTMLElement, width: number, height: number) {
 function VisibilityHarness({
   eager,
   rootMargin,
+  once,
+  testId = 'frame',
 }: {
   eager?: boolean
   rootMargin?: string
+  once?: boolean
+  testId?: string
 }) {
   const frameRef = useRef<HTMLDivElement>(null)
-  const visible = useViewportVisibility(frameRef, { eager, rootMargin })
+  const visible = useViewportVisibility(frameRef, { eager, rootMargin, once })
   return (
-    <div ref={frameRef} data-testid="frame" data-visible={String(visible)}>
+    <div ref={frameRef} data-testid={testId} data-visible={String(visible)}>
       {visible ? 'visible' : 'hidden'}
     </div>
   )
@@ -97,12 +226,14 @@ function CanvasHarness({
   pageCount,
   rotation,
   enabled,
+  testIdPrefix = '',
 }: {
   doc: PDFDocumentProxy | null
   page?: number
   pageCount?: number
   rotation?: number
   enabled?: boolean
+  testIdPrefix?: string
 }) {
   const frameRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -118,11 +249,11 @@ function CanvasHarness({
   return (
     <div
       ref={frameRef}
-      data-testid="frame"
+      data-testid={`${testIdPrefix}frame`}
       data-rendered={String(rendered)}
       data-error={String(renderError)}
     >
-      <canvas ref={canvasRef} data-testid="canvas" />
+      <canvas ref={canvasRef} data-testid={`${testIdPrefix}canvas`} />
     </div>
   )
 }
@@ -137,99 +268,103 @@ describe('useViewportVisibility', () => {
     vi.restoreAllMocks()
   })
 
-  it('stays hidden until IntersectionObserver reports intersection, then disconnects', () => {
-    let observerCallback: IntersectionObserverCallback | null = null
-    let observedOptions: IntersectionObserverInit | undefined
-    const observe = vi.fn()
-    const disconnect = vi.fn()
-
-    vi.stubGlobal(
-      'IntersectionObserver',
-      class {
-        constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
-          observerCallback = callback
-          observedOptions = options
-        }
-        observe = observe
-        disconnect = disconnect
-      },
-    )
+  it('stays hidden until IntersectionObserver reports intersection, then unobserves and disconnects when last target latches', () => {
+    const { records, trigger } = installControllableIO()
 
     const { getByTestId, unmount } = render(
       <VisibilityHarness rootMargin="600px 0px 600px 0px" />,
     )
     const frame = getByTestId('frame')
 
+    expect(records).toHaveLength(1)
     expect(frame.dataset.visible).toBe('false')
-    expect(observe).toHaveBeenCalledWith(frame)
-    expect(observedOptions).toEqual({ rootMargin: '600px 0px 600px 0px' })
+    expect(records[0].observe).toHaveBeenCalledWith(frame)
+    expect(records[0].options).toEqual({ rootMargin: '600px 0px 600px 0px' })
 
     // Non-intersecting callback leaves it hidden.
-    act(() => {
-      observerCallback?.(
-        [{ isIntersecting: false, target: frame } as unknown as IntersectionObserverEntry],
-        {} as IntersectionObserver,
-      )
-    })
+    trigger([[frame, false]])
     expect(frame.dataset.visible).toBe('false')
-    expect(disconnect).not.toHaveBeenCalled()
+    expect(records[0].unobserve).not.toHaveBeenCalled()
+    expect(records[0].disconnect).not.toHaveBeenCalled()
 
-    // Intersecting callback latches visible and disconnects.
-    act(() => {
-      observerCallback?.(
-        [{ isIntersecting: true, target: frame } as unknown as IntersectionObserverEntry],
-        {} as IntersectionObserver,
-      )
-    })
+    // Intersecting callback latches visible, unobserves, and disconnects since pool is now empty.
+    trigger([[frame, true]])
     expect(frame.dataset.visible).toBe('true')
-    expect(disconnect).toHaveBeenCalledTimes(1)
+    expect(records[0].unobserve).toHaveBeenCalledWith(frame)
+    expect(records[0].disconnect).toHaveBeenCalledTimes(1)
 
     unmount()
+    // Cleanup after latching does not double-disconnect.
+    expect(records[0].disconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it('pools IntersectionObserver instances by rootMargin and supports bidirectional tracking when once is false', () => {
+    const { records, trigger } = installControllableIO()
+
+    const { getByTestId, unmount } = render(
+      <>
+        <VisibilityHarness testId="tile-a" rootMargin="400px 0px 400px 0px" once={false} />
+        <VisibilityHarness testId="tile-b" rootMargin="400px 0px 400px 0px" once={false} />
+        <VisibilityHarness testId="preview-c" rootMargin="600px 0px 600px 0px" />
+      </>,
+    )
+
+    const tileA = getByTestId('tile-a')
+    const tileB = getByTestId('tile-b')
+    const previewC = getByTestId('preview-c')
+
+    // Two distinct rootMargins -> 2 pooled observers (tile-a & tile-b share records[0]).
+    expect(records).toHaveLength(2)
+    expect(records[0].observed.size).toBe(2)
+    expect(records[1].observed.size).toBe(1)
+
+    // Bidirectional tile enters and exits viewport without unobserving.
+    trigger([[tileA, true]], 0)
+    expect(tileA.dataset.visible).toBe('true')
+    expect(tileB.dataset.visible).toBe('false')
+    expect(records[0].unobserve).not.toHaveBeenCalled()
+
+    trigger([[tileA, false]], 0)
+    expect(tileA.dataset.visible).toBe('false')
+    expect(records[0].observed.size).toBe(2)
+    expect(records[0].disconnect).not.toHaveBeenCalled()
+
+    // Default once: true preview latches and stays true even if reported false later.
+    trigger([[previewC, true]], 1)
+    expect(previewC.dataset.visible).toBe('true')
+    expect(records[1].unobserve).toHaveBeenCalledWith(previewC)
+    expect(records[1].disconnect).toHaveBeenCalledTimes(1)
+
+    unmount()
+    expect(records[0].unobserve).toHaveBeenCalledTimes(2)
+    expect(records[0].disconnect).toHaveBeenCalledTimes(1)
   })
 
   it('bypasses IntersectionObserver when eager is true', () => {
-    const observe = vi.fn()
-    vi.stubGlobal(
-      'IntersectionObserver',
-      class {
-        observe = observe
-        disconnect = vi.fn()
-      },
-    )
+    const { records } = installControllableIO()
 
-    const { getByTestId } = render(<VisibilityHarness eager />)
+    const { getByTestId } = render(<VisibilityHarness eager once={false} />)
     expect(getByTestId('frame').dataset.visible).toBe('true')
-    expect(observe).not.toHaveBeenCalled()
+    expect(records).toHaveLength(0)
   })
 
   it('falls back to visible immediately when IntersectionObserver is undefined', () => {
     vi.stubGlobal('IntersectionObserver', undefined)
 
-    const { getByTestId } = render(<VisibilityHarness />)
+    const { getByTestId } = render(<VisibilityHarness once={false} />)
     expect(getByTestId('frame').dataset.visible).toBe('true')
   })
 })
 
 describe('usePdfPageCanvas', () => {
-  let resizeCallback: ResizeObserverCallback | null = null
-  let resizeObserve: ReturnType<typeof vi.fn>
-  let resizeDisconnect: ReturnType<typeof vi.fn>
+  let resizeRecords: ControlledRORecord[]
+  let triggerResize: (updates: Array<[Element, number, number]>, recordIndex?: number) => void
 
   beforeEach(() => {
     vi.clearAllMocks()
-    resizeCallback = null
-    resizeObserve = vi.fn()
-    resizeDisconnect = vi.fn()
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        constructor(callback: ResizeObserverCallback) {
-          resizeCallback = callback
-        }
-        observe = resizeObserve
-        disconnect = resizeDisconnect
-      },
-    )
+    const ro = installControllableRO()
+    resizeRecords = ro.records
+    triggerResize = ro.trigger
   })
 
   afterEach(() => {
@@ -237,7 +372,7 @@ describe('usePdfPageCanvas', () => {
     vi.restoreAllMocks()
   })
 
-  it('applies 1px ResizeObserver hysteresis and delegates rendering to renderPdfPageToCanvas', async () => {
+  it('quantizes ResizeObserver dimensions to 8px steps and delegates rendering to renderPdfPageToCanvas', async () => {
     const { page, getViewport } = makeFakePage({ width: 200, height: 400 })
     const { doc, getPage } = makeFakeDoc(5, page)
     const cancel = vi.fn()
@@ -252,13 +387,8 @@ describe('usePdfPageCanvas', () => {
     // Initial 0x0 frame does not trigger render.
     expect(getPage).not.toHaveBeenCalled()
 
-    // Resize to 100x200 -> renders page 2 at scale 0.5.
-    act(() => {
-      resizeCallback?.(
-        [{ contentRect: { width: 100, height: 200 } } as ResizeObserverEntry],
-        {} as ResizeObserver,
-      )
-    })
+    // Resize to 104x200 (exact 8px multiples) -> renders page 2 at scale 0.5.
+    triggerResize([[frame, 104, 200]])
 
     await waitFor(() => {
       expect(frame.dataset.rendered).toBe('true')
@@ -275,22 +405,13 @@ describe('usePdfPageCanvas', () => {
       { maxDpr: 2 },
     )
 
-    // Sub-1px resize delta is ignored by hysteresis.
-    act(() => {
-      resizeCallback?.(
-        [{ contentRect: { width: 100.8, height: 200.4 } } as ResizeObserverEntry],
-        {} as ResizeObserver,
-      )
-    })
+    // Minor layout jitter within the same 8px bucket (104±3, 200±3) skips re-renders.
+    triggerResize([[frame, 106.5, 202.4]])
+    triggerResize([[frame, 101.2, 197.8]])
     expect(getPage).toHaveBeenCalledTimes(1)
 
-    // >= 1px resize triggers a new render.
-    act(() => {
-      resizeCallback?.(
-        [{ contentRect: { width: 120, height: 200 } } as ResizeObserverEntry],
-        {} as ResizeObserver,
-      )
-    })
+    // Stepping into a new 8px bucket triggers a new render.
+    triggerResize([[frame, 120, 200]])
     await waitFor(() => {
       expect(getPage).toHaveBeenCalledTimes(2)
     })
@@ -307,7 +428,7 @@ describe('usePdfPageCanvas', () => {
     const { getByTestId } = render(<CanvasHarness doc={doc} page={1} />)
     const frame = getByTestId('frame')
 
-    setClientSize(frame, 150, 150)
+    setClientSize(frame, 152, 152)
     act(() => {
       window.dispatchEvent(new Event('resize'))
     })
@@ -325,13 +446,9 @@ describe('usePdfPageCanvas', () => {
       () => ({ promise: Promise.resolve(), cancel: vi.fn() }) as unknown as RenderTask,
     )
 
-    const { rerender } = render(<CanvasHarness doc={doc} page={0} />)
-    act(() => {
-      resizeCallback?.(
-        [{ contentRect: { width: 200, height: 200 } } as ResizeObserverEntry],
-        {} as ResizeObserver,
-      )
-    })
+    const { getByTestId, rerender } = render(<CanvasHarness doc={doc} page={0} />)
+    const frame = getByTestId('frame')
+    triggerResize([[frame, 200, 200]])
 
     await waitFor(() => {
       expect(getPage).toHaveBeenCalledWith(1)
@@ -350,13 +467,9 @@ describe('usePdfPageCanvas', () => {
       () => ({ promise: Promise.resolve(), cancel: vi.fn() }) as unknown as RenderTask,
     )
 
-    render(<CanvasHarness doc={doc} page={1} rotation={180} />)
-    act(() => {
-      resizeCallback?.(
-        [{ contentRect: { width: 200, height: 200 } } as ResizeObserverEntry],
-        {} as ResizeObserver,
-      )
-    })
+    const { getByTestId } = render(<CanvasHarness doc={doc} page={1} rotation={180} />)
+    const frame = getByTestId('frame')
+    triggerResize([[frame, 200, 200]])
 
     await waitFor(() => {
       expect(pdfjsMocks.renderPdfPageToCanvas).toHaveBeenCalledTimes(1)
@@ -366,27 +479,118 @@ describe('usePdfPageCanvas', () => {
     expect(getViewport).toHaveBeenNthCalledWith(2, { scale: 0.5, rotation: 270 })
   })
 
-  it('does not render when enabled is false until enabled becomes true', async () => {
+  it('observes ResizeObserver only while enabled is true and pools across active tiles', async () => {
     const { page } = makeFakePage()
     const { doc, getPage } = makeFakeDoc(2, page)
     pdfjsMocks.renderPdfPageToCanvas.mockImplementation(
       () => ({ promise: Promise.resolve(), cancel: vi.fn() }) as unknown as RenderTask,
     )
 
-    const { rerender } = render(<CanvasHarness doc={doc} page={1} enabled={false} />)
-    act(() => {
-      resizeCallback?.(
-        [{ contentRect: { width: 200, height: 200 } } as ResizeObserverEntry],
-        {} as ResizeObserver,
-      )
-    })
+    const { getByTestId, rerender } = render(
+      <>
+        <CanvasHarness doc={doc} page={1} enabled={false} testIdPrefix="a-" />
+        <CanvasHarness doc={doc} page={2} enabled={false} testIdPrefix="b-" />
+      </>,
+    )
 
+    // Neither tile is enabled -> no ResizeObserver created yet.
+    expect(resizeRecords).toHaveLength(0)
     expect(getPage).not.toHaveBeenCalled()
 
-    rerender(<CanvasHarness doc={doc} page={1} enabled />)
+    // Enable both tiles -> they share a single ResizeObserver instance.
+    rerender(
+      <>
+        <CanvasHarness doc={doc} page={1} enabled testIdPrefix="a-" />
+        <CanvasHarness doc={doc} page={2} enabled testIdPrefix="b-" />
+      </>,
+    )
+    expect(resizeRecords).toHaveLength(1)
+    expect(resizeRecords[0].observed.size).toBe(2)
+
+    const frameA = getByTestId('a-frame')
+    const frameB = getByTestId('b-frame')
+    triggerResize([
+      [frameA, 200, 200],
+      [frameB, 200, 200],
+    ])
     await waitFor(() => {
-      expect(getPage).toHaveBeenCalledTimes(1)
+      expect(getPage).toHaveBeenCalledTimes(2)
     })
+
+    // Disable tile A -> unobserves tile A while keeping shared observer alive for tile B.
+    rerender(
+      <>
+        <CanvasHarness doc={doc} page={1} enabled={false} testIdPrefix="a-" />
+        <CanvasHarness doc={doc} page={2} enabled testIdPrefix="b-" />
+      </>,
+    )
+    expect(resizeRecords[0].unobserve).toHaveBeenCalledWith(frameA)
+    expect(resizeRecords[0].observed.size).toBe(1)
+    expect(resizeRecords[0].disconnect).not.toHaveBeenCalled()
+
+    // Disable tile B -> disconnects the shared ResizeObserver.
+    rerender(
+      <>
+        <CanvasHarness doc={doc} page={1} enabled={false} testIdPrefix="a-" />
+        <CanvasHarness doc={doc} page={2} enabled={false} testIdPrefix="b-" />
+      </>,
+    )
+    expect(resizeRecords[0].unobserve).toHaveBeenCalledWith(frameB)
+    expect(resizeRecords[0].disconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels active renders, zeroes canvas backing store, and resets rendered when enabled turns false without flashing on page/rotation updates', async () => {
+    const { page } = makeFakePage({ width: 200, height: 400 })
+    const { doc } = makeFakeDoc(4, page)
+    const cancel = vi.fn()
+    pdfjsMocks.renderPdfPageToCanvas.mockImplementation(
+      (_pdfPage: PDFPageProxy, canvas: HTMLCanvasElement, viewport: PageViewport) => {
+        canvas.width = Math.round(viewport.width)
+        canvas.height = Math.round(viewport.height)
+        return { promise: Promise.resolve(), cancel } as unknown as RenderTask
+      },
+    )
+
+    const { getByTestId, rerender } = render(<CanvasHarness doc={doc} page={1} rotation={0} enabled />)
+    const frame = getByTestId('frame')
+    const canvas = getByTestId('canvas') as HTMLCanvasElement
+
+    triggerResize([[frame, 104, 200]])
+    await waitFor(() => {
+      expect(frame.dataset.rendered).toBe('true')
+    })
+    expect(canvas.width).toBe(100)
+    expect(canvas.height).toBe(200)
+
+    // Updating page or rotation while enabled stays true must NOT zero the canvas.
+    const deferredRotation = createDeferred<void>()
+    const cancelRotation = vi.fn()
+    pdfjsMocks.renderPdfPageToCanvas.mockImplementationOnce(
+      () => ({ promise: deferredRotation.promise, cancel: cancelRotation }) as unknown as RenderTask,
+    )
+    rerender(<CanvasHarness doc={doc} page={2} rotation={90} enabled />)
+    await waitFor(() => {
+      expect(pdfjsMocks.renderPdfPageToCanvas).toHaveBeenCalledTimes(2)
+    })
+    expect(canvas.width).toBe(100)
+    expect(canvas.height).toBe(200)
+    expect(frame.dataset.rendered).toBe('true')
+
+    // Turning enabled false cancels the in-flight render, zeroes canvas dimensions, and resets rendered.
+    rerender(<CanvasHarness doc={doc} page={2} rotation={90} enabled={false} />)
+    expect(cancelRotation).toHaveBeenCalledTimes(1)
+    expect(canvas.width).toBe(0)
+    expect(canvas.height).toBe(0)
+    expect(frame.dataset.rendered).toBe('false')
+
+    // Re-enabling re-observes and re-renders cleanly onto the canvas.
+    rerender(<CanvasHarness doc={doc} page={2} rotation={90} enabled />)
+    triggerResize([[frame, 104, 200]])
+    await waitFor(() => {
+      expect(frame.dataset.rendered).toBe('true')
+    })
+    expect(canvas.width).toBeGreaterThan(0)
+    expect(canvas.height).toBeGreaterThan(0)
   })
 
   it('suppresses RenderingCancelledException and reports genuine render errors', async () => {
@@ -402,12 +606,7 @@ describe('usePdfPageCanvas', () => {
     const { getByTestId, rerender } = render(<CanvasHarness doc={doc} page={1} />)
     const frame = getByTestId('frame')
 
-    act(() => {
-      resizeCallback?.(
-        [{ contentRect: { width: 200, height: 200 } } as ResizeObserverEntry],
-        {} as ResizeObserver,
-      )
-    })
+    triggerResize([[frame, 200, 200]])
 
     await waitFor(() => {
       expect(pdfjsMocks.renderPdfPageToCanvas).toHaveBeenCalledTimes(1)
@@ -443,13 +642,9 @@ describe('usePdfPageCanvas', () => {
       () => ({ promise: deferred.promise, cancel }) as unknown as RenderTask,
     )
 
-    const { unmount } = render(<CanvasHarness doc={doc} page={1} />)
-    act(() => {
-      resizeCallback?.(
-        [{ contentRect: { width: 200, height: 200 } } as ResizeObserverEntry],
-        {} as ResizeObserver,
-      )
-    })
+    const { getByTestId, unmount } = render(<CanvasHarness doc={doc} page={1} />)
+    const frame = getByTestId('frame')
+    triggerResize([[frame, 200, 200]])
 
     await waitFor(() => {
       expect(pdfjsMocks.renderPdfPageToCanvas).toHaveBeenCalledTimes(1)
@@ -457,6 +652,131 @@ describe('usePdfPageCanvas', () => {
 
     unmount()
     expect(cancel).toHaveBeenCalledTimes(1)
-    expect(resizeDisconnect).toHaveBeenCalledTimes(1)
+    expect(resizeRecords[0].disconnect).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('PdfThumbnailCanvas 120-tile observer pooling and canvas eviction benchmark', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('bounds observers and retained canvas backing bytes to visible tiles across 120 thumbnails', async () => {
+    const io = installControllableIO()
+    const ro = installControllableRO()
+
+    const totalTiles = 120
+    const visibleWindow = 12
+    const { page } = makeFakePage({ width: 200, height: 400 })
+    const { doc } = makeFakeDoc(totalTiles, page)
+
+    const allocatedCanvases = new Map<number, HTMLCanvasElement>()
+    pdfjsMocks.renderPdfPageToCanvas.mockImplementation(
+      (_pdfPage: PDFPageProxy, canvas: HTMLCanvasElement, viewport: PageViewport) => {
+        canvas.width = Math.round(viewport.width)
+        canvas.height = Math.round(viewport.height)
+        const label = canvas.getAttribute('aria-label') ?? ''
+        const match = /(\d+)$/.exec(label)
+        if (match) {
+          allocatedCanvases.set(Number(match[1]), canvas)
+        }
+        return { promise: Promise.resolve(), cancel: vi.fn() } as unknown as RenderTask
+      },
+    )
+
+    const { container, unmount } = render(
+      <div>
+        {Array.from({ length: totalTiles }, (_, index) => (
+          <div key={index} data-tile-index={index}>
+            <PdfThumbnailCanvas doc={doc} page={index + 1} title={`Tile ${index + 1}`} />
+          </div>
+        ))}
+      </div>,
+    )
+
+    const frames = Array.from(
+      container.querySelectorAll('[data-tile-index] > div'),
+    ) as HTMLElement[]
+    expect(frames).toHaveLength(totalTiles)
+    for (const frame of frames) {
+      setClientSize(frame, 120, 160)
+    }
+
+    // All 120 tiles share 1 IntersectionObserver; 0 ResizeObservers exist while all tiles are offscreen.
+    expect(io.records).toHaveLength(1)
+    expect(io.records[0].observed.size).toBe(totalTiles)
+    expect(ro.records).toHaveLength(0)
+
+    // Scroll first 12 tiles into view.
+    io.trigger(frames.slice(0, visibleWindow).map((frame) => [frame, true]))
+    await waitFor(() => {
+      expect(pdfjsMocks.renderPdfPageToCanvas).toHaveBeenCalledTimes(visibleWindow)
+    })
+
+    // Still 1 IntersectionObserver and 1 ResizeObserver tracking only the 12 visible tiles.
+    expect(io.records).toHaveLength(1)
+    expect(ro.records).toHaveLength(1)
+    expect(ro.records[0].observed.size).toBe(visibleWindow)
+
+    const singleTileBytes =
+      (allocatedCanvases.get(1)?.width ?? 0) * (allocatedCanvases.get(1)?.height ?? 0) * 4
+    expect(singleTileBytes).toBeGreaterThan(0)
+
+    // Scroll down by half a viewport: tiles 0..5 exit, tiles 6..11 stay visible, tiles 12..17 enter.
+    const scrollStep = visibleWindow / 2
+    io.trigger([
+      ...frames.slice(0, scrollStep).map((frame): [Element, boolean] => [frame, false]),
+      ...frames
+        .slice(visibleWindow, visibleWindow + scrollStep)
+        .map((frame): [Element, boolean] => [frame, true]),
+    ])
+    await waitFor(() => {
+      expect(pdfjsMocks.renderPdfPageToCanvas).toHaveBeenCalledTimes(visibleWindow + scrollStep)
+    })
+
+    // Observer counts remain bounded: 1 IO total, 1 RO reused and observing only the 12 visible tiles.
+    expect(io.records).toHaveLength(1)
+    expect(ro.records).toHaveLength(1)
+    expect(ro.records[0].observed.size).toBe(visibleWindow)
+
+    // Evicted tiles (1..6) have zeroed canvas backing stores; active tiles (7..18) remain allocated.
+    let evictedBytes = 0
+    for (let pageNum = 1; pageNum <= scrollStep; pageNum += 1) {
+      const evictedCanvas = allocatedCanvases.get(pageNum)
+      expect(evictedCanvas?.width).toBe(0)
+      expect(evictedCanvas?.height).toBe(0)
+      evictedBytes += (evictedCanvas?.width ?? 0) * (evictedCanvas?.height ?? 0) * 4
+    }
+    expect(evictedBytes).toBe(0)
+
+    let activeBytes = 0
+    for (let pageNum = scrollStep + 1; pageNum <= visibleWindow + scrollStep; pageNum += 1) {
+      const activeCanvas = allocatedCanvases.get(pageNum)
+      activeBytes += (activeCanvas?.width ?? 0) * (activeCanvas?.height ?? 0) * 4
+    }
+    expect(activeBytes).toBe(singleTileBytes * visibleWindow)
+
+    // Scroll remaining visible tiles offscreen -> ResizeObserver disconnects and all canvas bytes drop to 0.
+    io.trigger(
+      frames
+        .slice(scrollStep, visibleWindow + scrollStep)
+        .map((frame): [Element, boolean] => [frame, false]),
+    )
+    expect(ro.records[0].observed.size).toBe(0)
+    expect(ro.records[0].disconnect).toHaveBeenCalledTimes(1)
+
+    const remainingBytes = Array.from(allocatedCanvases.values()).reduce(
+      (sum, canvas) => sum + canvas.width * canvas.height * 4,
+      0,
+    )
+    expect(remainingBytes).toBe(0)
+
+    unmount()
+    expect(io.records[0].disconnect).toHaveBeenCalledTimes(1)
   })
 })

@@ -471,4 +471,146 @@ describe('workflow sharing and persistence', () => {
       'Protect needs a permissions password when restricting permissions.',
     )
   })
+
+  it('validates repair, crop, metadata, compress flags, and rotate page_rotations', () => {
+    // Repair
+    expect(validateSteps([makeStep('repair')])).toBeNull()
+    expect(
+      validateSteps([{ ...makeStep('repair'), options: { mode: 'magic' } }]),
+    ).toMatch(/repair mode/i)
+
+    // Crop
+    expect(validateSteps([makeStep('crop')])).toBeNull()
+    expect(
+      validateSteps([{ ...makeStep('crop'), options: { x0: 0.6, x1: 0.5, y0: 0, y1: 1 } }]),
+    ).toMatch(/left.*right|x0.*x1|right.*left/i)
+    expect(
+      validateSteps([{ ...makeStep('crop'), options: { x0: 0, x1: 1, y0: 0.5, y1: 0.5 } }]),
+    ).toMatch(/top.*bottom|y0.*y1|bottom.*top/i)
+
+    // Metadata edit & scrub
+    expect(validateSteps([makeStep('metadata')])).toBeNull()
+    expect(
+      validateSteps([{ ...makeStep('metadata'), options: { mode: 'edit', standard_fields: { title: 'Spec' } } }]),
+    ).toBeNull()
+    expect(
+      validateSteps([{ ...makeStep('metadata'), options: { mode: 'bad' } }]),
+    ).toMatch(/metadata mode/i)
+
+    // Compress grayscale & linearize
+    expect(
+      validateSteps([{ ...makeStep('compress'), options: { level: 'high', grayscale: true, linearize: true } }]),
+    ).toBeNull()
+
+    // Rotate per-page overrides
+    expect(
+      validateSteps([{ ...makeStep('rotate'), options: { page_rotations: { '1': 90, '2': -45 } } }]),
+    ).toBeNull()
+    expect(
+      validateSteps([{ ...makeStep('rotate'), options: { page_rotations: { '0': 90 } } }]),
+    ).toMatch(/invalid page number/i)
+    expect(
+      validateSteps([{ ...makeStep('rotate'), options: { page_rotations: { '1': 0 } } }]),
+    ).toMatch(/non-zero/i)
+  })
+
+  it('validates watermark font_name, hex colors, and image mode with/without stepAssets', () => {
+    const textStep = {
+      ...makeStep('watermark'),
+      options: {
+        text: 'APPROVED',
+        font_name: 'Times-Bold',
+        color: '#FF5500',
+        opacity: 0.35,
+        rotation: 30,
+        font_size: 40,
+        pages: 'all',
+      },
+    }
+    expect(validateSteps([textStep])).toBeNull()
+    expect(
+      validateSteps([{ ...textStep, options: { ...textStep.options, color: '#0F8' } }]),
+    ).toBeNull()
+    expect(
+      validateSteps([{ ...textStep, options: { ...textStep.options, color: '#ZZZZZZ' } }]),
+    ).toMatch(/preset or #RGB/i)
+    expect(
+      validateSteps([{ ...textStep, options: { ...textStep.options, font_name: 'ComicSans' } }]),
+    ).toMatch(/font/i)
+
+    const imgStep = {
+      ...makeStep('watermark'),
+      id: 'wm-img',
+      options: {
+        watermark_mode: 'image',
+        image_scale: 0.25,
+        opacity: 0.3,
+        rotation: 0,
+        pages: 'all',
+      },
+    }
+    // Saved/shared recipes without stepAssets validate cleanly (re-attach on load)
+    expect(validateSteps([imgStep])).toBeNull()
+    // Live run with stepAssets requires an attached image file
+    const missingAsset = validateStepsDetailed([imgStep], { includePasswords: true, stepAssets: {} })
+    expect(missingAsset.stepErrors['wm-img']?.image).toMatch(/attach a .*watermark image/i)
+
+    const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'stamp.png', {
+      type: 'image/png',
+    })
+    const withAsset = validateStepsDetailed([imgStep], {
+      includePasswords: true,
+      stepAssets: { 'wm-img': png },
+    })
+    expect(withAsset.firstError).toBeNull()
+  })
+
+  it('excludes watermark image asset keys from stripSecrets, URL hashes, JSON exports, and localStorage', () => {
+    const imgRecipe = recipe([
+      {
+        ...makeStep('watermark'),
+        options: {
+          watermark_mode: 'image',
+          asset_key: 'watermark_0',
+          image_scale: 0.3,
+          opacity: 0.4,
+          rotation: 0,
+          pages: 'all',
+        },
+      },
+      {
+        ...makeStep('compress'),
+        options: { level: 'high', grayscale: true, linearize: true },
+      },
+      {
+        ...makeStep('metadata'),
+        options: { mode: 'scrub' },
+      },
+    ])
+
+    const stripped = stripSecrets(imgRecipe.steps)
+    expect(stripped[0].options.asset_key).toBeUndefined()
+    expect(stripped[0].options.watermark_mode).toBe('image')
+    expect(stripped[0].options.image_scale).toBe(0.3)
+
+    const encoded = encodeWorkflowHash(imgRecipe)
+    const decoded = decodeWorkflowHash(`#r=${encoded}`)
+    expect(decoded).not.toBeNull()
+    expect(decoded?.steps[0].options.watermark_mode).toBe('image')
+    expect(decoded?.steps[0].options.asset_key).toBeUndefined()
+    expect(decoded?.steps[1].options).toMatchObject({ level: 'high', grayscale: true, linearize: true })
+    expect(decoded?.steps[2].options).toMatchObject({ mode: 'scrub' })
+
+    const json = serializeRecipeJson(imgRecipe)
+    expect(json).not.toContain('watermark_0')
+    const parsed = parseRecipeJson(json)
+    expect(parsed.error).toBeNull()
+    expect(parsed.recipe?.steps[0].options.watermark_mode).toBe('image')
+    expect(parsed.recipe?.steps[0].options.asset_key).toBeUndefined()
+
+    expect(persistCustomRecipes([imgRecipe])).toBe(true)
+    const loaded = loadCustomRecipes()
+    expect(loaded[0].steps[0].options.watermark_mode).toBe('image')
+    expect(loaded[0].steps[0].options.asset_key).toBeUndefined()
+  })
 })

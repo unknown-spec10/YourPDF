@@ -16,7 +16,7 @@ export default function PptxToImagesPage() {
       subtitle="Convert PowerPoint slides (.pptx) into individual PNG, JPG, or WebP images."
       dropzoneText="Drop your PowerPoint presentation (.pptx) here"
       dropzoneHint="Each slide renders to PNG, JPG, or WebP with an in-browser thumbnail gallery and ZIP download."
-      busyMessage="Rasterizing PowerPoint slides..."
+      busyMessage="Converting PowerPoint slides to images..."
       zipDoneBody="Preview and download individual slide images above, or download the full ZIP archive."
       previewTitle="02 — Source preview"
       fileTypeLabel="Presentation"

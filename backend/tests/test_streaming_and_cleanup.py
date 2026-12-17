@@ -537,7 +537,7 @@ def test_pymupdf_signature_check_falls_back_when_catalog_raises(tmp_path: Path):
 def test_chunked_marker_scan_catches_marker_straddling_chunk_boundary(tmp_path: Path):
     """A /ByteRange marker split across the 64 KiB scan boundary must be found
     via the overlap tail; a lone marker must not false-positive."""
-    from app.http_io import STREAM_CHUNK_SIZE as CHUNK
+    from app.pdf_signatures import _SCAN_CHUNK_SIZE as CHUNK
 
     both = tmp_path / "straddle_both.pdf"
     both.write_bytes(b"0" * (CHUNK - 4) + b"/ByteRange [0 1 2 3]" + b"0" * 100 + b"/Type /Sig")
@@ -588,5 +588,109 @@ def test_file_response_cleans_up_when_client_disconnects_before_first_chunk(tmp_
 
     with pytest.raises(ClientDisconnect):
         asyncio.run(response(scope, receive, failing_send))
+    assert not out_file.exists()
+    assert not work_dir.exists()
+
+
+def test_file_response_uses_direct_async_iterators_without_iterate_in_threadpool(tmp_path: Path):
+    """Both bytes and FileArtifact responses expose native async generators (no iterate_in_threadpool)."""
+    import inspect
+
+    bytes_resp = file_response(b"hello", "sample.pdf")
+    assert inspect.isasyncgen(bytes_resp.body_iterator)
+    assert bytes_resp.body_iterator.ag_code.co_name == "_iter_bytes"
+
+    out_file = tmp_path / "sample.pdf"
+    out_file.write_bytes(b"hello")
+    artifact_resp = file_response(
+        FileArtifact(path=str(out_file), download_name="sample.pdf", cleanup_paths=(str(out_file),))
+    )
+    assert inspect.isasyncgen(artifact_resp.body_iterator)
+    assert artifact_resp.body_iterator.ag_code.co_name == "_iter_file"
+    asyncio.run(artifact_resp.body_iterator.aclose())
+
+
+def test_file_response_bytes_30mb_zero_threadpool_hops_and_fast_streaming(monkeypatch):
+    """Streaming a 30 MiB bytes payload performs zero threadpool dispatches in 256 KiB chunks."""
+    import time
+
+    import anyio
+
+    assert STREAM_CHUNK_SIZE == 256 * 1024
+    payload = b"X" * (30 * 1024 * 1024)
+    thread_calls: list[object] = []
+    real_run_sync = anyio.to_thread.run_sync
+
+    async def spy_run_sync(func, *args, **kwargs):
+        thread_calls.append(func)
+        return await real_run_sync(func, *args, **kwargs)
+
+    monkeypatch.setattr(anyio.to_thread, "run_sync", spy_run_sync)
+
+    response = file_response(payload, "large.pdf")
+    assert "content-length" not in {k.lower() for k in response.headers.keys()}
+
+    async def _drain() -> tuple[int, int, float]:
+        total = 0
+        chunk_count = 0
+        t0 = time.perf_counter()
+        async for chunk in response.body_iterator:
+            total += len(chunk)
+            chunk_count += 1
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        return total, chunk_count, elapsed_ms
+
+    total, chunk_count, elapsed_ms = asyncio.run(_drain())
+    assert total == len(payload)
+    assert chunk_count == 120
+    assert thread_calls == []
+    assert elapsed_ms < 50.0  # generous CI ceiling; local streaming is ~1 ms
+
+
+def test_file_response_artifact_30mb_cuts_threadpool_reads_4x_and_cleans_up(
+    tmp_path: Path, monkeypatch
+):
+    """Streaming a 30 MiB FileArtifact reads in 256 KiB chunks (120 chunk reads off-loop, 4x fewer than 480)."""
+    import anyio
+
+    payload_size = 30 * 1024 * 1024
+    work_dir = tmp_path / "bench_artifact_dir"
+    work_dir.mkdir()
+    out_file = work_dir / "archive.zip"
+    out_file.write_bytes(b"Z" * payload_size)
+
+    read_calls: list[int] = []
+    real_run_sync = anyio.to_thread.run_sync
+
+    async def spy_run_sync(func, *args, **kwargs):
+        if getattr(func, "__name__", None) == "read" and args:
+            read_calls.append(args[0])
+        return await real_run_sync(func, *args, **kwargs)
+
+    monkeypatch.setattr(anyio.to_thread, "run_sync", spy_run_sync)
+
+    artifact = FileArtifact(
+        path=str(out_file),
+        download_name="archive.zip",
+        cleanup_paths=(str(work_dir),),
+    )
+    response = file_response(artifact)
+    assert "content-length" not in {k.lower() for k in response.headers.keys()}
+
+    async def _drain() -> tuple[int, list[int]]:
+        total = 0
+        sizes: list[int] = []
+        async for chunk in response.body_iterator:
+            total += len(chunk)
+            sizes.append(len(chunk))
+        return total, sizes
+
+    total, sizes = asyncio.run(_drain())
+    assert total == payload_size
+    assert len(sizes) == 120
+    assert all(size == STREAM_CHUNK_SIZE for size in sizes)
+    # 120 non-empty 256 KiB reads + 1 EOF read = 121 read calls (vs 480 + 1 at 64 KiB).
+    assert len(read_calls) == 121
+    assert all(size == STREAM_CHUNK_SIZE for size in read_calls)
     assert not out_file.exists()
     assert not work_dir.exists()

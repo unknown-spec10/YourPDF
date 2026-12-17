@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import re
+from collections.abc import Iterator
 
 from app.errors import InvalidRequest
 from app.limits import (
@@ -40,24 +41,16 @@ def _page_number(text: str) -> int:
     return int(value)
 
 
-def _parse_page_range_spec(
+def _validate_pages_spec_header(
     pages: str,
-    total_pages: int,
     *,
     file_index: int | None = None,
-    allow_open_start: bool = False,
-    max_pages: int | None = None,
-    over_cap_detail: str = "",
     empty_detail: str | None = None,
-) -> list[int]:
-    """Parse a 1-based page-range specification into zero-based page indices.
+) -> tuple[str, str]:
+    """Validate type, length, and non-emptiness of a pages specification.
 
-    Shared core for ``parse_page_selection``, ``_parse_merge_pages_spec``, and
-    ``_parse_watermark_pages``. Enforces ``MAX_PAGES_SPEC_CHARS`` upfront before
-    splitting and checks ``max_pages`` incrementally before appending any page
-    or range so abusive inputs are rejected in O(1) memory and never allocate
-    past the budget. ``max_pages=None`` disables the page-count cap (used when
-    ``source_page_cap() == 0``); ``max_pages=0`` means zero remaining budget.
+    Returns ``(trimmed, context)`` where ``context`` is ``" for file index N"``
+    when ``file_index`` is given or ``""`` otherwise.
     """
     context = f" for file index {file_index}" if file_index is not None else ""
     if not isinstance(pages, str):
@@ -83,13 +76,25 @@ def _parse_page_range_spec(
             status_code=400,
             detail=f"Invalid pages specification{context}: {empty_msg}",
         )
-    if s.lower() == "all":
-        if max_pages is not None and total_pages > max_pages:
-            raise InvalidRequest(status_code=400, detail=over_cap_detail)
-        return list(range(total_pages))
+    return s, context
 
-    result: list[int] = []
-    for part in s.split(","):
+
+def _iter_page_range_segments(
+    pages: str,
+    trimmed: str,
+    *,
+    allow_open_start: bool = False,
+    context: str = "",
+) -> Iterator[tuple[str, int, int | None]]:
+    """Yield validated ``(part, start, end)`` segments from a trimmed page spec.
+
+    Single pages yield ``(part, p, p)`` and open-ended ranges yield
+    ``(part, start, None)``. Raises ``InvalidRequest`` (400) on malformed
+    tokens, non-positive numbers, inverted closed ranges, or when every
+    comma-separated part is empty.
+    """
+    has_part = False
+    for part in trimmed.split(","):
         part = part.strip()
         if not part:
             continue
@@ -112,34 +117,26 @@ def _parse_page_range_spec(
                 )
             try:
                 start = 1 if not start_str else _page_number(start_str)
-                end = total_pages if not end_str else _page_number(end_str)
+                end = None if not end_str else _page_number(end_str)
             except ValueError:
                 raise InvalidRequest(
                     status_code=400,
                     detail=f"Invalid pages specification '{pages}'{context}: could not parse range "
                     f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
                 )
-            if start < 1 or end < 1:
+            if start < 1 or (end is not None and end < 1):
                 raise InvalidRequest(
                     status_code=400,
                     detail=f"Invalid pages specification '{pages}'{context}: page numbers must be >= 1.",
                 )
-            if start > end:
+            if end is not None and start > end:
                 raise InvalidRequest(
                     status_code=400,
                     detail=f"Invalid pages specification '{pages}'{context}: start page {start} exceeds "
                     f"end page {end} in range '{part}'.",
                 )
-            if end > total_pages:
-                bad_page = max(start, total_pages + 1)
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Page {bad_page} out of range{context}: file has {total_pages} pages.",
-                )
-            range_len = end - start + 1
-            if max_pages is not None and len(result) + range_len > max_pages:
-                raise InvalidRequest(status_code=400, detail=over_cap_detail)
-            result.extend(range(start - 1, end))
+            has_part = True
+            yield part, start, end
         else:
             try:
                 p = _page_number(part)
@@ -154,20 +151,75 @@ def _parse_page_range_spec(
                     status_code=400,
                     detail=f"Invalid pages specification '{pages}'{context}: page numbers must be >= 1.",
                 )
-            if p > total_pages:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Page {p} out of range{context}: file has {total_pages} pages.",
-                )
-            if max_pages is not None and len(result) + 1 > max_pages:
-                raise InvalidRequest(status_code=400, detail=over_cap_detail)
-            result.append(p - 1)
-    if not result:
+            has_part = True
+            yield part, p, p
+
+    if not has_part:
         raise InvalidRequest(
             status_code=400,
             detail=f"Invalid pages specification '{pages}'{context}: no pages selected. "
             "Expected formats like '1-3', '5', '3-' or 'all'.",
         )
+
+
+def _parse_page_range_spec(
+    pages: str,
+    total_pages: int,
+    *,
+    file_index: int | None = None,
+    allow_open_start: bool = False,
+    max_pages: int | None = None,
+    over_cap_detail: str = "",
+    empty_detail: str | None = None,
+) -> list[int]:
+    """Parse a 1-based page-range specification into zero-based page indices.
+
+    Shared core for ``parse_page_selection``, ``_parse_merge_pages_spec``, and
+    ``_parse_watermark_pages``. Enforces ``MAX_PAGES_SPEC_CHARS`` upfront before
+    splitting and checks ``max_pages`` incrementally before appending any page
+    or range so abusive inputs are rejected in O(1) memory and never allocate
+    past the budget. ``max_pages=None`` disables the page-count cap (used when
+    ``source_page_cap() == 0``); ``max_pages=0`` means zero remaining budget.
+    """
+    s, context = _validate_pages_spec_header(
+        pages,
+        file_index=file_index,
+        empty_detail=empty_detail,
+    )
+    if s.lower() == "all":
+        if max_pages is not None and total_pages > max_pages:
+            raise InvalidRequest(status_code=400, detail=over_cap_detail)
+        return list(range(total_pages))
+
+    result: list[int] = []
+    for part, start, raw_end in _iter_page_range_segments(
+        pages,
+        s,
+        allow_open_start=allow_open_start,
+        context=context,
+    ):
+        end = total_pages if raw_end is None else raw_end
+        if end < 1:
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid pages specification '{pages}'{context}: page numbers must be >= 1.",
+            )
+        if start > end:
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Invalid pages specification '{pages}'{context}: start page {start} exceeds "
+                f"end page {end} in range '{part}'.",
+            )
+        if end > total_pages:
+            bad_page = max(start, total_pages + 1)
+            raise InvalidRequest(
+                status_code=400,
+                detail=f"Page {bad_page} out of range{context}: file has {total_pages} pages.",
+            )
+        range_len = end - start + 1
+        if max_pages is not None and len(result) + range_len > max_pages:
+            raise InvalidRequest(status_code=400, detail=over_cap_detail)
+        result.extend(range(start - 1, end))
     return result
 
 
@@ -182,92 +234,12 @@ def validate_page_range_syntax(
     ``frontend/src/lib/pageRanges.ts`` with ``total = null``) so workflow steps
     reject malformed specs before files are saved or workers are spawned.
     """
-    if not isinstance(pages, str):
-        raise InvalidRequest(
-            status_code=400,
-            detail="Invalid pages specification: must be a string like '1-3, 5' or 'all'.",
-        )
-    if len(pages) > MAX_PAGES_SPEC_CHARS:
-        raise InvalidRequest(
-            status_code=400,
-            detail="Invalid pages specification: "
-            f"input is too long (the limit is {MAX_PAGES_SPEC_CHARS} characters).",
-        )
-    s = pages.strip()
-    if not s:
-        raise InvalidRequest(
-            status_code=400,
-            detail="Invalid pages specification: no pages selected. "
-            "Expected formats like '1-3', '5', '3-' or 'all'.",
-        )
+    s, _ = _validate_pages_spec_header(pages)
     if s.lower() == "all":
         return s
 
-    has_part = False
-    for part in s.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        is_range = "-" in part and (allow_open_start or not part.startswith("-"))
-        if is_range:
-            if part.count("-") != 1:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': could not parse range "
-                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            start_str, end_str = part.split("-", 1)
-            start_str = start_str.strip()
-            end_str = end_str.strip()
-            if not start_str and not end_str:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': could not parse range "
-                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            try:
-                start = 1 if not start_str else _page_number(start_str)
-                end = None if not end_str else _page_number(end_str)
-            except ValueError:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': could not parse range "
-                    f"'{part}'. Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            if start < 1 or (end is not None and end < 1):
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': page numbers must be >= 1.",
-                )
-            if end is not None and start > end:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': start page {start} exceeds "
-                    f"end page {end} in range '{part}'.",
-                )
-            has_part = True
-        else:
-            try:
-                p = _page_number(part)
-            except ValueError:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': could not parse '{part}'. "
-                    "Expected formats like '1-3', '5', '3-' or 'all'.",
-                )
-            if p < 1:
-                raise InvalidRequest(
-                    status_code=400,
-                    detail=f"Invalid pages specification '{pages}': page numbers must be >= 1.",
-                )
-            has_part = True
-
-    if not has_part:
-        raise InvalidRequest(
-            status_code=400,
-            detail=f"Invalid pages specification '{pages}': no pages selected. "
-            "Expected formats like '1-3', '5', '3-' or 'all'.",
-        )
+    for _ in _iter_page_range_segments(pages, s, allow_open_start=allow_open_start):
+        pass
     return s
 
 
@@ -682,5 +654,109 @@ def parse_organize_plan(plan, num_files: int) -> list[dict]:
                 "rotation": rotation,
             }
         )
+
+    return normalized
+
+
+def validate_crop_bounds(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+) -> tuple[float, float, float, float]:
+    """Validate normalized visual crop bounds in ``[0, 1]`` with positive area."""
+    coords = (x0, y0, x1, y1)
+    for value in coords:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise InvalidRequest("Crop coordinates must be finite numbers between 0 and 1.")
+        if not math.isfinite(float(value)):
+            raise InvalidRequest("Crop coordinates must be finite numbers between 0 and 1.")
+
+    fx0, fy0, fx1, fy1 = float(x0), float(y0), float(x1), float(y1)
+    if (
+        fx0 < 0.0
+        or fx0 > 1.0
+        or fy0 < 0.0
+        or fy0 > 1.0
+        or fx1 < 0.0
+        or fx1 > 1.0
+        or fy1 < 0.0
+        or fy1 > 1.0
+    ):
+        raise InvalidRequest("Crop coordinates must be between 0 and 1.")
+    if fx0 >= fx1 or fy0 >= fy1:
+        raise InvalidRequest(
+            "Invalid crop area: right must be greater than left and bottom must be greater than top."
+        )
+    return fx0, fy0, fx1, fy1
+
+
+def validate_page_rotations_syntax(raw: str | dict) -> dict[str, float]:
+    """Validate ``page_rotations`` syntax without requiring a page count.
+
+    Accepts a non-empty dict (or JSON object string) mapping 1-based ASCII page numbers
+    to finite non-zero angles strictly in ``(-360, 360)``. Returns a normalized
+    ``{page_str: angle}`` map suitable for JSON serialization.
+    """
+    if isinstance(raw, str):
+        if not raw.strip():
+            raise InvalidRequest(
+                "Invalid page_rotations: must be a non-empty JSON object mapping page numbers to angles."
+            )
+        try:
+            parsed = json.loads(raw)
+        except Exception as exc:
+            raise InvalidRequest(
+                "Invalid page_rotations: must be a JSON object mapping page numbers to angles."
+            ) from exc
+    else:
+        parsed = raw
+
+    if not isinstance(parsed, dict) or len(parsed) == 0:
+        raise InvalidRequest(
+            "Invalid page_rotations: must be a non-empty JSON object mapping page numbers to angles."
+        )
+
+    max_entries = source_page_cap()
+    if max_entries > 0 and len(parsed) > max_entries:
+        raise InvalidRequest(f"page_rotations may contain at most {max_entries} page entries.")
+
+    normalized: dict[str, float] = {}
+    for key, val in parsed.items():
+        if isinstance(key, bool):
+            raise InvalidRequest(
+                f"Invalid page number {key!r} in page_rotations: must be a 1-based integer."
+            )
+        if isinstance(key, int):
+            page_num = key
+        elif isinstance(key, str) and _PAGE_NUMBER_RE.fullmatch(key):
+            page_num = int(key)
+        else:
+            raise InvalidRequest(
+                f"Invalid page number {key!r} in page_rotations: must be a 1-based integer."
+            )
+
+        if page_num < 1:
+            raise InvalidRequest(
+                f"Invalid page number {key!r} in page_rotations: must be a 1-based integer."
+            )
+
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            raise InvalidRequest(
+                f"Invalid rotation angle for page {page_num}: must be a finite number."
+            )
+        angle = float(val)
+        if not math.isfinite(angle):
+            raise InvalidRequest(
+                f"Invalid rotation angle for page {page_num}: must be a finite number."
+            )
+        if angle <= -360 or angle >= 360:
+            raise InvalidRequest(
+                f"Invalid rotation angle {val} for page {page_num}: must be between -360 and 360 degrees."
+            )
+        normalized[str(page_num)] = angle
+
+    if all(angle == 0 for angle in normalized.values()):
+        raise InvalidRequest("At least one page must have a non-zero rotation angle.")
 
     return normalized

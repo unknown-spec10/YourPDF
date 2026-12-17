@@ -63,7 +63,6 @@ class PageModel:
     index: int
     text_blocks: list[TextBlock] = field(default_factory=list)
     tables: list[TableBlock] = field(default_factory=list)
-    images: list[ImageLink] = field(default_factory=list)
     scanned: bool = False
     # Page height in PDF points; used by cross-page margin detection. 0 disables it.
     height: float = 0.0

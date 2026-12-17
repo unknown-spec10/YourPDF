@@ -220,6 +220,44 @@ describe('ImageSourcePreview', () => {
     )
     expect(screen.getByTestId('rotated-image-frame').style.height).toBe('500px')
     expect(screen.getByAltText('Rotation preview')).toHaveStyle({ transform: 'rotate(270deg)' })
+
+    // Custom angle + flip: -7° with horizontal flip and white corner fill
+    rerender(
+      <ImageSourcePreview
+        file={file}
+        ariaLabel="Rotated image preview"
+        alt="Rotation preview"
+        rotation={-7}
+        flipHorizontal
+        cornerFill="white"
+      />,
+    )
+    const customFrame = screen.getByTestId('rotated-image-frame')
+    expect(Number.parseInt(customFrame.style.width, 10)).toBeLessThanOrEqual(600)
+    expect(Number.parseInt(customFrame.style.height, 10)).toBeLessThanOrEqual(500)
+    expect(customFrame).toHaveStyle({ backgroundColor: 'rgb(255, 255, 255)' })
+    expect(screen.getByAltText('Rotation preview')).toHaveStyle({
+      transform: 'rotate(-7deg) scale(-1, 1)',
+    })
+
+    // 45° diagonal angle fits inside 600x500 container without clipping
+    rerender(
+      <ImageSourcePreview
+        file={file}
+        ariaLabel="Rotated image preview"
+        alt="Rotation preview"
+        rotation={45}
+        flipVertical
+        cornerFill="black"
+      />,
+    )
+    const diagFrame = screen.getByTestId('rotated-image-frame')
+    expect(Number.parseInt(diagFrame.style.width, 10)).toBeLessThanOrEqual(600)
+    expect(Number.parseInt(diagFrame.style.height, 10)).toBeLessThanOrEqual(500)
+    expect(diagFrame).toHaveStyle({ backgroundColor: 'rgb(0, 0, 0)' })
+    expect(screen.getByAltText('Rotation preview')).toHaveStyle({
+      transform: 'rotate(45deg) scale(1, -1)',
+    })
   })
 
   it('falls back to /api/v1/image/preview when native img decode fails and reports original dimensions', async () => {

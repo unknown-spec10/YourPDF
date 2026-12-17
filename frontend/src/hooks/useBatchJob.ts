@@ -38,7 +38,7 @@ export interface BatchItem {
   errorCode?: string | null
 }
 
-export type BatchAccept = Record<string, readonly string[]>
+type BatchAccept = Record<string, readonly string[]>
 
 export interface BatchConfig {
   endpoint: string

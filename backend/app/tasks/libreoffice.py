@@ -1,9 +1,9 @@
 """Shared headless LibreOffice conversion helper with hardened user profiles.
 
-Both ``office_tasks._convert_docx_or_pptx_to_pdf`` and ``pdf.text.docx_to_pdf_task``
-delegate here so every Office conversion shares one discovery path, one timeout/error
-mapping, and one locked per-invocation ``-env:UserInstallation`` profile that disables
-automatic external link updates and macro execution.
+Both ``office_tasks`` and ``pdf.text`` delegate here so every Office conversion shares
+one discovery path, one timeout/error mapping, one locked per-invocation
+``-env:UserInstallation`` profile that disables automatic external link updates and macro
+execution, and one Office-to-PDF task lifecycle helper.
 """
 
 from __future__ import annotations
@@ -14,13 +14,19 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from app.errors import DomainError, InvalidRequest
 from app.tasks.common import (
     SUBPROCESS_TIMEOUT,
     SUBPROCESS_TIMEOUT_MESSAGE,
+    FileArtifact,
+    cleanup_paths,
     ensure_tmp_dir,
+    output_filename as output_name,
+    resolve_path,
     run_tool,
 )
 
@@ -165,3 +171,54 @@ def convert_office_to_pdf(
         )
 
     return generated_pdf
+
+
+def run_office_to_pdf_task(
+    file_path: str,
+    original_filename: str | None = None,
+    *,
+    format_label: str,
+    document_label: str | None = None,
+    missing_message: str | None = None,
+    converter: Callable[..., str] = convert_office_to_pdf,
+) -> FileArtifact:
+    """Resolve, convert an Office document to PDF via LibreOffice, and clean up temp files."""
+    logger.info("Starting %s to PDF task for %s", format_label, file_path)
+
+    resolved_path = resolve_path(file_path)
+    if not os.path.exists(resolved_path):
+        raise FileNotFoundError(f"Input file not found: {resolved_path}")
+
+    tmp_dir = ensure_tmp_dir()
+    output_filename = f"converted_{uuid.uuid4()}.pdf"
+    output_path = os.path.join(tmp_dir, output_filename)
+    generated_pdf: str | None = None
+    keep_output = False
+
+    convert_kwargs: dict[str, str] = {}
+    if document_label is not None:
+        convert_kwargs["document_label"] = document_label
+    if missing_message is not None:
+        convert_kwargs["missing_message"] = missing_message
+
+    try:
+        generated_pdf = converter(resolved_path, tmp_dir, **convert_kwargs)
+        if generated_pdf != output_path:
+            shutil.move(generated_pdf, output_path)
+
+        download_name = output_name("converted", original_filename, extension=".pdf")
+        keep_output = True
+        return FileArtifact(
+            path=output_path,
+            download_name=download_name,
+            cleanup_paths=(output_path,),
+        )
+    except DomainError:
+        raise
+    except Exception as e:
+        logger.error("%s to PDF conversion failed: %s", format_label, e)
+        raise e
+    finally:
+        cleanup_paths(resolved_path)
+        if not keep_output:
+            cleanup_paths(output_path, generated_pdf)

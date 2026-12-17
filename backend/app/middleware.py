@@ -626,6 +626,8 @@ API_ROUTE_LANES: dict[str, ApiLane] = {
     "/compare/visual": LANE_HEAVY,
     "/redact/detect-pii": LANE_HEAVY,
     "/redact/apply": LANE_HEAVY,
+    "/edit/inspect-forms": LANE_HEAVY,
+    "/edit/apply": LANE_HEAVY,
     "/metadata/inspect": LANE_HEAVY,
     "/metadata/apply": LANE_HEAVY,
     "/flatten": LANE_HEAVY,
@@ -1175,6 +1177,7 @@ class SelectiveGzipMiddleware:
             or media_type.endswith("+json")
             or media_type.startswith("text/")
             or media_type == "image/svg+xml"
+            or media_type == "font/ttf"
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

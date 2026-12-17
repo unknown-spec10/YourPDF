@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 const mockDoc = {
@@ -69,6 +69,54 @@ describe('PdfBeforeAfter', () => {
 
     expect(await screen.findByRole('img', { name: 'Before page 1' })).toBeInTheDocument()
     expect(screen.getByRole('img', { name: 'After page 1' })).toBeInTheDocument()
+    await waitFor(() => expect(mockDoc.getPage).toHaveBeenCalled())
+  })
+
+  it('toggles handleOnly slider mode when switching between Fit and 200% zoom', async () => {
+    render(<PdfBeforeAfter beforeFile={beforeFile} afterBlob={afterFile} />)
+    const track = screen.getByTestId('slider-track')
+    track.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 0,
+        width: 200,
+        height: 300,
+        right: 200,
+        bottom: 300,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect
+    const handle = screen.getByRole('slider')
+
+    // At Fit zoom, full-track dragging is active.
+    expect(track).toHaveClass('touch-none')
+    expect(track).toHaveClass('cursor-ew-resize')
+    fireEvent.pointerDown(track, { clientX: 50, pointerId: 1, button: 0, pointerType: 'mouse' })
+    expect(handle).toHaveAttribute('aria-valuenow', '25')
+    fireEvent.pointerUp(track, { clientX: 50, pointerId: 1 })
+
+    // Switching to 200% enables handleOnly so track presses are ignored and touch-none is removed.
+    fireEvent.click(screen.getByRole('button', { name: '200%' }))
+    expect(track).not.toHaveClass('touch-none')
+    expect(track).not.toHaveClass('cursor-ew-resize')
+    expect(handle).toHaveClass('touch-none')
+
+    fireEvent.pointerDown(track, { clientX: 150, pointerId: 2, button: 0, pointerType: 'mouse' })
+    expect(handle).toHaveAttribute('aria-valuenow', '25')
+
+    fireEvent.pointerDown(handle, { clientX: 150, pointerId: 3, button: 0, pointerType: 'mouse' })
+    expect(handle).toHaveAttribute('aria-valuenow', '75')
+    fireEvent.pointerUp(track, { clientX: 150, pointerId: 3 })
+
+    // Switching back to Fit restores track-level dragging.
+    fireEvent.click(screen.getByRole('button', { name: 'Fit' }))
+    expect(track).toHaveClass('touch-none')
+    expect(track).toHaveClass('cursor-ew-resize')
+    fireEvent.pointerDown(track, { clientX: 100, pointerId: 4, button: 0, pointerType: 'mouse' })
+    expect(handle).toHaveAttribute('aria-valuenow', '50')
+    fireEvent.pointerUp(track, { clientX: 100, pointerId: 4 })
+
     await waitFor(() => expect(mockDoc.getPage).toHaveBeenCalled())
   })
 })

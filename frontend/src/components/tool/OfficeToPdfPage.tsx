@@ -21,7 +21,9 @@ export interface OfficeToPdfPageProps {
   dropzoneHint: string
   busyMessage: string
   doneBody: string
-  settingsNote: string
+  settingsNote?: string
+  settings?: ReactNode
+  extraParams?: Record<string, string>
   previewTitle: string
   fileTypeLabel: string
   supportsBatch?: boolean
@@ -41,6 +43,8 @@ export default function OfficeToPdfPage({
   busyMessage,
   doneBody,
   settingsNote,
+  settings,
+  extraParams,
   previewTitle,
   fileTypeLabel,
   supportsBatch,
@@ -52,8 +56,8 @@ export default function OfficeToPdfPage({
   const accept = useMemo(() => ({ [mimeType]: [extension] }), [mimeType, extension])
 
   const submitter = useCallback(
-    (selectedFile: File) => submitJob(endpoint, buildSingleFileFormData(selectedFile)),
-    [endpoint],
+    (selectedFile: File) => submitJob(endpoint, buildSingleFileFormData(selectedFile, extraParams)),
+    [endpoint, extraParams],
   )
 
   const batch = useMemo<BatchConfig | undefined>(
@@ -61,12 +65,12 @@ export default function OfficeToPdfPage({
       supportsBatch
         ? {
             endpoint,
-            buildFormData: (forFile) => buildSingleFileFormData(forFile),
+            buildFormData: (forFile) => buildSingleFileFormData(forFile, extraParams),
             concurrency: BATCH_CONCURRENCY,
             operation: 'converted',
           }
         : undefined,
-    [endpoint, supportsBatch],
+    [endpoint, supportsBatch, extraParams],
   )
 
   const job = useFileJob<File>(submitter)
@@ -107,7 +111,12 @@ export default function OfficeToPdfPage({
         enablePdfPreview
         previewFileName={outputFileName('converted', file?.name)}
         errorTitle="Conversion Failed"
-        settings={<p className="text-xs text-muted leading-relaxed">{settingsNote}</p>}
+        settings={
+          settings ??
+          (settingsNote ? (
+            <p className="text-xs text-muted leading-relaxed">{settingsNote}</p>
+          ) : undefined)
+        }
         preview={{
           title: previewTitle,
           aside: '1 file',

@@ -226,6 +226,120 @@ def test_xlsx_to_pdf_route_returns_pdf_with_mocked_libreoffice(client):
     assert response.content.startswith(b"%PDF-")
 
 
+def test_xlsx_to_pdf_skips_openpyxl_when_using_default_layout(client):
+    sample_pdf = _make_text_pdf_bytes(1)
+
+    def _fake_convert(file_path: str, output_dir: str, **_kwargs) -> str:
+        out_path = Path(output_dir) / f"{Path(file_path).stem}.pdf"
+        out_path.write_bytes(sample_pdf)
+        return str(out_path)
+
+    with (
+        patch("app.tasks.office_tasks.convert_office_to_pdf", side_effect=_fake_convert),
+        patch("openpyxl.load_workbook", side_effect=AssertionError("should not rewrite default")),
+    ):
+        response = client.post(
+            "/api/v1/office/xlsx-to-pdf",
+            files={"file": ("quarterly.xlsx", _make_xlsx_bytes(), XLSX_CT)},
+        )
+
+    assert response.status_code == 200
+    assert response.content.startswith(b"%PDF-")
+
+
+@pytest.mark.parametrize(
+    "orientation, fit_to_page, expected_orientation, expected_fit_enabled, expected_width, expected_height",
+    [
+        ("landscape", "none", "landscape", None, None, None),
+        ("portrait", "fit_columns", "portrait", True, 1, 0),
+        ("auto", "fit_sheet", "default", True, 1, 1),
+    ],
+)
+def test_xlsx_to_pdf_applies_openpyxl_page_setup_and_cleans_up_temp_copy(
+    client,
+    orientation,
+    fit_to_page,
+    expected_orientation,
+    expected_fit_enabled,
+    expected_width,
+    expected_height,
+):
+    sample_pdf = _make_text_pdf_bytes(1)
+
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "Visible"
+    ws1.append(["A", "B", "C"])
+    ws2 = wb.create_sheet("Hidden")
+    ws2.sheet_state = "hidden"
+    ws2.append(["X", "Y"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    wb.close()
+
+    seen: dict[str, object] = {}
+
+    def _fake_convert(file_path: str, output_dir: str, **_kwargs) -> str:
+        seen["prepared_path"] = Path(file_path)
+        loaded = openpyxl.load_workbook(file_path)
+        try:
+            seen["sheets"] = [
+                {
+                    "title": ws.title,
+                    "state": ws.sheet_state,
+                    "orientation": ws.page_setup.orientation,
+                    "fit_to_page": ws.sheet_properties.pageSetUpPr.fitToPage,
+                    "fit_to_width": ws.page_setup.fitToWidth,
+                    "fit_to_height": ws.page_setup.fitToHeight,
+                }
+                for ws in loaded.worksheets
+            ]
+        finally:
+            loaded.close()
+        out_path = Path(output_dir) / f"{Path(file_path).stem}.pdf"
+        out_path.write_bytes(sample_pdf)
+        return str(out_path)
+
+    with patch("app.tasks.office_tasks.convert_office_to_pdf", side_effect=_fake_convert):
+        response = client.post(
+            "/api/v1/office/xlsx-to-pdf",
+            files={"file": ("quarterly.xlsx", buf.getvalue(), XLSX_CT)},
+            data={"orientation": orientation, "fit_to_page": fit_to_page},
+        )
+
+    assert response.status_code == 200
+    assert response.content.startswith(b"%PDF-")
+    assert not seen["prepared_path"].exists()
+
+    sheets = seen["sheets"]
+    assert len(sheets) == 2
+    assert sheets[0]["state"] == "visible"
+    assert sheets[1]["state"] == "hidden"
+    for sheet in sheets:
+        if expected_orientation == "default":
+            assert sheet["orientation"] in (None, "default")
+        else:
+            assert sheet["orientation"] == expected_orientation
+        if expected_fit_enabled is True:
+            assert sheet["fit_to_page"] is True
+            assert sheet["fit_to_width"] == expected_width
+            assert sheet["fit_to_height"] == expected_height
+        else:
+            assert not sheet["fit_to_page"]
+
+
+def test_xlsx_to_pdf_maps_openpyxl_load_error_to_http_400(client):
+    with patch("openpyxl.load_workbook", side_effect=ValueError("corrupt sheet xml")):
+        response = client.post(
+            "/api/v1/office/xlsx-to-pdf",
+            files={"file": ("broken.xlsx", _make_xlsx_bytes(), XLSX_CT)},
+            data={"orientation": "landscape"},
+        )
+
+    assert response.status_code == 400
+    assert "could not be opened" in response.json()["detail"].lower()
+
+
 @pytest.mark.skipif(not find_soffice(), reason="LibreOffice not installed")
 def test_xlsx_to_pdf_real_libreoffice_smoke(client):
     response = client.post(

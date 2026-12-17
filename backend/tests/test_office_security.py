@@ -19,6 +19,7 @@ from app.validation import validate_office_content
 
 DOCX_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 PPTX_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+XLSX_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -55,6 +56,17 @@ def _base_pptx_bytes() -> bytes:
     prs = Presentation()
     prs.slides.add_slide(prs.slide_layouts[6])
     prs.save(buf)
+    return buf.getvalue()
+
+
+def _base_xlsx_bytes() -> bytes:
+    from openpyxl import Workbook
+
+    buf = io.BytesIO()
+    wb = Workbook()
+    ws = wb.active
+    ws["A1"] = "Normal cell"
+    wb.save(buf)
     return buf.getvalue()
 
 
@@ -497,6 +509,177 @@ def test_non_document_xml_part_malformed_rejected():
     data = _patch_zip(_base_docx_bytes(), {"customXml/item1.xml": b"<custom><unclosed>"})
     with pytest.raises(InvalidRequest):
         validate_office_content(_make_upload(data, "bad-custom.docx"), "docx")
+
+
+@pytest.mark.parametrize("kind", ["docx", "pptx", "xlsx"])
+def test_valid_office_documents_with_docprops_and_benign_custom_xml_pass(kind):
+    base = (
+        _base_docx_bytes()
+        if kind == "docx"
+        else _base_pptx_bytes()
+        if kind == "pptx"
+        else _base_xlsx_bytes()
+    )
+    benign_parts = {
+        "docProps/core.xml": (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            b'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            b"<dc:title>Quarterly Report</dc:title>"
+            b"</cp:coreProperties>"
+        ),
+        "docProps/app.xml": (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">'
+            b"<Application>YourPDF Test</Application>"
+            b"</Properties>"
+        ),
+        "customXml/item1.xml": (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<customData xmlns="urn:example:custom"><note>Benign metadata</note></customData>'
+        ),
+    }
+    data = _patch_zip(base, benign_parts)
+    validate_office_content(_make_upload(data, f"benign.{kind}"), kind)
+
+
+@pytest.mark.parametrize("kind", ["docx", "pptx", "xlsx"])
+@pytest.mark.parametrize(
+    "part_path",
+    ["custom/header1.xml", "customXml/item1.xml", "alt/HEADER1.XML"],
+)
+@pytest.mark.parametrize(
+    "xml_payload",
+    [
+        (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            b"<w:p><w:fldSimple w:instr='INCLUDEPICTURE \"http://127.0.0.1/inert-marker\"'/></w:p>"
+            b"</w:hdr>"
+        ),
+        (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            b'<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            b"<w:r><w:instrText>INCLUDE</w:instrText></w:r>"
+            b'<w:r><w:instrText>PICTURE "http://127.0.0.1/inert-marker"</w:instrText></w:r>'
+            b'<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            b'<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+            b"</w:hdr>"
+        ),
+        (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            b'<w:altChunk r:id="rId99"/>'
+            b"</w:hdr>"
+        ),
+        (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<x:externalLink xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            b'<x:ddeLink ddeService="cmd" ddeTopic="/c calc"/>'
+            b"</x:externalLink>"
+        ),
+        (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<x:externalLink xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            b'<x:oleLink progId="Word.Document"/>'
+            b"</x:externalLink>"
+        ),
+        (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<x:externalLink xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            b'<x:externalBook r:id="rId1"/>'
+            b"</x:externalLink>"
+        ),
+        (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<x:connections xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            b'<x:webPr url="http://127.0.0.1/ssrf"/>'
+            b"</x:connections>"
+        ),
+        (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            b'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+            b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            b'<w:p><w:r><a:blip r:link="rId5"/></w:r></w:p>'
+            b"</w:hdr>"
+        ),
+    ],
+)
+def test_non_standard_xml_part_forbidden_elements_rejected(kind, part_path, xml_payload):
+    base = (
+        _base_docx_bytes()
+        if kind == "docx"
+        else _base_pptx_bytes()
+        if kind == "pptx"
+        else _base_xlsx_bytes()
+    )
+    data = _patch_zip(base, {part_path: xml_payload})
+    with pytest.raises(InvalidRequest, match="external resource links or dynamic fields"):
+        validate_office_content(_make_upload(data, f"bypass.{kind}"), kind)
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "kind", "field"),
+    [
+        ("/api/v1/docx-to-pdf", "docx", "file"),
+        ("/api/v1/office/docx-to-images", "docx", "file"),
+        ("/api/v1/office/merge-docx", "docx", "files"),
+        ("/api/v1/office/pptx-to-pdf", "pptx", "file"),
+        ("/api/v1/office/pptx-to-images", "pptx", "file"),
+        ("/api/v1/office/merge-pptx", "pptx", "files"),
+        ("/api/v1/office/xlsx-to-pdf", "xlsx", "file"),
+    ],
+)
+def test_all_seven_office_endpoints_reject_non_standard_xml_part_bypass(
+    client, endpoint, kind, field
+):
+    header_xml = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        b"<w:p><w:fldSimple w:instr='INCLUDEPICTURE \"http://127.0.0.1/inert-marker\"'/></w:p>"
+        b"</w:hdr>"
+    )
+    if kind == "docx":
+        base = _base_docx_bytes()
+        payload = _append_rel(
+            _patch_zip(base, {"custom/header1.xml": header_xml}),
+            "word/_rels/document.xml.rels",
+            f'<Relationship Id="rId990" Type="{R_NS}/header" Target="../custom/header1.xml"/>',
+        )
+        ct = DOCX_CT
+    elif kind == "pptx":
+        base = _base_pptx_bytes()
+        payload = _patch_zip(base, {"custom/header1.xml": header_xml})
+        ct = PPTX_CT
+    else:
+        base = _base_xlsx_bytes()
+        payload = _patch_zip(base, {"custom/header1.xml": header_xml})
+        ct = XLSX_CT
+
+    if field == "files":
+        files = [
+            ("files", (f"bypass.{kind}", payload, ct)),
+            ("files", (f"base.{kind}", base, ct)),
+        ]
+    else:
+        files = [("file", (f"bypass.{kind}", payload, ct))]
+
+    with (
+        patch("app.tasks.libreoffice.convert_office_to_pdf") as mock_convert,
+        patch("app.routers.office.merge_docx_task") as mock_merge_docx,
+        patch("app.routers.office.merge_pptx_task") as mock_merge_pptx,
+    ):
+        response = client.post(endpoint, files=files)
+
+    assert response.status_code == 400
+    assert "external resource links or dynamic fields" in response.json()["detail"].lower()
+    mock_convert.assert_not_called()
+    mock_merge_docx.assert_not_called()
+    mock_merge_pptx.assert_not_called()
 
 
 # --- All Office conversion endpoints reject external links with HTTP 400 ---------------

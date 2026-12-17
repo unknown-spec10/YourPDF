@@ -1,6 +1,7 @@
 'use client'
 
 import { useId, useMemo, useState } from 'react'
+import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
 import {
   AlertTriangle,
@@ -13,7 +14,6 @@ import {
   RefreshCw,
 } from 'lucide-react'
 
-import MarkdownPreview from '@/components/markdown/MarkdownPreview'
 import ToolShell from '@/components/tool/ToolShell'
 import { Tab, TabList, TabPanel, Tabs } from '@/components/ui/Tabs'
 import { useFileJob } from '@/hooks/useFileJob'
@@ -27,6 +27,16 @@ import { parsePageSpec } from '@/lib/pageRanges'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
+
+// Defer marked + dompurify until a completed single-file Markdown result actually renders.
+const MarkdownPreview = dynamic(() => import('@/components/markdown/MarkdownPreview'), {
+  ssr: false,
+  loading: () => (
+    <div className="py-4 text-xs text-muted">
+      Loading preview…
+    </div>
+  ),
+})
 
 type PdfToMarkdownArgs = {
   file: File

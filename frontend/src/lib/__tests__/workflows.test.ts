@@ -516,6 +516,25 @@ describe('workflow sharing and persistence', () => {
     ).toMatch(/non-zero/i)
   })
 
+  it('distinguishes custom metadata key length limits from invalid characters', () => {
+    const step = {
+      ...makeStep('metadata'),
+      options: {
+        mode: 'edit',
+        custom_fields: { ['K'.repeat(129)]: 'value' },
+      },
+    }
+    expect(validateSteps([step])).toMatch(/128 characters or fewer/i)
+    expect(
+      validateSteps([
+        {
+          ...step,
+          options: { ...step.options, custom_fields: { 'bad key': 'value' } },
+        },
+      ]),
+    ).toMatch(/standard letters, numbers/i)
+  })
+
   it('validates watermark font_name, hex colors, and image mode with/without stepAssets', () => {
     const textStep = {
       ...makeStep('watermark'),

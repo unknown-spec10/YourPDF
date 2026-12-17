@@ -790,7 +790,11 @@ function validateStepFields(
                 errors.custom_fields = 'Custom metadata keys cannot be empty.'
                 break
               }
-              if (k.length > 128 || INVALID_PDF_NAME_RE.test(k)) {
+              if (k.length > 128) {
+                errors.custom_fields = `Custom key "${k}" must be 128 characters or fewer.`
+                break
+              }
+              if (INVALID_PDF_NAME_RE.test(k)) {
                 errors.custom_fields = `Custom key "${k}" can only use standard letters, numbers, and basic symbols without spaces.`
                 break
               }

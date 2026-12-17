@@ -31,6 +31,10 @@ export default function XlsxToPdfPage() {
       busyMessage="Converting spreadsheet to PDF..."
       doneBody="Your spreadsheet PDF is ready. Click the button below to download."
       extraParams={extraParams}
+      onReset={() => {
+        setOrientation('auto')
+        setFitToPage('none')
+      }}
       settings={
         <div className="flex flex-col gap-3">
           <span className="text-[13px] font-semibold">Layout settings</span>
@@ -42,7 +46,7 @@ export default function XlsxToPdfPage() {
               onChange={(event) => setOrientation(event.target.value as Orientation)}
               className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
             >
-              <option value="auto">Automatic</option>
+              <option value="auto">Keep worksheet setting</option>
               <option value="portrait">Portrait</option>
               <option value="landscape">Landscape</option>
             </select>
@@ -55,14 +59,16 @@ export default function XlsxToPdfPage() {
               onChange={(event) => setFitToPage(event.target.value as FitToPage)}
               className="h-10 rounded-lg border border-input-border bg-background px-3 text-sm text-foreground focus:border-accent focus:ring-2 focus:ring-ring focus:outline-none"
             >
-              <option value="none">Original size</option>
+              <option value="none">Keep worksheet setting</option>
               <option value="fit_columns">Fit all columns on one page</option>
               <option value="fit_sheet">Fit entire sheet on one page</option>
             </select>
           </label>
 
           <p className="text-xs text-muted leading-relaxed">
-            Defaults preserve each worksheet&apos;s saved page setup.
+            Keep worksheet setting converts the workbook as-is using each sheet&apos;s saved
+            print setup. Custom orientation or scaling rewrites the workbook first, which may
+            drop advanced Excel features such as charts, images, macros, or pivot tables.
           </p>
         </div>
       }

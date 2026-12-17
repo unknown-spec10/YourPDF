@@ -353,6 +353,29 @@ def test_xlsx_to_pdf_real_libreoffice_smoke(client):
     assert response.status_code == 200
     assert response.content.startswith(b"%PDF-")
 
+    layout_response = client.post(
+        "/api/v1/office/xlsx-to-pdf",
+        files={"file": ("budget.xlsx", _make_xlsx_bytes(), XLSX_CT)},
+        data={"orientation": "landscape", "fit_to_page": "fit_columns"},
+    )
+    if (
+        layout_response.status_code == 400
+        and "could not be converted" in layout_response.json().get("detail", "")
+    ):
+        pytest.skip("libreoffice-calc-nogui not installed on host")
+    assert layout_response.status_code == 200, layout_response.text
+    assert layout_response.content.startswith(b"%PDF-")
+
+    import pymupdf
+
+    doc = pymupdf.open(stream=layout_response.content, filetype="pdf")
+    try:
+        assert doc.page_count >= 1
+        page = doc[0]
+        assert page.rect.width > page.rect.height
+    finally:
+        doc.close()
+
 
 # --- PDF to Excel route ----------------------------------------------------------------
 

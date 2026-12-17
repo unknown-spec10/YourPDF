@@ -24,6 +24,8 @@ export interface OfficeToPdfPageProps {
   settingsNote?: string
   settings?: ReactNode
   extraParams?: Record<string, string>
+  /** Optional page-level cleanup invoked when the workspace is reset (e.g. restoring layout settings). */
+  onReset?: () => void
   previewTitle: string
   fileTypeLabel: string
   supportsBatch?: boolean
@@ -45,6 +47,7 @@ export default function OfficeToPdfPage({
   settingsNote,
   settings,
   extraParams,
+  onReset,
   previewTitle,
   fileTypeLabel,
   supportsBatch,
@@ -83,6 +86,7 @@ export default function OfficeToPdfPage({
   const handleReset = () => {
     setFile(null)
     job.reset()
+    onReset?.()
   }
 
   return (

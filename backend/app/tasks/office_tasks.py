@@ -163,7 +163,12 @@ def _prepare_xlsx_with_layout(
     orientation: str,
     fit_to_page: str,
 ) -> str:
-    """Write a temporary XLSX copy with updated worksheet print settings."""
+    """Write a temporary XLSX copy with updated worksheet print settings.
+
+    Only used when non-default orientation/scaling is requested; the default path converts the
+    original upload directly. The openpyxl round-trip rewrites the package, so advanced Excel
+    parts it does not model (charts, images, pivot tables, macros) may not survive.
+    """
     import openpyxl
 
     prepared_path = os.path.join(output_dir, f"prepared_{uuid.uuid4()}.xlsx")

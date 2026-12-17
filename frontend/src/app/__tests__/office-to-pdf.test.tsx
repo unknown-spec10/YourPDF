@@ -341,4 +341,28 @@ describe('OfficeToPdfPage routes', () => {
       expect(body.get('fit_to_page')).toBe('fit_sheet')
     }
   })
+
+  it('labels saved worksheet defaults clearly, documents the workbook rewrite limitation, and resets layout settings', async () => {
+    mocks.pathname = '/xlsx-to-pdf'
+    render(<XlsxToPdfPage />)
+    dropFiles([new File(['xlsx'], 'budget.xlsx', { type: XLSX_MIME })])
+
+    const orientationSelect = (await screen.findByLabelText('Page orientation')) as HTMLSelectElement
+    const scalingSelect = screen.getByLabelText('Page scaling') as HTMLSelectElement
+    expect(orientationSelect.options[0].text).toBe('Keep worksheet setting')
+    expect(scalingSelect.options[0].text).toBe('Keep worksheet setting')
+    expect(
+      screen.getByText(/may drop advanced Excel features such as charts, images, macros, or pivot tables/i),
+    ).toBeInTheDocument()
+
+    fireEvent.change(orientationSelect, { target: { value: 'landscape' } })
+    fireEvent.change(scalingSelect, { target: { value: 'fit_sheet' } })
+    expect(orientationSelect.value).toBe('landscape')
+    expect(scalingSelect.value).toBe('fit_sheet')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    dropFiles([new File(['xlsx'], 'next.xlsx', { type: XLSX_MIME })])
+    expect(await screen.findByLabelText('Page orientation')).toHaveValue('auto')
+    expect(screen.getByLabelText('Page scaling')).toHaveValue('none')
+  })
 })

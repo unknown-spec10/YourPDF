@@ -1,8 +1,9 @@
 'use client'
 
 import { useState, useRef } from 'react'
+import dynamic from 'next/dynamic'
 import { Crop as CropIcon, ImageOff, Loader2, RefreshCw } from 'lucide-react'
-import ReactCrop, { type Crop } from 'react-image-crop'
+import type { Crop } from 'react-image-crop'
 import FilePickerButton from '@/components/FilePickerButton'
 import ImageBeforeAfter from '@/components/compare/ImageBeforeAfter'
 import ToolShell from '@/components/tool/ToolShell'
@@ -13,8 +14,22 @@ import { formatBytes } from '@/lib/format'
 import { IMAGE_ACCEPT } from '@/lib/uploads'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 
-import 'react-image-crop/dist/ReactCrop.css'
 import './crop-image.css'
+
+// Keep react-image-crop and its stylesheet out of initial page load until an image preview is ready.
+const ImageCropSurface = dynamic(() => import('@/components/crop/ImageCropSurface'), {
+  ssr: false,
+  loading: () => (
+    <div
+      role="status"
+      data-testid="crop-preview-loading"
+      className="flex flex-col items-center gap-2 p-6 text-xs text-muted"
+    >
+      <Loader2 className="h-6 w-6 animate-spin text-muted" aria-hidden="true" />
+      <span>Loading preview…</span>
+    </div>
+  ),
+})
 
 type CropImageArgs = { file: File; x: number; y: number; width: number; height: number }
 type PixelRect = { x: number; y: number; width: number; height: number }
@@ -415,6 +430,7 @@ export default function CropImagePage() {
       busyMessage="Cropping image on server..."
       doneTitle="Cropping complete"
       doneBody="Your cropped image is ready. Preview it below, then download."
+      mobileLayout="canvas-first"
       downloadLabel="Download image"
       doneCompare={
         file && job.resultBlob ? (
@@ -567,7 +583,8 @@ export default function CropImagePage() {
             }`}
           >
             {previewStatus === 'ready' && imgSrc ? (
-              <ReactCrop
+              <ImageCropSurface
+                src={imgSrc}
                 crop={crop}
                 aspect={lockedAspect ?? undefined}
                 onChange={(pixelCrop, percentCrop) => {
@@ -575,16 +592,9 @@ export default function CropImagePage() {
                   setActivePreset((prev) => (lockedAspect !== null && isRatioPreset(prev) ? prev : null))
                   setEmptyFields({})
                 }}
-                className="crop-image-surface max-w-full"
-              >
-                <img
-                  src={imgSrc}
-                  onLoad={handleImageLoad}
-                  onError={handleImageError}
-                  alt="Source image to crop"
-                  className="max-h-[48vh] lg:max-h-[62vh] object-contain select-none"
-                />
-              </ReactCrop>
+                onImageLoad={handleImageLoad}
+                onImageError={handleImageError}
+              />
             ) : isPreviewUnavailable ? (
               <div
                 role="status"

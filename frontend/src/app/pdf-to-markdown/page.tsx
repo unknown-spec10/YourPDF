@@ -1,6 +1,7 @@
 'use client'
 
-import { useId, useMemo, useState } from 'react'
+import { useState } from 'react'
+import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
 import {
   AlertTriangle,
@@ -13,20 +14,29 @@ import {
   RefreshCw,
 } from 'lucide-react'
 
-import MarkdownPreview from '@/components/markdown/MarkdownPreview'
+import PageRangeInput from '@/components/tool/PageRangeInput'
 import ToolShell from '@/components/tool/ToolShell'
 import { Tab, TabList, TabPanel, Tabs } from '@/components/ui/Tabs'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
+import { usePdfPageRange } from '@/hooks/usePdfPageRange'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import { useAppStore } from '@/lib/store'
 import { outputFileName } from '@/lib/filenames'
-import { formatPages } from '@/lib/format'
 import { stashFile } from '@/lib/handoff'
 import { BATCH_CONCURRENCY, MAX_SOURCE_PAGES } from '@/lib/limits'
-import { parsePageSpec } from '@/lib/pageRanges'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
-import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
+
+// Defer marked + dompurify until a completed single-file Markdown result actually renders.
+const MarkdownPreview = dynamic(() => import('@/components/markdown/MarkdownPreview'), {
+  ssr: false,
+  loading: () => (
+    <div className="py-4 text-xs text-muted">
+      Loading preview…
+    </div>
+  ),
+})
 
 type PdfToMarkdownArgs = {
   file: File
@@ -51,27 +61,12 @@ export default function PdfToMarkdownPage() {
   const [copied, setCopied] = useState(false)
 
   const fileUrl = useObjectUrl(file)
-  const { pageCount, loading: hookCountingPages } = usePdfPageCount(fileUrl, file)
-  const countingPages = Boolean(file) && (!fileUrl || hookCountingPages)
-  const pagesHintId = useId()
-  const pagesErrorId = useId()
-
-  const effectivePages = pages.trim() || 'all'
-  const parsedPages = useMemo(
-    () =>
-      parsePageSpec(effectivePages, countingPages ? null : pageCount, {
-        allowOpenStart: true,
-      }),
-    [effectivePages, countingPages, pageCount],
-  )
-  const overSourceBudget = parsedPages.valid && parsedPages.pages.length > MAX_SOURCE_PAGES
-  const pagesError = !parsedPages.valid
-    ? parsedPages.error
-    : overSourceBudget
-      ? effectivePages.toLowerCase() === 'all' && pageCount !== null
-        ? `This PDF has ${pageCount} pages. Pick a range of ${MAX_SOURCE_PAGES} or fewer.`
-        : `Selected ${parsedPages.pages.length} pages. Pick a range of ${MAX_SOURCE_PAGES} or fewer.`
-      : null
+  const { pageCount, countingPages, effectivePages, pagesError } = usePdfPageRange({
+    file,
+    fileUrl,
+    pages,
+    allowOpenStart: true,
+  })
 
   const job = useFileJob<PdfToMarkdownArgs>(submitter)
   const markdown = typeof job.data?.markdown === 'string' ? job.data.markdown : ''
@@ -140,6 +135,7 @@ export default function PdfToMarkdownPage() {
   const handleOcrHandoff = async () => {
     if (!file) return
     await stashFile('/ocr', file)
+    useAppStore.getState().clearDirtyWorkspace('/pdf-to-markdown')
     router.push('/ocr')
   }
 
@@ -340,40 +336,13 @@ export default function PdfToMarkdownPage() {
         <div className="flex flex-col gap-3">
           <span className="text-[13px] font-semibold">01 - Conversion settings</span>
 
-          <label className="flex flex-col gap-1.5 text-xs font-medium text-muted">
-            <span className="flex items-center justify-between gap-2">
-              <span>Page range</span>
-              <span className="font-mono text-[11px] tabular-nums text-muted">
-                {countingPages
-                  ? 'counting…'
-                  : pageCount !== null
-                    ? formatPages(pageCount)
-                    : `up to ${MAX_SOURCE_PAGES} per job`}
-              </span>
-            </span>
-            <input
-              type="text"
-              value={pages}
-              onChange={(event) => setPages(event.target.value)}
-              placeholder="all, or 1-3, 5"
-              aria-invalid={Boolean(pagesError) || undefined}
-              aria-describedby={pagesError ? `${pagesErrorId} ${pagesHintId}` : pagesHintId}
-              className={`h-10 rounded-lg border bg-background px-3 text-sm text-foreground placeholder:text-muted focus:ring-2 focus:ring-ring focus:outline-none ${
-                pagesError
-                  ? 'border-danger focus:border-danger'
-                  : 'border-input-border focus:border-accent'
-              }`}
-            />
-            {pagesError && (
-              <span id={pagesErrorId} role="alert" className="text-xs font-semibold text-danger">
-                {pagesError}
-              </span>
-            )}
-            <span id={pagesHintId} className="text-[11px] font-normal text-muted">
-              <code>all</code>, or a range like <code>1-3, 5</code>. Up to {MAX_SOURCE_PAGES} pages
-              per job.
-            </span>
-          </label>
+          <PageRangeInput
+            value={pages}
+            onChange={setPages}
+            pageCount={pageCount}
+            countingPages={countingPages}
+            error={pagesError}
+          />
 
           <label className="flex items-center justify-between gap-3 rounded-lg border border-border bg-background px-3 py-2.5 text-xs font-medium">
             <span>

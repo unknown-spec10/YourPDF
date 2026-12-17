@@ -509,6 +509,7 @@ export default function CropPdfPage() {
       downloadLabel="Download PDF"
       enablePdfPreview
       enableResultCompare
+      mobileLayout="canvas-first"
       mobileSettingsLabel="Crop settings"
       mobileQuickBar={
         <div

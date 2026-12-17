@@ -77,7 +77,7 @@ export const TOOL_LABELS: Record<WorkflowTool, string> = {
 
 export const REPAIR_MODE_OPTIONS = [
   { value: 'auto', label: 'Auto (fast + deep fallback)' },
-  { value: 'deep', label: 'Deep rebuild (Ghostscript)' },
+  { value: 'deep', label: 'Deep rebuild' },
 ] as const
 
 export const METADATA_MODE_OPTIONS = [
@@ -757,14 +757,14 @@ function validateStepFields(
         val < 0 ||
         val > 1
       ) {
-        errors[key] = 'Crop coordinates must be between 0 and 1.'
+        errors[key] = 'Crop margins must be between 0% and 100%.'
       }
     }
     if (!errors.x0 && !errors.x1 && coords.x0 >= coords.x1) {
-      errors.x1 = 'Right bound must be greater than left bound.'
+      errors.x1 = 'Left and right margins must total less than 100%.'
     }
     if (!errors.y0 && !errors.y1 && coords.y0 >= coords.y1) {
-      errors.y1 = 'Bottom bound must be greater than top bound.'
+      errors.y1 = 'Top and bottom margins must total less than 100%.'
     }
     if (step.options.pages !== undefined) {
       const pages = String(step.options.pages).trim()
@@ -818,12 +818,16 @@ function validateStepFields(
                 errors.custom_fields = 'Custom metadata keys cannot be empty.'
                 break
               }
-              if (k.length > 128 || INVALID_PDF_NAME_RE.test(k)) {
-                errors.custom_fields = `Custom key "${k}" must use printable ASCII without spaces or PDF delimiters.`
+              if (k.length > 128) {
+                errors.custom_fields = `Custom key "${k}" must be 128 characters or fewer.`
+                break
+              }
+              if (INVALID_PDF_NAME_RE.test(k)) {
+                errors.custom_fields = `Custom key "${k}" can only use standard letters, numbers, and basic symbols without spaces.`
                 break
               }
               if (METADATA_RESERVED_INFO_KEYS.has(k.toLowerCase())) {
-                errors.custom_fields = `Custom key "${k}" conflicts with a standard PDF Info field.`
+                errors.custom_fields = `Custom key "${k}" conflicts with a standard document property.`
                 break
               }
               if (typeof rawVal !== 'string' || rawVal.length > 1000) {

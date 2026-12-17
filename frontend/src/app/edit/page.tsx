@@ -39,6 +39,7 @@ import type {
 import ToolShell from '@/components/tool/ToolShell'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
 import { API_URL, apiKeyHeaders, buildSingleFileFormData, submitJob } from '@/lib/api'
+import { useAppStore } from '@/lib/store'
 import {
   COLOR_PRESETS,
   STROKE_WIDTH_PRESETS,
@@ -517,6 +518,7 @@ export default function EditPdfPage() {
   const handleUnlockHandoff = useCallback(() => {
     if (!file) return
     stashFile('/unlock', file)
+    useAppStore.getState().clearDirtyWorkspace('/edit')
     router.push('/unlock?returnTo=%2Fedit')
   }, [file, router])
 
@@ -1672,6 +1674,10 @@ export default function EditPdfPage() {
                       `Selectable text on page ${pageNumber}. Select text and press Enter to highlight.`
                     }
                     registerScrollToPage={handleRegisterScrollToPage}
+                    onFileUnlocked={handleFileAccepted}
+                    onChooseAnotherFile={handleReset}
+                    unlockRoute="/edit"
+                    unlockActionVerb="editing"
                     className="flex-1"
                   />
                 </div>
@@ -1694,6 +1700,7 @@ export default function EditPdfPage() {
         </>
       }
       downloadLabel="Download Edited PDF"
+      mobileLayout="canvas-first"
       enablePdfPreview
       enableResultCompare
     />

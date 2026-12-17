@@ -54,6 +54,21 @@ describe('useObjectUrlMap', () => {
     expect(revoked.sort()).toEqual(['blob:0', 'blob:1'])
   })
 
+  it('replaces the URL when a key receives a different Blob and revokes the old URL', () => {
+    const first = new File(['first'], 'a.png', { type: 'image/png' })
+    const second = new File(['second'], 'a.png', { type: 'image/png' })
+    const byName = (item: File) => item.name
+    const { result, rerender } = renderHook(({ items }) => useObjectUrlMap(items, byName), {
+      initialProps: { items: [first] },
+    })
+    expect(result.current).toEqual({ 'a.png': 'blob:0' })
+
+    rerender({ items: [second] })
+    expect(result.current).toEqual({ 'a.png': 'blob:1' })
+    expect(revoked).toEqual(['blob:0'])
+    expect(created).toEqual(['blob:0', 'blob:1'])
+  })
+
   it('does not loop on a freshly derived array with the same keys', () => {
     const a = { key: 'a' }
     const { result, rerender } = renderHook(({ items }) => useObjectUrlMap(items, keyOf), {

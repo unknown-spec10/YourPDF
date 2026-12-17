@@ -5,7 +5,6 @@ Imported only inside the child worker process (`app.workers.pdf_metadata_worker`
 
 from __future__ import annotations
 
-import io
 import logging
 import re
 
@@ -16,6 +15,7 @@ from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_pymupdf
 from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
 from app.tasks.pdf.metadata.spec import pdf_date_to_iso8601
+from app.tasks.pdf.pymupdf_io import save_document, scrub_document
 
 logger = logging.getLogger(__name__)
 
@@ -283,17 +283,7 @@ def apply_metadata(
         signatures_invalidated = has_digital_signature_pymupdf(doc, path=input_path)
 
         if mode == "scrub":
-            doc.scrub(
-                metadata=True,
-                xml_metadata=True,
-                javascript=True,
-                embedded_files=True,
-                thumbnails=True,
-                hidden_text=False,
-                remove_links=False,
-                reset_fields=False,
-                redactions=False,
-            )
+            scrub_document(doc)
             _strip_javascript_actions(doc)
             doc.set_metadata({})
             doc.del_xml_metadata()
@@ -334,28 +324,23 @@ def apply_metadata(
         # skips clean/page-content rewriting. Image streams are not re-deflated in either mode
         # (deflate_images=False): a small metadata edit or scrub can grow PDFs with
         # uncompressed images, an accepted trade-off for speed.
-        save_kwargs = (
-            {
-                "garbage": 4,
-                "deflate": True,
-                "deflate_images": False,
-                "clean": True,
-            }
-            if mode == "scrub"
-            else {
-                "garbage": 1,
-                "deflate": True,
-                "deflate_images": False,
-                "clean": False,
-            }
+        if mode == "scrub":
+            return save_document(
+                doc,
+                output_path=output_path,
+                signatures_invalidated=signatures_invalidated,
+                garbage=4,
+                deflate_images=False,
+                clean=True,
+            )
+
+        return save_document(
+            doc,
+            output_path=output_path,
+            signatures_invalidated=signatures_invalidated,
+            garbage=1,
+            deflate_images=False,
+            clean=False,
         )
-
-        if output_path is not None:
-            doc.save(output_path, **save_kwargs)
-            return {"signatures_invalidated": signatures_invalidated}
-
-        output = io.BytesIO()
-        doc.save(output, **save_kwargs)
-        return output.getvalue()
     finally:
         doc.close()

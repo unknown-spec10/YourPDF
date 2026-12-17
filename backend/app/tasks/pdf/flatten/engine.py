@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import io
-
 from app.errors import InvalidRequest
 from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_pymupdf
 from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
+from app.tasks.pdf.pymupdf_io import save_document
 
 __all__ = ["EncryptedPdf", "flatten_pdf"]
 
@@ -32,22 +31,11 @@ def flatten_pdf(
 
         doc.bake(annots=flatten_annotations, widgets=flatten_forms)
 
-        if output_path is not None:
-            doc.save(
-                output_path,
-                garbage=4,
-                deflate=True,
-                clean=True,
-            )
-            return {"signatures_invalidated": signatures_invalidated}
-
-        output = io.BytesIO()
-        doc.save(
-            output,
-            garbage=4,
-            deflate=True,
-            clean=True,
+        return save_document(
+            doc,
+            output_path=output_path,
+            signatures_invalidated=signatures_invalidated,
+            deflate_images=None,
         )
-        return output.getvalue()
     finally:
         doc.close()

@@ -5,7 +5,6 @@ Imported only in the isolated child worker process (`pdf_edit_worker.py`) and te
 
 from __future__ import annotations
 
-import io
 import logging
 
 import pymupdf
@@ -15,6 +14,7 @@ from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature_pymupdf
 from app.tasks.pdf.edit.spec import parse_hex_color
 from app.tasks.pdf.encrypted import EncryptedPdf, open_unlocked
+from app.tasks.pdf.pymupdf_io import save_document
 
 logger = logging.getLogger(__name__)
 
@@ -395,25 +395,23 @@ def apply_edits(
             doc.bake(annots=True, widgets=True)
 
         if output_path is not None:
-            doc.save(
-                output_path,
-                garbage=4,
-                deflate=True,
-                clean=True,
+            saved = save_document(
+                doc,
+                output_path=output_path,
+                signatures_invalidated=signatures_invalidated,
+                deflate_images=None,
             )
             return {
-                "signatures_invalidated": signatures_invalidated,
+                **saved,
                 "annotations_applied": annotations_applied,
                 "forms_updated": forms_updated,
             }
 
-        output = io.BytesIO()
-        doc.save(
-            output,
-            garbage=4,
-            deflate=True,
-            clean=True,
+        return save_document(
+            doc,
+            output_path=None,
+            signatures_invalidated=signatures_invalidated,
+            deflate_images=None,
         )
-        return output.getvalue()
     finally:
         doc.close()

@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { useToolSearchNavigation } from '@/hooks/useToolSearchNavigation'
+import { navigateWithGuard } from '@/lib/navigationGuard'
 import { PRIVACY_COPY } from '@/lib/privacyCopy'
 import {
   HOMEPAGE_QUICK_TOOLS,
@@ -57,16 +58,16 @@ export default function Home() {
     event.preventDefault()
     setIsSearchOpen(false)
     if (trimmedQuery.length === 0) {
-      router.push('/tools')
+      navigateWithGuard('/tools', (href) => router.push(href))
       return
     }
-    router.push(`/tools?q=${encodeURIComponent(trimmedQuery)}`)
+    navigateWithGuard(`/tools?q=${encodeURIComponent(trimmedQuery)}`, (href) => router.push(href))
   }
 
   const handleSelectSearchTool = useCallback(
     (tool: Tool) => {
       setIsSearchOpen(false)
-      router.push(tool.href)
+      navigateWithGuard(tool.href, (href) => router.push(href))
     },
     [router],
   )

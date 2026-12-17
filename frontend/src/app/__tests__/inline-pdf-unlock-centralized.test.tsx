@@ -185,6 +185,33 @@ describe('Centralized inline PDF unlock in /edit, /merge, and /workflows', () =>
     expect(screen.getByRole('button', { name: 'Run Workflow' })).not.toBeDisabled()
   })
 
+  it('blocks a merge-first workflow with multiple PDFs when one is encrypted and unlocks it in place', async () => {
+    mocks.pathname = '/workflows'
+    mocks.encryptedFileNames = new Set(['locked-merge.pdf'])
+    render(<WorkflowsPage />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Merge, Compress & Number/ }))
+    const openFile = new File(['%PDF-1.4 open'], 'open-merge.pdf', { type: 'application/pdf' })
+    const lockedFile = new File(['%PDF-1.4 locked'], 'locked-merge.pdf', {
+      type: 'application/pdf',
+    })
+    dropFiles([openFile, lockedFile])
+
+    expect(await screen.findByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Run Workflow' })).toBeDisabled()
+
+    mockUnlockSuccess(() => {
+      mocks.encryptedFileNames = new Set()
+    })
+    fireEvent.change(screen.getByLabelText(/PDF password/i), { target: { value: 'pw' } })
+    fireEvent.click(screen.getByRole('button', { name: /Unlock & continue/i }))
+
+    await waitFor(() =>
+      expect(screen.queryByTestId('inline-pdf-unlock-card')).not.toBeInTheDocument(),
+    )
+    expect(screen.getByRole('button', { name: 'Run Workflow' })).not.toBeDisabled()
+  })
+
   it('does not block /workflows when the first step is unlock', async () => {
     mocks.pathname = '/workflows'
     mocks.encryptedFileNames = new Set(['locked-input.pdf'])

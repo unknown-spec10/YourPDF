@@ -36,6 +36,7 @@ import ResultCompletionCard, { useEditableFileName } from '@/components/tool/Res
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { dedupeFilename, useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
 import { useDirtyGuard, type DirtyGuardPrompt, type UseDirtyGuardResult } from '@/hooks/useDirtyGuard'
+import { useAppStore } from '@/lib/store'
 import { useJobFocus } from '@/hooks/useJobFocus'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
@@ -149,6 +150,12 @@ export interface ToolShellProps {
   settings?: ReactNode
   preview?: { title: string; aside?: ReactNode; children: ReactNode }
   /**
+   * Compact viewport (`< lg`) layout mode:
+   * - `'form-first'` (default): renders `settings` inline above `preview` with a sticky bottom submit bar.
+   * - `'canvas-first'`: keeps `preview` prominent with `mobileQuickBar` and moves `settings` into `MobileSettingsSheet`.
+   */
+  mobileLayout?: 'form-first' | 'canvas-first'
+  /**
    * Optional compact control strip rendered above the preview on viewports below `lg`
    * (for example, Sign PDF's horizontal field tool pills).
    */
@@ -213,9 +220,8 @@ export interface ToolShellProps {
   escapeClears?: boolean
   /**
    * When true, removing or clearing files opens a confirmation dialog before discarding edits,
-   * and tab close/reload is guarded via `beforeunload`. In-app tool-switch navigation is NOT
-   * intercepted (Next.js client routing) — pages with precious state confirm at their own
-   * destructive actions (recipe switches, dismiss buttons) as well.
+   * tab close/reload is guarded via `beforeunload`, and in-app navigation via `AppLink` or the
+   * Tools menu opens the global leave confirmation dialog.
    */
   hasUnsavedChanges?: boolean
   /**
@@ -363,6 +369,7 @@ export default function ToolShell({
   contextBanner,
   settings,
   preview,
+  mobileLayout = 'form-first',
   mobileQuickBar,
   mobileSettingsLabel = 'Settings',
   mobileSettingsOpen: controlledMobileSettingsOpen,
@@ -454,7 +461,13 @@ export default function ToolShell({
   const overBudget = exceedsUploadBudget(selected)
   const isWorkspace = isActive && !batchMode && !isDone && !isError && !isSubmitting
   const useMobilePreviewFirst =
-    mediaResolved && isCompactViewport && Boolean(preview) && !workspace
+    mediaResolved &&
+    isCompactViewport &&
+    mobileLayout === 'canvas-first' &&
+    Boolean(preview) &&
+    !workspace
+  const useMobileFormFirst =
+    mediaResolved && isCompactViewport && mobileLayout === 'form-first' && !workspace
   const closeMobileSettings = useCallback(
     () => setMobileSettingsOpen(false),
     [setMobileSettingsOpen],
@@ -555,6 +568,21 @@ export default function ToolShell({
     !isUnlockRoute &&
     canInlineUnlockSingleFile
   const effectiveSubmitDisabled = submitDisabled || isLockedWorkspace
+  const handleMobileSheetSubmit = useCallback(() => {
+    if (!onSubmit || isSubmitting || effectiveSubmitDisabled || overBudget) return
+    if (!isMobileSettingsControlled) {
+      setUncontrolledMobileSettingsOpen(false)
+    }
+    onMobileSettingsOpenChange?.(false)
+    onSubmit()
+  }, [
+    onSubmit,
+    isSubmitting,
+    effectiveSubmitDisabled,
+    overBudget,
+    isMobileSettingsControlled,
+    onMobileSettingsOpenChange,
+  ])
   const resolvedUnlockActionVerb =
     unlockActionVerb ?? UNLOCK_ACTION_VERBS[normalizedRoute] ?? 'processing'
   const unlockCandidateFile = selected.length === 1 ? selected[0] : null
@@ -593,11 +621,24 @@ export default function ToolShell({
     [route, isMulti, file, fileResetKey],
   )
   const isDirty = (hasUnsavedChanges && !isDone) || batchJob.hasUnprotectedResults
+  const dirtyReason =
+    batchJob.undownloadedDoneCount > 0
+      ? 'batch-results'
+      : batchJob.isRunning
+        ? 'batch-running'
+        : 'edits'
   const {
     guardAction,
     dismiss: dismissDirtyGuard,
     dialogProps: dirtyDialogProps,
-  } = useDirtyGuard({ isDirty })
+  } = useDirtyGuard({
+    isDirty,
+    route,
+    toolTitle: title,
+    reason: dirtyReason,
+    undownloadedBatchCount: batchJob.undownloadedDoneCount,
+    fileName: !isMulti && !batchMode && selected[0] ? selected[0].name : null,
+  })
   const reset = useCallback(() => {
     dismissDirtyGuard()
     batchJob.reset()
@@ -1034,9 +1075,10 @@ export default function ToolShell({
           )
           return
         }
-        const handed = await handoffResultFiles(target, extractedFiles, (href) =>
-          router.push(href),
-        )
+        const handed = await handoffResultFiles(target, extractedFiles, (href) => {
+          useAppStore.getState().clearDirtyWorkspace(route)
+          router.push(href)
+        })
         if (!handed) {
           setShareStatus(
             `These files exceed the handoff limit (max ${MAX_BATCH_FILES} files, ${MAX_FILE_SIZE_MB} MB each) — download the ZIP and open them manually.`,
@@ -1044,9 +1086,10 @@ export default function ToolShell({
         }
         return
       }
-      const handed = await handoffResultFile(target, resultBlob, resolvedFileName, (href) =>
-        router.push(href),
-      )
+      const handed = await handoffResultFile(target, resultBlob, resolvedFileName, (href) => {
+        useAppStore.getState().clearDirtyWorkspace(route)
+        router.push(href)
+      })
       if (!handed) {
         setShareStatus(
           'This result is too large for another tool (30 MB limit) — download it and open it there manually.',
@@ -1075,6 +1118,7 @@ export default function ToolShell({
       setBatchChainError(null)
       try {
         await stashFile(target, fileToStash)
+        useAppStore.getState().clearDirtyWorkspace(route)
         router.push(target)
       } catch {
         setBatchChainError(
@@ -1084,7 +1128,7 @@ export default function ToolShell({
         setChainBusy(null)
       }
     },
-    [router],
+    [route, router],
   )
 
   const chainBatchAll = useCallback(
@@ -1371,7 +1415,10 @@ export default function ToolShell({
             role="region"
             aria-label={`${title} workspace`}
             className={`${editorMode ? '' : 'animate-panel-enter '}flex flex-col gap-3 sm:gap-5 min-w-0 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-              useMobilePreviewFirst ? 'pb-24 lg:pb-0' : ''
+              (useMobilePreviewFirst || (useMobileFormFirst && Boolean(submitLabel))) &&
+              !isLockedWorkspace
+                ? 'pb-28 lg:pb-0'
+                : ''
             }`}
           >
             {contextBanner}
@@ -1525,27 +1572,45 @@ export default function ToolShell({
                 {!useMobilePreviewFirst && (
                   <div
                     className={`${
-                      preview && mediaResolved ? 'hidden lg:flex' : 'flex'
-                    } flex-col gap-4 min-w-0 order-2 lg:order-1 pb-16 [scroll-padding-block-end:4.5rem] lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1 lg:pb-14 lg:[scrollbar-gutter:stable]`}
+                      mobileLayout === 'canvas-first' && preview && mediaResolved
+                        ? 'hidden lg:flex'
+                        : 'flex'
+                    } flex-col gap-4 min-w-0 ${
+                      mobileLayout === 'form-first'
+                        ? 'order-1 lg:pb-14 lg:[scroll-padding-block-end:4.5rem]'
+                        : 'order-2 lg:order-1 pb-16 [scroll-padding-block-end:4.5rem] lg:pb-14'
+                    } lg:sticky lg:top-0 lg:max-h-[calc(100dvh-var(--navbar-h)-var(--workspace-chrome-h))] lg:overflow-y-auto lg:pr-1 lg:[scrollbar-gutter:stable]`}
                   >
-                    {settings}
-                    <div className="sticky bottom-3 [@media(max-height:800px)]:static lg:bottom-0 lg:-mx-1 lg:px-1 lg:pb-1 lg:bg-background/90 lg:backdrop-blur-sm">
-                      <button
-                        onClick={onSubmit}
-                        disabled={isSubmitting || effectiveSubmitDisabled || overBudget}
-                        className="w-full h-11 flex items-center justify-center rounded-xl bg-accent text-accent-foreground text-sm font-semibold hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
-                      >
-                        {submitLabel}
-                      </button>
-                      {submitHint && (
-                        <p className="mt-1.5 text-center text-[11px] text-muted">{submitHint}</p>
-                      )}
-                    </div>
+                    {settings && mobileLayout === 'form-first' ? (
+                      <div className="flex flex-col gap-4 min-w-0 rounded-xl border border-card-border bg-surface p-3.5 sm:p-4 shadow-sm lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none">
+                        {settings}
+                      </div>
+                    ) : (
+                      settings
+                    )}
+                    {!useMobileFormFirst && (
+                      <div className="sticky bottom-3 [@media(max-height:800px)]:static lg:bottom-0 lg:-mx-1 lg:px-1 lg:pb-1 lg:bg-background/90 lg:backdrop-blur-sm">
+                        <button
+                          onClick={onSubmit}
+                          disabled={isSubmitting || effectiveSubmitDisabled || overBudget}
+                          className="w-full h-11 flex items-center justify-center rounded-xl bg-accent text-accent-foreground text-sm font-semibold hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                        >
+                          {submitLabel}
+                        </button>
+                        {submitHint && (
+                          <p className="mt-1.5 text-center text-[11px] text-muted">{submitHint}</p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {preview && (
-                  <div className="min-w-0 order-1 lg:order-2 rounded-xl border border-card-border bg-surface shadow-sm overflow-hidden">
+                  <div
+                    className={`min-w-0 ${
+                      mobileLayout === 'form-first' ? 'order-2' : 'order-1 lg:order-2'
+                    } rounded-xl border border-card-border bg-surface shadow-sm overflow-hidden`}
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 min-w-0 px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-border">
                       <span className="text-[13px] font-semibold sm:truncate">{preview.title}</span>
                       {preview.aside && (
@@ -1572,6 +1637,27 @@ export default function ToolShell({
                 )}
               </div>
             </>
+            )}
+          </div>
+        )}
+
+        {isWorkspace && useMobileFormFirst && !isLockedWorkspace && submitLabel && (
+          <div
+            role="region"
+            aria-label="Mobile workspace actions"
+            data-testid="mobile-bottom-bar"
+            className="fixed inset-x-0 bottom-0 z-30 flex flex-col gap-1.5 border-t border-border bg-background/95 px-4 py-3 backdrop-blur-md lg:hidden"
+          >
+            <button
+              type="button"
+              onClick={onSubmit}
+              disabled={isSubmitting || effectiveSubmitDisabled || overBudget}
+              className="flex h-11 w-full cursor-pointer items-center justify-center rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {submitLabel}
+            </button>
+            {submitHint && (
+              <p className="text-center text-[11px] text-muted">{submitHint}</p>
             )}
           </div>
         )}
@@ -1615,9 +1701,26 @@ export default function ToolShell({
                 onClose={closeMobileSettings}
                 title={mobileSettingsLabel}
                 returnFocusRef={mobileSettingsTriggerRef}
+                footer={
+                  submitLabel ? (
+                    <div className="flex flex-col gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleMobileSheetSubmit}
+                        disabled={isSubmitting || effectiveSubmitDisabled || overBudget}
+                        className="flex h-11 w-full cursor-pointer items-center justify-center rounded-xl bg-accent px-5 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {submitLabel}
+                      </button>
+                      {submitHint && (
+                        <p className="text-center text-xs text-muted">{submitHint}</p>
+                      )}
+                    </div>
+                  ) : undefined
+                }
               >
                 {settings}
-                {submitHint && (
+                {!submitLabel && submitHint && (
                   <p className="text-center text-xs text-muted">{submitHint}</p>
                 )}
               </MobileSettingsSheet>

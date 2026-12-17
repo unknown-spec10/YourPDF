@@ -708,6 +708,10 @@ interface ActiveEncryptionRecord {
  * Acquires entries from the shared PDF.js document cache without issuing `/api/v1/pdf-info`
  * fallbacks and returns the set of `File` instances that triggered `PasswordException`.
  */
+function isPdfFile(file: File): boolean {
+  return file.type === 'application/pdf' || /\.pdf$/i.test(file.name)
+}
+
 export function usePdfEncryptedFiles(
   files: ReadonlyArray<File>,
   enabled = true,
@@ -717,7 +721,7 @@ export function usePdfEncryptedFiles(
 
   useEffect(() => {
     const active = activeRef.current
-    const targetFiles = enabled ? new Set(files) : new Set<File>()
+    const targetFiles = enabled ? new Set(files.filter(isPdfFile)) : new Set<File>()
 
     let removedAny = false
     for (const [file, record] of active.entries()) {

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   BUILTIN_RECIPES,
   MAX_WORKFLOW_STEPS,
+  REPAIR_MODE_OPTIONS,
   WORKFLOW_STORAGE_KEY,
   cloneRecipe,
   decodeWorkflowHash,
@@ -474,6 +475,7 @@ describe('workflow sharing and persistence', () => {
 
   it('validates repair, crop, metadata, compress flags, and rotate page_rotations', () => {
     // Repair
+    expect(REPAIR_MODE_OPTIONS.find((opt) => opt.value === 'deep')?.label).toBe('Deep rebuild')
     expect(validateSteps([makeStep('repair')])).toBeNull()
     expect(
       validateSteps([{ ...makeStep('repair'), options: { mode: 'magic' } }]),
@@ -483,10 +485,10 @@ describe('workflow sharing and persistence', () => {
     expect(validateSteps([makeStep('crop')])).toBeNull()
     expect(
       validateSteps([{ ...makeStep('crop'), options: { x0: 0.6, x1: 0.5, y0: 0, y1: 1 } }]),
-    ).toMatch(/left.*right|x0.*x1|right.*left/i)
+    ).toBe('Left and right margins must total less than 100%.')
     expect(
       validateSteps([{ ...makeStep('crop'), options: { x0: 0, x1: 1, y0: 0.5, y1: 0.5 } }]),
-    ).toMatch(/top.*bottom|y0.*y1|bottom.*top/i)
+    ).toBe('Top and bottom margins must total less than 100%.')
 
     // Metadata edit & scrub
     expect(validateSteps([makeStep('metadata')])).toBeNull()
@@ -512,6 +514,25 @@ describe('workflow sharing and persistence', () => {
     expect(
       validateSteps([{ ...makeStep('rotate'), options: { page_rotations: { '1': 0 } } }]),
     ).toMatch(/non-zero/i)
+  })
+
+  it('distinguishes custom metadata key length limits from invalid characters', () => {
+    const step = {
+      ...makeStep('metadata'),
+      options: {
+        mode: 'edit',
+        custom_fields: { ['K'.repeat(129)]: 'value' },
+      },
+    }
+    expect(validateSteps([step])).toMatch(/128 characters or fewer/i)
+    expect(
+      validateSteps([
+        {
+          ...step,
+          options: { ...step.options, custom_fields: { 'bad key': 'value' } },
+        },
+      ]),
+    ).toMatch(/standard letters, numbers/i)
   })
 
   it('validates watermark font_name, hex colors, and image mode with/without stepAssets', () => {

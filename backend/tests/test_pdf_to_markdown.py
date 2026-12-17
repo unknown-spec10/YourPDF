@@ -183,6 +183,10 @@ def test_task_bundles_table_and_images(tmp_path):
     names = archive.namelist()
     assert "output.md" in names
     assert any(name.startswith("images/") for name in names)
+    assert archive.getinfo("output.md").compress_type == zipfile.ZIP_DEFLATED
+    for info in archive.infolist():
+        if info.filename.startswith("images/"):
+            assert info.compress_type == zipfile.ZIP_STORED
     markdown = archive.read("output.md").decode("utf-8")
     assert "| Name | Value |" in markdown
     assert "A\\|B" in markdown
@@ -329,6 +333,10 @@ def test_endpoint_zip_for_images(client, tmp_path):
     archive = zipfile.ZipFile(io.BytesIO(response.content))
     assert "output.md" in archive.namelist()
     assert any(name.startswith("images/") for name in archive.namelist())
+    assert archive.getinfo("output.md").compress_type == zipfile.ZIP_DEFLATED
+    for info in archive.infolist():
+        if info.filename.startswith("images/"):
+            assert info.compress_type == zipfile.ZIP_STORED
 
 
 def test_endpoint_partial_scan_notice(client, tmp_path):
@@ -345,6 +353,13 @@ def test_endpoint_partial_scan_notice(client, tmp_path):
     body = response.json()
     assert "digital page" in body["markdown"]
     assert body["scanned_pages"] == [1]
+    assert body["warnings"] == ["SCANNED_PAGES"]
+    assert body["warning_details"] == [
+        {
+            "code": "SCANNED_PAGES",
+            "message": "Some pages have no text layer. Run OCR PDF first for those pages.",
+        }
+    ]
     assert "Some pages have no text layer" in response.headers["x-job-notice"]
 
 
@@ -460,6 +475,7 @@ def test_markdown_skips_oversized_image_before_extract_image(client, tmp_path, m
     assert "application/zip" in response.headers["content-type"]
     archive = zipfile.ZipFile(io.BytesIO(response.content))
     assert archive.namelist() == ["output.md"]
+    assert archive.getinfo("output.md").compress_type == zipfile.ZIP_DEFLATED
     assert "Hello world" in archive.read("output.md").decode("utf-8")
     assert "Some images could not be extracted." in response.headers.get("x-job-notice", "")
 
@@ -616,3 +632,26 @@ def test_markdown_still_detects_raw_scans_and_all_scanned_documents(tmp_path, mo
     assert scan_result.markdown == ""
     assert warnings.SCANNED_PAGES in scan_result.warnings
     assert called_pages == [0]
+
+
+def test_markdown_worker_write_zip_deflates_markdown_and_stores_images(tmp_path):
+    from app.workers.pdf_markdown_worker import _write_zip
+
+    (tmp_path / "output.md").write_text("# Title\n\n" + ("repeated text " * 200), encoding="utf-8")
+    img_path = tmp_path / "p1_1.png"
+    img_path.write_bytes(_image_bytes().getvalue())
+    missing_path = tmp_path / "missing.png"
+
+    _write_zip(
+        tmp_path,
+        [("images/p1_1.png", img_path), ("images/missing.png", missing_path)],
+    )
+
+    with zipfile.ZipFile(tmp_path / "result.zip") as archive:
+        assert archive.namelist() == ["output.md", "images/p1_1.png"]
+        md_info = archive.getinfo("output.md")
+        img_info = archive.getinfo("images/p1_1.png")
+        assert md_info.compress_type == zipfile.ZIP_DEFLATED
+        assert md_info.compress_size < md_info.file_size
+        assert img_info.compress_type == zipfile.ZIP_STORED
+        assert img_info.compress_size == img_info.file_size

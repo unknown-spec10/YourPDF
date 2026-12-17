@@ -27,6 +27,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { outputFileName } from '@/lib/filenames'
 import { formatPages, pluralize } from '@/lib/format'
 import { pdfPageCount, submitJob, API_URL, apiKeyHeaders } from '@/lib/api'
+import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import {
   CanvasPositionControls,
@@ -851,7 +852,7 @@ export default function SignPage() {
     [announce],
   )
 
-  const { doc, pageCount: docPageCount, error: docError } = usePdfDocument(file)
+  const { doc, pageCount: docPageCount, error: docError, isEncrypted } = usePdfDocument(file)
   const numPages = docPageCount > 0 ? docPageCount : fallbackNumPages
   const pageError = docError || renderError
 
@@ -900,9 +901,10 @@ export default function SignPage() {
     setPageLoading(false)
   }, [file])
 
-  // If local PDF.js parsing fails (e.g. encrypted/malformed PDF), fall back once to pdfPageCount.
+  // If local PDF.js parsing fails (e.g. malformed PDF), fall back once to pdfPageCount.
+  // Encrypted PDFs are handled inline by unlocking, so skip the /pdf-info request.
   useEffect(() => {
-    if (!file || !docError) return
+    if (!file || !docError || isEncrypted) return
     const controller = new AbortController()
     void pdfPageCount(file, controller.signal).then((count) => {
       if (!controller.signal.aborted && count !== null) setFallbackNumPages(count)
@@ -910,7 +912,7 @@ export default function SignPage() {
     return () => {
       controller.abort()
     }
-  }, [file, docError])
+  }, [file, docError, isEncrypted])
 
   // Track the rendered stage width so canvas resolution stays crisp on resize.
   useEffect(() => {
@@ -1481,7 +1483,7 @@ export default function SignPage() {
 
   const handleSubmit = async () => {
     setFormError(null)
-    if (!file) return
+    if (!file || isEncrypted) return
     if (fields.length === 0) {
       setFormError('Place at least one field on the PDF before signing.')
       return
@@ -1520,6 +1522,15 @@ export default function SignPage() {
     setRepeatNotice(null)
     setFormError(null)
     setMobileSettingsOpen(false)
+  }
+
+  const handleFileAccepted = (next: File) => {
+    setFile(next)
+    resetWorkspace()
+    // Keep studio closed when a saved library already exists so returning users can place in one click.
+    if (savedLibrary.length > 0) {
+      setStudioOpen(false)
+    }
   }
 
   const handleReset = () => {
@@ -1609,14 +1620,7 @@ export default function SignPage() {
         title="Sign PDF"
         subtitle="Draw, type, or upload a signature, place it, and stamp it onto your PDF."
         file={file}
-        onFileAccepted={(next) => {
-          setFile(next)
-          resetWorkspace()
-          // Keep studio closed when a saved library already exists so returning users can place in one click.
-          if (savedLibrary.length > 0) {
-            setStudioOpen(false)
-          }
-        }}
+        onFileAccepted={handleFileAccepted}
         onReset={handleReset}
         onRetry={reset}
         hasUnsavedChanges={fields.length > 0}
@@ -1626,7 +1630,7 @@ export default function SignPage() {
         validationError={formError}
         onSubmit={handleSubmit}
         submitLabel="Sign PDF"
-        submitDisabled={!file || fields.length === 0}
+        submitDisabled={!file || fields.length === 0 || isEncrypted}
         submitHint={
           fields.length === 0
             ? 'Select a field tool and tap or click on the page to place it.'
@@ -2333,7 +2337,17 @@ export default function SignPage() {
                 aria-label="Signature placement preview"
                 className="flex w-full flex-col items-center"
               >
-                {pageError && !serverPageUrl ? (
+                {docError && isEncrypted && file && !serverPageUrl ? (
+                  <div className="flex min-h-[280px] w-full items-center justify-center p-4">
+                    <InlinePdfUnlockCard
+                      file={file}
+                      route="/sign"
+                      actionVerb="signing"
+                      onUnlocked={handleFileAccepted}
+                      onChooseAnotherFile={handleReset}
+                    />
+                  </div>
+                ) : pageError && !serverPageUrl ? (
                   <div className="flex min-h-[280px] flex-col items-center justify-center gap-2 text-center">
                     <AlertTriangle className="h-6 w-6 text-danger" />
                     <p className="text-sm text-muted max-w-[36ch]">{pageError}</p>

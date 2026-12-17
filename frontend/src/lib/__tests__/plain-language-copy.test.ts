@@ -1,0 +1,111 @@
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+import { describe, expect, it } from 'vitest'
+
+/**
+ * Plain-language copy guardrails across all tool pages and backend notices.
+ *
+ * Prevents regressions that reintroduce internal engine names, PDF spec jargon,
+ * raw SNAKE_CASE warning output, mobile-broken directional text, or single-file
+ * hints on batch-enabled tools.
+ */
+// Works whether vitest was launched from frontend/ or the repository root.
+const FRONTEND_ROOT = existsSync(resolve(process.cwd(), 'src', 'app'))
+  ? process.cwd()
+  : resolve(process.cwd(), 'frontend')
+const APP_DIR = resolve(FRONTEND_ROOT, 'src', 'app')
+const BACKEND_NOTICES = resolve(FRONTEND_ROOT, '..', 'backend', 'app', 'notices.py')
+
+function toolPageFiles(): string[] {
+  return readdirSync(APP_DIR, { withFileTypes: true }).flatMap((entry) => {
+    if (!entry.isDirectory() || entry.name.startsWith('__')) return []
+    const pagePath = resolve(APP_DIR, entry.name, 'page.tsx')
+    return existsSync(pagePath) ? [pagePath] : []
+  })
+}
+
+function stripTsComments(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/.*$/gm, '$1')
+}
+
+function extractPythonMessageDict(source: string): string {
+  const match = source.match(/_MESSAGES[\s\S]*?=\s*\{([\s\S]*?)\n\}/)
+  return match ? match[1] : source
+}
+
+const BANNED_TERMS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+  { label: 'Ghostscript', pattern: /\bghostscript\b/i },
+  { label: 'xref', pattern: /\bxref\b/i },
+  { label: 'AcroForm', pattern: /\bacroform\b/i },
+  { label: 'Vector flatten', pattern: /\bvector flatten\b/i },
+  { label: 'Rasterizing', pattern: /\brasteriz(?:e|ing|ed)\b/i },
+  { label: 'deduplicated', pattern: /\bdeduplicated\b/i },
+  { label: 'XMP stream / XMP metadata stream', pattern: /\bxmp\s+(?:metadata\s+)?stream/i },
+  { label: 'Info dictionary', pattern: /\binfo dictionary\b/i },
+  { label: 'PDF delimiter', pattern: /\bpdf delimiter/i },
+  { label: 'byte stream', pattern: /\bbyte stream\b/i },
+  { label: 'stream re-encoding', pattern: /\b(?:re-encod(?:e|ed|ing)\s+streams?|streams?\s+(?:were\s+)?re-encoded)\b/i },
+]
+
+const BANNED_UI_DIRECTIONAL: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+  { label: 'on the left', pattern: /\bon the left\b/i },
+]
+
+describe('plain-language copy guardrails', () => {
+  it('tool pages contain no banned internal engineering terms or directional mobile copy', () => {
+    const pages = toolPageFiles()
+    expect(pages.length).toBeGreaterThan(0)
+
+    const violations: string[] = []
+    for (const file of pages) {
+      const code = stripTsComments(readFileSync(file, 'utf8'))
+      const rel = file.replace(`${APP_DIR}/`, '')
+      for (const { label, pattern } of [...BANNED_TERMS, ...BANNED_UI_DIRECTIONAL]) {
+        if (pattern.test(code)) {
+          violations.push(`${rel}: contains banned term "${label}"`)
+        }
+      }
+    }
+    expect(violations).toEqual([])
+  })
+
+  it('backend/app/notices.py user-facing messages contain no banned internal engineering terms', () => {
+    const noticesSource = readFileSync(BACKEND_NOTICES, 'utf8')
+    const messageBlock = extractPythonMessageDict(noticesSource)
+    const violations: string[] = []
+    for (const { label, pattern } of BANNED_TERMS) {
+      if (pattern.test(messageBlock)) {
+        violations.push(`backend/app/notices.py: contains banned term "${label}"`)
+      }
+    }
+    expect(violations).toEqual([])
+  })
+
+  it('tool pages never render raw warnings.join(...) output', () => {
+    const violations: string[] = []
+    for (const file of toolPageFiles()) {
+      const code = stripTsComments(readFileSync(file, 'utf8'))
+      if (/warnings\.join\s*\(/.test(code)) {
+        violations.push(file.replace(`${APP_DIR}/`, ''))
+      }
+    }
+    expect(violations).toEqual([])
+  })
+
+  it('batch-enabled tool pages do not contradict supportsBatch with single-file dropzone hints', () => {
+    const violations: string[] = []
+    for (const file of toolPageFiles()) {
+      const code = stripTsComments(readFileSync(file, 'utf8'))
+      if (!/\bsupportsBatch\b/.test(code)) continue
+      const hintMatch = code.match(/dropzoneHint\s*=\s*(?:"([^"]*)"|'([^']*)')/)
+      const hint = hintMatch?.[1] ?? hintMatch?.[2] ?? ''
+      if (/\bsingle\s+\.?\w+\s+file\b/i.test(hint)) {
+        violations.push(`${file.replace(`${APP_DIR}/`, '')}: dropzoneHint "${hint}"`)
+      }
+    }
+    expect(violations).toEqual([])
+  })
+})

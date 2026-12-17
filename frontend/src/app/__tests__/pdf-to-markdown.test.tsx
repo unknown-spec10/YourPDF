@@ -158,10 +158,51 @@ describe('PDF to Markdown page', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Convert to Markdown' }))
 
     await screen.findByText(/Legacy non-Unicode Indic font detected/i)
+    expect(screen.queryByText('LEGACY_INDIC_FONT')).toBeNull()
+    expect(screen.queryByTestId('markdown-warning-pill')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /Open OCR PDF/i }))
 
     await waitFor(() => expect(mocks.stashFile).toHaveBeenCalledWith('/ocr', file))
     expect(mocks.push).toHaveBeenCalledWith('/ocr')
+  })
+
+  it('renders plain-language warning pill and notes from warning_details without raw codes', async () => {
+    mocks.submitJob.mockResolvedValue(
+      jsonResponse({
+        markdown: '# Report\n\nSome content',
+        page_count: 2,
+        word_count: 3,
+        scanned_pages: [1],
+        warnings: ['SCANNED_PAGES', 'TABLE_PARSE_FAILED', 'IMAGE_LIMIT'],
+        warning_details: [
+          {
+            code: 'SCANNED_PAGES',
+            message: 'Some pages have no text layer. Run OCR PDF first for those pages.',
+          },
+          {
+            code: 'TABLE_PARSE_FAILED',
+            message: 'Some tables could not be read and were kept as text.',
+          },
+          {
+            code: 'IMAGE_LIMIT',
+            message: 'Only the first 200 images were included.',
+          },
+        ],
+      }),
+    )
+
+    render(<PdfToMarkdownPage />)
+    selectFile()
+    fireEvent.click(await screen.findByRole('button', { name: 'Convert to Markdown' }))
+
+    await screen.findByText('Markdown ready')
+    // SCANNED_PAGES is already handled by the OCR banner, so only the 2 remaining notes appear.
+    expect(screen.getByTestId('markdown-warning-pill')).toHaveTextContent('2 warnings')
+    const list = screen.getByTestId('markdown-warning-list')
+    expect(list).toHaveTextContent('Some tables could not be read and were kept as text.')
+    expect(list).toHaveTextContent('Only the first 200 images were included.')
+    expect(screen.queryByText(/TABLE_PARSE_FAILED/)).toBeNull()
+    expect(screen.queryByText(/IMAGE_LIMIT/)).toBeNull()
   })
 
   it('offers the ZIP download when images are bundled', async () => {

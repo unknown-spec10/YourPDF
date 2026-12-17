@@ -2,18 +2,15 @@
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import AppLink from '@/components/AppLink'
-import { useRouter } from 'next/navigation'
 import {
   ChevronLeft,
   ChevronRight,
-  Lock,
   RefreshCw,
   RotateCcw,
   RotateCw,
-  Unlock,
   ZoomIn,
 } from 'lucide-react'
+import EncryptedPdfBanner from '@/components/pdf/EncryptedPdfBanner'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
@@ -26,13 +23,7 @@ import { useObjectUrl } from '@/hooks/useObjectUrl'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { outputFileName } from '@/lib/filenames'
 import { formatPages } from '@/lib/format'
-import { stashFile } from '@/lib/handoff'
-import {
-  LIGHT_BATCH_CONCURRENCY,
-  MAX_FILE_SIZE_BYTES,
-  MAX_FILE_SIZE_MB,
-} from '@/lib/limits'
-import { buildUnlockHandoffHref } from '@/lib/tools'
+import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 
 type ApplyTarget = 'all' | 'portrait' | 'landscape'
 type PageOrientation = 'portrait' | 'landscape'
@@ -136,7 +127,6 @@ function RotatedZoomStage({
 }
 
 export default function RotatePage() {
-  const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
   const [applyTarget, setApplyTarget] = useState<ApplyTarget>('all')
   const [pageBaseRotations, setPageBaseRotations] = useState<Record<number, number>>({})
@@ -152,8 +142,6 @@ export default function RotatePage() {
   const scannedDocRef = useRef<PDFDocumentProxy | null>(null)
   const [windowIndex, setWindowIndex] = useState(0)
   const [zoomPage, setZoomPage] = useState<number | null>(null)
-  const [unlockBusy, setUnlockBusy] = useState(false)
-  const [unlockError, setUnlockError] = useState<string | null>(null)
 
   const fileUrl = useObjectUrl(file)
   const {
@@ -164,7 +152,6 @@ export default function RotatePage() {
     loading: docLoading,
   } = usePdfDocument(fileUrl)
   const job = useFileJob<RotateArgs>(rotateSubmitter)
-  const unlockHref = buildUnlockHandoffHref('/rotate')
 
   const needsOrientations = applyTarget !== 'all'
 
@@ -270,17 +257,37 @@ export default function RotatePage() {
     return map
   }, [pageCount, pageBaseRotations, pageCustomRotations])
 
+  const { portraitCount, landscapeCount } = useMemo(() => {
+    if (orientationScanState !== 'ready' || pageCount <= 0) {
+      return { portraitCount: 0, landscapeCount: 0 }
+    }
+    let portrait = 0
+    let landscape = 0
+    for (let p = 1; p <= pageCount; p++) {
+      if ((orientations[p] ?? 'portrait') === 'landscape') {
+        landscape += 1
+      } else {
+        portrait += 1
+      }
+    }
+    return { portraitCount: portrait, landscapeCount: landscape }
+  }, [orientationScanState, pageCount, orientations])
+
   const rotatedCount = Object.keys(nonZeroPageRotations).length
   const isSingleFile = Boolean(file)
-  const presetDisabled = isSingleFile && (pageCount === 0 || !orientationsReady)
+  const presetDisabled =
+    isSingleFile && (pageCount === 0 || !orientationsReady || targetPages.length === 0)
   // Batch mode mirrors single-file: presets add to a base angle, the custom
   // slider is a fine-tune offset on top. Effective 0/360 is a no-op submission.
   const effectiveBatchRotation = normalizeAngle(batchRotation + batchCustomAngle)
   const invalidBatchRotation = effectiveBatchRotation === 0
   const submitDisabled = isSingleFile ? rotatedCount === 0 : invalidBatchRotation
+  // An empty custom-angle input is equivalent to 0, not an edit of its own.
+  const customAngleDirty = (customAngle === '' ? 0 : customAngle) !== 0
   const canReset = isSingleFile
-    ? rotatedCount > 0 || customAngle !== 0
+    ? rotatedCount > 0 || customAngleDirty
     : effectiveBatchRotation !== 90 || batchCustomAngle !== 0
+  const hasUnsavedChanges = isSingleFile && !job.isDone && (rotatedCount > 0 || customAngleDirty)
 
   const totalWindows = Math.max(1, Math.ceil(pageCount / PREVIEW_TILE_LIMIT))
   const safeWindow = Math.min(windowIndex, totalWindows - 1)
@@ -317,14 +324,13 @@ export default function RotatePage() {
   }
 
   const applyCustomAngleValue = (nextValue: number | '') => {
-    if (isSingleFile && !orientationsReady) return
+    if (isSingleFile && (!orientationsReady || targetPages.length === 0)) return
     setCustomAngle(nextValue)
     const numeric = nextValue === '' ? 0 : nextValue
     if (!isSingleFile) {
       setBatchCustomAngle(numeric)
       return
     }
-    if (targetPages.length === 0) return
     setPageCustomRotations((prev) => {
       const next = { ...prev }
       for (const p of targetPages) {
@@ -355,8 +361,6 @@ export default function RotatePage() {
     setOrientations({})
     setWindowIndex(0)
     setZoomPage(null)
-    setUnlockBusy(false)
-    setUnlockError(null)
     job.reset()
   }
 
@@ -402,31 +406,7 @@ export default function RotatePage() {
     setOrientations({})
     setWindowIndex(0)
     setZoomPage(null)
-    setUnlockBusy(false)
-    setUnlockError(null)
     job.reset()
-  }
-
-  const handleUnlockHandoff = async () => {
-    if (!file) return
-    if (file.size > MAX_FILE_SIZE_BYTES) {
-      setUnlockError(
-        `This file is over the ${MAX_FILE_SIZE_MB} MB handoff limit — open Unlock PDF and select it manually.`,
-      )
-      return
-    }
-    setUnlockBusy(true)
-    setUnlockError(null)
-    try {
-      await stashFile('/unlock', file)
-      router.push(unlockHref)
-    } catch {
-      setUnlockError(
-        'Could not send this file to Unlock PDF — open Unlock PDF and upload it manually.',
-      )
-    } finally {
-      setUnlockBusy(false)
-    }
   }
 
   const fileMeta =
@@ -458,6 +438,7 @@ export default function RotatePage() {
         onReset={handleReset}
         onBatchEscalate={handleBatchEscalate}
         onRetry={job.reset}
+        hasUnsavedChanges={hasUnsavedChanges}
         fileMeta={fileMeta}
         job={job}
         onSubmit={handleSubmit}
@@ -509,9 +490,27 @@ export default function RotatePage() {
                   >
                     {(
                       [
-                        { id: 'all', label: 'All' },
-                        { id: 'portrait', label: 'Portrait' },
-                        { id: 'landscape', label: 'Landscape' },
+                        {
+                          id: 'all',
+                          label:
+                            orientationScanState === 'ready' && pageCount > 0
+                              ? `All (${pageCount})`
+                              : 'All',
+                        },
+                        {
+                          id: 'portrait',
+                          label:
+                            orientationScanState === 'ready' && pageCount > 0
+                              ? `Portrait (${portraitCount})`
+                              : 'Portrait',
+                        },
+                        {
+                          id: 'landscape',
+                          label:
+                            orientationScanState === 'ready' && pageCount > 0
+                              ? `Landscape (${landscapeCount})`
+                              : 'Landscape',
+                        },
                       ] as const
                     ).map((option) => {
                       const active = applyTarget === option.id
@@ -521,7 +520,7 @@ export default function RotatePage() {
                           type="button"
                           aria-pressed={active}
                           onClick={() => setApplyTarget(option.id)}
-                          className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                          className={`py-1.5 px-1 text-xs font-medium tabular-nums rounded-md transition-colors cursor-pointer ${
                             active
                               ? 'bg-surface-2 text-foreground shadow-sm'
                               : 'text-muted hover:text-foreground'
@@ -535,6 +534,20 @@ export default function RotatePage() {
                   {needsOrientations && orientationScanState === 'scanning' && (
                     <p className="mt-2 text-xs text-muted">Detecting page orientations…</p>
                   )}
+                  {needsOrientations &&
+                    orientationScanState === 'ready' &&
+                    targetPages.length === 0 && (
+                      <AlertBanner tone="warning" className="mt-2">
+                        No {applyTarget} pages in this document.{' '}
+                        <button
+                          type="button"
+                          onClick={() => setApplyTarget('all')}
+                          className="font-semibold underline underline-offset-2 hover:text-accent-hover cursor-pointer"
+                        >
+                          Switch to All
+                        </button>
+                      </AlertBanner>
+                    )}
                   {needsOrientations && orientationScanState === 'failed' && (
                     <AlertBanner tone="warning" className="mt-2">
                       Couldn’t detect page orientations for this document, so Portrait/Landscape
@@ -625,7 +638,7 @@ export default function RotatePage() {
                         applyCustomAngleValue(Math.max(-45, Math.min(45, parsed)))
                       }}
                       aria-label="Custom rotation angle in degrees (clockwise)"
-                      className="w-16 px-2 py-1 text-right text-xs font-mono tabular-nums rounded-md border border-input-border bg-background text-foreground focus:outline-none focus:border-accent"
+                      className="w-16 px-2 py-1 text-right text-xs font-mono tabular-nums rounded-md border border-input-border bg-background text-foreground focus:outline-none focus:border-accent disabled:opacity-40 disabled:cursor-not-allowed"
                     />
                     <span className="text-xs text-muted shrink-0">° clockwise</span>
                   </div>
@@ -640,7 +653,7 @@ export default function RotatePage() {
                   disabled={presetDisabled}
                   onChange={(event) => applyCustomAngleValue(Number(event.target.value))}
                   aria-label="Custom rotation angle slider"
-                  className="w-full min-w-0 accent-[var(--accent)] cursor-pointer"
+                  className="w-full min-w-0 accent-[var(--accent)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 />
                 <p className="text-[11px] leading-relaxed text-muted mt-2">
                   Fine-tune angle (-45° to 45°) to straighten crooked scans.
@@ -761,62 +774,29 @@ export default function RotatePage() {
                   </div>
                 </div>
               ) : docError ? (
-                <div className="mx-auto flex w-full max-w-md flex-col items-center gap-4 py-8 text-center">
-                  <AlertBanner
-                    tone="danger"
-                    icon={isEncrypted ? Lock : undefined}
-                    className="w-full"
-                  >
-                    {isEncrypted
-                      ? 'This PDF is password-protected. Unlock it first before rotating its pages.'
-                      : docError}
-                  </AlertBanner>
-
-                  <div className="flex flex-wrap items-center justify-center gap-2.5">
-                    {isEncrypted && file && (
+                isEncrypted && file ? (
+                  <EncryptedPdfBanner
+                    file={file}
+                    returnRoute="/rotate"
+                    onReset={handleReset}
+                    message="This PDF is password-protected. Unlock it first before rotating its pages."
+                  />
+                ) : (
+                  <div className="mx-auto flex w-full max-w-md flex-col items-center gap-4 py-8 text-center">
+                    <AlertBanner tone="danger" className="w-full">
+                      {docError}
+                    </AlertBanner>
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
                       <button
                         type="button"
-                        disabled={unlockBusy}
-                        onClick={() => void handleUnlockHandoff()}
-                        className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-accent px-5 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+                        onClick={handleReset}
+                        className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-accent px-5 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover cursor-pointer"
                       >
-                        <Unlock className="h-4 w-4" aria-hidden="true" />
-                        <span>{unlockBusy ? 'Opening Unlock PDF…' : 'Unlock this PDF'}</span>
+                        <span>Choose another file</span>
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleReset}
-                      className={`inline-flex h-10 items-center justify-center gap-2 rounded-xl px-5 text-xs font-semibold transition-colors cursor-pointer ${
-                        isEncrypted
-                          ? 'border border-border bg-surface text-foreground hover:bg-surface-2'
-                          : 'bg-accent text-accent-foreground hover:bg-accent-hover'
-                      }`}
-                    >
-                      <span>Choose another file</span>
-                    </button>
-                  </div>
-
-                  {isEncrypted && (
-                    <p className="text-xs text-muted">
-                      Your file opens in Unlock PDF and returns to Rotate PDF once unlocked.
-                    </p>
-                  )}
-
-                  {unlockError && (
-                    <div className="flex w-full flex-col items-center gap-2">
-                      <AlertBanner tone="warning" className="w-full">
-                        {unlockError}
-                      </AlertBanner>
-                      <AppLink
-                        href={unlockHref}
-                        className="text-xs font-semibold text-accent-text underline underline-offset-2 hover:text-accent"
-                      >
-                        Open Unlock PDF
-                      </AppLink>
                     </div>
-                  )}
-                </div>
+                  </div>
+                )
               ) : (
                 <div className="flex aspect-[3/4] w-full max-w-[320px] mx-auto items-center justify-center rounded-lg border border-card-border bg-background text-xs text-muted">
                   {docLoading ? 'Loading page thumbnails…' : 'No document loaded'}

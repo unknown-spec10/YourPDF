@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -15,6 +17,7 @@ import pytest
 
 from app.errors import DomainError, InvalidRequest
 from app.tasks import libreoffice as libreoffice_tasks, office_tasks
+from app.tasks.common import FileArtifact
 from app.tasks.pdf import text as text_tasks
 
 REPO = Path(__file__).resolve().parents[2]
@@ -40,7 +43,7 @@ def _write_dummy_pdf(cmd: list[str]) -> None:
 def test_office_convert_passes_unique_profile_and_cleans_up_on_success(tmp_path, monkeypatch):
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
     monkeypatch.setattr(
-        office_tasks.shutil,
+        shutil,
         "which",
         lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
     )
@@ -89,7 +92,7 @@ def test_office_convert_cleanup_failure_does_not_mask_success(tmp_path, monkeypa
     """
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
     monkeypatch.setattr(
-        office_tasks.shutil,
+        shutil,
         "which",
         lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
     )
@@ -120,7 +123,7 @@ def test_docx_to_pdf_task_cleanup_failure_does_not_mask_result(tmp_path, monkeyp
     """A profile cleanup failure must not mask docx_to_pdf_task's conversion result."""
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
     monkeypatch.setattr(
-        text_tasks.shutil,
+        shutil,
         "which",
         lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
     )
@@ -158,7 +161,7 @@ def test_office_convert_cleans_profile_on_failure_or_timeout(
 ):
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
     monkeypatch.setattr(
-        office_tasks.shutil,
+        shutil,
         "which",
         lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
     )
@@ -188,7 +191,7 @@ def test_office_convert_cleans_profile_on_failure_or_timeout(
 def test_docx_to_pdf_task_passes_unique_profile_and_cleans_up_on_success(tmp_path, monkeypatch):
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
     monkeypatch.setattr(
-        text_tasks.shutil,
+        shutil,
         "which",
         lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
     )
@@ -234,7 +237,7 @@ def test_docx_to_pdf_task_cleans_profile_on_failure_or_timeout(
 ):
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
     monkeypatch.setattr(
-        text_tasks.shutil,
+        shutil,
         "which",
         lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
     )
@@ -336,3 +339,188 @@ def test_dockerfile_soffice_wrapper_cleans_up_and_respects_caller_profile(tmp_pa
     assert res_passthrough.returncode == 3
     assert list(wrapper_tmp.glob("lo-*")) == []
     assert caller_profile.exists()
+
+
+_OFFICE_TO_PDF_CASES = [
+    (
+        text_tasks.docx_to_pdf_task,
+        "sample.docx",
+        "DOCX",
+        "Word document",
+        "Could not convert DOCX to PDF. LibreOffice headless is not installed.",
+    ),
+    (
+        office_tasks.pptx_to_pdf_task,
+        "deck.pptx",
+        "PPTX",
+        "document",
+        "LibreOffice soffice command not found. Cannot perform document conversion.",
+    ),
+    (
+        office_tasks.xlsx_to_pdf_task,
+        "budget.xlsx",
+        "XLSX",
+        "spreadsheet",
+        "LibreOffice soffice command not found. Cannot perform document conversion.",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("task_fn", "filename", "_format_label", "_document_label", "_missing_msg"),
+    _OFFICE_TO_PDF_CASES,
+)
+def test_office_to_pdf_tasks_write_to_tmp_dir_set_cleanup_paths_and_remove_input(
+    tmp_path, monkeypatch, task_fn, filename, _format_label, _document_label, _missing_msg
+):
+    tmp_dir = tmp_path / "app_tmp"
+    input_dir = tmp_path / "uploads"
+    input_dir.mkdir()
+    src = input_dir / filename
+    src.write_bytes(b"fake-office-bytes")
+
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_dir))
+    monkeypatch.setattr(libreoffice_tasks, "find_soffice", lambda: "/usr/local/bin/soffice")
+
+    def fake_run_tool(cmd, *, timeout, check=True):
+        _write_dummy_pdf(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(libreoffice_tasks, "run_tool", fake_run_tool)
+
+    artifact = task_fn(str(src), original_filename=filename)
+
+    assert isinstance(artifact, FileArtifact)
+    assert Path(artifact.path).parent == tmp_dir
+    assert artifact.cleanup_paths == (artifact.path,)
+    assert artifact.download_name == f"converted_{Path(filename).stem}.pdf"
+    assert artifact.read_bytes().startswith(b"%PDF-")
+    assert not src.exists()
+
+    artifact.cleanup()
+    assert not Path(artifact.path).exists()
+
+
+@pytest.mark.parametrize(
+    ("task_fn", "filename", "format_label", "_document_label", "_missing_msg"),
+    _OFFICE_TO_PDF_CASES,
+)
+def test_office_to_pdf_tasks_clean_up_input_and_failed_output_and_log_uniformly(
+    tmp_path, monkeypatch, caplog, task_fn, filename, format_label, _document_label, _missing_msg
+):
+    tmp_dir = tmp_path / "app_tmp"
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_dir))
+    monkeypatch.setattr(libreoffice_tasks, "find_soffice", lambda: "/usr/local/bin/soffice")
+
+    # 1. DomainError is re-raised without ERROR log spam and cleans up the input file.
+    src_domain = tmp_path / f"domain_{filename}"
+    src_domain.write_bytes(b"fake-office-bytes")
+
+    def fake_run_tool_fail(cmd, *, timeout, check=True):
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(libreoffice_tasks, "run_tool", fake_run_tool_fail)
+    caplog.clear()
+    with caplog.at_level(logging.ERROR), pytest.raises(InvalidRequest):
+        task_fn(str(src_domain), original_filename=filename)
+
+    assert not src_domain.exists()
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert list(tmp_dir.glob("*.pdf")) == []
+
+    # 2. Unexpected failure after PDF creation logs with format_label and cleans input + output.
+    src_move_fail = tmp_path / f"movefail_{filename}"
+    src_move_fail.write_bytes(b"fake-office-bytes")
+
+    def fake_run_tool_ok(cmd, *, timeout, check=True):
+        _write_dummy_pdf(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def failing_move(src_path, dst_path):
+        Path(dst_path).write_bytes(b"partial-output")
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(libreoffice_tasks, "run_tool", fake_run_tool_ok)
+    monkeypatch.setattr(libreoffice_tasks.shutil, "move", failing_move)
+    caplog.clear()
+    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError, match="disk full"):
+        task_fn(str(src_move_fail), original_filename=filename)
+
+    assert not src_move_fail.exists()
+    assert list(tmp_dir.glob("*.pdf")) == []
+    assert any(f"{format_label} to PDF conversion failed" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("task_fn", "filename", "_format_label", "document_label", "missing_msg"),
+    _OFFICE_TO_PDF_CASES,
+)
+def test_office_to_pdf_tasks_preserve_document_label_and_missing_message(
+    tmp_path, monkeypatch, task_fn, filename, _format_label, document_label, missing_msg
+):
+    tmp_dir = tmp_path / "app_tmp"
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_dir))
+
+    # Missing LibreOffice error message
+    src_missing = tmp_path / f"missing_{filename}"
+    src_missing.write_bytes(b"fake-office-bytes")
+    monkeypatch.setattr(libreoffice_tasks, "find_soffice", lambda: None)
+
+    with pytest.raises(Exception, match=re.escape(missing_msg)):
+        task_fn(str(src_missing), original_filename=filename)
+    assert not src_missing.exists()
+
+    # Format-specific document_label in InvalidRequest message
+    src_corrupt = tmp_path / f"corrupt_{filename}"
+    src_corrupt.write_bytes(b"fake-office-bytes")
+    monkeypatch.setattr(libreoffice_tasks, "find_soffice", lambda: "/usr/local/bin/soffice")
+    monkeypatch.setattr(
+        libreoffice_tasks,
+        "run_tool",
+        lambda cmd, *, timeout, check=True: (_ for _ in ()).throw(
+            subprocess.CalledProcessError(1, cmd)
+        ),
+    )
+
+    with pytest.raises(
+        InvalidRequest, match=re.escape(f"This {document_label} could not be converted.")
+    ):
+        task_fn(str(src_corrupt), original_filename=filename)
+    assert not src_corrupt.exists()
+
+
+@pytest.mark.parametrize(
+    ("task_fn", "filename", "_format_label", "_document_label", "_missing_msg"),
+    _OFFICE_TO_PDF_CASES,
+)
+def test_office_to_pdf_tasks_raise_file_not_found_for_missing_input(
+    tmp_path, task_fn, filename, _format_label, _document_label, _missing_msg
+):
+    missing_path = tmp_path / f"does_not_exist_{filename}"
+    with pytest.raises(FileNotFoundError):
+        task_fn(str(missing_path), original_filename=filename)
+
+
+@pytest.mark.parametrize(
+    ("task_fn", "filename", "_format_label", "_document_label", "_missing_msg"),
+    _OFFICE_TO_PDF_CASES,
+)
+def test_office_to_pdf_tasks_propagate_timeout_and_clean_up(
+    tmp_path, monkeypatch, task_fn, filename, _format_label, _document_label, _missing_msg
+):
+    tmp_dir = tmp_path / "app_tmp"
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_dir))
+    monkeypatch.setattr(libreoffice_tasks, "find_soffice", lambda: "/usr/local/bin/soffice")
+    src = tmp_path / f"timeout_{filename}"
+    src.write_bytes(b"fake-office-bytes")
+
+    def timeout_run_tool(cmd, *, timeout, check=True):
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(libreoffice_tasks, "run_tool", timeout_run_tool)
+
+    with pytest.raises(DomainError) as err:
+        task_fn(str(src), original_filename=filename)
+    assert err.value.http_status == 504
+    assert not src.exists()
+    assert list(tmp_dir.glob("*.pdf")) == []

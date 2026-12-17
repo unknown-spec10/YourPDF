@@ -4,6 +4,7 @@ import base64
 import contextlib
 import io
 import logging
+import math
 import os
 import sys
 import uuid
@@ -32,7 +33,6 @@ from app.tasks.common import (
 )
 from app.tasks.image_decode import decode_bounded_rgba
 from app.tasks.watermark_spec import (
-    WATERMARK_FONTS,
     WATERMARK_MARGIN,
     parse_hex_rgb,
     resolve_watermark_coords,
@@ -179,14 +179,37 @@ _COMPRESS_ALLOWED_EXTS = (
 )
 
 
-def _encode_lossy_bytes(img: Image.Image, ext: str, quality: int) -> bytes:
+_LOSSY_OPTIMIZE_EXTS = frozenset({".jpg", ".jpeg", ".webp"})
+
+
+def _prepare_lossy_image(img: Image.Image, ext: str) -> Image.Image:
+    """Convert ``img`` to a color mode compatible with the target lossy encoder once."""
+    if ext in (".jpg", ".jpeg"):
+        return img if img.mode in ("RGB", "L", "CMYK") else img.convert("RGB")
+    if ext in (".heic", ".heif"):
+        if img.mode not in ("RGB", "RGBA", "L"):
+            return img.convert("RGBA" if _has_alpha(img) else "RGB")
+        return img
+    if ext == ".avif":
+        if img.mode not in ("RGB", "RGBA"):
+            return img.convert("RGBA" if _has_alpha(img) else "RGB")
+        return img
+    return img
+
+
+def _encode_lossy_bytes(
+    img: Image.Image,
+    ext: str,
+    quality: int,
+    optimize: bool = True,
+) -> bytes:
     """Encode a lossy image (JPEG, WEBP, HEIC/HEIF, AVIF) into memory at ``quality``."""
     buf = io.BytesIO()
     if ext in (".jpg", ".jpeg"):
         out = img if img.mode in ("RGB", "L", "CMYK") else img.convert("RGB")
-        out.save(buf, "JPEG", quality=quality, optimize=True)
+        out.save(buf, "JPEG", quality=quality, optimize=optimize)
     elif ext == ".webp":
-        save_options: dict = {"quality": quality, "optimize": True}
+        save_options: dict = {"quality": quality, "optimize": optimize}
         if getattr(img, "is_animated", False):
             img.seek(0)
             save_options["save_all"] = True
@@ -204,7 +227,11 @@ def _encode_lossy_bytes(img: Image.Image, ext: str, quality: int) -> bytes:
     return buf.getvalue()
 
 
-def _encode_png_bytes(img: Image.Image, palette_colors: int | None) -> bytes:
+def _encode_png_bytes(
+    img: Image.Image,
+    palette_colors: int | None,
+    optimize: bool = True,
+) -> bytes:
     """Encode a PNG into memory, optionally reducing to an indexed palette."""
     buf = io.BytesIO()
     out = img
@@ -218,7 +245,10 @@ def _encode_png_bytes(img: Image.Image, palette_colors: int | None) -> bytes:
             out = palette_source.quantize(colors=palette_colors)
         except ValueError:
             logger.warning("PNG palette reduction skipped for mode %s", img.mode)
-    out.save(buf, "PNG", optimize=True)
+    if optimize:
+        out.save(buf, "PNG", optimize=True)
+    else:
+        out.save(buf, "PNG", optimize=False, compress_level=1)
     return buf.getvalue()
 
 
@@ -247,13 +277,14 @@ def _extract_gif_frames(img: Image.Image) -> tuple[list[Image.Image], dict]:
         )
     frames: list[Image.Image] = []
     durations: list[int] = []
-    n_frames = getattr(img, "n_frames", 1)
     default_duration = int(img.info.get("duration", 100))
     for idx in range(n_frames):
         img.seek(idx)
         frame = img.copy()
-        frames.append(frame)
         durations.append(int(frame.info.get("duration", default_duration)))
+        # Keep frames in their source mode (usually P: ~1 byte/pixel) so the 64 MP frame
+        # budget stays memory-bounded; quantization converts one frame at a time.
+        frames.append(frame)
     img.seek(0)
     save_meta: dict = {
         "save_all": True,
@@ -267,8 +298,31 @@ def _extract_gif_frames(img: Image.Image) -> tuple[list[Image.Image], dict]:
 
 
 def _quantize_gif_frame(frame: Image.Image, colors: int) -> Image.Image:
-    src = frame.convert("RGBA" if _has_alpha(frame) else "RGB")
+    if frame.mode in ("RGB", "RGBA"):
+        src = frame
+    else:
+        src = frame.convert("RGBA" if _has_alpha(frame) else "RGB")
     return src.quantize(colors=colors)
+
+
+def _save_gif_image_bytes(img: Image.Image, *, optimize: bool = True) -> bytes:
+    buf = io.BytesIO()
+    if getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1:
+        img.seek(0)
+    img.save(buf, "GIF", save_all=True, optimize=optimize)
+    return buf.getvalue()
+
+
+def _save_gif_frames_bytes(
+    frames: list[Image.Image],
+    save_meta: dict,
+    *,
+    optimize: bool = True,
+) -> bytes:
+    buf = io.BytesIO()
+    meta = {**save_meta, "optimize": optimize}
+    frames[0].save(buf, "GIF", append_images=frames[1:], **meta)
+    return buf.getvalue()
 
 
 def _encode_gif_bytes(
@@ -276,34 +330,27 @@ def _encode_gif_bytes(
     palette_colors: int | None,
     *,
     gif_frames: tuple[list[Image.Image], dict] | None = None,
+    optimize: bool = True,
 ) -> bytes:
     """Encode a static or animated GIF into memory with optimization and optional quantization."""
-    buf = io.BytesIO()
     is_animated = getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1
     if is_animated:
         if palette_colors is None:
-            img.seek(0)
-            img.save(buf, "GIF", save_all=True, optimize=True)
-            return buf.getvalue()
+            return _save_gif_image_bytes(img, optimize=optimize)
         try:
             frames, save_meta = gif_frames if gif_frames is not None else _extract_gif_frames(img)
         except _GifFrameBudgetExceeded:
             # Over the extraction budget: streamed encode without quantization
             # rather than materializing every frame in the light lane.
-            img.seek(0)
-            img.save(buf, "GIF", save_all=True, optimize=True)
-            return buf.getvalue()
+            return _save_gif_image_bytes(img, optimize=optimize)
         quantized = [_quantize_gif_frame(frame, palette_colors) for frame in frames]
-        quantized[0].save(buf, "GIF", append_images=quantized[1:], **save_meta)
-        return buf.getvalue()
+        return _save_gif_frames_bytes(quantized, save_meta, optimize=optimize)
 
     if palette_colors is None:
-        img.save(buf, "GIF", save_all=True, optimize=True)
-        return buf.getvalue()
+        return _save_gif_image_bytes(img, optimize=optimize)
 
     quantized_static = _quantize_gif_frame(img, palette_colors)
-    quantized_static.save(buf, "GIF", save_all=True, optimize=True)
-    return buf.getvalue()
+    return _save_gif_image_bytes(quantized_static, optimize=optimize)
 
 
 @dataclass(frozen=True)
@@ -436,45 +483,167 @@ def compress_image_task(
                 smallest: bytes | None = None
 
                 if ext in _TARGET_LOSSY_EXTS:
+                    lossy_img = _prepare_lossy_image(img, ext)
+                    best_meeting_quality: int | None = None
+                    smallest_quality: int | None = None
                     lo, hi = 1, 95
                     while lo <= hi:
                         mid = (lo + hi) // 2
-                        candidate = _encode_lossy_bytes(img, ext, mid)
+                        candidate = _encode_lossy_bytes(lossy_img, ext, mid, optimize=False)
                         if smallest is None or len(candidate) < len(smallest):
                             smallest = candidate
+                            smallest_quality = mid
                         if len(candidate) <= target_bytes:
                             best_meeting = candidate
+                            best_meeting_quality = mid
                             lo = mid + 1
                         else:
                             hi = mid - 1
+                    selected_quality = (
+                        best_meeting_quality
+                        if best_meeting_quality is not None
+                        else smallest_quality
+                    )
+                    if selected_quality is not None and ext in _LOSSY_OPTIMIZE_EXTS:
+                        optimized = _encode_lossy_bytes(
+                            lossy_img, ext, selected_quality, optimize=True
+                        )
+                        if best_meeting is not None:
+                            if len(optimized) < len(best_meeting):
+                                best_meeting = optimized
+                        else:
+                            if smallest is None or len(optimized) < len(smallest):
+                                smallest = optimized
+                            if len(optimized) <= target_bytes:
+                                best_meeting = optimized
                 elif ext == ".png":
-                    for colors in _TARGET_PALETTE_SIZES:
-                        candidate = _encode_png_bytes(img, colors)
-                        if smallest is None or len(candidate) < len(smallest):
-                            smallest = candidate
+                    if img.mode in _PNG_PALETTE_MODES and not getattr(img, "is_animated", False):
+                        palette_source = img.convert("RGBA") if img.mode in ("LA", "PA") else img
+                        best_meeting_img: Image.Image | None = None
+                        smallest_img: Image.Image | None = None
+                        for colors in _TARGET_PALETTE_SIZES:
+                            try:
+                                quantized = palette_source.quantize(colors=colors)
+                            except ValueError:
+                                logger.warning(
+                                    "PNG palette reduction skipped for mode %s", img.mode
+                                )
+                                candidate = _encode_png_bytes(img, None, optimize=True)
+                                smallest = candidate
+                                smallest_img = None
+                                if len(candidate) <= target_bytes:
+                                    best_meeting = candidate
+                                    best_meeting_img = None
+                                break
+                            candidate = _encode_png_bytes(quantized, None, optimize=False)
+                            if smallest is None or len(candidate) < len(smallest):
+                                smallest = candidate
+                                smallest_img = quantized
+                            if len(candidate) <= target_bytes:
+                                best_meeting = candidate
+                                best_meeting_img = quantized
+                                break
+                        selected_img = (
+                            best_meeting_img if best_meeting_img is not None else smallest_img
+                        )
+                        if selected_img is not None:
+                            optimized = _encode_png_bytes(selected_img, None, optimize=True)
+                            if best_meeting is not None:
+                                if len(optimized) < len(best_meeting):
+                                    best_meeting = optimized
+                            else:
+                                if smallest is None or len(optimized) < len(smallest):
+                                    smallest = optimized
+                                if len(optimized) <= target_bytes:
+                                    best_meeting = optimized
+                    else:
+                        candidate = _encode_png_bytes(img, None, optimize=True)
+                        smallest = candidate
                         if len(candidate) <= target_bytes:
                             best_meeting = candidate
-                            break
                 elif ext == ".gif":
+                    is_animated_gif = (
+                        getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1
+                    )
                     gif_frames = None
-                    if getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1:
+                    budget_exceeded = False
+                    if is_animated_gif:
                         try:
                             gif_frames = _extract_gif_frames(img)
                         except _GifFrameBudgetExceeded:
-                            gif_frames = None
-                    # Try optimized original palette first, then progressively smaller palettes.
-                    unquantized = _encode_gif_bytes(img, None, gif_frames=gif_frames)
-                    smallest = unquantized
-                    if len(unquantized) <= target_bytes:
-                        best_meeting = unquantized
+                            budget_exceeded = True
+                    if budget_exceeded:
+                        # Over-budget animated GIF: single streamed encode, skip palette loop.
+                        unquantized = _encode_gif_bytes(img, None, optimize=True)
+                        smallest = unquantized
+                        if len(unquantized) <= target_bytes:
+                            best_meeting = unquantized
                     else:
-                        for colors in _TARGET_PALETTE_SIZES:
-                            candidate = _encode_gif_bytes(img, colors, gif_frames=gif_frames)
-                            if len(candidate) < len(smallest):
-                                smallest = candidate
-                            if len(candidate) <= target_bytes:
-                                best_meeting = candidate
-                                break
+                        # Probe unquantized palette first, then progressively smaller palettes
+                        # with optimize=False, and optimize only the winning selection once.
+                        unquantized = _encode_gif_bytes(
+                            img, None, gif_frames=gif_frames, optimize=False
+                        )
+                        smallest = unquantized
+                        best_meeting_gif: str | list[Image.Image] | Image.Image | None = None
+                        smallest_gif: str | list[Image.Image] | Image.Image = "unquantized"
+                        if len(unquantized) <= target_bytes:
+                            best_meeting = unquantized
+                            best_meeting_gif = "unquantized"
+                        else:
+                            static_src = (
+                                None
+                                if is_animated_gif
+                                else (
+                                    img
+                                    if img.mode in ("RGB", "RGBA")
+                                    else img.convert("RGBA" if _has_alpha(img) else "RGB")
+                                )
+                            )
+                            for colors in _TARGET_PALETTE_SIZES:
+                                if is_animated_gif and gif_frames is not None:
+                                    frames, save_meta = gif_frames
+                                    quantized_frames = [
+                                        _quantize_gif_frame(frame, colors) for frame in frames
+                                    ]
+                                    candidate = _save_gif_frames_bytes(
+                                        quantized_frames, save_meta, optimize=False
+                                    )
+                                    selection: list[Image.Image] | Image.Image = quantized_frames
+                                else:
+                                    assert static_src is not None
+                                    quantized_static = static_src.quantize(colors=colors)
+                                    candidate = _save_gif_image_bytes(
+                                        quantized_static, optimize=False
+                                    )
+                                    selection = quantized_static
+                                if len(candidate) < len(smallest):
+                                    smallest = candidate
+                                    smallest_gif = selection
+                                if len(candidate) <= target_bytes:
+                                    best_meeting = candidate
+                                    best_meeting_gif = selection
+                                    break
+                        selected_gif = (
+                            best_meeting_gif if best_meeting_gif is not None else smallest_gif
+                        )
+                        if selected_gif == "unquantized":
+                            optimized = _save_gif_image_bytes(img, optimize=True)
+                        elif isinstance(selected_gif, list):
+                            assert gif_frames is not None
+                            optimized = _save_gif_frames_bytes(
+                                selected_gif, gif_frames[1], optimize=True
+                            )
+                        else:
+                            optimized = _save_gif_image_bytes(selected_gif, optimize=True)
+                        if best_meeting is not None:
+                            if len(optimized) < len(best_meeting):
+                                best_meeting = optimized
+                        else:
+                            if smallest is None or len(optimized) < len(smallest):
+                                smallest = optimized
+                            if len(optimized) <= target_bytes:
+                                best_meeting = optimized
 
                 if best_meeting is not None:
                     with open(output_path, "wb") as out_file:
@@ -545,10 +714,20 @@ def compress_image_task(
                 palette_colors = (
                     (128 if quality < 50 else 256) if quality < _PNG_PALETTE_CUTOFF else None
                 )
-                optimized = _encode_gif_bytes(img, None)
+                is_animated_gif = (
+                    getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1
+                )
+                gif_frames = None
+                budget_exceeded = False
+                if is_animated_gif and palette_colors is not None:
+                    try:
+                        gif_frames = _extract_gif_frames(img)
+                    except _GifFrameBudgetExceeded:
+                        budget_exceeded = True
+                optimized = _encode_gif_bytes(img, None, gif_frames=gif_frames)
                 best_gif = optimized
-                if palette_colors is not None:
-                    quantized_gif = _encode_gif_bytes(img, palette_colors)
+                if palette_colors is not None and not budget_exceeded:
+                    quantized_gif = _encode_gif_bytes(img, palette_colors, gif_frames=gif_frames)
                     if len(quantized_gif) < len(best_gif):
                         best_gif = quantized_gif
                 with open(output_path, "wb") as out_file:
@@ -1080,11 +1259,94 @@ def convert_image_task(
             cleanup_paths(output_path)
 
 
+_ALPHA_CAPABLE_ROTATE_EXTS = frozenset({".png", ".webp", ".heic", ".heif", ".avif"})
+_ROTATE_BACKGROUND_COLORS = frozenset({"transparent", "white", "black"})
+
+
+def validate_rotate_options(
+    angle: int,
+    flip_horizontal: bool,
+    flip_vertical: bool,
+    background_color: str | None,
+) -> str | None:
+    """Validate rotate-image options and return the normalized background color."""
+    if not (-180 <= angle <= 180 or angle == 270):
+        raise InvalidRequest(
+            "Invalid rotation angle. Must be an integer between -180 and 180 degrees (or 270)."
+        )
+    if angle % 360 == 0 and not flip_horizontal and not flip_vertical:
+        raise InvalidRequest("Specify a non-zero rotation angle or enable at least one flip.")
+    if background_color is None:
+        return None
+    normalized_bg = background_color.strip().lower()
+    if normalized_bg not in _ROTATE_BACKGROUND_COLORS:
+        raise InvalidRequest("Invalid background_color. Must be transparent, white, or black.")
+    return normalized_bg
+
+
+def _resolve_rotate_corner_fill(
+    img: Image.Image, ext: str, background_color: str | None
+) -> tuple[Image.Image, int | tuple[int, int, int] | tuple[int, int, int, int]]:
+    """Prepare ``img`` mode and return a format-safe ``fillcolor`` for custom-angle rotation."""
+    supports_alpha = ext in _ALPHA_CAPABLE_ROTATE_EXTS
+    if background_color is None:
+        effective_bg = "transparent" if supports_alpha else "white"
+    else:
+        effective_bg = background_color.strip().lower()
+        if effective_bg not in _ROTATE_BACKGROUND_COLORS:
+            raise InvalidRequest("Invalid background_color. Must be transparent, white, or black.")
+
+    if effective_bg == "transparent" and not supports_alpha:
+        effective_bg = "white"
+
+    if effective_bg == "transparent":
+        work_img = img if img.mode == "RGBA" else img.convert("RGBA")
+        return work_img, (0, 0, 0, 0)
+
+    rgb = (255, 255, 255) if effective_bg == "white" else (0, 0, 0)
+    luma = 255 if effective_bg == "white" else 0
+
+    if supports_alpha and _has_alpha(img):
+        work_img = img if img.mode == "RGBA" else img.convert("RGBA")
+        return work_img, (*rgb, 255)
+
+    if img.mode == "L":
+        return img, luma
+
+    work_img = img if img.mode == "RGB" else img.convert("RGB")
+    return work_img, rgb
+
+
+def _rotated_expanded_bounds(width: int, height: int, angle_deg: int) -> tuple[int, int]:
+    """Return conservative ceiling bounds for ``Image.rotate(-angle_deg, expand=True)``."""
+    rad = math.radians(angle_deg)
+    cos_a = abs(math.cos(rad))
+    sin_a = abs(math.sin(rad))
+    out_w = math.ceil(width * cos_a + height * sin_a)
+    out_h = math.ceil(width * sin_a + height * cos_a)
+    return out_w, out_h
+
+
 def rotate_image_task(
-    file_path: str, angle: int, original_filename: str | None = None
+    file_path: str,
+    angle: int = 0,
+    original_filename: str | None = None,
+    *,
+    flip_horizontal: bool = False,
+    flip_vertical: bool = False,
+    background_color: str | None = None,
 ) -> FileArtifact:
-    """Rotate an image by 90/180/270 degrees and return a FileArtifact."""
-    logger.info(f"Starting image rotation task for {file_path} with angle={angle}")
+    """Flip and/or rotate an image and return a FileArtifact."""
+    logger.info(
+        f"Starting image rotation task for {file_path} with angle={angle}, "
+        f"flip_horizontal={flip_horizontal}, flip_vertical={flip_vertical}, "
+        f"background_color={background_color}"
+    )
+
+    background_color = validate_rotate_options(
+        angle, flip_horizontal, flip_vertical, background_color
+    )
+    norm_angle = angle % 360
 
     file_path = resolve_path(file_path)
     if not os.path.exists(file_path):
@@ -1101,14 +1363,42 @@ def rotate_image_task(
             _select_primary_frame(img, ext)
             img = _apply_exif_orientation(img, ext=ext)
             img.load()
-            if angle == 90:
+
+            if flip_horizontal:
+                img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            if flip_vertical:
+                img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+
+            if norm_angle == 0:
+                rotated_img = img
+            elif norm_angle == 90:
                 rotated_img = img.transpose(Image.Transpose.ROTATE_270)
-            elif angle == 180:
+            elif norm_angle == 180:
                 rotated_img = img.transpose(Image.Transpose.ROTATE_180)
-            elif angle == 270:
+            elif norm_angle == 270:
                 rotated_img = img.transpose(Image.Transpose.ROTATE_90)
             else:
-                rotated_img = img.rotate(-angle, expand=True)
+                est_w, est_h = _rotated_expanded_bounds(img.width, img.height, angle)
+                if est_w > MAX_IMAGE_DIMENSION or est_h > MAX_IMAGE_DIMENSION:
+                    raise InvalidRequest(
+                        f"Rotated image dimensions ({est_w}x{est_h}) would exceed the "
+                        f"{MAX_IMAGE_DIMENSION}-pixel per-side limit."
+                    )
+                work_img, fillcolor = _resolve_rotate_corner_fill(img, ext, background_color)
+                rotated_img = work_img.rotate(
+                    -angle,
+                    resample=Image.Resampling.BICUBIC,
+                    expand=True,
+                    fillcolor=fillcolor,
+                )
+                if (
+                    rotated_img.width > MAX_IMAGE_DIMENSION
+                    or rotated_img.height > MAX_IMAGE_DIMENSION
+                ):
+                    raise InvalidRequest(
+                        f"Rotated image dimensions ({rotated_img.width}x{rotated_img.height}) "
+                        f"exceed the {MAX_IMAGE_DIMENSION}-pixel per-side limit."
+                    )
 
             _save_image_for_ext(rotated_img, output_path, ext)
 
@@ -1239,8 +1529,6 @@ _WATERMARK_FONT_CANDIDATES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] =
     ),
 }
 
-IMAGE_WATERMARK_FONTS = WATERMARK_FONTS
-
 
 def resolve_image_watermark_color(color: str) -> tuple[int, int, int]:
     """Resolve a preset image watermark color name or #RGB/#RRGGBB hex string to an RGB tuple."""
@@ -1271,10 +1559,7 @@ def _load_watermark_font(
             return ImageFont.truetype(name, px_size)
         except OSError:
             continue
-    try:
-        return ImageFont.load_default(size=px_size)
-    except TypeError:
-        return ImageFont.load_default()
+    return ImageFont.load_default(size=px_size)
 
 
 def _composite_stamp(layer: Image.Image, stamp: Image.Image, cx: float, cy: float) -> None:

@@ -74,7 +74,7 @@ describe('Extract Text page', () => {
     }))
     mocks.submitJob.mockResolvedValue(
       jsonResponse({
-        text: 'Quarterly revenue grew 14% year over year.\nTotal revenue reached $48.6M.',
+        text: 'Quarterly revenue grew 14% year over year — café.\nTotal revenue reached $48.6M.',
       }),
     )
     URL.createObjectURL = vi.fn(() => 'blob:extracted-test')
@@ -120,7 +120,7 @@ describe('Extract Text page', () => {
     // Copy Text
     fireEvent.click(screen.getByRole('button', { name: 'Copy Text' }))
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-      'Quarterly revenue grew 14% year over year.\nTotal revenue reached $48.6M.',
+      'Quarterly revenue grew 14% year over year — café.\nTotal revenue reached $48.6M.',
     )
 
     // Download .txt creates a UTF-8 Blob, uses extracted_<stem>.txt, and revokes the URL
@@ -132,6 +132,9 @@ describe('Extract Text page', () => {
     const blobArg = createUrlMock.mock.calls[0][0] as Blob
     expect(blobArg).toBeInstanceOf(Blob)
     expect(blobArg.type).toBe('text/plain;charset=utf-8')
+    expect(await blobArg.text()).toBe(
+      'Quarterly revenue grew 14% year over year — café.\nTotal revenue reached $48.6M.',
+    )
     expect(clickedLinks).toEqual([
       { download: 'extracted_quarterly-report.txt', href: 'blob:extracted-test' },
     ])

@@ -97,7 +97,8 @@ export default function ExtractTextPage() {
     document.body.appendChild(link)
     link.click()
     link.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 0)
+    // Keep the Blob URL alive briefly so Safari/Firefox can start consuming the download.
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   // Highlight matches in the extracted text (simple search display).

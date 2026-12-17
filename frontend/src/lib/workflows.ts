@@ -6,6 +6,15 @@
  */
 
 import { TARGET_KB_MAX, TARGET_KB_MIN } from '@/lib/limits'
+import {
+  NUP_BORDER_COLOR_OPTIONS,
+  NUP_MAX_MARGIN_PT,
+  NUP_MAX_SPACING_PT,
+  NUP_ORDER_OPTIONS,
+  NUP_ORIENTATION_OPTIONS,
+  NUP_PAGES_PER_SHEET_OPTIONS,
+  NUP_PAPER_SIZE_OPTIONS,
+} from '@/lib/nupLayout'
 import { parsePageSpec } from '@/lib/pageRanges'
 import { normalizeHexColor } from '@/lib/watermarkTypography'
 
@@ -16,6 +25,7 @@ export type WorkflowTool =
   | 'compress'
   | 'rotate'
   | 'crop'
+  | 'nup'
   | 'watermark'
   | 'page_numbers'
   | 'ocr'
@@ -54,6 +64,7 @@ export const TOOL_LABELS: Record<WorkflowTool, string> = {
   compress: 'Compress',
   rotate: 'Rotate',
   crop: 'Crop',
+  nup: 'Multiple Pages per Sheet',
   watermark: 'Watermark',
   page_numbers: 'Page Numbers',
   ocr: 'OCR',
@@ -243,6 +254,11 @@ const OCR_MODES = new Set(['skip', 'force', 'redo'])
 const OCR_CLEANUP_MODES = new Set(['ocr_clean', 'bw_print', 'color_clean'])
 const OCR_ENHANCE_DPI_MIN = 150
 const OCR_ENHANCE_DPI_MAX = 300
+const NUP_PAGES_SET = new Set<number>(NUP_PAGES_PER_SHEET_OPTIONS)
+const NUP_PAPERS = new Set<string>(NUP_PAPER_SIZE_OPTIONS.map((o) => o.value))
+const NUP_ORIENTATIONS = new Set<string>(NUP_ORIENTATION_OPTIONS.map((o) => o.value))
+const NUP_ORDERS = new Set<string>(NUP_ORDER_OPTIONS.map((o) => o.value))
+const NUP_BORDER_COLORS = new Set<string>(NUP_BORDER_COLOR_OPTIONS.map((o) => o.value))
 
 const TOOLS = new Set<WorkflowTool>(Object.keys(TOOL_LABELS) as WorkflowTool[])
 
@@ -267,6 +283,18 @@ function defaultOptions(tool: WorkflowTool): WorkflowStep['options'] {
       return { angle: 90 }
     case 'crop':
       return { x0: 0.05, y0: 0.05, x1: 0.95, y1: 0.95, pages: 'all' }
+    case 'nup':
+      return {
+        pages_per_sheet: 4,
+        paper_size: 'a4',
+        orientation: 'auto',
+        order: 'ltr',
+        margin: 18,
+        spacing: 12,
+        border: false,
+        border_color: 'gray',
+        pages: 'all',
+      }
     case 'watermark':
       return {
         text: 'CONFIDENTIAL',
@@ -820,6 +848,80 @@ function validateStepFields(
     }
   }
 
+  if (step.tool === 'nup') {
+    if (step.options.pages_per_sheet !== undefined) {
+      const raw = String(step.options.pages_per_sheet).trim()
+      const count = Number(step.options.pages_per_sheet)
+      if (!raw || typeof step.options.pages_per_sheet === 'boolean' || !NUP_PAGES_SET.has(count)) {
+        errors.pages_per_sheet = 'Pages per sheet must be 2, 4, 6, 9, or 16.'
+      }
+    }
+    if (step.options.paper_size !== undefined) {
+      const paper = String(step.options.paper_size).trim().toLowerCase()
+      if (!NUP_PAPERS.has(paper)) {
+        errors.paper_size = 'Paper size must be A4, Letter, A3, or Auto.'
+      }
+    }
+    if (step.options.orientation !== undefined) {
+      const orient = String(step.options.orientation).trim().toLowerCase()
+      if (!NUP_ORIENTATIONS.has(orient)) {
+        errors.orientation = 'Orientation must be Auto, Portrait, or Landscape.'
+      }
+    }
+    if (step.options.order !== undefined) {
+      const ord = String(step.options.order).trim().toLowerCase()
+      if (!NUP_ORDERS.has(ord)) {
+        errors.order = 'Page order must be Left to right, Right to left, or Top to bottom.'
+      }
+    }
+    if (step.options.margin !== undefined) {
+      const raw = String(step.options.margin).trim()
+      const margin = Number(step.options.margin)
+      if (
+        !raw ||
+        typeof step.options.margin === 'boolean' ||
+        !Number.isFinite(margin) ||
+        margin < 0 ||
+        margin > NUP_MAX_MARGIN_PT
+      ) {
+        errors.margin = `Margin must be between 0 and ${NUP_MAX_MARGIN_PT} pt.`
+      }
+    }
+    if (step.options.spacing !== undefined) {
+      const raw = String(step.options.spacing).trim()
+      const spacing = Number(step.options.spacing)
+      if (
+        !raw ||
+        typeof step.options.spacing === 'boolean' ||
+        !Number.isFinite(spacing) ||
+        spacing < 0 ||
+        spacing > NUP_MAX_SPACING_PT
+      ) {
+        errors.spacing = `Spacing must be between 0 and ${NUP_MAX_SPACING_PT} pt.`
+      }
+    }
+    if (step.options.border !== undefined && typeof step.options.border !== 'boolean') {
+      errors.border = 'Draw page borders must be on or off.'
+    }
+    if (step.options.border_color !== undefined) {
+      const color = String(step.options.border_color).trim().toLowerCase()
+      if (!NUP_BORDER_COLORS.has(color)) {
+        errors.border_color = 'Border color must be Gray, Black, Blue, or Red.'
+      }
+    }
+    if (step.options.pages !== undefined) {
+      const pages = String(step.options.pages).trim()
+      if (!pages || pages.length > 200) {
+        errors.pages = 'Pages must be a valid page range like 1-4, 7, or all.'
+      } else {
+        const parsed = parsePageSpec(pages, null, { allowOpenStart: false })
+        if (!parsed.valid && parsed.error) {
+          errors.pages = parsed.error
+        }
+      }
+    }
+  }
+
   return errors
 }
 
@@ -975,6 +1077,7 @@ export function reorderSteps(
 const NUMERIC_OPTION_KEYS: Partial<Record<WorkflowTool, readonly string[]>> = {
   compress: ['target_kb'],
   crop: ['x0', 'y0', 'x1', 'y1'],
+  nup: ['pages_per_sheet', 'margin', 'spacing'],
   watermark: ['opacity', 'rotation', 'font_size', 'image_scale'],
   page_numbers: ['skip_first', 'start_number', 'font_size', 'margin'],
   ocr: ['dpi'],

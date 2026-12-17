@@ -133,6 +133,15 @@ import {
   type WorkflowTool,
 } from '@/lib/workflows'
 import { resolvePreviewHex } from '@/lib/watermarkTypography'
+import {
+  NUP_BORDER_COLOR_OPTIONS,
+  NUP_MAX_MARGIN_PT,
+  NUP_MAX_SPACING_PT,
+  NUP_ORDER_OPTIONS,
+  NUP_ORIENTATION_OPTIONS,
+  NUP_PAGES_PER_SHEET_OPTIONS,
+  NUP_PAPER_SIZE_OPTIONS,
+} from '@/lib/nupLayout'
 
 /**
  * Custom workflow builder.
@@ -150,6 +159,7 @@ const ADD_ORDER: WorkflowTool[] = [
   'compress',
   'rotate',
   'crop',
+  'nup',
   'watermark',
   'page_numbers',
   'ocr',
@@ -362,6 +372,17 @@ function buildWorkflowFormData(
         }
         if (tool === 'ocr' && normalized.dpi !== undefined) {
           normalized.dpi = Number(normalized.dpi)
+        }
+        if (tool === 'nup') {
+          if (normalized.pages_per_sheet !== undefined) {
+            normalized.pages_per_sheet = Number(normalized.pages_per_sheet)
+          }
+          if (normalized.margin !== undefined) {
+            normalized.margin = Number(normalized.margin)
+          }
+          if (normalized.spacing !== undefined) {
+            normalized.spacing = Number(normalized.spacing)
+          }
         }
         if (tool === 'metadata') {
           const mode = String(normalized.mode ?? 'edit').toLowerCase()
@@ -1719,6 +1740,208 @@ function StepOptions({
             </DisclosureSection>
           )
         })()}
+      </div>
+    )
+  }
+
+  if (step.tool === 'nup') {
+    const nupAdvancedFields = ['order', 'margin', 'spacing', 'border', 'border_color', 'pages'] as const
+    const nupAdvancedErrors = nupAdvancedFields.filter((f) => Boolean(fieldErrors[f])).length
+    return (
+      <div className="flex flex-col gap-1.5">
+        <div className="grid grid-cols-3 gap-1.5">
+          <FormField
+            label="Pages/sheet"
+            error={fieldErrors.pages_per_sheet}
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <select
+                {...fieldProps}
+                aria-label="N-up pages per sheet"
+                value={String(step.options.pages_per_sheet ?? 4)}
+                onChange={(event) => onChange('pages_per_sheet', Number(event.target.value))}
+                className={`h-8 rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.pages_per_sheet))}`}
+              >
+                {NUP_PAGES_PER_SHEET_OPTIONS.map((count) => (
+                  <option key={count} value={String(count)}>
+                    {count}-up
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+          <FormField
+            label="Paper"
+            error={fieldErrors.paper_size}
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <select
+                {...fieldProps}
+                aria-label="N-up paper size"
+                value={String(step.options.paper_size ?? 'a4')}
+                onChange={(event) => onChange('paper_size', event.target.value)}
+                className={`h-8 rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.paper_size))}`}
+              >
+                {NUP_PAPER_SIZE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+          <FormField
+            label="Orientation"
+            error={fieldErrors.orientation}
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <select
+                {...fieldProps}
+                aria-label="N-up orientation"
+                value={String(step.options.orientation ?? 'auto')}
+                onChange={(event) => onChange('orientation', event.target.value)}
+                className={`h-8 rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.orientation))}`}
+              >
+                {NUP_ORIENTATION_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+        </div>
+        <DisclosureSection
+          open={advancedOpen}
+          onToggle={() => setAdvancedOpen((prev) => !prev)}
+          label="Advanced options"
+          errorCount={nupAdvancedErrors}
+          icon={
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          }
+          buttonClassName={disclosureButtonClass}
+          panelClassName={disclosurePanelClass}
+        >
+          <FormField
+            label="Page order"
+            error={fieldErrors.order}
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <select
+                {...fieldProps}
+                aria-label="N-up page order"
+                value={String(step.options.order ?? 'ltr')}
+                onChange={(event) => onChange('order', event.target.value)}
+                className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.order))}`}
+              >
+                {NUP_ORDER_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+          <div className="grid grid-cols-2 gap-1.5">
+            <FormField
+              label="Margin (pt)"
+              error={fieldErrors.margin}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  type="number"
+                  min={0}
+                  max={NUP_MAX_MARGIN_PT}
+                  aria-label="N-up margin"
+                  value={String(step.options.margin ?? 18)}
+                  onChange={(event) => onChange('margin', event.target.value)}
+                  className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.margin))}`}
+                />
+              )}
+            </FormField>
+            <FormField
+              label="Spacing (pt)"
+              error={fieldErrors.spacing}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  type="number"
+                  min={0}
+                  max={NUP_MAX_SPACING_PT}
+                  aria-label="N-up spacing"
+                  value={String(step.options.spacing ?? 12)}
+                  onChange={(event) => onChange('spacing', event.target.value)}
+                  className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.spacing))}`}
+                />
+              )}
+            </FormField>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center gap-1.5 text-[11px] text-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(step.options.border)}
+                onChange={(event) => onChange('border', event.target.checked)}
+                className="h-3.5 w-3.5 rounded border-input-border accent-accent"
+              />
+              <span>Draw page borders</span>
+            </label>
+            <select
+              aria-label="N-up border color"
+              value={String(step.options.border_color ?? 'gray')}
+              onChange={(event) => onChange('border_color', event.target.value)}
+              className="h-7 rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground"
+            >
+              {NUP_BORDER_COLOR_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <FormField
+            label="Pages"
+            error={fieldErrors.pages}
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <input
+                {...fieldProps}
+                type="text"
+                aria-label="N-up pages"
+                value={String(step.options.pages ?? 'all')}
+                onChange={(event) => onChange('pages', event.target.value)}
+                placeholder="all or 1-4, 7"
+                className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.pages))}`}
+              />
+            )}
+          </FormField>
+        </DisclosureSection>
       </div>
     )
   }

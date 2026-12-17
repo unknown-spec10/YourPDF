@@ -1,0 +1,182 @@
+/**
+ * Pure client-side N-up layout geometry and option definitions.
+ *
+ * Mirrors `backend/app/tasks/pdf/nup.py` so the live sheet preview on `/nup`
+ * matches the server-generated PDF sheet dimensions, grid, and reading order.
+ */
+
+export type NupPagesPerSheet = 2 | 4 | 6 | 9 | 16
+export type NupPaperSize = 'a4' | 'letter' | 'a3' | 'auto'
+export type NupOrientation = 'auto' | 'portrait' | 'landscape'
+export type NupOrder = 'ltr' | 'rtl' | 'ttb'
+export type NupBorderColor = 'gray' | 'black' | 'blue' | 'red'
+
+export const NUP_PAGES_PER_SHEET_OPTIONS: readonly NupPagesPerSheet[] = [2, 4, 6, 9, 16]
+
+export const NUP_PAPER_SIZE_OPTIONS: readonly { value: NupPaperSize; label: string }[] = [
+  { value: 'a4', label: 'A4' },
+  { value: 'letter', label: 'Letter' },
+  { value: 'a3', label: 'A3' },
+  { value: 'auto', label: 'Auto' },
+]
+
+export const NUP_ORIENTATION_OPTIONS: readonly { value: NupOrientation; label: string }[] = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'portrait', label: 'Portrait' },
+  { value: 'landscape', label: 'Landscape' },
+]
+
+export const NUP_ORDER_OPTIONS: readonly { value: NupOrder; label: string }[] = [
+  { value: 'ltr', label: 'Left to right' },
+  { value: 'rtl', label: 'Right to left' },
+  { value: 'ttb', label: 'Top to bottom' },
+]
+
+export const NUP_BORDER_COLOR_OPTIONS: readonly {
+  value: NupBorderColor
+  label: string
+  hex: string
+}[] = [
+  { value: 'gray', label: 'Gray', hex: '#949494' },
+  { value: 'black', label: 'Black', hex: '#1f1f1f' },
+  { value: 'blue', label: 'Blue', hex: '#2673d9' },
+  { value: 'red', label: 'Red', hex: '#cc3333' },
+]
+
+export const NUP_PAPER_DIMENSIONS_PT: Record<Exclude<NupPaperSize, 'auto'>, readonly [number, number]> = {
+  a4: [595.276, 841.89],
+  letter: [612, 792],
+  a3: [841.89, 1190.55],
+}
+
+export const NUP_MAX_MARGIN_PT = 300
+export const NUP_MAX_SPACING_PT = 300
+
+export function nupGridFor(
+  pagesPerSheet: NupPagesPerSheet,
+  landscape: boolean,
+): { cols: number; rows: number } {
+  switch (pagesPerSheet) {
+    case 2:
+      return landscape ? { cols: 2, rows: 1 } : { cols: 1, rows: 2 }
+    case 4:
+      return { cols: 2, rows: 2 }
+    case 6:
+      return landscape ? { cols: 3, rows: 2 } : { cols: 2, rows: 3 }
+    case 9:
+      return { cols: 3, rows: 3 }
+    case 16:
+      return { cols: 4, rows: 4 }
+  }
+}
+
+export interface NupSheetGeometry {
+  sheetWidth: number
+  sheetHeight: number
+  cols: number
+  rows: number
+  cellWidth: number
+  cellHeight: number
+  isLandscape: boolean
+  valid: boolean
+}
+
+export function resolveNupSheetGeometry({
+  pagesPerSheet,
+  paperSize,
+  orientation,
+  margin,
+  spacing,
+  sampleWidth = 595.276,
+  sampleHeight = 841.89,
+}: {
+  pagesPerSheet: NupPagesPerSheet
+  paperSize: NupPaperSize
+  orientation: NupOrientation
+  margin: number
+  spacing: number
+  sampleWidth?: number
+  sampleHeight?: number
+}): NupSheetGeometry {
+  const srcW = Number.isFinite(sampleWidth) && sampleWidth > 0 ? sampleWidth : 595.276
+  const srcH = Number.isFinite(sampleHeight) && sampleHeight > 0 ? sampleHeight : 841.89
+
+  const [baseShort, baseLong] =
+    paperSize === 'auto'
+      ? [Math.min(srcW, srcH), Math.max(srcW, srcH)]
+      : NUP_PAPER_DIMENSIONS_PT[paperSize]
+
+  const layoutFor = (isLandscape: boolean) => {
+    const sheetWidth = isLandscape ? baseLong : baseShort
+    const sheetHeight = isLandscape ? baseShort : baseLong
+    const { cols, rows } = nupGridFor(pagesPerSheet, isLandscape)
+    const availW = sheetWidth - 2 * margin - (cols - 1) * spacing
+    const availH = sheetHeight - 2 * margin - (rows - 1) * spacing
+    const cellWidth = availW / cols
+    const cellHeight = availH / rows
+    const valid = cellWidth > 0 && cellHeight > 0
+    const scale = valid ? Math.min(cellWidth / srcW, cellHeight / srcH) : -1
+    return { sheetWidth, sheetHeight, cols, rows, cellWidth, cellHeight, isLandscape, valid, scale }
+  }
+
+  let chosen: ReturnType<typeof layoutFor>
+  if (orientation === 'portrait') {
+    chosen = layoutFor(false)
+  } else if (orientation === 'landscape') {
+    chosen = layoutFor(true)
+  } else {
+    const portrait = layoutFor(false)
+    const landscape = layoutFor(true)
+    if (Math.abs(landscape.scale - portrait.scale) <= 1e-6) {
+      chosen = srcW > srcH ? landscape : portrait
+    } else {
+      chosen = landscape.scale > portrait.scale ? landscape : portrait
+    }
+  }
+
+  return {
+    sheetWidth: chosen.sheetWidth,
+    sheetHeight: chosen.sheetHeight,
+    cols: chosen.cols,
+    rows: chosen.rows,
+    cellWidth: chosen.cellWidth,
+    cellHeight: chosen.cellHeight,
+    isLandscape: chosen.isLandscape,
+    valid: chosen.valid,
+  }
+}
+
+/**
+ * Arrange a sheet's 1-based page numbers into a row-major CSS Grid cell array of length `cols * rows`.
+ */
+export function orderSheetCells(
+  sheetPages: readonly number[],
+  cols: number,
+  rows: number,
+  order: NupOrder,
+): Array<number | null> {
+  const totalSlots = cols * rows
+  const grid: Array<number | null> = Array.from({ length: totalSlots }, () => null)
+
+  for (let slotIndex = 0; slotIndex < Math.min(sheetPages.length, totalSlots); slotIndex += 1) {
+    let col: number
+    let row: number
+    if (order === 'ltr') {
+      col = slotIndex % cols
+      row = Math.floor(slotIndex / cols)
+    } else if (order === 'rtl') {
+      col = cols - 1 - (slotIndex % cols)
+      row = Math.floor(slotIndex / cols)
+    } else {
+      col = Math.floor(slotIndex / rows)
+      row = slotIndex % rows
+    }
+    grid[row * cols + col] = sheetPages[slotIndex]
+  }
+
+  return grid
+}
+
+export function borderColorHex(color: NupBorderColor): string {
+  return NUP_BORDER_COLOR_OPTIONS.find((opt) => opt.value === color)?.hex ?? '#949494'
+}

@@ -275,6 +275,7 @@ const UNLOCK_ACTION_VERBS: Record<string, string> = {
   '/organize': 'organizing',
   '/compare': 'comparing',
   '/merge': 'merging',
+  '/nup': 'arranging pages per sheet',
   '/workflows': 'running your workflow',
 }
 

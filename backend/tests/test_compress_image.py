@@ -6,6 +6,7 @@ import os
 import pytest
 from PIL import Image
 
+from app.errors import InvalidRequest
 from app.limits import TARGET_KB_MAX, TARGET_KB_MIN
 from app.notices import IMAGE_ALREADY_OPTIMIZED, TARGET_ALREADY_MET, TARGET_NOT_REACHED
 from app.tasks.image_tasks import compress_image_task
@@ -238,31 +239,109 @@ def _solid_animated_gif_bytes(width: int, height: int, n_frames: int) -> bytes:
     return buf.getvalue()
 
 
-def test_animated_gif_over_frame_budget_uses_streamed_fallback(client):
-    # 17 frames x 2000x2000 = 68 MP summed > 64 MP gate budget: extraction must be
-    # refused (no full materialization) while the streamed encode still succeeds.
-    original = _solid_animated_gif_bytes(2000, 2000, n_frames=17)
+def _palette_animated_gif_bytes(width: int, height: int, n_frames: int) -> bytes:
+    frames = [Image.new("P", (width, height), color=(idx % 4)) for idx in range(n_frames)]
+    buf = io.BytesIO()
+    frames[0].save(
+        buf,
+        format="GIF",
+        save_all=True,
+        append_images=frames[1:],
+        duration=50,
+        loop=0,
+        optimize=True,
+    )
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "form_data"),
+    [
+        ("/api/v1/image/compress", {"quality": "75"}),
+        ("/api/v1/image/compress", {"quality": "85"}),
+        ("/api/v1/image/compress", {"quality": "75", "target_kb": "500"}),
+        ("/api/v1/image/convert", {"target_format": "gif"}),
+    ],
+)
+def test_animated_gif_over_pixel_budget_is_rejected(client, endpoint, form_data):
+    # 80 frames x 1000x1000 = 80 MP summed > 64 MP animated pixel budget.
+    original = _palette_animated_gif_bytes(1000, 1000, n_frames=80)
     response = client.post(
-        "/api/v1/image/compress",
-        files={"file": ("big-anim.gif", original, "image/gif")},
-        data={"quality": "40"},
+        endpoint,
+        files={"file": ("anim.gif", original, "image/gif")},
+        data=form_data,
+    )
+    assert response.status_code == 400, response.text
+    assert "pixel" in response.json()["detail"].lower()
+
+
+def test_animated_gif_within_budget_convert_to_gif_succeeds(client):
+    original = _animated_gif_bytes(120, 90, n_frames=4)
+    response = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("small-anim.gif", original, "image/gif")},
+        data={"target_format": "gif"},
     )
     assert response.status_code == 200, response.text
-    assert response.headers["content-type"] == "image/gif"
-    assert len(response.content) <= len(original)
     with Image.open(io.BytesIO(response.content)) as out:
-        assert getattr(out, "n_frames", 1) == 17
+        assert out.format == "GIF"
+        assert getattr(out, "n_frames", 1) == 4
 
 
-def test_extract_gif_frames_raises_over_lowered_pixel_budget(tmp_path, monkeypatch):
+def test_task_helpers_reject_over_budget_animated_gif_without_fallback(tmp_path, monkeypatch):
     from app.tasks import image_tasks
 
     src = tmp_path / "anim.gif"
     src.write_bytes(_solid_animated_gif_bytes(200, 150, n_frames=4))
-    monkeypatch.setattr(image_tasks, "MAX_GATE_DECODE_PIXELS", 100_000)
+    monkeypatch.setattr(image_tasks, "MAX_ANIMATED_IMAGE_PIXELS", 100_000)
+
     with Image.open(src) as img:
-        with pytest.raises(image_tasks._GifFrameBudgetExceeded):
+        with pytest.raises(InvalidRequest):
             image_tasks._extract_gif_frames(img)
+        with pytest.raises(InvalidRequest):
+            image_tasks._encode_gif_bytes(img, None)
+        with pytest.raises(InvalidRequest):
+            image_tasks._encode_gif_bytes(img, 128)
+        with pytest.raises(InvalidRequest):
+            image_tasks._save_converted_image(
+                img,
+                str(tmp_path / "out.gif"),
+                "gif",
+                quality=None,
+                matte_rgb=(255, 255, 255),
+            )
+        with pytest.raises(InvalidRequest):
+            image_tasks._load_all_frames(img)
+
+
+def test_load_all_frames_stops_when_header_underreports_n_frames(monkeypatch):
+    from app.tasks import image_tasks
+
+    class _UnderreportedAnimatedImage:
+        format = "GIF"
+        is_animated = True
+        n_frames = 1
+        width = 100
+        height = 100
+
+        def __init__(self) -> None:
+            self._pos = 0
+            self.loaded_frames = 0
+
+        def tell(self) -> int:
+            return self._pos
+
+        def seek(self, idx: int) -> None:
+            self._pos = idx
+
+        def load(self) -> None:
+            self.loaded_frames += 1
+
+    monkeypatch.setattr(image_tasks, "MAX_ANIMATED_IMAGE_FRAMES", 3)
+    fake_img = _UnderreportedAnimatedImage()
+    with pytest.raises(InvalidRequest, match="frames"):
+        image_tasks._load_all_frames(fake_img)
+    assert fake_img.loaded_frames == 3
 
 
 def test_compress_image_task_already_optimized_gif(tmp_path):
@@ -405,15 +484,18 @@ def test_target_animated_gif_runs_fast_probes_and_single_optimize_pass(client, m
     "form_data",
     [
         {"quality": "40"},
+        {"quality": "85"},
         {"target_kb": str(TARGET_KB_MIN)},
     ],
 )
-def test_over_budget_animated_gif_runs_single_streamed_encode_pass(client, monkeypatch, form_data):
+def test_over_budget_animated_gif_fails_closed_without_gif_save(client, monkeypatch, form_data):
+    from app import limits
     from app.tasks import image_tasks
 
     original = _animated_gif_bytes(200, 150, n_frames=4)
-    # Force budget exceeded without allocating 68 MP in unit tests.
-    monkeypatch.setattr(image_tasks, "MAX_GATE_DECODE_PIXELS", 100_000)
+    # Force budget exceeded without allocating >64 MP in unit tests.
+    monkeypatch.setattr(limits, "MAX_ANIMATED_IMAGE_PIXELS", 100_000)
+    monkeypatch.setattr(image_tasks, "MAX_ANIMATED_IMAGE_PIXELS", 100_000)
 
     gif_save_calls: list[dict] = []
     real_save = Image.Image.save
@@ -430,16 +512,8 @@ def test_over_budget_animated_gif_runs_single_streamed_encode_pass(client, monke
         files={"file": ("over-budget.gif", original, "image/gif")},
         data=form_data,
     )
-    assert response.status_code == 200, response.text
-    assert response.headers["content-type"] == "image/gif"
-    assert len(response.content) <= len(original)
-    with Image.open(io.BytesIO(response.content)) as out:
-        assert out.format == "GIF"
-        assert getattr(out, "n_frames", 1) == 4
-
-    assert len(gif_save_calls) == 1
-    assert gif_save_calls[0].get("save_all") is True
-    assert gif_save_calls[0].get("optimize") is True
+    assert response.status_code == 400, response.text
+    assert gif_save_calls == []
 
 
 def test_target_lossy_marks_reached_when_final_optimize_drops_under_target(tmp_path, monkeypatch):

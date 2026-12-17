@@ -819,6 +819,7 @@ export default function SignPage() {
   const sliderGestureSeqRef = useRef(0)
   const dragRef = useRef<{
     fieldId: string
+    pointerId: number
     mode: 'move' | 'resize'
     gestureKey: string
     startX: number
@@ -841,7 +842,6 @@ export default function SignPage() {
     lastWidth: number
     lastFontSize: number
     rafId: number | null
-    moved: boolean
   } | null>(null)
   const fieldsRef = useRef<SignField[]>(fields)
   const selectedFieldIdRef = useRef<string | null>(selectedFieldId)
@@ -931,7 +931,14 @@ export default function SignPage() {
   useEffect(() => {
     const node = placeRef.current
     if (!node) return
-    const apply = (width: number) => {
+    const apply = (width: number, height: number) => {
+      // Keep an in-flight drag's cached stage bounds in sync with the layout so
+      // resize mid-gesture cannot commit percentages measured against a stale rect.
+      const active = dragRef.current
+      if (active) {
+        active.stageWidth = width
+        active.stageHeight = height
+      }
       if (width >= 1) {
         // Quantize to 40px steps: re-rendering the full page on every >=1px
         // resize during a window drag thrashes the canvas for sub-pixel gains.
@@ -939,19 +946,22 @@ export default function SignPage() {
         setStageWidth((prev) => (Math.abs(prev - quantized) < 1 ? prev : quantized))
       }
     }
-    apply(node.clientWidth)
+    apply(node.clientWidth, node.clientHeight)
     if (typeof ResizeObserver === 'undefined') {
-      const measure = () => apply(node.clientWidth)
+      const measure = () => {
+        const rect = node.getBoundingClientRect()
+        apply(rect.width || node.clientWidth, rect.height || node.clientHeight)
+      }
       window.addEventListener('resize', measure)
       return () => window.removeEventListener('resize', measure)
     }
     const observer = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect
-      if (rect) apply(rect.width)
+      if (rect) apply(rect.width, rect.height)
     })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [doc])
+  }, [doc, serverPageUrl])
 
   // Render the active page locally onto the canvas whenever the document, page, or width changes.
   useEffect(() => {
@@ -1386,6 +1396,7 @@ export default function SignPage() {
     gestureSeqRef.current += 1
     dragRef.current = {
       fieldId: field.id,
+      pointerId: e.pointerId,
       mode: 'move',
       gestureKey: `move:${field.id}:${gestureSeqRef.current}`,
       startX: e.clientX,
@@ -1408,17 +1419,15 @@ export default function SignPage() {
       lastWidth: field.width,
       lastFontSize: field.fontSize,
       rafId: null,
-      moved: false,
     }
   }
 
   const handleFieldPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const d = dragRef.current
-    if (!d || d.mode !== 'move') return
+    if (!d || d.mode !== 'move' || d.pointerId !== e.pointerId) return
     if (d.stageWidth <= 0 || d.stageHeight <= 0) return
     const dx = e.clientX - d.startX
     const dy = e.clientY - d.startY
-    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) d.moved = true
     d.lastCx = clamp(d.cx + (dx / d.stageWidth) * 100, 0, 100)
     d.lastCy = clamp(d.cy + (dy / d.stageHeight) * 100, 0, 100)
     scheduleDragPreview(d)
@@ -1439,6 +1448,7 @@ export default function SignPage() {
     gestureSeqRef.current += 1
     dragRef.current = {
       fieldId: field.id,
+      pointerId: e.pointerId,
       mode: 'resize',
       gestureKey: `resize:${field.id}:${gestureSeqRef.current}`,
       startX: e.clientX,
@@ -1461,13 +1471,12 @@ export default function SignPage() {
       lastWidth: field.width,
       lastFontSize: field.fontSize,
       rafId: null,
-      moved: false,
     }
   }
 
   const handleResizePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     const d = dragRef.current
-    if (!d || d.mode !== 'resize') return
+    if (!d || d.mode !== 'resize' || d.pointerId !== e.pointerId) return
     if (d.stageWidth <= 0) return
     const deltaPct = ((e.clientX - d.startX) / d.stageWidth) * 100
     if (d.fieldType === 'date' || d.fieldType === 'text') {
@@ -1480,9 +1489,9 @@ export default function SignPage() {
     scheduleDragPreview(d)
   }
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLElement>) => {
     const d = dragRef.current
-    if (!d) return
+    if (!d || d.pointerId !== e.pointerId) return
     restoreDragPreview(d)
     dragRef.current = null
     if (d.mode === 'move') {
@@ -1500,7 +1509,9 @@ export default function SignPage() {
     }
   }
 
-  const handlePointerCancel = () => {
+  const handlePointerCancel = (e: React.PointerEvent<HTMLElement>) => {
+    const d = dragRef.current
+    if (!d || d.pointerId !== e.pointerId) return
     cancelActiveDrag()
   }
 
@@ -2531,6 +2542,7 @@ export default function SignPage() {
                           onPointerMove={handleFieldPointerMove}
                           onPointerUp={handlePointerUp}
                           onPointerCancel={handlePointerCancel}
+                          onLostPointerCapture={handlePointerCancel}
                           onKeyDown={handleFieldKeyDown}
                           className={`absolute cursor-move touch-none rounded-[2px] focus:outline-none focus-visible:ring-4 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background ${
                             isSelected
@@ -2615,6 +2627,7 @@ export default function SignPage() {
                               onPointerMove={handleResizePointerMove}
                               onPointerUp={handlePointerUp}
                               onPointerCancel={handlePointerCancel}
+                              onLostPointerCapture={handlePointerCancel}
                               onKeyDown={(e) => handleResizeKeyDown(e, field)}
                               aria-label={`Resize ${fieldLabel.toLowerCase()}`}
                               className="absolute -bottom-3 -right-3 h-6 w-6 min-h-6 min-w-6 cursor-nwse-resize touch-none rounded-full border-2 border-white bg-accent shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1"

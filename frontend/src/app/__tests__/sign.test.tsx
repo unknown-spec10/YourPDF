@@ -964,6 +964,76 @@ describe('Sign PDF multi-field workspace', () => {
     }
   })
 
+  it('ignores foreign pointer events and refreshes cached stage bounds on window resize mid-drag', async () => {
+    seedSavedSignature()
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    try {
+      render(<SignPage />)
+      dropPdf()
+
+      const stage = await screen.findByTestId('sign-preview-stage')
+      const rectSpy = vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        width: 500,
+        height: 700,
+        right: 500,
+        bottom: 700,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      })
+
+      fireEvent.click(stage, { clientX: 250, clientY: 350 })
+      const fieldEl = screen.getByTestId('placed-field-signature')
+      fieldEl.setPointerCapture = vi.fn()
+
+      // Start drag with pointer 1
+      fireEvent.pointerDown(fieldEl, { pointerId: 1, clientX: 250, clientY: 350 })
+
+      // Foreign pointer move/up/cancel must not affect the active drag
+      fireEvent.pointerMove(fieldEl, { pointerId: 9, clientX: 350, clientY: 420 })
+      expect(screen.getByLabelText('X (%)')).toHaveValue(50)
+      fireEvent.pointerCancel(fieldEl, { pointerId: 9 })
+      fireEvent.pointerUp(fieldEl, { pointerId: 9 })
+      expect(screen.getByLabelText('X (%)')).toHaveValue(50)
+      // Still mid-drag for pointer 1: layout resize now doubles the stage width
+      rectSpy.mockReturnValue({
+        left: 0,
+        top: 0,
+        width: 1000,
+        height: 700,
+        right: 1000,
+        bottom: 700,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      })
+      fireEvent(window, new Event('resize'))
+
+      // +100px on the new 1000px stage = +10%, not +20%
+      fireEvent.pointerMove(fieldEl, { pointerId: 1, clientX: 350, clientY: 420 })
+      while (rafQueue.length > 0) rafQueue.shift()!(16)
+      expect(fieldEl.style.transform).toBe('translate3d(100px, 70px, 0) translate(-50%, -50%) rotate(0deg)')
+
+      // Foreign pointerup still ignored; pointer 1 commits against refreshed bounds
+      fireEvent.pointerUp(fieldEl, { pointerId: 9 })
+      expect(screen.getByLabelText('X (%)')).toHaveValue(50)
+      fireEvent.pointerUp(fieldEl, { pointerId: 1 })
+      expect(screen.getByLabelText('X (%)')).toHaveValue(60)
+      expect(screen.getByLabelText('Y (%)')).toHaveValue(60)
+    } finally {
+      rafSpy.mockRestore()
+      cancelRafSpy.mockRestore()
+    }
+  })
+
   it('performs zero SignPage renders and zero getBoundingClientRect reads during pointermove with MAX_PLACEMENTS (100) fields', async () => {
     seedSavedSignature()
     const onRender = vi.fn()

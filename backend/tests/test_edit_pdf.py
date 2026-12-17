@@ -582,6 +582,61 @@ def test_apply_rejects_out_of_range_page_and_empty_edits_and_encrypted(client):
     assert enc_resp.json()["code"] == "ENCRYPTED_PDF"
 
 
+def test_apply_edits_light_save_preserves_existing_links_comments_and_annotations(tmp_path):
+    from app.tasks.pdf.edit.engine import apply_edits
+
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), "Existing content with link and comment", fontsize=12)
+        page.insert_link(
+            {
+                "kind": pymupdf.LINK_URI,
+                "from": pymupdf.Rect(72, 90, 200, 110),
+                "uri": "https://example.com/reference",
+            }
+        )
+        existing_note = page.add_text_annot(pymupdf.Point(300, 120), "Existing reviewer note")
+        existing_note.update()
+        src = tmp_path / "existing.pdf"
+        doc.save(str(src))
+    finally:
+        doc.close()
+
+    out_path = tmp_path / "edited-existing.pdf"
+    result = apply_edits(
+        str(src),
+        annotations=[
+            {
+                "type": "rect",
+                "page": 0,
+                "color": "#d46537",
+                "x0": 0.1,
+                "y0": 0.1,
+                "x1": 0.2,
+                "y1": 0.2,
+            }
+        ],
+        form_updates=[],
+        flatten_output=False,
+        output_path=str(out_path),
+    )
+    assert result["annotations_applied"] == 1
+
+    out = pymupdf.open(str(out_path))
+    try:
+        page = out[0]
+        links = list(page.get_links() or [])
+        assert any(link.get("uri") == "https://example.com/reference" for link in links)
+        annots = list(page.annots() or [])
+        contents = {a.info.get("content", "") for a in annots}
+        assert "Existing reviewer note" in contents
+        assert len(annots) >= 2
+        assert "Existing content with link and comment" in page.get_text("text")
+    finally:
+        out.close()
+
+
 def test_apply_edits_uses_light_save_flags_and_preserves_updates(tmp_path, monkeypatch):
     from app.tasks.pdf.edit.engine import apply_edits
 

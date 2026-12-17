@@ -76,9 +76,15 @@ def _repair_stage2_ghostscript(src_path: str, output_path: str) -> int:
         "-dBATCH",
         "-dSAFER",
         "-sDEVICE=pdfwrite",
-        f"-sOutputFile={output_path}",
-        src_path,
     ]
+    if settings.max_source_pages > 0:
+        cmd.append(f"-dLastPage={settings.max_source_pages + 1}")
+    cmd.extend(
+        [
+            f"-sOutputFile={output_path}",
+            src_path,
+        ]
+    )
     try:
         completed = run_tool(cmd, timeout=SUBPROCESS_TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
@@ -132,6 +138,8 @@ def repair_pdf_task(
         signatures_invalidated = has_digital_signature(src_path)
         download_name = output_filename("repaired", original_filename, extension=".pdf")
         input_pages = _input_page_count(src_path)
+        if input_pages is not None:
+            validate_source_pages(input_pages)
 
         if mode_norm == "auto":
             try:
@@ -165,7 +173,7 @@ def repair_pdf_task(
                         signatures_invalidated=signatures_invalidated,
                     )
             except DomainError as e:
-                if getattr(e, "code", None) == "ENCRYPTED_PDF":
+                if getattr(e, "code", None) in {"ENCRYPTED_PDF", "SOURCE_BUDGET_EXCEEDED"}:
                     raise
                 logger.info(
                     "Stage 1 pikepdf repair failed for %s; falling back to Ghostscript",
@@ -178,7 +186,12 @@ def repair_pdf_task(
                 )
         else:
             with _run_repair_worker(
-                {"version": 1, "op": "check_encrypted", "input_path": src_path}
+                {
+                    "version": 1,
+                    "op": "check_encrypted",
+                    "input_path": src_path,
+                    "max_pages": settings.max_source_pages,
+                }
             ):
                 pass
 

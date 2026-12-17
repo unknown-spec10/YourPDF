@@ -6,8 +6,12 @@ keeps each visual line's runs together on one output line.
 """
 
 import io
+import logging
 import os
 import uuid
+
+import pytest
+from pypdf import PageObject
 
 from app.tasks.common import ensure_tmp_dir
 from app.tasks.pdf import extract_text_task
@@ -73,3 +77,28 @@ def test_export_txt_returns_same_content():
     assert b"29.99" in data
     assert b"The quick brown fox jumps" in data
     assert b"Failure modes include:" in data
+
+
+@pytest.mark.parametrize("exc_type", [RuntimeError, TypeError])
+def test_layout_error_logs_warning_and_falls_back_to_plain_text(monkeypatch, caplog, exc_type):
+    real_extract_text = PageObject.extract_text
+    calls: list[dict] = []
+
+    def _flaky_extract_text(self, *args, **kwargs):
+        calls.append(dict(kwargs))
+        if kwargs.get("extraction_mode") == "layout":
+            raise exc_type("layout mode unavailable")
+        return real_extract_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(PageObject, "extract_text", _flaky_extract_text)
+
+    with caplog.at_level(logging.WARNING, logger="app.tasks.pdf.text"):
+        text, name = _run_task(_make_layout_pdf_bytes(), False)
+
+    assert name is None
+    assert "Widget Pro" in text
+    assert calls == [{"extraction_mode": "layout"}, {}]
+    assert any(
+        "Layout extraction failed for page 1; falling back to plain mode." in record.message
+        for record in caplog.records
+    )

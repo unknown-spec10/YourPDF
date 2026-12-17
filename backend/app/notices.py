@@ -65,8 +65,8 @@ _MESSAGES: dict[str, str] = {
     OCR_APPLIED: "This PDF had no text layer, so it was OCR'd automatically.",
     SIGNATURES_INVALIDATED: "This PDF was digitally signed. Rewriting it invalidated the signature - keep the original if you need the signed version.",
     CLEANUP_SKIPPED: "Scan cleanup was skipped because the document was too large or took too long. OCR ran on the original pages.",
-    REPAIR_DEEP_REBUILD: "This PDF required a deep Ghostscript rebuild to recover readable pages. Streams were re-encoded; forms, annotations, JavaScript, and layers may not survive a deep rebuild.",
-    REPAIR_DEEP_REBUILD_SIGNATURES_INVALIDATED: "This PDF required a deep Ghostscript rebuild to recover readable pages, which re-encoded streams and invalidated its digital signature. Forms, annotations, JavaScript, and layers may not survive a deep rebuild.",
+    REPAIR_DEEP_REBUILD: "This PDF required a deep page rebuild to recover readable pages. Interactive forms, annotations, scripts, and layers may not survive a deep rebuild.",
+    REPAIR_DEEP_REBUILD_SIGNATURES_INVALIDATED: "This PDF required a deep page rebuild to recover readable pages, which invalidated its digital signature. Interactive forms, annotations, scripts, and layers may not survive a deep rebuild.",
     REPAIR_PARTIAL_LOSS: "Some pages could not be recovered and were dropped from the repaired PDF.",
     IMAGES_TRUNCATED: f"Only the first {MAX_EXTRACTED_IMAGES} embedded images were extracted.",
     IMAGES_SIZE_TRUNCATED: (

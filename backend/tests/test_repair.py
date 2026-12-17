@@ -26,9 +26,9 @@ def _make_pdf_bytes(pages: int = 1) -> bytes:
     return buf.getvalue()
 
 
-def _corrupt_xref_pdf_bytes() -> bytes:
+def _corrupt_xref_pdf_bytes(pages: int = 2) -> bytes:
     """Create a PDF with a broken xref table and startxref offset (recoverable by pikepdf)."""
-    raw = _make_pdf_bytes(pages=2)
+    raw = _make_pdf_bytes(pages=pages)
     xref_idx = raw.rfind(b"xref")
     assert xref_idx != -1
     # Truncate right after the objects, removing xref table and trailer completely.
@@ -178,17 +178,75 @@ def test_repair_rejects_invalid_mode_with_400(client):
     assert response.status_code == 400
 
 
-def test_repair_enforces_max_source_pages(client):
+@pytest.mark.parametrize("mode", ["auto", "deep"])
+def test_repair_enforces_max_source_pages(client, mode):
     pdf_bytes = _make_pdf_bytes(pages=3)
-    with patch("app.limits.settings.max_source_pages", 2):
+    with (
+        patch("app.limits.settings.max_source_pages", 2),
+        patch("app.tasks.pdf.repair.task._repair_stage2_ghostscript") as mock_gs,
+    ):
         response = client.post(
             "/api/v1/repair",
             files={"file": ("too-many.pdf", pdf_bytes, "application/pdf")},
-            data={"mode": "auto"},
+            data={"mode": mode},
         )
 
-    assert response.status_code in (400, 413, 422)
-    assert "page" in response.json()["detail"].lower()
+    assert response.status_code == 400
+    body = response.json()
+    assert body["code"] == "SOURCE_BUDGET_EXCEEDED"
+    assert "page" in body["detail"].lower()
+    mock_gs.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["auto", "deep"])
+def test_repair_enforces_max_source_pages_on_damaged_xref_without_ghostscript(client, mode):
+    damaged_oversized = _corrupt_xref_pdf_bytes(pages=3)
+    with (
+        patch("app.limits.settings.max_source_pages", 2),
+        patch("app.tasks.pdf.repair.task._input_page_count", return_value=None),
+        patch("app.tasks.pdf.repair.task._repair_stage2_ghostscript") as mock_gs,
+    ):
+        response = client.post(
+            "/api/v1/repair",
+            files={"file": ("damaged-too-many.pdf", damaged_oversized, "application/pdf")},
+            data={"mode": mode},
+        )
+
+    assert response.status_code == 400
+    body = response.json()
+    assert body["code"] == "SOURCE_BUDGET_EXCEEDED"
+    assert "page" in body["detail"].lower()
+    mock_gs.assert_not_called()
+
+
+def test_repair_stage2_ghostscript_bounds_last_page_when_limit_enabled(tmp_path):
+    from app.tasks.pdf.repair.task import _repair_stage2_ghostscript
+
+    src = tmp_path / "in.pdf"
+    out = tmp_path / "out.pdf"
+    src.write_bytes(_make_pdf_bytes(pages=1))
+    captured_cmds: list[list[str]] = []
+
+    def fake_run_tool(cmd, *, timeout, check):
+        captured_cmds.append(list(cmd))
+        out.write_bytes(_make_pdf_bytes(pages=1))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    with (
+        patch("app.limits.settings.max_source_pages", 5),
+        patch("app.tasks.pdf.repair.task._resolve_ghostscript_binary", return_value="gs"),
+        patch("app.tasks.pdf.repair.task.run_tool", side_effect=fake_run_tool),
+    ):
+        assert _repair_stage2_ghostscript(str(src), str(out)) == 1
+    assert "-dLastPage=6" in captured_cmds[-1]
+
+    with (
+        patch("app.limits.settings.max_source_pages", 0),
+        patch("app.tasks.pdf.repair.task._resolve_ghostscript_binary", return_value="gs"),
+        patch("app.tasks.pdf.repair.task.run_tool", side_effect=fake_run_tool),
+    ):
+        assert _repair_stage2_ghostscript(str(src), str(out)) == 1
+    assert not any(arg.startswith("-dLastPage=") for arg in captured_cmds[-1])
 
 
 def test_repair_cleans_up_temp_files_on_timeout(client):

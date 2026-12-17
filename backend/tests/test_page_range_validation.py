@@ -652,3 +652,42 @@ def test_page_range_syntax_matches_parser_acceptance(spec: str, allow_open_start
     assert syntax_ok() == parser_ok(), (
         f"grammar drift for {spec!r} allow_open_start={allow_open_start}"
     )
+
+
+def test_open_ended_range_and_zero_total_pages_error_details():
+    with pytest.raises(InvalidRequest) as exc_info:
+        parse_page_selection("5-", 3)
+    assert exc_info.value.http_status == 400
+    assert (
+        exc_info.value.detail
+        == "Invalid pages specification '5-': start page 5 exceeds end page 3 in range '5-'."
+    )
+
+    with pytest.raises(InvalidRequest) as exc_info:
+        parse_page_selection("1-", 0)
+    assert exc_info.value.http_status == 400
+    assert exc_info.value.detail == "Invalid pages specification '1-': page numbers must be >= 1."
+
+    with pytest.raises(InvalidRequest) as exc_info:
+        parse_page_selection("1", 0)
+    assert exc_info.value.http_status == 400
+    assert exc_info.value.detail == "Page 1 out of range: file has 0 pages."
+
+
+def test_validate_page_range_syntax_header_checks():
+    with pytest.raises(InvalidRequest) as exc_info:
+        validate_page_range_syntax(None)  # type: ignore[arg-type]
+    assert exc_info.value.http_status == 400
+    assert (
+        exc_info.value.detail
+        == "Invalid pages specification: must be a string like '1-3, 5' or 'all'."
+    )
+
+    oversized = "1," * (MAX_PAGES_SPEC_CHARS // 2 + 1)
+    with pytest.raises(InvalidRequest) as exc_info:
+        validate_page_range_syntax(oversized)
+    assert exc_info.value.http_status == 400
+    assert (
+        exc_info.value.detail
+        == f"Invalid pages specification: input is too long (the limit is {MAX_PAGES_SPEC_CHARS} characters)."
+    )

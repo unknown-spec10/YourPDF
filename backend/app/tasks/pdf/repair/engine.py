@@ -11,8 +11,8 @@ from app.errors import DomainError, InvalidRequest
 from app.tasks.pdf.repair.verify import ENCRYPTED_REPAIR_DETAIL, verify_repaired_pdf
 
 
-def check_not_encrypted(src_path: str) -> None:
-    """Refuse password-protected PDFs before attempting deep rebuild."""
+def check_not_encrypted(src_path: str, max_pages: int | None = None) -> None:
+    """Refuse password-protected or oversized PDFs before attempting deep rebuild."""
     import pikepdf
 
     try:
@@ -23,6 +23,7 @@ def check_not_encrypted(src_path: str) -> None:
                     status_code=422,
                     code="ENCRYPTED_PDF",
                 )
+            validate_source_pages(len(pdf.pages), limit=max_pages)
     except pikepdf.PasswordError:
         raise InvalidRequest(
             ENCRYPTED_REPAIR_DETAIL,
@@ -48,6 +49,7 @@ def repair_stage1(src_path: str, output_path: str, max_pages: int | None = None)
                     status_code=422,
                     code="ENCRYPTED_PDF",
                 )
+            validate_source_pages(len(pdf.pages), limit=max_pages)
             pdf.save(output_path)
     except pikepdf.PasswordError:
         raise InvalidRequest(

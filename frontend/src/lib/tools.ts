@@ -532,7 +532,8 @@ export const PDF_TOOLS: Tool[] = [
   },
   {
     name: 'Edit PDF',
-    description: 'Annotate pages with highlights, shapes, sticky notes, ink, and fill interactive PDF forms.',
+    description:
+      'Annotate pages with highlights, shapes, whiteout, images, sticky notes, and ink, and fill interactive PDF forms.',
     href: '/edit',
     suite: 'pdf',
     tone: 'organize',
@@ -544,6 +545,10 @@ export const PDF_TOOLS: Tool[] = [
       'comment',
       'shape',
       'arrow',
+      'whiteout',
+      'image',
+      'picture',
+      'photo',
       'draw',
       'freehand',
       'ink',

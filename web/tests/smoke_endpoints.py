@@ -612,6 +612,44 @@ def build_cases(pdf: bytes) -> list[Case]:
             },
             expect_type=PDF,
         ),
+        Case(
+            "pdf/edit-apply-image",
+            "/api/v1/edit/apply",
+            pdf_file + [("assets", "sample.png", load("sample.png"), PNG)],
+            {
+                "annotations": json.dumps(
+                    [
+                        {
+                            "type": "image",
+                            "page": 0,
+                            "x0": 0.6,
+                            "y0": 0.05,
+                            "x1": 0.9,
+                            "y1": 0.25,
+                            "color": "#ffffff",
+                            "opacity": 1,
+                            "stroke_width": 1,
+                            "asset_index": 0,
+                        },
+                        {
+                            "type": "rect",
+                            "page": 0,
+                            "x0": 0.1,
+                            "y0": 0.1,
+                            "x1": 0.3,
+                            "y1": 0.15,
+                            "color": "#ffffff",
+                            "fill_color": "#ffffff",
+                            "opacity": 1,
+                            "stroke_width": 1,
+                        },
+                    ]
+                ),
+                "form_updates": "[]",
+                "flatten_output": "true",
+            },
+            expect_type=PDF,
+        ),
         # --- image ---
         Case(
             "image/compress",

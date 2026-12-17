@@ -26,6 +26,7 @@ def _handler(request: dict, output_dir: Path) -> dict:
             str(request["input_path"]),
             annotations=list(request.get("annotations") or []),
             form_updates=list(request.get("form_updates") or []),
+            asset_paths=[str(p) for p in (request.get("asset_paths") or [])],
             flatten_output=bool(request.get("flatten_output", False)),
             max_pages=int(request.get("max_pages", 300) or 0),
             output_path=str(out_path),

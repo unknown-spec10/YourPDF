@@ -899,6 +899,7 @@ export default function WebToPdfWorkspace({ mode }: WebToPdfWorkspaceProps) {
         enablePdfPreview
         previewFileName={job.fileName ?? 'document.pdf'}
         errorTitle="Export failed"
+        mobileLayout="canvas-first"
         mobileSettingsLabel="Layout"
         settings={settings}
         preview={{

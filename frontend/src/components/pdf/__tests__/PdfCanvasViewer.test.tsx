@@ -1260,3 +1260,365 @@ describe('PdfCanvasViewer container-fit scaling and per-page render states', () 
   })
 })
 
+describe('PdfPageCanvas ref-driven draft gesture overlay', () => {
+  const originalRaf = globalThis.requestAnimationFrame
+  const originalCaf = globalThis.cancelAnimationFrame
+
+  function mockPageRect(container: HTMLElement, width = 500, height = 800) {
+    const root = container.querySelector('[data-page-index="0"]') as HTMLElement
+    vi.spyOn(root, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: width,
+      bottom: height,
+      width,
+      height,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+    const drawLayer = screen.getByTestId('pdf-draw-layer-0')
+    drawLayer.setPointerCapture = vi.fn()
+    return { root, drawLayer }
+  }
+
+  function installControllableRaf() {
+    let nextId = 1
+    const callbacks = new Map<number, FrameRequestCallback>()
+    const rafSpy = vi.fn((cb: FrameRequestCallback) => {
+      const id = nextId++
+      callbacks.set(id, cb)
+      return id
+    })
+    const cafSpy = vi.fn((id: number) => {
+      callbacks.delete(id)
+    })
+    globalThis.requestAnimationFrame = rafSpy
+    globalThis.cancelAnimationFrame = cafSpy
+    const flushNextFrame = () => {
+      const entries = Array.from(callbacks.entries())
+      callbacks.clear()
+      for (const [, cb] of entries) {
+        cb(performance.now())
+      }
+    }
+    return { rafSpy, cafSpy, callbacks, flushNextFrame }
+  }
+
+  afterEach(() => {
+    globalThis.requestAnimationFrame = originalRaf
+    globalThis.cancelAnimationFrame = originalCaf
+    vi.restoreAllMocks()
+  })
+
+  it.each(['draw', 'line', 'ink'] as const)(
+    'triggers zero renderPageOverlay calls across 200 pointermove events in %s mode and coalesces DOM preview updates via rAF',
+    (mode) => {
+      const { rafSpy, flushNextFrame } = installControllableRaf()
+      const renderPageOverlay = vi.fn(() => <div data-testid="committed-overlay" />)
+      const onDrawBox = vi.fn()
+      const onDrawLine = vi.fn()
+      const onDrawInk = vi.fn()
+
+      const { container } = render(
+        <PdfPageCanvas
+          doc={createMockDoc()}
+          pageIndex={0}
+          scale={1}
+          mode={mode}
+          renderPageOverlay={renderPageOverlay}
+          onDrawBox={onDrawBox}
+          onDrawLine={onDrawLine}
+          onDrawInk={onDrawInk}
+        />,
+      )
+
+      const { drawLayer } = mockPageRect(container)
+      renderPageOverlay.mockClear()
+
+      fireEvent.pointerDown(drawLayer, { clientX: 50, clientY: 80, pointerId: 1 })
+      for (let i = 1; i <= 200; i += 1) {
+        fireEvent.pointerMove(drawLayer, {
+          clientX: 50 + i * 2,
+          clientY: 80 + i * 3,
+          pointerId: 1,
+        })
+      }
+
+      // Zero React re-renders of renderPageOverlay during 200 pointermove events
+      expect(renderPageOverlay).toHaveBeenCalledTimes(0)
+      // All 201 updates (down + 200 moves) coalesced into a single queued rAF
+      expect(rafSpy).toHaveBeenCalledTimes(1)
+
+      // Flush the queued frame and verify imperative DOM preview geometry
+      flushNextFrame()
+      const draftBox = screen.getByTestId('pdf-draft-box-0')
+      const draftSvg = screen.getByTestId('pdf-draft-svg-0')
+
+      if (mode === 'draw') {
+        expect(draftBox.style.display).toBe('block')
+        expect(draftBox.style.left).toBe('10%')
+        expect(draftBox.style.top).toBe('10%')
+        expect(draftBox.style.width).toBe('80%')
+        expect(draftBox.style.height).toBe('75%')
+        expect(draftSvg.style.display).toBe('none')
+      } else if (mode === 'line') {
+        expect(draftBox.style.display).toBe('none')
+        expect(draftSvg.style.display).toBe('block')
+        const lineEl = draftSvg.querySelector('line') as SVGLineElement
+        expect(lineEl.getAttribute('x1')).toBe('10')
+        expect(lineEl.getAttribute('y1')).toBe('10')
+        expect(lineEl.getAttribute('x2')).toBe('90')
+        expect(lineEl.getAttribute('y2')).toBe('85')
+      } else {
+        expect(draftBox.style.display).toBe('none')
+        expect(draftSvg.style.display).toBe('block')
+        const polylineEl = draftSvg.querySelector('polyline') as SVGPolylineElement
+        const pointsAttr = polylineEl.getAttribute('points') ?? ''
+        expect(pointsAttr.startsWith('10,10 ')).toBe(true)
+        expect(pointsAttr.endsWith(' 90,85')).toBe(true)
+        expect(pointsAttr.split(' ')).toHaveLength(201)
+      }
+
+      // Pointer release hides previews synchronously and commits once without re-rendering overlay
+      fireEvent.pointerUp(drawLayer, { clientX: 450, clientY: 680, pointerId: 1 })
+      expect(renderPageOverlay).toHaveBeenCalledTimes(0)
+      expect(draftBox.style.display).toBe('none')
+      expect(draftSvg.style.display).toBe('none')
+
+      if (mode === 'draw') {
+        expect(onDrawBox).toHaveBeenCalledTimes(1)
+        expect(onDrawBox).toHaveBeenCalledWith(0, { x0: 0.1, y0: 0.1, x1: 0.9, y1: 0.85 })
+      } else if (mode === 'line') {
+        expect(onDrawLine).toHaveBeenCalledTimes(1)
+        expect(onDrawLine).toHaveBeenCalledWith(0, { x0: 0.1, y0: 0.1, x1: 0.9, y1: 0.85 })
+      } else {
+        expect(onDrawInk).toHaveBeenCalledTimes(1)
+        const committed = onDrawInk.mock.calls[0][1] as [number, number][]
+        expect(committed).toHaveLength(201)
+        expect(committed[0]).toEqual([0.1, 0.1])
+        expect(committed[committed.length - 1]).toEqual([0.9, 0.85])
+      }
+    },
+  )
+
+  it('accumulates a 500-point ink stroke in place with linear-time updates and appends a distinct release point', () => {
+    const { flushNextFrame } = installControllableRaf()
+    const renderPageOverlay = vi.fn(() => <div />)
+    const onDrawInk = vi.fn()
+
+    const { container } = render(
+      <PdfPageCanvas
+        doc={createMockDoc()}
+        pageIndex={0}
+        scale={1}
+        mode="ink"
+        renderPageOverlay={renderPageOverlay}
+        onDrawInk={onDrawInk}
+      />,
+    )
+
+    const { drawLayer } = mockPageRect(container, 1000, 1000)
+    renderPageOverlay.mockClear()
+
+    // 500 moves stepping by 4px along a zig-zag path (distance 0.004 >= 0.003 threshold)
+    const start = performance.now()
+    fireEvent.pointerDown(drawLayer, { clientX: 10, clientY: 10, pointerId: 1 })
+    for (let i = 1; i <= 500; i += 1) {
+      const col = i % 200
+      const row = Math.floor(i / 200)
+      fireEvent.pointerMove(drawLayer, {
+        clientX: 10 + col * 4,
+        clientY: 10 + row * 20 + (i % 2 === 0 ? 4 : 0),
+        pointerId: 1,
+      })
+    }
+    flushNextFrame()
+    // Release at a distinct final coordinate
+    fireEvent.pointerUp(drawLayer, { clientX: 990, clientY: 990, pointerId: 1 })
+    const elapsedMs = performance.now() - start
+
+    expect(renderPageOverlay).toHaveBeenCalledTimes(0)
+    expect(elapsedMs).toBeLessThan(2000)
+    expect(onDrawInk).toHaveBeenCalledTimes(1)
+    const stroke = onDrawInk.mock.calls[0][1] as [number, number][]
+    expect(stroke).toHaveLength(502)
+    expect(stroke[0]).toEqual([0.01, 0.01])
+    expect(stroke[stroke.length - 1]).toEqual([0.99, 0.99])
+
+    // Single tap in ink mode (< 2 distinct points) does not commit
+    onDrawInk.mockClear()
+    fireEvent.pointerDown(drawLayer, { clientX: 100, clientY: 100, pointerId: 2 })
+    fireEvent.pointerUp(drawLayer, { clientX: 100, clientY: 100, pointerId: 2 })
+    expect(onDrawInk).not.toHaveBeenCalled()
+  })
+
+  it('cancels pending rAF, hides preview elements, and discards uncommitted points on pointercancel, mode change, and unmount', () => {
+    const { rafSpy, cafSpy, callbacks, flushNextFrame } = installControllableRaf()
+    const onDrawBox = vi.fn()
+    const onDrawInk = vi.fn()
+    const doc = createMockDoc()
+
+    const { container, rerender, unmount } = render(
+      <PdfPageCanvas
+        doc={doc}
+        pageIndex={0}
+        scale={1}
+        mode="draw"
+        onDrawBox={onDrawBox}
+        onDrawInk={onDrawInk}
+      />,
+    )
+
+    const { drawLayer } = mockPageRect(container)
+    const draftBox = screen.getByTestId('pdf-draft-box-0')
+    const draftSvg = screen.getByTestId('pdf-draft-svg-0')
+
+    // 1. pointercancel cancels queued rAF and hides active preview
+    fireEvent.pointerDown(drawLayer, { clientX: 50, clientY: 80, pointerId: 1 })
+    fireEvent.pointerMove(drawLayer, { clientX: 200, clientY: 240, pointerId: 1 })
+    flushNextFrame()
+    expect(draftBox.style.display).toBe('block')
+
+    fireEvent.pointerMove(drawLayer, { clientX: 250, clientY: 320, pointerId: 1 })
+    expect(callbacks.size).toBe(1)
+    fireEvent.pointerCancel(drawLayer, { pointerId: 1 })
+    expect(cafSpy).toHaveBeenCalledTimes(1)
+    expect(callbacks.size).toBe(0)
+    expect(draftBox.style.display).toBe('none')
+
+    // Subsequent pointerUp after cancel must not commit
+    fireEvent.pointerUp(drawLayer, { clientX: 250, clientY: 320, pointerId: 1 })
+    expect(onDrawBox).not.toHaveBeenCalled()
+
+    // 2. Switching mode mid-stroke cancels queued rAF, hides preview, and discards ink points
+    rerender(
+      <PdfPageCanvas
+        doc={doc}
+        pageIndex={0}
+        scale={1}
+        mode="ink"
+        onDrawBox={onDrawBox}
+        onDrawInk={onDrawInk}
+      />,
+    )
+    fireEvent.pointerDown(drawLayer, { clientX: 50, clientY: 80, pointerId: 2 })
+    fireEvent.pointerMove(drawLayer, { clientX: 150, clientY: 200, pointerId: 2 })
+    flushNextFrame()
+    expect(draftSvg.style.display).toBe('block')
+    fireEvent.pointerMove(drawLayer, { clientX: 250, clientY: 300, pointerId: 2 })
+    expect(callbacks.size).toBe(1)
+
+    rerender(
+      <PdfPageCanvas
+        doc={doc}
+        pageIndex={0}
+        scale={1}
+        mode="idle"
+        onDrawBox={onDrawBox}
+        onDrawInk={onDrawInk}
+      />,
+    )
+    expect(callbacks.size).toBe(0)
+    expect(draftSvg.style.display).toBe('none')
+    fireEvent.pointerUp(drawLayer, { clientX: 250, clientY: 300, pointerId: 2 })
+    expect(onDrawInk).not.toHaveBeenCalled()
+
+    // 3. Unmounting mid-stroke cancels any queued rAF
+    rerender(
+      <PdfPageCanvas
+        doc={doc}
+        pageIndex={0}
+        scale={1}
+        mode="draw"
+        onDrawBox={onDrawBox}
+        onDrawInk={onDrawInk}
+      />,
+    )
+    const rafBefore = rafSpy.mock.calls.length
+    fireEvent.pointerDown(drawLayer, { clientX: 50, clientY: 80, pointerId: 3 })
+    expect(rafSpy.mock.calls.length).toBe(rafBefore + 1)
+    expect(callbacks.size).toBe(1)
+
+    unmount()
+    expect(callbacks.size).toBe(0)
+  })
+
+  it('preserves exact normalized coordinates for line taps, point clicks, and missing rAF fallback', () => {
+    const onDrawLine = vi.fn()
+    const onPointClick = vi.fn()
+    const onDrawBox = vi.fn()
+    const doc = createMockDoc()
+
+    // Simulate non-browser test environment without requestAnimationFrame
+    globalThis.requestAnimationFrame = undefined as unknown as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = undefined as unknown as typeof cancelAnimationFrame
+
+    const { container, rerender } = render(
+      <PdfPageCanvas
+        doc={doc}
+        pageIndex={0}
+        scale={1}
+        mode="line"
+        onDrawLine={onDrawLine}
+        onPointClick={onPointClick}
+        onDrawBox={onDrawBox}
+      />,
+    )
+
+    const { drawLayer } = mockPageRect(container)
+
+    // Single-click tap in line mode uses 0.14 horizontal fallback
+    fireEvent.pointerDown(drawLayer, { clientX: 100, clientY: 200, pointerId: 1 })
+    fireEvent.pointerUp(drawLayer, { clientX: 100, clientY: 200, pointerId: 1 })
+    expect(onDrawLine).toHaveBeenCalledTimes(1)
+    expect(onDrawLine).toHaveBeenCalledWith(0, {
+      x0: 0.2,
+      y0: 0.25,
+      x1: 0.34,
+      y1: 0.25,
+    })
+
+    // Point mode emits exact normalized point without pointer capture
+    rerender(
+      <PdfPageCanvas
+        doc={doc}
+        pageIndex={0}
+        scale={1}
+        mode="point"
+        onDrawLine={onDrawLine}
+        onPointClick={onPointClick}
+        onDrawBox={onDrawBox}
+      />,
+    )
+    ;(drawLayer.setPointerCapture as ReturnType<typeof vi.fn>).mockClear()
+    fireEvent.pointerDown(drawLayer, { clientX: 150, clientY: 320, pointerId: 2 })
+    expect(onPointClick).toHaveBeenCalledTimes(1)
+    expect(onPointClick).toHaveBeenCalledWith(0, { x: 0.3, y: 0.4 })
+    expect(drawLayer.setPointerCapture).not.toHaveBeenCalled()
+
+    // Synchronous preview fallback in draw mode when requestAnimationFrame is unavailable
+    rerender(
+      <PdfPageCanvas
+        doc={doc}
+        pageIndex={0}
+        scale={1}
+        mode="draw"
+        onDrawLine={onDrawLine}
+        onPointClick={onPointClick}
+        onDrawBox={onDrawBox}
+      />,
+    )
+    fireEvent.pointerDown(drawLayer, { clientX: 50, clientY: 80, pointerId: 3 })
+    fireEvent.pointerMove(drawLayer, { clientX: 250, clientY: 400, pointerId: 3 })
+    const draftBox = screen.getByTestId('pdf-draft-box-0')
+    expect(draftBox.style.display).toBe('block')
+    expect(draftBox.style.width).toBe('40%')
+    expect(draftBox.style.height).toBe('40%')
+    fireEvent.pointerUp(drawLayer, { clientX: 250, clientY: 400, pointerId: 3 })
+    expect(draftBox.style.display).toBe('none')
+    expect(onDrawBox).toHaveBeenCalledWith(0, { x0: 0.1, y0: 0.1, x1: 0.5, y1: 0.5 })
+  })
+})
+
+

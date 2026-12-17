@@ -5,6 +5,7 @@ import AppLink from '@/components/AppLink'
 import { useRouter } from 'next/navigation'
 import { ArrowRight, ChevronDown, LayoutGrid, Search, X } from 'lucide-react'
 import { useToolSearchNavigation } from '@/hooks/useToolSearchNavigation'
+import { navigateWithGuard } from '@/lib/navigationGuard'
 import {
   IMAGE_TOOLS,
   OFFICE_TOOLS,
@@ -112,8 +113,8 @@ export function DesktopToolsMenu({ normalizedPathname, onSelect }: DesktopToolsM
 
   const handleSelectTool = useCallback(
     (tool: Tool) => {
-      router.push(tool.href)
       onSelect()
+      navigateWithGuard(tool.href, (href) => router.push(href))
     },
     [onSelect, router],
   )
@@ -346,8 +347,8 @@ export function MobileToolSuites({
 
   const handleSelectTool = useCallback(
     (tool: Tool) => {
-      router.push(tool.href)
       handleSelectResult()
+      navigateWithGuard(tool.href, (href) => router.push(href))
     },
     [handleSelectResult, router],
   )

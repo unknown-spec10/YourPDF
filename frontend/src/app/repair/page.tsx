@@ -1,16 +1,18 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { useRouter } from 'next/navigation'
-import { ArrowRight, FileText, Info, Wrench } from 'lucide-react'
+import { useState } from 'react'
+import { FileText, Wrench } from 'lucide-react'
+import {
+  ReturnContinueButton,
+  ReturnHandoffError,
+  ReturnOriginBanner,
+} from '@/components/tool/ReturnHandoff'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useReturnToolHandoff } from '@/hooks/useToolHandoffs'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
-import { handoffResultFile } from '@/lib/chainHandoff'
 import { outputFileName } from '@/lib/filenames'
 import { formatBytes } from '@/lib/format'
-import { MAX_FILE_SIZE_MB } from '@/lib/limits'
-import { resolveReturnTool, type Tool } from '@/lib/tools'
 
 type RepairMode = 'auto' | 'deep'
 type RepairArgs = { file: File; mode: RepairMode }
@@ -38,62 +40,31 @@ const repairSubmitter = ({ file, mode }: RepairArgs) =>
   submitJob('/api/v1/repair', buildSingleFileFormData(file, { mode }))
 
 export default function RepairPage() {
-  const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
   const [mode, setMode] = useState<RepairMode>('auto')
-  const [returnTool, setReturnTool] = useState<Tool | null>(null)
-  const [isReturning, setIsReturning] = useState(false)
-  const [returnError, setReturnError] = useState<string | null>(null)
 
   const job = useFileJob<RepairArgs>(repairSubmitter)
 
-  useEffect(() => {
-    const syncReturnTo = () => {
-      const raw = new URLSearchParams(window.location.search).get('returnTo')
-      setReturnTool(resolveReturnTool(raw, '/repair'))
-    }
-    syncReturnTo()
-    window.addEventListener('popstate', syncReturnTo)
-    return () => window.removeEventListener('popstate', syncReturnTo)
-  }, [])
-
   const downloadFileName = outputFileName('repaired', file?.name)
+
+  const { returnTool, isReturning, returnError, clearReturnError, handleReturnToTool } =
+    useReturnToolHandoff({
+      excludeRoute: '/repair',
+      resultBlob: job.resultBlob,
+      fileName: job.fileName,
+      fallbackFileName: downloadFileName,
+      resultLabel: 'repaired PDF',
+    })
 
   const handleSubmit = async () => {
     if (!file) return
-    setReturnError(null)
+    clearReturnError()
     await job.submit({ file, mode })
-  }
-
-  const handleReturnToTool = async () => {
-    if (!returnTool || !job.resultBlob) return
-    setIsReturning(true)
-    setReturnError(null)
-    try {
-      const handed = await handoffResultFile(
-        returnTool.href,
-        job.resultBlob,
-        job.fileName ?? downloadFileName,
-        (href) => router.push(href),
-        downloadFileName,
-      )
-      if (!handed) {
-        setReturnError(
-          `This repaired PDF is too large for automatic handoff (${MAX_FILE_SIZE_MB} MB limit) — download it and open ${returnTool.name} manually.`,
-        )
-      }
-    } catch {
-      setReturnError(
-        `Could not prepare this file for ${returnTool.name} — download it and open it there manually.`,
-      )
-    } finally {
-      setIsReturning(false)
-    }
   }
 
   const handleReset = () => {
     setFile(null)
-    setReturnError(null)
+    clearReturnError()
     job.reset()
   }
 
@@ -129,11 +100,7 @@ export default function RepairPage() {
               {deepRebuildUsed
                 ? `Your PDF was recovered using a deep page rebuild. Continue in ${returnTool.name} or download it below.`
                 : `Your PDF structure has been rebuilt. Continue in ${returnTool.name} or download it below.`}
-              {returnError ? (
-                <span role="alert" className="mt-2 block text-xs font-medium text-danger">
-                  {returnError}
-                </span>
-              ) : null}
+              <ReturnHandoffError error={returnError} />
             </>
           ) : deepRebuildUsed ? (
             'Your PDF was recovered using a deep page rebuild. Preview or download the repaired file below.'
@@ -145,38 +112,20 @@ export default function RepairPage() {
         enablePdfPreview
         doneActions={
           returnTool && job.resultBlob ? (
-            <button
-              type="button"
-              disabled={isReturning}
-              onClick={() => void handleReturnToTool()}
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent px-6 text-sm font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
-            >
-              <span>
-                {isReturning ? `Opening ${returnTool.name}...` : `Continue in ${returnTool.name}`}
-              </span>
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <ReturnContinueButton
+              toolName={returnTool.name}
+              isReturning={isReturning}
+              onContinue={() => void handleReturnToTool()}
+            />
           ) : undefined
         }
         errorTitle="Repair Failed"
         contextBanner={
           returnTool ? (
-            <div className="w-full rounded-xl border border-card-border bg-surface px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-muted shadow-sm">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Info className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-                <span>
-                  Sent from {returnTool.name} after a corrupt PDF error. Once repaired, you can
-                  continue directly in {returnTool.name}.
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={handleReset}
-                className="shrink-0 self-end sm:self-center font-medium text-accent-text hover:underline cursor-pointer"
-              >
-                Change file
-              </button>
-            </div>
+            <ReturnOriginBanner
+              message={`Sent from ${returnTool.name} after a corrupt PDF error. Once repaired, you can continue directly in ${returnTool.name}.`}
+              onChangeFile={handleReset}
+            />
           ) : null
         }
         settings={

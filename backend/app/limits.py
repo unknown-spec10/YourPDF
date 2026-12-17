@@ -56,6 +56,44 @@ MAX_COMPRESS_IMAGE_DIMENSION = 12_000
 # because decoding a 12 000 px image twice peaks at ~830 MB in the request process.
 MAX_GATE_DECODE_PIXELS = MAX_IMAGE_DIMENSION * MAX_IMAGE_DIMENSION
 
+# Animated images (GIF, animated WebP, APNG, multi-page TIFF) multiply decode and re-encode
+# work across every frame. Bound both frame count and cumulative decoded pixels at the upload
+# gate and inside tasks so a small compressed animation cannot expand unboundedly in RAM.
+MAX_ANIMATED_IMAGE_FRAMES = 4096
+MAX_ANIMATED_IMAGE_PIXELS = MAX_GATE_DECODE_PIXELS
+
+
+def validate_animated_image_budget(
+    width: int,
+    height: int,
+    n_frames: int,
+    *,
+    total_pixels: int | None = None,
+    max_frames: int | None = None,
+    max_pixels: int | None = None,
+) -> None:
+    """Reject multi-frame images whose frame count or cumulative pixel budget exceeds caps."""
+    frames = max(1, int(n_frames))
+    if frames <= 1:
+        return
+    frame_limit = MAX_ANIMATED_IMAGE_FRAMES if max_frames is None else max_frames
+    pixel_limit = MAX_ANIMATED_IMAGE_PIXELS if max_pixels is None else max_pixels
+    if frame_limit > 0 and frames > frame_limit:
+        raise InvalidRequest(
+            f"Animated image has {frames:,} frames, exceeding the limit of {frame_limit:,} frames."
+        )
+    computed_pixels = (
+        max(0, int(width)) * max(0, int(height)) * frames
+        if total_pixels is None
+        else max(0, int(total_pixels))
+    )
+    if pixel_limit > 0 and computed_pixels > pixel_limit:
+        raise InvalidRequest(
+            f"Animated image exceeds the {pixel_limit // 1_000_000}-megapixel total decoded "
+            f"pixel limit across frames ({computed_pixels:,} pixels across {frames:,} frames)."
+        )
+
+
 # Scan cleanup used by OCR. A4/Letter at 300 DPI is ~8.7 MP and Legal is ~10.7 MP, so 16 MP
 # leaves room for common page sizes without allowing the 64 MP an 8000x8000 source could create.
 MAX_ENHANCE_PIXELS = 16_000_000

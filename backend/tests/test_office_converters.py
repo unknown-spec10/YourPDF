@@ -943,9 +943,23 @@ def test_clean_cell_truncates_and_prefixes_formula_leads():
     ):
         assert _clean_cell(expr) == f"'{expr}"
 
-    # Plain negative numeric literals remain unescaped.
-    for number in ("-5", "-42.5", "-1,234.56", "-12.5%", "-1000"):
+    # Plain negative numeric literals remain unescaped, including standard Excel forms.
+    for number in (
+        "-5",
+        "-42.5",
+        "-5.",
+        "-.5",
+        "-1,234.56",
+        "-12.5%",
+        "-1000",
+        "-1e3",
+        "-1.2E-4",
+    ):
         assert _clean_cell(number) == number
+
+    # ASCII digits only: non-ASCII digits must not bypass formula escaping.
+    for expr in ("-\u0661\u0662", "-\uff11\uff12"):
+        assert _clean_cell(expr) == f"'{expr}"
 
     # Prefixing happens before truncation so cell length limits still hold.
     long_expr = _clean_cell("-" + "a" * MAX_EXCEL_CELL_CHARS)
@@ -981,6 +995,36 @@ def test_pdf_to_xlsx_escapes_non_numeric_leading_minus_cells(client):
     assert values_by_label["Formula"] == "'-1+2+SUM(1,1)"
     assert values_by_label["Number"] == "-42.5"
     assert values_by_label["PlusFormula"] == "'+1+1"
+
+
+def test_pdf_to_xlsx_text_fallback_escapes_leading_minus_formulas(client):
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    c.setFont("Helvetica", 12)
+    c.drawString(72, 720, "-1+1")
+    c.drawString(72, 700, "-42.5")
+    c.drawString(72, 680, "- item")
+    c.showPage()
+    c.save()
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("notes.pdf", buf.getvalue(), PDF_CT)},
+        data={"sheet_mode": "per_page"},
+    )
+    assert response.status_code == 200, response.text
+
+    wb = openpyxl.load_workbook(io.BytesIO(response.content), data_only=False)
+    values = [
+        cell
+        for ws in wb.worksheets
+        for row in ws.iter_rows(values_only=True)
+        for cell in row
+        if cell is not None
+    ]
+    assert "'-1+1" in values
+    assert "-42.5" in values
+    assert "'- item" in values
 
 
 def test_pdf_to_xlsx_classifies_post_open_pdf_parser_errors_as_corrupt_pdf(tmp_path, monkeypatch):

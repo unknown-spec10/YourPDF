@@ -37,7 +37,9 @@ from app.tasks.pdf.text import _pdf_text_layout, validate_pdf_embedded_images
 logger = logging.getLogger(__name__)
 
 _XML_ILLEGAL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_NEGATIVE_NUMBER_RE = re.compile(r"^-\d+(?:,\d{3})*(?:\.\d+)?%?$")
+_NEGATIVE_NUMBER_RE = re.compile(
+    r"^-(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?%?$"
+)
 _VALID_SHEET_MODES = frozenset({"per_page", "single_sheet"})
 _VALID_OCR_MODES = frozenset({"auto", "always", "off"})
 _TEXT_TABLE_SETTINGS = {

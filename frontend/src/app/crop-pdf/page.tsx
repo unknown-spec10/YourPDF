@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import dynamic from 'next/dynamic'
 import { ChevronLeft, ChevronRight, Crop as CropIcon, Minus, Plus } from 'lucide-react'
+import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import type { NormalizedRect } from '@/components/pdf/PdfCanvasViewer'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
@@ -148,7 +149,7 @@ export default function CropPdfPage() {
   const [activePreset, setActivePreset] = useState<number | null>(null)
   const [emptyFields, setEmptyFields] = useState<Partial<Record<MarginSide, boolean>>>({})
 
-  const { doc, pageCount, error: docError, loading } = usePdfDocument(file)
+  const { doc, pageCount, error: docError, isEncrypted, loading } = usePdfDocument(file)
   const job = useFileJob<CropPdfArgs>(cropPdfSubmitter)
 
   const dragRef = useRef<{
@@ -785,10 +786,20 @@ export default function CropPdfPage() {
                 Loading PDF…
               </div>
             )}
-            {docError && (
-              <div className="rounded-lg border border-danger/40 bg-danger-subtle px-3 py-3 text-xs text-danger">
-                {docError}
-              </div>
+            {docError && isEncrypted && file ? (
+              <InlinePdfUnlockCard
+                file={file}
+                route="/crop-pdf"
+                actionVerb="cropping"
+                onUnlocked={handleFileAccepted}
+                onChooseAnotherFile={handleReset}
+              />
+            ) : (
+              docError && (
+                <div className="rounded-lg border border-danger/40 bg-danger-subtle px-3 py-3 text-xs text-danger">
+                  {docError}
+                </div>
+              )
             )}
             {doc && pageCount > 0 && (
               <PdfPageCanvas

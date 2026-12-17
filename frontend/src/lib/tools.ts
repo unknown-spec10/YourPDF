@@ -6,6 +6,7 @@ import {
   FileCode2,
   FileImage,
   FileOutput,
+  FilePenLine,
   FilePlus2,
   FileSpreadsheet,
   FileText,
@@ -142,6 +143,7 @@ const WORKFLOWS_CHAIN_TOOL: Tool = {
   accepts: ['pdf'],
   chainPriority: 17,
   acceptsPdf: true,
+  supportsMultiFile: true,
 }
 
 export const PDF_TOOLS: Tool[] = [
@@ -498,6 +500,34 @@ export const PDF_TOOLS: Tool[] = [
     icon: PenLine,
     accepts: ['pdf'],
     chainPriority: 5,
+    acceptsPdf: true,
+  },
+  {
+    name: 'Edit PDF',
+    description: 'Annotate pages with highlights, shapes, sticky notes, ink, and fill interactive PDF forms.',
+    href: '/edit',
+    suite: 'pdf',
+    tone: 'organize',
+    keywords: [
+      'edit',
+      'annotate',
+      'highlight',
+      'sticky note',
+      'comment',
+      'shape',
+      'arrow',
+      'draw',
+      'freehand',
+      'ink',
+      'text box',
+      'form',
+      'acroform',
+      'fill',
+      'markup',
+    ],
+    icon: FilePenLine,
+    accepts: ['pdf'],
+    chainPriority: 11,
     acceptsPdf: true,
   },
 ]
@@ -923,7 +953,8 @@ export function getBatchChainableTools({
 
   const current = route.replace(/\/+$/, '')
   const overAggregateCap = totalBytes !== undefined && totalBytes > MAX_TOTAL_UPLOAD_BYTES
-  const compatible = TOOLS.filter((tool) => {
+  const chainablePool = [...TOOLS, WORKFLOWS_CHAIN_TOOL]
+  const compatible = chainablePool.filter((tool) => {
     if (!tool.supportsMultiFile) return false
     if (tool.href === current) return false
     if (overAggregateCap && AGGREGATE_TOOL_HREFS.has(tool.href)) return false

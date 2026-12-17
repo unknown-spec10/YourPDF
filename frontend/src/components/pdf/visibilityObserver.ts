@@ -48,7 +48,7 @@ export function observeVisibility(
     if (disposed) return
     disposed = true
     pool.callbacks.delete(element)
-    pool.observer.unobserve(element)
+    pool.observer.unobserve?.(element)
     if (pool.callbacks.size === 0) {
       pool.observer.disconnect()
       if (sharedVisibilityObservers.get(rootMargin) === pool) {

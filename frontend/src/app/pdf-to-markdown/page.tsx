@@ -77,6 +77,24 @@ export default function PdfToMarkdownPage() {
   const markdown = typeof job.data?.markdown === 'string' ? job.data.markdown : ''
   const scannedPages = Array.isArray(job.data?.scanned_pages) ? job.data.scanned_pages : []
   const warnings = Array.isArray(job.data?.warnings) ? job.data.warnings : []
+  const warningDetails = Array.isArray(job.data?.warning_details)
+    ? job.data.warning_details.filter(
+        (item): item is { code: string; message: string } =>
+          Boolean(item) &&
+          typeof item.code === 'string' &&
+          typeof item.message === 'string' &&
+          item.message.trim().length > 0,
+      )
+    : []
+  const bannerCoveredCodes = new Set<string>()
+  if (scannedPages.length > 0) {
+    bannerCoveredCodes.add('SCANNED_PAGES')
+    bannerCoveredCodes.add('NO_TEXT')
+  }
+  if (warnings.includes('LEGACY_INDIC_FONT')) {
+    bannerCoveredCodes.add('LEGACY_INDIC_FONT')
+  }
+  const extraWarnings = warningDetails.filter((item) => !bannerCoveredCodes.has(item.code))
   const isJsonResult = job.isDone && typeof job.data?.markdown === 'string'
   const hasText = markdown.trim().length > 0
 
@@ -229,10 +247,33 @@ export default function PdfToMarkdownPage() {
                   Raw
                 </Tab>
               </TabList>
-              {warnings.length > 0 && (
-                <span className="truncate font-mono text-[10px] text-warning">{warnings.join(', ')}</span>
+              {extraWarnings.length > 0 && (
+                <span
+                  data-testid="markdown-warning-pill"
+                  className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning-subtle px-2.5 py-0.5 text-[11px] font-medium text-warning"
+                >
+                  <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>
+                    {extraWarnings.length} {extraWarnings.length === 1 ? 'warning' : 'warnings'}
+                  </span>
+                </span>
               )}
             </div>
+            {extraWarnings.length > 0 && (
+              <div
+                data-testid="markdown-warning-list"
+                className="border-b border-warning/30 bg-warning-subtle/60 px-3 py-2 text-xs text-warning"
+              >
+                <ul className="space-y-1">
+                  {extraWarnings.map((item) => (
+                    <li key={item.code} className="flex items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{item.message}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <TabPanel value="preview" className="max-h-[60vh] overflow-y-auto p-4 focus:outline-none">
               <MarkdownPreview markdown={markdown} />
             </TabPanel>

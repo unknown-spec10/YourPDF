@@ -425,12 +425,15 @@ def enhance_scan_path(
                 del rgb, gray, enhanced, encoded
 
             _check_deadline(deadline)
+            # Pillow already encodes enhanced page images and every caller deletes this
+            # temporary PDF after ocrmypdf rewrites it; keep deflate=True only for small
+            # non-image content streams.
             output.save(
                 output_path,
-                garbage=3,
+                garbage=0,
                 deflate=True,
-                deflate_images=True,
-                clean=True,
+                deflate_images=False,
+                clean=False,
             )
         finally:
             output.close()

@@ -219,11 +219,16 @@ def test_engine_callers_pass_intended_deflate_images(tmp_path, monkeypatch):
     assert saved["forms_updated"] == 0
 
     by_output = {str(call["output_path"]): call for call in calls}
-    assert by_output[str(tmp_path / "flat.pdf")]["deflate_images"] is None
+    assert by_output[str(tmp_path / "flat.pdf")]["deflate_images"] is False
     assert by_output[str(tmp_path / "scrub.pdf")]["deflate_images"] is False
     assert by_output[str(tmp_path / "edit-metadata.pdf")]["deflate_images"] is False
     assert by_output[str(tmp_path / "redacted.pdf")]["deflate_images"] is True
-    assert by_output[str(tmp_path / "edited.pdf")]["deflate_images"] is None
+    assert by_output[str(tmp_path / "edited.pdf")]["deflate_images"] is False
+    # Edit PDF and Flatten now intentionally use the light save flags (#291).
+    for key in (str(tmp_path / "flat.pdf"), str(tmp_path / "edited.pdf")):
+        call = by_output[key]
+        assert call["garbage"] == 1
+        assert call["clean"] is False
 
 
 def test_scrub_document_passes_all_nine_flags():

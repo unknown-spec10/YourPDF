@@ -14,8 +14,8 @@ describe('ChainBar', () => {
     expect(screen.getByRole('button', { name: 'Protect' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Page Numbers' })).toBeInTheDocument()
 
-    // 25 PDF-accepting tools - 1 current (/workflows) - 4 quick actions = 20 more tools
-    const moreBtn = screen.getByRole('button', { name: /More tools \(20\)/ })
+    // 26 PDF-accepting tools - 1 current (/workflows) - 4 quick actions = 21 more tools
+    const moreBtn = screen.getByRole('button', { name: /More tools \(21\)/ })
     fireEvent.click(moreBtn)
 
     expect(screen.getByRole('dialog', { name: 'More PDF tools' })).toBeInTheDocument()
@@ -37,14 +37,14 @@ describe('ChainBar', () => {
     expect(screen.getByRole('button', { name: 'Protect' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Page Numbers' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Sign' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /More tools \(20\)/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /More tools \(21\)/ })).toBeInTheDocument()
   })
 
   it('filters More tools by search query and closes on Escape', () => {
     render(<ChainBar route="/images-to-pdf" busyTarget={null} onChain={vi.fn()} />)
 
-    // /images-to-pdf is not a PDF-accepting target, so all 25 targets are available: 4 quick + 21 more
-    fireEvent.click(screen.getByRole('button', { name: /More tools \(21\)/ }))
+    // /images-to-pdf is not a PDF-accepting target, so all 26 targets are available: 4 quick + 22 more
+    fireEvent.click(screen.getByRole('button', { name: /More tools \(22\)/ }))
 
     const search = screen.getByLabelText('Search PDF tools')
     fireEvent.change(search, { target: { value: 'markdown' } })
@@ -118,7 +118,7 @@ describe('ChainBar', () => {
       />,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: /More tools \(2\)/ }))
+    fireEvent.click(screen.getByRole('button', { name: /More tools \(3\)/ }))
 
     const dialog = screen.getByRole('dialog', { name: 'More image tools' })
     expect(dialog).toBeInTheDocument()

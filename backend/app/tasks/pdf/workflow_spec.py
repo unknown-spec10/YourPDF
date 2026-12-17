@@ -21,6 +21,7 @@ from app.tasks.pdf.annotate_spec import (
 )
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
 from app.tasks.pdf.metadata.spec import parse_metadata_request
+from app.tasks.pdf.nup import validate_nup_options
 from app.tasks.pdf.ocr_languages import (
     validate_ocr_language,
     validate_ocr_mode,
@@ -44,6 +45,7 @@ TOOLS = {
     "compress",
     "rotate",
     "crop",
+    "nup",
     "watermark",
     "page_numbers",
     "ocr",
@@ -201,6 +203,79 @@ def _normalize_step(step: Any, index: int) -> dict:
                 "x1": fx1,
                 "y1": fy1,
                 "pages": pages,
+            },
+        }
+
+    if tool == "nup":
+        _reject_unknown(
+            options,
+            {
+                "pages_per_sheet",
+                "paper_size",
+                "orientation",
+                "order",
+                "margin",
+                "spacing",
+                "border",
+                "border_color",
+                "pages",
+            },
+            tool,
+        )
+        pages_per_sheet = _number(
+            options.get("pages_per_sheet", 4),
+            "nup.pages_per_sheet",
+            minimum=2,
+            maximum=16,
+            integer=True,
+        )
+        paper_size = _string(options.get("paper_size"), "nup.paper_size", maximum=16, default="a4")
+        orientation = _string(
+            options.get("orientation"), "nup.orientation", maximum=16, default="auto"
+        )
+        order = _string(options.get("order"), "nup.order", maximum=16, default="ltr")
+        margin = _number(
+            options.get("margin", 18.0),
+            "nup.margin",
+            minimum=0.0,
+            maximum=300.0,
+            integer=False,
+        )
+        spacing = _number(
+            options.get("spacing", 12.0),
+            "nup.spacing",
+            minimum=0.0,
+            maximum=300.0,
+            integer=False,
+        )
+        border = parse_bool(options.get("border"), "nup.border", False, strict=True)
+        border_color = _string(
+            options.get("border_color"), "nup.border_color", maximum=20, default="gray"
+        )
+        pages = _string(options.get("pages"), "nup.pages", maximum=200, default="all")
+        opts = validate_nup_options(
+            pages_per_sheet=pages_per_sheet,
+            paper_size=paper_size,
+            orientation=orientation,
+            order=order,
+            margin=margin,
+            spacing=spacing,
+            border=border,
+            border_color=border_color,
+            pages=pages,
+        )
+        return {
+            "tool": tool,
+            "options": {
+                "pages_per_sheet": opts.pages_per_sheet,
+                "paper_size": opts.paper_size,
+                "orientation": opts.orientation,
+                "order": opts.order,
+                "margin": opts.margin,
+                "spacing": opts.spacing,
+                "border": opts.border,
+                "border_color": opts.border_color,
+                "pages": opts.pages,
             },
         }
 

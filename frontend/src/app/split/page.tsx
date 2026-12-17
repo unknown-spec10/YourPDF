@@ -7,7 +7,6 @@ import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
 import { outputFileName } from '@/lib/filenames'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
-import EncryptedPdfBanner from '@/components/pdf/EncryptedPdfBanner'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import { PREVIEW_TILE_LIMIT, ScrollableRegion } from '@/components/tool/PreviewPane'
@@ -764,16 +763,6 @@ export default function SplitPage() {
         <div className="h-full min-h-[260px] flex items-center justify-center text-xs text-muted">
           Reading document…
         </div>
-      )
-    }
-    if (isEncrypted && file) {
-      return (
-        <EncryptedPdfBanner
-          file={file}
-          returnRoute="/split"
-          onReset={handleReset}
-          message="This PDF is password-protected. Unlock it first before splitting its pages."
-        />
       )
     }
     if (numPages === null) {

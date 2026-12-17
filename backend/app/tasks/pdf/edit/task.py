@@ -85,11 +85,13 @@ def apply_pdf_edits_task(
     *,
     annotations: list[dict],
     form_updates: list[dict],
+    asset_paths: list[str] | None = None,
     flatten_output: bool = False,
     original_filename: str | None = None,
 ) -> EditPdfResult:
     """Apply annotations and AcroForm field updates inside an isolated worker."""
     resolved = resolve_path(file_path)
+    resolved_assets = [resolve_path(path) for path in (asset_paths or [])]
     try:
         with run_worker_session(
             "app.workers.pdf_edit_worker",
@@ -99,6 +101,7 @@ def apply_pdf_edits_task(
                 "input_path": resolved,
                 "annotations": annotations,
                 "form_updates": form_updates,
+                "asset_paths": resolved_assets,
                 "flatten_output": flatten_output,
                 "max_pages": settings.max_source_pages,
             },
@@ -122,4 +125,4 @@ def apply_pdf_edits_task(
                 forms_updated=forms_updated,
             )
     finally:
-        cleanup_paths(resolved)
+        cleanup_paths(resolved, *resolved_assets)

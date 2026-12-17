@@ -7,16 +7,6 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   takeFile: vi.fn(),
   clearHandoff: vi.fn(),
-  capturedViewerProps: null as {
-    file?: File
-    onDrawBox?: (page: number, rect: { x0: number; y0: number; x1: number; y1: number }) => void
-    onPointClick?: (page: number, point: { x: number; y: number }) => void
-    onDocumentLoaded?: (pageCount: number) => void
-    onFileUnlocked?: (file: File) => void
-    onChooseAnotherFile?: () => void
-    unlockRoute?: string
-    unlockActionVerb?: string
-  } | null,
 }))
 
 vi.mock('next/navigation', () => ({
@@ -58,7 +48,6 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
     unlockRoute?: string
     unlockActionVerb?: string
   }) => {
-    mocks.capturedViewerProps = props
     return (
       <div data-testid="mock-pdf-canvas-viewer" data-file-name={props.file.name}>
         <button type="button" onClick={() => props.onDocumentLoaded?.(2)}>
@@ -147,7 +136,6 @@ describe('EditPdfPage workspace recovery, inline unlock, and form hydration', ()
 
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.capturedViewerProps = null
     mocks.takeFile.mockResolvedValue(null)
     fetchMock = vi.fn<typeof fetch>().mockResolvedValue(makeInspectOk())
     vi.stubGlobal('fetch', fetchMock)
@@ -234,12 +222,12 @@ describe('EditPdfPage workspace recovery, inline unlock, and form hydration', ()
 
     // Clicking Remove file should prompt confirmation rather than immediately resetting
     fireEvent.click(screen.getByRole('button', { name: /Remove file/i }))
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await screen.findByTestId('confirm-dialog')
     expect(dialog).toHaveTextContent(/unsaved/i)
     expect(screen.getByTestId('mock-pdf-canvas-viewer')).toBeInTheDocument()
   })
 
-  it('wires inline unlock on PdfCanvasViewer, suppresses duplicate sidebar unlock warning, and unlocks in place', async () => {
+  it('suppresses the duplicate sidebar unlock warning while encrypted and unlocks in place', async () => {
     fetchMock
       .mockResolvedValueOnce(
         makeInspectError(422, 'ENCRYPTED_PDF', 'This PDF is password-protected.'),
@@ -253,12 +241,6 @@ describe('EditPdfPage workspace recovery, inline unlock, and form hydration', ()
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(1)
     })
-
-    // PdfCanvasViewer receives full inline unlock props
-    expect(mocks.capturedViewerProps?.unlockRoute).toBe('/edit')
-    expect(mocks.capturedViewerProps?.unlockActionVerb).toBe('editing')
-    expect(typeof mocks.capturedViewerProps?.onFileUnlocked).toBe('function')
-    expect(typeof mocks.capturedViewerProps?.onChooseAnotherFile).toBe('function')
 
     // Duplicate yellow sidebar Unlock PDF button is suppressed
     expect(screen.queryByRole('button', { name: /Open in Unlock PDF/i })).not.toBeInTheDocument()

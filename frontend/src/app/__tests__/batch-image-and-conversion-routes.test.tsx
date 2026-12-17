@@ -157,6 +157,35 @@ describe('ToolShell batch mode across all 10 image and conversion routes', () =>
     }
   })
 
+  it('compress-image Strip metadata defaults on and submits strip_metadata=false when unchecked', async () => {
+    mocks.pathname = '/compress-image'
+    const forms: FormData[] = []
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      forms.push(init?.body as FormData)
+      return makeBinaryResponse('image/jpeg', 'compressed_photo.jpg')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const first = render(<CompressImagePage />)
+    dropFiles([new File(['img'], 'photo.jpg', { type: 'image/jpeg' })])
+    const checkbox = await screen.findByRole('checkbox', { name: /Strip metadata/i })
+    expect(checkbox).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Compress image' }))
+    await waitFor(() => expect(forms).toHaveLength(1))
+    expect(forms[0].get('strip_metadata')).toBe('true')
+    first.unmount()
+
+    forms.length = 0
+    render(<CompressImagePage />)
+    dropFiles([new File(['img'], 'photo.jpg', { type: 'image/jpeg' })])
+    const unchecked = await screen.findByRole('checkbox', { name: /Strip metadata/i })
+    fireEvent.click(unchecked)
+    expect(unchecked).not.toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Compress image' }))
+    await waitFor(() => expect(forms).toHaveLength(1))
+    expect(forms[0].get('strip_metadata')).toBe('false')
+  })
+
   it('convert-image exposes SVG render_width in batch mode and sends it only for .svg files', async () => {
     mocks.pathname = '/convert-image'
     const seen: Array<{ name: string; targetFormat: string | null; renderWidth: string | null }> = []

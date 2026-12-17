@@ -340,6 +340,16 @@ WORKER_BOUNDARIES = [
         ],
     ),
     (
+        # Shared inline OCR helper may import the enhancement parent lazily, never heavy engines.
+        "backend/app/routers/pdf.py",
+        "backend/app/tasks/pdf/inline_ocr.py",
+        [
+            r"^\s*(from|import)\s+(pymupdf|fitz|numpy|cv2|pdf2docx)\b",
+            r"enhance_scan\.engine",
+            r"^\s*(from|import)\s+app\.workers\.pdf_docx_worker\b",
+        ],
+    ),
+    (
         "backend/app/routers/pdf.py",
         "backend/app/tasks/pdf/flatten/task.py",
         [r"^\s*(from|import)\s+(pymupdf|fitz)\b", r"flatten\.engine", r"flatten import engine"],

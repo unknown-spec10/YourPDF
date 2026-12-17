@@ -41,6 +41,7 @@ import SegmentedControl from '@/components/tool/SegmentedControl'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { stashFile } from '@/lib/handoff'
+import { useAppStore } from '@/lib/store'
 
 // PDF.js and its viewer CSS are ~600 KB. The editor only exists after a file is chosen, so the
 // viewer chunk is loaded then instead of on the route's first paint.
@@ -975,6 +976,7 @@ export default function RedactPage() {
   const handleOcrHandoff = async () => {
     if (!file) return
     await stashFile('/ocr', file)
+    useAppStore.getState().clearDirtyWorkspace('/redact')
     router.push('/ocr')
   }
 
@@ -1070,6 +1072,7 @@ export default function RedactPage() {
         submitLabel="Apply Redaction"
         submitDisabled={!boxes.present.length || job.isSubmitting}
         submitHint={`${boxes.present.length}/500 boxes · irreversible`}
+        mobileLayout="canvas-first"
         mobileSettingsLabel="Redaction tools"
         mobileSettingsOpen={mobileSettingsOpen}
         onMobileSettingsOpenChange={setMobileSettingsOpen}

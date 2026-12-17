@@ -1,0 +1,113 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import InlineOcrSettings from '@/components/ocr/InlineOcrSettings'
+import { useInlineOcrOptions } from '@/hooks/useInlineOcrOptions'
+
+const SERVER_LANGUAGES = [
+  { code: 'eng', label: 'English' },
+  { code: 'deu', label: 'German' },
+  { code: 'fra', label: 'French' },
+]
+
+function InlineOcrSettingsHarness({
+  languageInputId = 'test-inline-ocr-language-search',
+}: {
+  languageInputId?: string
+}) {
+  const ocr = useInlineOcrOptions()
+  return <InlineOcrSettings options={ocr} languageInputId={languageInputId} />
+}
+
+describe('InlineOcrSettings', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ languages: SERVER_LANGUAGES, max_languages: 3 }),
+      }),
+    )
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('renders OCR Mode buttons, binds languageInputId, and renders scan cleanup controls', async () => {
+    render(<InlineOcrSettingsHarness languageInputId="pdf-to-docx-language-search" />)
+
+    expect(await screen.findByText('3 languages installed on server')).toBeInTheDocument()
+
+    const modeGroup = screen.getByRole('group', { name: 'OCR Mode' })
+    expect(modeGroup).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Auto' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Always OCR' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    )
+    expect(screen.getByRole('button', { name: 'No OCR' })).toHaveAttribute('aria-pressed', 'false')
+
+    const label = screen.getByText('Document Language')
+    expect(label).toHaveAttribute('for', 'pdf-to-docx-language-search')
+
+    const combobox = screen.getByRole('combobox', { name: 'Document language' })
+    expect(combobox).toHaveAttribute('id', 'pdf-to-docx-language-search')
+    expect(combobox).not.toBeDisabled()
+
+    const checkbox = screen.getByLabelText('Clean up scans before OCR')
+    expect(checkbox).toBeChecked()
+    expect(checkbox).not.toBeDisabled()
+
+    const tooltip = screen.getByRole('img', {
+      name: 'Deskews scans and removes shadows. Digital pages stay untouched.',
+    })
+    expect(tooltip).toHaveAttribute(
+      'title',
+      'Deskews scans and removes shadows. Digital pages stay untouched.',
+    )
+    expect(
+      screen.getByText('Deskews scans and removes shadows. Digital pages stay untouched.'),
+    ).toBeInTheDocument()
+  })
+
+  it('supports toggling scan cleanup, selecting languages, Always OCR, and No OCR modes', async () => {
+    render(<InlineOcrSettingsHarness languageInputId="pdf-to-xlsx-language-search" />)
+
+    await screen.findByText('3 languages installed on server')
+
+    // Toggle scan cleanup off and back on in Auto mode
+    const checkbox = screen.getByLabelText('Clean up scans before OCR')
+    fireEvent.click(checkbox)
+    expect(checkbox).not.toBeChecked()
+    fireEvent.click(checkbox)
+    expect(checkbox).toBeChecked()
+
+    // Select an additional language via OcrLanguagePicker
+    const combobox = screen.getByRole('combobox', { name: 'Document language' })
+    expect(combobox).toHaveAttribute('id', 'pdf-to-xlsx-language-search')
+    fireEvent.focus(combobox)
+    fireEvent.change(combobox, { target: { value: 'ger' } })
+    fireEvent.click(await screen.findByRole('option', { name: /German/ }))
+    expect(screen.getByRole('button', { name: 'Remove German' })).toBeInTheDocument()
+
+    // Always OCR disables and unchecks scan cleanup while keeping language picker enabled
+    fireEvent.click(screen.getByRole('button', { name: 'Always OCR' }))
+    expect(screen.getByRole('button', { name: 'Always OCR' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(screen.getByRole('button', { name: 'Auto' })).toHaveAttribute('aria-pressed', 'false')
+    expect(checkbox).toBeDisabled()
+    expect(checkbox).not.toBeChecked()
+    expect(combobox).not.toBeDisabled()
+
+    // No OCR disables both language picker and scan cleanup
+    fireEvent.click(screen.getByRole('button', { name: 'No OCR' }))
+    expect(screen.getByRole('button', { name: 'No OCR' })).toHaveAttribute('aria-pressed', 'true')
+    expect(combobox).toBeDisabled()
+    expect(checkbox).toBeDisabled()
+    expect(checkbox).not.toBeChecked()
+  })
+})

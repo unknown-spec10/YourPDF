@@ -17,6 +17,7 @@ export interface UseOrderedListResult<T> {
   sortBy: (compareFn: (a: T, b: T) => number) => void
   remove: (index: number) => void
   removeByKey: (key: string) => void
+  replaceByKey: (key: string, nextItem: T) => void
   replace: (nextItems: readonly T[]) => OrderedEntry<T>[]
   reset: () => void
 }
@@ -132,6 +133,18 @@ export function useOrderedList<T>(initialItems: readonly T[] = []): UseOrderedLi
     })
   }, [])
 
+  const replaceByKey = useCallback((key: string, nextItem: T) => {
+    setEntries((prev) => {
+      let changed = false
+      const next = prev.map((entry) => {
+        if (entry.key !== key || entry.item === nextItem) return entry
+        changed = true
+        return { key: entry.key, item: nextItem }
+      })
+      return changed ? next : prev
+    })
+  }, [])
+
   const replace = useCallback(
     (nextItems: readonly T[]): OrderedEntry<T>[] => {
       const nextEntries = makeEntries(nextItems)
@@ -157,6 +170,7 @@ export function useOrderedList<T>(initialItems: readonly T[] = []): UseOrderedLi
     sortBy,
     remove,
     removeByKey,
+    replaceByKey,
     replace,
     reset,
   }

@@ -229,3 +229,78 @@ def test_office_image_tasks_forward_quality_to_rasterise(monkeypatch, tmp_path, 
     )
     assert artifact.download_name == "out.webp"
     assert captured == {"img_format": "webp", "dpi": 200, "quality": 72}
+
+
+def _xlsx_bytes() -> bytes:
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Col A", "Col B"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "data, expected_orientation, expected_fit",
+    [
+        ({}, "auto", "none"),
+        ({"orientation": "portrait", "fit_to_page": "fit_columns"}, "portrait", "fit_columns"),
+        ({"orientation": " LANDSCAPE ", "fit_to_page": " FIT_SHEET "}, "landscape", "fit_sheet"),
+    ],
+)
+def test_xlsx_to_pdf_route_forwards_normalized_layout_options(
+    client, monkeypatch, tmp_path, data, expected_orientation, expected_fit
+):
+    """xlsx-to-pdf defaults to auto/none and normalizes orientation and fit_to_page."""
+    from app.routers import office as office_router
+    from app.tasks.common import FileArtifact
+
+    captured: dict[str, object] = {}
+    out_file = tmp_path / "converted_budget.pdf"
+    out_file.write_bytes(b"%PDF-1.4\n")
+
+    def fake_task(
+        relative_path,
+        *,
+        original_filename=None,
+        orientation="auto",
+        fit_to_page="none",
+    ):
+        captured["orientation"] = orientation
+        captured["fit_to_page"] = fit_to_page
+        captured["original_filename"] = original_filename
+        return FileArtifact(path=str(out_file), download_name=out_file.name, cleanup_paths=())
+
+    monkeypatch.setattr(office_router, "xlsx_to_pdf_task", fake_task)
+
+    response = client.post(
+        "/api/v1/office/xlsx-to-pdf",
+        files={"file": ("budget.xlsx", _xlsx_bytes(), XLSX)},
+        data=data,
+    )
+    assert response.status_code == 200
+    assert captured == {
+        "orientation": expected_orientation,
+        "fit_to_page": expected_fit,
+        "original_filename": "budget.xlsx",
+    }
+
+
+@pytest.mark.parametrize(
+    "data, detail",
+    [
+        ({"orientation": "diagonal"}, "Invalid orientation"),
+        ({"fit_to_page": "stretch"}, "Invalid fit_to_page"),
+    ],
+)
+def test_xlsx_to_pdf_route_rejects_invalid_layout_options(client, data, detail):
+    """Invalid orientation or fit_to_page values fail fast with HTTP 400."""
+    response = client.post(
+        "/api/v1/office/xlsx-to-pdf",
+        files={"file": ("budget.xlsx", _xlsx_bytes(), XLSX)},
+        data=data,
+    )
+    assert response.status_code == 400
+    assert detail in response.json()["detail"]

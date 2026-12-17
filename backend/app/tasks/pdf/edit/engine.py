@@ -5,9 +5,12 @@ Imported only in the isolated child worker process (`pdf_edit_worker.py`) and te
 
 from __future__ import annotations
 
+import io
 import logging
+from typing import Any
 
 import pymupdf
+from PIL import Image
 
 from app.errors import InvalidRequest
 from app.limits import validate_source_pages
@@ -239,7 +242,49 @@ def _apply_widget_value(widget: pymupdf.Widget, value: str | bool | list[str]) -
     return True
 
 
-def _apply_annotation(page: pymupdf.Page, item: dict) -> None:
+def _insert_image_annotation(
+    page: pymupdf.Page,
+    rect: pymupdf.Rect,
+    asset_path: str,
+    *,
+    opacity: float,
+) -> None:
+    # `insert_image` places the bitmap in unrotated page coordinates; a page /Rotate
+    # applies its own rotation on top of that. Pre-rotate by the same clockwise angle so
+    # the image's displayed orientation matches the normalized rect on the rotated page.
+    rotate = page.rotation % 360
+    if opacity >= 0.999:
+        page.insert_image(
+            rect,
+            filename=asset_path,
+            keep_proportion=False,
+            overlay=True,
+            rotate=rotate,
+        )
+        return
+
+    with Image.open(asset_path) as raw_img:
+        rgba = raw_img.convert("RGBA")
+        alpha = rgba.getchannel("A")
+        scaled_alpha = alpha.point(lambda value: int(round(value * opacity)))
+        rgba.putalpha(scaled_alpha)
+        buf = io.BytesIO()
+        rgba.save(buf, format="PNG")
+    page.insert_image(
+        rect,
+        stream=buf.getvalue(),
+        keep_proportion=False,
+        overlay=True,
+        rotate=rotate,
+    )
+
+
+def _apply_annotation(
+    page: pymupdf.Page,
+    item: dict,
+    *,
+    asset_paths: list[str] | None = None,
+) -> None:
     annot_type = item["type"]
     rgb = parse_hex_color(item["color"])
     opacity = float(item.get("opacity", 1.0))
@@ -315,6 +360,20 @@ def _apply_annotation(page: pymupdf.Page, item: dict) -> None:
         annot.update()
         return
 
+    if annot_type == "image":
+        assets = asset_paths or []
+        asset_index = item.get("asset_index")
+        if (
+            isinstance(asset_index, bool)
+            or not isinstance(asset_index, int)
+            or asset_index < 0
+            or asset_index >= len(assets)
+        ):
+            raise InvalidRequest(f"Image annotation asset_index {asset_index} is out of range.")
+        rect = _page_rect_from_normalized(item, page)
+        _insert_image_annotation(page, rect, assets[asset_index], opacity=opacity)
+        return
+
     raise InvalidRequest(f"Unsupported annotation type: {annot_type}")
 
 
@@ -323,6 +382,7 @@ def apply_edits(
     *,
     annotations: list[dict],
     form_updates: list[dict],
+    asset_paths: list[str] | None = None,
     flatten_output: bool = False,
     max_pages: int = 300,
     output_path: str | None = None,
@@ -333,11 +393,23 @@ def apply_edits(
         validate_source_pages(doc.page_count, limit=max_pages)
         signatures_invalidated = has_digital_signature_pymupdf(doc, input_path)
 
-        # Validate all referenced page numbers up front before mutating the document.
+        # Validate all referenced page numbers and image asset indices up front before mutating.
+        resolved_assets = list(asset_paths or [])
         for item in annotations:
             page_index = int(item["page"])
             if page_index < 0 or page_index >= doc.page_count:
                 raise InvalidRequest(f"Page {page_index + 1} is outside this document.")
+            if item.get("type") == "image":
+                asset_index = item.get("asset_index")
+                if (
+                    isinstance(asset_index, bool)
+                    or not isinstance(asset_index, int)
+                    or asset_index < 0
+                    or asset_index >= len(resolved_assets)
+                ):
+                    raise InvalidRequest(
+                        f"Image annotation asset_index {asset_index} is out of range."
+                    )
         for update in form_updates:
             page_val = update.get("page")
             if page_val is not None:
@@ -388,18 +460,27 @@ def apply_edits(
         annotations_applied = 0
         for item in annotations:
             page = doc[int(item["page"])]
-            _apply_annotation(page, item)
+            _apply_annotation(page, item, asset_paths=resolved_assets)
             annotations_applied += 1
 
         if flatten_output:
             doc.bake(annots=True, widgets=True)
+
+        # Light save flags match metadata edit mode: skip full stream deduplication,
+        # page-content rewriting, and image re-deflation for speed on multi-page PDFs.
+        save_kwargs: dict[str, Any] = {
+            "garbage": 1,
+            "deflate": True,
+            "deflate_images": False,
+            "clean": False,
+        }
 
         if output_path is not None:
             saved = save_document(
                 doc,
                 output_path=output_path,
                 signatures_invalidated=signatures_invalidated,
-                deflate_images=None,
+                **save_kwargs,
             )
             return {
                 **saved,
@@ -411,7 +492,7 @@ def apply_edits(
             doc,
             output_path=None,
             signatures_invalidated=signatures_invalidated,
-            deflate_images=None,
+            **save_kwargs,
         )
     finally:
         doc.close()

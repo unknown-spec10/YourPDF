@@ -100,16 +100,17 @@ describe('ToolsPage', () => {
     expect(within(resizeCard).getByText('Image')).toBeInTheDocument()
   })
 
-  it('renders a flat grid for Image and grouped sections plus Related PDF exports for Office', () => {
+  it('renders grouped sections for Image and grouped sections plus Related PDF exports for Office', () => {
     const { rerender } = render(<ToolsPage />)
 
     fireEvent.click(screen.getByRole('tab', { name: /^Image\b/i }))
     rerender(<ToolsPage />)
     expect(screen.getAllByRole('link')).toHaveLength(IMAGE_TOOLS.length)
-    expect(screen.queryByRole('heading', { name: 'Organize', level: 2 })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Optimize', level: 2 })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Convert', level: 2 })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Security', level: 2 })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Organize', level: 2 })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Optimize', level: 2 })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Convert', level: 2 })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Security', level: 2 })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Image Metadata/i })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('tab', { name: /^Office\b/i }))
     rerender(<ToolsPage />)

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from app import notices
 from app.config import settings
 from app.errors import DomainError, InvalidRequest
+from app.limits import validate_source_pages
 from app.pdf_signatures import has_digital_signature
 from app.tasks.artifacts import run_worker_session
 from app.tasks.common import (

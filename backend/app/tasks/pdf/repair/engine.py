@@ -8,6 +8,7 @@ leak the single heavy-lane slot.
 from __future__ import annotations
 
 from app.errors import DomainError, InvalidRequest
+from app.limits import validate_source_pages
 from app.tasks.pdf.repair.verify import ENCRYPTED_REPAIR_DETAIL, verify_repaired_pdf
 
 

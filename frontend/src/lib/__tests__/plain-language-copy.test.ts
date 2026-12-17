@@ -15,6 +15,7 @@ const FRONTEND_ROOT = existsSync(resolve(process.cwd(), 'src', 'app'))
   ? process.cwd()
   : resolve(process.cwd(), 'frontend')
 const APP_DIR = resolve(FRONTEND_ROOT, 'src', 'app')
+const WORKFLOWS_LIB = resolve(FRONTEND_ROOT, 'src', 'lib', 'workflows.ts')
 const BACKEND_NOTICES = resolve(FRONTEND_ROOT, '..', 'backend', 'app', 'notices.py')
 
 function toolPageFiles(): string[] {
@@ -23,6 +24,16 @@ function toolPageFiles(): string[] {
     const pagePath = resolve(APP_DIR, entry.name, 'page.tsx')
     return existsSync(pagePath) ? [pagePath] : []
   })
+}
+
+function uiCopyFiles(): Array<{ path: string; rel: string }> {
+  return [
+    ...toolPageFiles().map((file) => ({
+      path: file,
+      rel: file.replace(`${APP_DIR}/`, ''),
+    })),
+    { path: WORKFLOWS_LIB, rel: 'lib/workflows.ts' },
+  ]
 }
 
 function stripTsComments(source: string): string {
@@ -55,14 +66,14 @@ const BANNED_UI_DIRECTIONAL: ReadonlyArray<{ label: string; pattern: RegExp }> =
 ]
 
 describe('plain-language copy guardrails', () => {
-  it('tool pages contain no banned internal engineering terms or directional mobile copy', () => {
-    const pages = toolPageFiles()
-    expect(pages.length).toBeGreaterThan(0)
+  it('tool pages and workflow option constants contain no banned internal engineering terms or directional mobile copy', () => {
+    const files = uiCopyFiles()
+    expect(files.length).toBeGreaterThan(1)
+    expect(files.some((entry) => entry.rel === 'lib/workflows.ts')).toBe(true)
 
     const violations: string[] = []
-    for (const file of pages) {
-      const code = stripTsComments(readFileSync(file, 'utf8'))
-      const rel = file.replace(`${APP_DIR}/`, '')
+    for (const { path, rel } of files) {
+      const code = stripTsComments(readFileSync(path, 'utf8'))
       for (const { label, pattern } of [...BANNED_TERMS, ...BANNED_UI_DIRECTIONAL]) {
         if (pattern.test(code)) {
           violations.push(`${rel}: contains banned term "${label}"`)

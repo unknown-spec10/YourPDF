@@ -5,12 +5,13 @@ import { Eye, EyeOff } from 'lucide-react'
 
 export interface PasswordInputProps {
   id?: string
+  'aria-label'?: string
   'aria-describedby'?: string
   'aria-invalid'?: AriaAttributes['aria-invalid']
   value: string
   onChange: ChangeEventHandler<HTMLInputElement>
   placeholder?: string
-  size?: 'md' | 'sm'
+  size?: 'md' | 'sm' | 'xs'
   invalid?: boolean
   showLabel: string
   hideLabel: string
@@ -18,12 +19,19 @@ export interface PasswordInputProps {
 
 const SIZE_CLASSES = {
   md: {
-    input: 'h-11 pl-3.5 pr-10',
+    input: 'h-11 pl-3.5 pr-10 rounded-lg bg-surface text-sm',
     button: 'px-3',
+    icon: 'h-4 w-4',
   },
   sm: {
-    input: 'h-10 pl-3 pr-9',
+    input: 'h-10 pl-3 pr-9 rounded-lg bg-surface text-sm',
     button: 'px-2.5',
+    icon: 'h-4 w-4',
+  },
+  xs: {
+    input: 'h-8 pl-2 pr-8 rounded-md bg-background text-xs',
+    button: 'px-2',
+    icon: 'h-3.5 w-3.5',
   },
 } as const
 
@@ -36,6 +44,7 @@ const SIZE_CLASSES = {
  */
 export function PasswordInput({
   id,
+  'aria-label': ariaLabel,
   'aria-describedby': ariaDescribedBy,
   'aria-invalid': ariaInvalid,
   value,
@@ -58,13 +67,14 @@ export function PasswordInput({
     <div className="relative">
       <input
         id={id}
+        aria-label={ariaLabel}
         aria-describedby={ariaDescribedBy}
         aria-invalid={ariaInvalid ?? (invalid ? true : undefined)}
         type={visible ? 'text' : 'password'}
         value={value}
         onChange={onChange}
         placeholder={placeholder}
-        className={`w-full ${sizeClasses.input} rounded-lg border bg-surface text-foreground placeholder:text-muted focus:outline-none transition-colors text-sm ${
+        className={`w-full ${sizeClasses.input} border text-foreground placeholder:text-muted focus:outline-none transition-colors ${
           isInvalid
             ? 'border-danger focus:border-danger'
             : 'border-input-border focus:border-accent'
@@ -78,9 +88,9 @@ export function PasswordInput({
         title={toggleLabel}
       >
         {visible ? (
-          <EyeOff className="h-4 w-4" aria-hidden="true" />
+          <EyeOff className={sizeClasses.icon} aria-hidden="true" />
         ) : (
-          <Eye className="h-4 w-4" aria-hidden="true" />
+          <Eye className={sizeClasses.icon} aria-hidden="true" />
         )}
       </button>
     </div>

@@ -1,0 +1,337 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ReactNode } from 'react'
+
+import type {
+  NormalizedLine,
+  NormalizedPoint,
+  NormalizedRect,
+  PdfViewerMode,
+} from '@/components/pdf/PdfCanvasViewer'
+
+interface MockViewerProps {
+  mode: PdfViewerMode
+  pageOverlayData?: ReadonlyMap<number, unknown>
+  renderPageOverlay?: (
+    pageIndex: number,
+    width: number,
+    height: number,
+    data: unknown,
+  ) => ReactNode
+  onDrawBox?: (pageIndex: number, rect: NormalizedRect) => void
+  onDrawLine?: (pageIndex: number, line: NormalizedLine) => void
+  onDrawInk?: (pageIndex: number, stroke: [number, number][]) => void
+  onPointClick?: (pageIndex: number, point: NormalizedPoint) => void
+  onTextSelection?: (pageIndex: number, rects: NormalizedRect[]) => void
+  onDocumentLoaded?: (pageCount: number) => void
+}
+
+const viewerBridge: { latestProps: MockViewerProps | null } = {
+  latestProps: null,
+}
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+  usePathname: () => '/edit',
+}))
+
+vi.mock('next/dynamic', () => ({
+  default: () => {
+    return function MockPdfCanvasViewer(props: MockViewerProps) {
+      viewerBridge.latestProps = props
+      return (
+        <div data-testid="mock-pdf-viewer" data-mode={props.mode}>
+          <div
+            data-page-index={0}
+            className="relative overflow-hidden"
+            style={{ width: 600, height: 800 }}
+          >
+            {props.renderPageOverlay?.(0, 600, 800, props.pageOverlayData?.get(0))}
+          </div>
+        </div>
+      )
+    }
+  },
+}))
+
+vi.mock('@/components/tool/ToolShell', () => ({
+  default: function MockToolShell({
+    file,
+    onFileAccepted,
+    settings,
+    preview,
+  }: {
+    file: File | null
+    onFileAccepted: (f: File) => void
+    settings: ReactNode
+    preview?: { title: string; children: ReactNode }
+  }) {
+    return (
+      <div>
+        {!file ? (
+          <button
+            type="button"
+            onClick={() =>
+              onFileAccepted(new File(['%PDF-1.4'], 'contract.pdf', { type: 'application/pdf' }))
+            }
+          >
+            Load test PDF
+          </button>
+        ) : (
+          <div className="flex">
+            <div data-testid="preview-pane">{preview?.children}</div>
+            <aside data-testid="settings-pane">{settings}</aside>
+          </div>
+        )}
+      </div>
+    )
+  },
+}))
+
+import EditPdfPage from '../page'
+
+const MOCK_FORM_FIELDS = [
+  {
+    id: 'field-1',
+    xref: 10,
+    page: 0,
+    field_name: 'client_name',
+    field_label: 'Client Name',
+    field_type: 'text',
+    rect: { x0: 0.1, y0: 0.1, x1: 0.4, y1: 0.15 },
+    value: '',
+    on_state: '',
+    options: [],
+    multiline: false,
+    read_only: false,
+  },
+]
+
+async function renderLoadedEditPage() {
+  render(<EditPdfPage />)
+  fireEvent.click(screen.getByRole('button', { name: 'Load test PDF' }))
+  await waitFor(() => {
+    expect(screen.getByTestId('mock-pdf-viewer')).toBeInTheDocument()
+  })
+  await waitFor(() => {
+    expect(screen.getByRole('tab', { name: /Fill Forms \(1\)/i })).toBeInTheDocument()
+  })
+}
+
+describe('EditPdfPage direct manipulation, synced inspector, clamped popovers, and mode isolation', () => {
+  const originalFetch = globalThis.fetch
+
+  beforeEach(() => {
+    viewerBridge.latestProps = null
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        page_count: 1,
+        fields: MOCK_FORM_FIELDS,
+      }),
+    }) as unknown as typeof fetch
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    vi.restoreAllMocks()
+  })
+
+  it('allows selecting all annotation types while drawing tools are active and supports drag and corner resize', async () => {
+    await renderLoadedEditPage()
+
+    // 1. Add a highlight
+    act(() => {
+      viewerBridge.latestProps?.onTextSelection?.(0, [{ x0: 0.1, y0: 0.2, x1: 0.4, y1: 0.24 }])
+    })
+    // 2. Switch to Shape (rect) and add a rectangle
+    fireEvent.click(screen.getByRole('button', { name: 'Shape' }))
+    act(() => {
+      viewerBridge.latestProps?.onDrawBox?.(0, { x0: 0.2, y0: 0.3, x1: 0.5, y1: 0.45 })
+    })
+    // 3. Switch to Freehand and add an ink stroke
+    fireEvent.click(screen.getByRole('button', { name: 'Freehand' }))
+    act(() => {
+      viewerBridge.latestProps?.onDrawInk?.(0, [
+        [0.1, 0.6],
+        [0.3, 0.65],
+      ])
+    })
+    // 4. Switch to Sticky Note and place a note
+    fireEvent.click(screen.getByRole('button', { name: 'Sticky Note' }))
+    act(() => {
+      viewerBridge.latestProps?.onPointClick?.(0, { x: 0.85, y: 0.5 })
+    })
+
+    // While Sticky Note drawing tool is still active, every annotation overlay stays pointer-events-auto
+    const highlightBtn = screen.getByRole('button', { name: 'Highlight on page 1' })
+    const rectGroup = screen.getByRole('group', { name: 'Rectangle on page 1' })
+    const inkBtn = screen.getByRole('button', { name: 'Freehand on page 1' })
+    expect(highlightBtn).toHaveClass('pointer-events-auto')
+    expect(rectGroup).toHaveClass('pointer-events-auto')
+    expect(inkBtn).toHaveClass('pointer-events-auto')
+
+    // Clicking the rectangle while Sticky Note tool is active selects it and shows 4 corner resize handles
+    fireEvent.click(rectGroup)
+    expect(screen.getByText('Selection Properties')).toBeInTheDocument()
+    expect(screen.getByTestId('resize-handle-nw')).toBeInTheDocument()
+    expect(screen.getByTestId('resize-handle-ne')).toBeInTheDocument()
+    expect(screen.getByTestId('resize-handle-sw')).toBeInTheDocument()
+    expect(screen.getByTestId('resize-handle-se')).toBeInTheDocument()
+
+    // Direct canvas drag moves the rectangle (60px right = +10% on 600px page, 80px down = +10% on 800px page)
+    fireEvent.pointerDown(rectGroup, { clientX: 150, clientY: 280, pointerId: 1, button: 0 })
+    fireEvent.pointerMove(rectGroup, { clientX: 210, clientY: 360, pointerId: 1 })
+    fireEvent.pointerUp(rectGroup, { clientX: 210, clientY: 360, pointerId: 1 })
+
+    expect(rectGroup.style.left).toBe('30%')
+    expect(rectGroup.style.top).toBe('40%')
+
+    // Corner resize handle resizes the rectangle and clamps within [0, 1]
+    const seHandle = screen.getByTestId('resize-handle-se')
+    fireEvent.pointerDown(seHandle, { clientX: 360, clientY: 440, pointerId: 2, button: 0 })
+    fireEvent.pointerMove(seHandle, { clientX: 420, clientY: 520, pointerId: 2 })
+    fireEvent.pointerUp(seHandle, { clientX: 420, clientY: 520, pointerId: 2 })
+
+    expect(rectGroup.style.width).toBe('40%')
+    expect(rectGroup.style.height).toBe('25%')
+  })
+
+  it('focuses an empty inline textarea on newly placed textboxes and re-enters inline edit on double-click', async () => {
+    await renderLoadedEditPage()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Text' }))
+    act(() => {
+      viewerBridge.latestProps?.onDrawBox?.(0, { x0: 0.15, y0: 0.4, x1: 0.75, y1: 0.5 })
+    })
+
+    const inlineEditor = screen.getByRole('textbox', { name: 'Edit text box on page 1' })
+    expect(inlineEditor).toHaveFocus()
+    expect(inlineEditor).toHaveValue('')
+    expect(inlineEditor).not.toHaveValue('Text note')
+
+    fireEvent.change(inlineEditor, { target: { value: 'Confirm renewal date' } })
+    fireEvent.keyDown(inlineEditor, { key: 'Escape' })
+
+    expect(screen.queryByRole('textbox', { name: 'Edit text box on page 1' })).not.toBeInTheDocument()
+    const textboxGroup = screen.getByRole('group', {
+      name: 'Text box on page 1: Confirm renewal date',
+    })
+    expect(textboxGroup).toHaveTextContent('Confirm renewal date')
+
+    // Double-click re-enters inline editing
+    fireEvent.doubleClick(textboxGroup)
+    const reopened = screen.getByRole('textbox', { name: 'Edit text box on page 1' })
+    expect(reopened).toHaveFocus()
+    expect(reopened).toHaveValue('Confirm renewal date')
+  })
+
+  it('syncs Selection Properties controls to the selected annotation and preserves styles across tool switches', async () => {
+    await renderLoadedEditPage()
+
+    // Create a Yellow highlight at 45% opacity
+    act(() => {
+      viewerBridge.latestProps?.onTextSelection?.(0, [{ x0: 0.1, y0: 0.2, x1: 0.4, y1: 0.24 }])
+    })
+    // Switch to Text tool (Dark Ink, 100% opacity, 14pt) and create a textbox
+    fireEvent.click(screen.getByRole('button', { name: 'Text' }))
+    act(() => {
+      viewerBridge.latestProps?.onDrawBox?.(0, { x0: 0.15, y0: 0.4, x1: 0.75, y1: 0.5 })
+    })
+
+    const settings = screen.getByTestId('settings-pane')
+    expect(within(settings).getByText('Selection Properties')).toBeInTheDocument()
+    expect(within(settings).getByRole('button', { name: 'Dark Ink' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(within(settings).getByLabelText('Opacity')).toHaveValue('100')
+    expect(within(settings).getByLabelText('Font Size')).toHaveValue('14')
+
+    // Click the earlier highlight while Text tool is still active
+    fireEvent.click(screen.getByRole('button', { name: 'Highlight on page 1' }))
+    expect(within(settings).getByRole('button', { name: 'Yellow' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(within(settings).getByLabelText('Opacity')).toHaveValue('45')
+
+    // Change highlight color to Blue -> updates only the highlight
+    fireEvent.click(within(settings).getByRole('button', { name: 'Blue' }))
+    expect(screen.getByRole('button', { name: 'Highlight on page 1' })).toHaveStyle({
+      backgroundColor: '#38bdf8',
+    })
+
+    // Switching tools does not alter the selected highlight's color or opacity
+    fireEvent.click(screen.getByRole('button', { name: 'Shape' }))
+    expect(within(settings).getByRole('button', { name: 'Blue' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(within(settings).getByLabelText('Opacity')).toHaveValue('45')
+
+    // Inline Delete button in Selection Properties removes the selected annotation
+    fireEvent.click(within(settings).getByRole('button', { name: 'Delete selected annotation' }))
+    expect(screen.queryByRole('button', { name: 'Highlight on page 1' })).not.toBeInTheDocument()
+    expect(within(settings).getByText('Tool Properties')).toBeInTheDocument()
+  })
+
+  it('portals sticky note popovers outside the overflow-hidden page wrapper and clamps to viewport bounds', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true })
+
+    await renderLoadedEditPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Sticky Note' }))
+    act(() => {
+      viewerBridge.latestProps?.onPointClick?.(0, { x: 0.96, y: 0.95 })
+    })
+
+    const popover = screen.getByTestId('sticky-note-popover')
+    const pageWrapper = document.querySelector('[data-page-index="0"]') as HTMLElement
+    // Rendered in document.body portal, NOT inside the overflow-hidden page wrapper
+    expect(pageWrapper.contains(popover)).toBe(false)
+    expect(popover.parentElement).toBe(document.body)
+
+    const left = parseFloat(popover.style.left)
+    const top = parseFloat(popover.style.top)
+    expect(left).toBeGreaterThanOrEqual(16)
+    expect(left + 240).toBeLessThanOrEqual(390 - 16)
+    expect(top).toBeGreaterThanOrEqual(16)
+    expect(top).toBeLessThanOrEqual(844 - 16)
+  })
+
+  it('clears selection/popovers and disables pointer events on all annotations when switching to Fill Forms', async () => {
+    await renderLoadedEditPage()
+
+    // Add a highlight and a sticky note (which opens its popover and selects it)
+    act(() => {
+      viewerBridge.latestProps?.onTextSelection?.(0, [{ x0: 0.1, y0: 0.2, x1: 0.4, y1: 0.24 }])
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Sticky Note' }))
+    act(() => {
+      viewerBridge.latestProps?.onPointClick?.(0, { x: 0.5, y: 0.5 })
+    })
+
+    expect(screen.getByTestId('sticky-note-popover')).toBeInTheDocument()
+    const formInput = screen.getByRole('textbox', { name: 'Client Name' })
+    expect(formInput).toHaveClass('pointer-events-none')
+
+    // Switch to Fill Forms mode
+    fireEvent.click(screen.getByRole('tab', { name: /Fill Forms \(1\)/i }))
+
+    // Popover is closed, form field is interactive, and all annotations (including sticky note pin) are pointer-events-none
+    expect(screen.queryByTestId('sticky-note-popover')).not.toBeInTheDocument()
+    expect(formInput).toHaveClass('pointer-events-auto')
+    expect(screen.getByRole('button', { name: 'Highlight on page 1' })).toHaveClass(
+      'pointer-events-none',
+    )
+    const viewer = screen.getByTestId('mock-pdf-viewer')
+    const notePin = within(viewer).getByRole('button', { name: /Sticky note on page 1/i })
+    expect(notePin).toHaveClass('pointer-events-none')
+    expect(notePin.parentElement).toHaveClass('pointer-events-none')
+
+    // User can type directly into the form field
+    fireEvent.change(formInput, { target: { value: 'Acme Corp' } })
+    expect(formInput).toHaveValue('Acme Corp')
+  })
+})

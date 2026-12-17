@@ -37,6 +37,72 @@ export const TOOL_LABELS: Record<AnnotateTool, string> = {
   textbox: 'Text',
 }
 
+export interface ToolStyleDefaults {
+  color: string
+  opacity: number
+  strokeWidth: number
+  fontSize: number
+}
+
+export type ToolStyleMap = Record<AnnotateTool, ToolStyleDefaults>
+
+export function createDefaultToolStyles(): ToolStyleMap {
+  return {
+    select: { color: COLOR_PRESETS[1].hex, opacity: 100, strokeWidth: 2, fontSize: 14 },
+    highlight: { color: COLOR_PRESETS[0].hex, opacity: 45, strokeWidth: 2, fontSize: 14 },
+    sticky_note: { color: COLOR_PRESETS[1].hex, opacity: 100, strokeWidth: 2, fontSize: 14 },
+    rect: { color: COLOR_PRESETS[1].hex, opacity: 100, strokeWidth: 2, fontSize: 14 },
+    arrow: { color: COLOR_PRESETS[1].hex, opacity: 100, strokeWidth: 2, fontSize: 14 },
+    ink: { color: COLOR_PRESETS[1].hex, opacity: 100, strokeWidth: 2, fontSize: 14 },
+    textbox: { color: COLOR_PRESETS[4].hex, opacity: 100, strokeWidth: 2, fontSize: 14 },
+  }
+}
+
+export interface ViewportRect {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+export interface ClampedPopoverPosition {
+  left: number
+  top: number
+}
+
+export function computeClampedPopoverPosition(
+  anchor: ViewportRect,
+  popoverSize: { width: number; height: number },
+  viewport: ViewportRect,
+  gap = 12,
+  margin = 16,
+): ClampedPopoverPosition {
+  const minLeft = viewport.left + margin
+  const maxLeft = Math.max(minLeft, viewport.right - margin - popoverSize.width)
+
+  const rightCandidate = anchor.right + gap
+  const leftCandidate = anchor.left - gap - popoverSize.width
+
+  let left: number
+  if (rightCandidate + popoverSize.width <= viewport.right - margin && rightCandidate >= minLeft) {
+    left = rightCandidate
+  } else if (leftCandidate >= minLeft && leftCandidate <= maxLeft) {
+    left = leftCandidate
+  } else {
+    left = Math.min(maxLeft, Math.max(minLeft, rightCandidate))
+  }
+
+  const minTop = viewport.top + margin
+  const maxTop = Math.max(minTop, viewport.bottom - margin - popoverSize.height)
+  const preferredTop = anchor.top - 8
+  const top = Math.min(maxTop, Math.max(minTop, preferredTop))
+
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+  }
+}
+
 export interface AcroFormField {
   id: string
   xref: number

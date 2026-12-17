@@ -144,10 +144,11 @@ describe('tool catalog', () => {
     }
   })
 
-  it('chain targets cover all 25 PDF-accepting tools and exclude non-PDF inputs', () => {
+  it('chain targets cover all 26 PDF-accepting tools and exclude non-PDF inputs', () => {
     const hrefs = new Set(CHAIN_TARGETS.map((target) => target.href))
 
-    expect(CHAIN_TARGETS).toHaveLength(25)
+    expect(CHAIN_TARGETS).toHaveLength(26)
+    expect(hrefs.has('/nup')).toBe(true)
     expect(hrefs.has('/pdf-to-xlsx')).toBe(true)
     expect(hrefs.has('/pdf-to-pptx')).toBe(true)
     expect(hrefs.has('/images-to-pdf')).toBe(false)

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -53,7 +53,7 @@ function stubMobileViewport(matches: boolean) {
   )
 }
 
-describe('ToolShell preview-first mobile workspace', () => {
+describe('ToolShell mobile layout modes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.takeFile.mockResolvedValue(null)
@@ -79,7 +79,97 @@ describe('ToolShell preview-first mobile workspace', () => {
     document.body.style.overflow = ''
   })
 
-  it('renders sticky bottom bar, quick bar, and accessible settings bottom sheet below lg', () => {
+  it('defaults to form-first mobile layout with inline settings above preview and a sticky bottom submit bar', () => {
+    stubMobileViewport(true)
+    const onSubmit = vi.fn()
+    const file = new File(['%PDF-1.4'], 'quarterly-report.pdf', { type: 'application/pdf' })
+
+    const { rerender } = render(
+      <ToolShell
+        icon={<span />}
+        title="Protect PDF"
+        subtitle="Encrypt your document"
+        file={file}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={onSubmit}
+        submitLabel="Encrypt PDF"
+        submitHint="AES-256 encryption"
+        settings={
+          <div>
+            <label htmlFor="open-password">Choose open password</label>
+            <input id="open-password" type="password" />
+          </div>
+        }
+        preview={{
+          title: '02 — Security summary',
+          children: <div data-testid="preview-body">No protection set</div>,
+        }}
+        busyMessage="Encrypting..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+      />,
+    )
+
+    // Settings input is immediately visible inline above the preview without a drawer
+    const passwordInput = screen.getByLabelText('Choose open password')
+    const previewBody = screen.getByTestId('preview-body')
+    expect(passwordInput).toBeInTheDocument()
+    expect(previewBody).toBeInTheDocument()
+    expect(
+      passwordInput.compareDocumentPosition(previewBody) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(screen.queryByTestId('mobile-settings-sheet')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument()
+
+    // Sticky bottom bar renders the single primary submit button and submitHint
+    const bottomBar = screen.getByTestId('mobile-bottom-bar')
+    expect(bottomBar).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Encrypt PDF' })).toHaveLength(1)
+    const submitBtn = within(bottomBar).getByRole('button', { name: 'Encrypt PDF' })
+    expect(within(bottomBar).getByText('AES-256 encryption')).toBeInTheDocument()
+    expect(submitBtn).toBeEnabled()
+
+    fireEvent.click(submitBtn)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    // Respects submitDisabled in form-first sticky bottom bar
+    rerender(
+      <ToolShell
+        icon={<span />}
+        title="Protect PDF"
+        subtitle="Encrypt your document"
+        file={file}
+        onFileAccepted={vi.fn()}
+        onReset={vi.fn()}
+        job={baseJob}
+        onSubmit={onSubmit}
+        submitLabel="Encrypt PDF"
+        submitDisabled
+        settings={
+          <div>
+            <label htmlFor="open-password">Choose open password</label>
+            <input id="open-password" type="password" />
+          </div>
+        }
+        preview={{
+          title: '02 — Security summary',
+          children: <div data-testid="preview-body">No protection set</div>,
+        }}
+        busyMessage="Encrypting..."
+        doneTitle="Done"
+        doneBody="Ready"
+        downloadLabel="Download PDF"
+        errorTitle="Failed"
+      />,
+    )
+    expect(within(screen.getByTestId('mobile-bottom-bar')).getByRole('button', { name: 'Encrypt PDF' })).toBeDisabled()
+  })
+
+  it('renders sticky bottom bar, quick bar, and accessible settings bottom sheet with in-sheet submit footer in canvas-first mode', () => {
     stubMobileViewport(true)
     const onSubmit = vi.fn()
     const onReset = vi.fn()
@@ -96,6 +186,8 @@ describe('ToolShell preview-first mobile workspace', () => {
         job={baseJob}
         onSubmit={onSubmit}
         submitLabel="Sign PDF"
+        submitHint="1 field placed"
+        mobileLayout="canvas-first"
         mobileQuickBar={<div data-testid="quick-strip">Quick tools</div>}
         settings={
           <div>
@@ -128,19 +220,21 @@ describe('ToolShell preview-first mobile workspace', () => {
     // Sticky mobile bottom bar has Settings trigger and primary CTA
     const bottomBar = screen.getByTestId('mobile-bottom-bar')
     expect(bottomBar).toBeInTheDocument()
-    const settingsBtn = screen.getByRole('button', { name: 'Settings' })
-    const submitBtn = screen.getByRole('button', { name: 'Sign PDF' })
+    const settingsBtn = within(bottomBar).getByRole('button', { name: 'Settings' })
+    const submitBtn = within(bottomBar).getByRole('button', { name: 'Sign PDF' })
 
     // Submitting from sticky bottom bar invokes onSubmit directly
     fireEvent.click(submitBtn)
     expect(onSubmit).toHaveBeenCalledTimes(1)
 
-    // Opening the bottom sheet locks body scroll and mounts settings inside the dialog
+    // Opening the bottom sheet locks body scroll and mounts settings + sticky submit footer inside the dialog
     fireEvent.click(settingsBtn)
     const sheet = screen.getByTestId('mobile-settings-sheet')
     expect(sheet).toHaveAttribute('open')
     expect(document.body.style.overflow).toBe('hidden')
     expect(screen.getByLabelText('Demo setting')).toBeInTheDocument()
+    const footer = within(sheet).getByTestId('mobile-settings-footer')
+    expect(within(footer).getByText('1 field placed')).toBeInTheDocument()
 
     // Pressing Escape closes the sheet without triggering ToolShell's Escape-to-reset
     fireEvent.keyDown(sheet, { key: 'Escape' })
@@ -148,6 +242,82 @@ describe('ToolShell preview-first mobile workspace', () => {
     expect(onReset).not.toHaveBeenCalled()
     expect(document.body.style.overflow).toBe('')
     expect(document.activeElement).toBe(settingsBtn)
+
+    // Re-opening and tapping the in-sheet submit button invokes onSubmit, closes the sheet, and restores scroll lock + focus
+    fireEvent.click(settingsBtn)
+    expect(sheet).toHaveAttribute('open')
+    const inSheetSubmit = within(within(sheet).getByTestId('mobile-settings-footer')).getByRole(
+      'button',
+      { name: 'Sign PDF' },
+    )
+    fireEvent.click(inSheetSubmit)
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+    expect(sheet).not.toHaveAttribute('open')
+    expect(document.body.style.overflow).toBe('')
+    expect(document.activeElement).toBe(settingsBtn)
+  })
+
+  it('respects submitDisabled, overBudget, and isSubmitting on the MobileSettingsSheet footer submit button', () => {
+    stubMobileViewport(true)
+    const onSubmit = vi.fn()
+    const file = new File(['%PDF-1.4'], 'sample.pdf', { type: 'application/pdf' })
+    const overBudgetFile = new File(['%PDF-1.4'], 'huge.pdf', { type: 'application/pdf' })
+    Object.defineProperty(overBudgetFile, 'size', { value: 40 * 1024 * 1024 })
+
+    const makeProps = (overrides?: {
+      file?: File
+      submitDisabled?: boolean
+      isSubmitting?: boolean
+    }) => ({
+      icon: <span />,
+      title: 'Sign PDF',
+      subtitle: 'Sign your document',
+      file: overrides?.file ?? file,
+      onFileAccepted: vi.fn(),
+      onReset: vi.fn(),
+      job: { ...baseJob, isSubmitting: overrides?.isSubmitting ?? false },
+      onSubmit,
+      submitLabel: 'Sign PDF',
+      submitDisabled: overrides?.submitDisabled ?? false,
+      mobileLayout: 'canvas-first' as const,
+      mobileSettingsLabel: 'Signatures',
+      settings: <div>Signature controls</div>,
+      preview: {
+        title: '02 — Source & preview',
+        children: <div>Preview content</div>,
+      },
+      busyMessage: 'Signing...',
+      doneTitle: 'Done',
+      doneBody: 'Ready',
+      downloadLabel: 'Download PDF',
+      errorTitle: 'Failed',
+    })
+
+    const { rerender } = render(<ToolShell {...makeProps({ submitDisabled: true })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Signatures' }))
+    const sheet = screen.getByTestId('mobile-settings-sheet')
+    expect(sheet).toHaveAttribute('open')
+
+    const disabledBtn = within(within(sheet).getByTestId('mobile-settings-footer')).getByRole(
+      'button',
+      { name: 'Sign PDF' },
+    )
+    expect(disabledBtn).toBeDisabled()
+    fireEvent.click(disabledBtn)
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    // Over-budget file also disables the in-sheet submit button
+    rerender(<ToolShell {...makeProps({ file: overBudgetFile })} />)
+    const overBudgetBtn = within(within(sheet).getByTestId('mobile-settings-footer')).getByRole(
+      'button',
+      { name: 'Sign PDF' },
+    )
+    expect(overBudgetBtn).toBeDisabled()
+
+    // Transitioning to isSubmitting closes/unmounts the sheet and clears scroll lock
+    rerender(<ToolShell {...makeProps({ isSubmitting: true })} />)
+    expect(screen.queryByTestId('mobile-settings-sheet')).not.toBeInTheDocument()
+    expect(document.body.style.overflow).toBe('')
   })
 
   it('keeps settings visible in SSR/first-paint markup before the media query resolves', () => {
@@ -195,6 +365,7 @@ describe('ToolShell preview-first mobile workspace', () => {
         subtitle="Export HTML"
         file={file}
         hideFileBar
+        mobileLayout="canvas-first"
         mobileSettingsLabel="Layout"
         onFileAccepted={vi.fn()}
         onReset={vi.fn()}
@@ -230,6 +401,7 @@ describe('ToolShell preview-first mobile workspace', () => {
         title="Sign PDF"
         subtitle="Sign your document"
         file={file}
+        mobileLayout="canvas-first"
         mobileSettingsLabel="Signatures"
         mobileSettingsOpen={open}
         onMobileSettingsOpenChange={onOpenChange}
@@ -282,6 +454,7 @@ describe('ToolShell preview-first mobile workspace', () => {
         title="Sign PDF"
         subtitle="Sign your document"
         file={currentFile}
+        mobileLayout="canvas-first"
         mobileSettingsLabel="Signatures"
         mobileSettingsOpen={true}
         onMobileSettingsOpenChange={onChange}
@@ -345,6 +518,7 @@ describe('ToolShell preview-first mobile workspace', () => {
       title: 'Sign PDF',
       subtitle: 'Sign your document',
       file: overrides && 'file' in overrides ? overrides.file : file,
+      mobileLayout: 'canvas-first' as const,
       mobileSettingsLabel: 'Signatures',
       mobileSettingsOpen: overrides?.mobileSettingsOpen ?? true,
       onMobileSettingsOpenChange: onOpenChange,

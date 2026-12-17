@@ -1,15 +1,18 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
+import { useAppStore } from '@/lib/store'
 import { stashFile } from '@/lib/handoff'
 import { MAX_BATCH_FILES, MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB } from '@/lib/limits'
 import {
   buildOcrHandoffHref,
   buildRepairHandoffHref,
   buildUnlockHandoffHref,
+  resolveReturnTool,
+  type Tool,
 } from '@/lib/tools'
 
 export type RecoveryCode = 'ENCRYPTED_PDF' | 'CORRUPT_PDF'
@@ -170,6 +173,7 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
       setRecoveryErrors((prev) => (prev[code] === null ? prev : { ...prev, [code]: null }))
       try {
         await stashFile(target.targetRoute, targetFile)
+        useAppStore.getState().clearDirtyWorkspace(route)
         router.push(target.buildHref(route))
       } catch {
         setRecoveryErrors((prev) => ({
@@ -207,6 +211,7 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
       setOcrError(null)
       try {
         await stashFile('/ocr', targetFile)
+        useAppStore.getState().clearDirtyWorkspace(route)
         router.push(buildOcrHandoffHref(route))
       } catch {
         setOcrError('Could not send this file to OCR PDF — open OCR PDF and upload it manually.')
@@ -234,7 +239,10 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
           target,
           blob,
           fileName,
-          (href) => router.push(href),
+          (href) => {
+            useAppStore.getState().clearDirtyWorkspace(route)
+            router.push(href)
+          },
           fallbackName,
         )
         if (!handed) {
@@ -249,7 +257,7 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
         setChainBusy(null)
       }
     },
-    [router],
+    [route, router],
   )
 
   const chainResultFiles = useCallback(
@@ -264,7 +272,10 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
       setChainBusy(busyKey ?? `all:${target}`)
       setChainError(null)
       try {
-        const handed = await handoffResultFiles(target, files, (href) => router.push(href))
+        const handed = await handoffResultFiles(target, files, (href) => {
+          useAppStore.getState().clearDirtyWorkspace(route)
+          router.push(href)
+        })
         if (!handed) {
           setChainError(
             tooLargeMessage ??
@@ -279,7 +290,7 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
         setChainBusy(null)
       }
     },
-    [router],
+    [route, router],
   )
 
   const unlockBusy = recoveryBusy.ENCRYPTED_PDF
@@ -351,5 +362,91 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
     clearChainError,
     chainResultFile,
     chainResultFiles,
+  }
+}
+
+export interface UseReturnToolHandoffOptions {
+  excludeRoute: string
+  resultBlob: Blob | null | undefined
+  fileName: string | null | undefined
+  fallbackFileName: string
+  resultLabel: string
+  enabled?: boolean
+}
+
+export interface UseReturnToolHandoffResult {
+  returnTool: Tool | null
+  isReturning: boolean
+  returnError: string | null
+  clearReturnError: () => void
+  handleReturnToTool: () => Promise<void>
+}
+
+/**
+ * Shared inbound `returnTo` query tracking and result handoff back to an origin tool
+ * for recovery routes (`/ocr`, `/repair`, `/unlock`).
+ */
+export function useReturnToolHandoff({
+  excludeRoute,
+  resultBlob,
+  fileName,
+  fallbackFileName,
+  resultLabel,
+  enabled = true,
+}: UseReturnToolHandoffOptions): UseReturnToolHandoffResult {
+  const router = useRouter()
+  const [returnTool, setReturnTool] = useState<Tool | null>(null)
+  const [isReturning, setIsReturning] = useState(false)
+  const [returnError, setReturnError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const syncReturnTo = () => {
+      const raw = new URLSearchParams(window.location.search).get('returnTo')
+      setReturnTool(resolveReturnTool(raw, excludeRoute))
+    }
+    syncReturnTo()
+    window.addEventListener('popstate', syncReturnTo)
+    return () => window.removeEventListener('popstate', syncReturnTo)
+  }, [excludeRoute])
+
+  const clearReturnError = useCallback(() => {
+    setReturnError(null)
+  }, [])
+
+  const handleReturnToTool = useCallback(async () => {
+    if (!enabled || !returnTool || !resultBlob) return
+    setIsReturning(true)
+    setReturnError(null)
+    try {
+      const handed = await handoffResultFile(
+        returnTool.href,
+        resultBlob,
+        fileName ?? fallbackFileName,
+        (href) => {
+          useAppStore.getState().clearDirtyWorkspace(excludeRoute)
+          router.push(href)
+        },
+        fallbackFileName,
+      )
+      if (!handed) {
+        setReturnError(
+          `This ${resultLabel} is too large for automatic handoff (${MAX_FILE_SIZE_MB} MB limit) — download it and open ${returnTool.name} manually.`,
+        )
+      }
+    } catch {
+      setReturnError(
+        `Could not prepare this file for ${returnTool.name} — download it and open it there manually.`,
+      )
+    } finally {
+      setIsReturning(false)
+    }
+  }, [enabled, excludeRoute, fallbackFileName, fileName, resultBlob, resultLabel, returnTool, router])
+
+  return {
+    returnTool,
+    isReturning,
+    returnError,
+    clearReturnError,
+    handleReturnToTool,
   }
 }

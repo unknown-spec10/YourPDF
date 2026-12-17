@@ -245,6 +245,37 @@ def test_svg_external_href_and_dtd_rejected_400(client, tmp_path, vector):
     assert resp.status_code == 400, f"{vector}: expected 400, got {resp.status_code} ({resp.text})"
 
 
+def test_svg_metadata_stripped_header_reflects_passthrough_and_rasterization(client):
+    original = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+        b'<metadata>secret</metadata><rect width="64" height="64" fill="red"/></svg>'
+    )
+    passthrough = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("vector.svg", original, "image/svg+xml")},
+        data={"target_format": "svg", "strip_metadata": "true"},
+    )
+    assert passthrough.status_code == 200
+    assert passthrough.content == original
+    assert passthrough.headers.get("x-metadata-stripped") == "false"
+
+    rasterized = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("vector.svg", original, "image/svg+xml")},
+        data={"target_format": "png", "strip_metadata": "true"},
+    )
+    assert rasterized.status_code == 200
+    assert rasterized.headers.get("x-metadata-stripped") == "false"
+
+    wrapped = client.post(
+        "/api/v1/image/convert",
+        files=_pillow_file("photo.gif", "GIF"),
+        data={"target_format": "svg", "strip_metadata": "true"},
+    )
+    assert wrapped.status_code == 200
+    assert wrapped.headers.get("x-metadata-stripped") == "false"
+
+
 def test_svg_to_svg_passthrough_rejects_external_href(client, tmp_path):
     canary_png, _ = _make_canary_files(tmp_path)
     svg = (

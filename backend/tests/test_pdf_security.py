@@ -16,7 +16,7 @@ from pypdf import PdfReader, PdfWriter
 from pypdf.constants import UserAccessPermissions
 
 from app.main import app
-from app.pdf_security import protect_pdf_bytes, unlock_pdf_bytes
+from app.pdf_security import PdfAlreadyEncryptedError, protect_pdf_bytes, unlock_pdf_bytes
 from app.routers import pdf as pdf_router
 
 # Test credential values, assembled at runtime (never literals) so secret scanners
@@ -312,3 +312,26 @@ def test_api_protect_validation_errors_return_400():
         assert "bitmask" in resp_bad.json()["detail"].lower() or (
             "permissions flag" in resp_bad.json()["detail"].lower()
         )
+
+
+def test_protect_rejects_already_encrypted_pdf_with_actionable_error():
+    client = TestClient(app)
+    raw = _make_pdf_bytes(pages=1)
+    already_locked = protect_pdf_bytes(raw, _OPEN_PW)
+    owner_only_locked = protect_pdf_bytes(raw, "", owner_password=_OWNER_PW)
+    expected_msg = (
+        "This PDF is already password-protected. Unlock it first before applying new protection."
+    )
+
+    with pytest.raises(PdfAlreadyEncryptedError, match="already password-protected"):
+        protect_pdf_bytes(already_locked, _OPEN_SECRET)
+
+    for locked_bytes in (already_locked, owner_only_locked):
+        resp = client.post(
+            "/api/v1/protect",
+            files={"file": ("locked.pdf", locked_bytes, "application/pdf")},
+            data={"password": _OPEN_SECRET},
+        )
+        assert resp.status_code == 422
+        assert resp.json()["detail"] == expected_msg
+        assert resp.json()["code"] == "ENCRYPTED_PDF"

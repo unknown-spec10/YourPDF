@@ -688,4 +688,47 @@ describe('OrganizePage visual organizer', () => {
     expect(screen.getByTestId('organizer-tile-0')).toHaveTextContent('edge · p.2')
     expect(screen.getByTestId('organizer-tile-2')).toHaveTextContent('edge · p.4')
   })
+
+  it('unlocks one encrypted PDF inline in a multi-file session without disturbing other loaded files', async () => {
+    const openFile = makeFakePdfFile('open.pdf', 2)
+    const lockedFile = makeFakePdfFile('locked.pdf', 2)
+
+    mocks.getDocument.mockImplementation(({ data }: { data: Uint8Array }) => {
+      const text = new TextDecoder().decode(data)
+      if (text.includes('locked.pdf')) {
+        const err = new Error('Password required')
+        err.name = 'PasswordException'
+        return { promise: Promise.reject(err), destroy: vi.fn() }
+      }
+      return mockPdfDoc(2)
+    })
+
+    mocks.submitJob.mockResolvedValueOnce(
+      new Response('%PDF-1.4 unlocked-bytes', {
+        status: 200,
+        headers: { 'Content-Type': 'application/pdf' },
+      }),
+    )
+
+    render(<OrganizePage />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [openFile, lockedFile] } })
+
+    // Open file's 2 pages hydrate immediately; locked file shows inline unlock card.
+    expect(await screen.findByTestId('organizer-tile-1')).toBeInTheDocument()
+    expect(screen.getAllByTestId(/^organizer-tile-/)).toHaveLength(2)
+    expect(await screen.findByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    expect(screen.getByText('locked.pdf')).toBeInTheDocument()
+
+    // Unlock locked.pdf inline
+    fireEvent.change(screen.getByLabelText('PDF password'), { target: { value: 'pw123' } })
+    fireEvent.click(screen.getByRole('button', { name: /unlock & continue/i }))
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('inline-pdf-unlock-card')).not.toBeInTheDocument()
+    })
+    // Both open.pdf (2 pages) and newly unlocked locked.pdf (2 pages) are now in the workspace.
+    expect(await screen.findByTestId('organizer-tile-3')).toBeInTheDocument()
+    expect(screen.getAllByTestId(/^organizer-tile-/)).toHaveLength(4)
+  })
 })

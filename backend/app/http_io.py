@@ -13,15 +13,16 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 from urllib.parse import quote
 
+import anyio
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from app.tasks.common import FileArtifact, cleanup_paths
 
-STREAM_CHUNK_SIZE = 64 * 1024
+STREAM_CHUNK_SIZE = 256 * 1024
 
 # Union of every extension a task can produce. Keep it exhaustive: `test_architecture.py`
 # asserts each router's outputs are covered here rather than falling back to octet-stream.
@@ -55,7 +56,7 @@ def media_type_for(filename: str) -> str:
     return MEDIA_TYPES.get(os.path.splitext(filename.lower())[1], DEFAULT_MEDIA_TYPE)
 
 
-def _iter_bytes(data: bytes, chunk_size: int = STREAM_CHUNK_SIZE) -> Iterator[bytes]:
+async def _iter_bytes(data: bytes, chunk_size: int = STREAM_CHUNK_SIZE) -> AsyncIterator[bytes]:
     if not data:
         return
     view = memoryview(data)
@@ -63,18 +64,19 @@ def _iter_bytes(data: bytes, chunk_size: int = STREAM_CHUNK_SIZE) -> Iterator[by
         yield bytes(view[offset : offset + chunk_size])
 
 
-def _iter_file(
+async def _iter_file(
     path: str, cleanup_targets: tuple[str, ...], chunk_size: int = STREAM_CHUNK_SIZE
-) -> Iterator[bytes]:
+) -> AsyncIterator[bytes]:
     try:
-        with open(path, "rb") as handle:
+        async with await anyio.open_file(path, "rb") as handle:
             while True:
-                chunk = handle.read(chunk_size)
+                chunk = await handle.read(chunk_size)
                 if not chunk:
                     break
                 yield chunk
     finally:
-        cleanup_paths(*cleanup_targets)
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(cleanup_paths, *cleanup_targets)
 
 
 class _GuaranteedBackgroundStreamingResponse(StreamingResponse):

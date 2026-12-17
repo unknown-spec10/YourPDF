@@ -296,4 +296,79 @@ describe('WatermarkPage', () => {
       expect(form.get('rotation')).toBe('45')
     }
   })
+
+  it('guards Remove, Replace, and beforeunload when watermark settings, layer, or pages are modified, and clears on reset or completion', async () => {
+    const fetchMock = vi.fn<
+      (url: string, init?: RequestInit) => Promise<ReturnType<typeof makePdfResponse>>
+    >(async () => makePdfResponse())
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<WatermarkPage />)
+    dropFiles([new File(['%PDF-1.4'], 'contract.pdf', { type: 'application/pdf' })])
+    await screen.findByText('contract.pdf')
+
+    // Clean defaults: beforeunload not prevented and Remove file resets immediately
+    const cleanUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(cleanUnload)
+    expect(cleanUnload.defaultPrevented).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+    expect(await screen.findByRole('button', { name: /drop/i })).toBeInTheDocument()
+
+    // Re-load and test layer change -> dirty guard activates, restoring clears it
+    dropFiles([new File(['%PDF-1.4'], 'contract.pdf', { type: 'application/pdf' })])
+    await screen.findByText('contract.pdf')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Below content' }))
+    const layerDirtyUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(layerDirtyUnload)
+    expect(layerDirtyUnload.defaultPrevented).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Over content' }))
+    const layerCleanUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(layerCleanUnload)
+    expect(layerCleanUnload.defaultPrevented).toBe(false)
+
+    // Test pages change -> dirty guard activates, restoring 'all' clears it
+    fireEvent.change(screen.getByLabelText(/Pages to stamp/i), { target: { value: '1-2' } })
+    const pagesDirtyUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(pagesDirtyUnload)
+    expect(pagesDirtyUnload.defaultPrevented).toBe(true)
+
+    fireEvent.change(screen.getByLabelText(/Pages to stamp/i), { target: { value: 'all' } })
+    const pagesCleanUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(pagesCleanUnload)
+    expect(pagesCleanUnload.defaultPrevented).toBe(false)
+
+    // Edit watermark text -> Remove and Replace prompt
+    fireEvent.change(screen.getByLabelText('Watermark text'), {
+      target: { value: 'CONFIDENTIAL' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+
+    const replaceInput = [...document.querySelectorAll('input[type="file"]')].at(
+      -1,
+    ) as HTMLInputElement
+    fireEvent.change(replaceInput, {
+      target: { files: [new File(['%PDF-1.4'], 'other.pdf', { type: 'application/pdf' })] },
+    })
+    expect(screen.getByText('Discard unsaved edits?')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /Replacing contract\.pdf with other\.pdf will discard your unsaved changes in Watermark PDF\./,
+      ),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+
+    // Submitting and completing clears the dirty guard
+    fireEvent.click(screen.getByRole('button', { name: 'Add Watermark' }))
+    expect(await screen.findByText('Watermark Added!')).toBeInTheDocument()
+
+    const doneUnload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(doneUnload)
+    expect(doneUnload.defaultPrevented).toBe(false)
+  })
 })

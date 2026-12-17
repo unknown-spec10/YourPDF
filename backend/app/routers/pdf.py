@@ -46,6 +46,7 @@ from app.tasks import (
     inspect_metadata_task,
     markdown_to_pdf_task,
     merge_pdfs_task,
+    nup_pdf_task,
     ocr_pdf_task,
     organize_pdf_task,
     pdf_to_docx_task,
@@ -60,6 +61,7 @@ from app.tasks import (
     sign_pdf_task,
     split_pdf_task,
     validate_crop_bounds,
+    validate_nup_options,
     validate_page_number_options,
     validate_sign_placements,
     validate_watermark_font,
@@ -67,13 +69,13 @@ from app.tasks import (
     workflow_task,
 )
 from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
-from app.tasks.pdf.edit.spec import parse_annotations, parse_form_updates
+from app.tasks.pdf.edit.spec import MAX_EDIT_ASSETS, parse_annotations, parse_form_updates
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
+from app.tasks.pdf.inline_ocr import InlineOcrResultBase, validate_doc_ocr_options
 from app.tasks.pdf.markdown.warnings import details_for, notice_for
 from app.tasks.pdf.metadata.spec import parse_metadata_request
 from app.tasks.pdf.ocr_languages import (
     list_ocr_languages_payload,
-    validate_doc_ocr_preprocess,
     validate_ocr_language,
     validate_ocr_mode,
     validate_ocr_output_format,
@@ -135,6 +137,49 @@ def flatten_pdf(
     return file_response(result.output, result.download_name, headers=headers)
 
 
+@router.post("/nup")
+def nup_pdf(
+    file: UploadFile = File(...),
+    pages_per_sheet: int = Form(4),
+    paper_size: str = Form("a4"),
+    orientation: str = Form("auto"),
+    order: str = Form("ltr"),
+    margin: float = Form(18.0),
+    spacing: float = Form(12.0),
+    border: bool = Form(False),
+    border_color: str = Form("gray"),
+    pages: str = Form("all"),
+):
+    validate_pdf_upload(file)
+    opts = validate_nup_options(
+        pages_per_sheet=pages_per_sheet,
+        paper_size=paper_size,
+        orientation=orientation,
+        order=order,
+        margin=margin,
+        spacing=spacing,
+        border=border,
+        border_color=border_color,
+        pages=pages,
+    )
+
+    relative_path = save_upload_file(file, ".pdf")
+    artifact = nup_pdf_task(
+        relative_path,
+        pages_per_sheet=opts.pages_per_sheet,
+        paper_size=opts.paper_size,
+        orientation=opts.orientation,
+        order=opts.order,
+        margin=opts.margin,
+        spacing=opts.spacing,
+        border=opts.border,
+        border_color=opts.border_color,
+        pages=opts.pages,
+        original_filename=file.filename,
+    )
+    return file_response(artifact, headers=_artifact_sig_headers(artifact))
+
+
 @router.post("/edit/inspect-forms")
 def edit_inspect_forms(file: UploadFile = File(...)):
     validate_pdf_upload(file)
@@ -152,21 +197,53 @@ def edit_inspect_forms(file: UploadFile = File(...)):
 @router.post("/edit/apply")
 def edit_apply(
     file: UploadFile = File(...),
+    assets: list[UploadFile] | None = File(None),
     annotations: str = Form("[]"),
     form_updates: str = Form("[]"),
     flatten_output: bool = Form(False),
 ):
     validate_pdf_upload(file)
-    parsed_annotations = parse_annotations(annotations)
+    asset_files = list(assets or [])
+    if len(asset_files) > MAX_EDIT_ASSETS:
+        raise InvalidRequest(
+            f"Too many image assets ({len(asset_files)}). Maximum is {MAX_EDIT_ASSETS}."
+        )
+
+    for asset in asset_files:
+        validate_file_size(asset, 5)
+        validate_extension(
+            asset.filename or "",
+            (".png", ".jpg", ".jpeg"),
+            "Only PNG, JPG, and JPEG images are supported.",
+        )
+        validate_image_content(asset)
+
+    # Enforce the 30 MB aggregate limit across the PDF and every uploaded image asset.
+    validate_total_size([file, *asset_files])
+
+    parsed_annotations = parse_annotations(annotations, asset_count=len(asset_files))
     parsed_form_updates = parse_form_updates(form_updates)
     if not parsed_annotations and not parsed_form_updates and not flatten_output:
         raise InvalidRequest("Add at least one annotation or form field update before applying.")
 
     relative_path = save_upload_file(file, ".pdf")
+    saved_asset_paths: list[str] = []
+    try:
+        for asset in asset_files:
+            _, asset_rel = save_uploaded_image(asset, "edit")
+            saved_asset_paths.append(asset_rel)
+    except Exception:
+        cleanup_paths(
+            resolve_path(relative_path),
+            *[resolve_path(p) for p in saved_asset_paths],
+        )
+        raise
+
     result = apply_pdf_edits_task(
         relative_path,
         annotations=parsed_annotations,
         form_updates=parsed_form_updates,
+        asset_paths=saved_asset_paths,
         flatten_output=flatten_output,
         original_filename=file.filename,
     )
@@ -894,34 +971,22 @@ def pdf_to_markdown(
     return JSONResponse(content=payload, headers=headers)
 
 
-@router.post("/pdf-to-docx")
-def pdf_to_docx(
-    file: UploadFile = File(...),
-    preprocess: str | None = Form(None),
-    language: str = Form("eng"),
-    ocr_mode: str | None = Form(None),
-):
-    validate_pdf_upload(file)
+def _parse_doc_ocr_params(
+    preprocess: str | None, ocr_mode: str | None, language: str
+) -> tuple[bool, str, str]:
     preprocess_scans = parse_bool(preprocess, "preprocess", True)
-    resolved_ocr_mode = (ocr_mode or "").strip().lower() or "auto"
-    validate_choice(
-        resolved_ocr_mode,
-        {"auto", "always", "off"},
-        "Invalid OCR mode. Choose auto, always, or off.",
-    )
-    validate_doc_ocr_preprocess(preprocess_scans, resolved_ocr_mode)
-    # Language is meaningless with OCR off: don't 400 a request that never reads it.
-    resolved_language = validate_ocr_language(language) if resolved_ocr_mode != "off" else "eng"
+    mode, lang = validate_doc_ocr_options(preprocess_scans, ocr_mode, language)
+    return preprocess_scans, mode, lang
 
-    relative_path = save_upload_file(file, ".pdf")
-    result = pdf_to_docx_task(
-        relative_path,
-        original_filename=file.filename,
-        preprocess=preprocess_scans,
-        language=resolved_language,
-        ocr_mode=resolved_ocr_mode,
-    )
-    headers = {"X-OCR-Applied": "1" if result.ocr_applied else "0"}
+
+def _doc_ocr_headers(
+    result: InlineOcrResultBase,
+    *,
+    extra: dict[str, str] | None = None,
+    notice: str | None = None,
+    notice_code: str | None = None,
+) -> dict[str, str]:
+    headers: dict[str, str] = {**(extra or {}), "X-OCR-Applied": "1" if result.ocr_applied else "0"}
     if result.cleanup_applied:
         headers.update(
             {
@@ -935,10 +1000,40 @@ def pdf_to_docx(
         headers.update(notices.headers(notices.CLEANUP_SKIPPED))
     elif result.signatures_invalidated:
         headers.update(notices.headers(notices.SIGNATURES_INVALIDATED))
-    elif result.notice:
-        headers[notices.NOTICE_HEADER] = result.notice
+    elif notice_code:
+        if notice_code == notices.OCR_APPLIED and notice:
+            headers[notices.NOTICE_HEADER] = notice
+            headers[notices.CODE_HEADER] = notice_code
+        else:
+            headers.update(notices.headers(notice_code))
+    elif notice:
+        headers[notices.NOTICE_HEADER] = notice
         if result.ocr_applied:
             headers[notices.CODE_HEADER] = notices.OCR_APPLIED
+    return headers
+
+
+@router.post("/pdf-to-docx")
+def pdf_to_docx(
+    file: UploadFile = File(...),
+    preprocess: str | None = Form(None),
+    language: str = Form("eng"),
+    ocr_mode: str | None = Form(None),
+):
+    validate_pdf_upload(file)
+    preprocess_scans, resolved_ocr_mode, resolved_language = _parse_doc_ocr_params(
+        preprocess, ocr_mode, language
+    )
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = pdf_to_docx_task(
+        relative_path,
+        original_filename=file.filename,
+        preprocess=preprocess_scans,
+        language=resolved_language,
+        ocr_mode=resolved_ocr_mode,
+    )
+    headers = _doc_ocr_headers(result, notice=result.notice)
     return file_response(result.output, result.download_name, headers=headers)
 
 
@@ -958,16 +1053,9 @@ def pdf_to_xlsx(
         {"per_page", "single_sheet"},
         "Invalid sheet mode. Choose per_page or single_sheet.",
     )
-    preprocess_scans = parse_bool(preprocess, "preprocess", True)
-    resolved_ocr_mode = (ocr_mode or "").strip().lower() or "auto"
-    validate_choice(
-        resolved_ocr_mode,
-        {"auto", "always", "off"},
-        "Invalid OCR mode. Choose auto, always, or off.",
+    preprocess_scans, resolved_ocr_mode, resolved_language = _parse_doc_ocr_params(
+        preprocess, ocr_mode, language
     )
-    validate_doc_ocr_preprocess(preprocess_scans, resolved_ocr_mode)
-    # Language is meaningless with OCR off: don't 400 a request that never reads it.
-    resolved_language = validate_ocr_language(language) if resolved_ocr_mode != "off" else "eng"
 
     relative_path = save_upload_file(file, ".pdf")
     result = pdf_to_xlsx_task(
@@ -979,29 +1067,12 @@ def pdf_to_xlsx(
         language=resolved_language,
         ocr_mode=resolved_ocr_mode,
     )
-    headers: dict[str, str] = {
-        "X-Tables-Found": str(result.tables_found),
-        "X-OCR-Applied": "1" if result.ocr_applied else "0",
-    }
-    if result.cleanup_applied:
-        headers.update(
-            {
-                "X-Enhance-Mode": result.enhance_mode or "",
-                "X-Pages-Processed": str(result.pages_processed),
-                "X-Pages-Skipped-Digital": str(result.pages_skipped_digital),
-                "X-Max-Deskew-Deg": f"{result.max_deskew_deg:.2f}",
-            }
-        )
-    if result.cleanup_skipped:
-        headers.update(notices.headers(notices.CLEANUP_SKIPPED))
-    elif result.signatures_invalidated:
-        headers.update(notices.headers(notices.SIGNATURES_INVALIDATED))
-    elif result.notice_code:
-        if result.notice_code == notices.OCR_APPLIED and result.notice_message:
-            headers[notices.NOTICE_HEADER] = result.notice_message
-            headers[notices.CODE_HEADER] = result.notice_code
-        else:
-            headers.update(notices.headers(result.notice_code))
+    headers = _doc_ocr_headers(
+        result,
+        extra={"X-Tables-Found": str(result.tables_found)},
+        notice=result.notice_message if result.notice_code == notices.OCR_APPLIED else None,
+        notice_code=result.notice_code,
+    )
     return file_response(result.output, result.download_name, headers=headers)
 
 

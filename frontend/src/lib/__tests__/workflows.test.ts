@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   BUILTIN_RECIPES,
   MAX_WORKFLOW_STEPS,
+  REPAIR_MODE_OPTIONS,
   WORKFLOW_STORAGE_KEY,
   cloneRecipe,
   decodeWorkflowHash,
@@ -402,6 +403,39 @@ describe('workflow sharing and persistence', () => {
     ).toMatch(/permissions/i)
   })
 
+  it('validates nup layout options with plain-language messages', () => {
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { pages_per_sheet: 5 } }]),
+    ).toMatch(/2, 4, 6, 9, or 16/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { paper_size: 'tabloid' } }]),
+    ).toMatch(/A4, Letter, A3, or Auto/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { orientation: 'diagonal' } }]),
+    ).toMatch(/Auto, Portrait, or Landscape/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { order: 'btt' } }]),
+    ).toMatch(/Left to right, Right to left, or Top to bottom/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { margin: -1 } }]),
+    ).toMatch(/Margin must be between 0 and 300 pt/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { spacing: 301 } }]),
+    ).toMatch(/Spacing must be between 0 and 300 pt/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { border: 'yes' as unknown as boolean } }]),
+    ).toMatch(/on or off/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { border_color: 'purple' } }]),
+    ).toMatch(/Gray, Black, Blue, or Red/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { pages: 'abc' } }]),
+    ).toMatch(/Could not parse 'abc'/i)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { pages: '-2' } }]),
+    ).toMatch(/Could not parse/i)
+  })
+
   it('accepts legacy position-only page_numbers and password-only protect recipes', () => {
     expect(
       validateSteps([{ ...makeStep('page_numbers'), options: { position: 'top-right' } }]),
@@ -474,6 +508,7 @@ describe('workflow sharing and persistence', () => {
 
   it('validates repair, crop, metadata, compress flags, and rotate page_rotations', () => {
     // Repair
+    expect(REPAIR_MODE_OPTIONS.find((opt) => opt.value === 'deep')?.label).toBe('Deep rebuild')
     expect(validateSteps([makeStep('repair')])).toBeNull()
     expect(
       validateSteps([{ ...makeStep('repair'), options: { mode: 'magic' } }]),
@@ -483,10 +518,10 @@ describe('workflow sharing and persistence', () => {
     expect(validateSteps([makeStep('crop')])).toBeNull()
     expect(
       validateSteps([{ ...makeStep('crop'), options: { x0: 0.6, x1: 0.5, y0: 0, y1: 1 } }]),
-    ).toMatch(/left.*right|x0.*x1|right.*left/i)
+    ).toBe('Left and right margins must total less than 100%.')
     expect(
       validateSteps([{ ...makeStep('crop'), options: { x0: 0, x1: 1, y0: 0.5, y1: 0.5 } }]),
-    ).toMatch(/top.*bottom|y0.*y1|bottom.*top/i)
+    ).toBe('Top and bottom margins must total less than 100%.')
 
     // Metadata edit & scrub
     expect(validateSteps([makeStep('metadata')])).toBeNull()
@@ -512,6 +547,25 @@ describe('workflow sharing and persistence', () => {
     expect(
       validateSteps([{ ...makeStep('rotate'), options: { page_rotations: { '1': 0 } } }]),
     ).toMatch(/non-zero/i)
+  })
+
+  it('distinguishes custom metadata key length limits from invalid characters', () => {
+    const step = {
+      ...makeStep('metadata'),
+      options: {
+        mode: 'edit',
+        custom_fields: { ['K'.repeat(129)]: 'value' },
+      },
+    }
+    expect(validateSteps([step])).toMatch(/128 characters or fewer/i)
+    expect(
+      validateSteps([
+        {
+          ...step,
+          options: { ...step.options, custom_fields: { 'bad key': 'value' } },
+        },
+      ]),
+    ).toMatch(/standard letters, numbers/i)
   })
 
   it('validates watermark font_name, hex colors, and image mode with/without stepAssets', () => {

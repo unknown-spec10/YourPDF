@@ -8,6 +8,8 @@ export type AnnotateTool =
   | 'sticky_note'
   | 'rect'
   | 'arrow'
+  | 'whiteout'
+  | 'image'
   | 'ink'
   | 'textbox'
 
@@ -23,9 +25,12 @@ export const COLOR_PRESETS: readonly ColorPreset[] = [
   { id: 'blue', label: 'Blue', hex: '#38bdf8' },
   { id: 'green', label: 'Green', hex: '#34a88f' },
   { id: 'ink', label: 'Dark Ink', hex: '#27272a' },
+  { id: 'white', label: 'White', hex: '#ffffff' },
 ] as const
 
 export const STROKE_WIDTH_PRESETS = [1, 2, 4] as const
+export const MAX_EDIT_ASSETS = 20
+export const MAX_EDIT_IMAGE_BYTES = 5 * 1024 * 1024
 
 export const TOOL_LABELS: Record<AnnotateTool, string> = {
   select: 'Select',
@@ -33,8 +38,78 @@ export const TOOL_LABELS: Record<AnnotateTool, string> = {
   sticky_note: 'Sticky Note',
   rect: 'Rectangle',
   arrow: 'Arrow',
+  whiteout: 'Whiteout',
+  image: 'Image',
   ink: 'Freehand',
   textbox: 'Text',
+}
+
+export interface ToolStyleDefaults {
+  color: string
+  opacity: number
+  strokeWidth: number
+  fontSize: number
+}
+
+export type ToolStyleMap = Record<AnnotateTool, ToolStyleDefaults>
+
+export function createDefaultToolStyles(): ToolStyleMap {
+  return {
+    select: { color: COLOR_PRESETS[1].hex, opacity: 100, strokeWidth: 2, fontSize: 14 },
+    highlight: { color: COLOR_PRESETS[0].hex, opacity: 45, strokeWidth: 2, fontSize: 14 },
+    sticky_note: { color: COLOR_PRESETS[1].hex, opacity: 100, strokeWidth: 2, fontSize: 14 },
+    rect: { color: COLOR_PRESETS[1].hex, opacity: 100, strokeWidth: 2, fontSize: 14 },
+    arrow: { color: COLOR_PRESETS[1].hex, opacity: 100, strokeWidth: 2, fontSize: 14 },
+    ink: { color: COLOR_PRESETS[1].hex, opacity: 100, strokeWidth: 2, fontSize: 14 },
+    textbox: { color: COLOR_PRESETS[4].hex, opacity: 100, strokeWidth: 2, fontSize: 14 },
+    whiteout: { color: COLOR_PRESETS[5].hex, opacity: 100, strokeWidth: 1, fontSize: 14 },
+    image: { color: COLOR_PRESETS[5].hex, opacity: 100, strokeWidth: 1, fontSize: 14 },
+  }
+}
+
+export interface ViewportRect {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+export interface ClampedPopoverPosition {
+  left: number
+  top: number
+}
+
+export function computeClampedPopoverPosition(
+  anchor: ViewportRect,
+  popoverSize: { width: number; height: number },
+  viewport: ViewportRect,
+  gap = 12,
+  margin = 16,
+): ClampedPopoverPosition {
+  const minLeft = viewport.left + margin
+  const maxLeft = Math.max(minLeft, viewport.right - margin - popoverSize.width)
+
+  const rightCandidate = anchor.right + gap
+  const leftCandidate = anchor.left - gap - popoverSize.width
+
+  let left: number
+  if (rightCandidate + popoverSize.width <= viewport.right - margin && rightCandidate >= minLeft) {
+    left = rightCandidate
+  } else if (leftCandidate >= minLeft && leftCandidate <= maxLeft) {
+    left = leftCandidate
+  } else {
+    left = Math.min(maxLeft, Math.max(minLeft, rightCandidate))
+  }
+
+  const minTop = viewport.top + margin
+  const maxTop = Math.max(minTop, viewport.bottom - margin - popoverSize.height)
+  const preferredTop = anchor.top - 8
+  const top = Math.min(maxTop, Math.max(minTop, preferredTop))
+
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+  }
 }
 
 export interface AcroFormField {
@@ -80,6 +155,22 @@ export interface RectAnnotation extends BaseAnnotation {
   y0: number
   x1: number
   y1: number
+  fillColor?: string | null
+  isWhiteout?: boolean
+}
+
+export interface ImageAnnotation extends BaseAnnotation {
+  type: 'image'
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+  assetId: string
+  fileName: string
+  previewUrl: string
+  naturalWidth: number
+  naturalHeight: number
+  lockAspectRatio?: boolean
 }
 
 export interface ArrowAnnotation extends BaseAnnotation {
@@ -112,6 +203,12 @@ export type AnnotationItem =
   | ArrowAnnotation
   | InkAnnotation
   | TextboxAnnotation
+  | ImageAnnotation
+
+export function getAnnotationLabel(item: AnnotationItem): string {
+  if (item.type === 'rect' && item.isWhiteout) return TOOL_LABELS.whiteout
+  return TOOL_LABELS[item.type]
+}
 
 export interface EditSnapshot {
   annotations: AnnotationItem[]
@@ -224,15 +321,15 @@ export function editHistoryReducer(
     }
 
     case 'init-form-values': {
+      const mergeValues = (snapshot: EditSnapshot): EditSnapshot => ({
+        ...snapshot,
+        formValues: { ...action.values, ...snapshot.formValues },
+      })
       return {
         ...state,
-        present: {
-          ...state.present,
-          formValues: { ...action.values },
-        },
-        past: [],
-        future: [],
-        coalesceKey: null,
+        present: mergeValues(state.present),
+        past: state.past.map(mergeValues),
+        future: state.future.map(mergeValues),
       }
     }
 
@@ -288,6 +385,7 @@ export function getAnnotationBounds(item: AnnotationItem): NormalizedRect {
   switch (item.type) {
     case 'rect':
     case 'textbox':
+    case 'image':
       return { x0: item.x0, y0: item.y0, x1: item.x1, y1: item.y1 }
     case 'arrow':
       return {
@@ -341,6 +439,7 @@ export function moveAnnotationBy(item: AnnotationItem, dx: number, dy: number): 
   switch (item.type) {
     case 'rect':
     case 'textbox':
+    case 'image':
       return {
         ...item,
         x0: clamp01(item.x0 + clampedDx),
@@ -382,7 +481,31 @@ export function moveAnnotationBy(item: AnnotationItem, dx: number, dy: number): 
   }
 }
 
-export function serializeAnnotations(annotations: readonly AnnotationItem[]): object[] {
+export function collectOrderedImageAssets(
+  annotations: readonly AnnotationItem[],
+  assetFiles: ReadonlyMap<string, File>,
+): { assetIndexById: Map<string, number>; orderedFiles: File[] } {
+  const assetIndexById = new Map<string, number>()
+  const orderedFiles: File[] = []
+  for (const item of annotations) {
+    if (item.type !== 'image') continue
+    if (assetIndexById.has(item.assetId)) continue
+    const file = assetFiles.get(item.assetId)
+    if (!file) continue
+    assetIndexById.set(item.assetId, orderedFiles.length)
+    orderedFiles.push(file)
+  }
+  return { assetIndexById, orderedFiles }
+}
+
+export function serializeAnnotations(
+  annotations: readonly AnnotationItem[],
+  assetIndexById?: ReadonlyMap<string, number>,
+): object[] {
+  const fallbackAssetIndices = new Map<string, number>()
+  let nextFallbackIndex = assetIndexById
+    ? Math.max(-1, ...assetIndexById.values()) + 1
+    : 0
   return annotations
     .filter((item) => item.type !== 'textbox' || item.text.trim().length > 0)
     .map((item) => {
@@ -399,7 +522,14 @@ export function serializeAnnotations(annotations: readonly AnnotationItem[]): ob
         case 'sticky_note':
           return { ...common, x: item.x, y: item.y, text: item.text }
         case 'rect':
-          return { ...common, x0: item.x0, y0: item.y0, x1: item.x1, y1: item.y1 }
+          return {
+            ...common,
+            x0: item.x0,
+            y0: item.y0,
+            x1: item.x1,
+            y1: item.y1,
+            fill_color: item.fillColor ?? null,
+          }
         case 'arrow':
           return { ...common, x0: item.x0, y0: item.y0, x1: item.x1, y1: item.y1 }
         case 'ink':
@@ -414,6 +544,26 @@ export function serializeAnnotations(annotations: readonly AnnotationItem[]): ob
             text: item.text.trim(),
             font_size: item.fontSize,
           }
+        case 'image': {
+          let assetIndex = assetIndexById?.get(item.assetId)
+          if (assetIndex === undefined) {
+            assetIndex = fallbackAssetIndices.get(item.assetId)
+            if (assetIndex === undefined) {
+              // Never reuse an index that already points at another uploaded asset.
+              assetIndex = nextFallbackIndex
+              fallbackAssetIndices.set(item.assetId, assetIndex)
+              nextFallbackIndex += 1
+            }
+          }
+          return {
+            ...common,
+            x0: item.x0,
+            y0: item.y0,
+            x1: item.x1,
+            y1: item.y1,
+            asset_index: assetIndex,
+          }
+        }
       }
     })
 }

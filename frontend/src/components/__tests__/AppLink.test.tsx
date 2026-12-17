@@ -1,6 +1,7 @@
 import { createRef } from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useAppStore } from '@/lib/store'
 
 const linkProps = vi.hoisted(() => ({
   current: null as Record<string, unknown> | null,
@@ -100,5 +101,88 @@ describe('AppLink', () => {
       rel: 'noopener',
     })
     expect(linkProps.current?.onNavigate).toBe(onNavigate)
+  })
+
+  describe('global dirty navigation guard', () => {
+    afterEach(() => {
+      useAppStore.getState().clearDirtyWorkspace()
+    })
+
+    it('intercepts unmodified left-clicks targeting a different route while dirty', () => {
+      useAppStore.getState().setDirtyWorkspace({
+        route: '/sign',
+        toolTitle: 'Sign PDF',
+        reason: 'edits',
+        undownloadedBatchCount: 0,
+      })
+
+      render(
+        <AppLink href="/workflows" replace scroll={false}>
+          Workflows
+        </AppLink>,
+      )
+
+      const link = screen.getByRole('link', { name: 'Workflows' })
+      const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+      const notPrevented = link.dispatchEvent(clickEvent)
+
+      expect(notPrevented).toBe(false)
+      expect(clickEvent.defaultPrevented).toBe(true)
+      expect(useAppStore.getState().pendingNavigation).toEqual({
+        href: '/workflows',
+        replace: true,
+        scroll: false,
+      })
+    })
+
+    it('preserves browser default for modifier clicks, middle clicks, external links, same route, and hash anchors', () => {
+      useAppStore.getState().setDirtyWorkspace({
+        route: '/sign',
+        toolTitle: 'Sign PDF',
+        reason: 'edits',
+        undownloadedBatchCount: 0,
+      })
+
+      render(
+        <div>
+          <AppLink href="/workflows">Workflows</AppLink>
+          <AppLink href="/workflows" target="_blank">
+            Workflows New Tab
+          </AppLink>
+          <AppLink href="https://example.com">External</AppLink>
+          <AppLink href="#privacy">Hash Anchor</AppLink>
+          <AppLink href="/sign/">Same Route</AppLink>
+          <AppLink href="/sign#top">Same Route Hash</AppLink>
+        </div>,
+      )
+
+      const workflows = screen.getByRole('link', { name: 'Workflows' })
+      for (const init of [
+        { metaKey: true },
+        { ctrlKey: true },
+        { shiftKey: true },
+        { altKey: true },
+        { button: 1 },
+      ]) {
+        const event = new MouseEvent('click', { bubbles: true, cancelable: true, ...init })
+        workflows.dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(false)
+      }
+
+      for (const name of [
+        'Workflows New Tab',
+        'External',
+        'Hash Anchor',
+        'Same Route',
+        'Same Route Hash',
+      ]) {
+        const link = screen.getByRole('link', { name })
+        const event = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+        link.dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(false)
+      }
+
+      expect(useAppStore.getState().pendingNavigation).toBeNull()
+    })
   })
 })

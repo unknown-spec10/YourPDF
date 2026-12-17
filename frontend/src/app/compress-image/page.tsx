@@ -24,13 +24,19 @@ type CompressImageArgs = {
   file: File
   quality?: number
   targetKb?: number
+  stripMetadata: boolean
 }
 
-function buildCompressImageFormData({ file, quality, targetKb }: CompressImageArgs) {
-  return buildSingleFileFormData(
-    file,
-    targetKb !== undefined ? { target_kb: targetKb } : { quality: quality ?? 70 },
-  )
+function buildCompressImageFormData({
+  file,
+  quality,
+  targetKb,
+  stripMetadata,
+}: CompressImageArgs) {
+  return buildSingleFileFormData(file, {
+    ...(targetKb !== undefined ? { target_kb: targetKb } : { quality: quality ?? 70 }),
+    strip_metadata: stripMetadata,
+  })
 }
 
 const compressImageSubmitter = (args: CompressImageArgs) =>
@@ -44,6 +50,7 @@ export default function CompressImagePage() {
   const [presetId, setPresetId] = useState<CompressionPresetId>(DEFAULT_COMPRESSION_PRESET)
   const [customQuality, setCustomQuality] = useState(75)
   const [targetKb, setTargetKb] = useState('100')
+  const [stripMetadata, setStripMetadata] = useState(true)
 
   const job = useFileJob<CompressImageArgs>(compressImageSubmitter)
   const preset = getCompressionPreset(presetId)
@@ -71,9 +78,9 @@ export default function CompressImagePage() {
       : `${preset.label} · ${preset.imageSubtitle}`
 
   const buildRequestArgs = (forFile: File): CompressImageArgs => {
-    if (isTarget) return { file: forFile, targetKb: targetKbValue }
-    if (isCustom) return { file: forFile, quality: customQuality }
-    return { file: forFile, quality: preset.imageQuality }
+    if (isTarget) return { file: forFile, targetKb: targetKbValue, stripMetadata }
+    if (isCustom) return { file: forFile, quality: customQuality, stripMetadata }
+    return { file: forFile, quality: preset.imageQuality, stripMetadata }
   }
 
   const handleSubmit = async () => {
@@ -136,10 +143,10 @@ export default function CompressImagePage() {
             ? targetNotReached
               ? `The image could not be reduced to ${targetKb} KB. The smallest result we could produce is below.`
               : targetAlreadyMet
-                ? `This image is already at or below ${targetKb} KB, so the original file was returned.`
+                ? `This image is already at or below ${targetKb} KB, so it was not compressed further.`
                 : `The compressed image meets your ${targetKb} KB target.`
             : alreadyOptimized
-              ? 'Compression would have made this image larger, so the original file was returned.'
+              ? 'Compression would have made this image larger, so it was not compressed further.'
               : 'Your compressed image is ready. Preview it below, then download.'}
           {sizeDelta ? (
             <span className="mt-2 block font-mono text-xs tabular-nums text-muted">
@@ -274,6 +281,24 @@ export default function CompressImagePage() {
               <p className="text-xs text-muted leading-relaxed">{preset.imageDescription}</p>
             </div>
           )}
+
+          <div className="border-t border-border pt-3">
+            <label className="flex items-start gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={stripMetadata}
+                onChange={(e) => setStripMetadata(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border border-input-border bg-surface accent-accent cursor-pointer"
+              />
+              <span className="flex flex-col gap-0.5">
+                <span className="text-xs font-medium text-foreground">Strip metadata</span>
+                <span className="text-[11px] text-muted leading-relaxed">
+                  Remove EXIF, GPS location, and camera tags while keeping visual orientation
+                  and color profile when the output format supports it.
+                </span>
+              </span>
+            </label>
+          </div>
         </div>
       }
       preview={{

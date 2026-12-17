@@ -21,8 +21,11 @@ MAX_FIELD_VALUE_LENGTH = 4000
 MAX_HIGHLIGHT_RECTS = 100
 MAX_INK_STROKES = 50
 MAX_INK_POINTS_PER_STROKE = 500
+MAX_EDIT_ASSETS = 20
 
-ANNOTATION_TYPES = frozenset({"highlight", "sticky_note", "rect", "arrow", "ink", "textbox"})
+ANNOTATION_TYPES = frozenset(
+    {"highlight", "sticky_note", "rect", "arrow", "ink", "textbox", "image"}
+)
 _HEX_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{6})$")
 
 
@@ -100,7 +103,7 @@ def _parse_page_index(value: object, label: str) -> int:
     return value
 
 
-def parse_annotations(raw: str) -> list[dict]:
+def parse_annotations(raw: str, *, asset_count: int = 0) -> list[dict]:
     """Validate and normalize an annotation manifest JSON array."""
     items = _json_array(raw, "annotations", max_items=MAX_ANNOTATIONS)
     parsed: list[dict] = []
@@ -227,6 +230,18 @@ def parse_annotations(raw: str) -> list[dict]:
                 raise InvalidRequest(f"{prefix}.font_size must be between 6 and 72.")
             base["text"] = text.strip()
             base["font_size"] = font_size
+
+        elif annot_type == "image":
+            rect = _parse_normalized_rect(item, prefix)
+            base.update(rect)
+            raw_asset_index = item.get("asset_index")
+            if isinstance(raw_asset_index, bool) or not isinstance(raw_asset_index, int):
+                raise InvalidRequest(f"{prefix}.asset_index must be a non-negative integer.")
+            if asset_count <= 0 or raw_asset_index < 0 or raw_asset_index >= asset_count:
+                raise InvalidRequest(
+                    f"{prefix}.asset_index ({raw_asset_index}) is out of range for {asset_count} uploaded image asset(s)."
+                )
+            base["asset_index"] = raw_asset_index
 
         parsed.append(base)
 

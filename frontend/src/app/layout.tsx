@@ -3,6 +3,7 @@ import localFont from "next/font/local";
 import "./globals.css";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
+import GlobalNavigationGuard from "@/components/GlobalNavigationGuard";
 import RefreshOnHistoryNavigation from "@/components/RefreshOnHistoryNavigation";
 import { TOOL_COUNT } from "@/lib/tools";
 
@@ -117,6 +118,7 @@ export default function RootLayout({
           {children}
         </main>
         <Footer />
+        <GlobalNavigationGuard />
       </body>
     </html>
   );

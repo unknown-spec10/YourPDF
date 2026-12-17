@@ -17,8 +17,10 @@ import PdfPagePreview from '../PdfPagePreview'
 import {
   usePdfDocument,
   usePdfDocumentCache,
+  usePdfEncryptedFiles,
   usePdfPageCount,
   usePdfPageCounts,
+  usePdfPageCountsWithStatus,
   type PdfPageCountEntry,
   type PdfSource,
 } from '../usePdfDocument'
@@ -696,6 +698,102 @@ describe('usePdfPageCount and usePdfPageCounts', () => {
     expect(result.current.pageCount).toBeNull()
     expect(result.current.error).toMatch(/password-protected/i)
     expect(fetchMock).not.toHaveBeenCalled()
+
+    unmount()
+    await flushMicrotasks()
+  })
+
+  it('detects encrypted PDFs in usePdfEncryptedFiles, ignores non-PDF files, and clears after in-place unlock replacement', async () => {
+    const passwordErr = Object.assign(new Error('No password given'), {
+      name: 'PasswordException',
+    })
+    pdf.getDocument.mockImplementation(({ data }: { data: Uint8Array }) => {
+      if (data[0] === 2) {
+        return { promise: Promise.reject(passwordErr), destroy: vi.fn() }
+      }
+      return { promise: Promise.resolve(makeFakeDoc(4)), destroy: vi.fn() }
+    })
+
+    const cleanFile = new File([new Uint8Array([1])], 'clean.pdf', { type: 'application/pdf' })
+    const lockedFile = new File([new Uint8Array([2])], 'locked.pdf', { type: 'application/pdf' })
+    const imageFile = new File([new Uint8Array([3])], 'photo.png', { type: 'image/png' })
+    vi.spyOn(cleanFile, 'arrayBuffer').mockResolvedValue(new Uint8Array([1]).buffer)
+    vi.spyOn(lockedFile, 'arrayBuffer').mockResolvedValue(new Uint8Array([2]).buffer)
+    vi.spyOn(imageFile, 'arrayBuffer').mockResolvedValue(new Uint8Array([3]).buffer)
+
+    const { result, rerender, unmount } = renderHook(
+      ({ files }: { files: File[] }) => usePdfEncryptedFiles(files),
+      { initialProps: { files: [cleanFile, lockedFile, imageFile] } },
+    )
+
+    await waitFor(() => expect(result.current.has(lockedFile)).toBe(true))
+    expect(result.current.has(cleanFile)).toBe(false)
+    expect(result.current.has(imageFile)).toBe(false)
+    expect(pdf.getDocument).toHaveBeenCalledTimes(2)
+
+    const unlockedFile = new File([new Uint8Array([4])], 'locked.pdf', {
+      type: 'application/pdf',
+    })
+    vi.spyOn(unlockedFile, 'arrayBuffer').mockResolvedValue(new Uint8Array([4]).buffer)
+    rerender({ files: [cleanFile, unlockedFile, imageFile] })
+
+    await waitFor(() => expect(result.current.size).toBe(0))
+    expect(result.current.has(unlockedFile)).toBe(false)
+    expect(pdf.getDocument).toHaveBeenCalledTimes(3)
+    expect(pdf.getDocument.mock.calls.some(([arg]) => (arg as { data?: Uint8Array }).data?.[0] === 3)).toBe(false)
+
+    unmount()
+    await flushMicrotasks()
+  })
+
+  it('reports encryptedKeys in usePdfPageCountsWithStatus and clears them when a key is replaced', async () => {
+    const passwordErr = Object.assign(new Error('No password given'), {
+      name: 'PasswordException',
+    })
+    pdf.getDocument.mockImplementation(({ url }: { url: string }) => {
+      if (url === 'blob:locked-count') {
+        return { promise: Promise.reject(passwordErr), destroy: vi.fn() }
+      }
+      return { promise: Promise.resolve(makeFakeDoc(6)), destroy: vi.fn() }
+    })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const openEntry: PdfPageCountEntry = {
+      key: 'k1',
+      url: 'blob:open-count',
+      file: new File(['open'], 'open.pdf', { type: 'application/pdf' }),
+    }
+    const lockedEntry: PdfPageCountEntry = {
+      key: 'k2',
+      url: 'blob:locked-count',
+      file: new File(['locked'], 'locked.pdf', { type: 'application/pdf' }),
+    }
+    const { result, rerender, unmount } = renderHook(
+      ({ entries }: { entries: PdfPageCountEntry[] }) => usePdfPageCountsWithStatus(entries),
+      { initialProps: { entries: [openEntry, lockedEntry] } },
+    )
+
+    await waitFor(() => {
+      expect(result.current.counts).toEqual({ k1: 6 })
+      expect(result.current.encryptedKeys).toEqual({ k2: true })
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    rerender({
+      entries: [
+        openEntry,
+        {
+          key: 'k2',
+          url: 'blob:unlocked-count',
+          file: new File(['unlocked'], 'locked.pdf', { type: 'application/pdf' }),
+        },
+      ],
+    })
+    await waitFor(() => {
+      expect(result.current.counts).toEqual({ k1: 6, k2: 6 })
+      expect(result.current.encryptedKeys).toEqual({})
+    })
 
     unmount()
     await flushMicrotasks()

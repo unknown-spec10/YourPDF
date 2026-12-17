@@ -1,14 +1,25 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
+import { createPortal } from 'react-dom'
 import dynamic from 'next/dynamic'
-import { useRouter } from 'next/navigation'
 import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  Eraser,
   FilePenLine,
   Highlighter,
+  Image as ImageIcon,
   Loader2,
   Minus,
   MousePointer2,
@@ -18,17 +29,22 @@ import {
   RotateCcw,
   Square,
   StickyNote,
+  Trash2,
   Type,
   Undo2,
+  Upload,
   X,
 } from 'lucide-react'
 
 import {
   CanvasPositionControls,
+  MIN_RECT_SIZE,
   clampNormalizedRect,
   isEditableElement,
+  resizeNormalizedRectCorner,
   useCanvasKeyboardMovement,
   useCanvasLiveAnnouncement,
+  type RectCorner,
 } from '@/components/pdf/CanvasPositionControls'
 import type {
   NormalizedLine,
@@ -42,11 +58,17 @@ import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJo
 import { API_URL, apiKeyHeaders, buildSingleFileFormData, submitJob } from '@/lib/api'
 import {
   COLOR_PRESETS,
+  MAX_EDIT_ASSETS,
+  MAX_EDIT_IMAGE_BYTES,
   STROKE_WIDTH_PRESETS,
   TOOL_LABELS,
+  collectOrderedImageAssets,
+  computeClampedPopoverPosition,
+  createDefaultToolStyles,
   createInitialEditHistory,
   editHistoryReducer,
   getAnnotationBounds,
+  getAnnotationLabel,
   getChangedFormUpdates,
   moveAnnotationBy,
   serializeAnnotations,
@@ -55,8 +77,10 @@ import {
   type AnnotationItem,
   type EditWorkspaceMode,
   type FormFieldValues,
+  type ImageAnnotation,
+  type StickyNoteAnnotation,
+  type ToolStyleMap,
 } from '@/lib/editPdf'
-import { stashFile } from '@/lib/handoff'
 
 const PdfCanvasViewer = dynamic(() => import('@/components/pdf/PdfCanvasViewer'), {
   ssr: false,
@@ -72,16 +96,35 @@ const PdfCanvasViewer = dynamic(() => import('@/components/pdf/PdfCanvasViewer')
 const MAX_ANNOTATIONS = 500
 const ENCRYPTED_PDF_MESSAGE = 'This PDF is password-protected. Unlock it before editing.'
 
-function hasDetectedFormFields(fieldObjects: unknown): boolean {
-  if (!fieldObjects) return false
-  if (fieldObjects instanceof Map) {
-    return fieldObjects.size > 0
-  }
-  if (typeof fieldObjects === 'object') {
-    return Object.keys(fieldObjects).length > 0
-  }
-  return false
+const ACCEPTED_IMAGE_EXTENSIONS = /\.(png|jpe?g)$/i
+const ACCEPTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg'])
+
+function isWhiteHex(hex: string | null | undefined): boolean {
+  return (hex ?? '').trim().toLowerCase() === '#ffffff'
 }
+
+function loadImageDimensions(url: string): Promise<{ width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const img = new window.Image()
+    img.onload = () => {
+      resolve({
+        width: img.naturalWidth || img.width || 1,
+        height: img.naturalHeight || img.height || 1,
+      })
+    }
+    img.onerror = () => reject(new Error('Could not decode image file.'))
+    img.src = url
+  })
+}
+
+const CORNER_HANDLES: readonly { corner: RectCorner; label: string }[] = [
+  { corner: 'nw', label: 'Resize top-left corner' },
+  { corner: 'ne', label: 'Resize top-right corner' },
+  { corner: 'sw', label: 'Resize bottom-left corner' },
+  { corner: 'se', label: 'Resize bottom-right corner' },
+]
+
+type InspectErrorKind = 'encrypted' | 'corrupt' | 'failed' | null
 
 interface PageOverlayPayload {
   annotations: AnnotationItem[]
@@ -89,7 +132,267 @@ interface PageOverlayPayload {
   formValues: FormFieldValues
   selectedId: string | null
   openNoteId: string | null
-  interactiveOverlays: boolean
+  editingTextId: string | null
+  annotationsInteractive: boolean
+  formsInteractive: boolean
+}
+
+interface ActivePointerDrag {
+  kind: 'move' | RectCorner
+  id: string
+  pointerId: number
+  startClientX: number
+  startClientY: number
+  pageWidth: number
+  pageHeight: number
+  startAnnotation: AnnotationItem
+  gestureId: number
+  moved: boolean
+}
+
+function cornerHandlePositionClass(rect: NormalizedRect, corner: RectCorner): string {
+  const nearLeft = rect.x0 <= 0.02
+  const nearRight = rect.x1 >= 0.98
+  const nearTop = rect.y0 <= 0.015
+  const nearBottom = rect.y1 >= 0.985
+  const horizontal = corner.includes('w')
+    ? nearLeft
+      ? 'left-0'
+      : '-left-2'
+    : nearRight
+      ? 'right-0'
+      : '-right-2'
+  const vertical = corner.startsWith('n')
+    ? nearTop
+      ? 'top-0'
+      : '-top-2'
+    : nearBottom
+      ? 'bottom-0'
+      : '-bottom-2'
+  const cursor = corner === 'nw' || corner === 'se' ? 'cursor-nwse-resize' : 'cursor-nesw-resize'
+  return `${horizontal} ${vertical} ${cursor}`
+}
+
+function InlineTextboxEditor({
+  value,
+  color,
+  fontSize,
+  ariaLabel,
+  onChange,
+  onExit,
+}: {
+  value: string
+  color: string
+  fontSize: number
+  ariaLabel: string
+  onChange: (nextValue: string) => void
+  onExit: () => void
+}) {
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.focus()
+    const len = el.value.length
+    el.setSelectionRange(len, len)
+  }, [])
+
+  return (
+    <textarea
+      ref={textareaRef}
+      aria-label={ariaLabel}
+      value={value}
+      placeholder="Type text…"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => onChange(e.target.value)}
+      onKeyDown={(e) => {
+        e.stopPropagation()
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          onExit()
+        }
+      }}
+      onBlur={onExit}
+      className="h-full w-full resize-none bg-transparent text-left leading-tight placeholder:text-neutral-400 focus:outline-none"
+      style={{ color, fontSize: `${fontSize}px` }}
+    />
+  )
+}
+
+function StickyNotePopover({
+  note,
+  getAnchorEl,
+  getViewportEl,
+  zoom,
+  onChangeText,
+  onClose,
+}: {
+  note: StickyNoteAnnotation
+  getAnchorEl: (noteId: string) => HTMLElement | null
+  getViewportEl: () => HTMLElement | null
+  zoom: number
+  onChangeText: (text: string) => void
+  onClose: () => void
+}) {
+  const popoverRef = useRef<HTMLDivElement>(null)
+  const frameRef = useRef<number | null>(null)
+  const [position, setPosition] = useState<{ left: number; top: number } | null>(null)
+
+  const updatePosition = useCallback(() => {
+    if (typeof window === 'undefined') return
+    const anchorEl = getAnchorEl(note.id)
+    const popoverEl = popoverRef.current
+    const popoverWidth = popoverEl?.offsetWidth || 240
+    const popoverHeight = popoverEl?.offsetHeight || 136
+    const margin = 16
+
+    const mobileFooterReserve = window.innerWidth < 1024 ? 76 : 0
+    const winRect = {
+      left: 0,
+      top: 0,
+      right: window.innerWidth,
+      bottom: Math.max(margin * 2 + popoverHeight, window.innerHeight - mobileFooterReserve),
+    }
+
+    let bounds = winRect
+    const viewportEl = getViewportEl()
+    if (viewportEl) {
+      const vr = viewportEl.getBoundingClientRect()
+      const intersected = {
+        left: Math.max(winRect.left, vr.left),
+        top: Math.max(winRect.top, vr.top),
+        right: Math.min(winRect.right, vr.right),
+        bottom: Math.min(winRect.bottom, vr.bottom),
+      }
+      bounds = {
+        left:
+          intersected.right - intersected.left >= popoverWidth + margin * 2
+            ? intersected.left
+            : winRect.left,
+        right:
+          intersected.right - intersected.left >= popoverWidth + margin * 2
+            ? intersected.right
+            : winRect.right,
+        top:
+          intersected.bottom - intersected.top >= popoverHeight + margin * 2
+            ? intersected.top
+            : winRect.top,
+        bottom:
+          intersected.bottom - intersected.top >= popoverHeight + margin * 2
+            ? intersected.bottom
+            : winRect.bottom,
+      }
+    }
+
+    const anchorRect = anchorEl
+      ? anchorEl.getBoundingClientRect()
+      : {
+          left: bounds.left + margin,
+          top: bounds.top + margin,
+          right: bounds.left + margin,
+          bottom: bounds.top + margin,
+        }
+
+    const next = computeClampedPopoverPosition(
+      {
+        left: anchorRect.left,
+        top: anchorRect.top,
+        right: anchorRect.right,
+        bottom: anchorRect.bottom,
+      },
+      { width: popoverWidth, height: popoverHeight },
+      bounds,
+      12,
+      margin,
+    )
+    setPosition((prev) =>
+      prev && prev.left === next.left && prev.top === next.top ? prev : next,
+    )
+  }, [getAnchorEl, getViewportEl, note.id])
+
+  const scheduleUpdate = useCallback(() => {
+    if (typeof window === 'undefined' || frameRef.current !== null) return
+    frameRef.current = window.requestAnimationFrame(() => {
+      frameRef.current = null
+      updatePosition()
+    })
+  }, [updatePosition])
+
+  useLayoutEffect(() => {
+    updatePosition()
+    scheduleUpdate()
+    window.addEventListener('scroll', scheduleUpdate, { capture: true, passive: true })
+    window.addEventListener('resize', scheduleUpdate, { passive: true })
+    return () => {
+      if (frameRef.current !== null) {
+        window.cancelAnimationFrame(frameRef.current)
+        frameRef.current = null
+      }
+      window.removeEventListener('scroll', scheduleUpdate, { capture: true })
+      window.removeEventListener('resize', scheduleUpdate)
+    }
+  }, [updatePosition, scheduleUpdate])
+
+  useLayoutEffect(() => {
+    scheduleUpdate()
+  }, [note.x, note.y, zoom, scheduleUpdate])
+
+  if (typeof document === 'undefined') return null
+
+  return createPortal(
+    <div
+      ref={popoverRef}
+      role="dialog"
+      aria-label={`Note on page ${note.page + 1}`}
+      data-testid="sticky-note-popover"
+      className="fixed z-50 w-60 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-3 text-foreground shadow-2xl"
+      style={{
+        left: `${position?.left ?? 16}px`,
+        top: `${position?.top ?? 16}px`,
+      }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          onClose()
+        }
+      }}
+    >
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <span
+            className="h-2 w-2 shrink-0 rounded-full"
+            style={{ backgroundColor: note.color }}
+            aria-hidden="true"
+          />
+          <span className="text-xs font-semibold text-foreground">
+            Note � Page {note.page + 1}
+          </span>
+        </div>
+        <button
+          type="button"
+          aria-label="Close note popover"
+          onClick={onClose}
+          className="rounded p-0.5 text-muted hover:bg-surface-2 hover:text-foreground"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+      <textarea
+        aria-label={`Sticky note text on page ${note.page + 1}`}
+        rows={3}
+        value={note.text}
+        onChange={(e) => onChangeText(e.target.value)}
+        className="w-full resize-none rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-accent"
+        placeholder="Write a comment."
+      />
+    </div>,
+    document.body,
+  )
 }
 
 function nextAnnotationId(): string {
@@ -100,7 +403,6 @@ function nextAnnotationId(): string {
 }
 
 export default function EditPdfPage() {
-  const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
   const [pageCount, setPageCount] = useState<number>(0)
   const [zoom, setZoom] = useState<number>(1)
@@ -108,18 +410,19 @@ export default function EditPdfPage() {
   const [workspaceMode, setWorkspaceMode] = useState<EditWorkspaceMode>('annotate')
   const [activeTool, setActiveTool] = useState<AnnotateTool>('highlight')
   const [shapeKind, setShapeKind] = useState<'rect' | 'arrow'>('rect')
-  const [color, setColor] = useState<string>(COLOR_PRESETS[0].hex)
-  const [opacity, setOpacity] = useState<number>(45)
-  const [strokeWidth, setStrokeWidth] = useState<number>(2)
-  const [fontSize, setFontSize] = useState<number>(13)
+  const [toolStyles, setToolStyles] = useState<ToolStyleMap>(createDefaultToolStyles)
+  const [fillEnabled, setFillEnabled] = useState<boolean>(false)
+  const [fillColor, setFillColor] = useState<string>('#ffffff')
   const [flattenOutput, setFlattenOutput] = useState<boolean>(false)
+  const [activePage, setActivePage] = useState<number>(0)
 
   const [formFields, setFormFields] = useState<AcroFormField[]>([])
   const [initialFormValues, setInitialFormValues] = useState<FormFieldValues>({})
   const [inspectingForms, setInspectingForms] = useState<boolean>(false)
   const [inspectError, setInspectError] = useState<string | null>(null)
-  const [inspectEncrypted, setInspectEncrypted] = useState<boolean>(false)
+  const [inspectErrorKind, setInspectErrorKind] = useState<InspectErrorKind>(null)
   const [openNoteId, setOpenNoteId] = useState<string | null>(null)
+  const [editingTextId, setEditingTextId] = useState<string | null>(null)
   const [validationError, setValidationError] = useState<string | null>(null)
 
   const [history, dispatch] = useReducer(editHistoryReducer, undefined, createInitialEditHistory)
@@ -128,6 +431,17 @@ export default function EditPdfPage() {
   const inspectAbortRef = useRef<AbortController | null>(null)
   const scrollToPageRef = useRef<((pageIndex: number) => boolean) | null>(null)
   const formInputRefs = useRef<Map<string, HTMLElement>>(new Map())
+  const notePinRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
+  const viewerContainerRef = useRef<HTMLDivElement>(null)
+  const dragRef = useRef<ActivePointerDrag | null>(null)
+  const gestureCounterRef = useRef(0)
+  const suppressPinClickIdRef = useRef<string | null>(null)
+  const pinClickSuppressTimerRef = useRef<number | null>(null)
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
+  const replaceImageTargetIdRef = useRef<string | null>(null)
+  const assetStoreRef = useRef<Map<string, { file: File; url: string }>>(new Map())
+  const workspaceGenerationRef = useRef(0)
+  const activePageRef = useRef(0)
 
   const {
     doc: pdfDoc,
@@ -141,22 +455,45 @@ export default function EditPdfPage() {
     annotations: string
     formUpdates: string
     flattenOutput: boolean
-  }>(async ({ file: targetFile, annotations: annJson, formUpdates, flattenOutput: flatten }) =>
-    submitJob(
-      '/api/v1/edit/apply',
-      buildSingleFileFormData(targetFile, {
+    assets: File[]
+  }>(
+    async ({
+      file: targetFile,
+      annotations: annJson,
+      formUpdates,
+      flattenOutput: flatten,
+      assets,
+    }) => {
+      const formData = buildSingleFileFormData(targetFile, {
         annotations: annJson,
         form_updates: formUpdates,
         flatten_output: String(flatten),
-      }),
-    ),
+      })
+      for (const assetFile of assets) {
+        formData.append('assets', assetFile)
+      }
+      return submitJob('/api/v1/edit/apply', formData)
+    },
   )
 
   const { annotations, formValues } = history.present
+  const annotationsRef = useRef(annotations)
   const selectedAnnotation = useMemo(
     () => annotations.find((item) => item.id === history.selectedId) ?? null,
     [annotations, history.selectedId],
   )
+
+  useEffect(() => {
+    annotationsRef.current = annotations
+    activePageRef.current = activePage
+  }, [activePage, annotations])
+
+  const effectiveEditingTextId =
+    workspaceMode === 'annotate' &&
+    selectedAnnotation?.type === 'textbox' &&
+    selectedAnnotation.id === editingTextId
+      ? editingTextId
+      : null
 
   const changedFormUpdates = useMemo(
     () => getChangedFormUpdates(formFields, initialFormValues, formValues),
@@ -176,7 +513,7 @@ export default function EditPdfPage() {
       inspectAbortRef.current = controller
       setInspectingForms(true)
       setInspectError(null)
-      setInspectEncrypted(false)
+      setInspectErrorKind(null)
 
       try {
         const formData = buildSingleFileFormData(nextFile)
@@ -198,10 +535,17 @@ export default function EditPdfPage() {
           } catch {
             // Non-JSON error body
           }
-          if (errorCode === 'ENCRYPTED_PDF' || response.status === 422) {
-            setInspectEncrypted(true)
+          if (errorCode === 'ENCRYPTED_PDF') {
+            setInspectErrorKind('encrypted')
             setInspectError(detailToMessage(detail) ?? ENCRYPTED_PDF_MESSAGE)
+          } else if (errorCode === 'CORRUPT_PDF') {
+            setInspectErrorKind('corrupt')
+            setInspectError(
+              detailToMessage(detail) ??
+                'This PDF appears to be corrupted or unreadable. Choose another file to edit.',
+            )
           } else {
+            setInspectErrorKind('failed')
             setInspectError(
               detailToMessage(detail) ??
                 messageForStatus(response.status, 'Could not inspect PDF form fields.'),
@@ -238,6 +582,7 @@ export default function EditPdfPage() {
         }
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') return
+        setInspectErrorKind('failed')
         setInspectError('Could not inspect PDF form fields. You can still annotate pages.')
       } finally {
         if (!controller.signal.aborted) {
@@ -247,6 +592,33 @@ export default function EditPdfPage() {
     },
     [announce],
   )
+
+  const revokeAllAssetUrls = useCallback(() => {
+    for (const entry of assetStoreRef.current.values()) {
+      URL.revokeObjectURL(entry.url)
+    }
+    assetStoreRef.current.clear()
+  }, [])
+
+  // Revoke object URLs for image assets no longer referenced anywhere in undo/redo history.
+  useEffect(() => {
+    const referencedIds = new Set<string>()
+    const collectFrom = (items: readonly AnnotationItem[]) => {
+      for (const item of items) {
+        if (item.type === 'image') referencedIds.add(item.assetId)
+      }
+    }
+    collectFrom(history.present.annotations)
+    for (const snap of history.past) collectFrom(snap.annotations)
+    for (const snap of history.future) collectFrom(snap.annotations)
+
+    for (const [assetId, entry] of assetStoreRef.current.entries()) {
+      if (!referencedIds.has(assetId)) {
+        URL.revokeObjectURL(entry.url)
+        assetStoreRef.current.delete(assetId)
+      }
+    }
+  }, [history])
 
   useEffect(() => {
     if (!file) {
@@ -264,103 +636,79 @@ export default function EditPdfPage() {
       inspectAbortRef.current?.abort()
       setFormFields([])
       setInitialFormValues({})
-      setInspectEncrypted(true)
+      setInspectErrorKind('encrypted')
       setInspectError(ENCRYPTED_PDF_MESSAGE)
       setInspectingForms(false)
       return
     }
 
-    if (pdfDocError) {
+    // Server inspection stays authoritative for every readable PDF, including when the
+    // local PDF.js field map is empty or unavailable and when local parsing fails for a
+    // non-password reason. Only locally-detected encryption skips the upload.
+    if (pdfDocError || pdfDoc) {
       void inspectUploadedForms(file)
       return () => {
         inspectAbortRef.current?.abort()
       }
-    }
-
-    if (!pdfDoc) {
-      return
-    }
-
-    inspectAbortRef.current?.abort()
-    const controller = new AbortController()
-    inspectAbortRef.current = controller
-    setInspectingForms(true)
-    setInspectError(null)
-    setInspectEncrypted(false)
-
-    void (async () => {
-      try {
-        if (typeof pdfDoc.getFieldObjects !== 'function') {
-          if (!controller.signal.aborted) {
-            await inspectUploadedForms(file)
-          }
-          return
-        }
-
-        const fieldObjects = await pdfDoc.getFieldObjects()
-        if (controller.signal.aborted) return
-
-        if (hasDetectedFormFields(fieldObjects)) {
-          await inspectUploadedForms(file)
-          return
-        }
-
-        setFormFields([])
-        setInitialFormValues({})
-        setInspectError(null)
-        setInspectEncrypted(false)
-        setInspectingForms(false)
-      } catch {
-        if (controller.signal.aborted) return
-        await inspectUploadedForms(file)
-      }
-    })()
-
-    return () => {
-      controller.abort()
-      inspectAbortRef.current?.abort()
     }
   }, [file, inspectUploadedForms, pdfDoc, pdfDocEncrypted, pdfDocError, pdfDocLoading])
 
   useEffect(() => {
     return () => {
       inspectAbortRef.current?.abort()
+      workspaceGenerationRef.current += 1
+      replaceImageTargetIdRef.current = null
+      if (pinClickSuppressTimerRef.current !== null) {
+        window.clearTimeout(pinClickSuppressTimerRef.current)
+        pinClickSuppressTimerRef.current = null
+      }
+      revokeAllAssetUrls()
     }
-  }, [])
+  }, [revokeAllAssetUrls])
 
   const handleFileAccepted = useCallback(
     (nextFile: File) => {
       inspectAbortRef.current?.abort()
+      workspaceGenerationRef.current += 1
+      replaceImageTargetIdRef.current = null
+      revokeAllAssetUrls()
       job.reset()
       setFile(nextFile)
       setPageCount(0)
+      setActivePage(0)
       setFormFields([])
       setInitialFormValues({})
       setInspectingForms(true)
       setInspectError(null)
-      setInspectEncrypted(false)
+      setInspectErrorKind(null)
       setOpenNoteId(null)
+      setEditingTextId(null)
       setValidationError(null)
       dispatch({ type: 'reset-all' })
     },
-    [job],
+    [job, revokeAllAssetUrls],
   )
 
   const handleReset = useCallback(() => {
     inspectAbortRef.current?.abort()
+    workspaceGenerationRef.current += 1
+    replaceImageTargetIdRef.current = null
+    revokeAllAssetUrls()
     job.reset()
     setFile(null)
     setPageCount(0)
+    setActivePage(0)
     setFormFields([])
     setInitialFormValues({})
     setInspectingForms(false)
     setInspectError(null)
-    setInspectEncrypted(false)
+    setInspectErrorKind(null)
     setOpenNoteId(null)
+    setEditingTextId(null)
     setValidationError(null)
     setFlattenOutput(false)
     dispatch({ type: 'reset-all' })
-  }, [job])
+  }, [job, revokeAllAssetUrls])
 
   // Global Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z undo/redo shortcuts outside text inputs.
   useEffect(() => {
@@ -383,6 +731,21 @@ export default function EditPdfPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [announce, file])
 
+  const switchWorkspaceMode = useCallback(
+    (mode: EditWorkspaceMode) => {
+      setWorkspaceMode(mode)
+      if (mode === 'forms') {
+        dispatch({ type: 'select', id: null })
+        setOpenNoteId(null)
+        setEditingTextId(null)
+        announce('Switched to Fill Forms mode.')
+      } else {
+        announce('Switched to Annotate mode.')
+      }
+    },
+    [announce],
+  )
+
   const selectTool = useCallback(
     (tool: AnnotateTool) => {
       setWorkspaceMode('annotate')
@@ -390,17 +753,7 @@ export default function EditPdfPage() {
       if (tool === 'rect' || tool === 'arrow') {
         setShapeKind(tool)
       }
-      if (tool === 'highlight') {
-        setColor(COLOR_PRESETS[0].hex)
-        setOpacity(45)
-      } else if (tool === 'sticky_note') {
-        setColor(COLOR_PRESETS[1].hex)
-        setOpacity(100)
-      } else if (tool === 'ink') {
-        setOpacity(100)
-      } else if (tool === 'rect' || tool === 'arrow' || tool === 'textbox') {
-        setOpacity(100)
-      }
+      setEditingTextId(null)
       announce(`${TOOL_LABELS[tool]} tool selected.`)
     },
     [announce],
@@ -410,12 +763,14 @@ export default function EditPdfPage() {
     if (workspaceMode === 'forms') return 'idle'
     switch (activeTool) {
       case 'select':
+      case 'image':
         return 'idle'
       case 'highlight':
         return 'select-text'
       case 'sticky_note':
         return 'point'
       case 'rect':
+      case 'whiteout':
       case 'textbox':
         return 'draw'
       case 'arrow':
@@ -426,97 +781,258 @@ export default function EditPdfPage() {
   }, [activeTool, workspaceMode])
 
   const ensureAnnotationCapacity = useCallback((): boolean => {
-    if (annotations.length >= MAX_ANNOTATIONS) {
+    if (annotationsRef.current.length >= MAX_ANNOTATIONS) {
       setValidationError(`You can place up to ${MAX_ANNOTATIONS} annotations per document.`)
       return false
     }
     setValidationError(null)
     return true
-  }, [annotations.length])
+  }, [])
+
+  const activeToolStyle = toolStyles[activeTool]
 
   const handleTextSelection = useCallback(
     (pageIndex: number, rects: NormalizedRect[]) => {
       if (workspaceMode !== 'annotate' || activeTool !== 'highlight' || !rects.length) return
       if (!ensureAnnotationCapacity()) return
+      const style = toolStyles.highlight
       const next: AnnotationItem = {
         id: nextAnnotationId(),
         type: 'highlight',
         page: pageIndex,
-        color,
-        opacity: opacity / 100,
-        strokeWidth,
+        color: style.color,
+        opacity: style.opacity / 100,
+        strokeWidth: style.strokeWidth,
         rects,
       }
       dispatch({ type: 'add-annotation', annotation: next })
+      setEditingTextId(null)
       window.getSelection()?.removeAllRanges()
       announce(`Added highlight on page ${pageIndex + 1}.`)
     },
-    [activeTool, announce, color, ensureAnnotationCapacity, opacity, strokeWidth, workspaceMode],
+    [activeTool, announce, ensureAnnotationCapacity, toolStyles.highlight, workspaceMode],
   )
 
   const handlePointClick = useCallback(
     (pageIndex: number, point: NormalizedPoint) => {
       if (workspaceMode !== 'annotate' || activeTool !== 'sticky_note') return
       if (!ensureAnnotationCapacity()) return
+      const style = toolStyles.sticky_note
+      setActivePage(pageIndex)
       const id = nextAnnotationId()
       const next: AnnotationItem = {
         id,
         type: 'sticky_note',
         page: pageIndex,
-        color,
-        opacity: opacity / 100,
-        strokeWidth,
+        color: style.color,
+        opacity: style.opacity / 100,
+        strokeWidth: style.strokeWidth,
         x: point.x,
         y: point.y,
-        text: 'Add comment…',
+        text: '',
       }
       dispatch({ type: 'add-annotation', annotation: next })
+      setEditingTextId(null)
       setOpenNoteId(id)
       announce(`Placed sticky note on page ${pageIndex + 1}.`)
     },
-    [activeTool, announce, color, ensureAnnotationCapacity, opacity, strokeWidth, workspaceMode],
+    [activeTool, announce, ensureAnnotationCapacity, toolStyles.sticky_note, workspaceMode],
+  )
+
+  const openImagePicker = useCallback((replaceId: string | null = null) => {
+    replaceImageTargetIdRef.current = replaceId
+    if (imageInputRef.current) {
+      imageInputRef.current.value = ''
+      imageInputRef.current.click()
+    }
+  }, [])
+
+  const handleImageFileChange = useCallback(
+    async (event: React.ChangeEvent<HTMLInputElement>) => {
+      const picked = event.target.files?.[0]
+      event.target.value = ''
+      const replaceTargetId = replaceImageTargetIdRef.current
+      replaceImageTargetIdRef.current = null
+      if (!picked) return
+
+      const hasValidExt = ACCEPTED_IMAGE_EXTENSIONS.test(picked.name)
+      const hasValidMime = !picked.type || ACCEPTED_IMAGE_MIMES.has(picked.type.toLowerCase())
+      if (!hasValidExt || !hasValidMime) {
+        setValidationError('Only PNG, JPG, and JPEG images are supported.')
+        return
+      }
+      if (picked.size > MAX_EDIT_IMAGE_BYTES) {
+        setValidationError('Each image must be 5 MB or smaller.')
+        return
+      }
+
+      const workspaceGeneration = workspaceGenerationRef.current
+      const previewUrl = URL.createObjectURL(picked)
+      let dimensions: { width: number; height: number }
+      try {
+        dimensions = await loadImageDimensions(previewUrl)
+      } catch {
+        URL.revokeObjectURL(previewUrl)
+        if (workspaceGeneration === workspaceGenerationRef.current) {
+          setValidationError(
+            'This image could not be decoded. Please choose a valid PNG or JPEG.',
+          )
+        }
+        return
+      }
+
+      if (workspaceGeneration !== workspaceGenerationRef.current) {
+        URL.revokeObjectURL(previewUrl)
+        return
+      }
+
+      if (replaceTargetId) {
+        const target = annotationsRef.current.find((item) => item.id === replaceTargetId)
+        if (!target || target.type !== 'image') {
+          URL.revokeObjectURL(previewUrl)
+          return
+        }
+        const assetId = nextAnnotationId()
+        assetStoreRef.current.set(assetId, { file: picked, url: previewUrl })
+        setValidationError(null)
+        dispatch({
+          type: 'update-annotation',
+          id: replaceTargetId,
+          updater: (item) => {
+            if (item.type !== 'image') return item
+            return {
+              ...item,
+              assetId,
+              fileName: picked.name,
+              previewUrl,
+              naturalWidth: dimensions.width,
+              naturalHeight: dimensions.height,
+            }
+          },
+        })
+        announce(`Replaced image with ${picked.name}.`)
+        return
+      }
+
+      const distinctCurrentAssetIds = new Set(
+        annotationsRef.current
+          .filter((a): a is ImageAnnotation => a.type === 'image')
+          .map((a) => a.assetId),
+      )
+      if (distinctCurrentAssetIds.size >= MAX_EDIT_ASSETS) {
+        URL.revokeObjectURL(previewUrl)
+        setValidationError(`You can upload at most ${MAX_EDIT_ASSETS} images per edit request.`)
+        return
+      }
+      if (!ensureAnnotationCapacity()) {
+        URL.revokeObjectURL(previewUrl)
+        return
+      }
+
+      const targetPage = activePageRef.current
+      const defaultWidth = 0.24
+      // Approximate A4/Letter page ratio (~0.75) so the placed image starts near its natural aspect.
+      const aspectRatio = dimensions.height / Math.max(1, dimensions.width)
+      const defaultHeight = Math.max(0.06, Math.min(0.4, defaultWidth * aspectRatio * 0.75))
+      const x0 = 0.68
+      const y0 = 0.06
+      const rect = clampNormalizedRect({
+        x0,
+        y0,
+        x1: Math.min(0.96, x0 + defaultWidth),
+        y1: Math.min(0.94, y0 + defaultHeight),
+      })
+
+      const style = toolStyles.image
+      const assetId = nextAnnotationId()
+      assetStoreRef.current.set(assetId, { file: picked, url: previewUrl })
+      setValidationError(null)
+      const next: ImageAnnotation = {
+        id: nextAnnotationId(),
+        type: 'image',
+        page: targetPage,
+        color: style.color,
+        opacity: style.opacity / 100,
+        strokeWidth: style.strokeWidth,
+        ...rect,
+        assetId,
+        fileName: picked.name,
+        previewUrl,
+        naturalWidth: dimensions.width,
+        naturalHeight: dimensions.height,
+        lockAspectRatio: true,
+      }
+      setWorkspaceMode('annotate')
+      setActiveTool('image')
+      setActivePage(targetPage)
+      dispatch({ type: 'add-annotation', annotation: next })
+      announce(`Placed image ${picked.name} on page ${targetPage + 1}.`)
+    },
+    [announce, ensureAnnotationCapacity, toolStyles.image],
   )
 
   const handleDrawBox = useCallback(
     (pageIndex: number, rect: NormalizedRect) => {
       if (workspaceMode !== 'annotate') return
       if (!ensureAnnotationCapacity()) return
-      if (activeTool === 'rect') {
+      setActivePage(pageIndex)
+      if (activeTool === 'whiteout') {
         const next: AnnotationItem = {
           id: nextAnnotationId(),
           type: 'rect',
           page: pageIndex,
-          color,
-          opacity: opacity / 100,
-          strokeWidth,
+          color: '#ffffff',
+          fillColor: '#ffffff',
+          isWhiteout: true,
+          opacity: 1,
+          strokeWidth: 1,
           ...rect,
         }
         dispatch({ type: 'add-annotation', annotation: next })
-        announce(`Added rectangle on page ${pageIndex + 1}.`)
-      } else if (activeTool === 'textbox') {
+        setEditingTextId(null)
+        announce(`Added whiteout on page ${pageIndex + 1}.`)
+      } else if (activeTool === 'rect') {
+        const style = toolStyles.rect
         const next: AnnotationItem = {
           id: nextAnnotationId(),
-          type: 'textbox',
+          type: 'rect',
           page: pageIndex,
-          color,
-          opacity: opacity / 100,
-          strokeWidth,
+          color: style.color,
+          fillColor: fillEnabled ? fillColor : null,
+          opacity: style.opacity / 100,
+          strokeWidth: style.strokeWidth,
           ...rect,
-          text: 'Text note',
-          fontSize,
         }
         dispatch({ type: 'add-annotation', annotation: next })
+        setEditingTextId(null)
+        announce(`Added rectangle on page ${pageIndex + 1}.`)
+      } else if (activeTool === 'textbox') {
+        const style = toolStyles.textbox
+        const id = nextAnnotationId()
+        const next: AnnotationItem = {
+          id,
+          type: 'textbox',
+          page: pageIndex,
+          color: style.color,
+          opacity: style.opacity / 100,
+          strokeWidth: style.strokeWidth,
+          ...rect,
+          text: '',
+          fontSize: style.fontSize,
+        }
+        dispatch({ type: 'add-annotation', annotation: next })
+        setEditingTextId(id)
         announce(`Added text box on page ${pageIndex + 1}.`)
       }
     },
     [
       activeTool,
       announce,
-      color,
       ensureAnnotationCapacity,
-      fontSize,
-      opacity,
-      strokeWidth,
+      toolStyles.rect,
+      toolStyles.textbox,
+      fillColor,
+      fillEnabled,
       workspaceMode,
     ],
   )
@@ -525,38 +1041,42 @@ export default function EditPdfPage() {
     (pageIndex: number, line: NormalizedLine) => {
       if (workspaceMode !== 'annotate' || activeTool !== 'arrow') return
       if (!ensureAnnotationCapacity()) return
+      const style = toolStyles.arrow
       const next: AnnotationItem = {
         id: nextAnnotationId(),
         type: 'arrow',
         page: pageIndex,
-        color,
-        opacity: opacity / 100,
-        strokeWidth,
+        color: style.color,
+        opacity: style.opacity / 100,
+        strokeWidth: style.strokeWidth,
         ...line,
       }
       dispatch({ type: 'add-annotation', annotation: next })
+      setEditingTextId(null)
       announce(`Added arrow on page ${pageIndex + 1}.`)
     },
-    [activeTool, announce, color, ensureAnnotationCapacity, opacity, strokeWidth, workspaceMode],
+    [activeTool, announce, ensureAnnotationCapacity, toolStyles.arrow, workspaceMode],
   )
 
   const handleDrawInk = useCallback(
     (pageIndex: number, stroke: [number, number][]) => {
       if (workspaceMode !== 'annotate' || activeTool !== 'ink' || stroke.length < 2) return
       if (!ensureAnnotationCapacity()) return
+      const style = toolStyles.ink
       const next: AnnotationItem = {
         id: nextAnnotationId(),
         type: 'ink',
         page: pageIndex,
-        color,
-        opacity: opacity / 100,
-        strokeWidth,
+        color: style.color,
+        opacity: style.opacity / 100,
+        strokeWidth: style.strokeWidth,
         strokes: [stroke],
       }
       dispatch({ type: 'add-annotation', annotation: next })
+      setEditingTextId(null)
       announce(`Added freehand stroke on page ${pageIndex + 1}.`)
     },
-    [activeTool, announce, color, ensureAnnotationCapacity, opacity, strokeWidth, workspaceMode],
+    [activeTool, announce, ensureAnnotationCapacity, toolStyles.ink, workspaceMode],
   )
 
   const handleNudgeSelected = useCallback(
@@ -568,30 +1088,200 @@ export default function EditPdfPage() {
         coalesceKey: `move:${selectedAnnotation.id}`,
         updater: (item) => moveAnnotationBy(item, dxPercent / 100, dyPercent / 100),
       })
-      announce(`Moved ${TOOL_LABELS[selectedAnnotation.type]} annotation.`)
+      announce(`Moved ${getAnnotationLabel(selectedAnnotation)} annotation.`)
     },
     [announce, selectedAnnotation],
   )
 
   const handleDeleteSelected = useCallback(() => {
     if (!selectedAnnotation) return
-    const label = TOOL_LABELS[selectedAnnotation.type]
+    const label = getAnnotationLabel(selectedAnnotation)
     if (openNoteId === selectedAnnotation.id) setOpenNoteId(null)
+    if (editingTextId === selectedAnnotation.id) setEditingTextId(null)
     dispatch({ type: 'remove-annotation', id: selectedAnnotation.id })
     announce(`Removed ${label} annotation.`)
-  }, [announce, openNoteId, selectedAnnotation])
+  }, [announce, editingTextId, openNoteId, selectedAnnotation])
 
   const handleAnnotationKeyDown = useCanvasKeyboardMovement({
     step: 1,
     shiftStep: 5,
     onMove: handleNudgeSelected,
     onDelete: handleDeleteSelected,
-    disabled: !selectedAnnotation,
+    disabled:
+      workspaceMode !== 'annotate' || !selectedAnnotation || effectiveEditingTextId !== null,
   })
 
+  const handleOverlayKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLElement>, ann: AnnotationItem, isSelected: boolean) => {
+      if (event.target !== event.currentTarget) return
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault()
+        event.stopPropagation()
+        dispatch({ type: 'select', id: ann.id })
+        setActivePage(ann.page)
+        setEditingTextId(null)
+        return
+      }
+      if (isSelected) handleAnnotationKeyDown(event)
+    },
+    [handleAnnotationKeyDown],
+  )
+
+  const startAnnotationPointerGesture = useCallback(
+    (
+      event: ReactPointerEvent<HTMLElement>,
+      ann: AnnotationItem,
+      pageWidth: number,
+      pageHeight: number,
+      kind: 'move' | RectCorner,
+    ) => {
+      if (event.button !== 0) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (ann.type === 'sticky_note') {
+        suppressPinClickIdRef.current = null
+        if (pinClickSuppressTimerRef.current !== null) {
+          window.clearTimeout(pinClickSuppressTimerRef.current)
+          pinClickSuppressTimerRef.current = null
+        }
+      }
+      dispatch({ type: 'select', id: ann.id })
+      setActivePage(ann.page)
+      setEditingTextId((curr) => (curr === ann.id ? curr : null))
+      event.currentTarget.setPointerCapture?.(event.pointerId)
+      gestureCounterRef.current += 1
+      dragRef.current = {
+        kind,
+        id: ann.id,
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        pageWidth,
+        pageHeight,
+        startAnnotation: ann,
+        gestureId: gestureCounterRef.current,
+        moved: false,
+      }
+    },
+    [],
+  )
+
+  const moveAnnotationPointerGesture = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    const active = dragRef.current
+    if (!active || active.pointerId !== event.pointerId) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (active.pageWidth <= 0 || active.pageHeight <= 0) return
+
+    const dxPx = event.clientX - active.startClientX
+    const dyPx = event.clientY - active.startClientY
+    if (!active.moved && Math.hypot(dxPx, dyPx) < 3) return
+    active.moved = true
+
+    const dx = dxPx / active.pageWidth
+    const dy = dyPx / active.pageHeight
+
+    if (active.kind === 'move') {
+      dispatch({
+        type: 'update-annotation',
+        id: active.id,
+        coalesceKey: `drag:${active.id}:${active.gestureId}`,
+        updater: () => moveAnnotationBy(active.startAnnotation, dx, dy),
+      })
+    } else if (
+      active.startAnnotation.type === 'rect' ||
+      active.startAnnotation.type === 'textbox' ||
+      active.startAnnotation.type === 'image'
+    ) {
+      const startRect: NormalizedRect = {
+        x0: active.startAnnotation.x0,
+        y0: active.startAnnotation.y0,
+        x1: active.startAnnotation.x1,
+        y1: active.startAnnotation.y1,
+      }
+      let nextRect = resizeNormalizedRectCorner(startRect, active.kind, dx, dy, MIN_RECT_SIZE)
+      if (
+        active.startAnnotation.type === 'image' &&
+        active.startAnnotation.lockAspectRatio !== false &&
+        active.startAnnotation.naturalWidth > 0 &&
+        active.startAnnotation.naturalHeight > 0
+      ) {
+        const targetRatio =
+          active.startAnnotation.naturalWidth / active.startAnnotation.naturalHeight
+        const widthPx = (nextRect.x1 - nextRect.x0) * active.pageWidth
+        const desiredHeightNorm = widthPx / targetRatio / active.pageHeight
+        if (active.kind === 'nw' || active.kind === 'ne') {
+          nextRect = clampNormalizedRect(
+            { ...nextRect, y0: Math.max(0, nextRect.y1 - desiredHeightNorm) },
+            MIN_RECT_SIZE,
+          )
+        } else {
+          nextRect = clampNormalizedRect(
+            { ...nextRect, y1: Math.min(1, nextRect.y0 + desiredHeightNorm) },
+            MIN_RECT_SIZE,
+          )
+        }
+      }
+      dispatch({
+        type: 'update-annotation',
+        id: active.id,
+        coalesceKey: `resize:${active.id}:${active.kind}:${active.gestureId}`,
+        updater: (item) =>
+          item.type === 'rect' || item.type === 'textbox' || item.type === 'image'
+            ? { ...item, ...nextRect }
+            : item,
+      })
+    }
+  }, [])
+
+  const endAnnotationPointerGesture = useCallback(
+    (event: ReactPointerEvent<HTMLElement>) => {
+      const active = dragRef.current
+      if (!active || active.pointerId !== event.pointerId) return
+      dragRef.current = null
+      event.stopPropagation()
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture?.(event.pointerId)
+      }
+      if (active.moved) {
+        if (active.startAnnotation.type === 'sticky_note') {
+          suppressPinClickIdRef.current = active.id
+          if (pinClickSuppressTimerRef.current !== null) {
+            window.clearTimeout(pinClickSuppressTimerRef.current)
+          }
+          pinClickSuppressTimerRef.current = window.setTimeout(() => {
+            pinClickSuppressTimerRef.current = null
+            suppressPinClickIdRef.current = null
+          }, 0)
+        }
+        const label = getAnnotationLabel(active.startAnnotation)
+        announce(
+          active.kind === 'move'
+            ? `Moved ${label} annotation.`
+            : `Resized ${label} annotation.`,
+        )
+      }
+    },
+    [announce],
+  )
   const handleSubmit = useCallback(async () => {
     if (!file) return
-    const serializedAnnotations = serializeAnnotations(annotations)
+    const assetFileMap = new Map<string, File>()
+    for (const [assetId, entry] of assetStoreRef.current.entries()) {
+      assetFileMap.set(assetId, entry.file)
+    }
+    const missingAsset = annotations.find(
+      (item): item is ImageAnnotation =>
+        item.type === 'image' && !assetFileMap.has(item.assetId),
+    )
+    if (missingAsset) {
+      setValidationError(
+        `Image "${missingAsset.fileName}" is no longer available. Remove it and add the image again.`,
+      )
+      return
+    }
+    const { assetIndexById, orderedFiles } = collectOrderedImageAssets(annotations, assetFileMap)
+    const serializedAnnotations = serializeAnnotations(annotations, assetIndexById)
     if (
       serializedAnnotations.length === 0 &&
       changedFormUpdates.length === 0 &&
@@ -607,20 +1297,16 @@ export default function EditPdfPage() {
       annotations: JSON.stringify(serializedAnnotations),
       formUpdates: JSON.stringify(changedFormUpdates),
       flattenOutput,
+      assets: orderedFiles,
     })
   }, [annotations, changedFormUpdates, file, flattenOutput, job])
-
-  const handleUnlockHandoff = useCallback(() => {
-    if (!file) return
-    stashFile('/unlock', file)
-    router.push('/unlock?returnTo=%2Fedit')
-  }, [file, router])
 
   // Group overlays per page so PdfPageCanvas only re-renders affected pages.
   const pageOverlayData = useMemo(() => {
     const map = new Map<number, PageOverlayPayload>()
     const totalPages = Math.max(pageCount, 1)
-    const interactiveOverlays = workspaceMode === 'forms' || activeTool === 'select'
+    const annotationsInteractive = workspaceMode === 'annotate'
+    const formsInteractive = workspaceMode === 'forms'
 
     const annotsByPage = new Map<number, AnnotationItem[]>()
     for (const ann of annotations) {
@@ -643,13 +1329,15 @@ export default function EditPdfPage() {
         formValues,
         selectedId: history.selectedId,
         openNoteId,
-        interactiveOverlays,
+        editingTextId: effectiveEditingTextId,
+        annotationsInteractive,
+        formsInteractive,
       })
     }
     return map
   }, [
-    activeTool,
     annotations,
+    effectiveEditingTextId,
     formFields,
     formValues,
     history.selectedId,
@@ -659,7 +1347,7 @@ export default function EditPdfPage() {
   ])
 
   const renderPageOverlay = useCallback(
-    (pageIndex: number, _width: number, _height: number, rawData: unknown) => {
+    (pageIndex: number, pageWidth: number, pageHeight: number, rawData: unknown) => {
       const data = rawData as PageOverlayPayload | undefined
       if (!data) return null
 
@@ -668,7 +1356,7 @@ export default function EditPdfPage() {
           {/* Interactive form field widgets */}
           {data.fields.map((field) => {
             const currentVal = data.formValues[field.field_name] ?? field.value
-            const isFormInteractive = data.interactiveOverlays && !field.read_only
+            const isFormInteractive = data.formsInteractive && !field.read_only
             const style = {
               left: `${field.rect.x0 * 100}%`,
               top: `${field.rect.y0 * 100}%`,
@@ -897,8 +1585,8 @@ export default function EditPdfPage() {
 
           {/* DOM layer for highlights, rectangles, text boxes, sticky notes, and selectable handles */}
           {data.annotations.map((ann) => {
-            const isSelected = data.selectedId === ann.id
-            const canSelect = data.interactiveOverlays
+            const canSelect = data.annotationsInteractive
+            const isSelected = canSelect && data.selectedId === ann.id
 
             if (ann.type === 'highlight') {
               return (
@@ -908,10 +1596,26 @@ export default function EditPdfPage() {
                       key={`${ann.id}-${rIdx}`}
                       type="button"
                       aria-label={`Highlight on page ${pageIndex + 1}`}
-                      onClick={() => dispatch({ type: 'select', id: ann.id })}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        dispatch({ type: 'select', id: ann.id })
+                        setEditingTextId(null)
+                      }}
+                      onPointerDown={
+                        canSelect
+                          ? (e) =>
+                              startAnnotationPointerGesture(e, ann, pageWidth, pageHeight, 'move')
+                          : undefined
+                      }
+                      onPointerMove={canSelect ? moveAnnotationPointerGesture : undefined}
+                      onPointerUp={canSelect ? endAnnotationPointerGesture : undefined}
+                      onPointerCancel={canSelect ? endAnnotationPointerGesture : undefined}
+                      onLostPointerCapture={canSelect ? endAnnotationPointerGesture : undefined}
                       onKeyDown={isSelected ? handleAnnotationKeyDown : undefined}
                       className={`absolute rounded-[2px] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                        canSelect ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
+                        canSelect
+                          ? 'pointer-events-auto touch-none cursor-move'
+                          : 'pointer-events-none'
                       } ${isSelected ? 'ring-2 ring-accent' : ''}`}
                       style={{
                         left: `${rect.x0 * 100}%`,
@@ -928,127 +1632,352 @@ export default function EditPdfPage() {
             }
 
             if (ann.type === 'rect') {
+                const rectBounds: NormalizedRect = {
+                  x0: ann.x0,
+                  y0: ann.y0,
+                  x1: ann.x1,
+                  y1: ann.y1,
+                }
+                const isWhiteoutRect =
+                  Boolean(ann.isWhiteout) ||
+                  (isWhiteHex(ann.color) && isWhiteHex(ann.fillColor))
               return (
-                <button
+                <div
                   key={ann.id}
-                  type="button"
-                  aria-label={`Rectangle on page ${pageIndex + 1}`}
-                  onClick={() => dispatch({ type: 'select', id: ann.id })}
-                  onKeyDown={isSelected ? handleAnnotationKeyDown : undefined}
+                  data-selected={isSelected ? 'true' : 'false'}
+                  role={canSelect ? 'group' : undefined}
+                  tabIndex={canSelect ? 0 : undefined}
+                  aria-label={`${getAnnotationLabel(ann)} on page ${pageIndex + 1}`}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    dispatch({ type: 'select', id: ann.id })
+                    setActivePage(pageIndex)
+                    setEditingTextId(null)
+                  }}
+                  onPointerDown={
+                    canSelect
+                      ? (e) => startAnnotationPointerGesture(e, ann, pageWidth, pageHeight, 'move')
+                      : undefined
+                  }
+                  onPointerMove={canSelect ? moveAnnotationPointerGesture : undefined}
+                  onPointerUp={canSelect ? endAnnotationPointerGesture : undefined}
+                  onPointerCancel={canSelect ? endAnnotationPointerGesture : undefined}
+                  onLostPointerCapture={canSelect ? endAnnotationPointerGesture : undefined}
+                  onKeyDown={
+                    canSelect ? (e) => handleOverlayKeyDown(e, ann, isSelected) : undefined
+                  }
                   className={`absolute focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                    canSelect ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
+                    canSelect
+                      ? 'pointer-events-auto touch-none cursor-move'
+                      : 'pointer-events-none'
                   } ${isSelected ? 'ring-2 ring-accent ring-offset-1' : ''}`}
                   style={{
                     left: `${ann.x0 * 100}%`,
                     top: `${ann.y0 * 100}%`,
                     width: `${(ann.x1 - ann.x0) * 100}%`,
                     height: `${(ann.y1 - ann.y0) * 100}%`,
-                    borderColor: ann.color,
-                    borderWidth: `${ann.strokeWidth}px`,
+                    backgroundColor: ann.fillColor ?? undefined,
+                    borderColor: isWhiteoutRect ? 'rgba(161, 140, 132, 0.35)' : ann.color,
+                    borderWidth: isWhiteoutRect ? '1px' : `${ann.strokeWidth}px`,
                     borderStyle: 'solid',
                     opacity: ann.opacity,
                   }}
-                />
-              )
-            }
+                >
+                  {isSelected &&
+                    CORNER_HANDLES.map(({ corner, label }) => (
+                      <button
+                        key={corner}
+                        type="button"
+                        tabIndex={-1}
+                        data-testid={`resize-handle-${corner}`}
+                        aria-label={label}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        onPointerDown={(e) =>
+                          startAnnotationPointerGesture(e, ann, pageWidth, pageHeight, corner)
+                        }
+                        onPointerMove={moveAnnotationPointerGesture}
+                        onPointerUp={endAnnotationPointerGesture}
+                        onPointerCancel={endAnnotationPointerGesture}
+                  onLostPointerCapture={endAnnotationPointerGesture}
+                        className={`pointer-events-auto touch-none absolute ${cornerHandlePositionClass(
+                          rectBounds,
+                          corner,
+                        )} z-10 flex h-4 w-4 items-center justify-center focus:outline-none`}
+                      >
+                        <span className="h-2.5 w-2.5 rounded-[1px] border-[1.5px] border-accent bg-white shadow-sm" />
+                      </button>
+                    ))}
+                  </div>
+                )
+              }
+
+              if (ann.type === 'image') {
+                const rectBounds: NormalizedRect = {
+                  x0: ann.x0,
+                  y0: ann.y0,
+                  x1: ann.x1,
+                  y1: ann.y1,
+                }
+                return (
+                  <div
+                    key={ann.id}
+                    role={canSelect ? 'group' : undefined}
+                    tabIndex={canSelect ? 0 : undefined}
+                    data-selected={isSelected ? 'true' : 'false'}
+                    aria-label={`Image ${ann.fileName} on page ${pageIndex + 1}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      dispatch({ type: 'select', id: ann.id })
+                      setActivePage(pageIndex)
+                      setEditingTextId(null)
+                    }}
+                    onPointerDown={
+                      canSelect
+                        ? (e) =>
+                            startAnnotationPointerGesture(e, ann, pageWidth, pageHeight, 'move')
+                        : undefined
+                    }
+                    onPointerMove={canSelect ? moveAnnotationPointerGesture : undefined}
+                    onPointerUp={canSelect ? endAnnotationPointerGesture : undefined}
+                    onPointerCancel={canSelect ? endAnnotationPointerGesture : undefined}
+                    onLostPointerCapture={canSelect ? endAnnotationPointerGesture : undefined}
+                    onKeyDown={
+                      canSelect ? (e) => handleOverlayKeyDown(e, ann, isSelected) : undefined
+                    }
+                    className={`absolute select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      canSelect
+                        ? 'pointer-events-auto touch-none cursor-move'
+                        : 'pointer-events-none'
+                    } ${isSelected ? 'ring-2 ring-accent ring-offset-1' : ''}`}
+                    style={{
+                      left: `${ann.x0 * 100}%`,
+                      top: `${ann.y0 * 100}%`,
+                      width: `${(ann.x1 - ann.x0) * 100}%`,
+                      height: `${(ann.y1 - ann.y0) * 100}%`,
+                      opacity: ann.opacity,
+                    }}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={ann.previewUrl}
+                      alt={ann.fileName}
+                      draggable={false}
+                      className="h-full w-full object-fill"
+                    />
+                    {isSelected &&
+                      canSelect &&
+                      CORNER_HANDLES.map(({ corner, label }) => (
+                        <button
+                          key={corner}
+                          type="button"
+                          tabIndex={-1}
+                          data-testid={`resize-handle-${corner}`}
+                          aria-label={label}
+                          onClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => e.stopPropagation()}
+                          onPointerDown={(e) =>
+                            startAnnotationPointerGesture(e, ann, pageWidth, pageHeight, corner)
+                          }
+                          onPointerMove={moveAnnotationPointerGesture}
+                          onPointerUp={endAnnotationPointerGesture}
+                          onPointerCancel={endAnnotationPointerGesture}
+                          onLostPointerCapture={endAnnotationPointerGesture}
+                          className={`pointer-events-auto touch-none absolute ${cornerHandlePositionClass(
+                            rectBounds,
+                            corner,
+                          )} z-10 flex h-4 w-4 items-center justify-center focus:outline-none`}
+                        >
+                          <span className="h-2.5 w-2.5 rounded-[1px] border-[1.5px] border-accent bg-white shadow-sm" />
+                        </button>
+                      ))}
+                  </div>
+                )
+              }
 
             if (ann.type === 'textbox') {
+              const isEditing = isSelected && data.editingTextId === ann.id
+              const rectBounds: NormalizedRect = {
+                x0: ann.x0,
+                y0: ann.y0,
+                x1: ann.x1,
+                y1: ann.y1,
+              }
               return (
                 <div
                   key={ann.id}
-                  onClick={() => dispatch({ type: 'select', id: ann.id })}
-                  onKeyDown={isSelected ? handleAnnotationKeyDown : undefined}
+                  role={canSelect ? 'group' : undefined}
+                  data-selected={isSelected ? 'true' : 'false'}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    dispatch({ type: 'select', id: ann.id })
+                    setActivePage(pageIndex)
+                  }}
+                  onDoubleClick={
+                    canSelect
+                      ? (e) => {
+                          e.stopPropagation()
+                          dispatch({ type: 'select', id: ann.id })
+                          setActivePage(pageIndex)
+                          setEditingTextId(ann.id)
+                        }
+                      : undefined
+                  }
+                  onPointerDown={
+                    canSelect && !isEditing
+                      ? (e) => startAnnotationPointerGesture(e, ann, pageWidth, pageHeight, 'move')
+                      : canSelect
+                        ? (e) => e.stopPropagation()
+                        : undefined
+                  }
+                  onPointerMove={canSelect ? moveAnnotationPointerGesture : undefined}
+                  onPointerUp={canSelect ? endAnnotationPointerGesture : undefined}
+                  onPointerCancel={canSelect ? endAnnotationPointerGesture : undefined}
+                  onKeyDown={
+                    canSelect && !isEditing
+                      ? (e) => handleOverlayKeyDown(e, ann, isSelected)
+                      : undefined
+                  }
                   tabIndex={canSelect ? 0 : undefined}
-                  aria-label={`Text box on page ${pageIndex + 1}: ${ann.text}`}
-                  className={`absolute overflow-hidden rounded-sm px-1 py-0.5 text-left leading-tight focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                    canSelect ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
-                  } ${isSelected ? 'ring-2 ring-accent bg-white/70' : ''}`}
+                  aria-label={`Text box on page ${pageIndex + 1}: ${ann.text || 'Empty text box'}`}
+                  className={`absolute rounded-sm px-1.5 py-1 text-left leading-tight focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    canSelect
+                      ? isEditing
+                        ? 'pointer-events-auto cursor-text'
+                        : 'pointer-events-auto touch-none cursor-move'
+                      : 'pointer-events-none'
+                  } ${
+                    isSelected
+                      ? 'border-2 border-accent bg-white/85 shadow-sm'
+                      : 'border border-transparent'
+                  }`}
                   style={{
                     left: `${ann.x0 * 100}%`,
                     top: `${ann.y0 * 100}%`,
                     width: `${(ann.x1 - ann.x0) * 100}%`,
                     height: `${(ann.y1 - ann.y0) * 100}%`,
-                    color: ann.color,
-                    fontSize: `${ann.fontSize}px`,
                     opacity: ann.opacity,
                   }}
                 >
-                  {ann.text}
+                  <div className="h-full w-full overflow-hidden">
+                    {isEditing ? (
+                      <InlineTextboxEditor
+                        value={ann.text}
+                        color={ann.color}
+                        fontSize={ann.fontSize}
+                        ariaLabel={`Edit text box on page ${pageIndex + 1}`}
+                        onChange={(nextText) =>
+                          dispatch({
+                            type: 'update-annotation',
+                            id: ann.id,
+                            coalesceKey: `text:${ann.id}`,
+                            updater: (item) =>
+                              item.type === 'textbox' ? { ...item, text: nextText } : item,
+                          })
+                        }
+                        onExit={() =>
+                          setEditingTextId((curr) => (curr === ann.id ? null : curr))
+                        }
+                      />
+                    ) : (
+                      <div
+                        className="h-full w-full whitespace-pre-wrap break-words"
+                        style={{ color: ann.color, fontSize: `${ann.fontSize}px` }}
+                      >
+                        {ann.text || (
+                          <span className="italic text-neutral-400">Double-click to edit</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  {isSelected &&
+                    CORNER_HANDLES.map(({ corner, label }) => (
+                      <button
+                        key={corner}
+                        type="button"
+                        tabIndex={-1}
+                        data-testid={`resize-handle-${corner}`}
+                        aria-label={label}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        onPointerDown={(e) =>
+                          startAnnotationPointerGesture(e, ann, pageWidth, pageHeight, corner)
+                        }
+                        onPointerMove={moveAnnotationPointerGesture}
+                        onPointerUp={endAnnotationPointerGesture}
+                        onPointerCancel={endAnnotationPointerGesture}
+                  onLostPointerCapture={endAnnotationPointerGesture}
+                        className={`pointer-events-auto touch-none absolute ${cornerHandlePositionClass(
+                          rectBounds,
+                          corner,
+                        )} z-10 flex h-4 w-4 items-center justify-center focus:outline-none`}
+                      >
+                        <span className="h-2.5 w-2.5 rounded-[1px] border-[1.5px] border-accent bg-white shadow-sm" />
+                      </button>
+                    ))}
                 </div>
               )
             }
 
             if (ann.type === 'sticky_note') {
-              const isOpen = data.openNoteId === ann.id
+              const isOpen = canSelect && data.openNoteId === ann.id
               return (
                 <div
                   key={ann.id}
-                  className="pointer-events-auto absolute z-30"
+                  className={`absolute z-30 ${
+                    canSelect ? 'pointer-events-auto' : 'pointer-events-none'
+                  }`}
                   style={{
                     left: `${ann.x * 100}%`,
                     top: `${ann.y * 100}%`,
                   }}
                 >
                   <button
+                    ref={(el) => {
+                      if (el) notePinRefs.current.set(ann.id, el)
+                      else notePinRefs.current.delete(ann.id)
+                    }}
                     type="button"
                     aria-label={`Sticky note on page ${pageIndex + 1}: ${ann.text || 'Empty note'}`}
+                    aria-expanded={isOpen}
+                    onPointerDown={
+                      canSelect
+                        ? (e) =>
+                            startAnnotationPointerGesture(e, ann, pageWidth, pageHeight, 'move')
+                        : undefined
+                    }
+                    onPointerMove={canSelect ? moveAnnotationPointerGesture : undefined}
+                    onPointerUp={canSelect ? endAnnotationPointerGesture : undefined}
+                    onPointerCancel={canSelect ? endAnnotationPointerGesture : undefined}
+                    onLostPointerCapture={canSelect ? endAnnotationPointerGesture : undefined}
                     onClick={(e) => {
                       e.stopPropagation()
+                      if (!canSelect) return
+                      if (suppressPinClickIdRef.current === ann.id) {
+                        suppressPinClickIdRef.current = null
+                        if (pinClickSuppressTimerRef.current !== null) {
+                          window.clearTimeout(pinClickSuppressTimerRef.current)
+                          pinClickSuppressTimerRef.current = null
+                        }
+                        return
+                      }
                       dispatch({ type: 'select', id: ann.id })
+                      setEditingTextId(null)
                       setOpenNoteId(isOpen ? null : ann.id)
                     }}
                     onKeyDown={isSelected ? handleAnnotationKeyDown : undefined}
                     className={`flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full text-white shadow-md ring-2 ring-white transition-transform motion-reduce:scale-100 ${
-                      isSelected ? 'scale-110 ring-accent' : 'hover:scale-105'
-                    }`}
+                      canSelect ? 'touch-none cursor-pointer' : 'pointer-events-none'
+                    } ${isSelected ? 'scale-110 ring-accent' : 'hover:scale-105'}`}
                     style={{ backgroundColor: ann.color, opacity: ann.opacity }}
                   >
                     <StickyNote className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
-
-                  {isOpen && (
-                    <div
-                      className={`absolute z-40 w-56 rounded-lg border border-border bg-surface p-2.5 text-foreground shadow-lg ${
-                        ann.x > 0.6 ? 'right-4' : 'left-4'
-                      } ${ann.y > 0.7 ? 'bottom-0' : 'top-0'}`}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold text-accent-text">
-                          Note · Page {pageIndex + 1}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label="Close note popover"
-                          onClick={() => setOpenNoteId(null)}
-                          className="rounded p-0.5 text-muted hover:bg-surface-2 hover:text-foreground"
-                        >
-                          <X className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                      <textarea
-                        aria-label={`Sticky note text on page ${pageIndex + 1}`}
-                        rows={3}
-                        value={ann.text}
-                        onChange={(e) =>
-                          dispatch({
-                            type: 'update-annotation',
-                            id: ann.id,
-                            coalesceKey: `note:${ann.id}`,
-                            updater: (item) =>
-                              item.type === 'sticky_note' ? { ...item, text: e.target.value } : item,
-                          })
-                        }
-                        className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-accent"
-                        placeholder="Write a comment…"
-                      />
-                    </div>
-                  )}
                 </div>
               )
             }
 
-            // Arrow / ink selection bounding box when selected or in select mode
+            // Arrow / ink selection bounding box in Annotate mode
             if (canSelect) {
               const bounds = getAnnotationBounds(ann)
               return (
@@ -1056,9 +1985,20 @@ export default function EditPdfPage() {
                   key={`handle-${ann.id}`}
                   type="button"
                   aria-label={`${TOOL_LABELS[ann.type]} on page ${pageIndex + 1}`}
-                  onClick={() => dispatch({ type: 'select', id: ann.id })}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    dispatch({ type: 'select', id: ann.id })
+                    setEditingTextId(null)
+                  }}
+                  onPointerDown={(e) =>
+                    startAnnotationPointerGesture(e, ann, pageWidth, pageHeight, 'move')
+                  }
+                  onPointerMove={moveAnnotationPointerGesture}
+                  onPointerUp={endAnnotationPointerGesture}
+                  onPointerCancel={endAnnotationPointerGesture}
+                  onLostPointerCapture={endAnnotationPointerGesture}
                   onKeyDown={isSelected ? handleAnnotationKeyDown : undefined}
-                  className={`pointer-events-auto absolute rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  className={`pointer-events-auto touch-none cursor-move absolute rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                     isSelected ? 'border border-dashed border-accent bg-accent-subtle/40' : ''
                   }`}
                   style={{
@@ -1076,10 +2016,56 @@ export default function EditPdfPage() {
         </div>
       )
     },
-    [announce, handleAnnotationKeyDown],
+    [
+      announce,
+      endAnnotationPointerGesture,
+      handleAnnotationKeyDown,
+      handleOverlayKeyDown,
+      moveAnnotationPointerGesture,
+      startAnnotationPointerGesture,
+    ],
   )
 
   const selectedBounds = selectedAnnotation ? getAnnotationBounds(selectedAnnotation) : null
+  const openNoteAnnotation = useMemo(
+    () =>
+      workspaceMode === 'annotate' && openNoteId
+        ? annotations.find(
+            (item): item is StickyNoteAnnotation =>
+              item.id === openNoteId && item.type === 'sticky_note',
+          ) ?? null
+        : null,
+    [annotations, openNoteId, workspaceMode],
+  )
+
+  const inspectorColor = selectedAnnotation ? selectedAnnotation.color : activeToolStyle.color
+  const inspectorOpacity = selectedAnnotation
+    ? Math.round(selectedAnnotation.opacity * 100)
+    : activeToolStyle.opacity
+  const inspectorStrokeWidth = selectedAnnotation
+    ? selectedAnnotation.strokeWidth
+    : activeToolStyle.strokeWidth
+  const inspectorFontSize =
+    selectedAnnotation?.type === 'textbox' ? selectedAnnotation.fontSize : activeToolStyle.fontSize
+  const isImageContext = activeTool === 'image' || selectedAnnotation?.type === 'image'
+  const isFixedWhiteoutTool =
+    workspaceMode === 'annotate' && activeTool === 'whiteout' && !selectedAnnotation
+  const showColorControls = !isImageContext && !isFixedWhiteoutTool
+  const showFillControls =
+    selectedAnnotation?.type === 'rect' ||
+    (!selectedAnnotation && activeTool === 'rect' && !isImageContext)
+  const activeFillEnabled =
+    selectedAnnotation?.type === 'rect' ? Boolean(selectedAnnotation.fillColor) : fillEnabled
+  const activeFillColor =
+    selectedAnnotation?.type === 'rect'
+      ? (selectedAnnotation.fillColor ?? fillColor)
+      : fillColor
+
+  const getNoteAnchorEl = useCallback(
+    (noteId: string) => notePinRefs.current.get(noteId) ?? null,
+    [],
+  )
+  const getViewerContainerEl = useCallback(() => viewerContainerRef.current, [])
 
   const fileMetaParts: string[] = []
   if (pageCount > 0) {
@@ -1107,7 +2093,7 @@ export default function EditPdfPage() {
           type="button"
           role="tab"
           aria-selected={workspaceMode === 'annotate'}
-          onClick={() => setWorkspaceMode('annotate')}
+          onClick={() => switchWorkspaceMode('annotate')}
           className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
             workspaceMode === 'annotate'
               ? 'bg-accent text-accent-foreground'
@@ -1120,7 +2106,7 @@ export default function EditPdfPage() {
           type="button"
           role="tab"
           aria-selected={workspaceMode === 'forms'}
-          onClick={() => setWorkspaceMode('forms')}
+          onClick={() => switchWorkspaceMode('forms')}
           className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
             workspaceMode === 'forms'
               ? 'bg-accent text-accent-foreground'
@@ -1131,22 +2117,44 @@ export default function EditPdfPage() {
         </button>
       </div>
 
-      {/* Form inspection status / encrypted warning */}
-      {inspectError && (
+      {/* Form inspection status (encrypted PDFs use InlinePdfUnlockCard on the canvas) */}
+      {inspectError && inspectErrorKind === 'corrupt' && (
+        <div
+          role="alert"
+          className="rounded-xl border border-danger/40 bg-danger-subtle p-3 text-xs text-foreground"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger" aria-hidden="true" />
+            <div className="space-y-2">
+              <p>{inspectError}</p>
+              <button
+                type="button"
+                onClick={handleReset}
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-surface-2"
+              >
+                Choose another file
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {inspectError && inspectErrorKind === 'failed' && (
         <div className="rounded-xl border border-warning/40 bg-warning-subtle p-3 text-xs text-foreground">
           <div className="flex items-start gap-2">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
             <div className="space-y-2">
               <p>{inspectError}</p>
-              {inspectEncrypted && (
-                <button
-                  type="button"
-                  onClick={handleUnlockHandoff}
-                  className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-2"
-                >
-                  Open in Unlock PDF
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={!file || inspectingForms}
+                onClick={() => {
+                  if (file) void inspectUploadedForms(file)
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-surface-2 disabled:opacity-50"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                Retry scan
+              </button>
             </div>
           </div>
         </div>
@@ -1155,15 +2163,93 @@ export default function EditPdfPage() {
       {/* Mode-specific controls */}
       {workspaceMode === 'annotate' ? (
         <div className="space-y-4 rounded-xl border border-border bg-surface p-3.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-              Tool Properties
-            </span>
-            <span className="font-mono text-xs text-accent-text">{TOOL_LABELS[activeTool]}</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                {selectedAnnotation ? 'Selection Properties' : 'Tool Properties'}
+              </span>
+              <span className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] text-accent-text">
+                {selectedAnnotation
+                  ? getAnnotationLabel(selectedAnnotation)
+                  : TOOL_LABELS[activeTool]}
+              </span>
+            </div>
+            {selectedAnnotation && (
+              <button
+                type="button"
+                aria-label="Delete selected annotation"
+                title="Delete selection"
+                onClick={handleDeleteSelected}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-danger focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
 
-          {/* Shape subtype toggle when Rectangle or Arrow is selected */}
-          {(activeTool === 'rect' || activeTool === 'arrow') && (
+          {/* Image thumbnail preview, Replace Image, and Lock aspect ratio */}
+          {isImageContext && (
+            <div className="space-y-2.5">
+              {selectedAnnotation?.type === 'image' ? (
+                <div className="flex items-center gap-3">
+                  <div className="flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-white p-1">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={selectedAnnotation.previewUrl}
+                      alt={selectedAnnotation.fileName}
+                      className="h-full w-full object-contain"
+                    />
+                  </div>
+                  <div className="flex flex-1 flex-col gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openImagePicker(selectedAnnotation.id)}
+                      className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-2"
+                    >
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      Replace Image
+                    </button>
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-muted hover:text-foreground">
+                      <input
+                        type="checkbox"
+                        checked={selectedAnnotation.lockAspectRatio !== false}
+                        onChange={(e) => {
+                          const locked = e.target.checked
+                          dispatch({
+                            type: 'update-annotation',
+                            id: selectedAnnotation.id,
+                            updater: (item) =>
+                              item.type === 'image' ? { ...item, lockAspectRatio: locked } : item,
+                          })
+                        }}
+                        className="h-3.5 w-3.5 rounded border-border accent-accent"
+                      />
+                      <span>Lock aspect ratio</span>
+                    </label>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => openImagePicker(null)}
+                  className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-surface-2"
+                >
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  Upload PNG or JPEG Image
+                </button>
+              )}
+            </div>
+          )}
+
+          {isFixedWhiteoutTool && (
+            <p className="rounded-lg border border-border bg-background px-2.5 py-2 text-xs leading-relaxed text-muted">
+              Whiteout draws a solid white box over page content. Choose Rectangle to set border or
+              fill colors.
+            </p>
+          )}
+
+          {/* Shape subtype toggle when Rectangle or Arrow is active and no annotation is selected */}
+          {!selectedAnnotation && (activeTool === 'rect' || activeTool === 'arrow') && (
             <div className="space-y-1.5">
               <span className="block text-xs font-medium text-muted">Shape</span>
               <div className="grid grid-cols-2 gap-1.5">
@@ -1195,115 +2281,232 @@ export default function EditPdfPage() {
             </div>
           )}
 
-          {/* Color swatches */}
-          <div className="space-y-1.5">
-            <span className="block text-xs font-medium text-muted">Color</span>
-            <div className="flex items-center gap-2.5" role="group" aria-label="Annotation color">
-              {COLOR_PRESETS.map((preset) => {
-                const active = color.toLowerCase() === preset.hex.toLowerCase()
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    aria-label={preset.label}
-                    aria-pressed={active}
-                    onClick={() => {
-                      setColor(preset.hex)
-                      if (selectedAnnotation) {
+          {/* Color swatches (border / ink / highlight / text color) */}
+          {showColorControls && (
+            <div className="space-y-1.5">
+              <span className="block text-xs font-medium text-muted">
+                {showFillControls ? 'Border Color' : 'Color'}
+              </span>
+              <div className="flex items-center gap-2.5" role="group" aria-label="Annotation color">
+                {COLOR_PRESETS.map((preset) => {
+                  const active = inspectorColor.toLowerCase() === preset.hex.toLowerCase()
+                  const whiteSwatch = isWhiteHex(preset.hex)
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-label={preset.label}
+                      aria-pressed={active}
+                      onClick={() => {
+                        if (selectedAnnotation) {
+                          dispatch({
+                            type: 'update-annotation',
+                            id: selectedAnnotation.id,
+                            updater: (item) => {
+                              if (item.type !== 'rect' || !item.isWhiteout) {
+                                return { ...item, color: preset.hex }
+                              }
+                              return {
+                                ...item,
+                                color: preset.hex,
+                                isWhiteout: isWhiteHex(preset.hex) && isWhiteHex(item.fillColor),
+                              }
+                            },
+                          })
+                        } else {
+                          setToolStyles((prev) => ({
+                            ...prev,
+                            [activeTool]: { ...prev[activeTool], color: preset.hex },
+                          }))
+                        }
+                      }}
+                      className={`h-6 w-6 rounded-full transition-transform motion-reduce:scale-100 ${
+                        whiteSwatch ? 'border-2 border-muted' : 'border border-border'
+                      } ${
+                        active
+                          ? 'ring-2 ring-accent ring-offset-2 ring-offset-surface'
+                          : 'hover:scale-105'
+                      }`}
+                      style={{ backgroundColor: preset.hex }}
+                    />
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Fill toggle and fill color swatches for rectangles and whiteout boxes */}
+          {showFillControls && (
+            <div className="space-y-2 border-t border-border/60 pt-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-muted">Fill</span>
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted hover:text-foreground">
+                  <input
+                    type="checkbox"
+                    aria-label="Enable shape fill"
+                    checked={activeFillEnabled}
+                    onChange={(e) => {
+                      const enabled = e.target.checked
+                      const nextFillColor = enabled ? activeFillColor : null
+                      setFillEnabled(enabled)
+                      if (selectedAnnotation?.type === 'rect') {
                         dispatch({
                           type: 'update-annotation',
                           id: selectedAnnotation.id,
-                          updater: (item) => ({ ...item, color: preset.hex }),
+                          updater: (item) => {
+                            if (item.type !== 'rect') return item
+                            return {
+                              ...item,
+                              fillColor: nextFillColor,
+                              isWhiteout:
+                                Boolean(item.isWhiteout) &&
+                                enabled &&
+                                isWhiteHex(item.color) &&
+                                isWhiteHex(nextFillColor),
+                            }
+                          },
                         })
                       }
                     }}
-                    className={`h-6 w-6 rounded-full border border-border transition-transform motion-reduce:scale-100 ${
-                      active
-                        ? 'ring-2 ring-accent ring-offset-2 ring-offset-surface'
-                        : 'hover:scale-105'
-                    }`}
-                    style={{ backgroundColor: preset.hex }}
+                    className="h-3.5 w-3.5 rounded border-border accent-accent"
                   />
-                )
-              })}
+                  <span>{activeFillEnabled ? 'On' : 'Off'}</span>
+                </label>
+              </div>
+              {activeFillEnabled && (
+                <div className="flex items-center gap-2.5" role="group" aria-label="Fill color">
+                  {COLOR_PRESETS.map((preset) => {
+                    const active = activeFillColor.toLowerCase() === preset.hex.toLowerCase()
+                    const whiteSwatch = isWhiteHex(preset.hex)
+                    return (
+                      <button
+                        key={`fill-${preset.id}`}
+                        type="button"
+                        aria-label={`Fill ${preset.label}`}
+                        aria-pressed={active}
+                        onClick={() => {
+                          setFillEnabled(true)
+                          setFillColor(preset.hex)
+                          if (selectedAnnotation?.type === 'rect') {
+                            dispatch({
+                              type: 'update-annotation',
+                              id: selectedAnnotation.id,
+                              updater: (item) => {
+                                if (item.type !== 'rect') return item
+                                return {
+                                  ...item,
+                                  fillColor: preset.hex,
+                                  isWhiteout:
+                                    Boolean(item.isWhiteout) &&
+                                    isWhiteHex(item.color) &&
+                                    isWhiteHex(preset.hex),
+                                }
+                              },
+                            })
+                          }
+                        }}
+                        className={`h-6 w-6 rounded-full transition-transform motion-reduce:scale-100 ${
+                          whiteSwatch ? 'border-2 border-muted' : 'border border-border'
+                        } ${
+                          active
+                            ? 'ring-2 ring-accent ring-offset-2 ring-offset-surface'
+                            : 'hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: preset.hex }}
+                      />
+                    )
+                  })}
+                </div>
+              )}
             </div>
-          </div>
+          )}
 
           {/* Opacity slider */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label htmlFor="edit-opacity-slider" className="text-xs font-medium text-muted">
-                Opacity
-              </label>
-              <span className="font-mono text-xs text-foreground">{opacity}%</span>
+          {!isFixedWhiteoutTool && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label htmlFor="edit-opacity-slider" className="text-xs font-medium text-muted">
+                  Opacity
+                </label>
+                <span className="font-mono text-xs text-foreground">{inspectorOpacity}%</span>
+              </div>
+              <input
+                id="edit-opacity-slider"
+                type="range"
+                min={10}
+                max={100}
+                step={5}
+                value={inspectorOpacity}
+                onChange={(e) => {
+                  const next = Number(e.target.value)
+                  if (selectedAnnotation) {
+                    dispatch({
+                      type: 'update-annotation',
+                      id: selectedAnnotation.id,
+                      coalesceKey: `opacity:${selectedAnnotation.id}`,
+                      updater: (item) => ({ ...item, opacity: next / 100 }),
+                    })
+                  } else {
+                    setToolStyles((prev) => ({
+                      ...prev,
+                      [activeTool]: { ...prev[activeTool], opacity: next },
+                    }))
+                  }
+                }}
+                className="h-1.5 w-full cursor-pointer accent-accent"
+              />
             </div>
-            <input
-              id="edit-opacity-slider"
-              type="range"
-              min={10}
-              max={100}
-              step={5}
-              value={opacity}
-              onChange={(e) => {
-                const next = Number(e.target.value)
-                setOpacity(next)
-                if (selectedAnnotation) {
-                  dispatch({
-                    type: 'update-annotation',
-                    id: selectedAnnotation.id,
-                    coalesceKey: `opacity:${selectedAnnotation.id}`,
-                    updater: (item) => ({ ...item, opacity: next / 100 }),
-                  })
-                }
-              }}
-              className="h-1.5 w-full cursor-pointer accent-accent"
-            />
-          </div>
+          )}
 
           {/* Stroke Width selector */}
-          <div className="space-y-1.5">
-            <span className="block text-xs font-medium text-muted">Stroke Width</span>
-            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Stroke width">
-              {STROKE_WIDTH_PRESETS.map((widthPx) => {
-                const active = strokeWidth === widthPx
-                return (
-                  <button
-                    key={widthPx}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => {
-                      setStrokeWidth(widthPx)
-                      if (selectedAnnotation) {
-                        dispatch({
-                          type: 'update-annotation',
-                          id: selectedAnnotation.id,
-                          updater: (item) => ({ ...item, strokeWidth: widthPx }),
-                        })
-                      }
-                    }}
-                    className={`rounded-lg border py-1.5 font-mono text-xs transition-colors ${
-                      active
-                        ? 'border-accent-border bg-accent-subtle text-accent-text'
-                        : 'border-border bg-background text-muted hover:text-foreground'
-                    }`}
-                  >
-                    {widthPx}px
-                  </button>
-                )
-              })}
+          {!isImageContext && !isFixedWhiteoutTool && (
+            <div className="space-y-1.5">
+              <span className="block text-xs font-medium text-muted">Stroke Width</span>
+              <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Stroke width">
+                {STROKE_WIDTH_PRESETS.map((widthPx) => {
+                  const active = inspectorStrokeWidth === widthPx
+                  return (
+                    <button
+                      key={widthPx}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        if (selectedAnnotation) {
+                          dispatch({
+                            type: 'update-annotation',
+                            id: selectedAnnotation.id,
+                            updater: (item) => ({ ...item, strokeWidth: widthPx }),
+                          })
+                        } else {
+                          setToolStyles((prev) => ({
+                            ...prev,
+                            [activeTool]: { ...prev[activeTool], strokeWidth: widthPx },
+                          }))
+                        }
+                      }}
+                      className={`rounded-lg border py-1.5 font-mono text-xs transition-colors ${
+                        active
+                          ? 'border-accent-border bg-accent-subtle text-accent-text'
+                          : 'border-border bg-background text-muted hover:text-foreground'
+                      }`}
+                    >
+                      {widthPx}px
+                    </button>
+                  )
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Font size when Text tool or selected textbox is active */}
-          {(activeTool === 'textbox' || selectedAnnotation?.type === 'textbox') && (
+          {(selectedAnnotation?.type === 'textbox' ||
+            (!selectedAnnotation && activeTool === 'textbox')) && (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <label htmlFor="edit-font-size" className="text-xs font-medium text-muted">
                   Font Size
                 </label>
-                <span className="font-mono text-xs text-foreground">
-                  {selectedAnnotation?.type === 'textbox' ? selectedAnnotation.fontSize : fontSize}pt
-                </span>
+                <span className="font-mono text-xs text-foreground">{inspectorFontSize}pt</span>
               </div>
               <input
                 id="edit-font-size"
@@ -1311,12 +2514,9 @@ export default function EditPdfPage() {
                 min={8}
                 max={36}
                 step={1}
-                value={
-                  selectedAnnotation?.type === 'textbox' ? selectedAnnotation.fontSize : fontSize
-                }
+                value={inspectorFontSize}
                 onChange={(e) => {
                   const next = Number(e.target.value)
-                  setFontSize(next)
                   if (selectedAnnotation?.type === 'textbox') {
                     dispatch({
                       type: 'update-annotation',
@@ -1325,6 +2525,11 @@ export default function EditPdfPage() {
                       updater: (item) =>
                         item.type === 'textbox' ? { ...item, fontSize: next } : item,
                     })
+                  } else {
+                    setToolStyles((prev) => ({
+                      ...prev,
+                      [activeTool]: { ...prev[activeTool], fontSize: next },
+                    }))
                   }
                 }}
                 className="h-1.5 w-full cursor-pointer accent-accent"
@@ -1367,7 +2572,23 @@ export default function EditPdfPage() {
               {selectedBounds && (
                 <CanvasPositionControls
                   idPrefix="edit-annot-pos"
-                  targetLabel={TOOL_LABELS[selectedAnnotation.type]}
+                  targetLabel={getAnnotationLabel(selectedAnnotation)}
+                  page={pageCount > 1 ? selectedAnnotation.page + 1 : undefined}
+                  pageCount={pageCount > 1 ? pageCount : undefined}
+                  onChangePage={
+                    pageCount > 1
+                      ? (nextPageOneBased) => {
+                          const nextPage = Math.max(0, Math.min(pageCount - 1, nextPageOneBased - 1))
+                          dispatch({
+                            type: 'update-annotation',
+                            id: selectedAnnotation.id,
+                            updater: (item) => ({ ...item, page: nextPage }),
+                          })
+                          setActivePage(nextPage)
+                          scrollToPageRef.current?.(nextPage)
+                        }
+                      : undefined
+                  }
                   x={selectedBounds.x0 * 100}
                   y={selectedBounds.y0 * 100}
                   onChangeX={(nextX) =>
@@ -1378,29 +2599,48 @@ export default function EditPdfPage() {
                   }
                   onNudge={handleNudgeSelected}
                   width={
-                    selectedAnnotation.type === 'rect' || selectedAnnotation.type === 'textbox'
+                    selectedAnnotation.type === 'rect' ||
+                    selectedAnnotation.type === 'textbox' ||
+                    selectedAnnotation.type === 'image'
                       ? (selectedBounds.x1 - selectedBounds.x0) * 100
                       : undefined
                   }
                   height={
-                    selectedAnnotation.type === 'rect' || selectedAnnotation.type === 'textbox'
+                    selectedAnnotation.type === 'rect' ||
+                    selectedAnnotation.type === 'textbox' ||
+                    selectedAnnotation.type === 'image'
                       ? (selectedBounds.y1 - selectedBounds.y0) * 100
                       : undefined
                   }
                   onChangeWidth={
-                    selectedAnnotation.type === 'rect' || selectedAnnotation.type === 'textbox'
+                    selectedAnnotation.type === 'rect' ||
+                    selectedAnnotation.type === 'textbox' ||
+                    selectedAnnotation.type === 'image'
                       ? (wPct) =>
                           dispatch({
                             type: 'update-annotation',
                             id: selectedAnnotation.id,
                             coalesceKey: `resize:${selectedAnnotation.id}`,
                             updater: (item) => {
-                              if (item.type !== 'rect' && item.type !== 'textbox') return item
+                              if (
+                                item.type !== 'rect' &&
+                                item.type !== 'textbox' &&
+                                item.type !== 'image'
+                              ) {
+                                return item
+                              }
+                              const nextW = wPct / 100
+                              let nextY1 = item.y1
+                              if (item.type === 'image' && item.lockAspectRatio !== false) {
+                                const curW = Math.max(0.004, item.x1 - item.x0)
+                                const curH = Math.max(0.004, item.y1 - item.y0)
+                                nextY1 = item.y0 + nextW * (curH / curW)
+                              }
                               const clamped = clampNormalizedRect({
                                 x0: item.x0,
                                 y0: item.y0,
-                                x1: item.x0 + wPct / 100,
-                                y1: item.y1,
+                                x1: item.x0 + nextW,
+                                y1: nextY1,
                               })
                               return { ...item, ...clamped }
                             },
@@ -1408,19 +2648,34 @@ export default function EditPdfPage() {
                       : undefined
                   }
                   onChangeHeight={
-                    selectedAnnotation.type === 'rect' || selectedAnnotation.type === 'textbox'
+                    selectedAnnotation.type === 'rect' ||
+                    selectedAnnotation.type === 'textbox' ||
+                    selectedAnnotation.type === 'image'
                       ? (hPct) =>
                           dispatch({
                             type: 'update-annotation',
                             id: selectedAnnotation.id,
                             coalesceKey: `resize:${selectedAnnotation.id}`,
                             updater: (item) => {
-                              if (item.type !== 'rect' && item.type !== 'textbox') return item
+                              if (
+                                item.type !== 'rect' &&
+                                item.type !== 'textbox' &&
+                                item.type !== 'image'
+                              ) {
+                                return item
+                              }
+                              const nextH = hPct / 100
+                              let nextX1 = item.x1
+                              if (item.type === 'image' && item.lockAspectRatio !== false) {
+                                const curW = Math.max(0.004, item.x1 - item.x0)
+                                const curH = Math.max(0.004, item.y1 - item.y0)
+                                nextX1 = item.x0 + nextH * (curW / curH)
+                              }
                               const clamped = clampNormalizedRect({
                                 x0: item.x0,
                                 y0: item.y0,
-                                x1: item.x1,
-                                y1: item.y0 + hPct / 100,
+                                x1: nextX1,
+                                y1: item.y0 + nextH,
                               })
                               return { ...item, ...clamped }
                             },
@@ -1505,12 +2760,14 @@ export default function EditPdfPage() {
 
         {activeEditCount === 0 ? (
           <p className="text-xs text-muted">
-            No edits yet. Highlight text, place a note, draw on a page, or fill a form field.
+            No edits yet. Highlight text, place a note, add an image, draw on a page, or fill a
+            form field.
           </p>
         ) : (
           <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-0.5">
             {annotations.map((ann) => {
               const isSelected = history.selectedId === ann.id
+              const label = getAnnotationLabel(ann)
               return (
                 <li
                   key={ann.id}
@@ -1523,28 +2780,39 @@ export default function EditPdfPage() {
                   <button
                     type="button"
                     onClick={() => {
+                      if (workspaceMode !== 'annotate') setWorkspaceMode('annotate')
                       dispatch({ type: 'select', id: ann.id })
+                      setActivePage(ann.page)
                       if (ann.type === 'sticky_note') setOpenNoteId(ann.id)
                       scrollToPageRef.current?.(ann.page)
                     }}
                     className="flex min-w-0 flex-1 items-center gap-2 text-left"
                   >
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ backgroundColor: ann.color }}
-                      aria-hidden="true"
-                    />
+                    {ann.type === 'image' ? (
+                      <ImageIcon className="h-3.5 w-3.5 shrink-0 text-accent-text" aria-hidden="true" />
+                    ) : ann.type === 'rect' && ann.isWhiteout ? (
+                      <Eraser className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
+                    ) : (
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          isWhiteHex(ann.color) ? 'border border-muted' : ''
+                        }`}
+                        style={{ backgroundColor: ann.color }}
+                        aria-hidden="true"
+                      />
+                    )}
                     <span className="truncate text-foreground">
-                      {TOOL_LABELS[ann.type]} · Page {ann.page + 1}
+                      {label} · Page {ann.page + 1}
                     </span>
                   </button>
                   <button
                     type="button"
-                    aria-label={`Remove ${TOOL_LABELS[ann.type]} on page ${ann.page + 1}`}
+                    aria-label={`Remove ${label} on page ${ann.page + 1}`}
                     onClick={() => {
                       if (openNoteId === ann.id) setOpenNoteId(null)
+                      if (editingTextId === ann.id) setEditingTextId(null)
                       dispatch({ type: 'remove-annotation', id: ann.id })
-                      announce(`Removed ${TOOL_LABELS[ann.type]} on page ${ann.page + 1}.`)
+                      announce(`Removed ${label} on page ${ann.page + 1}.`)
                     }}
                     className="ml-2 rounded p-0.5 text-muted hover:text-foreground"
                   >
@@ -1587,54 +2855,69 @@ export default function EditPdfPage() {
     </div>
   )
 
+  const handleToolbarToolClick = useCallback(
+    (toolId: AnnotateTool) => {
+      selectTool(toolId)
+      if (toolId === 'image') {
+        openImagePicker(null)
+      }
+    },
+    [openImagePicker, selectTool],
+  )
+
   const toolButtons: Array<{
     id: AnnotateTool
     label: string
     icon: typeof MousePointer2
     isActive: boolean
-    onClick: () => void
   }> = [
     {
       id: 'select',
       label: 'Select',
       icon: MousePointer2,
       isActive: workspaceMode === 'annotate' && activeTool === 'select',
-      onClick: () => selectTool('select'),
     },
     {
       id: 'highlight',
       label: 'Highlight',
       icon: Highlighter,
       isActive: workspaceMode === 'annotate' && activeTool === 'highlight',
-      onClick: () => selectTool('highlight'),
     },
     {
       id: 'sticky_note',
       label: 'Sticky Note',
       icon: StickyNote,
       isActive: workspaceMode === 'annotate' && activeTool === 'sticky_note',
-      onClick: () => selectTool('sticky_note'),
     },
     {
       id: shapeKind,
       label: 'Shape',
       icon: shapeKind === 'arrow' ? ArrowUpRight : Square,
       isActive: workspaceMode === 'annotate' && (activeTool === 'rect' || activeTool === 'arrow'),
-      onClick: () => selectTool(shapeKind),
+    },
+    {
+      id: 'whiteout',
+      label: 'Whiteout',
+      icon: Eraser,
+      isActive: workspaceMode === 'annotate' && activeTool === 'whiteout',
+    },
+    {
+      id: 'image',
+      label: 'Image',
+      icon: ImageIcon,
+      isActive: workspaceMode === 'annotate' && activeTool === 'image',
     },
     {
       id: 'ink',
       label: 'Freehand',
       icon: PenTool,
       isActive: workspaceMode === 'annotate' && activeTool === 'ink',
-      onClick: () => selectTool('ink'),
     },
     {
       id: 'textbox',
       label: 'Text',
       icon: Type,
       isActive: workspaceMode === 'annotate' && activeTool === 'textbox',
-      onClick: () => selectTool('textbox'),
     },
   ]
 
@@ -1642,19 +2925,24 @@ export default function EditPdfPage() {
     <ToolShell
       icon={<FilePenLine className="h-4 w-4" aria-hidden="true" />}
       title="Edit PDF"
-      subtitle="Annotate pages and fill interactive PDF forms."
-      dropzoneText="Drop a PDF to annotate or fill forms"
-      dropzoneHint="Supports highlights, shapes, sticky notes, freehand ink, and fillable form fields."
+      subtitle="Add highlights, shapes, images, whiteout, and notes, and fill interactive PDF forms."
+      dropzoneText="Drop a PDF to annotate, add images, or fill forms"
+      dropzoneHint="Supports highlights, shapes, whiteout, images, sticky notes, freehand ink, and fillable form fields."
       file={file}
       onFileAccepted={handleFileAccepted}
       onReset={handleReset}
+      onRetry={job.reset}
+      hasUnsavedChanges={
+        annotations.length > 0 || changedFormUpdates.length > 0 || flattenOutput
+      }
       fileMeta={fileMeta}
       job={job}
       onSubmit={handleSubmit}
       submitLabel="Apply Changes"
       submitDisabled={
         !file ||
-        inspectEncrypted ||
+        inspectErrorKind === 'encrypted' ||
+        inspectErrorKind === 'corrupt' ||
         (annotations.length === 0 && changedFormUpdates.length === 0 && !flattenOutput)
       }
       validationError={validationError}
@@ -1665,6 +2953,14 @@ export default function EditPdfPage() {
               title: 'Document Canvas',
               children: (
                 <div className="flex h-full flex-col">
+                  <input
+                    ref={imageInputRef}
+                    type="file"
+                    accept=".png,.jpg,.jpeg,image/png,image/jpeg"
+                    aria-label="Upload image to PDF"
+                    className="sr-only"
+                    onChange={handleImageFileChange}
+                  />
                   {/* Slim Top Canvas Toolbar */}
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface px-2.5 py-1.5">
                     <div
@@ -1679,7 +2975,7 @@ export default function EditPdfPage() {
                             key={btn.label}
                             type="button"
                             aria-pressed={btn.isActive}
-                            onClick={btn.onClick}
+                            onClick={() => handleToolbarToolClick(btn.id)}
                             className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
                               btn.isActive
                                 ? 'border border-accent-border bg-accent-subtle text-accent-text'
@@ -1750,26 +3046,53 @@ export default function EditPdfPage() {
                     </div>
                   </div>
 
-                  <PdfCanvasViewer
-                    file={file}
-                    mode={viewerMode}
-                    zoom={zoom}
-                    onZoomChange={setZoom}
-                    hideZoomControls
-                    pageOverlayData={pageOverlayData}
-                    renderPageOverlay={renderPageOverlay}
-                    onDrawBox={handleDrawBox}
-                    onDrawLine={handleDrawLine}
-                    onDrawInk={handleDrawInk}
-                    onPointClick={handlePointClick}
-                    onTextSelection={handleTextSelection}
-                    onDocumentLoaded={setPageCount}
-                    textLayerAriaLabel={(pageNumber) =>
-                      `Selectable text on page ${pageNumber}. Select text and press Enter to highlight.`
-                    }
-                    registerScrollToPage={handleRegisterScrollToPage}
-                    className="flex-1"
-                  />
+                    <div
+                      ref={viewerContainerRef}
+                      className="relative flex min-h-0 flex-1 flex-col"
+                    >
+                      <PdfCanvasViewer
+                        file={file}
+                        mode={viewerMode}
+                        zoom={zoom}
+                        onZoomChange={setZoom}
+                        hideZoomControls
+                        pageOverlayData={pageOverlayData}
+                        renderPageOverlay={renderPageOverlay}
+                        onDrawBox={handleDrawBox}
+                        onDrawLine={handleDrawLine}
+                        onDrawInk={handleDrawInk}
+                        onPointClick={handlePointClick}
+                        onTextSelection={handleTextSelection}
+                        onDocumentLoaded={setPageCount}
+                        textLayerAriaLabel={(pageNumber) =>
+                          `Selectable text on page ${pageNumber}. Select text and press Enter to highlight.`
+                        }
+                        registerScrollToPage={handleRegisterScrollToPage}
+                        onFileUnlocked={handleFileAccepted}
+                        onChooseAnotherFile={handleReset}
+                        unlockRoute="/edit"
+                        unlockActionVerb="editing"
+                        className="flex-1"
+                      />
+                      {openNoteAnnotation && (
+                        <StickyNotePopover
+                          note={openNoteAnnotation}
+                          getAnchorEl={getNoteAnchorEl}
+                          getViewportEl={getViewerContainerEl}
+                          zoom={zoom}
+                          onChangeText={(nextText) =>
+                            dispatch({
+                              type: 'update-annotation',
+                              id: openNoteAnnotation.id,
+                              coalesceKey: `note:${openNoteAnnotation.id}`,
+                              updater: (item) =>
+                                item.type === 'sticky_note' ? { ...item, text: nextText } : item,
+                            })
+                          }
+                          onClose={() => setOpenNoteId(null)}
+                        />
+                      )}
+                    </div>
                 </div>
               ),
             }
@@ -1790,6 +3113,7 @@ export default function EditPdfPage() {
         </>
       }
       downloadLabel="Download Edited PDF"
+      mobileLayout="canvas-first"
       enablePdfPreview
       enableResultCompare
     />

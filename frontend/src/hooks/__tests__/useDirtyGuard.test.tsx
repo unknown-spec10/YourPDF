@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import { useDirtyGuard } from '@/hooks/useDirtyGuard'
+import { useAppStore } from '@/lib/store'
 
 function Harness({
   isDirty,
@@ -93,5 +94,75 @@ describe('useDirtyGuard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss guard' }))
     expect(onAction).not.toHaveBeenCalled()
     expect(screen.queryByText('Discard unsaved edits?')).toBeNull()
+  })
+
+  describe('global dirty-workspace registry', () => {
+    afterEach(() => {
+      useAppStore.getState().clearDirtyWorkspace()
+    })
+
+    function ContextHarness({
+      isDirty,
+      route = '/sign',
+      toolTitle = 'Sign PDF',
+      undownloadedBatchCount = 0,
+      fileName = 'NDA-Agreement-2026.pdf',
+    }: {
+      isDirty: boolean
+      route?: string
+      toolTitle?: string
+      undownloadedBatchCount?: number
+      fileName?: string | null
+    }) {
+      useDirtyGuard({
+        isDirty,
+        route,
+        toolTitle,
+        undownloadedBatchCount,
+        fileName,
+      })
+      return <div>Workspace</div>
+    }
+
+    it('registers dirty workspace status while dirty and clears on clean transition or unmount', () => {
+      const { rerender, unmount } = render(<ContextHarness isDirty={false} />)
+      expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+      rerender(<ContextHarness isDirty={true} />)
+      expect(useAppStore.getState().dirtyWorkspace).toEqual({
+        route: '/sign',
+        toolTitle: 'Sign PDF',
+        reason: 'edits',
+        undownloadedBatchCount: 0,
+        fileName: 'NDA-Agreement-2026.pdf',
+        description: undefined,
+      })
+
+      rerender(<ContextHarness isDirty={true} undownloadedBatchCount={2} />)
+      expect(useAppStore.getState().dirtyWorkspace?.reason).toBe('batch-results')
+      expect(useAppStore.getState().dirtyWorkspace?.undownloadedBatchCount).toBe(2)
+
+      rerender(<ContextHarness isDirty={false} />)
+      expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+
+      rerender(<ContextHarness isDirty={true} />)
+      expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/sign')
+
+      unmount()
+      expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+    })
+
+    it('does not clear a newly mounted workspace on stale unmount', () => {
+      const { unmount } = render(<ContextHarness isDirty={true} route="/sign" toolTitle="Sign PDF" />)
+      useAppStore.getState().setDirtyWorkspace({
+        route: '/compress',
+        toolTitle: 'Compress PDF',
+        reason: 'batch-results',
+        undownloadedBatchCount: 1,
+      })
+
+      unmount()
+      expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/compress')
+    })
   })
 })

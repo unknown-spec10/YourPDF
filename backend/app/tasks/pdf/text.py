@@ -11,7 +11,6 @@ with JSON.
 import io
 import logging
 import os
-import shutil  # noqa: F401  (kept for test monkeypatching of text.shutil.which)
 import subprocess
 import uuid
 

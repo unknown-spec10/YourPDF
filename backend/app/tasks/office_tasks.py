@@ -2,7 +2,6 @@
 
 import logging
 import os
-import shutil  # noqa: F401  (kept for test monkeypatching of office_tasks.shutil.which)
 import uuid
 
 from app.errors import DomainError, InvalidRequest

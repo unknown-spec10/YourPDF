@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -42,7 +43,7 @@ def _write_dummy_pdf(cmd: list[str]) -> None:
 def test_office_convert_passes_unique_profile_and_cleans_up_on_success(tmp_path, monkeypatch):
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
     monkeypatch.setattr(
-        office_tasks.shutil,
+        shutil,
         "which",
         lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
     )
@@ -91,7 +92,7 @@ def test_office_convert_cleanup_failure_does_not_mask_success(tmp_path, monkeypa
     """
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
     monkeypatch.setattr(
-        office_tasks.shutil,
+        shutil,
         "which",
         lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
     )
@@ -122,7 +123,7 @@ def test_docx_to_pdf_task_cleanup_failure_does_not_mask_result(tmp_path, monkeyp
     """A profile cleanup failure must not mask docx_to_pdf_task's conversion result."""
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
     monkeypatch.setattr(
-        text_tasks.shutil,
+        shutil,
         "which",
         lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
     )
@@ -160,7 +161,7 @@ def test_office_convert_cleans_profile_on_failure_or_timeout(
 ):
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
     monkeypatch.setattr(
-        office_tasks.shutil,
+        shutil,
         "which",
         lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
     )
@@ -190,7 +191,7 @@ def test_office_convert_cleans_profile_on_failure_or_timeout(
 def test_docx_to_pdf_task_passes_unique_profile_and_cleans_up_on_success(tmp_path, monkeypatch):
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
     monkeypatch.setattr(
-        text_tasks.shutil,
+        shutil,
         "which",
         lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
     )
@@ -236,7 +237,7 @@ def test_docx_to_pdf_task_cleans_profile_on_failure_or_timeout(
 ):
     monkeypatch.setenv("YOURPDF_TMP", str(tmp_path))
     monkeypatch.setattr(
-        text_tasks.shutil,
+        shutil,
         "which",
         lambda name: "/usr/local/bin/soffice" if name == "soffice" else None,
     )
@@ -498,3 +499,28 @@ def test_office_to_pdf_tasks_raise_file_not_found_for_missing_input(
     missing_path = tmp_path / f"does_not_exist_{filename}"
     with pytest.raises(FileNotFoundError):
         task_fn(str(missing_path), original_filename=filename)
+
+
+@pytest.mark.parametrize(
+    ("task_fn", "filename", "_format_label", "_document_label", "_missing_msg"),
+    _OFFICE_TO_PDF_CASES,
+)
+def test_office_to_pdf_tasks_propagate_timeout_and_clean_up(
+    tmp_path, monkeypatch, task_fn, filename, _format_label, _document_label, _missing_msg
+):
+    tmp_dir = tmp_path / "app_tmp"
+    monkeypatch.setenv("YOURPDF_TMP", str(tmp_dir))
+    monkeypatch.setattr(libreoffice_tasks, "find_soffice", lambda: "/usr/local/bin/soffice")
+    src = tmp_path / f"timeout_{filename}"
+    src.write_bytes(b"fake-office-bytes")
+
+    def timeout_run_tool(cmd, *, timeout, check=True):
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(libreoffice_tasks, "run_tool", timeout_run_tool)
+
+    with pytest.raises(DomainError) as err:
+        task_fn(str(src), original_filename=filename)
+    assert err.value.http_status == 504
+    assert not src.exists()
+    assert list(tmp_dir.glob("*.pdf")) == []

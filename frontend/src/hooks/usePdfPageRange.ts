@@ -21,6 +21,8 @@ export interface PdfPageRangeState {
   effectivePages: string
   parsedPages: ParsedPageSpec
   pagesError: string | null
+  pageCountError: string | null
+  isEncrypted: boolean
 }
 
 /**
@@ -35,10 +37,18 @@ export function usePdfPageRange({
   maxPages = MAX_SOURCE_PAGES,
   treatNullCountAsCounting = false,
 }: UsePdfPageRangeOptions): PdfPageRangeState {
-  const { pageCount, loading: hookCountingPages } = usePdfPageCount(fileUrl, file)
+  const {
+    pageCount,
+    loading: hookCountingPages,
+    error: pageCountError,
+    isEncrypted,
+  } = usePdfPageCount(fileUrl, file)
+  // A settled null count (unreadable or password-protected PDF) must stop the
+  // "counting…" indicator instead of treating a missing count as still loading.
+  const pageCountSettled = pageCount !== null || Boolean(pageCountError) || isEncrypted
   const countingPages =
     Boolean(file) &&
-    (!fileUrl || hookCountingPages || (treatNullCountAsCounting && pageCount === null))
+    (!fileUrl || hookCountingPages || (treatNullCountAsCounting && !pageCountSettled))
 
   const effectivePages = pages.trim() || 'all'
   const parsedPages = useMemo(
@@ -63,5 +73,7 @@ export function usePdfPageRange({
     effectivePages,
     parsedPages,
     pagesError,
+    pageCountError,
+    isEncrypted,
   }
 }

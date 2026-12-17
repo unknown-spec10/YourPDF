@@ -260,6 +260,78 @@ describe('PDF to Excel OCR controls', () => {
     }
   })
 
+  it('stops counting for an unreadable PDF with a page-count error, shows the error, and keeps submit gated on the unknown count', async () => {
+    mocks.pageCountState = {
+      pageCount: null,
+      loading: false,
+      error: 'Could not open this PDF.',
+      isEncrypted: false,
+    }
+    mocks.pdfDocState = {
+      doc: null,
+      pageCount: 0,
+      loading: false,
+      error: null,
+      isEncrypted: false,
+    }
+
+    render(<PdfToXlsxPage />)
+    selectFiles(['broken.pdf'])
+
+    await screen.findByText('broken.pdf')
+    await waitFor(() => expect(screen.queryByText(/counting/i)).not.toBeInTheDocument())
+    expect(screen.getByText('Could not open this PDF.')).toBeInTheDocument()
+    expect(screen.getByText(/up to 300 per job/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Convert to Excel' })).toBeDisabled()
+    expect(mocks.submitJob).not.toHaveBeenCalled()
+  })
+
+  it('keeps counting and disables submit while the page count is actively loading', async () => {
+    mocks.pageCountState = {
+      pageCount: null,
+      loading: true,
+      error: null,
+      isEncrypted: false,
+    }
+    mocks.pdfDocState = {
+      doc: null,
+      pageCount: 0,
+      loading: false,
+      error: null,
+      isEncrypted: false,
+    }
+
+    render(<PdfToXlsxPage />)
+    selectFiles(['large.pdf'])
+
+    await screen.findByText('large.pdf')
+    expect(screen.getByText(/counting/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Convert to Excel' })).toBeDisabled()
+  })
+
+  it('keeps counting in the initial unsettled gap before page counting starts', async () => {
+    mocks.pageCountState = {
+      pageCount: null,
+      loading: false,
+      error: null,
+      isEncrypted: false,
+    }
+    mocks.pdfDocState = {
+      doc: null,
+      pageCount: 0,
+      loading: false,
+      error: null,
+      isEncrypted: false,
+    }
+
+    render(<PdfToXlsxPage />)
+    selectFiles(['pending.pdf'])
+
+    await screen.findByText('pending.pdf')
+    expect(screen.getByText(/counting/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Convert to Excel' })).toBeDisabled()
+  })
+
   it('never deadlocks on counting for encrypted PDFs and shows inline unlock card', async () => {
     mocks.pageCountState = {
       pageCount: null,

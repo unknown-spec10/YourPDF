@@ -37,7 +37,13 @@ export default function PdfToXlsxPage() {
   const [pages, setPages] = useState('all')
 
   const fileUrl = useObjectUrl(file)
-  const { pageCount, countingPages, effectivePages, pagesError } = usePdfPageRange({
+  const {
+    pageCount,
+    countingPages,
+    effectivePages,
+    pagesError,
+    pageCountError,
+  } = usePdfPageRange({
     file,
     fileUrl,
     pages,
@@ -148,9 +154,14 @@ export default function PdfToXlsxPage() {
       fileMeta={(selectedOption) =>
         `${isAllPages ? 'All pages' : `Pages ${effectivePages}`} · ${selectedOption.label} · ${ocrSummary}`
       }
-      submitDisabled={Boolean(pagesError) || countingPages || ocr.missingLanguage}
+      submitDisabled={
+        Boolean(pagesError) ||
+        countingPages ||
+        (Boolean(file) && pageCount === null) ||
+        ocr.missingLanguage
+      }
       submitLabel="Convert to Excel"
-      validationError={ocr.validationError}
+      validationError={ocr.validationError ?? (file ? pageCountError : null)}
       dropzoneHint="Source first page shown for confirmation. Scanned PDFs are OCR'd automatically in Auto mode."
       busyMessage="Extracting tables to Excel..."
       doneBody="Your Excel workbook is ready. Click the button below to download."

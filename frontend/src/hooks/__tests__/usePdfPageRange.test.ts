@@ -105,6 +105,43 @@ describe('usePdfPageRange', () => {
     expect(noFile.result.current.countingPages).toBe(false)
   })
 
+  it('settles treatNullCountAsCounting on page-count error or encryption and exposes those states', () => {
+    mocks.usePdfPageCount.mockReturnValue({
+      pageCount: null,
+      loading: false,
+      error: 'Could not open this PDF.',
+      isEncrypted: false,
+    })
+    const errored = renderHook(() =>
+      usePdfPageRange({
+        file: sampleFile,
+        fileUrl: 'blob:broken',
+        pages: 'all',
+        treatNullCountAsCounting: true,
+      }),
+    )
+    expect(errored.result.current.countingPages).toBe(false)
+    expect(errored.result.current.pageCountError).toBe('Could not open this PDF.')
+    expect(errored.result.current.isEncrypted).toBe(false)
+
+    mocks.usePdfPageCount.mockReturnValue({
+      pageCount: null,
+      loading: false,
+      error: 'This PDF is password-protected.',
+      isEncrypted: true,
+    })
+    const encrypted = renderHook(() =>
+      usePdfPageRange({
+        file: sampleFile,
+        fileUrl: 'blob:locked',
+        pages: 'all',
+        treatNullCountAsCounting: true,
+      }),
+    )
+    expect(encrypted.result.current.countingPages).toBe(false)
+    expect(encrypted.result.current.isEncrypted).toBe(true)
+  })
+
   it('formats budget errors for "all" vs explicit page selections', () => {
     mocks.usePdfPageCount.mockReturnValue({
       pageCount: MAX_SOURCE_PAGES + 50,

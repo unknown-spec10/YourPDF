@@ -321,15 +321,15 @@ export function editHistoryReducer(
     }
 
     case 'init-form-values': {
+      const mergeValues = (snapshot: EditSnapshot): EditSnapshot => ({
+        ...snapshot,
+        formValues: { ...action.values, ...snapshot.formValues },
+      })
       return {
         ...state,
-        present: {
-          ...state.present,
-          formValues: { ...action.values },
-        },
-        past: [],
-        future: [],
-        coalesceKey: null,
+        present: mergeValues(state.present),
+        past: state.past.map(mergeValues),
+        future: state.future.map(mergeValues),
       }
     }
 

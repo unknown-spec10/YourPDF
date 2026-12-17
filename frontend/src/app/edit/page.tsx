@@ -12,7 +12,6 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import dynamic from 'next/dynamic'
-import { useRouter } from 'next/navigation'
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -56,7 +55,6 @@ import type {
 import ToolShell from '@/components/tool/ToolShell'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
 import { API_URL, apiKeyHeaders, buildSingleFileFormData, submitJob } from '@/lib/api'
-import { useAppStore } from '@/lib/store'
 import {
   COLOR_PRESETS,
   MAX_EDIT_ASSETS,
@@ -82,7 +80,6 @@ import {
   type StickyNoteAnnotation,
   type ToolStyleMap,
 } from '@/lib/editPdf'
-import { stashFile } from '@/lib/handoff'
 
 const PdfCanvasViewer = dynamic(() => import('@/components/pdf/PdfCanvasViewer'), {
   ssr: false,
@@ -123,6 +120,8 @@ const CORNER_HANDLES: readonly { corner: RectCorner; label: string }[] = [
   { corner: 'sw', label: 'Resize bottom-left corner' },
   { corner: 'se', label: 'Resize bottom-right corner' },
 ]
+
+type InspectErrorKind = 'encrypted' | 'corrupt' | 'failed' | null
 
 interface PageOverlayPayload {
   annotations: AnnotationItem[]
@@ -401,7 +400,6 @@ function nextAnnotationId(): string {
 }
 
 export default function EditPdfPage() {
-  const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
   const [pageCount, setPageCount] = useState<number>(0)
   const [zoom, setZoom] = useState<number>(1)
@@ -419,7 +417,7 @@ export default function EditPdfPage() {
   const [initialFormValues, setInitialFormValues] = useState<FormFieldValues>({})
   const [inspectingForms, setInspectingForms] = useState<boolean>(false)
   const [inspectError, setInspectError] = useState<string | null>(null)
-  const [inspectEncrypted, setInspectEncrypted] = useState<boolean>(false)
+  const [inspectErrorKind, setInspectErrorKind] = useState<InspectErrorKind>(null)
   const [openNoteId, setOpenNoteId] = useState<string | null>(null)
   const [editingTextId, setEditingTextId] = useState<string | null>(null)
   const [validationError, setValidationError] = useState<string | null>(null)
@@ -505,7 +503,7 @@ export default function EditPdfPage() {
       inspectAbortRef.current = controller
       setInspectingForms(true)
       setInspectError(null)
-      setInspectEncrypted(false)
+      setInspectErrorKind(null)
 
       try {
         const formData = buildSingleFileFormData(nextFile)
@@ -527,12 +525,19 @@ export default function EditPdfPage() {
           } catch {
             // Non-JSON error body
           }
-          if (errorCode === 'ENCRYPTED_PDF' || response.status === 422) {
-            setInspectEncrypted(true)
+          if (errorCode === 'ENCRYPTED_PDF') {
+            setInspectErrorKind('encrypted')
             setInspectError(
               detailToMessage(detail) ?? 'This PDF is password-protected. Unlock it before editing.',
             )
+          } else if (errorCode === 'CORRUPT_PDF') {
+            setInspectErrorKind('corrupt')
+            setInspectError(
+              detailToMessage(detail) ??
+                'This PDF appears to be corrupted or unreadable. Choose another file to edit.',
+            )
           } else {
+            setInspectErrorKind('failed')
             setInspectError(
               detailToMessage(detail) ??
                 messageForStatus(response.status, 'Could not inspect PDF form fields.'),
@@ -569,6 +574,7 @@ export default function EditPdfPage() {
         }
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') return
+        setInspectErrorKind('failed')
         setInspectError('Could not inspect PDF form fields. You can still annotate pages.')
       } finally {
         if (!controller.signal.aborted) {
@@ -651,7 +657,7 @@ export default function EditPdfPage() {
     setFormFields([])
     setInitialFormValues({})
     setInspectError(null)
-    setInspectEncrypted(false)
+    setInspectErrorKind(null)
     setOpenNoteId(null)
     setEditingTextId(null)
     setValidationError(null)
@@ -1249,13 +1255,6 @@ export default function EditPdfPage() {
       assets: orderedFiles,
     })
   }, [annotations, changedFormUpdates, file, flattenOutput, job])
-
-  const handleUnlockHandoff = useCallback(() => {
-    if (!file) return
-    stashFile('/unlock', file)
-    useAppStore.getState().clearDirtyWorkspace('/edit')
-    router.push('/unlock?returnTo=%2Fedit')
-  }, [file, router])
 
   // Group overlays per page so PdfPageCanvas only re-renders affected pages.
   const pageOverlayData = useMemo(() => {
@@ -2073,22 +2072,44 @@ export default function EditPdfPage() {
         </button>
       </div>
 
-      {/* Form inspection status / encrypted warning */}
-      {inspectError && (
+      {/* Form inspection status (encrypted PDFs use InlinePdfUnlockCard on the canvas) */}
+      {inspectError && inspectErrorKind === 'corrupt' && (
+        <div
+          role="alert"
+          className="rounded-xl border border-danger/40 bg-danger-subtle p-3 text-xs text-foreground"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger" aria-hidden="true" />
+            <div className="space-y-2">
+              <p>{inspectError}</p>
+              <button
+                type="button"
+                onClick={handleReset}
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-surface-2"
+              >
+                Choose another file
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {inspectError && inspectErrorKind === 'failed' && (
         <div className="rounded-xl border border-warning/40 bg-warning-subtle p-3 text-xs text-foreground">
           <div className="flex items-start gap-2">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
             <div className="space-y-2">
               <p>{inspectError}</p>
-              {inspectEncrypted && (
-                <button
-                  type="button"
-                  onClick={handleUnlockHandoff}
-                  className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-2"
-                >
-                  Open in Unlock PDF
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={!file || inspectingForms}
+                onClick={() => {
+                  if (file) void inspectUploadedForms(file)
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-surface-2 disabled:opacity-50"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                Retry scan
+              </button>
             </div>
           </div>
         </div>
@@ -2865,13 +2886,18 @@ export default function EditPdfPage() {
       file={file}
       onFileAccepted={handleFileAccepted}
       onReset={handleReset}
+      onRetry={job.reset}
+      hasUnsavedChanges={
+        annotations.length > 0 || changedFormUpdates.length > 0 || flattenOutput
+      }
       fileMeta={fileMeta}
       job={job}
       onSubmit={handleSubmit}
       submitLabel="Apply Changes"
       submitDisabled={
         !file ||
-        inspectEncrypted ||
+        inspectErrorKind === 'encrypted' ||
+        inspectErrorKind === 'corrupt' ||
         (annotations.length === 0 && changedFormUpdates.length === 0 && !flattenOutput)
       }
       validationError={validationError}

@@ -19,7 +19,7 @@ vi.mock('@/lib/chainHandoff', () => ({
   handoffResultFile: handoffResultFileMock,
 }))
 
-import { useToolHandoffs } from '../useToolHandoffs'
+import { useReturnToolHandoff, useToolHandoffs } from '../useToolHandoffs'
 
 describe('useToolHandoffs', () => {
   beforeEach(() => {
@@ -342,5 +342,210 @@ describe('useToolHandoffs', () => {
         'Could not prepare this result for the next tool. Download it and open it there manually.',
       )
     })
+  })
+})
+
+describe('useReturnToolHandoff', () => {
+  beforeEach(() => {
+    pushMock.mockReset()
+    stashFileMock.mockReset()
+    handoffResultFileMock.mockReset()
+    handoffResultFileMock.mockImplementation(async (target, _blob, _name, navigate) => {
+      navigate(target)
+      return true
+    })
+    window.history.replaceState({}, '', '/')
+  })
+
+  it('resolves valid returnTo on mount, hands off the result file, and tracks isReturning', async () => {
+    window.history.replaceState({}, '', '/ocr?returnTo=%2Fpdf-to-xlsx')
+    let resolveHandoff!: (value: boolean) => void
+    handoffResultFileMock.mockImplementation(
+      (target, _blob, _name, navigate) =>
+        new Promise<boolean>((resolve) => {
+          resolveHandoff = (handed) => {
+            if (handed) navigate(target)
+            resolve(handed)
+          }
+        }),
+    )
+
+    const blob = new Blob(['%PDF-1.4'], { type: 'application/pdf' })
+    const { result } = renderHook(() =>
+      useReturnToolHandoff({
+        excludeRoute: '/ocr',
+        resultBlob: blob,
+        fileName: null,
+        fallbackFileName: 'ocr_scan.pdf',
+        resultLabel: 'searchable PDF',
+      }),
+    )
+
+    expect(result.current.returnTool?.href).toBe('/pdf-to-xlsx')
+    expect(result.current.returnTool?.name).toBe('PDF to Excel')
+    expect(result.current.isReturning).toBe(false)
+    expect(result.current.returnError).toBeNull()
+
+    let pending!: Promise<void>
+    act(() => {
+      pending = result.current.handleReturnToTool()
+    })
+
+    expect(result.current.isReturning).toBe(true)
+
+    await act(async () => {
+      resolveHandoff(true)
+      await pending
+    })
+
+    expect(handoffResultFileMock).toHaveBeenCalledWith(
+      '/pdf-to-xlsx',
+      blob,
+      'ocr_scan.pdf',
+      expect.any(Function),
+      'ocr_scan.pdf',
+    )
+    expect(pushMock).toHaveBeenCalledWith('/pdf-to-xlsx')
+    expect(result.current.isReturning).toBe(false)
+    expect(result.current.returnError).toBeNull()
+  })
+
+  it('rejects external, unknown, or self-excluded returnTo values', () => {
+    window.history.replaceState({}, '', '/repair?returnTo=https%3A%2F%2Fevil.example')
+    const blob = new Blob(['%PDF-1.4'], { type: 'application/pdf' })
+    const { result, unmount } = renderHook(() =>
+      useReturnToolHandoff({
+        excludeRoute: '/repair',
+        resultBlob: blob,
+        fileName: 'repaired.pdf',
+        fallbackFileName: 'repaired_document.pdf',
+        resultLabel: 'repaired PDF',
+      }),
+    )
+    expect(result.current.returnTool).toBeNull()
+    unmount()
+
+    window.history.replaceState({}, '', '/repair?returnTo=%2Frepair')
+    const selfResult = renderHook(() =>
+      useReturnToolHandoff({
+        excludeRoute: '/repair',
+        resultBlob: blob,
+        fileName: 'repaired.pdf',
+        fallbackFileName: 'repaired_document.pdf',
+        resultLabel: 'repaired PDF',
+      }),
+    )
+    expect(selfResult.result.current.returnTool).toBeNull()
+  })
+
+  it('syncs returnTool when window fires popstate', () => {
+    window.history.replaceState({}, '', '/unlock')
+    const blob = new Blob(['%PDF-1.4'], { type: 'application/pdf' })
+    const { result } = renderHook(() =>
+      useReturnToolHandoff({
+        excludeRoute: '/unlock',
+        resultBlob: blob,
+        fileName: 'unlocked.pdf',
+        fallbackFileName: 'unlocked_document.pdf',
+        resultLabel: 'unlocked PDF',
+      }),
+    )
+
+    expect(result.current.returnTool).toBeNull()
+
+    act(() => {
+      window.history.replaceState({}, '', '/unlock?returnTo=%2Fcompress')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    expect(result.current.returnTool?.href).toBe('/compress')
+    expect(result.current.returnTool?.name).toBe('Compress PDF')
+
+    act(() => {
+      window.history.replaceState({}, '', '/unlock')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+
+    expect(result.current.returnTool).toBeNull()
+  })
+
+  it('does not hand off when enabled is false', async () => {
+    window.history.replaceState({}, '', '/ocr?returnTo=%2Fpdf-to-xlsx')
+    const blob = new Blob(['extracted text'], { type: 'text/plain' })
+    const { result } = renderHook(() =>
+      useReturnToolHandoff({
+        excludeRoute: '/ocr',
+        resultBlob: blob,
+        fileName: 'ocr_scan.txt',
+        fallbackFileName: 'ocr_scan.pdf',
+        resultLabel: 'searchable PDF',
+        enabled: false,
+      }),
+    )
+
+    expect(result.current.returnTool?.href).toBe('/pdf-to-xlsx')
+
+    await act(async () => {
+      await result.current.handleReturnToTool()
+    })
+
+    expect(handoffResultFileMock).not.toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(result.current.returnError).toBeNull()
+  })
+
+  it('formats the size-limit error when handoffResultFile returns false and clears it via clearReturnError', async () => {
+    window.history.replaceState({}, '', '/repair?returnTo=%2Fcompress')
+    handoffResultFileMock.mockResolvedValue(false)
+    const blob = new Blob(['%PDF-1.4'], { type: 'application/pdf' })
+    const { result } = renderHook(() =>
+      useReturnToolHandoff({
+        excludeRoute: '/repair',
+        resultBlob: blob,
+        fileName: 'repaired_huge.pdf',
+        fallbackFileName: 'repaired_document.pdf',
+        resultLabel: 'repaired PDF',
+      }),
+    )
+
+    await act(async () => {
+      await result.current.handleReturnToTool()
+    })
+
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(result.current.isReturning).toBe(false)
+    expect(result.current.returnError).toBe(
+      `This repaired PDF is too large for automatic handoff (${MAX_FILE_SIZE_MB} MB limit) — download it and open Compress PDF manually.`,
+    )
+
+    act(() => {
+      result.current.clearReturnError()
+    })
+    expect(result.current.returnError).toBeNull()
+  })
+
+  it('surfaces a storage error message when handoffResultFile throws', async () => {
+    window.history.replaceState({}, '', '/unlock?returnTo=%2Fcompress')
+    handoffResultFileMock.mockRejectedValue(new Error('IndexedDB quota exceeded'))
+    const blob = new Blob(['%PDF-1.4'], { type: 'application/pdf' })
+    const { result } = renderHook(() =>
+      useReturnToolHandoff({
+        excludeRoute: '/unlock',
+        resultBlob: blob,
+        fileName: 'unlocked_doc.pdf',
+        fallbackFileName: 'unlocked_document.pdf',
+        resultLabel: 'unlocked PDF',
+      }),
+    )
+
+    await act(async () => {
+      await result.current.handleReturnToTool()
+    })
+
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(result.current.isReturning).toBe(false)
+    expect(result.current.returnError).toBe(
+      'Could not prepare this file for Compress PDF — download it and open it there manually.',
+    )
   })
 })

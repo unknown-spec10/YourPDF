@@ -400,7 +400,7 @@ def test_pdf_to_xlsx_always_ocr_forces_mode_and_language_without_preprocess(clie
     seen: dict[str, object] = {}
 
     def _fail_layout(*args, **kwargs):
-        raise AssertionError("_pdf_text_layout should be skipped when ocr_mode=always")
+        raise AssertionError("layout inspection should be skipped when ocr_mode=always")
 
     def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
         seen["language"] = language
@@ -409,6 +409,7 @@ def test_pdf_to_xlsx_always_ocr_forces_mode_and_language_without_preprocess(clie
         Path(output_path).write_bytes(_make_pdf_with_tables(1))
 
     monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout", _fail_layout)
+    monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout_with_scanned_pages", _fail_layout)
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
 
     response = client.post(
@@ -599,6 +600,127 @@ def test_pdf_to_xlsx_mixed_pdf_text_table_fallback_stays_off_digital_pages(clien
     assert "Page 2" in wb.sheetnames
     assert "Page 1 (text)" in wb.sheetnames
     assert int(response.headers["x-tables-found"]) >= 1
+
+
+def test_pdf_to_xlsx_auto_mode_does_not_call_pypdf_extract_text(client, monkeypatch):
+    """Auto OCR uses scanned page indices from PyMuPDF and never calls pypdf extract_text()."""
+    from pypdf import PageObject, PdfReader, PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    mixed_reader = PdfReader(io.BytesIO(_make_borderless_aligned_table_pdf()))
+    scan_page = PdfReader(io.BytesIO(_make_scanned_pdf_bytes())).pages[0]
+    input_buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_page(mixed_reader.pages[0])
+    writer.add_page(scan_page)
+    writer.write(input_buf)
+
+    def _fail_extract_text(self, *args, **kwargs):
+        raise AssertionError("pypdf PageObject.extract_text() must not be called in auto mode")
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        aligned = PdfReader(io.BytesIO(_make_borderless_aligned_table_pdf())).pages[0]
+        out_writer = PdfWriter()
+        out_writer.add_page(aligned)
+        out_writer.add_page(aligned)
+        with open(output_path, "wb") as fh:
+            out_writer.write(fh)
+
+    monkeypatch.setattr(PageObject, "extract_text", _fail_extract_text)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed_no_pypdf.pdf", input_buf.getvalue(), PDF_CT)},
+        data={"sheet_mode": "per_page", "preprocess": "false", "ocr_mode": "auto"},
+    )
+    assert response.status_code == 200, response.text
+    wb = openpyxl.load_workbook(io.BytesIO(response.content))
+    assert "Page 2" in wb.sheetnames
+    assert "Page 1 (text)" in wb.sheetnames
+
+
+def test_pdf_to_xlsx_subset_selection_maps_scanned_indices_on_mixed_pdf(client, monkeypatch):
+    """Subset page selection maps 0-based scanned indices from selected_path to original pages."""
+    from pypdf import PdfReader, PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    digital_page = PdfReader(io.BytesIO(_make_borderless_aligned_table_pdf())).pages[0]
+    scan_page = PdfReader(io.BytesIO(_make_scanned_pdf_bytes())).pages[0]
+    # 4-page PDF: Page 1 digital, Page 2 scan, Page 3 digital, Page 4 scan.
+    input_buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_page(digital_page)
+    writer.add_page(scan_page)
+    writer.add_page(digital_page)
+    writer.add_page(scan_page)
+    writer.write(input_buf)
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        aligned = PdfReader(io.BytesIO(_make_borderless_aligned_table_pdf())).pages[0]
+        out_writer = PdfWriter()
+        for _ in range(3):
+            out_writer.add_page(aligned)
+        with open(output_path, "wb") as fh:
+            out_writer.write(fh)
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed_subset.pdf", input_buf.getvalue(), PDF_CT)},
+        data={"pages": "2,3,4", "sheet_mode": "per_page", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    wb = openpyxl.load_workbook(io.BytesIO(response.content))
+    # Pages 2 and 4 were scanned (text-table fallback); Page 3 was digital (kept text sheet).
+    assert "Page 2" in wb.sheetnames
+    assert "Page 4" in wb.sheetnames
+    assert "Page 3 (text)" in wb.sheetnames
+
+
+def test_pdf_to_xlsx_excludes_hidden_ocr_pages_from_text_table_fallback(client, monkeypatch):
+    """Already-OCR'd pages with hidden text are excluded from scanned_pages in auto mode."""
+    import pymupdf
+    from pypdf import PdfReader, PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    # Page 1: hidden OCR text (render_mode=3), Page 2: scanned (no text), Page 3: digital text.
+    doc = pymupdf.open()
+    try:
+        p0 = doc.new_page(width=400, height=400)
+        p0.insert_text((72, 72), "Already OCRd hidden text", fontsize=14, render_mode=3)
+        doc.new_page(width=400, height=400)
+        p2 = doc.new_page(width=400, height=400)
+        p2.insert_text((72, 72), "Digital page text", fontsize=14)
+        mixed_ocr_bytes = doc.tobytes()
+    finally:
+        doc.close()
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        aligned = PdfReader(io.BytesIO(_make_borderless_aligned_table_pdf())).pages[0]
+        out_writer = PdfWriter()
+        for _ in range(3):
+            out_writer.add_page(aligned)
+        with open(output_path, "wb") as fh:
+            out_writer.write(fh)
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed_hidden_ocr.pdf", mixed_ocr_bytes, PDF_CT)},
+        data={"sheet_mode": "per_page", "preprocess": "false", "ocr_mode": "auto"},
+    )
+    assert response.status_code == 200, response.text
+    wb = openpyxl.load_workbook(io.BytesIO(response.content))
+    # Only Page 2 was truly scanned; Page 1 (hidden OCR) and Page 3 (digital) stay text sheets.
+    assert "Page 2" in wb.sheetnames
+    assert "Page 1 (text)" in wb.sheetnames
+    assert "Page 3 (text)" in wb.sheetnames
 
 
 def test_pdf_to_xlsx_validates_ocr_mode_and_language(client):

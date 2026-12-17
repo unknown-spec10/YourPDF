@@ -1,7 +1,7 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { stashFile } from '@/lib/handoff'
@@ -10,6 +10,8 @@ import {
   buildOcrHandoffHref,
   buildRepairHandoffHref,
   buildUnlockHandoffHref,
+  resolveReturnTool,
+  type Tool,
 } from '@/lib/tools'
 
 export type RecoveryCode = 'ENCRYPTED_PDF' | 'CORRUPT_PDF'
@@ -351,5 +353,88 @@ export function useToolHandoffs(route: string): UseToolHandoffsResult {
     clearChainError,
     chainResultFile,
     chainResultFiles,
+  }
+}
+
+export interface UseReturnToolHandoffOptions {
+  excludeRoute: string
+  resultBlob: Blob | null | undefined
+  fileName: string | null | undefined
+  fallbackFileName: string
+  resultLabel: string
+  enabled?: boolean
+}
+
+export interface UseReturnToolHandoffResult {
+  returnTool: Tool | null
+  isReturning: boolean
+  returnError: string | null
+  clearReturnError: () => void
+  handleReturnToTool: () => Promise<void>
+}
+
+/**
+ * Shared inbound `returnTo` query tracking and result handoff back to an origin tool
+ * for recovery routes (`/ocr`, `/repair`, `/unlock`).
+ */
+export function useReturnToolHandoff({
+  excludeRoute,
+  resultBlob,
+  fileName,
+  fallbackFileName,
+  resultLabel,
+  enabled = true,
+}: UseReturnToolHandoffOptions): UseReturnToolHandoffResult {
+  const router = useRouter()
+  const [returnTool, setReturnTool] = useState<Tool | null>(null)
+  const [isReturning, setIsReturning] = useState(false)
+  const [returnError, setReturnError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const syncReturnTo = () => {
+      const raw = new URLSearchParams(window.location.search).get('returnTo')
+      setReturnTool(resolveReturnTool(raw, excludeRoute))
+    }
+    syncReturnTo()
+    window.addEventListener('popstate', syncReturnTo)
+    return () => window.removeEventListener('popstate', syncReturnTo)
+  }, [excludeRoute])
+
+  const clearReturnError = useCallback(() => {
+    setReturnError(null)
+  }, [])
+
+  const handleReturnToTool = useCallback(async () => {
+    if (!enabled || !returnTool || !resultBlob) return
+    setIsReturning(true)
+    setReturnError(null)
+    try {
+      const handed = await handoffResultFile(
+        returnTool.href,
+        resultBlob,
+        fileName ?? fallbackFileName,
+        (href) => router.push(href),
+        fallbackFileName,
+      )
+      if (!handed) {
+        setReturnError(
+          `This ${resultLabel} is too large for automatic handoff (${MAX_FILE_SIZE_MB} MB limit) — download it and open ${returnTool.name} manually.`,
+        )
+      }
+    } catch {
+      setReturnError(
+        `Could not prepare this file for ${returnTool.name} — download it and open it there manually.`,
+      )
+    } finally {
+      setIsReturning(false)
+    }
+  }, [enabled, fallbackFileName, fileName, resultBlob, resultLabel, returnTool, router])
+
+  return {
+    returnTool,
+    isReturning,
+    returnError,
+    clearReturnError,
+    handleReturnToTool,
   }
 }

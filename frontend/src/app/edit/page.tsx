@@ -52,6 +52,7 @@ import type {
   NormalizedRect,
   PdfViewerMode,
 } from '@/components/pdf/PdfCanvasViewer'
+import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import ToolShell from '@/components/tool/ToolShell'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
 import { API_URL, apiKeyHeaders, buildSingleFileFormData, submitJob } from '@/lib/api'
@@ -93,6 +94,8 @@ const PdfCanvasViewer = dynamic(() => import('@/components/pdf/PdfCanvasViewer')
 })
 
 const MAX_ANNOTATIONS = 500
+const ENCRYPTED_PDF_MESSAGE = 'This PDF is password-protected. Unlock it before editing.'
+
 const ACCEPTED_IMAGE_EXTENSIONS = /\.(png|jpe?g)$/i
 const ACCEPTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg'])
 
@@ -440,6 +443,13 @@ export default function EditPdfPage() {
   const workspaceGenerationRef = useRef(0)
   const activePageRef = useRef(0)
 
+  const {
+    doc: pdfDoc,
+    error: pdfDocError,
+    isEncrypted: pdfDocEncrypted,
+    loading: pdfDocLoading,
+  } = usePdfDocument(file, setPageCount)
+
   const job = useFileJob<{
     file: File
     annotations: string
@@ -527,9 +537,7 @@ export default function EditPdfPage() {
           }
           if (errorCode === 'ENCRYPTED_PDF') {
             setInspectErrorKind('encrypted')
-            setInspectError(
-              detailToMessage(detail) ?? 'This PDF is password-protected. Unlock it before editing.',
-            )
+            setInspectError(detailToMessage(detail) ?? ENCRYPTED_PDF_MESSAGE)
           } else if (errorCode === 'CORRUPT_PDF') {
             setInspectErrorKind('corrupt')
             setInspectError(
@@ -613,6 +621,39 @@ export default function EditPdfPage() {
   }, [history])
 
   useEffect(() => {
+    if (!file) {
+      inspectAbortRef.current?.abort()
+      setInspectingForms(false)
+      return
+    }
+
+    if (pdfDocLoading) {
+      setInspectingForms(true)
+      return
+    }
+
+    if (pdfDocEncrypted) {
+      inspectAbortRef.current?.abort()
+      setFormFields([])
+      setInitialFormValues({})
+      setInspectErrorKind('encrypted')
+      setInspectError(ENCRYPTED_PDF_MESSAGE)
+      setInspectingForms(false)
+      return
+    }
+
+    // Server inspection stays authoritative for every readable PDF, including when the
+    // local PDF.js field map is empty or unavailable and when local parsing fails for a
+    // non-password reason. Only locally-detected encryption skips the upload.
+    if (pdfDocError || pdfDoc) {
+      void inspectUploadedForms(file)
+      return () => {
+        inspectAbortRef.current?.abort()
+      }
+    }
+  }, [file, inspectUploadedForms, pdfDoc, pdfDocEncrypted, pdfDocError, pdfDocLoading])
+
+  useEffect(() => {
     return () => {
       inspectAbortRef.current?.abort()
       workspaceGenerationRef.current += 1
@@ -627,6 +668,7 @@ export default function EditPdfPage() {
 
   const handleFileAccepted = useCallback(
     (nextFile: File) => {
+      inspectAbortRef.current?.abort()
       workspaceGenerationRef.current += 1
       replaceImageTargetIdRef.current = null
       revokeAllAssetUrls()
@@ -636,13 +678,15 @@ export default function EditPdfPage() {
       setActivePage(0)
       setFormFields([])
       setInitialFormValues({})
+      setInspectingForms(true)
+      setInspectError(null)
+      setInspectErrorKind(null)
       setOpenNoteId(null)
       setEditingTextId(null)
       setValidationError(null)
       dispatch({ type: 'reset-all' })
-      void inspectUploadedForms(nextFile)
     },
-    [inspectUploadedForms, job, revokeAllAssetUrls],
+    [job, revokeAllAssetUrls],
   )
 
   const handleReset = useCallback(() => {
@@ -656,6 +700,7 @@ export default function EditPdfPage() {
     setActivePage(0)
     setFormFields([])
     setInitialFormValues({})
+    setInspectingForms(false)
     setInspectError(null)
     setInspectErrorKind(null)
     setOpenNoteId(null)

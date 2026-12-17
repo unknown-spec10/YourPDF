@@ -834,4 +834,57 @@ describe('usePdfPageCount and usePdfPageCounts', () => {
     unmount()
     expect(destroyUnlocked).toHaveBeenCalledTimes(1)
   })
+
+  it('clears stale doc/error/isEncrypted immediately on the render when source changes', async () => {
+    const firstDoc = makeFakeDoc(3)
+    const secondDeferred = createDeferred<PDFDocumentProxy>()
+    pdf.getDocument
+      .mockReturnValueOnce({ promise: Promise.resolve(firstDoc), destroy: vi.fn() })
+      .mockReturnValueOnce({ promise: secondDeferred.promise, destroy: vi.fn() })
+
+    const fileA = new File(['%PDF-1.4 A'], 'a.pdf', { type: 'application/pdf' })
+    const fileB = new File(['%PDF-1.4 B'], 'b.pdf', { type: 'application/pdf' })
+    vi.spyOn(fileA, 'arrayBuffer').mockResolvedValue(new Uint8Array([37, 80, 68, 70]).buffer)
+    vi.spyOn(fileB, 'arrayBuffer').mockResolvedValue(new Uint8Array([37, 80, 68, 70]).buffer)
+
+    const observedDuringSwitch: Array<{
+      source: File | null
+      doc: PDFDocumentProxy | null
+      loading: boolean
+    }> = []
+
+    const { result, rerender, unmount } = renderHook(
+      ({ source }: { source: File | null }) => {
+        const state = usePdfDocument(source)
+        observedDuringSwitch.push({ source, doc: state.doc, loading: state.loading })
+        return state
+      },
+      { initialProps: { source: fileA as File | null } },
+    )
+
+    await waitFor(() => {
+      expect(result.current.doc).toBe(firstDoc)
+      expect(result.current.loading).toBe(false)
+    })
+
+    observedDuringSwitch.length = 0
+    rerender({ source: fileB })
+
+    // On the very first render with fileB (before effects flush), firstDoc must not leak.
+    expect(observedDuringSwitch[0]).toEqual({ source: fileB, doc: null, loading: true })
+
+    const secondDoc = makeFakeDoc(5)
+    await act(async () => {
+      secondDeferred.resolve(secondDoc)
+      await secondDeferred.promise
+    })
+
+    await waitFor(() => {
+      expect(result.current.doc).toBe(secondDoc)
+      expect(result.current.loading).toBe(false)
+    })
+
+    unmount()
+    await flushMicrotasks()
+  })
 })

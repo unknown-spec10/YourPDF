@@ -1,12 +1,20 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PDFDocumentProxy } from 'pdfjs-dist'
 
-const { submitJobMock } = vi.hoisted(() => ({
+const { submitJobMock, getDocumentMock } = vi.hoisted(() => ({
   submitJobMock: vi.fn(),
+  getDocumentMock: vi.fn(),
+}))
+
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  getDocument: getDocumentMock,
 }))
 
 const urlMocks = vi.hoisted(() => {
-  const createObjectURL = vi.fn(() => `blob:test-${createObjectURL.mock.calls.length}`)
+  let urlSeq = 0
+  const createObjectURL = vi.fn(() => `blob:test-${++urlSeq}`)
   const revokeObjectURL = vi.fn()
   return { createObjectURL, revokeObjectURL }
 })
@@ -83,6 +91,62 @@ vi.mock('@/components/pdf/PdfCanvasViewer', () => ({
 
 import EditPdfPage from '../page'
 
+function createDeferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function makePdfFile(name: string, content = '%PDF-1.4'): File {
+  const file = new File([content], name, { type: 'application/pdf' })
+  vi.spyOn(file, 'arrayBuffer').mockResolvedValue(new TextEncoder().encode(content).buffer)
+  return file
+}
+
+function makeMockPdfDoc(
+  numPages = 2,
+  getFieldObjects: () => Promise<unknown> = async () => null,
+): PDFDocumentProxy {
+  return {
+    numPages,
+    getFieldObjects: vi.fn(getFieldObjects),
+    getPage: vi.fn(),
+  } as unknown as PDFDocumentProxy
+}
+
+function mockLoadedDoc(doc: PDFDocumentProxy = makeMockPdfDoc(2)) {
+  getDocumentMock.mockImplementationOnce(() => ({
+    promise: Promise.resolve(doc),
+    destroy: vi.fn(),
+  }))
+  return doc
+}
+
+const SAMPLE_INSPECT_RESPONSE = {
+  page_count: 2,
+  has_signatures: false,
+  fields: [
+    {
+      id: 'p0_w0',
+      xref: 10,
+      page: 0,
+      field_name: 'client_name',
+      field_label: 'Client Name',
+      field_type: 'text',
+      rect: { x0: 0.1, y0: 0.15, x1: 0.45, y1: 0.2 },
+      value: 'Initial Corp',
+      on_state: '',
+      options: [],
+      multiline: false,
+      read_only: false,
+    },
+  ],
+}
+
 describe('EditPdfPage', () => {
   const fetchMock = vi.fn()
 
@@ -128,7 +192,7 @@ describe('EditPdfPage', () => {
   }
 
   async function uploadPdf() {
-    const pdf = new File(['%PDF-1.4'], 'contract.pdf', { type: 'application/pdf' })
+    const pdf = makePdfFile('contract.pdf')
     const dropInput = document.querySelector('input[type="file"]') as HTMLInputElement
     fireEvent.change(dropInput, { target: { files: [pdf] } })
     await waitFor(() => {
@@ -148,6 +212,11 @@ describe('EditPdfPage', () => {
     fetchMock.mockReset()
     vi.stubGlobal('fetch', fetchMock)
     submitJobMock.mockReset()
+    getDocumentMock.mockReset()
+    getDocumentMock.mockImplementation(() => ({
+      promise: Promise.resolve(makeMockPdfDoc(2)),
+      destroy: vi.fn(),
+    }))
     urlMocks.createObjectURL.mockClear()
     urlMocks.revokeObjectURL.mockClear()
     Object.defineProperty(URL, 'createObjectURL', {
@@ -188,6 +257,7 @@ describe('EditPdfPage', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 
   it('inspects AcroForms on upload, places a sticky note, fills a form field, and submits /api/v1/edit/apply', async () => {
@@ -206,7 +276,7 @@ describe('EditPdfPage', () => {
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
     expect(fileInput).toBeTruthy()
 
-    const pdf = new File(['%PDF-1.4'], 'contract.pdf', { type: 'application/pdf' })
+    const pdf = makePdfFile('contract.pdf')
     fireEvent.change(fileInput, { target: { files: [pdf] } })
 
     await waitFor(() => {
@@ -377,5 +447,153 @@ describe('EditPdfPage', () => {
       expect(urlMocks.revokeObjectURL).toHaveBeenCalledWith(pendingPreviewUrl)
     })
     expect(screen.queryByRole('group', { name: /Image .* on page 1/ })).toBeNull()
+  })
+
+  it('falls back to server inspection when the PDF.js field map is empty', async () => {
+    for (const emptyFields of [null, new Map(), {}]) {
+      fetchMock.mockClear()
+      const doc = makeMockPdfDoc(2, async () => emptyFields)
+      mockLoadedDoc(doc)
+      const view = render(<EditPdfPage />)
+
+      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
+      fireEvent.change(fileInput, { target: { files: [makePdfFile('plain.pdf')] } })
+
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(
+          expect.stringContaining('/api/v1/edit/inspect-forms'),
+          expect.objectContaining({ method: 'POST' }),
+        )
+      })
+      view.unmount()
+    }
+  })
+
+  it('skips server inspection and disables apply when local PDF.js parsing reports a password-protected PDF', async () => {
+    const passwordError = new Error('Document is encrypted')
+    passwordError.name = 'PasswordException'
+    // Return rejected loading tasks whenever PDF.js opens the file or its blob URL.
+    getDocumentMock.mockImplementation(() => ({
+      promise: Promise.reject(passwordError),
+      destroy: vi.fn(),
+    }))
+
+    render(<EditPdfPage />)
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(fileInput, { target: { files: [makePdfFile('locked.pdf')] } })
+
+    expect(
+      await screen.findByRole('heading', { name: 'This PDF is password-protected' }),
+    ).toBeInTheDocument()
+    expect(getDocumentMock).toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Apply Changes' })).not.toBeInTheDocument()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('falls back to server inspection when local PDF.js parsing fails for a non-password reason', async () => {
+    const parseError = new Error('Invalid PDF structure')
+    parseError.name = 'InvalidPDFException'
+    getDocumentMock.mockImplementation(() => ({
+      promise: Promise.reject(parseError),
+      destroy: vi.fn(),
+    }))
+
+    render(<EditPdfPage />)
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(fileInput, { target: { files: [makePdfFile('quirky.pdf')] } })
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/edit/inspect-forms'),
+        expect.objectContaining({ method: 'POST' }),
+      )
+    })
+    expect(await screen.findByRole('tab', { name: /Fill Forms \(1\)/i })).toBeInTheDocument()
+  })
+
+  it('aborts a stale local preflight when switching files mid-load', async () => {
+    const deferredDoc = createDeferred<PDFDocumentProxy>()
+    getDocumentMock
+      .mockImplementationOnce(() => ({ promise: deferredDoc.promise, destroy: vi.fn() }))
+      .mockImplementationOnce(() => ({
+        promise: Promise.resolve(makeMockPdfDoc(3)),
+        destroy: vi.fn(),
+      }))
+
+    render(<EditPdfPage />)
+    const initialInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(initialInput, { target: { files: [makePdfFile('form-a.pdf')] } })
+    await waitFor(() => expect(getDocumentMock).toHaveBeenCalledTimes(1))
+
+    const replaceInput = document.querySelector(
+      'input[type="file"][accept*=".pdf"]',
+    ) as HTMLInputElement
+    fireEvent.change(replaceInput, { target: { files: [makePdfFile('plain-b.pdf')] } })
+
+    await waitFor(() => {
+      expect(getDocumentMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    // Resolving the stale first document must not trigger a second server inspection.
+    await act(async () => {
+      deferredDoc.resolve(makeMockPdfDoc(2))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('aborts an in-flight inspect-forms request when switching to a password-protected PDF', async () => {
+    const docWithFields = makeMockPdfDoc(2, async () => new Map([['client_name', [{ id: '1' }]]]))
+    mockLoadedDoc(docWithFields)
+    const passwordError = new Error('Document is encrypted')
+    passwordError.name = 'PasswordException'
+    getDocumentMock.mockImplementationOnce(() => ({
+      promise: Promise.reject(passwordError),
+      destroy: vi.fn(),
+    }))
+
+    let capturedSignal: AbortSignal | undefined
+    const pendingFetch = createDeferred<{
+      ok: boolean
+      status: number
+      json: () => Promise<typeof SAMPLE_INSPECT_RESPONSE>
+    }>()
+    fetchMock.mockImplementationOnce((_url: string, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined
+      return pendingFetch.promise
+    })
+
+    render(<EditPdfPage />)
+    const initialInput = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(initialInput, { target: { files: [makePdfFile('form-a.pdf')] } })
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(capturedSignal?.aborted).toBe(false)
+
+    const replaceInput = document.querySelector(
+      'input[type="file"][accept*=".pdf"]',
+    ) as HTMLInputElement
+    getDocumentMock.mockImplementation(() => ({
+      promise: Promise.reject(passwordError),
+      destroy: vi.fn(),
+    }))
+    fireEvent.change(replaceInput, { target: { files: [makePdfFile('locked-b.pdf')] } })
+    await waitFor(() => expect(capturedSignal?.aborted).toBe(true))
+
+    // Even if the stale fetch resolves after abort, its fields are never applied.
+    await act(async () => {
+      pendingFetch.resolve({
+        ok: true,
+        status: 200,
+        json: async () => SAMPLE_INSPECT_RESPONSE,
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(
+      await screen.findByRole('heading', { name: 'This PDF is password-protected' }),
+    ).toBeInTheDocument()
   })
 })

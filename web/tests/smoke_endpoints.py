@@ -719,6 +719,14 @@ def build_cases(pdf: bytes) -> list[Case]:
             requires=("soffice",),
         ),
         Case(
+            "office/xlsx-to-pdf(layout)",
+            "/api/v1/office/xlsx-to-pdf",
+            xlsx_file,
+            {"orientation": "landscape", "fit_to_page": "fit_columns"},
+            expect_type=PDF,
+            requires=("soffice",),
+        ),
+        Case(
             "office/pptx-to-pdf",
             "/api/v1/office/pptx-to-pdf",
             pptx_file,

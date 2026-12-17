@@ -156,14 +156,83 @@ def docx_to_images_task(
     )
 
 
-def xlsx_to_pdf_task(file_path: str, original_filename: str | None = None) -> FileArtifact:
+def _prepare_xlsx_with_layout(
+    file_path: str,
+    output_dir: str,
+    *,
+    orientation: str,
+    fit_to_page: str,
+) -> str:
+    """Write a temporary XLSX copy with updated worksheet print settings.
+
+    Only used when non-default orientation/scaling is requested; the default path converts the
+    original upload directly. The openpyxl round-trip rewrites the package, so advanced Excel
+    parts it does not model (charts, images, pivot tables, macros) may not survive.
+    """
+    import openpyxl
+
+    prepared_path = os.path.join(output_dir, f"prepared_{uuid.uuid4()}.xlsx")
+    wb = None
+    try:
+        wb = openpyxl.load_workbook(file_path)
+        for ws in wb.worksheets:
+            if orientation == "portrait":
+                ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
+            elif orientation == "landscape":
+                ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+
+            if fit_to_page == "fit_columns":
+                ws.sheet_properties.pageSetUpPr.fitToPage = True
+                ws.page_setup.fitToWidth = 1
+                ws.page_setup.fitToHeight = 0
+            elif fit_to_page == "fit_sheet":
+                ws.sheet_properties.pageSetUpPr.fitToPage = True
+                ws.page_setup.fitToWidth = 1
+                ws.page_setup.fitToHeight = 1
+
+        wb.save(prepared_path)
+        return prepared_path
+    except DomainError:
+        cleanup_paths(prepared_path)
+        raise
+    except Exception as e:
+        cleanup_paths(prepared_path)
+        logger.error("XLSX layout preprocessing failed: %s", e)
+        raise InvalidRequest("This spreadsheet could not be opened. It may be corrupt.") from e
+    finally:
+        if wb is not None:
+            wb.close()
+
+
+def xlsx_to_pdf_task(
+    file_path: str,
+    original_filename: str | None = None,
+    orientation: str = "auto",
+    fit_to_page: str = "none",
+) -> FileArtifact:
     """Convert an XLSX workbook to PDF via headless LibreOffice Calc and return a FileArtifact."""
+    if orientation == "auto" and fit_to_page == "none":
+        converter = convert_office_to_pdf
+    else:
+
+        def converter(resolved_path: str, output_dir: str, **kwargs: str) -> str:
+            prepared_path = _prepare_xlsx_with_layout(
+                resolved_path,
+                output_dir,
+                orientation=orientation,
+                fit_to_page=fit_to_page,
+            )
+            try:
+                return convert_office_to_pdf(prepared_path, output_dir, **kwargs)
+            finally:
+                cleanup_paths(prepared_path)
+
     return run_office_to_pdf_task(
         file_path,
         original_filename=original_filename,
         format_label="XLSX",
         document_label="spreadsheet",
-        converter=convert_office_to_pdf,
+        converter=converter,
     )
 
 

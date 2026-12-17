@@ -1,17 +1,20 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { useRouter } from 'next/navigation'
-import { ArrowRight, ChevronDown, ChevronUp, Eye, Info } from 'lucide-react'
+import { useState } from 'react'
+import { ChevronDown, ChevronUp, Eye } from 'lucide-react'
 import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
+import {
+  ReturnContinueButton,
+  ReturnHandoffError,
+  ReturnOriginBanner,
+} from '@/components/tool/ReturnHandoff'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
-import { handoffResultFile } from '@/lib/chainHandoff'
+import { useReturnToolHandoff } from '@/hooks/useToolHandoffs'
 import { outputFileName } from '@/lib/filenames'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
-import { BATCH_CONCURRENCY, MAX_FILE_SIZE_MB } from '@/lib/limits'
-import { resolveReturnTool, type Tool } from '@/lib/tools'
+import { BATCH_CONCURRENCY } from '@/lib/limits'
 import {
   CLEANUP_MODE_OPTIONS,
   ENHANCE_DPI_OPTIONS,
@@ -75,7 +78,6 @@ function buildOcrFormData({
 const ocrSubmitter = (args: OcrArgs) => submitJob('/api/v1/ocr', buildOcrFormData(args))
 
 export default function OcrPage() {
-  const router = useRouter()
   const { languages: availableLanguages, maxLanguages, loadedFromServer } = useOcrLanguages()
   const [file, setFile] = useState<File | null>(null)
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>(['eng'])
@@ -90,22 +92,9 @@ export default function OcrPage() {
   const [removeShadows, setRemoveShadows] = useState(true)
   const [onlyScannedPages, setOnlyScannedPages] = useState(true)
   const [dpi, setDpi] = useState<EnhanceDpi>(300)
-  const [returnTool, setReturnTool] = useState<Tool | null>(null)
-  const [isReturning, setIsReturning] = useState(false)
-  const [returnError, setReturnError] = useState<string | null>(null)
 
   const fileUrl = useObjectUrl(file)
   const job = useFileJob<OcrArgs>(ocrSubmitter)
-
-  useEffect(() => {
-    const syncReturnTo = () => {
-      const raw = new URLSearchParams(window.location.search).get('returnTo')
-      setReturnTool(resolveReturnTool(raw, '/ocr'))
-    }
-    syncReturnTo()
-    window.addEventListener('popstate', syncReturnTo)
-    return () => window.removeEventListener('popstate', syncReturnTo)
-  }, [])
 
   const downloadFileName = outputFileName('ocr', file?.name)
 
@@ -116,9 +105,19 @@ export default function OcrPage() {
   const activeOcrMode =
     OCR_MODE_OPTIONS.find((option) => option.value === ocrMode) ?? OCR_MODE_OPTIONS[0]
 
+  const { returnTool, isReturning, returnError, clearReturnError, handleReturnToTool } =
+    useReturnToolHandoff({
+      excludeRoute: '/ocr',
+      resultBlob: job.resultBlob,
+      fileName: job.fileName,
+      fallbackFileName: downloadFileName,
+      resultLabel: 'searchable PDF',
+      enabled: !isTextOutput,
+    })
+
   const handleSubmit = async () => {
     if (!file || selectedLanguages.length === 0) return
-    setReturnError(null)
+    clearReturnError()
     await job.submit({
       file,
       language: languageCode,
@@ -132,32 +131,6 @@ export default function OcrPage() {
       onlyScannedPages,
       dpi,
     })
-  }
-
-  const handleReturnToTool = async () => {
-    if (!returnTool || !job.resultBlob || isTextOutput) return
-    setIsReturning(true)
-    setReturnError(null)
-    try {
-      const handed = await handoffResultFile(
-        returnTool.href,
-        job.resultBlob,
-        job.fileName ?? downloadFileName,
-        (href) => router.push(href),
-        downloadFileName,
-      )
-      if (!handed) {
-        setReturnError(
-          `This searchable PDF is too large for automatic handoff (${MAX_FILE_SIZE_MB} MB limit) — download it and open ${returnTool.name} manually.`,
-        )
-      }
-    } catch {
-      setReturnError(
-        `Could not prepare this file for ${returnTool.name} — download it and open it there manually.`,
-      )
-    } finally {
-      setIsReturning(false)
-    }
   }
 
   const handleOcrModeChange = (nextMode: OcrMode) => {
@@ -175,7 +148,7 @@ export default function OcrPage() {
   }
 
   const handleRetry = () => {
-    setReturnError(null)
+    clearReturnError()
     job.reset()
   }
 
@@ -193,7 +166,7 @@ export default function OcrPage() {
     setRemoveShadows(true)
     setOnlyScannedPages(true)
     setDpi(300)
-    setReturnError(null)
+    clearReturnError()
     job.reset()
   }
 
@@ -243,11 +216,7 @@ export default function OcrPage() {
           ) : returnTool ? (
             <>
               {`Your document now has a copy-pasteable searchable text layer. Continue in ${returnTool.name} or download it below.`}
-              {returnError ? (
-                <span role="alert" className="mt-2 block text-xs font-medium text-danger">
-                  {returnError}
-                </span>
-              ) : null}
+              <ReturnHandoffError error={returnError} />
             </>
           ) : (
             'Your document now has a copy-pasteable searchable text layer. Click below to download.'
@@ -256,17 +225,11 @@ export default function OcrPage() {
         downloadLabel={isTextOutput ? 'Download Plain Text (.txt)' : 'Download Searchable PDF'}
         doneActions={
           returnTool && !isTextOutput && job.resultBlob ? (
-            <button
-              type="button"
-              disabled={isReturning}
-              onClick={() => void handleReturnToTool()}
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent px-6 text-sm font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
-            >
-              <span>
-                {isReturning ? `Opening ${returnTool.name}...` : `Continue in ${returnTool.name}`}
-              </span>
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <ReturnContinueButton
+              toolName={returnTool.name}
+              isReturning={isReturning}
+              onContinue={() => void handleReturnToTool()}
+            />
           ) : undefined
         }
         enablePdfPreview={!isTextOutput}
@@ -274,22 +237,10 @@ export default function OcrPage() {
         errorTitle='OCR Failed'
         contextBanner={
           returnTool ? (
-            <div className="w-full rounded-xl border border-card-border bg-surface px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-muted shadow-sm">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Info className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-                <span>
-                  Sent from {returnTool.name} to add a searchable text layer. Once OCR finishes, you
-                  can continue directly in {returnTool.name}.
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={handleReset}
-                className="shrink-0 self-end sm:self-center font-medium text-accent-text hover:underline cursor-pointer"
-              >
-                Change file
-              </button>
-            </div>
+            <ReturnOriginBanner
+              message={`Sent from ${returnTool.name} to add a searchable text layer. Once OCR finishes, you can continue directly in ${returnTool.name}.`}
+              onChangeFile={handleReset}
+            />
           ) : null
         }
         settings={

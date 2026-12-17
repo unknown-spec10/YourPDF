@@ -453,6 +453,23 @@ def build_cases(pdf: bytes) -> list[Case]:
             expect_type=PDF,
             requires=("soffice",),
         ),
+        Case(
+            "pdf/nup",
+            "/api/v1/nup",
+            pdf_file,
+            {
+                "pages_per_sheet": "4",
+                "paper_size": "a4",
+                "orientation": "auto",
+                "order": "ltr",
+                "margin": "18",
+                "spacing": "12",
+                "border": "false",
+                "border_color": "gray",
+                "pages": "all",
+            },
+            expect_type=PDF,
+        ),
         Case("pdf/rotate", "/api/v1/rotate", pdf_file, {"rotation": "90"}, expect_type=PDF),
         Case(
             "pdf/organize", "/api/v1/organize", pdf_file, {"page_order": "3,1,2"}, expect_type=PDF
@@ -601,6 +618,19 @@ def build_cases(pdf: bytes) -> list[Case]:
             "/api/v1/image/compress",
             jpg_file,
             {"quality": "75"},
+            expect_type="image/",
+        ),
+        Case(
+            "image/metadata-inspect",
+            "/api/v1/image/metadata/inspect",
+            jpg_file,
+            expect_type="application/json",
+        ),
+        Case(
+            "image/metadata-scrub",
+            "/api/v1/image/metadata/scrub",
+            jpg_file,
+            {"preserve_icc_profile": "true"},
             expect_type="image/",
         ),
         Case(
@@ -780,6 +810,7 @@ OUTPUT_NAME_PREFIXES = {
     "protected",
     "unlocked",
     "rotated",
+    "nup",
     "organized",
     "watermarked",
     "numbered",

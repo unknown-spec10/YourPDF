@@ -116,6 +116,7 @@ describe('ImageMetadataPage', () => {
     })
 
     const { container } = render(<ImageMetadataPage />)
+    expect(screen.getByText(/JPG, PNG, WEBP, HEIC, HEIF, or AVIF/i)).toBeInTheDocument()
     const input = container.querySelector('input[type="file"]') as HTMLInputElement
     expect(input).toBeTruthy()
 

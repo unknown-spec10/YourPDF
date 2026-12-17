@@ -143,10 +143,10 @@ export default function CompressImagePage() {
             ? targetNotReached
               ? `The image could not be reduced to ${targetKb} KB. The smallest result we could produce is below.`
               : targetAlreadyMet
-                ? `This image is already at or below ${targetKb} KB, so the original file was returned.`
+                ? `This image is already at or below ${targetKb} KB, so it was not compressed further.`
                 : `The compressed image meets your ${targetKb} KB target.`
             : alreadyOptimized
-              ? 'Compression would have made this image larger, so the original file was returned.'
+              ? 'Compression would have made this image larger, so it was not compressed further.'
               : 'Your compressed image is ready. Preview it below, then download.'}
           {sizeDelta ? (
             <span className="mt-2 block font-mono text-xs tabular-nums text-muted">
@@ -293,8 +293,8 @@ export default function CompressImagePage() {
               <span className="flex flex-col gap-0.5">
                 <span className="text-xs font-medium text-foreground">Strip metadata</span>
                 <span className="text-[11px] text-muted leading-relaxed">
-                  Remove EXIF, GPS location, and camera tags while keeping color profile and
-                  orientation.
+                  Remove EXIF, GPS location, and camera tags while keeping visual orientation
+                  and color profile when the output format supports it.
                 </span>
               </span>
             </label>

@@ -86,49 +86,49 @@ describe('Encrypted PDF unlock handoff across interactive workspaces', () => {
       route: '/rotate',
       Component: RotatePage,
       submitName: /Rotate PDF/i,
-      returnCaption: /returns to Rotate PDF once unlocked/i,
+      actionPrompt: /continue rotating in place/i,
     },
     {
       route: '/watermark',
       Component: WatermarkPage,
       submitName: /Add Watermark/i,
-      returnCaption: /returns to Watermark PDF once unlocked/i,
+      actionPrompt: /continue watermarking in place/i,
     },
     {
       route: '/add-page-numbers',
       Component: AddPageNumbersPage,
       submitName: /Add Page Numbers/i,
-      returnCaption: /returns to Add Page Numbers once unlocked/i,
+      actionPrompt: /continue numbering in place/i,
     },
     {
       route: '/split',
       Component: SplitPage,
       submitName: /Split PDF/i,
-      returnCaption: /returns to Split PDF once unlocked/i,
+      actionPrompt: /continue splitting in place/i,
     },
     {
       route: '/protect',
       Component: ProtectPage,
       submitName: /Encrypt PDF/i,
-      returnCaption: /returns to Protect PDF once unlocked/i,
+      actionPrompt: /continue protecting in place/i,
     },
   ])(
-    'shows shared unlock handoff banner and disables submit on $route',
-    async ({ route, Component, submitName, returnCaption }) => {
+    'shows centralized inline unlock card and hides submit until unlocked on $route',
+    async ({ route, Component, submitName, actionPrompt }) => {
       mocks.pathname = route
       const locked = makeLockedPdf()
 
       render(<Component />)
       dropSingleFile(locked)
 
-      const unlockBtn = await screen.findByRole('button', { name: /Unlock this PDF/i })
-      expect(screen.getByText(returnCaption)).toBeInTheDocument()
+      expect(await screen.findByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+      expect(screen.getByText(actionPrompt)).toBeInTheDocument()
+      expect(screen.getByLabelText(/PDF password/i)).toBeInTheDocument()
       expect(screen.queryByText(/reading…/i)).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: submitName })).toBeNull()
 
-      const submitBtn = screen.getByRole('button', { name: submitName })
-      expect(submitBtn).toBeDisabled()
-
-      fireEvent.click(unlockBtn)
+      const fallbackBtn = screen.getByRole('button', { name: /Open Unlock PDF/i })
+      fireEvent.click(fallbackBtn)
       await waitFor(() => {
         expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', locked)
         expect(mocks.push).toHaveBeenCalledWith(`/unlock?returnTo=${encodeURIComponent(route)}`)

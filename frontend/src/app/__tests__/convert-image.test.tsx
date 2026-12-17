@@ -139,6 +139,41 @@ describe('ConvertImagePage validation, preview fallback, and completion copy', (
     expect(processBtn).not.toBeDisabled()
   })
 
+  it('shows Strip metadata checked by default, submits false when unchecked, and hides it for SVG conversions', async () => {
+    mocks.submitJob.mockResolvedValue(makeResponse('image/png', 'converted_photo.png', 500))
+
+    const first = render(<ConvertImagePage />)
+    dropFiles([new File(['img'], 'photo.jpg', { type: 'image/jpeg' })])
+    const checkbox = await screen.findByRole('checkbox', { name: /Strip metadata/i })
+    expect(checkbox).toBeChecked()
+    fireEvent.click(checkbox)
+    expect(checkbox).not.toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Convert to PNG' }))
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const [, form] = mocks.submitJob.mock.calls[0] as [string, FormData]
+    expect(form.get('strip_metadata')).toBe('false')
+    first.unmount()
+
+    // SVG input: raster output cannot carry SVG metadata and SVG->SVG is a passthrough.
+    mocks.submitJob.mockClear()
+    const svgInput = render(<ConvertImagePage />)
+    dropFiles([new File(['<svg/>'], 'logo.svg', { type: 'image/svg+xml' })])
+    await screen.findByRole('button', { name: 'Convert to PNG' })
+    expect(screen.queryByRole('checkbox', { name: /Strip metadata/i })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^SVG/ }))
+    expect(screen.getByRole('button', { name: 'Convert to SVG' })).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: /Strip metadata/i })).toBeNull()
+    svgInput.unmount()
+
+    // SVG target from a raster input also hides the control.
+    render(<ConvertImagePage />)
+    dropFiles([new File(['img'], 'photo.jpg', { type: 'image/jpeg' })])
+    await screen.findByRole('checkbox', { name: /Strip metadata/i })
+    fireEvent.click(screen.getByRole('button', { name: /^SVG/ }))
+    expect(screen.getByRole('button', { name: 'Convert to SVG' })).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: /Strip metadata/i })).toBeNull()
+  })
+
   it('never recommends PNG when output is already a larger PNG', async () => {
     mocks.submitJob.mockResolvedValue(makeResponse('image/png', 'converted_photo.png', 5000))
     render(<ConvertImagePage />)

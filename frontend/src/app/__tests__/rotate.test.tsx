@@ -69,7 +69,7 @@ describe('Rotate PDF recovery controls', () => {
     URL.revokeObjectURL = vi.fn()
   })
 
-  it('shows AlertBanner with Unlock this PDF handoff for password-protected PDFs', async () => {
+  it('shows inline unlock card with Open Unlock PDF handoff for password-protected PDFs', async () => {
     mocks.usePdfDocument.mockImplementation((source: unknown) => {
       if (!source) {
         return { doc: null, pageCount: 0, error: null, isEncrypted: false, loading: false }
@@ -87,11 +87,11 @@ describe('Rotate PDF recovery controls', () => {
     const file = new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })
     dropPdf(file)
 
-    const alertText = await screen.findByText(/password-protected/i)
-    expect(alertText.closest('[role="alert"]')).toBeTruthy()
+    expect(await screen.findByTestId('inline-pdf-unlock-card')).toBeInTheDocument()
+    expect(screen.getByText(/This PDF is password-protected/i)).toBeInTheDocument()
     expect(screen.queryByText('No document loaded')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /Unlock this PDF/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Open Unlock PDF/i }))
 
     await waitFor(() => {
       expect(mocks.stashFile).toHaveBeenCalledWith('/unlock', file)
@@ -118,9 +118,9 @@ describe('Rotate PDF recovery controls', () => {
     const file = new File(['%PDF-1.4'], 'locked.pdf', { type: 'application/pdf' })
     dropPdf(file)
 
-    fireEvent.click(await screen.findByRole('button', { name: /Unlock this PDF/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Open Unlock PDF/i }))
 
-    const fallbackLink = await screen.findByRole('link', { name: 'Open Unlock PDF' })
+    const fallbackLink = await screen.findByRole('link', { name: /Open Unlock PDF directly/i })
     expect(fallbackLink).toHaveAttribute('href', '/unlock?returnTo=%2Frotate')
     expect(mocks.push).not.toHaveBeenCalled()
   })

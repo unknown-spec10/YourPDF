@@ -245,7 +245,7 @@ export default function ImageMetadataPage() {
       title="Image Metadata"
       subtitle="Inspect EXIF, GPS, and camera metadata, or permanently scrub hidden photo data before sharing."
       accept={IMAGE_ACCEPT}
-      dropzoneText="Drop your image here (JPG, PNG, WEBP, HEIC, or AVIF)"
+      dropzoneText="Drop your image here (JPG, PNG, WEBP, HEIC, HEIF, or AVIF)"
       dropzoneHint="Inspect EXIF, GPS location, camera details, and hidden segments, or drop multiple images to batch-scrub into a ZIP."
       replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif"
       file={file}

@@ -368,23 +368,25 @@ export default function ConvertImagePage() {
             </div>
           )}
 
-          <div className="border-t border-border pt-3">
-            <label className="flex items-start gap-2.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={stripMetadata}
-                onChange={(e) => setStripMetadata(e.target.checked)}
-                className="mt-0.5 h-4 w-4 shrink-0 rounded border border-input-border bg-surface accent-accent cursor-pointer"
-              />
-              <span className="flex flex-col gap-0.5">
-                <span className="text-xs font-medium text-foreground">Strip metadata</span>
-                <span className="text-[11px] text-muted leading-relaxed">
-                  Remove EXIF, GPS location, and camera tags while keeping color profile and
-                  orientation.
+          {!isSvg && targetFormat !== 'svg' && (
+            <div className="border-t border-border pt-3">
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={stripMetadata}
+                  onChange={(e) => setStripMetadata(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border border-input-border bg-surface accent-accent cursor-pointer"
+                />
+                <span className="flex flex-col gap-0.5">
+                  <span className="text-xs font-medium text-foreground">Strip metadata</span>
+                  <span className="text-[11px] text-muted leading-relaxed">
+                    Remove EXIF, GPS location, and camera tags while keeping visual orientation
+                    and color profile when the output format supports it.
+                  </span>
                 </span>
-              </span>
-            </label>
-          </div>
+              </label>
+            </div>
+          )}
         </>
       }
       preview={{

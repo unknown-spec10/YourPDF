@@ -13,12 +13,14 @@ vi.mock('next/navigation', () => ({
 }))
 
 import Navbar from '../Navbar'
+import { useAppStore } from '@/lib/store'
 
 describe('Navbar tool switcher', () => {
   beforeEach(() => {
     navigationState.pathname = '/'
     navigationState.push.mockReset()
     localStorage.clear()
+    useAppStore.getState().clearDirtyWorkspace()
   })
 
   it('renders a single unified Tools disclosure button without aria-haspopup or split link', () => {
@@ -368,5 +370,55 @@ describe('Navbar tool switcher', () => {
     scrollContainer.scrollTop = 350
     fireEvent.scroll(scrollContainer)
     expect(screen.queryByTestId('desktop-tools-scroll-fade')).toBeNull()
+  })
+
+  it('intercepts desktop Tools search Enter navigation when a workspace is dirty and closes the menu', async () => {
+    navigationState.pathname = '/sign'
+    useAppStore.getState().setDirtyWorkspace({
+      route: '/sign',
+      toolTitle: 'Sign PDF',
+      reason: 'edits',
+      undownloadedBatchCount: 0,
+    })
+
+    render(<Navbar />)
+
+    const toolsButton = screen.getByRole('button', { name: /^Tools$/i })
+    fireEvent.click(toolsButton)
+
+    const searchInput = await screen.findByRole('searchbox', { name: 'Search tools' })
+    fireEvent.change(searchInput, { target: { value: 'word' } })
+    fireEvent.keyDown(searchInput, { key: 'Enter' })
+
+    expect(navigationState.push).not.toHaveBeenCalled()
+    expect(useAppStore.getState().pendingNavigation).toEqual({
+      href: '/pdf-to-docx',
+      replace: undefined,
+      scroll: undefined,
+    })
+    expect(toolsButton).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('intercepts mobile Tools search Enter navigation when a workspace is dirty and closes the drawer', async () => {
+    navigationState.pathname = '/compress'
+    useAppStore.getState().setDirtyWorkspace({
+      route: '/compress',
+      toolTitle: 'Compress PDF',
+      reason: 'batch-results',
+      undownloadedBatchCount: 2,
+    })
+
+    render(<Navbar />)
+
+    const mobileToggle = screen.getByRole('button', { name: 'Toggle mobile menu' })
+    fireEvent.click(mobileToggle)
+
+    const mobileInput = await screen.findByRole('searchbox', { name: 'Search tools' })
+    fireEvent.change(mobileInput, { target: { value: 'merge' } })
+    fireEvent.keyDown(mobileInput, { key: 'Enter' })
+
+    expect(navigationState.push).not.toHaveBeenCalled()
+    expect(useAppStore.getState().pendingNavigation?.href).toBe('/merge')
+    expect(mobileToggle).toHaveAttribute('aria-expanded', 'false')
   })
 })

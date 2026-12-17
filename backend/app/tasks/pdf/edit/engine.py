@@ -6,6 +6,7 @@ Imported only in the isolated child worker process (`pdf_edit_worker.py`) and te
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 import pymupdf
 
@@ -394,12 +395,21 @@ def apply_edits(
         if flatten_output:
             doc.bake(annots=True, widgets=True)
 
+        # Light save flags match metadata edit mode: skip full stream deduplication,
+        # page-content rewriting, and image re-deflation for speed on multi-page PDFs.
+        save_kwargs: dict[str, Any] = {
+            "garbage": 1,
+            "deflate": True,
+            "deflate_images": False,
+            "clean": False,
+        }
+
         if output_path is not None:
             saved = save_document(
                 doc,
                 output_path=output_path,
                 signatures_invalidated=signatures_invalidated,
-                deflate_images=None,
+                **save_kwargs,
             )
             return {
                 **saved,
@@ -411,7 +421,7 @@ def apply_edits(
             doc,
             output_path=None,
             signatures_invalidated=signatures_invalidated,
-            deflate_images=None,
+            **save_kwargs,
         )
     finally:
         doc.close()

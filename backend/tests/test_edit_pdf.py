@@ -580,3 +580,148 @@ def test_apply_rejects_out_of_range_page_and_empty_edits_and_encrypted(client):
     )
     assert enc_resp.status_code == 422
     assert enc_resp.json()["code"] == "ENCRYPTED_PDF"
+
+
+def test_apply_edits_light_save_preserves_existing_links_comments_and_annotations(tmp_path):
+    from app.tasks.pdf.edit.engine import apply_edits
+
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), "Existing content with link and comment", fontsize=12)
+        page.insert_link(
+            {
+                "kind": pymupdf.LINK_URI,
+                "from": pymupdf.Rect(72, 90, 200, 110),
+                "uri": "https://example.com/reference",
+            }
+        )
+        existing_note = page.add_text_annot(pymupdf.Point(300, 120), "Existing reviewer note")
+        existing_note.update()
+        src = tmp_path / "existing.pdf"
+        doc.save(str(src))
+    finally:
+        doc.close()
+
+    out_path = tmp_path / "edited-existing.pdf"
+    result = apply_edits(
+        str(src),
+        annotations=[
+            {
+                "type": "rect",
+                "page": 0,
+                "color": "#d46537",
+                "x0": 0.1,
+                "y0": 0.1,
+                "x1": 0.2,
+                "y1": 0.2,
+            }
+        ],
+        form_updates=[],
+        flatten_output=False,
+        output_path=str(out_path),
+    )
+    assert result["annotations_applied"] == 1
+
+    out = pymupdf.open(str(out_path))
+    try:
+        page = out[0]
+        links = list(page.get_links() or [])
+        assert any(link.get("uri") == "https://example.com/reference" for link in links)
+        annots = list(page.annots() or [])
+        contents = {a.info.get("content", "") for a in annots}
+        assert "Existing reviewer note" in contents
+        assert len(annots) >= 2
+        assert "Existing content with link and comment" in page.get_text("text")
+    finally:
+        out.close()
+
+
+def test_apply_edits_uses_light_save_flags_and_preserves_updates(tmp_path, monkeypatch):
+    from app.tasks.pdf.edit.engine import apply_edits
+
+    src = tmp_path / "form.pdf"
+    src.write_bytes(_make_acroform_pdf())
+
+    recorded_kwargs: list[dict] = []
+    orig_save = pymupdf.Document.save
+
+    def spy_save(self, *args, **kwargs):
+        recorded_kwargs.append(dict(kwargs))
+        return orig_save(self, *args, **kwargs)
+
+    monkeypatch.setattr(pymupdf.Document, "save", spy_save)
+
+    annotations = parse_annotations(
+        json.dumps(
+            [
+                {
+                    "type": "sticky_note",
+                    "page": 0,
+                    "x": 0.5,
+                    "y": 0.5,
+                    "text": "Light save note",
+                }
+            ]
+        )
+    )
+    form_updates = parse_form_updates(
+        json.dumps(
+            [
+                {"field_name": "client_name", "value": "Acme Light LLC"},
+                {"field_name": "agree_terms", "value": True},
+            ]
+        )
+    )
+
+    in_memory_bytes = apply_edits(
+        str(src),
+        annotations=annotations,
+        form_updates=form_updates,
+        flatten_output=False,
+    )
+    assert isinstance(in_memory_bytes, bytes)
+
+    out_path = tmp_path / "baked.pdf"
+    result = apply_edits(
+        str(src),
+        annotations=annotations,
+        form_updates=form_updates,
+        flatten_output=True,
+        output_path=str(out_path),
+    )
+    assert result == {
+        "signatures_invalidated": False,
+        "annotations_applied": 1,
+        "forms_updated": 2,
+    }
+
+    expected_kwargs = {
+        "garbage": 1,
+        "deflate": True,
+        "deflate_images": False,
+        "clean": False,
+    }
+    assert recorded_kwargs == [expected_kwargs, expected_kwargs]
+
+    mem_doc = pymupdf.open(stream=in_memory_bytes, filetype="pdf")
+    try:
+        p0 = mem_doc[0]
+        widgets_by_name = {w.field_name: w.field_value for w in (p0.widgets() or [])}
+        assert widgets_by_name["client_name"] == "Acme Light LLC"
+        assert widgets_by_name["agree_terms"] in (True, "Yes", "On")
+        annot_texts = [a.info.get("content", "") for a in (p0.annots() or [])]
+        assert any("Light save note" in text for text in annot_texts)
+    finally:
+        mem_doc.close()
+
+    baked_doc = pymupdf.open(str(out_path))
+    try:
+        p0 = baked_doc[0]
+        assert list(p0.widgets() or []) == []
+        assert list(p0.annots() or []) == []
+        text = p0.get_text("text")
+        assert "Acme Light LLC" in text
+        assert "Service Agreement" in text
+    finally:
+        baked_doc.close()

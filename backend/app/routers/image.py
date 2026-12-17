@@ -219,17 +219,19 @@ def convert_image(
             detail="Invalid target format. Supported: JPG, JPEG, PNG, WEBP, AVIF, BMP, TIFF, GIF, ICO, SVG.",
         )
     _, relative_path = save_uploaded_image(file, "convert")
+    result = convert_image_task(
+        relative_path,
+        target_format,
+        original_filename=file.filename,
+        render_width=render_width,
+        quality=quality,
+        background_color=background_color,
+        strip_metadata=strip_metadata,
+    )
+    metadata_stripped = bool(result.metadata.get("metadata_stripped", False))
     return file_response(
-        convert_image_task(
-            relative_path,
-            target_format,
-            original_filename=file.filename,
-            render_width=render_width,
-            quality=quality,
-            background_color=background_color,
-            strip_metadata=strip_metadata,
-        ),
-        headers={"X-Metadata-Stripped": "true" if strip_metadata else "false"},
+        result,
+        headers={"X-Metadata-Stripped": "true" if metadata_stripped else "false"},
     )
 
 

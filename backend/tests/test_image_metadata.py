@@ -373,6 +373,124 @@ def test_convert_strip_metadata_and_preserve_metadata(client):
     assert re_inspect_preserved.json()["camera"]["make"] == "Apple"
 
 
+def _animated_frames() -> list[Image.Image]:
+    return [
+        Image.new("RGB", (24, 18), color) for color in ((240, 20, 20), (20, 200, 20), (20, 20, 240))
+    ]
+
+
+def _animated_bytes(fmt: str) -> bytes:
+    frames = _animated_frames()
+    buf = io.BytesIO()
+    frames[0].save(
+        buf,
+        fmt,
+        save_all=True,
+        append_images=frames[1:],
+        duration=[100, 150, 200],
+        loop=1,
+        exif=_build_rich_exif(),
+    )
+    return buf.getvalue()
+
+
+def test_scrub_animated_webp_preserves_all_frames_and_strips_metadata(client):
+    raw = _animated_bytes("WEBP")
+    with Image.open(io.BytesIO(raw)) as original:
+        assert getattr(original, "n_frames", 1) == 3
+        assert original.info.get("exif")
+
+    response = client.post(
+        "/api/v1/image/metadata/scrub",
+        files={"file": ("anim.webp", raw, "image/webp")},
+        data={"preserve_icc_profile": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers.get("x-metadata-stripped") == "true"
+
+    with Image.open(io.BytesIO(response.content)) as cleaned:
+        assert getattr(cleaned, "n_frames", 1) == 3
+        assert not cleaned.info.get("exif")
+        colors = []
+        for idx in range(cleaned.n_frames):
+            cleaned.seek(idx)
+            colors.append(cleaned.convert("RGB").getpixel((0, 0)))
+        # Frames keep their distinct colors (red, green, blue), not just frame 0 duplicated.
+        assert colors[0][0] > 180 and colors[0][1] < 80
+        assert colors[1][1] > 150 and colors[1][0] < 80
+        assert colors[2][2] > 180 and colors[2][0] < 80
+
+
+def test_compress_target_already_met_animated_webp_strips_metadata_without_losing_frames(client):
+    raw = _animated_bytes("WEBP")
+    assert len(raw) < 20 * 1024
+
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("anim.webp", raw, "image/webp")},
+        data={"target_kb": "50", "strip_metadata": "true"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers.get("x-metadata-stripped") == "true"
+
+    with Image.open(io.BytesIO(response.content)) as cleaned:
+        assert getattr(cleaned, "n_frames", 1) == 3
+        assert not cleaned.info.get("exif")
+
+
+@pytest.mark.parametrize(
+    ("fmt", "ext", "mime"), [("HEIF", ".heif", "image/heif"), ("AVIF", ".avif", "image/avif")]
+)
+def test_scrub_animated_heif_avif_selects_only_the_primary_frame(client, fmt, ext, mime):
+    raw = _animated_bytes(fmt)
+    with Image.open(io.BytesIO(raw)) as original:
+        assert getattr(original, "n_frames", 1) == 3
+        assert original.info.get("exif")
+
+    response = client.post(
+        "/api/v1/image/metadata/scrub",
+        files={"file": (f"anim{ext}", raw, mime)},
+        data={"preserve_icc_profile": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers.get("x-metadata-stripped") == "true"
+
+    with Image.open(io.BytesIO(response.content)) as cleaned:
+        assert getattr(cleaned, "n_frames", 1) == 1
+        assert cleaned.size == (24, 18)
+        assert not cleaned.info.get("exif")
+        pixel = cleaned.convert("RGB").getpixel((0, 0))
+        # Primary frame 0 is red, not a later green/blue animation frame.
+        assert pixel[0] > 180 and pixel[1] < 80
+
+
+@pytest.mark.parametrize("target_format", ["webp", "gif"])
+def test_convert_animated_webp_preserves_frames_and_strips_metadata(client, target_format):
+    raw = _animated_bytes("WEBP")
+    response = client.post(
+        "/api/v1/image/convert",
+        files={"file": ("anim.webp", raw, "image/webp")},
+        data={"target_format": target_format, "strip_metadata": "true"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers.get("x-metadata-stripped") == "true"
+    with Image.open(io.BytesIO(response.content)) as converted:
+        assert getattr(converted, "n_frames", 1) == 3
+        assert not converted.info.get("exif")
+
+
+def test_compress_prefers_metadata_stripped_copy_notice_does_not_claim_original_returned(client):
+    raw = _animated_bytes("WEBP")
+    response = client.post(
+        "/api/v1/image/compress",
+        files={"file": ("anim.webp", raw, "image/webp")},
+        data={"target_kb": "50", "strip_metadata": "true"},
+    )
+    assert response.status_code == 200, response.text
+    notice = response.headers.get("x-job-notice", "").lower()
+    assert "original" not in notice
+
+
 def test_metadata_endpoints_reject_invalid_uploads(client):
     bad_ext = client.post(
         "/api/v1/image/metadata/inspect",

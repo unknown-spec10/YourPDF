@@ -245,12 +245,17 @@ def image_has_metadata(img: Image.Image) -> bool:
     return False
 
 
+def _strip_metadata_info_in_place(img: Image.Image) -> None:
+    """Remove metadata entries from ``img.info`` without copying image frames."""
+    for key in list(img.info.keys()):
+        if key in _METADATA_INFO_KEYS:
+            img.info.pop(key, None)
+
+
 def clean_image_info(img: Image.Image) -> Image.Image:
     """Return a shallow pixel copy with all metadata entries removed from ``img.info``."""
     cleaned = img.copy()
-    for key in list(cleaned.info.keys()):
-        if key in _METADATA_INFO_KEYS:
-            cleaned.info.pop(key, None)
+    _strip_metadata_info_in_place(cleaned)
     return cleaned
 
 
@@ -573,11 +578,29 @@ def _save_clean_image(
 ) -> None:
     """Save ``img`` to ``output_path`` with all metadata stripped and optional ICC retention."""
     ext_lower = ext.lower()
+
+    if (
+        ext_lower == ".webp"
+        and getattr(img, "is_animated", False)
+        and getattr(img, "n_frames", 1) > 1
+    ):
+        # Animated WebP must save every frame: stripping metadata in place avoids copying only
+        # the current frame and silently dropping the animation.
+        _strip_metadata_info_in_place(img)
+        img.seek(0)
+        kwargs: dict[str, Any] = {"quality": 95, "optimize": True, "save_all": True}
+        if icc_profile:
+            kwargs["icc_profile"] = icc_profile
+        img.save(output_path, "WEBP", **kwargs)
+        return
+
+    if ext_lower in (".heic", ".heif", ".avif") and getattr(img, "n_frames", 1) > 1:
+        img.seek(0)
     cleaned = clean_image_info(img)
 
     if ext_lower in (".jpg", ".jpeg"):
         out = cleaned if cleaned.mode in ("RGB", "L", "CMYK") else cleaned.convert("RGB")
-        kwargs: dict[str, Any] = {"quality": 95, "subsampling": 0, "optimize": True}
+        kwargs = {"quality": 95, "subsampling": 0, "optimize": True}
         if icc_profile:
             kwargs["icc_profile"] = icc_profile
         out.save(output_path, "JPEG", **kwargs)
@@ -588,9 +611,6 @@ def _save_clean_image(
         cleaned.save(output_path, "PNG", **kwargs)
     elif ext_lower == ".webp":
         kwargs = {"quality": 95, "optimize": True}
-        if getattr(img, "is_animated", False):
-            img.seek(0)
-            kwargs["save_all"] = True
         if icc_profile:
             kwargs["icc_profile"] = icc_profile
         cleaned.save(output_path, "WEBP", **kwargs)

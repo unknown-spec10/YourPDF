@@ -148,6 +148,22 @@ describe('PasswordInput', () => {
 
     expect(input).toHaveClass('h-10', 'pl-3', 'pr-9')
     expect(toggle).toHaveClass('inset-y-0', 'right-0', 'px-2.5')
+
+    rerender(
+      <PasswordInput
+        value=""
+        onChange={() => undefined}
+        aria-label="Compact password"
+        placeholder="Sized"
+        size="xs"
+        showLabel="Show"
+        hideLabel="Hide"
+      />,
+    )
+
+    expect(screen.getByLabelText('Compact password')).toBe(input)
+    expect(input).toHaveClass('h-8', 'pl-2', 'pr-8', 'text-xs')
+    expect(toggle).toHaveClass('inset-y-0', 'right-0', 'px-2')
   })
 
   it('forwards FormField control props (id, aria-describedby, aria-invalid)', () => {

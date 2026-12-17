@@ -19,6 +19,7 @@ interface MobileSettingsSheetProps {
   onClose: () => void
   title: string
   returnFocusRef?: RefObject<HTMLElement | null>
+  footer?: ReactNode
   children: ReactNode
 }
 
@@ -34,6 +35,7 @@ export default function MobileSettingsSheet({
   onClose,
   title,
   returnFocusRef,
+  footer,
   children,
 }: MobileSettingsSheetProps) {
   const headingId = useId()
@@ -129,6 +131,15 @@ export default function MobileSettingsSheet({
             <div className="flex-1 overflow-y-auto px-4 py-4">
               <div className="flex flex-col gap-4">{children}</div>
             </div>
+
+            {footer && (
+              <div
+                data-testid="mobile-settings-footer"
+                className="shrink-0 border-t border-border bg-surface px-4 py-3"
+              >
+                {footer}
+              </div>
+            )}
           </div>
         </div>
       )}

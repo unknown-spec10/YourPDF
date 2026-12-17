@@ -2,7 +2,6 @@
 
 import logging
 import os
-import shutil
 import uuid
 
 from app.errors import DomainError, InvalidRequest
@@ -14,7 +13,7 @@ from app.tasks.common import (
     resolve_path,
     resolve_paths,
 )
-from app.tasks.libreoffice import convert_office_to_pdf
+from app.tasks.libreoffice import convert_office_to_pdf, run_office_to_pdf_task
 from app.tasks.pdf.rasterise import rasterise_pdf_to_images
 
 logger = logging.getLogger(__name__)
@@ -159,78 +158,23 @@ def docx_to_images_task(
 
 def xlsx_to_pdf_task(file_path: str, original_filename: str | None = None) -> FileArtifact:
     """Convert an XLSX workbook to PDF via headless LibreOffice Calc and return a FileArtifact."""
-    logger.info(f"Starting XLSX to PDF task for {file_path}")
-
-    file_path = resolve_path(file_path)
-    if not os.path.exists(file_path):
-        raise FileNotFoundError(f"Input file not found: {file_path}")
-
-    tmp_dir = ensure_tmp_dir()
-
-    output_filename = f"converted_{uuid.uuid4()}.pdf"
-    output_path = os.path.join(tmp_dir, output_filename)
-    keep_output = False
-
-    try:
-        generated_pdf = convert_office_to_pdf(
-            file_path,
-            tmp_dir,
-            document_label="spreadsheet",
-        )
-        shutil.move(generated_pdf, output_path)
-
-        download_name = output_name("converted", original_filename, extension=".pdf")
-        keep_output = True
-        return FileArtifact(
-            path=output_path,
-            download_name=download_name,
-            cleanup_paths=(output_path,),
-        )
-    except DomainError:
-        raise
-    except Exception as e:
-        logger.error(f"XLSX to PDF conversion failed: {e}")
-        raise e
-    finally:
-        cleanup_paths(file_path)
-        if not keep_output:
-            cleanup_paths(output_path)
+    return run_office_to_pdf_task(
+        file_path,
+        original_filename=original_filename,
+        format_label="XLSX",
+        document_label="spreadsheet",
+        converter=convert_office_to_pdf,
+    )
 
 
 def pptx_to_pdf_task(file_path: str, original_filename: str | None = None) -> FileArtifact:
     """Convert a PPTX to PDF and return a FileArtifact."""
-    logger.info(f"Starting PPTX to PDF task for {file_path}")
-
-    file_path = resolve_path(file_path)
-    if not os.path.exists(file_path):
-        raise FileNotFoundError(f"Input file not found: {file_path}")
-
-    tmp_dir = ensure_tmp_dir()
-
-    output_filename = f"converted_{uuid.uuid4()}.pdf"
-    output_path = os.path.join(tmp_dir, output_filename)
-    keep_output = False
-
-    try:
-        generated_pdf = _convert_docx_or_pptx_to_pdf(file_path, tmp_dir)
-        shutil.move(generated_pdf, output_path)
-
-        download_name = output_name("converted", original_filename, extension=".pdf")
-        keep_output = True
-        return FileArtifact(
-            path=output_path,
-            download_name=download_name,
-            cleanup_paths=(output_path,),
-        )
-    except DomainError:
-        raise
-    except Exception as e:
-        logger.error(f"PPTX to PDF conversion failed: {e}")
-        raise e
-    finally:
-        cleanup_paths(file_path)
-        if not keep_output:
-            cleanup_paths(output_path)
+    return run_office_to_pdf_task(
+        file_path,
+        original_filename=original_filename,
+        format_label="PPTX",
+        converter=_convert_docx_or_pptx_to_pdf,
+    )
 
 
 def pptx_to_images_task(

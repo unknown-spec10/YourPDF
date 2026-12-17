@@ -1048,3 +1048,172 @@ def test_render_and_normalize_benchmark_runs_and_reports():
     assert result["baseline_median_ms"] > 0
     assert result["new_median_ms"] > 0
     assert result["new_per_page_ms"] > 0
+
+
+def test_enhance_scan_path_uses_lightweight_save_flags(tmp_path, monkeypatch):
+    source = tmp_path / "scan.pdf"
+    output = tmp_path / "enhanced.pdf"
+    source.write_bytes(_scan_pdf(_raster_text("LIGHTWEIGHT SAVE")))
+
+    seen: list[dict[str, object]] = []
+    orig_save = pymupdf.Document.save
+
+    def spy_save(self, *args, **kwargs):
+        seen.append(dict(kwargs))
+        return orig_save(self, *args, **kwargs)
+
+    monkeypatch.setattr(pymupdf.Document, "save", spy_save)
+
+    metrics = engine.enhance_scan_path(
+        str(source), str(output), options=EnhanceOptions(mode="ocr_clean", dpi=150)
+    )
+
+    assert metrics["pages_processed"] == 1
+    assert len(seen) == 1
+    assert seen[0]["garbage"] == 0
+    assert seen[0]["deflate"] is True
+    assert seen[0]["deflate_images"] is False
+    assert seen[0]["clean"] is False
+
+
+@pytest.mark.parametrize("mode", ["ocr_clean", "bw_print", "color_clean"])
+def test_enhance_scan_save_flags_preserve_pixels_and_digital_text(tmp_path, monkeypatch, mode):
+    source = tmp_path / f"mixed_{mode}.pdf"
+    new_output = tmp_path / f"mixed_{mode}_new.pdf"
+    legacy_output = tmp_path / f"mixed_{mode}_legacy.pdf"
+    source.write_bytes(_pdf_with_digital_and_scan())
+
+    options = EnhanceOptions(mode=mode, dpi=150)
+    new_metrics = engine.enhance_scan_path(str(source), str(new_output), options=options)
+
+    orig_save = pymupdf.Document.save
+
+    def legacy_save(self, filename, *args, **kwargs):
+        kwargs.update(
+            {
+                "garbage": 3,
+                "deflate": True,
+                "deflate_images": True,
+                "clean": True,
+            }
+        )
+        return orig_save(self, filename, *args, **kwargs)
+
+    monkeypatch.setattr(pymupdf.Document, "save", legacy_save)
+    legacy_metrics = engine.enhance_scan_path(str(source), str(legacy_output), options=options)
+
+    assert new_metrics == legacy_metrics
+
+    with pymupdf.open(new_output) as new_doc, pymupdf.open(legacy_output) as legacy_doc:
+        assert new_doc.page_count == legacy_doc.page_count == 2
+        assert new_doc[0].get_text() == legacy_doc[0].get_text()
+        assert "DIGITAL PAGE STAYS SELECTABLE" in new_doc[0].get_text()
+
+        for page_index in range(new_doc.page_count):
+            new_pix = new_doc[page_index].get_pixmap(dpi=150, alpha=False)
+            legacy_pix = legacy_doc[page_index].get_pixmap(dpi=150, alpha=False)
+            assert (new_pix.width, new_pix.height, new_pix.n) == (
+                legacy_pix.width,
+                legacy_pix.height,
+                legacy_pix.n,
+            )
+            new_arr = np.frombuffer(new_pix.samples, dtype=np.uint8)
+            legacy_arr = np.frombuffer(legacy_pix.samples, dtype=np.uint8)
+            assert np.array_equal(new_arr, legacy_arr)
+
+
+def benchmark_temporary_pdf_save(
+    *, pages: int = 10, repeats: int = 3, mode: str = "ocr_clean"
+) -> dict[str, float]:
+    """Repeatable before-and-after benchmark for temporary scan PDF save flags."""
+    import tempfile
+    from pathlib import Path
+
+    engine.cv2.setNumThreads(1)
+    options = EnhanceOptions(mode=mode, dpi=300)
+    gray = _shadowed_a4_gray()
+    rgb = np.repeat(gray[:, :, None], 3, axis=2) if mode == "color_clean" else None
+    base_enhanced, _, _ = engine._enhance_array(rgb, gray, options, time.monotonic() + 30)
+    encoded_pages: list[bytes] = []
+    for idx in range(pages):
+        # Give each page a distinct image stream so PyMuPDF cannot deduplicate XObjects.
+        page_array = base_enhanced.copy()
+        page_array[0:8, 0:8] = (idx * 7) % 256
+        encoded_pages.append(engine._encode_page(page_array, options))
+
+    def _build_output_doc() -> pymupdf.Document:
+        doc = pymupdf.open()
+        for encoded in encoded_pages:
+            page = doc.new_page(width=595, height=842)
+            page.insert_image(page.rect, stream=encoded)
+        return doc
+
+    baseline_runs_ms: list[float] = []
+    new_runs_ms: list[float] = []
+    baseline_bytes = 0
+    new_bytes = 0
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        base_path = Path(tmp_dir) / "baseline.pdf"
+        new_path = Path(tmp_dir) / "lightweight.pdf"
+        for _ in range(repeats):
+            doc = _build_output_doc()
+            try:
+                t0 = time.perf_counter()
+                doc.save(
+                    str(base_path),
+                    garbage=3,
+                    deflate=True,
+                    deflate_images=True,
+                    clean=True,
+                )
+                baseline_runs_ms.append((time.perf_counter() - t0) * 1000.0)
+                baseline_bytes = base_path.stat().st_size
+            finally:
+                doc.close()
+
+            doc = _build_output_doc()
+            try:
+                t0 = time.perf_counter()
+                doc.save(
+                    str(new_path),
+                    garbage=0,
+                    deflate=True,
+                    deflate_images=False,
+                    clean=False,
+                )
+                new_runs_ms.append((time.perf_counter() - t0) * 1000.0)
+                new_bytes = new_path.stat().st_size
+            finally:
+                doc.close()
+
+    baseline_median_ms = statistics.median(baseline_runs_ms)
+    new_median_ms = statistics.median(new_runs_ms)
+    reduction_pct = (
+        ((baseline_median_ms - new_median_ms) / baseline_median_ms) * 100.0
+        if baseline_median_ms > 0
+        else 0.0
+    )
+    return {
+        "pages": float(pages),
+        "baseline_median_ms": baseline_median_ms,
+        "new_median_ms": new_median_ms,
+        "baseline_per_page_ms": baseline_median_ms / pages,
+        "new_per_page_ms": new_median_ms / pages,
+        "reduction_pct": reduction_pct,
+        "baseline_bytes": float(baseline_bytes),
+        "new_bytes": float(new_bytes),
+        "size_delta_bytes": float(new_bytes - baseline_bytes),
+    }
+
+
+def test_temporary_pdf_save_benchmark_runs_and_reports():
+    # Structural smoke only: wall-clock ratios flake on loaded runners, so the
+    # threshold lives in the manual harness (benchmark_temporary_pdf_save), not CI.
+    result = benchmark_temporary_pdf_save(pages=1, repeats=3)
+    assert result["pages"] == 1.0
+    assert result["baseline_median_ms"] > 0
+    assert result["new_median_ms"] > 0
+    assert result["new_per_page_ms"] > 0
+    assert result["baseline_bytes"] > 0
+    assert result["new_bytes"] > 0

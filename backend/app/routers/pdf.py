@@ -69,11 +69,11 @@ from app.tasks import (
 from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
 from app.tasks.pdf.edit.spec import parse_annotations, parse_form_updates
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
+from app.tasks.pdf.inline_ocr import InlineOcrResultBase, validate_doc_ocr_options
 from app.tasks.pdf.markdown.warnings import details_for, notice_for
 from app.tasks.pdf.metadata.spec import parse_metadata_request
 from app.tasks.pdf.ocr_languages import (
     list_ocr_languages_payload,
-    validate_doc_ocr_preprocess,
     validate_ocr_language,
     validate_ocr_mode,
     validate_ocr_output_format,
@@ -894,34 +894,22 @@ def pdf_to_markdown(
     return JSONResponse(content=payload, headers=headers)
 
 
-@router.post("/pdf-to-docx")
-def pdf_to_docx(
-    file: UploadFile = File(...),
-    preprocess: str | None = Form(None),
-    language: str = Form("eng"),
-    ocr_mode: str | None = Form(None),
-):
-    validate_pdf_upload(file)
+def _parse_doc_ocr_params(
+    preprocess: str | None, ocr_mode: str | None, language: str
+) -> tuple[bool, str, str]:
     preprocess_scans = parse_bool(preprocess, "preprocess", True)
-    resolved_ocr_mode = (ocr_mode or "").strip().lower() or "auto"
-    validate_choice(
-        resolved_ocr_mode,
-        {"auto", "always", "off"},
-        "Invalid OCR mode. Choose auto, always, or off.",
-    )
-    validate_doc_ocr_preprocess(preprocess_scans, resolved_ocr_mode)
-    # Language is meaningless with OCR off: don't 400 a request that never reads it.
-    resolved_language = validate_ocr_language(language) if resolved_ocr_mode != "off" else "eng"
+    mode, lang = validate_doc_ocr_options(preprocess_scans, ocr_mode, language)
+    return preprocess_scans, mode, lang
 
-    relative_path = save_upload_file(file, ".pdf")
-    result = pdf_to_docx_task(
-        relative_path,
-        original_filename=file.filename,
-        preprocess=preprocess_scans,
-        language=resolved_language,
-        ocr_mode=resolved_ocr_mode,
-    )
-    headers = {"X-OCR-Applied": "1" if result.ocr_applied else "0"}
+
+def _doc_ocr_headers(
+    result: InlineOcrResultBase,
+    *,
+    extra: dict[str, str] | None = None,
+    notice: str | None = None,
+    notice_code: str | None = None,
+) -> dict[str, str]:
+    headers: dict[str, str] = {**(extra or {}), "X-OCR-Applied": "1" if result.ocr_applied else "0"}
     if result.cleanup_applied:
         headers.update(
             {
@@ -935,10 +923,40 @@ def pdf_to_docx(
         headers.update(notices.headers(notices.CLEANUP_SKIPPED))
     elif result.signatures_invalidated:
         headers.update(notices.headers(notices.SIGNATURES_INVALIDATED))
-    elif result.notice:
-        headers[notices.NOTICE_HEADER] = result.notice
+    elif notice_code:
+        if notice_code == notices.OCR_APPLIED and notice:
+            headers[notices.NOTICE_HEADER] = notice
+            headers[notices.CODE_HEADER] = notice_code
+        else:
+            headers.update(notices.headers(notice_code))
+    elif notice:
+        headers[notices.NOTICE_HEADER] = notice
         if result.ocr_applied:
             headers[notices.CODE_HEADER] = notices.OCR_APPLIED
+    return headers
+
+
+@router.post("/pdf-to-docx")
+def pdf_to_docx(
+    file: UploadFile = File(...),
+    preprocess: str | None = Form(None),
+    language: str = Form("eng"),
+    ocr_mode: str | None = Form(None),
+):
+    validate_pdf_upload(file)
+    preprocess_scans, resolved_ocr_mode, resolved_language = _parse_doc_ocr_params(
+        preprocess, ocr_mode, language
+    )
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = pdf_to_docx_task(
+        relative_path,
+        original_filename=file.filename,
+        preprocess=preprocess_scans,
+        language=resolved_language,
+        ocr_mode=resolved_ocr_mode,
+    )
+    headers = _doc_ocr_headers(result, notice=result.notice)
     return file_response(result.output, result.download_name, headers=headers)
 
 
@@ -958,16 +976,9 @@ def pdf_to_xlsx(
         {"per_page", "single_sheet"},
         "Invalid sheet mode. Choose per_page or single_sheet.",
     )
-    preprocess_scans = parse_bool(preprocess, "preprocess", True)
-    resolved_ocr_mode = (ocr_mode or "").strip().lower() or "auto"
-    validate_choice(
-        resolved_ocr_mode,
-        {"auto", "always", "off"},
-        "Invalid OCR mode. Choose auto, always, or off.",
+    preprocess_scans, resolved_ocr_mode, resolved_language = _parse_doc_ocr_params(
+        preprocess, ocr_mode, language
     )
-    validate_doc_ocr_preprocess(preprocess_scans, resolved_ocr_mode)
-    # Language is meaningless with OCR off: don't 400 a request that never reads it.
-    resolved_language = validate_ocr_language(language) if resolved_ocr_mode != "off" else "eng"
 
     relative_path = save_upload_file(file, ".pdf")
     result = pdf_to_xlsx_task(
@@ -979,29 +990,12 @@ def pdf_to_xlsx(
         language=resolved_language,
         ocr_mode=resolved_ocr_mode,
     )
-    headers: dict[str, str] = {
-        "X-Tables-Found": str(result.tables_found),
-        "X-OCR-Applied": "1" if result.ocr_applied else "0",
-    }
-    if result.cleanup_applied:
-        headers.update(
-            {
-                "X-Enhance-Mode": result.enhance_mode or "",
-                "X-Pages-Processed": str(result.pages_processed),
-                "X-Pages-Skipped-Digital": str(result.pages_skipped_digital),
-                "X-Max-Deskew-Deg": f"{result.max_deskew_deg:.2f}",
-            }
-        )
-    if result.cleanup_skipped:
-        headers.update(notices.headers(notices.CLEANUP_SKIPPED))
-    elif result.signatures_invalidated:
-        headers.update(notices.headers(notices.SIGNATURES_INVALIDATED))
-    elif result.notice_code:
-        if result.notice_code == notices.OCR_APPLIED and result.notice_message:
-            headers[notices.NOTICE_HEADER] = result.notice_message
-            headers[notices.CODE_HEADER] = result.notice_code
-        else:
-            headers.update(notices.headers(result.notice_code))
+    headers = _doc_ocr_headers(
+        result,
+        extra={"X-Tables-Found": str(result.tables_found)},
+        notice=result.notice_message if result.notice_code == notices.OCR_APPLIED else None,
+        notice_code=result.notice_code,
+    )
     return file_response(result.output, result.download_name, headers=headers)
 
 

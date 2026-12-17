@@ -118,7 +118,7 @@ describe('ChainBar', () => {
       />,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: /More tools \(2\)/ }))
+    fireEvent.click(screen.getByRole('button', { name: /More tools \(3\)/ }))
 
     const dialog = screen.getByRole('dialog', { name: 'More image tools' })
     expect(dialog).toBeInTheDocument()

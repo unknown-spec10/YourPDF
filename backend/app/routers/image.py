@@ -1,6 +1,7 @@
 """Image route handlers (synchronous in-request processing)."""
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 
 from app.errors import InvalidRequest
 from app.http_io import file_response
@@ -15,11 +16,13 @@ from app.tasks import (
     compress_image_task,
     convert_image_task,
     crop_image_task,
+    inspect_image_metadata_task,
     preview_image_task,
     resize_image_task,
     resolve_background_color,
     resolve_image_watermark_color,
     rotate_image_task,
+    scrub_image_metadata_task,
     validate_image_watermark_font,
     validate_rotate_options,
     watermark_image_task,
@@ -58,6 +61,7 @@ def compress_image(
     file: UploadFile = File(...),
     quality: int = Form(75),
     target_kb: int | None = Form(None),
+    strip_metadata: bool = Form(True),
 ):
     validate_file_size(file)
     validate_extension(
@@ -80,11 +84,13 @@ def compress_image(
         quality,
         original_filename=file.filename,
         target_kb=target_kb,
+        strip_metadata=strip_metadata,
     )
     headers = {
         **notice_headers(result.notice_code),
         "X-Original-Bytes": str(result.original_size),
         "X-Compressed-Bytes": str(result.output_size),
+        "X-Metadata-Stripped": "true" if strip_metadata else "false",
     }
     if result.target_bytes is not None:
         headers.update(
@@ -179,6 +185,7 @@ def convert_image(
     render_width: int | None = Form(None),
     quality: int | None = Form(None),
     background_color: str = Form("#ffffff"),
+    strip_metadata: bool = Form(True),
 ):
     validate_file_size(file)
     validate_extension(
@@ -220,7 +227,9 @@ def convert_image(
             render_width=render_width,
             quality=quality,
             background_color=background_color,
-        )
+            strip_metadata=strip_metadata,
+        ),
+        headers={"X-Metadata-Stripped": "true" if strip_metadata else "false"},
     )
 
 
@@ -373,4 +382,35 @@ def preview_image(file: UploadFile = File(...)):
             "X-Original-Width": str(result.original_width),
             "X-Original-Height": str(result.original_height),
         },
+    )
+
+
+@router.post("/image/metadata/inspect")
+def inspect_image_metadata(file: UploadFile = File(...)):
+    """Inspect EXIF, GPS, camera, software, XMP, IPTC, PNG text, and ICC metadata."""
+    validate_image_file(file)
+    validate_image_content(file)
+    _, relative_path = save_uploaded_image(file, "metadata_inspect")
+    result = inspect_image_metadata_task(relative_path)
+    return JSONResponse(content=result.to_dict())
+
+
+@router.post("/image/metadata/scrub")
+def scrub_image_metadata(
+    file: UploadFile = File(...),
+    preserve_icc_profile: bool = Form(True),
+):
+    """Bake EXIF orientation, strip all metadata segments, and optionally retain ICC profile."""
+    validate_image_file(file)
+    validate_image_content(file)
+    _, relative_path = save_uploaded_image(file, "metadata_scrub")
+    result = scrub_image_metadata_task(
+        relative_path,
+        preserve_icc_profile=preserve_icc_profile,
+        original_filename=file.filename,
+    )
+    return file_response(
+        result.output,
+        result.download_name,
+        headers={"X-Metadata-Stripped": "true" if result.metadata_stripped else "false"},
     )

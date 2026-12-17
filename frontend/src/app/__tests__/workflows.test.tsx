@@ -190,7 +190,7 @@ describe('Custom Workflows page', () => {
     expect(merge?.disabled).toBe(true)
   })
 
-  it('offers 14 workflow tools including Repair, Crop, Metadata, Extract Pages, Organize Pages, and Flatten', async () => {
+  it('offers 15 workflow tools including Repair, Crop, Metadata, Extract Pages, Organize Pages, Flatten, and N-up', async () => {
     render(<WorkflowsPage />)
 
     const add = screen.getByLabelText('Add step') as HTMLSelectElement
@@ -198,7 +198,8 @@ describe('Custom Workflows page', () => {
       .map((option) => option.value)
       .filter(Boolean)
 
-    expect(values).toHaveLength(14)
+    expect(values).toHaveLength(15)
+    expect(values).toContain('nup')
     expect(values).toContain('split_range')
     expect(values).toContain('organize')
     expect(values).toContain('flatten')
@@ -1473,6 +1474,61 @@ describe('Custom Workflows page', () => {
     expect(await screen.findByText('Batch queue')).toBeInTheDocument()
     expect(screen.getByText('handed-1.pdf')).toBeInTheDocument()
     expect(screen.getByText('handed-2.pdf')).toBeInTheDocument()
+  })
+
+  it('adds an N-up step, validates its fields with plain-language copy, and submits numeric options', async () => {
+    mocks.submitJob.mockResolvedValue(pdfResponse())
+    render(<WorkflowsPage />)
+
+    const add = screen.getByLabelText('Add step') as HTMLSelectElement
+    fireEvent.change(add, { target: { value: 'nup' } })
+    expect(stepLabels()).toEqual(['1. Multiple Pages per Sheet'])
+
+    const pps = screen.getByLabelText('N-up pages per sheet') as HTMLSelectElement
+    expect(pps.value).toBe('4')
+    fireEvent.change(pps, { target: { value: '2' } })
+    fireEvent.change(screen.getByLabelText('N-up paper size'), { target: { value: 'letter' } })
+    fireEvent.change(screen.getByLabelText('N-up orientation'), { target: { value: 'landscape' } })
+
+    fireEvent.click(screen.getByRole('button', { name: /Advanced options/i }))
+    const marginInput = screen.getByLabelText('N-up margin') as HTMLInputElement
+    const spacingInput = screen.getByLabelText('N-up spacing') as HTMLInputElement
+    fireEvent.change(marginInput, { target: { value: '301' } })
+    expect(screen.getByText('Margin must be between 0 and 300 pt.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Run Workflow' })).toBeDisabled()
+
+    fireEvent.change(marginInput, { target: { value: '12' } })
+    fireEvent.change(spacingInput, { target: { value: '301' } })
+    expect(screen.getByText('Spacing must be between 0 and 300 pt.')).toBeInTheDocument()
+    fireEvent.change(spacingInput, { target: { value: '8' } })
+
+    fireEvent.change(screen.getByLabelText('N-up page order'), { target: { value: 'rtl' } })
+    fireEvent.click(screen.getByLabelText('Draw page borders'))
+    fireEvent.change(screen.getByLabelText('N-up border color'), { target: { value: 'blue' } })
+    fireEvent.change(screen.getByLabelText('N-up pages'), { target: { value: '1-4' } })
+
+    dropPdfs(1)
+    await screen.findByText('doc-1.pdf')
+    fireEvent.click(screen.getByRole('button', { name: 'Run Workflow' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const [, form] = mocks.submitJob.mock.calls[0] as [string, FormData]
+    expect(JSON.parse(form.get('steps') as string)).toEqual([
+      {
+        tool: 'nup',
+        options: {
+          pages_per_sheet: 2,
+          paper_size: 'letter',
+          orientation: 'landscape',
+          order: 'rtl',
+          margin: 12,
+          spacing: 8,
+          border: true,
+          border_color: 'blue',
+          pages: '1-4',
+        },
+      },
+    ])
   })
 
   it('submits repair, compress grayscale/linearize, crop, and metadata scrub steps', async () => {

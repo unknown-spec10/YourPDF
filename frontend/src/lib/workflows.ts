@@ -859,19 +859,19 @@ function validateStepFields(
     if (step.options.paper_size !== undefined) {
       const paper = String(step.options.paper_size).trim().toLowerCase()
       if (!NUP_PAPERS.has(paper)) {
-        errors.paper_size = 'Paper size must be a4, letter, a3, or auto.'
+        errors.paper_size = 'Paper size must be A4, Letter, A3, or Auto.'
       }
     }
     if (step.options.orientation !== undefined) {
       const orient = String(step.options.orientation).trim().toLowerCase()
       if (!NUP_ORIENTATIONS.has(orient)) {
-        errors.orientation = 'Orientation must be auto, portrait, or landscape.'
+        errors.orientation = 'Orientation must be Auto, Portrait, or Landscape.'
       }
     }
     if (step.options.order !== undefined) {
       const ord = String(step.options.order).trim().toLowerCase()
       if (!NUP_ORDERS.has(ord)) {
-        errors.order = 'Page order must be ltr, rtl, or ttb.'
+        errors.order = 'Page order must be Left to right, Right to left, or Top to bottom.'
       }
     }
     if (step.options.margin !== undefined) {
@@ -901,18 +901,18 @@ function validateStepFields(
       }
     }
     if (step.options.border !== undefined && typeof step.options.border !== 'boolean') {
-      errors.border = 'Border must be true or false.'
+      errors.border = 'Draw page borders must be on or off.'
     }
     if (step.options.border_color !== undefined) {
       const color = String(step.options.border_color).trim().toLowerCase()
       if (!NUP_BORDER_COLORS.has(color)) {
-        errors.border_color = 'Border color must be gray, black, blue, or red.'
+        errors.border_color = 'Border color must be Gray, Black, Blue, or Red.'
       }
     }
     if (step.options.pages !== undefined) {
       const pages = String(step.options.pages).trim()
       if (!pages || pages.length > 200) {
-        errors.pages = 'Pages must be 1 to 200 characters.'
+        errors.pages = 'Pages must be a valid page range like 1-4, 7, or all.'
       } else {
         const parsed = parsePageSpec(pages, null, { allowOpenStart: false })
         if (!parsed.valid && parsed.error) {

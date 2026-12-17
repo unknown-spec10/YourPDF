@@ -403,6 +403,39 @@ describe('workflow sharing and persistence', () => {
     ).toMatch(/permissions/i)
   })
 
+  it('validates nup layout options with plain-language messages', () => {
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { pages_per_sheet: 5 } }]),
+    ).toMatch(/2, 4, 6, 9, or 16/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { paper_size: 'tabloid' } }]),
+    ).toMatch(/A4, Letter, A3, or Auto/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { orientation: 'diagonal' } }]),
+    ).toMatch(/Auto, Portrait, or Landscape/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { order: 'btt' } }]),
+    ).toMatch(/Left to right, Right to left, or Top to bottom/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { margin: -1 } }]),
+    ).toMatch(/Margin must be between 0 and 300 pt/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { spacing: 301 } }]),
+    ).toMatch(/Spacing must be between 0 and 300 pt/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { border: 'yes' as unknown as boolean } }]),
+    ).toMatch(/on or off/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { border_color: 'purple' } }]),
+    ).toMatch(/Gray, Black, Blue, or Red/)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { pages: 'abc' } }]),
+    ).toMatch(/Could not parse 'abc'/i)
+    expect(
+      validateSteps([{ ...makeStep('nup'), options: { pages: '-2' } }]),
+    ).toMatch(/Could not parse/i)
+  })
+
   it('accepts legacy position-only page_numbers and password-only protect recipes', () => {
     expect(
       validateSteps([{ ...makeStep('page_numbers'), options: { position: 'top-right' } }]),

@@ -235,9 +235,53 @@ def test_nup_honors_rotated_pages_and_nonzero_cropbox(client):
     out = pymupdf.open(stream=response.content, filetype="pdf")
     try:
         assert out.page_count == 1
-        text = out[0].get_text()
+        page = out[0]
+        text = page.get_text()
         assert "PAGE_01_MARKER" in text
         assert "PAGE_02_MARKER" in text
+
+        # 2-up landscape A4: cell height 595.276 - 2*18 = 559.276, width (841.89 - 36 - 12)/2.
+        cell_w = (841.89 - 36.0 - 12.0) / 2.0
+        cell_h = 595.276 - 36.0
+        cell_y0 = 18.0
+        left_cell = (18.0, cell_y0, 18.0 + cell_w, cell_y0 + cell_h)
+        right_cell = (18.0 + cell_w + 12.0, cell_y0, 18.0 + 2 * cell_w + 12.0, cell_y0 + cell_h)
+
+        # Top-level Form XObject placements must fit inside each cell and preserve the
+        # rotated page aspect (600x400) and cropped page aspect (300x250), centred in the cell.
+        placements = [
+            bbox
+            for _xref, name, _invoker, bbox in page.get_xobjects()
+            if not name.startswith("fullpage")
+        ]
+        placements.sort(key=lambda box: box[0])
+        assert len(placements) == 2
+        rotated_box, cropped_box = placements
+
+        def assert_centered_in_cell(box, cell):
+            x0, y0, x1, y1 = box
+            cx0, cy0, cx1, cy1 = cell
+            assert x0 >= cx0 - 0.5 and x1 <= cx1 + 0.5
+            assert y0 >= cy0 - 0.5 and y1 <= cy1 + 0.5
+            assert abs((x0 + x1) / 2.0 - (cx0 + cx1) / 2.0) < 0.5
+            assert abs((y0 + y1) / 2.0 - (cy0 + cy1) / 2.0) < 0.5
+
+        assert_centered_in_cell(rotated_box, left_cell)
+        assert_centered_in_cell(cropped_box, right_cell)
+        rotated_w = rotated_box[2] - rotated_box[0]
+        rotated_h = rotated_box[3] - rotated_box[1]
+        cropped_w = cropped_box[2] - cropped_box[0]
+        cropped_h = cropped_box[3] - cropped_box[1]
+        assert abs(rotated_w / rotated_h - 600.0 / 400.0) < 0.01
+        assert abs(cropped_w / cropped_h - 300.0 / 250.0) < 0.01
+
+        # The marker text for each source page stays inside its own cell placement.
+        for marker, box in (("PAGE_01_MARKER", rotated_box), ("PAGE_02_MARKER", cropped_box)):
+            rect = page.search_for(marker)
+            assert len(rect) == 1
+            mx = (rect[0].x0 + rect[0].x1) / 2.0
+            my = (rect[0].y0 + rect[0].y1) / 2.0
+            assert box[0] <= mx <= box[2] and box[1] <= my <= box[3]
     finally:
         out.close()
 

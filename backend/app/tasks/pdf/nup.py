@@ -74,27 +74,27 @@ def validate_nup_options(
 ) -> NupOptions:
     """Validate and normalize N-up layout options, raising ``InvalidRequest`` (400) on errors."""
     if isinstance(pages_per_sheet, bool) or not isinstance(pages_per_sheet, int):
-        raise InvalidRequest("Pages per sheet must be one of: 2, 4, 6, 9, or 16.")
+        raise InvalidRequest("Pages per sheet must be 2, 4, 6, 9, or 16.")
     if pages_per_sheet not in NUP_ALLOWED_PAGES_PER_SHEET:
-        raise InvalidRequest("Pages per sheet must be one of: 2, 4, 6, 9, or 16.")
+        raise InvalidRequest("Pages per sheet must be 2, 4, 6, 9, or 16.")
 
     if not isinstance(paper_size, str):
-        raise InvalidRequest("Paper size must be one of: a4, letter, a3, or auto.")
+        raise InvalidRequest("Paper size must be A4, Letter, A3, or Auto.")
     norm_paper = paper_size.strip().lower()
     if norm_paper not in NUP_VALID_PAPER_SIZES:
-        raise InvalidRequest("Paper size must be one of: a4, letter, a3, or auto.")
+        raise InvalidRequest("Paper size must be A4, Letter, A3, or Auto.")
 
     if not isinstance(orientation, str):
-        raise InvalidRequest("Orientation must be one of: auto, portrait, or landscape.")
+        raise InvalidRequest("Orientation must be Auto, Portrait, or Landscape.")
     norm_orient = orientation.strip().lower()
     if norm_orient not in NUP_VALID_ORIENTATIONS:
-        raise InvalidRequest("Orientation must be one of: auto, portrait, or landscape.")
+        raise InvalidRequest("Orientation must be Auto, Portrait, or Landscape.")
 
     if not isinstance(order, str):
-        raise InvalidRequest("Page order must be one of: ltr, rtl, or ttb.")
+        raise InvalidRequest("Page order must be Left to right, Right to left, or Top to bottom.")
     norm_order = order.strip().lower()
     if norm_order not in NUP_VALID_ORDERS:
-        raise InvalidRequest("Page order must be one of: ltr, rtl, or ttb.")
+        raise InvalidRequest("Page order must be Left to right, Right to left, or Top to bottom.")
 
     if isinstance(margin, bool) or not isinstance(margin, (int, float)):
         raise InvalidRequest("Margin must be a finite number.")
@@ -112,10 +112,10 @@ def validate_nup_options(
         raise InvalidRequest("Border must be true or false.")
 
     if not isinstance(border_color, str):
-        raise InvalidRequest("Border color must be one of: gray, black, blue, or red.")
+        raise InvalidRequest("Border color must be Gray, Black, Blue, or Red.")
     norm_border_color = border_color.strip().lower()
     if norm_border_color not in NUP_BORDER_COLORS:
-        raise InvalidRequest("Border color must be one of: gray, black, blue, or red.")
+        raise InvalidRequest("Border color must be Gray, Black, Blue, or Red.")
 
     if not isinstance(pages, str) or not pages.strip():
         raise InvalidRequest("Pages must be a valid page range or 'all'.")
@@ -147,7 +147,7 @@ def nup_grid_for(pages_per_sheet: int, *, landscape: bool) -> tuple[int, int]:
         return (3, 3)
     if pages_per_sheet == 16:
         return (4, 4)
-    raise InvalidRequest("Pages per sheet must be one of: 2, 4, 6, 9, or 16.")
+    raise InvalidRequest("Pages per sheet must be 2, 4, 6, 9, or 16.")
 
 
 def resolve_sheet_geometry(
@@ -215,7 +215,7 @@ def slot_position(slot_index: int, cols: int, rows: int, order: str) -> tuple[in
         return (cols - 1) - (slot_index % cols), slot_index // cols
     if order == "ttb":
         return slot_index // rows, slot_index % rows
-    raise InvalidRequest("Page order must be one of: ltr, rtl, or ttb.")
+    raise InvalidRequest("Page order must be Left to right, Right to left, or Top to bottom.")
 
 
 def nup_pdf_task(

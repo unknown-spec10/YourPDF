@@ -11,7 +11,6 @@ import {
   LayoutGrid,
   Workflow,
 } from 'lucide-react'
-import EncryptedPdfBanner from '@/components/pdf/EncryptedPdfBanner'
 import PdfThumbnailCanvas from '@/components/pdf/PdfThumbnailCanvas'
 import { usePdfDocument, usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import FormField from '@/components/tool/FormField'
@@ -119,15 +118,13 @@ export default function NupPage() {
   })
 
   const fileUrl = useObjectUrl(file)
-  const { doc, isEncrypted: docEncrypted } = usePdfDocument(fileUrl)
+  const { doc } = usePdfDocument(fileUrl)
   const {
     pageCount,
     loading: pageCountLoading,
     error: pageCountError,
-    isEncrypted: countEncrypted,
   } = usePdfPageCount(fileUrl, file)
 
-  const isEncrypted = docEncrypted || countEncrypted
   const job = useFileJob(nupSubmitter)
 
   const parsedMargin = useMemo(
@@ -220,7 +217,7 @@ export default function NupPage() {
       ? 'Margins and spacing leave no space for pages on the sheet.'
       : null
 
-  const pageCountPending = Boolean(file) && pageCount === null && !pageCountError && !isEncrypted
+  const pageCountPending = Boolean(file) && pageCount === null && !pageCountError
 
   const paperLabel =
     NUP_PAPER_SIZE_OPTIONS.find((opt) => opt.value === paperSize)?.label ?? paperSize.toUpperCase()
@@ -326,22 +323,18 @@ export default function NupPage() {
       onReset={handleReset}
       onRetry={job.reset}
       hasUnsavedChanges={hasUnsavedChanges}
-      fileMeta={isEncrypted ? 'Password-protected' : fileMetaParts.join(' · ')}
+      fileMeta={fileMetaParts.join(' · ')}
       job={job}
       validationError={formError || geometryError}
       onSubmit={handleSubmit}
       submitLabel="Create N-up PDF"
       submitDisabled={
-        isEncrypted ||
         pageCountLoading ||
         pageCountPending ||
         Boolean(parsedMargin.error) ||
         Boolean(parsedSpacing.error) ||
         Boolean(geometryError) ||
         !parsedPages.valid
-      }
-      submitHint={
-        isEncrypted ? 'Unlock this PDF first before creating an N-up layout.' : undefined
       }
       dropzoneHint="Place 2, 4, 6, 9, or 16 pages per sheet on A4, Letter, A3, or matched paper sizes with crisp text, custom margins, and optional borders."
       busyMessage="Creating N-up PDF..."
@@ -616,11 +609,7 @@ export default function NupPage() {
               : ''}
           </span>
         ),
-        children: isEncrypted && file ? (
-          <div className="p-4">
-            <EncryptedPdfBanner file={file} returnRoute="/nup" />
-          </div>
-        ) : (
+        children: (
           <div className="flex flex-col gap-4">
             {/* Recessed inset canvas */}
             <div className="flex items-center justify-center rounded-xl border border-border bg-background p-4 sm:p-6 min-h-[360px]">

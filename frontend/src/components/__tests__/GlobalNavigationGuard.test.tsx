@@ -24,6 +24,7 @@ describe('GlobalNavigationGuard', () => {
     navigationState.push.mockReset()
     navigationState.replace.mockReset()
     useAppStore.getState().clearDirtyWorkspace()
+    window.history.replaceState(null, '', '/sign')
   })
 
   afterEach(() => {
@@ -178,6 +179,99 @@ describe('GlobalNavigationGuard', () => {
 
     expect(screen.getByText('Leave Compress PDF and stop processing?')).toBeInTheDocument()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Keep processing' }))
+  })
+
+  it('intercepts browser Back/Forward while dirty, restores the URL, and keeps editing on cancel', () => {
+    window.history.replaceState({ from: 'sign' }, '', '/sign?draft=1')
+    useAppStore.getState().setDirtyWorkspace({
+      route: '/sign',
+      toolTitle: 'Sign PDF',
+      reason: 'edits',
+      undownloadedBatchCount: 0,
+      fileName: 'NDA-Agreement-2026.pdf',
+    })
+    render(<GlobalNavigationGuard />)
+
+    const nextListener = vi.fn()
+    window.addEventListener('popstate', nextListener)
+    try {
+      // Browser Back/Forward moves the URL before firing popstate.
+      act(() => {
+        window.history.replaceState({ from: 'workflows' }, '', '/workflows?tab=run')
+        window.dispatchEvent(new PopStateEvent('popstate', { state: { from: 'workflows' } }))
+      })
+
+      expect(nextListener).not.toHaveBeenCalled()
+      expect(useAppStore.getState().pendingNavigation).toEqual({
+        href: '/workflows?tab=run',
+      })
+      expect(window.location.pathname).toBe('/sign')
+      expect(window.location.search).toBe('?draft=1')
+      expect(screen.getByText('Leave Sign PDF and discard unsaved edits?')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+
+      expect(useAppStore.getState().pendingNavigation).toBeNull()
+      expect(useAppStore.getState().dirtyWorkspace?.route).toBe('/sign')
+      expect(navigationState.push).not.toHaveBeenCalled()
+      expect(window.location.pathname).toBe('/sign')
+    } finally {
+      window.removeEventListener('popstate', nextListener)
+    }
+  })
+
+  it('completes a guarded Back/Forward navigation only after Leave and discard', () => {
+    window.history.replaceState({ from: 'sign' }, '', '/sign')
+    useAppStore.getState().setDirtyWorkspace({
+      route: '/sign',
+      toolTitle: 'Sign PDF',
+      reason: 'edits',
+      undownloadedBatchCount: 0,
+    })
+    render(<GlobalNavigationGuard />)
+
+    act(() => {
+      window.history.replaceState({ from: 'workflows' }, '', '/workflows')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: { from: 'workflows' } }))
+    })
+    expect(screen.getByText('Leave Sign PDF and discard unsaved edits?')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Leave and discard' }))
+
+    expect(useAppStore.getState().dirtyWorkspace).toBeNull()
+    expect(useAppStore.getState().pendingNavigation).toBeNull()
+    expect(navigationState.push).toHaveBeenCalledTimes(1)
+    expect(navigationState.push).toHaveBeenCalledWith('/workflows', undefined)
+  })
+
+  it('lets clean and same-route popstate events through without prompting', () => {
+    const bubble = vi.fn()
+    window.addEventListener('popstate', bubble)
+    try {
+      render(<GlobalNavigationGuard />)
+      act(() => {
+        window.history.replaceState(null, '', '/workflows')
+        window.dispatchEvent(new PopStateEvent('popstate', { state: {} }))
+      })
+      expect(bubble).toHaveBeenCalledTimes(1)
+      expect(useAppStore.getState().pendingNavigation).toBeNull()
+
+      useAppStore.getState().setDirtyWorkspace({
+        route: '/workflows',
+        toolTitle: 'Custom Workflows',
+        reason: 'edits',
+        undownloadedBatchCount: 0,
+      })
+      act(() => {
+        window.history.replaceState(null, '', '/workflows#r=recipe')
+        window.dispatchEvent(new PopStateEvent('popstate', { state: {} }))
+      })
+      expect(bubble).toHaveBeenCalledTimes(2)
+      expect(useAppStore.getState().pendingNavigation).toBeNull()
+      expect(window.location.hash).toBe('#r=recipe')
+    } finally {
+      window.removeEventListener('popstate', bubble)
+    }
   })
 
   it('clears pending navigation when pathname changes externally', () => {

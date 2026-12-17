@@ -16,6 +16,7 @@ import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import FormField from '@/components/tool/FormField'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
+import { useAppStore } from '@/lib/store'
 import { outputFileName } from '@/lib/filenames'
 import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
@@ -59,6 +60,7 @@ export default function ExtractTextPage() {
   const handleOcrHandoff = async () => {
     if (!file) return
     await stashFile('/ocr', file)
+    useAppStore.getState().clearDirtyWorkspace('/extract-text')
     router.push('/ocr')
   }
 

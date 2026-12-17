@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
+import { shouldGuardNavigation } from '@/lib/navigationGuard'
 import { useAppStore, type DirtyWorkspace } from '@/lib/store'
 
 interface NavigationPromptCopy {
@@ -65,7 +66,7 @@ export default function GlobalNavigationGuard() {
   const clearDirtyWorkspace = useAppStore((state) => state.clearDirtyWorkspace)
   const clearPendingNavigation = useAppStore((state) => state.clearPendingNavigation)
 
-  // Clear any stale pending prompt if the route changed externally (e.g. browser back/forward).
+  // Clear any stale pending prompt if the route changed externally.
   const prevPathnameRef = useRef(pathname)
   useEffect(() => {
     if (prevPathnameRef.current !== pathname) {
@@ -73,6 +74,41 @@ export default function GlobalNavigationGuard() {
       clearPendingNavigation()
     }
   }, [pathname, clearPendingNavigation])
+
+  // Snapshot the current history entry so a guarded Back/Forward can be reverted
+  // without letting Next's router leave the dirty workspace.
+  const lastHistoryRef = useRef<{ href: string; state: unknown } | null>(null)
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    lastHistoryRef.current = { href: window.location.href, state: window.history.state }
+  }, [pathname, dirtyWorkspace])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onPopState = (event: PopStateEvent) => {
+      const { dirtyWorkspace: activeDirty, setPendingNavigation } = useAppStore.getState()
+      if (!activeDirty) return
+
+      const targetHref = `${window.location.pathname}${window.location.search}${window.location.hash}`
+      if (!shouldGuardNavigation(targetHref, activeDirty)) {
+        // Let same-route or clean navigation proceed and refresh the snapshot.
+        lastHistoryRef.current = { href: window.location.href, state: window.history.state }
+        return
+      }
+
+      // Stop Next's popstate listener (registered in the bubble phase) so the route
+      // component stays mounted, restore the previous history entry, and ask first.
+      event.stopImmediatePropagation()
+      const previous = lastHistoryRef.current
+      const restoreHref =
+        previous?.href ?? `${window.location.origin}${activeDirty.route}`
+      const restoreState = previous?.state ?? window.history.state
+      window.history.pushState(restoreState, '', restoreHref)
+      setPendingNavigation({ href: targetHref })
+    }
+    window.addEventListener('popstate', onPopState, true)
+    return () => window.removeEventListener('popstate', onPopState, true)
+  }, [])
 
   const open = Boolean(dirtyWorkspace && pendingNavigation)
 

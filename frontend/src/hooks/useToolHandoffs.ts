@@ -422,7 +422,10 @@ export function useReturnToolHandoff({
         returnTool.href,
         resultBlob,
         fileName ?? fallbackFileName,
-        (href) => router.push(href),
+        (href) => {
+          useAppStore.getState().clearDirtyWorkspace(excludeRoute)
+          router.push(href)
+        },
         fallbackFileName,
       )
       if (!handed) {
@@ -437,7 +440,7 @@ export function useReturnToolHandoff({
     } finally {
       setIsReturning(false)
     }
-  }, [enabled, fallbackFileName, fileName, resultBlob, resultLabel, returnTool, router])
+  }, [enabled, excludeRoute, fallbackFileName, fileName, resultBlob, resultLabel, returnTool, router])
 
   return {
     returnTool,

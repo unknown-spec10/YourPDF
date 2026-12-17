@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import AppLink from '@/components/AppLink'
 import AlertBanner from '@/components/tool/AlertBanner'
 import { stashFile, stashFiles } from '@/lib/handoff'
+import { navigateWithGuard } from '@/lib/navigationGuard'
 import {
   MAX_BATCH_FILES,
   MAX_FILE_SIZE_BYTES,
@@ -665,14 +666,14 @@ function ToolsCatalog() {
       (next === 'all' && rawCategory !== null) ||
       rawQuery !== null
     ) {
-      router.push(nextHref, { scroll: false })
+      navigateWithGuard(nextHref, (href) => router.push(href, { scroll: false }))
     }
   }
 
   const handleClearQuery = () => {
     if (rawQuery === null) return
     const nextHref = activeCategory === 'all' ? '/tools' : `/tools?category=${activeCategory}`
-    router.push(nextHref, { scroll: false })
+    navigateWithGuard(nextHref, (href) => router.push(href, { scroll: false }))
   }
 
   return (
@@ -681,7 +682,7 @@ function ToolsCatalog() {
       initialQuery={initialQuery}
       onCategoryChange={handleCategoryChange}
       onClearQuery={handleClearQuery}
-      onDropNavigate={(href) => router.push(href)}
+      onDropNavigate={(href) => navigateWithGuard(href, (path) => router.push(path))}
     />
   )
 }

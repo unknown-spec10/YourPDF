@@ -1,7 +1,7 @@
 'use client'
 
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import type {
   PDFDocumentProxy,
   PDFPageProxy,
@@ -44,6 +44,7 @@ const PAGE_CANVAS_RENDER_OPTIONS = {
 } as const
 
 const PAGE_VISIBILITY_ROOT_MARGIN = '800px 0px 800px 0px'
+const INITIAL_HIDDEN_STYLE: CSSProperties = { display: 'none' }
 
 function observePageVisibility(
   element: Element,
@@ -174,11 +175,16 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     width: baseSize.width * effectiveScale,
     height: baseSize.height * effectiveScale,
   }
-  const [draft, setDraft] = useState<NormalizedRect | null>(null)
-  const [draftLine, setDraftLine] = useState<NormalizedLine | null>(null)
-  const [draftInk, setDraftInk] = useState<[number, number][] | null>(null)
   const drawing = useRef<{ x: number; y: number } | null>(null)
+  const draftBoxRectRef = useRef<NormalizedRect | null>(null)
+  const draftLineCoordsRef = useRef<NormalizedLine | null>(null)
   const inkPointsRef = useRef<[number, number][]>([])
+  const inkSvgPointsRef = useRef('')
+  const rafIdRef = useRef<number | null>(null)
+  const draftBoxRef = useRef<HTMLDivElement>(null)
+  const draftSvgRef = useRef<SVGSVGElement>(null)
+  const draftLineRef = useRef<SVGLineElement>(null)
+  const draftInkRef = useRef<SVGPolylineElement>(null)
 
   useEffect(() => {
     const node = rootRef.current
@@ -304,6 +310,118 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     }
   }, [doc, pageIndex, scale, fitWidth, visible, mode])
 
+  const cancelScheduledPreview = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      if (typeof globalThis.cancelAnimationFrame === 'function') {
+        globalThis.cancelAnimationFrame(rafIdRef.current)
+      }
+      rafIdRef.current = null
+    }
+  }, [])
+
+  const hidePreviewElements = useCallback(() => {
+    const box = draftBoxRef.current
+    if (box) {
+      box.style.display = 'none'
+      box.style.left = ''
+      box.style.top = ''
+      box.style.width = ''
+      box.style.height = ''
+    }
+    const svg = draftSvgRef.current
+    if (svg) {
+      svg.style.display = 'none'
+    }
+    const line = draftLineRef.current
+    if (line) {
+      line.style.display = 'none'
+    }
+    const polyline = draftInkRef.current
+    if (polyline) {
+      polyline.style.display = 'none'
+      polyline.setAttribute('points', '')
+    }
+  }, [])
+
+  const flushPreview = useCallback(() => {
+    const box = draftBoxRef.current
+    const svg = draftSvgRef.current
+    const line = draftLineRef.current
+    const polyline = draftInkRef.current
+
+    const rect = draftBoxRectRef.current
+    if (rect) {
+      if (box) {
+        box.style.display = 'block'
+        box.style.left = `${rect.x0 * 100}%`
+        box.style.top = `${rect.y0 * 100}%`
+        box.style.width = `${(rect.x1 - rect.x0) * 100}%`
+        box.style.height = `${(rect.y1 - rect.y0) * 100}%`
+      }
+      if (svg) svg.style.display = 'none'
+      if (line) line.style.display = 'none'
+      if (polyline) polyline.style.display = 'none'
+      return
+    }
+
+    const lineCoords = draftLineCoordsRef.current
+    if (lineCoords) {
+      if (box) box.style.display = 'none'
+      if (svg) svg.style.display = 'block'
+      if (line) {
+        line.style.display = ''
+        line.setAttribute('x1', String(lineCoords.x0 * 100))
+        line.setAttribute('y1', String(lineCoords.y0 * 100))
+        line.setAttribute('x2', String(lineCoords.x1 * 100))
+        line.setAttribute('y2', String(lineCoords.y1 * 100))
+      }
+      if (polyline) polyline.style.display = 'none'
+      return
+    }
+
+    if (inkPointsRef.current.length >= 2) {
+      if (box) box.style.display = 'none'
+      if (svg) svg.style.display = 'block'
+      if (line) line.style.display = 'none'
+      if (polyline) {
+        polyline.style.display = ''
+        polyline.setAttribute('points', inkSvgPointsRef.current)
+      }
+      return
+    }
+
+    hidePreviewElements()
+  }, [hidePreviewElements])
+
+  const schedulePreviewFlush = useCallback(() => {
+    if (rafIdRef.current !== null) return
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+      rafIdRef.current = globalThis.requestAnimationFrame(() => {
+        rafIdRef.current = null
+        flushPreview()
+      })
+    } else {
+      flushPreview()
+    }
+  }, [flushPreview])
+
+  const resetDraftGesture = useCallback(() => {
+    cancelScheduledPreview()
+    drawing.current = null
+    draftBoxRectRef.current = null
+    draftLineCoordsRef.current = null
+    inkPointsRef.current = []
+    inkSvgPointsRef.current = ''
+    hidePreviewElements()
+  }, [cancelScheduledPreview, hidePreviewElements])
+
+  useEffect(() => {
+    resetDraftGesture()
+    return () => {
+      resetDraftGesture()
+    }
+  }, [mode, resetDraftGesture])
+
   const normalizedPoint = (event: React.PointerEvent) => {
     const rect = rootRef.current?.getBoundingClientRect()
     if (!rect) return null
@@ -326,13 +444,20 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     }
     event.currentTarget.setPointerCapture(event.pointerId)
     drawing.current = point
+    draftBoxRectRef.current = null
+    draftLineCoordsRef.current = null
+    inkPointsRef.current = []
+    inkSvgPointsRef.current = ''
     if (mode === 'draw') {
-      setDraft({ x0: point.x, y0: point.y, x1: point.x, y1: point.y })
+      draftBoxRectRef.current = { x0: point.x, y0: point.y, x1: point.x, y1: point.y }
+      schedulePreviewFlush()
     } else if (mode === 'line') {
-      setDraftLine({ x0: point.x, y0: point.y, x1: point.x, y1: point.y })
+      draftLineCoordsRef.current = { x0: point.x, y0: point.y, x1: point.x, y1: point.y }
+      schedulePreviewFlush()
     } else if (mode === 'ink') {
       inkPointsRef.current = [[point.x, point.y]]
-      setDraftInk([[point.x, point.y]])
+      inkSvgPointsRef.current = `${point.x * 100},${point.y * 100}`
+      schedulePreviewFlush()
     }
   }
 
@@ -342,20 +467,26 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     if (!point) return
     const start = drawing.current
     if (mode === 'draw') {
-      setDraft({
+      draftBoxRectRef.current = {
         x0: Math.min(start.x, point.x),
         y0: Math.min(start.y, point.y),
         x1: Math.max(start.x, point.x),
         y1: Math.max(start.y, point.y),
-      })
+      }
+      schedulePreviewFlush()
     } else if (mode === 'line') {
-      setDraftLine({ x0: start.x, y0: start.y, x1: point.x, y1: point.y })
+      draftLineCoordsRef.current = { x0: start.x, y0: start.y, x1: point.x, y1: point.y }
+      schedulePreviewFlush()
     } else if (mode === 'ink') {
-      const prev = inkPointsRef.current[inkPointsRef.current.length - 1]
+      const points = inkPointsRef.current
+      const prev = points[points.length - 1]
       if (!prev || Math.hypot(point.x - prev[0], point.y - prev[1]) >= 0.003) {
-        const next: [number, number][] = [...inkPointsRef.current, [point.x, point.y]]
-        inkPointsRef.current = next
-        setDraftInk(next)
+        points.push([point.x, point.y])
+        const formatted = `${point.x * 100},${point.y * 100}`
+        inkSvgPointsRef.current = inkSvgPointsRef.current
+          ? `${inkSvgPointsRef.current} ${formatted}`
+          : formatted
+        schedulePreviewFlush()
       }
     }
   }
@@ -364,19 +495,16 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     if (!drawing.current) return
     const point = normalizedPoint(event)
     const start = drawing.current
-    drawing.current = null
-    setDraft(null)
-    setDraftLine(null)
+    const inkPoints = mode === 'ink' ? inkPointsRef.current : null
+    resetDraftGesture()
     if (mode === 'ink') {
-      const points = inkPointsRef.current
-      inkPointsRef.current = []
-      setDraftInk(null)
-      if (point && points.length >= 1) {
-        const last = points[points.length - 1]
-        const finalPoints: [number, number][] =
-          last[0] === point.x && last[1] === point.y ? points : [...points, [point.x, point.y]]
-        if (finalPoints.length >= 2) {
-          onDrawInk?.(pageIndex, finalPoints)
+      if (point && inkPoints && inkPoints.length >= 1) {
+        const last = inkPoints[inkPoints.length - 1]
+        if (last[0] !== point.x || last[1] !== point.y) {
+          inkPoints.push([point.x, point.y])
+        }
+        if (inkPoints.length >= 2) {
+          onDrawInk?.(pageIndex, inkPoints)
         }
       }
       return
@@ -411,11 +539,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
   }
 
   const onPointerCancel = () => {
-    drawing.current = null
-    inkPointsRef.current = []
-    setDraft(null)
-    setDraftLine(null)
-    setDraftInk(null)
+    resetDraftGesture()
   }
 
   const commitSelection = useCallback(() => {
@@ -482,47 +606,39 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
           ? renderPageOverlay(pageIndex, size.width, size.height, overlayData)
           : renderOverlay?.(pageIndex, size.width, size.height)}
       </div>
-      {draft && (
-        <div
-          className="pointer-events-none absolute z-40 border border-accent bg-[rgba(212,101,55,0.25)]"
-          style={{
-            left: `${draft.x0 * 100}%`,
-            top: `${draft.y0 * 100}%`,
-            width: `${(draft.x1 - draft.x0) * 100}%`,
-            height: `${(draft.y1 - draft.y0) * 100}%`,
-          }}
+      <div
+        ref={draftBoxRef}
+        data-testid={`pdf-draft-box-${pageIndex}`}
+        aria-hidden="true"
+        className="pointer-events-none absolute z-40 border border-accent bg-[rgba(212,101,55,0.25)]"
+        style={INITIAL_HIDDEN_STYLE}
+      />
+      <svg
+        ref={draftSvgRef}
+        data-testid={`pdf-draft-svg-${pageIndex}`}
+        className="pointer-events-none absolute inset-0 z-40 h-full w-full"
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+        style={INITIAL_HIDDEN_STYLE}
+      >
+        <line
+          ref={draftLineRef}
+          stroke="#d46537"
+          strokeWidth="0.6"
+          strokeLinecap="round"
+          style={INITIAL_HIDDEN_STYLE}
         />
-      )}
-      {(draftLine || draftInk) && (
-        <svg
-          className="pointer-events-none absolute inset-0 z-40 h-full w-full"
-          viewBox="0 0 100 100"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
-          {draftLine && (
-            <line
-              x1={draftLine.x0 * 100}
-              y1={draftLine.y0 * 100}
-              x2={draftLine.x1 * 100}
-              y2={draftLine.y1 * 100}
-              stroke="#d46537"
-              strokeWidth="0.6"
-              strokeLinecap="round"
-            />
-          )}
-          {draftInk && draftInk.length >= 2 && (
-            <polyline
-              points={draftInk.map(([x, y]) => `${x * 100},${y * 100}`).join(' ')}
-              fill="none"
-              stroke="#d46537"
-              strokeWidth="0.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          )}
-        </svg>
-      )}
+        <polyline
+          ref={draftInkRef}
+          fill="none"
+          stroke="#d46537"
+          strokeWidth="0.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          style={INITIAL_HIDDEN_STYLE}
+        />
+      </svg>
       {visible && renderStatus === 'loading' && !hasPaintedFrame && (
         <div
           role="status"

@@ -2,7 +2,6 @@
 
 import { useState } from 'react'
 import { CheckCircle2, ChevronDown, Eye, EyeOff, Key, Lock, ShieldCheck } from 'lucide-react'
-import EncryptedPdfBanner from '@/components/pdf/EncryptedPdfBanner'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
 import DisclosureSection from '@/components/tool/DisclosureSection'
@@ -443,27 +442,19 @@ export default function ProtectPage() {
           ),
           children: (
             <ScrollableRegion variant="pdf" aria-label="Protected document preview">
-              {isInputEncrypted && file ? (
-                <EncryptedPdfBanner
-                  file={file}
-                  returnRoute="/protect"
-                  onReset={handleReset}
-                  message="This PDF is already password-protected. Unlock it first before applying new protection."
-                />
-              ) : (
-                /*
-                  The pane is capped at 52vh / 68vh, but a 560 px-wide 3:4 frame is 747 px tall,
-                  so the card centred in it fell below the fold on short or landscape viewports.
-                  Bounding the width by 0.75 x the pane cap keeps the page shape and keeps the
-                  whole frame - and so the secured card and its reveal control - inside the pane.
-                */
-                <PdfFirstPage
-                  url={fileUrl}
-                  title="Original PDF first page"
-                  frameWidthClassName="max-w-[min(560px,39vh)] lg:max-w-[min(560px,51vh)]"
-                  previewClassName={hasAnyProtection ? 'blur-sm' : ''}
-                  placeholder="No document loaded"
-                >
+              {/*
+                The pane is capped at 52vh / 68vh, but a 560 px-wide 3:4 frame is 747 px tall,
+                so the card centred in it fell below the fold on short or landscape viewports.
+                Bounding the width by 0.75 x the pane cap keeps the page shape and keeps the
+                whole frame - and so the secured card and its reveal control - inside the pane.
+              */}
+              <PdfFirstPage
+                url={fileUrl}
+                title="Original PDF first page"
+                frameWidthClassName="max-w-[min(560px,39vh)] lg:max-w-[min(560px,51vh)]"
+                previewClassName={hasAnyProtection ? 'blur-sm' : ''}
+                placeholder="No document loaded"
+              >
                   {fileUrl && (
                     <div className="absolute inset-0 bg-overlay backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center">
                       {hasAnyProtection ? (
@@ -529,7 +520,6 @@ export default function ProtectPage() {
                     </div>
                   )}
                 </PdfFirstPage>
-              )}
             </ScrollableRegion>
           ),
         }}

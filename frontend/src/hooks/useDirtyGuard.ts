@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ConfirmDialogProps } from '@/components/tool/ConfirmDialog'
+import { useAppStore, type DirtyWorkspaceReason } from '@/lib/store'
+import { normalizeRoutePath } from '@/lib/navigationGuard'
 
 export interface DirtyGuardPrompt {
   title: string
@@ -12,8 +14,20 @@ export interface DirtyGuardPrompt {
 }
 
 export interface UseDirtyGuardOptions {
-  /** Whether the workspace currently has unsaved changes. Registers `beforeunload` while true. */
+  /** Whether the workspace currently has unsaved changes. Registers `beforeunload` and the global navigation guard while true. */
   isDirty: boolean
+  /** Active route path (e.g. '/sign', '/workflows'). Defaults to the current window pathname when omitted. */
+  route?: string
+  /** Human-readable tool title displayed in the global leave confirmation dialog. */
+  toolTitle?: string
+  /** Primary reason leaving the workspace would discard work. */
+  reason?: DirtyWorkspaceReason
+  /** Number of finished batch files not yet downloaded. */
+  undownloadedBatchCount?: number
+  /** Optional active file name for richer edit-discard messaging. */
+  fileName?: string | null
+  /** Optional custom description override for the global leave confirmation dialog. */
+  description?: string
 }
 
 interface GuardActionOptions {
@@ -45,11 +59,23 @@ interface PendingGuard {
 /**
  * Shared dirty-state guard for interactive tool workspaces.
  *
- * Registers a `beforeunload` warning while `isDirty` is true and routes destructive actions
- * through a single native `<dialog>` `ConfirmDialog` instance.
+ * Registers a `beforeunload` warning and the global in-app navigation guard while `isDirty`
+ * is true, and routes local destructive actions through a single native `<dialog>`
+ * `ConfirmDialog` instance.
  */
-export function useDirtyGuard({ isDirty }: UseDirtyGuardOptions): UseDirtyGuardResult {
+export function useDirtyGuard({
+  isDirty,
+  route,
+  toolTitle = 'this workspace',
+  reason,
+  undownloadedBatchCount = 0,
+  fileName = null,
+  description,
+}: UseDirtyGuardOptions): UseDirtyGuardResult {
   const [pending, setPending] = useState<PendingGuard | null>(null)
+  const resolvedRoute = normalizeRoutePath(
+    route ?? (typeof window !== 'undefined' ? window.location.pathname : '/'),
+  )
 
   useEffect(() => {
     if (!isDirty) return
@@ -59,6 +85,29 @@ export function useDirtyGuard({ isDirty }: UseDirtyGuardOptions): UseDirtyGuardR
     window.addEventListener('beforeunload', handler)
     return () => window.removeEventListener('beforeunload', handler)
   }, [isDirty])
+
+  useEffect(() => {
+    if (!isDirty) {
+      useAppStore.getState().clearDirtyWorkspace(resolvedRoute)
+      return
+    }
+    const resolvedReason: DirtyWorkspaceReason =
+      reason ?? (undownloadedBatchCount > 0 ? 'batch-results' : 'edits')
+    useAppStore.getState().setDirtyWorkspace({
+      route: resolvedRoute,
+      toolTitle,
+      reason: resolvedReason,
+      undownloadedBatchCount,
+      fileName,
+      description,
+    })
+  }, [isDirty, resolvedRoute, toolTitle, reason, undownloadedBatchCount, fileName, description])
+
+  useEffect(() => {
+    return () => {
+      useAppStore.getState().clearDirtyWorkspace(resolvedRoute)
+    }
+  }, [resolvedRoute])
 
   const dismiss = useCallback(() => {
     setPending(null)

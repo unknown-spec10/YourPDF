@@ -14,12 +14,16 @@ from app.tasks import (
 )
 from app.uploads import save_multi_upload, save_upload_file
 from app.validation import (
+    validate_choice,
     validate_extension,
     validate_file_size,
     validate_image_output_options,
     validate_office_batch,
     validate_office_content,
 )
+
+ALLOWED_XLSX_ORIENTATIONS = ("auto", "portrait", "landscape")
+ALLOWED_XLSX_FIT_MODES = ("none", "fit_columns", "fit_sheet")
 
 router = APIRouter()
 
@@ -91,13 +95,37 @@ def docx_to_images(
 
 
 @router.post("/office/xlsx-to-pdf")
-def xlsx_to_pdf(file: UploadFile = File(...)):
+def xlsx_to_pdf(
+    file: UploadFile = File(...),
+    orientation: str = Form("auto"),
+    fit_to_page: str = Form("none"),
+):
     _validate_single_office_upload(file, ".xlsx", "XLSX")
     validate_office_content(file, "xlsx")
 
+    orientation_norm = orientation.strip().lower()
+    fit_norm = fit_to_page.strip().lower()
+    validate_choice(
+        orientation_norm,
+        ALLOWED_XLSX_ORIENTATIONS,
+        "Invalid orientation. Choose auto, portrait, or landscape.",
+    )
+    validate_choice(
+        fit_norm,
+        ALLOWED_XLSX_FIT_MODES,
+        "Invalid fit_to_page option. Choose none, fit_columns, or fit_sheet.",
+    )
+
     relative_path = save_upload_file(file, ".xlsx")
 
-    return file_response(xlsx_to_pdf_task(relative_path, original_filename=file.filename))
+    return file_response(
+        xlsx_to_pdf_task(
+            relative_path,
+            original_filename=file.filename,
+            orientation=orientation_norm,
+            fit_to_page=fit_norm,
+        )
+    )
 
 
 @router.post("/office/pptx-to-pdf")

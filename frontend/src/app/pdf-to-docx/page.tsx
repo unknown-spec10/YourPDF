@@ -3,35 +3,21 @@
 import { useState } from 'react'
 import { FileText } from 'lucide-react'
 import DocxPreview from '@/components/mammoth/DocxPreview'
-import OcrLanguagePicker from '@/components/ocr/OcrLanguagePicker'
+import InlineOcrSettings from '@/components/ocr/InlineOcrSettings'
 import ToolShell from '@/components/tool/ToolShell'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useInlineOcrOptions } from '@/hooks/useInlineOcrOptions'
 import { submitJob, buildSingleFileFormData } from '@/lib/api'
 import { BATCH_CONCURRENCY } from '@/lib/limits'
-import {
-  formatLanguageCodes,
-  formatLanguageLabels,
-  useOcrLanguages,
-} from '@/lib/ocr'
+import type { InlineOcrMode } from '@/lib/ocr'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import { useObjectUrl } from '@/hooks/useObjectUrl'
 
-type PdfToDocxOcrMode = 'auto' | 'always' | 'off'
-
-const PDF_TO_DOCX_OCR_MODE_OPTIONS: ReadonlyArray<{
-  value: PdfToDocxOcrMode
-  label: string
-}> = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'always', label: 'Always OCR' },
-  { value: 'off', label: 'No OCR' },
-]
-
 type PdfToDocxArgs = {
   file: File
   language: string
-  ocrMode: PdfToDocxOcrMode
+  ocrMode: InlineOcrMode
   preprocess: boolean
 }
 
@@ -52,42 +38,26 @@ const pdfToDocxSubmitter = (args: PdfToDocxArgs) =>
   submitJob('/api/v1/pdf-to-docx', buildPdfToDocxFormData(args))
 
 export default function PdfToDocxPage() {
-  const { languages: availableLanguages, maxLanguages, loadedFromServer } = useOcrLanguages()
   const [file, setFile] = useState<File | null>(null)
-  const [selectedLanguages, setSelectedLanguages] = useState<string[]>(['eng'])
-  const [ocrMode, setOcrMode] = useState<PdfToDocxOcrMode>('auto')
-  const [preprocess, setPreprocess] = useState(true)
+  const ocr = useInlineOcrOptions()
 
   const fileUrl = useObjectUrl(file)
 
   const job = useFileJob<PdfToDocxArgs>(pdfToDocxSubmitter)
 
-  const ocrDisabled = ocrMode === 'off'
-  const preprocessDisabled = ocrDisabled || ocrMode === 'always'
-  const languageCode = formatLanguageCodes(selectedLanguages)
-  const plusLanguageLabels = formatLanguageLabels(selectedLanguages, availableLanguages, ' + ')
-  const missingLanguage = !ocrDisabled && selectedLanguages.length === 0
-
-  const ocrModeSummary =
-    ocrMode === 'off'
-      ? 'No OCR · converts to .docx'
-      : `${ocrMode === 'always' ? 'Always OCR' : 'Auto OCR'} · ${plusLanguageLabels || 'No language'}${preprocess ? ' · Clean scans' : ''}`
+  const ocrModeSummary = ocr.formatSummary('No OCR · converts to .docx')
 
   const handleSubmit = async () => {
-    if (!file || missingLanguage) return
+    if (!file || ocr.missingLanguage) return
     await job.submit({
       file,
-      language: languageCode || 'eng',
-      ocrMode,
-      preprocess: preprocessDisabled ? false : preprocess,
+      ...ocr.submissionFields,
     })
   }
 
   const handleReset = () => {
     setFile(null)
-    setSelectedLanguages(['eng'])
-    setOcrMode('auto')
-    setPreprocess(true)
+    ocr.reset()
     job.reset()
   }
 
@@ -105,9 +75,7 @@ export default function PdfToDocxPage() {
           buildFormData: (forFile) =>
             buildPdfToDocxFormData({
               file: forFile,
-              language: languageCode || 'eng',
-              ocrMode,
-              preprocess: preprocessDisabled ? false : preprocess,
+              ...ocr.submissionFields,
             }),
           concurrency: BATCH_CONCURRENCY,
           operation: 'converted',
@@ -118,10 +86,8 @@ export default function PdfToDocxPage() {
         job={job}
         onSubmit={handleSubmit}
         submitLabel='Convert to Word'
-        submitDisabled={missingLanguage}
-        validationError={
-          missingLanguage ? 'Select at least one document language.' : null
-        }
+        submitDisabled={ocr.missingLanguage}
+        validationError={ocr.validationError}
         dropzoneHint='Source first page shown for confirmation. Text preview appears after conversion.'
         busyMessage='Converting PDF to Word...'
         doneTitle='Conversion Done!'
@@ -143,93 +109,10 @@ export default function PdfToDocxPage() {
         settings={
           <div className="flex flex-col gap-4 min-w-0">
             <span className="text-[13px] font-semibold">01 — Convert</span>
-
-            <div className="flex flex-col gap-1.5">
-              <span className="text-xs font-semibold uppercase tracking-wider text-muted">
-                OCR Mode
-              </span>
-              <div
-                role="group"
-                aria-label="OCR Mode"
-                className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-surface p-1"
-              >
-                {PDF_TO_DOCX_OCR_MODE_OPTIONS.map((option) => {
-                  const active = ocrMode === option.value
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => {
-                        setOcrMode(option.value)
-                        if (option.value === 'always') setPreprocess(false)
-                      }}
-                      className={`rounded-md px-2 py-1.5 text-xs transition-colors focus:outline-none focus:ring-2 focus:ring-ring ${
-                        active
-                          ? 'bg-accent font-semibold text-accent-foreground shadow-sm'
-                          : 'font-medium text-muted hover:text-foreground'
-                      }`}
-                    >
-                      {option.label}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="pdf-to-docx-language-search"
-                className="text-xs font-semibold uppercase tracking-wider text-muted"
-              >
-                Document Language
-              </label>
-              <OcrLanguagePicker
-                languages={availableLanguages}
-                selected={selectedLanguages}
-                onChange={setSelectedLanguages}
-                maxLanguages={maxLanguages}
-                inputId="pdf-to-docx-language-search"
-                ariaLabel="Document language"
-                showServerCount={loadedFromServer}
-                disabled={ocrDisabled}
-              />
-            </div>
-
-            <div
-              className={`rounded-lg border border-border bg-surface p-3.5 space-y-1.5 ${
-                ocrDisabled ? 'opacity-50' : ''
-              }`}
-            >
-              <label
-                className={`flex items-center gap-2.5 ${
-                  preprocessDisabled ? 'cursor-not-allowed' : 'cursor-pointer'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  aria-label="Clean up scans before OCR"
-                  checked={preprocessDisabled ? false : preprocess}
-                  disabled={preprocessDisabled}
-                  onChange={(event) => setPreprocess(event.target.checked)}
-                  className="h-4 w-4 rounded accent-accent disabled:cursor-not-allowed"
-                />
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                  Clean up scans before OCR
-                  <span
-                    role="img"
-                    aria-label="Deskews scans and removes shadows. Digital pages stay untouched."
-                    title="Deskews scans and removes shadows. Digital pages stay untouched."
-                    className="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-border text-[10px] font-bold text-muted"
-                  >
-                    ?
-                  </span>
-                </span>
-              </label>
-              <p className="pl-6 text-xs text-muted leading-relaxed">
-                Deskews scans and removes shadows. Digital pages stay untouched.
-              </p>
-            </div>
+            <InlineOcrSettings
+              options={ocr}
+              languageInputId="pdf-to-docx-language-search"
+            />
           </div>
         }
         preview={{

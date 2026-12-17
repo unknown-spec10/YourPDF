@@ -19,7 +19,6 @@ import {
   RotateCcw,
   Save,
   Trash2,
-  Unlock,
   Upload,
   Workflow as WorkflowIcon,
   Wrench,
@@ -30,11 +29,14 @@ import DropZone from '@/components/DropZone'
 import FilePickerButton from '@/components/FilePickerButton'
 import PdfPreviewModal from '@/components/PdfPreviewModal'
 import ProgressBar from '@/components/ProgressBar'
+import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
+import { usePdfEncryptedFiles } from '@/components/pdf/usePdfDocument'
 import AlertBanner from '@/components/tool/AlertBanner'
 import BatchQueuePanel from '@/components/tool/BatchQueuePanel'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import DisclosureSection from '@/components/tool/DisclosureSection'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
+import PasswordInput from '@/components/tool/PasswordInput'
 import ResultCompletionCard, { useEditableFileName } from '@/components/tool/ResultCompletionCard'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import FormField from '@/components/tool/FormField'
@@ -43,7 +45,7 @@ import { useBatchZipStem } from '@/hooks/useBatchZipStem'
 import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 import { useFileJob } from '@/hooks/useFileJob'
 import { useJobFocus } from '@/hooks/useJobFocus'
-import { isRecoveryCode, useToolHandoffs } from '@/hooks/useToolHandoffs'
+import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { submitJob } from '@/lib/api'
 import { COMPRESSION_PRESETS } from '@/lib/compressionPresets'
 import { buildEditedFileName } from '@/lib/filenames'
@@ -131,6 +133,15 @@ import {
   type WorkflowTool,
 } from '@/lib/workflows'
 import { resolvePreviewHex } from '@/lib/watermarkTypography'
+import {
+  NUP_BORDER_COLOR_OPTIONS,
+  NUP_MAX_MARGIN_PT,
+  NUP_MAX_SPACING_PT,
+  NUP_ORDER_OPTIONS,
+  NUP_ORIENTATION_OPTIONS,
+  NUP_PAGES_PER_SHEET_OPTIONS,
+  NUP_PAPER_SIZE_OPTIONS,
+} from '@/lib/nupLayout'
 
 /**
  * Custom workflow builder.
@@ -148,6 +159,7 @@ const ADD_ORDER: WorkflowTool[] = [
   'compress',
   'rotate',
   'crop',
+  'nup',
   'watermark',
   'page_numbers',
   'ocr',
@@ -237,6 +249,31 @@ function opacityPercentToDecimal(raw: string): string | number {
   const numeric = Number(trimmed)
   if (!Number.isFinite(numeric)) return trimmed
   return Math.round(numeric * 100) / 10000
+}
+
+const CROP_PRESETS = [5, 10, 15] as const
+
+function cropCoordToMarginPercent(
+  value: WorkflowOptionValue | undefined,
+  invert: boolean,
+): string {
+  if (value === undefined) return ''
+  const raw = String(value).trim()
+  if (raw === '') return ''
+  const numeric = Number(raw)
+  if (!Number.isFinite(numeric)) return raw
+  const pct = invert ? (1 - numeric) * 100 : numeric * 100
+  return String(Math.round(pct * 100) / 100)
+}
+
+function cropMarginPercentToCoord(raw: string, invert: boolean): string | number {
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  const numeric = Number(trimmed)
+  if (!Number.isFinite(numeric)) return trimmed
+  return invert
+    ? Math.round((100 - numeric) * 100) / 10000
+    : Math.round(numeric * 100) / 10000
 }
 
 function buildWorkflowFormData(
@@ -335,6 +372,17 @@ function buildWorkflowFormData(
         }
         if (tool === 'ocr' && normalized.dpi !== undefined) {
           normalized.dpi = Number(normalized.dpi)
+        }
+        if (tool === 'nup') {
+          if (normalized.pages_per_sheet !== undefined) {
+            normalized.pages_per_sheet = Number(normalized.pages_per_sheet)
+          }
+          if (normalized.margin !== undefined) {
+            normalized.margin = Number(normalized.margin)
+          }
+          if (normalized.spacing !== undefined) {
+            normalized.spacing = Number(normalized.spacing)
+          }
         }
         if (tool === 'metadata') {
           const mode = String(normalized.mode ?? 'edit').toLowerCase()
@@ -475,12 +523,16 @@ function StepOptions({
 }) {
   const preprocessId = useId()
   const preprocessErrorId = useId()
+  const cropErrorId = useId()
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [customFormatMode, setCustomFormatMode] = useState(false)
   const [newRotatePage, setNewRotatePage] = useState('')
   const [newRotateAngle, setNewRotateAngle] = useState('90')
+  const [rotateOverrideError, setRotateOverrideError] = useState<string | null>(null)
+  const [rotateErrorField, setRotateErrorField] = useState<'page' | 'angle' | null>(null)
   const [newMetaKey, setNewMetaKey] = useState('')
   const [newMetaVal, setNewMetaVal] = useState('')
+  const [metaKeyError, setMetaKeyError] = useState<string | null>(null)
   const [assetError, setAssetError] = useState<string | null>(null)
 
   const disclosureButtonClass =
@@ -635,7 +687,7 @@ function StepOptions({
             onChange={(event) => onChange('linearize', event.target.checked)}
             className="h-3.5 w-3.5 rounded border border-input-border bg-background accent-accent cursor-pointer"
           />
-          <span>Linearize for fast web view</span>
+          <span>Optimize for Fast Web View</span>
         </label>
       </div>
     )
@@ -649,9 +701,20 @@ function StepOptions({
     const angleValue = step.options.angle === undefined ? '' : String(step.options.angle)
     const addOverride = () => {
       const pageStr = newRotatePage.trim()
-      if (!/^[1-9][0-9]*$/.test(pageStr)) return
-      const angleNum = Number(newRotateAngle)
-      if (!Number.isFinite(angleNum) || angleNum === 0 || angleNum <= -360 || angleNum >= 360) return
+      if (!/^[1-9][0-9]*$/.test(pageStr)) {
+        setRotateOverrideError('Enter a page number of 1 or higher.')
+        setRotateErrorField('page')
+        return
+      }
+      const angleStr = newRotateAngle.trim()
+      const angleNum = Number(angleStr)
+      if (!angleStr || !Number.isFinite(angleNum) || angleNum === 0 || angleNum <= -360 || angleNum >= 360) {
+        setRotateOverrideError('Enter a non-zero angle between -359° and 359°.')
+        setRotateErrorField('angle')
+        return
+      }
+      setRotateOverrideError(null)
+      setRotateErrorField(null)
       onChange('page_rotations', { ...overrides, [pageStr]: angleNum })
       setNewRotatePage('')
     }
@@ -734,20 +797,34 @@ function StepOptions({
               type="number"
               min={1}
               aria-label="Override page number"
+              aria-invalid={rotateErrorField === 'page' ? true : undefined}
               placeholder="Page #"
               value={newRotatePage}
-              onChange={(event) => setNewRotatePage(event.target.value)}
-              className="h-7 w-16 rounded-md border border-input-border bg-background px-1.5 font-mono text-xs tabular-nums"
+              onChange={(event) => {
+                setNewRotatePage(event.target.value)
+                if (rotateOverrideError) {
+                  setRotateOverrideError(null)
+                  setRotateErrorField(null)
+                }
+              }}
+              className={`h-7 w-16 rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(rotateErrorField === 'page')}`}
             />
             <input
               type="number"
               min={-359}
               max={359}
               aria-label="Override rotation angle"
+              aria-invalid={rotateErrorField === 'angle' ? true : undefined}
               placeholder="Angle °"
               value={newRotateAngle}
-              onChange={(event) => setNewRotateAngle(event.target.value)}
-              className="h-7 w-18 rounded-md border border-input-border bg-background px-1.5 font-mono text-xs tabular-nums"
+              onChange={(event) => {
+                setNewRotateAngle(event.target.value)
+                if (rotateOverrideError) {
+                  setRotateOverrideError(null)
+                  setRotateErrorField(null)
+                }
+              }}
+              className={`h-7 w-18 rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(rotateErrorField === 'angle')}`}
             />
             <button
               type="button"
@@ -757,6 +834,11 @@ function StepOptions({
               Add
             </button>
           </div>
+          {rotateOverrideError && (
+            <p role="alert" className={STEP_ERROR_CLASS}>
+              {rotateOverrideError}
+            </p>
+          )}
           {fieldErrors.page_rotations && (
             <p className={STEP_ERROR_CLASS}>{fieldErrors.page_rotations}</p>
           )}
@@ -766,40 +848,174 @@ function StepOptions({
   }
 
   if (step.tool === 'crop') {
+    const topPct = cropCoordToMarginPercent(step.options.y0, false)
+    const rightPct = cropCoordToMarginPercent(step.options.x1, true)
+    const bottomPct = cropCoordToMarginPercent(step.options.y1, true)
+    const leftPct = cropCoordToMarginPercent(step.options.x0, false)
+
+    const topNum = Number(topPct)
+    const rightNum = Number(rightPct)
+    const bottomNum = Number(bottomPct)
+    const leftNum = Number(leftPct)
+    const marginsValid =
+      topPct !== '' &&
+      rightPct !== '' &&
+      bottomPct !== '' &&
+      leftPct !== '' &&
+      Number.isFinite(topNum) &&
+      Number.isFinite(rightNum) &&
+      Number.isFinite(bottomNum) &&
+      Number.isFinite(leftNum) &&
+      topNum >= 0 &&
+      rightNum >= 0 &&
+      bottomNum >= 0 &&
+      leftNum >= 0 &&
+      leftNum + rightNum < 100 &&
+      topNum + bottomNum < 100
+
+    const activePreset =
+      marginsValid && topNum === rightNum && topNum === bottomNum && topNum === leftNum
+        ? topNum
+        : null
+
+    const horizontalOverlap = Boolean(
+      !fieldErrors.x0 && fieldErrors.x1 && fieldErrors.x1.includes('Left and right'),
+    )
+    const verticalOverlap = Boolean(
+      !fieldErrors.y0 && fieldErrors.y1 && fieldErrors.y1.includes('Top and bottom'),
+    )
+
+    const cropErrorMessages = Array.from(
+      new Set(
+        (['y0', 'x1', 'y1', 'x0'] as const)
+          .map((coordKey) => fieldErrors[coordKey])
+          .filter((msg): msg is string => Boolean(msg)),
+      ),
+    )
+
+    const marginFields = [
+      {
+        coordKey: 'y0' as const,
+        label: 'Top (%)',
+        value: topPct,
+        invert: false,
+        hasError: Boolean(fieldErrors.y0 || verticalOverlap),
+      },
+      {
+        coordKey: 'x1' as const,
+        label: 'Right (%)',
+        value: rightPct,
+        invert: true,
+        hasError: Boolean(fieldErrors.x1 || horizontalOverlap),
+      },
+      {
+        coordKey: 'y1' as const,
+        label: 'Bottom (%)',
+        value: bottomPct,
+        invert: true,
+        hasError: Boolean(fieldErrors.y1 || verticalOverlap),
+      },
+      {
+        coordKey: 'x0' as const,
+        label: 'Left (%)',
+        value: leftPct,
+        invert: false,
+        hasError: Boolean(fieldErrors.x0 || horizontalOverlap),
+      },
+    ]
+
     return (
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Crop margin presets">
+            {CROP_PRESETS.map((pct) => {
+              const active = activePreset === pct
+              return (
+                <button
+                  key={pct}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onChange('__crop_preset', pct)}
+                  className={`rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'border-accent bg-accent-subtle text-accent-text'
+                      : 'border-border bg-surface text-muted hover:text-foreground hover:bg-surface-2'
+                  }`}
+                >
+                  {pct}%
+                </button>
+              )
+            })}
+            <button
+              type="button"
+              onClick={() => onChange('__crop_preset', 0)}
+              className="rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-muted hover:text-foreground hover:bg-surface-2 transition-colors cursor-pointer"
+            >
+              Reset
+            </button>
+          </div>
+          <div
+            data-testid="crop-inset-preview"
+            aria-hidden="true"
+            title={
+              marginsValid
+                ? `Crop preview: ${topNum}% top, ${rightNum}% right, ${bottomNum}% bottom, ${leftNum}% left`
+                : 'Invalid crop margins'
+            }
+            className={`relative h-12 w-9 shrink-0 overflow-hidden rounded-md border ${
+              marginsValid ? 'border-border bg-surface-2' : 'border-danger bg-danger-subtle'
+            }`}
+          >
+            {marginsValid && (
+              <div
+                data-testid="crop-inset-preview-keep"
+                className="absolute rounded-[1px] bg-foreground/85 transition-all duration-150"
+                style={{
+                  top: `${topNum}%`,
+                  right: `${rightNum}%`,
+                  bottom: `${bottomNum}%`,
+                  left: `${leftNum}%`,
+                }}
+              />
+            )}
+          </div>
+        </div>
         <div className="grid grid-cols-2 gap-1.5">
-          {(
-            [
-              ['x0', 'Left (0–1)'],
-              ['y0', 'Top (0–1)'],
-              ['x1', 'Right (0–1)'],
-              ['y1', 'Bottom (0–1)'],
-            ] as const
-          ).map(([coordKey, label]) => (
+          {marginFields.map(({ coordKey, label, value, invert, hasError }) => (
             <FormField
               key={coordKey}
               label={label}
-              error={fieldErrors[coordKey]}
               className="flex flex-col gap-1 min-w-0"
               labelClassName="text-[10px] text-muted"
-              errorClassName={STEP_ERROR_CLASS}
             >
               {(fieldProps) => (
                 <input
                   {...fieldProps}
                   type="number"
                   min={0}
-                  max={1}
-                  step={0.05}
-                  value={step.options[coordKey] === undefined ? '' : String(step.options[coordKey])}
-                  onChange={(event) => onChange(coordKey, event.target.value)}
-                  className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(Boolean(fieldErrors[coordKey]))}`}
+                  max={100}
+                  step={1}
+                  aria-invalid={hasError ? true : undefined}
+                  aria-describedby={hasError && cropErrorMessages.length > 0 ? cropErrorId : undefined}
+                  value={value}
+                  onChange={(event) =>
+                    onChange(coordKey, cropMarginPercentToCoord(event.target.value, invert))
+                  }
+                  className={`h-7 w-full rounded-md border bg-background px-1.5 font-mono text-xs tabular-nums ${controlBorderClass(hasError)}`}
                 />
               )}
             </FormField>
           ))}
         </div>
+        {cropErrorMessages.length > 0 && (
+          <div id={cropErrorId} role="alert" className="flex flex-col gap-0.5">
+            {cropErrorMessages.map((message) => (
+              <p key={message} className={STEP_ERROR_CLASS}>
+                {message}
+              </p>
+            ))}
+          </div>
+        )}
         <FormField
           label="Pages"
           layout="inline"
@@ -876,7 +1092,11 @@ function StepOptions({
 
     const addCustomField = () => {
       const k = newMetaKey.trim()
-      if (!k) return
+      if (!k) {
+        setMetaKeyError('Enter a custom field key before adding.')
+        return
+      }
+      setMetaKeyError(null)
       onChange('custom_fields', { ...customFields, [k]: newMetaVal })
       setNewMetaKey('')
       setNewMetaVal('')
@@ -916,7 +1136,7 @@ function StepOptions({
         </div>
         {mode === 'scrub' ? (
           <p className="text-[11px] leading-relaxed text-muted">
-            Removes Info fields, XMP, JavaScript, and thumbnails.
+            Removes all document properties, hidden metadata, interactive scripts, and page thumbnails.
           </p>
         ) : (
           <div className="flex flex-col gap-1.5">
@@ -945,7 +1165,7 @@ function StepOptions({
                 onChange={(event) => onChange('clear_xmp', event.target.checked)}
                 className="h-3.5 w-3.5 rounded border border-input-border bg-background accent-accent cursor-pointer"
               />
-              <span>Clear XMP metadata</span>
+              <span>Clear hidden metadata</span>
             </label>
             <DisclosureSection
               open={advancedOpen}
@@ -1008,10 +1228,14 @@ function StepOptions({
                 <input
                   type="text"
                   aria-label="Custom metadata key"
+                  aria-invalid={metaKeyError ? true : undefined}
                   placeholder="Key"
                   value={newMetaKey}
-                  onChange={(event) => setNewMetaKey(event.target.value)}
-                  className="h-7 w-20 rounded-md border border-input-border bg-background px-1.5 font-mono text-[11px]"
+                  onChange={(event) => {
+                    setNewMetaKey(event.target.value)
+                    if (metaKeyError) setMetaKeyError(null)
+                  }}
+                  className={`h-7 w-20 rounded-md border bg-background px-1.5 font-mono text-[11px] ${controlBorderClass(Boolean(metaKeyError))}`}
                 />
                 <input
                   type="text"
@@ -1029,6 +1253,11 @@ function StepOptions({
                   Add
                 </button>
               </div>
+              {metaKeyError && (
+                <p role="alert" className={STEP_ERROR_CLASS}>
+                  {metaKeyError}
+                </p>
+              )}
               {fieldErrors.standard_fields && (
                 <p className={STEP_ERROR_CLASS}>{fieldErrors.standard_fields}</p>
               )}
@@ -1511,6 +1740,208 @@ function StepOptions({
             </DisclosureSection>
           )
         })()}
+      </div>
+    )
+  }
+
+  if (step.tool === 'nup') {
+    const nupAdvancedFields = ['order', 'margin', 'spacing', 'border', 'border_color', 'pages'] as const
+    const nupAdvancedErrors = nupAdvancedFields.filter((f) => Boolean(fieldErrors[f])).length
+    return (
+      <div className="flex flex-col gap-1.5">
+        <div className="grid grid-cols-3 gap-1.5">
+          <FormField
+            label="Pages/sheet"
+            error={fieldErrors.pages_per_sheet}
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <select
+                {...fieldProps}
+                aria-label="N-up pages per sheet"
+                value={String(step.options.pages_per_sheet ?? 4)}
+                onChange={(event) => onChange('pages_per_sheet', Number(event.target.value))}
+                className={`h-8 rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.pages_per_sheet))}`}
+              >
+                {NUP_PAGES_PER_SHEET_OPTIONS.map((count) => (
+                  <option key={count} value={String(count)}>
+                    {count}-up
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+          <FormField
+            label="Paper"
+            error={fieldErrors.paper_size}
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <select
+                {...fieldProps}
+                aria-label="N-up paper size"
+                value={String(step.options.paper_size ?? 'a4')}
+                onChange={(event) => onChange('paper_size', event.target.value)}
+                className={`h-8 rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.paper_size))}`}
+              >
+                {NUP_PAPER_SIZE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+          <FormField
+            label="Orientation"
+            error={fieldErrors.orientation}
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <select
+                {...fieldProps}
+                aria-label="N-up orientation"
+                value={String(step.options.orientation ?? 'auto')}
+                onChange={(event) => onChange('orientation', event.target.value)}
+                className={`h-8 rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.orientation))}`}
+              >
+                {NUP_ORIENTATION_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+        </div>
+        <DisclosureSection
+          open={advancedOpen}
+          onToggle={() => setAdvancedOpen((prev) => !prev)}
+          label="Advanced options"
+          errorCount={nupAdvancedErrors}
+          icon={
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          }
+          buttonClassName={disclosureButtonClass}
+          panelClassName={disclosurePanelClass}
+        >
+          <FormField
+            label="Page order"
+            error={fieldErrors.order}
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <select
+                {...fieldProps}
+                aria-label="N-up page order"
+                value={String(step.options.order ?? 'ltr')}
+                onChange={(event) => onChange('order', event.target.value)}
+                className={`h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.order))}`}
+              >
+                {NUP_ORDER_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </FormField>
+          <div className="grid grid-cols-2 gap-1.5">
+            <FormField
+              label="Margin (pt)"
+              error={fieldErrors.margin}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  type="number"
+                  min={0}
+                  max={NUP_MAX_MARGIN_PT}
+                  aria-label="N-up margin"
+                  value={String(step.options.margin ?? 18)}
+                  onChange={(event) => onChange('margin', event.target.value)}
+                  className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.margin))}`}
+                />
+              )}
+            </FormField>
+            <FormField
+              label="Spacing (pt)"
+              error={fieldErrors.spacing}
+              className="flex flex-col gap-1 min-w-0"
+              labelClassName="text-[10px] text-muted"
+              errorClassName={STEP_ERROR_CLASS}
+            >
+              {(fieldProps) => (
+                <input
+                  {...fieldProps}
+                  type="number"
+                  min={0}
+                  max={NUP_MAX_SPACING_PT}
+                  aria-label="N-up spacing"
+                  value={String(step.options.spacing ?? 12)}
+                  onChange={(event) => onChange('spacing', event.target.value)}
+                  className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.spacing))}`}
+                />
+              )}
+            </FormField>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center gap-1.5 text-[11px] text-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(step.options.border)}
+                onChange={(event) => onChange('border', event.target.checked)}
+                className="h-3.5 w-3.5 rounded border-input-border accent-accent"
+              />
+              <span>Draw page borders</span>
+            </label>
+            <select
+              aria-label="N-up border color"
+              value={String(step.options.border_color ?? 'gray')}
+              onChange={(event) => onChange('border_color', event.target.value)}
+              className="h-7 rounded-md border border-input-border bg-background px-1.5 text-xs text-foreground"
+            >
+              {NUP_BORDER_COLOR_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <FormField
+            label="Pages"
+            error={fieldErrors.pages}
+            className="flex flex-col gap-1 min-w-0"
+            labelClassName="text-[10px] text-muted"
+            errorClassName={STEP_ERROR_CLASS}
+          >
+            {(fieldProps) => (
+              <input
+                {...fieldProps}
+                type="text"
+                aria-label="N-up pages"
+                value={String(step.options.pages ?? 'all')}
+                onChange={(event) => onChange('pages', event.target.value)}
+                placeholder="all or 1-4, 7"
+                className={`h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground ${controlBorderClass(Boolean(fieldErrors.pages))}`}
+              />
+            )}
+          </FormField>
+        </DisclosureSection>
       </div>
     )
   }
@@ -2022,14 +2453,15 @@ function StepOptions({
           errorClassName={STEP_ERROR_CLASS}
         >
           {(fieldProps) => (
-            <input
+            <PasswordInput
               {...fieldProps}
-              type="password"
               aria-label="Protect password"
               value={openPw}
               onChange={(event) => onChange('password', event.target.value)}
               placeholder="Never saved or shared"
-              className={`h-8 rounded-md border bg-background px-2 text-xs ${controlBorderClass(Boolean(fieldErrors.password))}`}
+              size="xs"
+              showLabel="Show open password"
+              hideLabel="Hide open password"
             />
           )}
         </FormField>
@@ -2055,14 +2487,15 @@ function StepOptions({
             errorClassName={STEP_ERROR_CLASS}
           >
             {(fieldProps) => (
-              <input
+              <PasswordInput
                 {...fieldProps}
-                type="password"
                 aria-label="Protect permissions password"
                 value={ownerPw}
                 onChange={(event) => onChange('owner_password', event.target.value)}
                 placeholder="Optional owner password"
-                className={`h-8 rounded-md border bg-background px-2 text-xs ${controlBorderClass(Boolean(fieldErrors.owner_password))}`}
+                size="xs"
+                showLabel="Show permissions password"
+                hideLabel="Hide permissions password"
               />
             )}
           </FormField>
@@ -2102,14 +2535,15 @@ function StepOptions({
       errorClassName={STEP_ERROR_CLASS}
     >
       {(fieldProps) => (
-        <input
+        <PasswordInput
           {...fieldProps}
-          type="password"
           aria-label={`${TOOL_LABELS[step.tool]} password`}
           value={String(step.options.password ?? '')}
           onChange={(event) => onChange('password', event.target.value)}
           placeholder="Enter when running"
-          className={`h-8 rounded-md border bg-background px-2 text-xs ${controlBorderClass(Boolean(fieldErrors.password))}`}
+          size="xs"
+          showLabel="Show unlock password"
+          hideLabel="Hide unlock password"
         />
       )}
     </FormField>
@@ -2279,6 +2713,15 @@ export default function WorkflowsPage() {
     [steps, validation.stepErrors],
   )
   const hasSteps = steps.length > 0
+  const unlockFirst = steps[0]?.tool === 'unlock'
+  const encryptedFiles = usePdfEncryptedFiles(files, !unlockFirst)
+  const encryptedFileCount = encryptedFiles.size
+  const encryptedFileError =
+    encryptedFileCount > 0
+      ? encryptedFileCount === 1
+        ? 'Unlock the password-protected PDF before running this workflow.'
+        : `Unlock ${encryptedFileCount} password-protected PDFs before running this workflow.`
+      : null
   const batchRunError =
     validation.workflowError ??
     stepSummaryError ??
@@ -2298,6 +2741,7 @@ export default function WorkflowsPage() {
   const activeRunError =
     activeStepError ??
     fileError ??
+    encryptedFileError ??
     (overBudget
       ? `These files total ${formatBytes(totalSize)}, over the ${MAX_TOTAL_UPLOAD_MB} MB limit.`
       : null)
@@ -2313,8 +2757,19 @@ export default function WorkflowsPage() {
     () => recipeSignature(name, steps) !== savedBaseline,
     [name, steps, savedBaseline],
   )
+  const isWorkflowDirty = hasUnsavedSteps || batchJob.hasUnprotectedResults
+  const workflowDirtyReason =
+    batchJob.undownloadedDoneCount > 0
+      ? 'batch-results'
+      : batchJob.isRunning
+        ? 'batch-running'
+        : 'edits'
   const { guardAction, dialogProps: dirtyDialogProps } = useDirtyGuard({
-    isDirty: hasUnsavedSteps,
+    isDirty: isWorkflowDirty,
+    route: '/workflows',
+    toolTitle: 'Custom Workflows',
+    reason: workflowDirtyReason,
+    undownloadedBatchCount: batchJob.undownloadedDoneCount,
   })
 
   useEffect(() => {
@@ -2353,15 +2808,6 @@ export default function WorkflowsPage() {
       cancelled = true
     }
   }, [])
-
-  useEffect(() => {
-    if (!batchJob.hasUnprotectedResults) return
-    const handler = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-    }
-    window.addEventListener('beforeunload', handler)
-    return () => window.removeEventListener('beforeunload', handler)
-  }, [batchJob.hasUnprotectedResults])
 
   const syncFilesForSteps = useCallback(
     (nextSteps: WorkflowStep[], requeueExistingBatch = false) => {
@@ -2603,6 +3049,21 @@ export default function WorkflowsPage() {
     setSteps((current) =>
       current.map((step, item) => {
         if (item !== index) return step
+        if (key === '__crop_preset') {
+          const pct = Number(value)
+          const frac = Number.isFinite(pct) ? Math.round(pct * 100) / 10000 : 0
+          const far = Number.isFinite(pct) ? Math.round((100 - pct) * 100) / 10000 : 1
+          return {
+            ...step,
+            options: {
+              ...step.options,
+              x0: frac,
+              y0: frac,
+              x1: far,
+              y1: far,
+            },
+          }
+        }
         if (key === '__compress_mode') {
           // Level and target_kb are mutually exclusive in the backend contract.
           const nextOptions: Record<string, WorkflowOptionValue> =
@@ -3545,60 +4006,91 @@ export default function WorkflowsPage() {
         </p>
         <NoticeCallout notice={uploadNotice} className="mt-2" />
         {files.length > 0 && (
-          <ul className="mt-2 flex flex-col gap-1">
-            {files.map((file, index) => (
-              <li
-                key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
-                className="flex items-center gap-2 rounded-lg border border-border bg-background px-2 py-1.5 text-[11px]"
-              >
-                {mergeFirst ? (
-                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-surface-2 font-mono text-[10px] font-semibold text-muted">
-                    {index + 1}
-                  </span>
-                ) : (
-                  <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
-                )}
-                <span className="min-w-0 flex-1 truncate">{file.name}</span>
-                <span className="shrink-0 font-mono text-[10px] text-muted">
-                  {formatBytes(file.size)}
-                </span>
-                {mergeFirst && (
-                  <>
-                    <button
-                      type="button"
-                      aria-label={`Move ${file.name} up`}
-                      title="Move up"
-                      disabled={index === 0}
-                      onClick={() => moveFile(index, -1)}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 cursor-pointer sm:h-7 sm:w-7"
-                    >
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Move ${file.name} down`}
-                      title="Move down"
-                      disabled={index === files.length - 1}
-                      onClick={() => moveFile(index, 1)}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 cursor-pointer sm:h-7 sm:w-7"
-                    >
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  aria-label={`Remove ${file.name}`}
-                  onClick={() => {
-                    setFiles((current) => current.filter((_, item) => item !== index))
-                    setUploadNotice(null)
-                  }}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:border-danger/40 hover:text-danger cursor-pointer sm:h-7 sm:w-7"
+          <ul className="mt-2 flex flex-col gap-1.5">
+            {files.map((file, index) => {
+              const isLocked = encryptedFiles.has(file)
+              return (
+                <li
+                  key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
+                  className={`flex flex-col gap-2 rounded-lg border bg-background px-2 py-1.5 text-[11px] ${
+                    isLocked ? 'border-danger/40' : 'border-border'
+                  }`}
                 >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </li>
-            ))}
+                  <div className="flex items-center gap-2">
+                    {mergeFirst ? (
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-surface-2 font-mono text-[10px] font-semibold text-muted">
+                        {index + 1}
+                      </span>
+                    ) : (
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-accent" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                    {isLocked && (
+                      <span className="shrink-0 rounded-full border border-danger/30 bg-danger-subtle px-2 py-0.5 text-[10px] font-semibold text-danger">
+                        Password-protected
+                      </span>
+                    )}
+                    <span className="shrink-0 font-mono text-[10px] text-muted">
+                      {formatBytes(file.size)}
+                    </span>
+                    {mergeFirst && (
+                      <>
+                        <button
+                          type="button"
+                          aria-label={`Move ${file.name} up`}
+                          title="Move up"
+                          disabled={index === 0}
+                          onClick={() => moveFile(index, -1)}
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 cursor-pointer sm:h-7 sm:w-7"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Move ${file.name} down`}
+                          title="Move down"
+                          disabled={index === files.length - 1}
+                          onClick={() => moveFile(index, 1)}
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-30 cursor-pointer sm:h-7 sm:w-7"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Remove ${file.name}`}
+                      onClick={() => {
+                        setFiles((current) => current.filter((item) => item !== file))
+                        setUploadNotice(null)
+                      }}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-border text-muted transition-colors hover:border-danger/40 hover:text-danger cursor-pointer sm:h-7 sm:w-7"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  {isLocked && (
+                    <InlinePdfUnlockCard
+                      file={file}
+                      onUnlocked={(unlockedFile) => {
+                        setFiles((current) =>
+                          current.map((item) => (item === file ? unlockedFile : item)),
+                        )
+                        setUploadNotice(null)
+                        job.reset()
+                      }}
+                      onChooseAnotherFile={() => {
+                        setFiles((current) => current.filter((item) => item !== file))
+                        setUploadNotice(null)
+                      }}
+                      route="/workflows"
+                      actionVerb="running this workflow"
+                      compact
+                    />
+                  )}
+                </li>
+              )
+            })}
           </ul>
         )}
       </div>
@@ -3655,30 +4147,43 @@ export default function WorkflowsPage() {
         <div
           ref={errorRef}
           tabIndex={-1}
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger focus:outline-none"
+          className="flex flex-col gap-2 rounded-lg border border-danger/40 bg-danger-subtle px-3 py-2 text-xs font-semibold text-danger focus:outline-none"
         >
-          <p className="flex min-w-0 flex-1 items-start gap-2">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{job.submitError || 'The workflow could not be completed.'}</span>
-          </p>
-          {isRecoveryCode(job.errorCode) && !mergeFirst && files.length === 1 && (() => {
-            const recoveryCode = job.errorCode
-            const isRepair = recoveryCode === 'CORRUPT_PDF'
-            const RecoveryIcon = isRepair ? Wrench : Unlock
-            const busyLabel = isRepair ? 'Opening Repair PDF...' : 'Opening Unlock PDF...'
-            const idleLabel = isRepair ? 'Repair PDF' : 'Unlock this PDF'
-            return (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="flex min-w-0 flex-1 items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{job.submitError || 'The workflow could not be completed.'}</span>
+            </p>
+            {job.errorCode === 'CORRUPT_PDF' && !mergeFirst && files.length === 1 && (
               <button
                 type="button"
                 disabled={recovery.busyKey !== null}
-                onClick={() => void recovery.handoff(recoveryCode, files[0], 'single')}
+                onClick={() => void recovery.handoff('CORRUPT_PDF', files[0], 'single')}
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 text-[11px] font-semibold text-accent-foreground transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
               >
-                <RecoveryIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{recovery.busyKey === 'single' ? busyLabel : idleLabel}</span>
+                <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{recovery.busyKey === 'single' ? 'Opening Repair PDF...' : 'Repair PDF'}</span>
               </button>
-            )
-          })()}
+            )}
+          </div>
+          {job.errorCode === 'ENCRYPTED_PDF' && !mergeFirst && files.length === 1 && (
+            <InlinePdfUnlockCard
+              file={files[0]}
+              onUnlocked={(unlockedFile) => {
+                setFiles([unlockedFile])
+                setUploadNotice(null)
+                job.reset()
+              }}
+              onChooseAnotherFile={() => {
+                setFiles([])
+                setUploadNotice(null)
+                job.reset()
+              }}
+              route="/workflows"
+              actionVerb="running this workflow"
+              compact
+            />
+          )}
         </div>
       )}
       {job.isError && recovery.error && (

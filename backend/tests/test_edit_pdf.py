@@ -593,6 +593,35 @@ def _make_test_image(fmt: str = "PNG", color: tuple[int, int, int] = (210, 45, 3
     return buf.getvalue()
 
 
+def _make_quadrant_image() -> bytes:
+    """Asymmetric four-quadrant PNG: top-left red, top-right blue, bottom-left green, bottom-right yellow."""
+    image = Image.new("RGB", (40, 40))
+    colors = {
+        (0, 0): (220, 40, 40),
+        (1, 0): (35, 80, 220),
+        (0, 1): (40, 180, 70),
+        (1, 1): (235, 190, 40),
+    }
+    for (qx, qy), color in colors.items():
+        for x in range(qx * 20, (qx + 1) * 20):
+            for y in range(qy * 20, (qy + 1) * 20):
+                image.putpixel((x, y), color)
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_semitransparent_image() -> bytes:
+    """RGBA PNG: left half semi-transparent red, right half fully transparent."""
+    image = Image.new("RGBA", (40, 40), (0, 0, 0, 0))
+    for x in range(20):
+        for y in range(40):
+            image.putpixel((x, y), (220, 30, 30, 128))
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return buf.getvalue()
+
+
 def test_parse_annotations_validates_image_annotations():
     valid = parse_annotations(
         json.dumps(
@@ -838,6 +867,129 @@ def test_apply_image_and_whiteout_on_rotated_and_flattened_page(client):
         out.close()
 
 
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+@pytest.mark.parametrize("flatten_output", ["false", "true"])
+def test_apply_image_preserves_upright_orientation_on_rotated_pages(
+    client, rotation, flatten_output
+):
+    doc = pymupdf.open(stream=_make_plain_pdf(), filetype="pdf")
+    try:
+        doc[0].set_rotation(rotation)
+        pdf_bytes = doc.tobytes()
+    finally:
+        doc.close()
+
+    rect = {"x0": 0.4, "y0": 0.55, "x1": 0.9, "y1": 0.8}
+    response = client.post(
+        "/api/v1/edit/apply",
+        files=[
+            ("file", ("rotated.pdf", pdf_bytes, "application/pdf")),
+            ("assets", ("quadrants.png", _make_quadrant_image(), "image/png")),
+        ],
+        data={
+            "annotations": json.dumps(
+                [
+                    {
+                        "type": "image",
+                        "page": 0,
+                        "color": "#ffffff",
+                        "opacity": 1.0,
+                        **rect,
+                        "asset_index": 0,
+                    }
+                ]
+            ),
+            "form_updates": "[]",
+            "flatten_output": flatten_output,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    out = pymupdf.open(stream=response.content, filetype="pdf")
+    try:
+        page = out[0]
+        assert page.rotation == rotation
+        pix = page.get_pixmap(dpi=72)
+        rendered = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+
+        def sample(fx: float, fy: float) -> tuple[int, int, int]:
+            nx = rect["x0"] + (rect["x1"] - rect["x0"]) * fx
+            ny = rect["y0"] + (rect["y1"] - rect["y0"]) * fy
+            return tuple(rendered.getpixel((int(nx * rendered.width), int(ny * rendered.height))))[
+                :3
+            ]
+
+        expected = {
+            (0.2, 0.2): (220, 40, 40),
+            (0.8, 0.2): (35, 80, 220),
+            (0.2, 0.8): (40, 180, 70),
+            (0.8, 0.8): (235, 190, 40),
+        }
+        for (fx, fy), color in expected.items():
+            actual = sample(fx, fy)
+            assert all(abs(a - b) <= 30 for a, b in zip(actual, color)), (
+                rotation,
+                flatten_output,
+                (fx, fy),
+                actual,
+                color,
+            )
+    finally:
+        out.close()
+
+
+def test_apply_image_opacity_multiplies_source_alpha(client):
+    rect = {"x0": 0.2, "y0": 0.2, "x1": 0.8, "y1": 0.5}
+    response = client.post(
+        "/api/v1/edit/apply",
+        files=[
+            ("file", ("plain.pdf", _make_plain_pdf(), "application/pdf")),
+            ("assets", ("alpha.png", _make_semitransparent_image(), "image/png")),
+        ],
+        data={
+            "annotations": json.dumps(
+                [
+                    {
+                        "type": "image",
+                        "page": 0,
+                        "color": "#ffffff",
+                        "opacity": 0.5,
+                        **rect,
+                        "asset_index": 0,
+                    }
+                ]
+            ),
+            "form_updates": "[]",
+            "flatten_output": "false",
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    out = pymupdf.open(stream=response.content, filetype="pdf")
+    try:
+        pix = out[0].get_pixmap(dpi=72)
+        rendered = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+
+        # Left half: source alpha 128/255 further scaled by annotation opacity 0.5.
+        alpha = (128 / 255.0) * 0.5
+        expected_red = (
+            round(220 * alpha + 255 * (1 - alpha)),
+            round(30 * alpha + 255 * (1 - alpha)),
+            round(30 * alpha + 255 * (1 - alpha)),
+        )
+        px = int((rect["x0"] + (rect["x1"] - rect["x0"]) * 0.25) * rendered.width)
+        py = int((rect["y0"] + (rect["y1"] - rect["y0"]) * 0.5) * rendered.height)
+        actual = rendered.getpixel((px, py))
+        assert all(abs(a - b) <= 12 for a, b in zip(actual, expected_red)), (actual, expected_red)
+
+        # Right half: source alpha 0 stays fully transparent even after opacity scaling.
+        tx = int((rect["x0"] + (rect["x1"] - rect["x0"]) * 0.75) * rendered.width)
+        transparent = rendered.getpixel((tx, py))
+        assert all(channel >= 245 for channel in transparent), transparent
+    finally:
+        out.close()
+
+
 def test_apply_rejects_invalid_assets_and_cleans_up_temp_files(client, monkeypatch):
     from app.config import settings
 
@@ -966,3 +1118,148 @@ def test_apply_rejects_invalid_assets_and_cleans_up_temp_files(client, monkeypat
 
     after_tmp = set(tmp_dir.iterdir()) if tmp_dir.exists() else set()
     assert after_tmp == before_tmp
+
+
+def test_apply_edits_light_save_preserves_existing_links_comments_and_annotations(tmp_path):
+    from app.tasks.pdf.edit.engine import apply_edits
+
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((72, 72), "Existing content with link and comment", fontsize=12)
+        page.insert_link(
+            {
+                "kind": pymupdf.LINK_URI,
+                "from": pymupdf.Rect(72, 90, 200, 110),
+                "uri": "https://example.com/reference",
+            }
+        )
+        existing_note = page.add_text_annot(pymupdf.Point(300, 120), "Existing reviewer note")
+        existing_note.update()
+        src = tmp_path / "existing.pdf"
+        doc.save(str(src))
+    finally:
+        doc.close()
+
+    out_path = tmp_path / "edited-existing.pdf"
+    result = apply_edits(
+        str(src),
+        annotations=[
+            {
+                "type": "rect",
+                "page": 0,
+                "color": "#d46537",
+                "x0": 0.1,
+                "y0": 0.1,
+                "x1": 0.2,
+                "y1": 0.2,
+            }
+        ],
+        form_updates=[],
+        flatten_output=False,
+        output_path=str(out_path),
+    )
+    assert result["annotations_applied"] == 1
+
+    out = pymupdf.open(str(out_path))
+    try:
+        page = out[0]
+        links = list(page.get_links() or [])
+        assert any(link.get("uri") == "https://example.com/reference" for link in links)
+        annots = list(page.annots() or [])
+        contents = {a.info.get("content", "") for a in annots}
+        assert "Existing reviewer note" in contents
+        assert len(annots) >= 2
+        assert "Existing content with link and comment" in page.get_text("text")
+    finally:
+        out.close()
+
+
+def test_apply_edits_uses_light_save_flags_and_preserves_updates(tmp_path, monkeypatch):
+    from app.tasks.pdf.edit.engine import apply_edits
+
+    src = tmp_path / "form.pdf"
+    src.write_bytes(_make_acroform_pdf())
+
+    recorded_kwargs: list[dict] = []
+    orig_save = pymupdf.Document.save
+
+    def spy_save(self, *args, **kwargs):
+        recorded_kwargs.append(dict(kwargs))
+        return orig_save(self, *args, **kwargs)
+
+    monkeypatch.setattr(pymupdf.Document, "save", spy_save)
+
+    annotations = parse_annotations(
+        json.dumps(
+            [
+                {
+                    "type": "sticky_note",
+                    "page": 0,
+                    "x": 0.5,
+                    "y": 0.5,
+                    "text": "Light save note",
+                }
+            ]
+        )
+    )
+    form_updates = parse_form_updates(
+        json.dumps(
+            [
+                {"field_name": "client_name", "value": "Acme Light LLC"},
+                {"field_name": "agree_terms", "value": True},
+            ]
+        )
+    )
+
+    in_memory_bytes = apply_edits(
+        str(src),
+        annotations=annotations,
+        form_updates=form_updates,
+        flatten_output=False,
+    )
+    assert isinstance(in_memory_bytes, bytes)
+
+    out_path = tmp_path / "baked.pdf"
+    result = apply_edits(
+        str(src),
+        annotations=annotations,
+        form_updates=form_updates,
+        flatten_output=True,
+        output_path=str(out_path),
+    )
+    assert result == {
+        "signatures_invalidated": False,
+        "annotations_applied": 1,
+        "forms_updated": 2,
+    }
+
+    expected_kwargs = {
+        "garbage": 1,
+        "deflate": True,
+        "deflate_images": False,
+        "clean": False,
+    }
+    assert recorded_kwargs == [expected_kwargs, expected_kwargs]
+
+    mem_doc = pymupdf.open(stream=in_memory_bytes, filetype="pdf")
+    try:
+        p0 = mem_doc[0]
+        widgets_by_name = {w.field_name: w.field_value for w in (p0.widgets() or [])}
+        assert widgets_by_name["client_name"] == "Acme Light LLC"
+        assert widgets_by_name["agree_terms"] in (True, "Yes", "On")
+        annot_texts = [a.info.get("content", "") for a in (p0.annots() or [])]
+        assert any("Light save note" in text for text in annot_texts)
+    finally:
+        mem_doc.close()
+
+    baked_doc = pymupdf.open(str(out_path))
+    try:
+        p0 = baked_doc[0]
+        assert list(p0.widgets() or []) == []
+        assert list(p0.annots() or []) == []
+        text = p0.get_text("text")
+        assert "Acme Light LLC" in text
+        assert "Service Agreement" in text
+    finally:
+        baked_doc.close()

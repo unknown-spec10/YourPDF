@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import logging
+from typing import Any
 
 import pymupdf
 from PIL import Image
@@ -248,7 +249,10 @@ def _insert_image_annotation(
     *,
     opacity: float,
 ) -> None:
-    rotate = (-page.rotation) % 360
+    # `insert_image` places the bitmap in unrotated page coordinates; a page /Rotate
+    # applies its own rotation on top of that. Pre-rotate by the same clockwise angle so
+    # the image's displayed orientation matches the normalized rect on the rotated page.
+    rotate = page.rotation % 360
     if opacity >= 0.999:
         page.insert_image(
             rect,
@@ -462,12 +466,21 @@ def apply_edits(
         if flatten_output:
             doc.bake(annots=True, widgets=True)
 
+        # Light save flags match metadata edit mode: skip full stream deduplication,
+        # page-content rewriting, and image re-deflation for speed on multi-page PDFs.
+        save_kwargs: dict[str, Any] = {
+            "garbage": 1,
+            "deflate": True,
+            "deflate_images": False,
+            "clean": False,
+        }
+
         if output_path is not None:
             saved = save_document(
                 doc,
                 output_path=output_path,
                 signatures_invalidated=signatures_invalidated,
-                deflate_images=None,
+                **save_kwargs,
             )
             return {
                 **saved,
@@ -479,7 +492,7 @@ def apply_edits(
             doc,
             output_path=None,
             signatures_invalidated=signatures_invalidated,
-            deflate_images=None,
+            **save_kwargs,
         )
     finally:
         doc.close()

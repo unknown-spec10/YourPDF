@@ -132,6 +132,24 @@ describe('useOrderedList', () => {
     expect(postResetKey).not.toBe(firstKey)
   })
 
+  it('replaces an item by key in place, preserving its key and order', () => {
+    const { result } = renderHook(() => useOrderedList(['one', 'two', 'three']))
+    const keys = result.current.entries.map((entry) => entry.key)
+
+    act(() => {
+      result.current.replaceByKey(keys[1], 'TWO')
+    })
+    expect(result.current.items).toEqual(['one', 'TWO', 'three'])
+    expect(result.current.entries.map((entry) => entry.key)).toEqual(keys)
+
+    const entries = result.current.entries
+    act(() => {
+      result.current.replaceByKey('missing-key', 'nope')
+      result.current.replaceByKey(keys[0], 'one')
+    })
+    expect(result.current.entries).toBe(entries)
+  })
+
   it('supports move and stable sortBy while preserving entry keys', () => {
     const { result } = renderHook(() =>
       useOrderedList([

@@ -435,6 +435,9 @@ export function serializeAnnotations(
   assetIndexById?: ReadonlyMap<string, number>,
 ): object[] {
   const fallbackAssetIndices = new Map<string, number>()
+  let nextFallbackIndex = assetIndexById
+    ? Math.max(-1, ...assetIndexById.values()) + 1
+    : 0
   return annotations
     .filter((item) => item.type !== 'textbox' || item.text.trim().length > 0)
     .map((item) => {
@@ -478,8 +481,10 @@ export function serializeAnnotations(
           if (assetIndex === undefined) {
             assetIndex = fallbackAssetIndices.get(item.assetId)
             if (assetIndex === undefined) {
-              assetIndex = fallbackAssetIndices.size
+              // Never reuse an index that already points at another uploaded asset.
+              assetIndex = nextFallbackIndex
               fallbackAssetIndices.set(item.assetId, assetIndex)
+              nextFallbackIndex += 1
             }
           }
           return {

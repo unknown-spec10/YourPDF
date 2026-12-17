@@ -44,6 +44,7 @@ import type {
 import ToolShell from '@/components/tool/ToolShell'
 import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJob'
 import { API_URL, apiKeyHeaders, buildSingleFileFormData, submitJob } from '@/lib/api'
+import { useAppStore } from '@/lib/store'
 import {
   COLOR_PRESETS,
   MAX_EDIT_ASSETS,
@@ -152,6 +153,8 @@ export default function EditPdfPage() {
   const imageInputRef = useRef<HTMLInputElement | null>(null)
   const replaceImageTargetIdRef = useRef<string | null>(null)
   const assetStoreRef = useRef<Map<string, { file: File; url: string }>>(new Map())
+  const workspaceGenerationRef = useRef(0)
+  const activePageRef = useRef(0)
 
   const job = useFileJob<{
     file: File
@@ -180,10 +183,16 @@ export default function EditPdfPage() {
   )
 
   const { annotations, formValues } = history.present
+  const annotationsRef = useRef(annotations)
   const selectedAnnotation = useMemo(
     () => annotations.find((item) => item.id === history.selectedId) ?? null,
     [annotations, history.selectedId],
   )
+
+  useEffect(() => {
+    annotationsRef.current = annotations
+    activePageRef.current = activePage
+  }, [activePage, annotations])
 
   const changedFormUpdates = useMemo(
     () => getChangedFormUpdates(formFields, initialFormValues, formValues),
@@ -307,12 +316,16 @@ export default function EditPdfPage() {
   useEffect(() => {
     return () => {
       inspectAbortRef.current?.abort()
+      workspaceGenerationRef.current += 1
+      replaceImageTargetIdRef.current = null
       revokeAllAssetUrls()
     }
   }, [revokeAllAssetUrls])
 
   const handleFileAccepted = useCallback(
     (nextFile: File) => {
+      workspaceGenerationRef.current += 1
+      replaceImageTargetIdRef.current = null
       revokeAllAssetUrls()
       job.reset()
       setFile(nextFile)
@@ -330,6 +343,8 @@ export default function EditPdfPage() {
 
   const handleReset = useCallback(() => {
     inspectAbortRef.current?.abort()
+    workspaceGenerationRef.current += 1
+    replaceImageTargetIdRef.current = null
     revokeAllAssetUrls()
     job.reset()
     setFile(null)
@@ -379,11 +394,6 @@ export default function EditPdfPage() {
       } else if (tool === 'sticky_note') {
         setColor(COLOR_PRESETS[1].hex)
         setOpacity(100)
-      } else if (tool === 'whiteout') {
-        setColor('#ffffff')
-        setFillEnabled(true)
-        setFillColor('#ffffff')
-        setOpacity(100)
       } else if (tool === 'image') {
         setOpacity(100)
       } else if (tool === 'ink') {
@@ -418,13 +428,13 @@ export default function EditPdfPage() {
   }, [activeTool, workspaceMode])
 
   const ensureAnnotationCapacity = useCallback((): boolean => {
-    if (annotations.length >= MAX_ANNOTATIONS) {
+    if (annotationsRef.current.length >= MAX_ANNOTATIONS) {
       setValidationError(`You can place up to ${MAX_ANNOTATIONS} annotations per document.`)
       return false
     }
     setValidationError(null)
     return true
-  }, [annotations.length])
+  }, [])
 
   const handleTextSelection = useCallback(
     (pageIndex: number, rects: NormalizedRect[]) => {
@@ -450,6 +460,7 @@ export default function EditPdfPage() {
     (pageIndex: number, point: NormalizedPoint) => {
       if (workspaceMode !== 'annotate' || activeTool !== 'sticky_note') return
       if (!ensureAnnotationCapacity()) return
+      setActivePage(pageIndex)
       const id = nextAnnotationId()
       const next: AnnotationItem = {
         id,
@@ -496,32 +507,35 @@ export default function EditPdfPage() {
         return
       }
 
-      const distinctCurrentAssetIds = new Set(
-        annotations
-          .filter((a): a is ImageAnnotation => a.type === 'image')
-          .map((a) => a.assetId),
-      )
-      if (!replaceTargetId && distinctCurrentAssetIds.size >= MAX_EDIT_ASSETS) {
-        setValidationError(`You can upload at most ${MAX_EDIT_ASSETS} images per edit request.`)
-        return
-      }
-      if (!replaceTargetId && !ensureAnnotationCapacity()) return
-
+      const workspaceGeneration = workspaceGenerationRef.current
       const previewUrl = URL.createObjectURL(picked)
       let dimensions: { width: number; height: number }
       try {
         dimensions = await loadImageDimensions(previewUrl)
       } catch {
         URL.revokeObjectURL(previewUrl)
-        setValidationError('This image could not be decoded. Please choose a valid PNG or JPEG.')
+        if (workspaceGeneration === workspaceGenerationRef.current) {
+          setValidationError(
+            'This image could not be decoded. Please choose a valid PNG or JPEG.',
+          )
+        }
         return
       }
 
-      setValidationError(null)
-      const assetId = nextAnnotationId()
-      assetStoreRef.current.set(assetId, { file: picked, url: previewUrl })
+      if (workspaceGeneration !== workspaceGenerationRef.current) {
+        URL.revokeObjectURL(previewUrl)
+        return
+      }
 
       if (replaceTargetId) {
+        const target = annotationsRef.current.find((item) => item.id === replaceTargetId)
+        if (!target || target.type !== 'image') {
+          URL.revokeObjectURL(previewUrl)
+          return
+        }
+        const assetId = nextAnnotationId()
+        assetStoreRef.current.set(assetId, { file: picked, url: previewUrl })
+        setValidationError(null)
         dispatch({
           type: 'update-annotation',
           id: replaceTargetId,
@@ -541,7 +555,22 @@ export default function EditPdfPage() {
         return
       }
 
-      const targetPage = selectedAnnotation ? selectedAnnotation.page : activePage
+      const distinctCurrentAssetIds = new Set(
+        annotationsRef.current
+          .filter((a): a is ImageAnnotation => a.type === 'image')
+          .map((a) => a.assetId),
+      )
+      if (distinctCurrentAssetIds.size >= MAX_EDIT_ASSETS) {
+        URL.revokeObjectURL(previewUrl)
+        setValidationError(`You can upload at most ${MAX_EDIT_ASSETS} images per edit request.`)
+        return
+      }
+      if (!ensureAnnotationCapacity()) {
+        URL.revokeObjectURL(previewUrl)
+        return
+      }
+
+      const targetPage = activePageRef.current
       const defaultWidth = 0.24
       // Approximate A4/Letter page ratio (~0.75) so the placed image starts near its natural aspect.
       const aspectRatio = dimensions.height / Math.max(1, dimensions.width)
@@ -555,6 +584,9 @@ export default function EditPdfPage() {
         y1: Math.min(0.94, y0 + defaultHeight),
       })
 
+      const assetId = nextAnnotationId()
+      assetStoreRef.current.set(assetId, { file: picked, url: previewUrl })
+      setValidationError(null)
       const next: ImageAnnotation = {
         id: nextAnnotationId(),
         type: 'image',
@@ -576,7 +608,7 @@ export default function EditPdfPage() {
       dispatch({ type: 'add-annotation', annotation: next })
       announce(`Placed image ${picked.name} on page ${targetPage + 1}.`)
     },
-    [activePage, announce, annotations, ensureAnnotationCapacity, selectedAnnotation],
+    [announce, ensureAnnotationCapacity],
   )
 
   const handleDrawBox = useCallback(
@@ -709,6 +741,20 @@ export default function EditPdfPage() {
     disabled: !selectedAnnotation,
   })
 
+  const handleOverlayKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLElement>, ann: AnnotationItem, isSelected: boolean) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault()
+        event.stopPropagation()
+        dispatch({ type: 'select', id: ann.id })
+        setActivePage(ann.page)
+        return
+      }
+      if (isSelected) handleAnnotationKeyDown(event)
+    },
+    [handleAnnotationKeyDown],
+  )
+
   const startBoxPointerGesture = useCallback(
     (
       event: React.PointerEvent,
@@ -796,6 +842,16 @@ export default function EditPdfPage() {
     for (const [assetId, entry] of assetStoreRef.current.entries()) {
       assetFileMap.set(assetId, entry.file)
     }
+    const missingAsset = annotations.find(
+      (item): item is ImageAnnotation =>
+        item.type === 'image' && !assetFileMap.has(item.assetId),
+    )
+    if (missingAsset) {
+      setValidationError(
+        `Image "${missingAsset.fileName}" is no longer available. Remove it and add the image again.`,
+      )
+      return
+    }
     const { assetIndexById, orderedFiles } = collectOrderedImageAssets(annotations, assetFileMap)
     const serializedAnnotations = serializeAnnotations(annotations, assetIndexById)
     if (
@@ -820,6 +876,7 @@ export default function EditPdfPage() {
   const handleUnlockHandoff = useCallback(() => {
     if (!file) return
     stashFile('/unlock', file)
+    useAppStore.getState().clearDirtyWorkspace('/edit')
     router.push('/unlock?returnTo=%2Fedit')
   }, [file, router])
 
@@ -1139,10 +1196,11 @@ export default function EditPdfPage() {
               const isWhiteoutRect =
                 Boolean(ann.isWhiteout) || (isWhiteHex(ann.color) && isWhiteHex(ann.fillColor))
               return (
-                <div
+                <button
                   key={ann.id}
-                  role="button"
+                  type="button"
                   tabIndex={canSelect ? 0 : undefined}
+                  aria-pressed={isSelected}
                   aria-label={`${getAnnotationLabel(ann)} on page ${pageIndex + 1}`}
                   onClick={() => {
                     dispatch({ type: 'select', id: ann.id })
@@ -1153,7 +1211,9 @@ export default function EditPdfPage() {
                       ? (e) => startBoxPointerGesture(e, ann, pageWidth, pageHeight, 'move')
                       : undefined
                   }
-                  onKeyDown={isSelected ? handleAnnotationKeyDown : undefined}
+                  onKeyDown={
+                    canSelect ? (e) => handleOverlayKeyDown(e, ann, isSelected) : undefined
+                  }
                   className={`absolute focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                     canSelect ? 'pointer-events-auto cursor-move' : 'pointer-events-none'
                   } ${isSelected ? 'ring-2 ring-accent ring-offset-1' : ''}`}
@@ -1188,16 +1248,17 @@ export default function EditPdfPage() {
                         }`}
                       />
                     ))}
-                </div>
+                </button>
               )
             }
 
             if (ann.type === 'image') {
               return (
-                <div
+                <button
                   key={ann.id}
-                  role="button"
+                  type="button"
                   tabIndex={canSelect ? 0 : undefined}
+                  aria-pressed={isSelected}
                   aria-label={`Image ${ann.fileName} on page ${pageIndex + 1}`}
                   onClick={() => {
                     dispatch({ type: 'select', id: ann.id })
@@ -1208,7 +1269,9 @@ export default function EditPdfPage() {
                       ? (e) => startBoxPointerGesture(e, ann, pageWidth, pageHeight, 'move')
                       : undefined
                   }
-                  onKeyDown={isSelected ? handleAnnotationKeyDown : undefined}
+                  onKeyDown={
+                    canSelect ? (e) => handleOverlayKeyDown(e, ann, isSelected) : undefined
+                  }
                   className={`absolute select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                     canSelect ? 'pointer-events-auto cursor-move' : 'pointer-events-none'
                   } ${isSelected ? 'border-2 border-accent' : ''}`}
@@ -1246,7 +1309,7 @@ export default function EditPdfPage() {
                         }`}
                       />
                     ))}
-                </div>
+                </button>
               )
             }
 
@@ -1374,13 +1437,16 @@ export default function EditPdfPage() {
         </div>
       )
     },
-    [announce, handleAnnotationKeyDown, startBoxPointerGesture],
+    [announce, handleAnnotationKeyDown, handleOverlayKeyDown, startBoxPointerGesture],
   )
 
   const selectedBounds = selectedAnnotation ? getAnnotationBounds(selectedAnnotation) : null
   const isImageContext = activeTool === 'image' || selectedAnnotation?.type === 'image'
+  const isFixedWhiteoutTool =
+    workspaceMode === 'annotate' && activeTool === 'whiteout' && selectedAnnotation?.type !== 'rect'
+  const showColorControls = !isImageContext && !isFixedWhiteoutTool
   const showFillControls =
-    activeTool === 'rect' || activeTool === 'whiteout' || selectedAnnotation?.type === 'rect'
+    selectedAnnotation?.type === 'rect' || (activeTool === 'rect' && !isImageContext)
   const activeFillEnabled =
     selectedAnnotation?.type === 'rect' ? Boolean(selectedAnnotation.fillColor) : fillEnabled
   const activeFillColor =
@@ -1530,6 +1596,13 @@ export default function EditPdfPage() {
             </div>
           )}
 
+          {isFixedWhiteoutTool && (
+            <p className="rounded-lg border border-border bg-background px-2.5 py-2 text-xs leading-relaxed text-muted">
+              Whiteout draws a solid white box over page content. Choose Rectangle to set border or
+              fill colors.
+            </p>
+          )}
+
           {/* Shape subtype toggle when Rectangle or Arrow is selected */}
           {(activeTool === 'rect' || activeTool === 'arrow') && (
             <div className="space-y-1.5">
@@ -1564,7 +1637,7 @@ export default function EditPdfPage() {
           )}
 
           {/* Color swatches (border / ink / highlight / text color) */}
-          {!isImageContext && (
+          {showColorControls && (
             <div className="space-y-1.5">
               <span className="block text-xs font-medium text-muted">
                 {showFillControls ? 'Border Color' : 'Color'}
@@ -1585,7 +1658,16 @@ export default function EditPdfPage() {
                           dispatch({
                             type: 'update-annotation',
                             id: selectedAnnotation.id,
-                            updater: (item) => ({ ...item, color: preset.hex }),
+                            updater: (item) => {
+                              if (item.type !== 'rect' || !item.isWhiteout) {
+                                return { ...item, color: preset.hex }
+                              }
+                              return {
+                                ...item,
+                                color: preset.hex,
+                                isWhiteout: isWhiteHex(preset.hex) && isWhiteHex(item.fillColor),
+                              }
+                            },
                           })
                         }
                       }}
@@ -1616,15 +1698,24 @@ export default function EditPdfPage() {
                     checked={activeFillEnabled}
                     onChange={(e) => {
                       const enabled = e.target.checked
+                      const nextFillColor = enabled ? activeFillColor : null
                       setFillEnabled(enabled)
                       if (selectedAnnotation?.type === 'rect') {
                         dispatch({
                           type: 'update-annotation',
                           id: selectedAnnotation.id,
-                          updater: (item) =>
-                            item.type === 'rect'
-                              ? { ...item, fillColor: enabled ? activeFillColor : null }
-                              : item,
+                          updater: (item) => {
+                            if (item.type !== 'rect') return item
+                            return {
+                              ...item,
+                              fillColor: nextFillColor,
+                              isWhiteout:
+                                Boolean(item.isWhiteout) &&
+                                enabled &&
+                                isWhiteHex(item.color) &&
+                                isWhiteHex(nextFillColor),
+                            }
+                          },
                         })
                       }
                     }}
@@ -1651,8 +1742,17 @@ export default function EditPdfPage() {
                             dispatch({
                               type: 'update-annotation',
                               id: selectedAnnotation.id,
-                              updater: (item) =>
-                                item.type === 'rect' ? { ...item, fillColor: preset.hex } : item,
+                              updater: (item) => {
+                                if (item.type !== 'rect') return item
+                                return {
+                                  ...item,
+                                  fillColor: preset.hex,
+                                  isWhiteout:
+                                    Boolean(item.isWhiteout) &&
+                                    isWhiteHex(item.color) &&
+                                    isWhiteHex(preset.hex),
+                                }
+                              },
                             })
                           }
                         }}
@@ -2000,7 +2100,8 @@ export default function EditPdfPage() {
 
         {activeEditCount === 0 ? (
           <p className="text-xs text-muted">
-            No edits yet. Highlight text, place a note, draw on a page, or fill a form field.
+            No edits yet. Highlight text, place a note, add an image, draw on a page, or fill a
+            form field.
           </p>
         ) : (
           <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-0.5">
@@ -2162,8 +2263,8 @@ export default function EditPdfPage() {
     <ToolShell
       icon={<FilePenLine className="h-4 w-4" aria-hidden="true" />}
       title="Edit PDF"
-      subtitle="Annotate pages and fill interactive PDF forms."
-      dropzoneText="Drop a PDF to annotate or fill forms"
+      subtitle="Add highlights, shapes, images, whiteout, and notes, and fill interactive PDF forms."
+      dropzoneText="Drop a PDF to annotate, add images, or fill forms"
       dropzoneHint="Supports highlights, shapes, whiteout, images, sticky notes, freehand ink, and fillable form fields."
       file={file}
       onFileAccepted={handleFileAccepted}
@@ -2296,6 +2397,10 @@ export default function EditPdfPage() {
                       `Selectable text on page ${pageNumber}. Select text and press Enter to highlight.`
                     }
                     registerScrollToPage={handleRegisterScrollToPage}
+                    onFileUnlocked={handleFileAccepted}
+                    onChooseAnotherFile={handleReset}
+                    unlockRoute="/edit"
+                    unlockActionVerb="editing"
                     className="flex-1"
                   />
                 </div>
@@ -2318,6 +2423,7 @@ export default function EditPdfPage() {
         </>
       }
       downloadLabel="Download Edited PDF"
+      mobileLayout="canvas-first"
       enablePdfPreview
       enableResultCompare
     />

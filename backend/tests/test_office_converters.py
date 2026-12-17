@@ -226,6 +226,120 @@ def test_xlsx_to_pdf_route_returns_pdf_with_mocked_libreoffice(client):
     assert response.content.startswith(b"%PDF-")
 
 
+def test_xlsx_to_pdf_skips_openpyxl_when_using_default_layout(client):
+    sample_pdf = _make_text_pdf_bytes(1)
+
+    def _fake_convert(file_path: str, output_dir: str, **_kwargs) -> str:
+        out_path = Path(output_dir) / f"{Path(file_path).stem}.pdf"
+        out_path.write_bytes(sample_pdf)
+        return str(out_path)
+
+    with (
+        patch("app.tasks.office_tasks.convert_office_to_pdf", side_effect=_fake_convert),
+        patch("openpyxl.load_workbook", side_effect=AssertionError("should not rewrite default")),
+    ):
+        response = client.post(
+            "/api/v1/office/xlsx-to-pdf",
+            files={"file": ("quarterly.xlsx", _make_xlsx_bytes(), XLSX_CT)},
+        )
+
+    assert response.status_code == 200
+    assert response.content.startswith(b"%PDF-")
+
+
+@pytest.mark.parametrize(
+    "orientation, fit_to_page, expected_orientation, expected_fit_enabled, expected_width, expected_height",
+    [
+        ("landscape", "none", "landscape", None, None, None),
+        ("portrait", "fit_columns", "portrait", True, 1, 0),
+        ("auto", "fit_sheet", "default", True, 1, 1),
+    ],
+)
+def test_xlsx_to_pdf_applies_openpyxl_page_setup_and_cleans_up_temp_copy(
+    client,
+    orientation,
+    fit_to_page,
+    expected_orientation,
+    expected_fit_enabled,
+    expected_width,
+    expected_height,
+):
+    sample_pdf = _make_text_pdf_bytes(1)
+
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "Visible"
+    ws1.append(["A", "B", "C"])
+    ws2 = wb.create_sheet("Hidden")
+    ws2.sheet_state = "hidden"
+    ws2.append(["X", "Y"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    wb.close()
+
+    seen: dict[str, object] = {}
+
+    def _fake_convert(file_path: str, output_dir: str, **_kwargs) -> str:
+        seen["prepared_path"] = Path(file_path)
+        loaded = openpyxl.load_workbook(file_path)
+        try:
+            seen["sheets"] = [
+                {
+                    "title": ws.title,
+                    "state": ws.sheet_state,
+                    "orientation": ws.page_setup.orientation,
+                    "fit_to_page": ws.sheet_properties.pageSetUpPr.fitToPage,
+                    "fit_to_width": ws.page_setup.fitToWidth,
+                    "fit_to_height": ws.page_setup.fitToHeight,
+                }
+                for ws in loaded.worksheets
+            ]
+        finally:
+            loaded.close()
+        out_path = Path(output_dir) / f"{Path(file_path).stem}.pdf"
+        out_path.write_bytes(sample_pdf)
+        return str(out_path)
+
+    with patch("app.tasks.office_tasks.convert_office_to_pdf", side_effect=_fake_convert):
+        response = client.post(
+            "/api/v1/office/xlsx-to-pdf",
+            files={"file": ("quarterly.xlsx", buf.getvalue(), XLSX_CT)},
+            data={"orientation": orientation, "fit_to_page": fit_to_page},
+        )
+
+    assert response.status_code == 200
+    assert response.content.startswith(b"%PDF-")
+    assert not seen["prepared_path"].exists()
+
+    sheets = seen["sheets"]
+    assert len(sheets) == 2
+    assert sheets[0]["state"] == "visible"
+    assert sheets[1]["state"] == "hidden"
+    for sheet in sheets:
+        if expected_orientation == "default":
+            assert sheet["orientation"] in (None, "default")
+        else:
+            assert sheet["orientation"] == expected_orientation
+        if expected_fit_enabled is True:
+            assert sheet["fit_to_page"] is True
+            assert sheet["fit_to_width"] == expected_width
+            assert sheet["fit_to_height"] == expected_height
+        else:
+            assert not sheet["fit_to_page"]
+
+
+def test_xlsx_to_pdf_maps_openpyxl_load_error_to_http_400(client):
+    with patch("openpyxl.load_workbook", side_effect=ValueError("corrupt sheet xml")):
+        response = client.post(
+            "/api/v1/office/xlsx-to-pdf",
+            files={"file": ("broken.xlsx", _make_xlsx_bytes(), XLSX_CT)},
+            data={"orientation": "landscape"},
+        )
+
+    assert response.status_code == 400
+    assert "could not be opened" in response.json()["detail"].lower()
+
+
 @pytest.mark.skipif(not find_soffice(), reason="LibreOffice not installed")
 def test_xlsx_to_pdf_real_libreoffice_smoke(client):
     response = client.post(
@@ -238,6 +352,29 @@ def test_xlsx_to_pdf_real_libreoffice_smoke(client):
         pytest.skip("libreoffice-calc-nogui not installed on host")
     assert response.status_code == 200
     assert response.content.startswith(b"%PDF-")
+
+    layout_response = client.post(
+        "/api/v1/office/xlsx-to-pdf",
+        files={"file": ("budget.xlsx", _make_xlsx_bytes(), XLSX_CT)},
+        data={"orientation": "landscape", "fit_to_page": "fit_columns"},
+    )
+    if (
+        layout_response.status_code == 400
+        and "could not be converted" in layout_response.json().get("detail", "")
+    ):
+        pytest.skip("libreoffice-calc-nogui not installed on host")
+    assert layout_response.status_code == 200, layout_response.text
+    assert layout_response.content.startswith(b"%PDF-")
+
+    import pymupdf
+
+    doc = pymupdf.open(stream=layout_response.content, filetype="pdf")
+    try:
+        assert doc.page_count >= 1
+        page = doc[0]
+        assert page.rect.width > page.rect.height
+    finally:
+        doc.close()
 
 
 # --- PDF to Excel route ----------------------------------------------------------------
@@ -400,7 +537,7 @@ def test_pdf_to_xlsx_always_ocr_forces_mode_and_language_without_preprocess(clie
     seen: dict[str, object] = {}
 
     def _fail_layout(*args, **kwargs):
-        raise AssertionError("_pdf_text_layout should be skipped when ocr_mode=always")
+        raise AssertionError("layout inspection should be skipped when ocr_mode=always")
 
     def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
         seen["language"] = language
@@ -409,6 +546,7 @@ def test_pdf_to_xlsx_always_ocr_forces_mode_and_language_without_preprocess(clie
         Path(output_path).write_bytes(_make_pdf_with_tables(1))
 
     monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout", _fail_layout)
+    monkeypatch.setattr(spreadsheet_tasks, "_pdf_text_layout_with_scanned_pages", _fail_layout)
     monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
 
     response = client.post(
@@ -599,6 +737,127 @@ def test_pdf_to_xlsx_mixed_pdf_text_table_fallback_stays_off_digital_pages(clien
     assert "Page 2" in wb.sheetnames
     assert "Page 1 (text)" in wb.sheetnames
     assert int(response.headers["x-tables-found"]) >= 1
+
+
+def test_pdf_to_xlsx_auto_mode_does_not_call_pypdf_extract_text(client, monkeypatch):
+    """Auto OCR uses scanned page indices from PyMuPDF and never calls pypdf extract_text()."""
+    from pypdf import PageObject, PdfReader, PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    mixed_reader = PdfReader(io.BytesIO(_make_borderless_aligned_table_pdf()))
+    scan_page = PdfReader(io.BytesIO(_make_scanned_pdf_bytes())).pages[0]
+    input_buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_page(mixed_reader.pages[0])
+    writer.add_page(scan_page)
+    writer.write(input_buf)
+
+    def _fail_extract_text(self, *args, **kwargs):
+        raise AssertionError("pypdf PageObject.extract_text() must not be called in auto mode")
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        aligned = PdfReader(io.BytesIO(_make_borderless_aligned_table_pdf())).pages[0]
+        out_writer = PdfWriter()
+        out_writer.add_page(aligned)
+        out_writer.add_page(aligned)
+        with open(output_path, "wb") as fh:
+            out_writer.write(fh)
+
+    monkeypatch.setattr(PageObject, "extract_text", _fail_extract_text)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed_no_pypdf.pdf", input_buf.getvalue(), PDF_CT)},
+        data={"sheet_mode": "per_page", "preprocess": "false", "ocr_mode": "auto"},
+    )
+    assert response.status_code == 200, response.text
+    wb = openpyxl.load_workbook(io.BytesIO(response.content))
+    assert "Page 2" in wb.sheetnames
+    assert "Page 1 (text)" in wb.sheetnames
+
+
+def test_pdf_to_xlsx_subset_selection_maps_scanned_indices_on_mixed_pdf(client, monkeypatch):
+    """Subset page selection maps 0-based scanned indices from selected_path to original pages."""
+    from pypdf import PdfReader, PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    digital_page = PdfReader(io.BytesIO(_make_borderless_aligned_table_pdf())).pages[0]
+    scan_page = PdfReader(io.BytesIO(_make_scanned_pdf_bytes())).pages[0]
+    # 4-page PDF: Page 1 digital, Page 2 scan, Page 3 digital, Page 4 scan.
+    input_buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_page(digital_page)
+    writer.add_page(scan_page)
+    writer.add_page(digital_page)
+    writer.add_page(scan_page)
+    writer.write(input_buf)
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        aligned = PdfReader(io.BytesIO(_make_borderless_aligned_table_pdf())).pages[0]
+        out_writer = PdfWriter()
+        for _ in range(3):
+            out_writer.add_page(aligned)
+        with open(output_path, "wb") as fh:
+            out_writer.write(fh)
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed_subset.pdf", input_buf.getvalue(), PDF_CT)},
+        data={"pages": "2,3,4", "sheet_mode": "per_page", "preprocess": "false"},
+    )
+    assert response.status_code == 200, response.text
+    wb = openpyxl.load_workbook(io.BytesIO(response.content))
+    # Pages 2 and 4 were scanned (text-table fallback); Page 3 was digital (kept text sheet).
+    assert "Page 2" in wb.sheetnames
+    assert "Page 4" in wb.sheetnames
+    assert "Page 3 (text)" in wb.sheetnames
+
+
+def test_pdf_to_xlsx_excludes_hidden_ocr_pages_from_text_table_fallback(client, monkeypatch):
+    """Already-OCR'd pages with hidden text are excluded from scanned_pages in auto mode."""
+    import pymupdf
+    from pypdf import PdfReader, PdfWriter
+
+    from app.tasks.pdf import ocr as ocr_tasks
+
+    # Page 1: hidden OCR text (render_mode=3), Page 2: scanned (no text), Page 3: digital text.
+    doc = pymupdf.open()
+    try:
+        p0 = doc.new_page(width=400, height=400)
+        p0.insert_text((72, 72), "Already OCRd hidden text", fontsize=14, render_mode=3)
+        doc.new_page(width=400, height=400)
+        p2 = doc.new_page(width=400, height=400)
+        p2.insert_text((72, 72), "Digital page text", fontsize=14)
+        mixed_ocr_bytes = doc.tobytes()
+    finally:
+        doc.close()
+
+    def _fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        aligned = PdfReader(io.BytesIO(_make_borderless_aligned_table_pdf())).pages[0]
+        out_writer = PdfWriter()
+        for _ in range(3):
+            out_writer.add_page(aligned)
+        with open(output_path, "wb") as fh:
+            out_writer.write(fh)
+
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", _fake_ocr)
+
+    response = client.post(
+        "/api/v1/pdf-to-xlsx",
+        files={"file": ("mixed_hidden_ocr.pdf", mixed_ocr_bytes, PDF_CT)},
+        data={"sheet_mode": "per_page", "preprocess": "false", "ocr_mode": "auto"},
+    )
+    assert response.status_code == 200, response.text
+    wb = openpyxl.load_workbook(io.BytesIO(response.content))
+    # Only Page 2 was truly scanned; Page 1 (hidden OCR) and Page 3 (digital) stay text sheets.
+    assert "Page 2" in wb.sheetnames
+    assert "Page 1 (text)" in wb.sheetnames
+    assert "Page 3 (text)" in wb.sheetnames
 
 
 def test_pdf_to_xlsx_validates_ocr_mode_and_language(client):

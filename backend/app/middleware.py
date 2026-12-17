@@ -647,6 +647,7 @@ API_ROUTE_LANES: dict[str, ApiLane] = {
     "/merge": LANE_LIGHT,
     "/split": LANE_LIGHT,
     "/organize": LANE_LIGHT,
+    "/nup": LANE_LIGHT,
     "/watermark": LANE_LIGHT,
     "/add-page-numbers": LANE_LIGHT,
     "/sign": LANE_LIGHT,
@@ -659,6 +660,8 @@ API_ROUTE_LANES: dict[str, ApiLane] = {
     "/image/rotate": LANE_LIGHT,
     "/image/watermark": LANE_LIGHT,
     "/image/preview": LANE_LIGHT,
+    "/image/metadata/inspect": LANE_LIGHT,
+    "/image/metadata/scrub": LANE_LIGHT,
 }
 
 

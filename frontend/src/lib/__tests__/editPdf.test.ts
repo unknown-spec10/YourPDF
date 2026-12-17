@@ -265,4 +265,31 @@ describe('editPdf state and serialization', () => {
       },
     ])
   })
+
+  it('never reuses another uploaded asset index when an image asset is missing from the map', () => {
+    const makeImage = (id: string, assetId: string): AnnotationItem => ({
+      id,
+      type: 'image',
+      page: 0,
+      color: '#ffffff',
+      opacity: 1,
+      strokeWidth: 1,
+      x0: 0.1,
+      y0: 0.1,
+      x1: 0.3,
+      y1: 0.3,
+      assetId,
+      fileName: `${assetId}.png`,
+      previewUrl: `blob:${assetId}`,
+      naturalWidth: 20,
+      naturalHeight: 20,
+    })
+    const mapped = makeImage('i1', 'asset-1')
+    const missing = makeImage('i2', 'asset-missing')
+    const serialized = serializeAnnotations([mapped, missing], new Map([['asset-1', 0]]))
+    expect(serialized).toEqual([
+      expect.objectContaining({ type: 'image', asset_index: 0 }),
+      expect.objectContaining({ type: 'image', asset_index: 1 }),
+    ])
+  })
 })

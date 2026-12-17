@@ -974,3 +974,199 @@ def test_worker_temp_dir_cleaned_up_on_422_empty_docx(tmp_path, monkeypatch):
     assert len(created_dirs) == 1
     assert not created_dirs[0].exists()
     assert not source.exists()
+
+
+def test_pdf_docx_worker_defers_pdf2docx_import(tmp_path):
+    """Importing pdf_docx_worker and serving layout/validate_images must not import pdf2docx."""
+    import subprocess
+
+    pdf_path = tmp_path / "digital.pdf"
+    pdf_path.write_bytes(_make_digital_pdf())
+
+    script = f"""
+import sys
+from pathlib import Path
+from app.workers import pdf_docx_worker
+
+assert "pdf2docx" not in sys.modules, "pdf2docx imported at module load"
+
+res_layout = pdf_docx_worker._handler(
+    {{"action": "layout", "input_path": {str(pdf_path)!r}, "validate_images": True}},
+    Path({str(tmp_path)!r}),
+)
+assert res_layout == {{"layout": "digital", "images_validated": True}}
+assert "pdf2docx" not in sys.modules, "pdf2docx imported during layout action"
+
+res_validate = pdf_docx_worker._handler(
+    {{"action": "validate_images", "input_path": {str(pdf_path)!r}}},
+    Path({str(tmp_path)!r}),
+)
+assert res_validate == {{"validated": True}}
+assert "pdf2docx" not in sys.modules, "pdf2docx imported during validate_images action"
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+
+
+def test_digital_and_existing_ocr_pdfs_validate_images_once(tmp_path, monkeypatch):
+    """Unchanged digital and existing-OCR PDFs skip duplicate image validation in convert."""
+    import tempfile
+    from pathlib import Path
+
+    import pymupdf
+
+    from app.tasks.pdf import text as text_tasks
+    from app.workers import pdf_docx_worker
+    from app.workers.runner import WorkerRun
+
+    validate_calls: list[str] = []
+    convert_requests: list[dict] = []
+    real_validate = pdf_docx_worker.validate_pdf_embedded_images
+
+    def counting_validate(doc):
+        validate_calls.append(doc.name)
+        return real_validate(doc)
+
+    def in_process_worker(module, request, **kwargs):
+        assert module == "app.workers.pdf_docx_worker"
+        action = request.get("action")
+        if action == "layout":
+            payload = pdf_docx_worker._handler(request, tmp_path)
+            return WorkerRun(payload={"version": 1, "ok": True, **payload})
+        if action == "convert":
+            convert_requests.append(dict(request))
+            if bool(request.get("validate_images", True)):
+                pdf_docx_worker._open_and_validate_images(str(request["input_path"]))
+            work_dir = Path(tempfile.mkdtemp(prefix="test_docx_once_"))
+            out_path = work_dir / "output.docx"
+            out_path.write_bytes(_make_docx_bytes("Converted text"))
+            return WorkerRun(
+                payload={"version": 1, "ok": True, "artifacts": {"docx": "output.docx"}},
+                file_paths={"docx": out_path},
+                work_dir=work_dir,
+            )
+        raise AssertionError(f"Unexpected worker action: {action!r}")
+
+    monkeypatch.setattr(pdf_docx_worker, "validate_pdf_embedded_images", counting_validate)
+    monkeypatch.setattr(text_tasks, "run_json_worker", in_process_worker)
+
+    # 1. Digital PDF
+    digital_pdf = tmp_path / "digital.pdf"
+    digital_pdf.write_bytes(_make_digital_pdf())
+    res_digital = text_tasks.pdf_to_docx_task(str(digital_pdf), ocr_mode="auto")
+    try:
+        assert len(validate_calls) == 1
+        assert len(convert_requests) == 1
+        assert convert_requests[0]["validate_images"] is False
+    finally:
+        res_digital.cleanup()
+
+    # 2. Existing-OCR PDF (hidden text layer, render_mode=3)
+    validate_calls.clear()
+    convert_requests.clear()
+    ocr_pdf = tmp_path / "existing_ocr.pdf"
+    doc = pymupdf.open()
+    try:
+        page = doc.new_page(width=400, height=400)
+        page.insert_text((72, 72), "Hidden OCR text", fontsize=14, render_mode=3)
+        doc.save(ocr_pdf)
+    finally:
+        doc.close()
+
+    res_ocr = text_tasks.pdf_to_docx_task(str(ocr_pdf), ocr_mode="auto")
+    try:
+        assert len(validate_calls) == 1
+        assert len(convert_requests) == 1
+        assert convert_requests[0]["validate_images"] is False
+        assert convert_requests[0]["converter_ocr"] == 2
+    finally:
+        res_ocr.cleanup()
+
+
+def test_ocr_produced_pdf_validates_images_before_convert(tmp_path, monkeypatch):
+    """When OCR runs, convert must receive validate_images=True and validate the OCR output."""
+    import tempfile
+    from pathlib import Path
+
+    from app.tasks.pdf import ocr as ocr_tasks, text as text_tasks
+    from app.workers import pdf_docx_worker
+    from app.workers.runner import WorkerRun
+
+    validated_paths: list[str] = []
+    convert_requests: list[dict] = []
+    real_validate = pdf_docx_worker.validate_pdf_embedded_images
+
+    def counting_validate(doc):
+        validated_paths.append(str(doc.name))
+        return real_validate(doc)
+
+    def fake_ocr(input_path, output_path, language="eng", *, lossless=False, ocr_mode="skip"):
+        Path(output_path).write_bytes(_make_digital_pdf("OCR output"))
+
+    def in_process_worker(module, request, **kwargs):
+        action = request.get("action")
+        if action in ("layout", "validate_images"):
+            payload = pdf_docx_worker._handler(request, tmp_path)
+            return WorkerRun(payload={"version": 1, "ok": True, **payload})
+        if action == "convert":
+            convert_requests.append(dict(request))
+            if bool(request.get("validate_images", True)):
+                pdf_docx_worker._open_and_validate_images(str(request["input_path"]))
+            work_dir = Path(tempfile.mkdtemp(prefix="test_docx_ocr_val_"))
+            out_path = work_dir / "output.docx"
+            out_path.write_bytes(_make_docx_bytes("OCR output"))
+            return WorkerRun(
+                payload={"version": 1, "ok": True, "artifacts": {"docx": "output.docx"}},
+                file_paths={"docx": out_path},
+                work_dir=work_dir,
+            )
+        raise AssertionError(f"Unexpected worker action: {action!r}")
+
+    monkeypatch.setattr(pdf_docx_worker, "validate_pdf_embedded_images", counting_validate)
+    monkeypatch.setattr(ocr_tasks, "_run_ocrmypdf", fake_ocr)
+    monkeypatch.setattr(text_tasks, "run_json_worker", in_process_worker)
+
+    scan_pdf = tmp_path / "scan.pdf"
+    scan_pdf.write_bytes(_make_scan_pdf())
+    result = text_tasks.pdf_to_docx_task(str(scan_pdf), preprocess=False, ocr_mode="auto")
+    try:
+        assert result.ocr_applied is True
+        assert len(convert_requests) == 1
+        assert convert_requests[0]["validate_images"] is True
+        assert len(validated_paths) == 2
+        assert validated_paths[0] != validated_paths[1]
+    finally:
+        result.cleanup()
+
+
+def test_layout_fallback_reports_unvalidated_and_convert_defaults_fail_closed(tmp_path):
+    """Corrupt PDFs report images_validated=False and direct convert calls validate by default."""
+    from app.errors import InvalidRequest
+    from app.workers import pdf_docx_worker
+
+    corrupt_pdf = tmp_path / "corrupt.pdf"
+    corrupt_pdf.write_bytes(b"%PDF-1.4\ntruncated-garbage")
+
+    layout_res = pdf_docx_worker._handler(
+        {"action": "layout", "input_path": str(corrupt_pdf), "validate_images": True},
+        tmp_path,
+    )
+    assert layout_res == {"layout": "digital", "images_validated": False}
+
+    # Omitting validate_images in action="convert" must default to True (fail-closed)
+    # and reject both corrupt PDFs and oversized embedded images with InvalidRequest (400).
+    with pytest.raises(InvalidRequest) as corrupt_exc:
+        pdf_docx_worker._handler({"action": "convert", "input_path": str(corrupt_pdf)}, tmp_path)
+    assert corrupt_exc.value.http_status == 400
+
+    oversized_pdf = tmp_path / "oversized.pdf"
+    oversized_pdf.write_bytes(_make_pdf_with_embedded_image(8001, 10))
+    with pytest.raises(InvalidRequest) as oversized_exc:
+        pdf_docx_worker._handler({"action": "convert", "input_path": str(oversized_pdf)}, tmp_path)
+    assert oversized_exc.value.http_status == 400
+    assert "8000" in oversized_exc.value.detail

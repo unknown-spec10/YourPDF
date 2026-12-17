@@ -792,8 +792,3 @@ class SafeUrlFetcher:
                 if self._ssl_context is None:
                     self._ssl_context = ssl.create_default_context()
         return self._ssl_context
-
-
-def safe_url_fetcher(allow_remote_images: bool = False) -> SafeUrlFetcher:
-    """Return a per-document fetcher. A new instance resets the remote-asset counter."""
-    return SafeUrlFetcher(allow_remote=allow_remote_images)

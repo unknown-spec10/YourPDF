@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, Hash, ZoomIn } from 'lucide-react'
+import EncryptedPdfBanner from '@/components/pdf/EncryptedPdfBanner'
 import PdfFirstPage from '@/components/pdf/PdfFirstPage'
 import PdfPagePreview from '@/components/pdf/PdfPagePreview'
 import { usePdfPageCount } from '@/components/pdf/usePdfDocument'
@@ -191,7 +192,7 @@ export default function AddPageNumbersPage() {
   const [isZoomOpen, setIsZoomOpen] = useState(false)
   const fileUrl = useObjectUrl(file)
   // Page count is advisory: the server validates the real selection.
-  const { pageCount: numPages } = usePdfPageCount(fileUrl, file)
+  const { pageCount: numPages, isEncrypted } = usePdfPageCount(fileUrl, file)
 
   useEffect(() => {
     setViewedPage(1)
@@ -523,12 +524,21 @@ export default function AddPageNumbersPage() {
         onReset={handleReset}
         onRetry={job.reset}
         hasUnsavedChanges={hasUnsavedChanges}
-        fileMeta={fileMetaParts.join(' · ')}
+        fileMeta={isEncrypted ? 'Password-protected' : fileMetaParts.join(' · ')}
         job={job}
         validationError={formError}
         onSubmit={handleSubmit}
         submitLabel="Add Page Numbers"
-        submitDisabled={!pagesValid || allSkipped || Boolean(templateError) || Boolean(marginError)}
+        submitDisabled={
+          isEncrypted ||
+          !pagesValid ||
+          allSkipped ||
+          Boolean(templateError) ||
+          Boolean(marginError)
+        }
+        submitHint={
+          isEncrypted ? 'Unlock this PDF first before adding page numbers.' : undefined
+        }
         dropzoneHint="Mirror facing pages, pick a position on the visual grid, and customize format, margins, and typography with a live page-by-page preview."
         busyMessage="Numbering PDF pages..."
         doneTitle="Page Numbers Added!"
@@ -947,53 +957,64 @@ export default function AddPageNumbersPage() {
               aria-label="Page number placement preview"
               className="flex flex-col items-center"
             >
-              <div
-                className="relative mx-auto w-full max-w-[560px]"
-                style={{ containerType: 'inline-size' }}
-              >
-                <PdfFirstPage
-                  url={fileUrl}
-                  page={currentPreviewPage}
-                  title="Page Numbering Preview Viewport"
-                  buttonAriaLabel="Zoom page number placement preview"
-                  onClick={fileUrl ? () => setIsZoomOpen(true) : undefined}
-                  className={`transition-colors ${fileUrl ? 'hover:border-accent' : ''}`}
-                >
-                  {fileUrl && (
-                    <div aria-hidden="true" className={PREVIEW_ZOOM_OVERLAY_CLASS}>
-                      <div className="p-2 rounded-full bg-accent text-accent-foreground">
-                        <ZoomIn className="h-4 w-4" />
-                      </div>
-                    </div>
-                  )}
-                </PdfFirstPage>
-                {fileUrl && !allSkipped && isCurrentPageNumbered && (
+              {isEncrypted && file ? (
+                <EncryptedPdfBanner
+                  file={file}
+                  returnRoute="/add-page-numbers"
+                  onReset={handleReset}
+                  message="This PDF is password-protected. Unlock it first before adding page numbers."
+                />
+              ) : (
+                <>
                   <div
-                    aria-hidden="true"
-                    data-testid="page-number-preview-overlay"
-                    data-position={effectivePreviewPosition}
-                    className="absolute inset-0 pointer-events-none overflow-hidden rounded-lg"
+                    className="relative mx-auto w-full max-w-[560px]"
+                    style={{ containerType: 'inline-size' }}
                   >
-                    <span
-                      className="absolute whitespace-nowrap select-none transition-all duration-200"
-                      style={overlayStyle}
+                    <PdfFirstPage
+                      url={fileUrl}
+                      page={currentPreviewPage}
+                      title="Page Numbering Preview Viewport"
+                      buttonAriaLabel="Zoom page number placement preview"
+                      onClick={fileUrl ? () => setIsZoomOpen(true) : undefined}
+                      className={`transition-colors ${fileUrl ? 'hover:border-accent' : ''}`}
                     >
-                      {currentOverlayText}
-                    </span>
+                      {fileUrl && (
+                        <div aria-hidden="true" className={PREVIEW_ZOOM_OVERLAY_CLASS}>
+                          <div className="p-2 rounded-full bg-accent text-accent-foreground">
+                            <ZoomIn className="h-4 w-4" />
+                          </div>
+                        </div>
+                      )}
+                    </PdfFirstPage>
+                    {fileUrl && !allSkipped && isCurrentPageNumbered && (
+                      <div
+                        aria-hidden="true"
+                        data-testid="page-number-preview-overlay"
+                        data-position={effectivePreviewPosition}
+                        className="absolute inset-0 pointer-events-none overflow-hidden rounded-lg"
+                      >
+                        <span
+                          className="absolute whitespace-nowrap select-none transition-all duration-200"
+                          style={overlayStyle}
+                        >
+                          {currentOverlayText}
+                        </span>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
 
-              <div className="mt-4 flex flex-col items-center gap-2">
-                {renderPageStepper()}
-                <p
-                  className={`text-center text-xs max-w-[48ch] ${
-                    allSkipped ? 'text-danger' : 'text-muted'
-                  }`}
-                >
-                  {previewCaption}
-                </p>
-              </div>
+                  <div className="mt-4 flex flex-col items-center gap-2">
+                    {renderPageStepper()}
+                    <p
+                      className={`text-center text-xs max-w-[48ch] ${
+                        allSkipped ? 'text-danger' : 'text-muted'
+                      }`}
+                    >
+                      {previewCaption}
+                    </p>
+                  </div>
+                </>
+              )}
             </ScrollableRegion>
           ),
         }}

@@ -18,6 +18,7 @@ from app.limits import (
     validate_total_size,
 )
 from app.pdf_security import (
+    PdfAlreadyEncryptedError,
     permissions_flag_restricts,
     protect_pdf_bytes,
     unlock_pdf_bytes,
@@ -28,6 +29,7 @@ from app.tasks import (
     MAX_SIGN_ASSETS,
     add_page_numbers_task,
     apply_metadata_task,
+    apply_pdf_edits_task,
     apply_redaction_task,
     compare_text_task,
     compare_visual_task,
@@ -40,6 +42,7 @@ from app.tasks import (
     flatten_pdf_task,
     html_to_pdf_task,
     images_to_pdf_task,
+    inspect_forms_task,
     inspect_metadata_task,
     markdown_to_pdf_task,
     merge_pdfs_task,
@@ -64,6 +67,7 @@ from app.tasks import (
     workflow_task,
 )
 from app.tasks.common import FileArtifact, cleanup_paths, output_filename, resolve_path
+from app.tasks.pdf.edit.spec import parse_annotations, parse_form_updates
 from app.tasks.pdf.enhance_scan.spec import parse_bool, parse_options
 from app.tasks.pdf.markdown.warnings import details_for, notice_for
 from app.tasks.pdf.metadata.spec import parse_metadata_request
@@ -125,6 +129,45 @@ def flatten_pdf(
         relative_path,
         flatten_forms=flatten_forms,
         flatten_annotations=flatten_annotations,
+        original_filename=file.filename,
+    )
+    headers = signature_headers_for(result.signatures_invalidated)
+    return file_response(result.output, result.download_name, headers=headers)
+
+
+@router.post("/edit/inspect-forms")
+def edit_inspect_forms(file: UploadFile = File(...)):
+    validate_pdf_upload(file)
+    relative_path = save_upload_file(file, ".pdf")
+    result = inspect_forms_task(relative_path)
+    return JSONResponse(
+        content={
+            "page_count": result.page_count,
+            "fields": result.fields,
+            "has_signatures": result.has_signatures,
+        }
+    )
+
+
+@router.post("/edit/apply")
+def edit_apply(
+    file: UploadFile = File(...),
+    annotations: str = Form("[]"),
+    form_updates: str = Form("[]"),
+    flatten_output: bool = Form(False),
+):
+    validate_pdf_upload(file)
+    parsed_annotations = parse_annotations(annotations)
+    parsed_form_updates = parse_form_updates(form_updates)
+    if not parsed_annotations and not parsed_form_updates and not flatten_output:
+        raise InvalidRequest("Add at least one annotation or form field update before applying.")
+
+    relative_path = save_upload_file(file, ".pdf")
+    result = apply_pdf_edits_task(
+        relative_path,
+        annotations=parsed_annotations,
+        form_updates=parsed_form_updates,
+        flatten_output=flatten_output,
         original_filename=file.filename,
     )
     headers = signature_headers_for(result.signatures_invalidated)
@@ -1038,6 +1081,8 @@ def protect_pdf(
             )
         else:
             result = protect_pdf_bytes(data, user_pw)
+    except PdfAlreadyEncryptedError as e:
+        raise InvalidRequest(str(e), status_code=422, code="ENCRYPTED_PDF") from e
     except ValueError as e:
         raise InvalidRequest(str(e)) from e
     except Exception:

@@ -26,6 +26,7 @@ import DropZone from '@/components/DropZone'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
 import ProgressBar from '@/components/ProgressBar'
+import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import AlertBanner from '@/components/tool/AlertBanner'
@@ -593,7 +594,9 @@ export default function ComparePage() {
   const activePageB = active?.page_b ?? null
   const totalSize = (fileA?.size ?? 0) + (fileB?.size ?? 0)
   const overBudget = totalSize > MAX_TOTAL_UPLOAD_BYTES
-  const canCompare = Boolean(fileA && fileB && !overBudget && !loading)
+  const canCompare = Boolean(
+    fileA && fileB && !overBudget && !loading && !documentA.isEncrypted && !documentB.isEncrypted,
+  )
 
   const allChanges = useMemo<IndexedChange[]>(() => {
     const items: IndexedChange[] = []
@@ -1199,6 +1202,43 @@ export default function ComparePage() {
 
           {error && <AlertBanner tone="danger">{error}</AlertBanner>}
 
+          {((fileA && documentA.isEncrypted) || (fileB && documentB.isEncrypted)) && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {fileA && documentA.isEncrypted && (
+                <InlinePdfUnlockCard
+                  file={fileA}
+                  route="/compare"
+                  actionVerb="comparing"
+                  fileLabel={`Original PDF · ${fileA.name}`}
+                  chooseAnotherLabel="Remove file"
+                  compact
+                  onUnlocked={chooseFileA}
+                  onChooseAnotherFile={() => {
+                    setFileA(null)
+                    resetComparison()
+                  }}
+                  className={fileB && documentB.isEncrypted ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'}
+                />
+              )}
+              {fileB && documentB.isEncrypted && (
+                <InlinePdfUnlockCard
+                  file={fileB}
+                  route="/compare"
+                  actionVerb="comparing"
+                  fileLabel={`Modified PDF · ${fileB.name}`}
+                  chooseAnotherLabel="Remove file"
+                  compact
+                  onUnlocked={chooseFileB}
+                  onChooseAnotherFile={() => {
+                    setFileB(null)
+                    resetComparison()
+                  }}
+                  className={fileA && documentA.isEncrypted ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'}
+                />
+              )}
+            </div>
+          )}
+
           {loading ? (
             <div className="rounded-xl border border-card-border bg-surface px-4 shadow-sm">
               <ProgressBar message="Comparing PDFs…" onCancel={handleCancelCompare} />
@@ -1636,10 +1676,14 @@ export default function ComparePage() {
                 </div>
               </ScrollableRegion>
               {documentA.error && (
-                <p className="mt-2 shrink-0 text-xs text-danger">Original PDF: {documentA.error}</p>
+                <p className="mt-2 shrink-0 text-xs text-danger">
+                  Original PDF: {documentA.error}
+                </p>
               )}
               {documentB.error && (
-                <p className="mt-2 shrink-0 text-xs text-danger">Modified PDF: {documentB.error}</p>
+                <p className="mt-2 shrink-0 text-xs text-danger">
+                  Modified PDF: {documentB.error}
+                </p>
               )}
             </div>
           ) : mode === 'visual' ? (

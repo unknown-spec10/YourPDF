@@ -37,6 +37,9 @@ from app.tasks.pdf.text import _pdf_text_layout, validate_pdf_embedded_images
 logger = logging.getLogger(__name__)
 
 _XML_ILLEGAL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_NEGATIVE_NUMBER_RE = re.compile(
+    r"^-(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?%?$"
+)
 _VALID_SHEET_MODES = frozenset({"per_page", "single_sheet"})
 _VALID_OCR_MODES = frozenset({"auto", "always", "off"})
 _TEXT_TABLE_SETTINGS = {
@@ -87,8 +90,10 @@ def _clean_cell(value: object) -> str:
         return ""
     text = _XML_ILLEGAL_CHARS_RE.sub("", str(value)).strip()
     # Prevent unintended formula evaluation for extracted cells that look like
-    # formulas (=, +, @ prefixes; a leading '-' is left alone so negative numbers survive).
-    if text[:1] in ("=", "+", "@"):
+    # formulas (=, +, @ prefixes, and any leading '-' that is not a plain negative number).
+    if text[:1] in ("=", "+", "@") or (
+        text.startswith("-") and _NEGATIVE_NUMBER_RE.fullmatch(text) is None
+    ):
         text = f"'{text}"
     return text[:MAX_EXCEL_CELL_CHARS]
 

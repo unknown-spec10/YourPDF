@@ -1,6 +1,9 @@
 'use client'
 
 import { useRef } from 'react'
+import { Lock } from 'lucide-react'
+import AppLink from '@/components/AppLink'
+import { buildUnlockHandoffHref } from '@/lib/tools'
 import { usePdfDocument, type PdfSource } from './usePdfDocument'
 import { usePdfPageCanvas, useViewportVisibility } from './usePdfPageCanvas'
 
@@ -13,6 +16,12 @@ interface PdfPagePreviewProps {
   className?: string
   /** Shown when the file opens but this page cannot be drawn. */
   placeholder?: string
+  /** Shown when the PDF requires an open password. */
+  encryptedPlaceholder?: string
+  /** Optional click handler to hand off an encrypted PDF to `/unlock`. */
+  onUnlockHandoff?: () => void
+  /** Optional return route used to render a direct link to `/unlock?returnTo=<route>`. */
+  returnRoute?: string
 }
 
 /**
@@ -35,12 +44,15 @@ export default function PdfPagePreview({
   title = 'Page preview',
   className = '',
   placeholder = 'Preview unavailable.',
+  encryptedPlaceholder = 'Password-protected PDF',
+  onUnlockHandoff,
+  returnRoute,
 }: PdfPagePreviewProps) {
   const frameRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const visible = useViewportVisibility(frameRef, { rootMargin: '600px 0px 600px 0px' })
 
-  const { doc, pageCount, error, loading } = usePdfDocument(visible ? source : null)
+  const { doc, pageCount, error, isEncrypted, loading } = usePdfDocument(visible ? source : null)
   const { renderError } = usePdfPageCanvas({ frameRef, canvasRef, doc, page, pageCount })
 
   const failed = Boolean(error) || renderError
@@ -53,7 +65,28 @@ export default function PdfPagePreview({
       ref={frameRef}
       className={`absolute inset-0 flex items-center justify-center overflow-hidden ${className}`}
     >
-      {failed ? (
+      {isEncrypted ? (
+        <div className="flex flex-col items-center gap-1.5 px-3 text-center">
+          <Lock className="h-4 w-4 text-danger" aria-hidden="true" />
+          <p className="text-[11px] font-medium leading-snug text-muted">{encryptedPlaceholder}</p>
+          {onUnlockHandoff ? (
+            <button
+              type="button"
+              onClick={onUnlockHandoff}
+              className="mt-0.5 text-[11px] font-semibold text-accent-text underline underline-offset-2 hover:text-accent cursor-pointer"
+            >
+              Unlock this PDF
+            </button>
+          ) : returnRoute ? (
+            <AppLink
+              href={buildUnlockHandoffHref(returnRoute)}
+              className="mt-0.5 text-[11px] font-semibold text-accent-text underline underline-offset-2 hover:text-accent"
+            >
+              Unlock this PDF
+            </AppLink>
+          ) : null}
+        </div>
+      ) : failed ? (
         <p className="px-3 text-center text-[11px] leading-snug text-muted">{placeholder}</p>
       ) : parsing ? (
         <p className="px-3 text-center text-[11px] leading-snug text-muted">Rendering preview.</p>

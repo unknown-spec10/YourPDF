@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { ArrowRight, Eye, EyeOff, Key, Unlock } from 'lucide-react'
+import { ArrowRight, Key, Unlock } from 'lucide-react'
 import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
+import PasswordInput from '@/components/tool/PasswordInput'
 import { useFileJob } from '@/hooks/useFileJob'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
 import { handoffResultFile } from '@/lib/chainHandoff'
@@ -21,7 +22,7 @@ export default function UnlockPage() {
   const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
   const [password, setPassword] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
+  const [visibilityResetKey, setVisibilityResetKey] = useState(0)
   const [returnTool, setReturnTool] = useState<Tool | null>(null)
   const [isReturning, setIsReturning] = useState(false)
   const [returnError, setReturnError] = useState<string | null>(null)
@@ -74,10 +75,15 @@ export default function UnlockPage() {
     }
   }
 
+  const handleFileAccepted = (nextFile: File) => {
+    setFile(nextFile)
+    setVisibilityResetKey((k) => k + 1)
+  }
+
   const handleReset = () => {
     setFile(null)
     setPassword('')
-    setShowPassword(false)
+    setVisibilityResetKey((k) => k + 1)
     setReturnError(null)
     job.reset()
   }
@@ -88,7 +94,7 @@ export default function UnlockPage() {
         title="Unlock PDF"
         subtitle="Remove passwords, encryption, and security locks from your PDF document."
         file={file}
-        onFileAccepted={setFile}
+        onFileAccepted={handleFileAccepted}
         supportsBatch
         batch={{
           endpoint: '/api/v1/unlock',
@@ -151,29 +157,16 @@ export default function UnlockPage() {
               labelClassName="flex items-center gap-2 text-[13px] font-semibold"
             >
               {(fieldProps) => (
-                <div className="relative">
-                  <input
-                    {...fieldProps}
-                    type={showPassword ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter the password to decrypt this PDF"
-                    className="w-full h-11 pl-3.5 pr-11 rounded-lg border border-input-border bg-surface text-foreground placeholder:text-muted focus:outline-none focus:border-accent transition-colors text-sm"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    title={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted hover:text-foreground transition-colors cursor-pointer p-1"
-                  >
-                    {showPassword ? (
-                      <EyeOff className="h-4 w-4" aria-hidden="true" />
-                    ) : (
-                      <Eye className="h-4 w-4" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
+                <PasswordInput
+                  key={`unlock-${visibilityResetKey}`}
+                  {...fieldProps}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter the password to decrypt this PDF"
+                  size="md"
+                  showLabel="Show password"
+                  hideLabel="Hide password"
+                />
               )}
             </FormField>
           </>

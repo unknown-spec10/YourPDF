@@ -133,7 +133,7 @@ export default function ConvertImagePage() {
       subtitle="Convert HEIC, HEIF, AVIF, JPG, PNG, WEBP, BMP, TIFF, GIF, or SVG to PNG, JPG, WEBP, AVIF, BMP, TIFF, GIF, ICO, or SVG in one click."
       accept={CONVERT_IMAGE_ACCEPT}
       dropzoneText="Drop your image file here to convert"
-      dropzoneHint="Pick the output format on the next step. Transparency is preserved for PNG, WEBP, AVIF, GIF, and ICO, or composited onto a background color for JPG and BMP."
+      dropzoneHint="Pick the output format on the next step. Transparency is preserved for PNG, WEBP, AVIF, GIF, and ICO, or filled with a background color for JPG and BMP."
       replaceAccept=".jpg,.jpeg,.png,.webp,.heic,.heif,.avif,.bmp,.tif,.tiff,.gif,.svg"
       file={file}
       onFileAccepted={setFile}
@@ -171,9 +171,9 @@ export default function ConvertImagePage() {
           {[
             `Your image is ready in ${targetFormat.toUpperCase()}.`,
             file && job.resultBlob && job.resultBlob.size > file.size
-              ? targetFormat === 'png'
-                ? `This file is larger than the original (${formatBytes(file.size)} → ${formatBytes(job.resultBlob.size)}). Try Compress Image if you need a smaller file.`
-                : `This file is larger than the original (${formatBytes(file.size)} → ${formatBytes(job.resultBlob.size)}). Try PNG or Compress Image if you need a smaller file.`
+              ? targetFormat === 'jpg' || targetFormat === 'webp' || targetFormat === 'avif'
+                ? `This file is larger than the original (${formatBytes(file.size)} → ${formatBytes(job.resultBlob.size)}). Lower the quality or try Compress Image if you need a smaller file.`
+                : `This file is larger than the original (${formatBytes(file.size)} → ${formatBytes(job.resultBlob.size)}). Try JPG, WEBP, or AVIF — or try Compress Image if you need a smaller file.`
               : null,
             targetFormat === 'tiff'
               ? 'Browsers cannot preview TIFF; download it to inspect the result.'

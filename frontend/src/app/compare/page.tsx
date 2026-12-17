@@ -26,6 +26,7 @@ import DropZone from '@/components/DropZone'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import FilePickerButton from '@/components/FilePickerButton'
 import ProgressBar from '@/components/ProgressBar'
+import InlinePdfUnlockCard from '@/components/pdf/InlinePdfUnlockCard'
 import { usePdfDocument } from '@/components/pdf/usePdfDocument'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import AlertBanner from '@/components/tool/AlertBanner'
@@ -133,6 +134,40 @@ function rectStyle(rect: number[]) {
     width: `${(rect[2] - rect[0]) * 100}%`,
     height: `${(rect[3] - rect[1]) * 100}%`,
   }
+}
+
+interface ComparePageOverlayData {
+  kind: ChangeKind
+  rects: number[][]
+  activeRectIndex: number | null
+}
+
+function renderComparePageOverlay(
+  _pageIndex: number,
+  _width: number,
+  _height: number,
+  data: unknown,
+) {
+  const overlay = data as ComparePageOverlayData | undefined
+  if (!overlay || overlay.rects.length === 0) return null
+  const baseClass =
+    overlay.kind === 'removed' ? 'diff-overlay-removed' : 'diff-overlay-added'
+  return (
+    <>
+      {overlay.rects.map((rect, index) => {
+        const isActive = overlay.activeRectIndex === index
+        return (
+          <div
+            key={index}
+            aria-hidden="true"
+            data-active-diff={isActive ? 'true' : undefined}
+            className={`${baseClass} absolute ${isActive ? 'diff-overlay-active' : ''}`}
+            style={rectStyle(rect)}
+          />
+        )
+      })}
+    </>
+  )
 }
 
 function pairStatusLabel(status: PairStatus): string {
@@ -559,7 +594,9 @@ export default function ComparePage() {
   const activePageB = active?.page_b ?? null
   const totalSize = (fileA?.size ?? 0) + (fileB?.size ?? 0)
   const overBudget = totalSize > MAX_TOTAL_UPLOAD_BYTES
-  const canCompare = Boolean(fileA && fileB && !overBudget && !loading)
+  const canCompare = Boolean(
+    fileA && fileB && !overBudget && !loading && !documentA.isEncrypted && !documentB.isEncrypted,
+  )
 
   const allChanges = useMemo<IndexedChange[]>(() => {
     const items: IndexedChange[] = []
@@ -579,67 +616,53 @@ export default function ComparePage() {
     return items
   }, [pairs])
 
-  const diffsA = useMemo(() => {
-    const map = new Map<number, number[][]>()
+  const baseOverlaysA = useMemo(() => {
+    const map = new Map<number, ComparePageOverlayData>()
     for (const pair of pairs) {
-      if (pair.page_a != null) map.set(pair.page_a, pair.diffs_a)
+      if (pair.page_a != null && pair.diffs_a.length > 0) {
+        map.set(pair.page_a, {
+          kind: 'removed',
+          rects: pair.diffs_a,
+          activeRectIndex: null,
+        })
+      }
     }
     return map
   }, [pairs])
 
-  const diffsB = useMemo(() => {
-    const map = new Map<number, number[][]>()
+  const baseOverlaysB = useMemo(() => {
+    const map = new Map<number, ComparePageOverlayData>()
     for (const pair of pairs) {
-      if (pair.page_b != null) map.set(pair.page_b, pair.diffs_b)
+      if (pair.page_b != null && pair.diffs_b.length > 0) {
+        map.set(pair.page_b, {
+          kind: 'added',
+          rects: pair.diffs_b,
+          activeRectIndex: null,
+        })
+      }
     }
     return map
   }, [pairs])
 
-  const renderOverlayA = useCallback(
-    (pageIndex: number) => (
-      <>
-        {(diffsA.get(pageIndex) ?? []).map((rect, index) => {
-          const isActive =
-            activeChange?.kind === 'removed' &&
-            activeChange.page_a === pageIndex &&
-            activeChange.rect_index === index
-          return (
-            <div
-              key={index}
-              aria-hidden="true"
-              data-active-diff={isActive ? 'true' : undefined}
-              className={`diff-overlay-removed absolute ${isActive ? 'diff-overlay-active' : ''}`}
-              style={rectStyle(rect)}
-            />
-          )
-        })}
-      </>
-    ),
-    [diffsA, activeChange],
-  )
+  const activeOverlayA = useMemo(() => {
+    if (activeChange?.kind !== 'removed' || activeChange.page_a == null) return null
+    const base = baseOverlaysA.get(activeChange.page_a)
+    if (!base) return null
+    return {
+      pageIndex: activeChange.page_a,
+      data: { ...base, activeRectIndex: activeChange.rect_index },
+    }
+  }, [activeChange, baseOverlaysA])
 
-  const renderOverlayB = useCallback(
-    (pageIndex: number) => (
-      <>
-        {(diffsB.get(pageIndex) ?? []).map((rect, index) => {
-          const isActive =
-            activeChange?.kind === 'added' &&
-            activeChange.page_b === pageIndex &&
-            activeChange.rect_index === index
-          return (
-            <div
-              key={index}
-              aria-hidden="true"
-              data-active-diff={isActive ? 'true' : undefined}
-              className={`diff-overlay-added absolute ${isActive ? 'diff-overlay-active' : ''}`}
-              style={rectStyle(rect)}
-            />
-          )
-        })}
-      </>
-    ),
-    [diffsB, activeChange],
-  )
+  const activeOverlayB = useMemo(() => {
+    if (activeChange?.kind !== 'added' || activeChange.page_b == null) return null
+    const base = baseOverlaysB.get(activeChange.page_b)
+    if (!base) return null
+    return {
+      pageIndex: activeChange.page_b,
+      data: { ...base, activeRectIndex: activeChange.rect_index },
+    }
+  }, [activeChange, baseOverlaysB])
 
   const resetComparison = useCallback(() => {
     sessionIdRef.current += 1
@@ -1179,6 +1202,43 @@ export default function ComparePage() {
 
           {error && <AlertBanner tone="danger">{error}</AlertBanner>}
 
+          {((fileA && documentA.isEncrypted) || (fileB && documentB.isEncrypted)) && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {fileA && documentA.isEncrypted && (
+                <InlinePdfUnlockCard
+                  file={fileA}
+                  route="/compare"
+                  actionVerb="comparing"
+                  fileLabel={`Original PDF · ${fileA.name}`}
+                  chooseAnotherLabel="Remove file"
+                  compact
+                  onUnlocked={chooseFileA}
+                  onChooseAnotherFile={() => {
+                    setFileA(null)
+                    resetComparison()
+                  }}
+                  className={fileB && documentB.isEncrypted ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'}
+                />
+              )}
+              {fileB && documentB.isEncrypted && (
+                <InlinePdfUnlockCard
+                  file={fileB}
+                  route="/compare"
+                  actionVerb="comparing"
+                  fileLabel={`Modified PDF · ${fileB.name}`}
+                  chooseAnotherLabel="Remove file"
+                  compact
+                  onUnlocked={chooseFileB}
+                  onChooseAnotherFile={() => {
+                    setFileB(null)
+                    resetComparison()
+                  }}
+                  className={fileA && documentA.isEncrypted ? '' : 'sm:col-span-2 sm:mx-auto sm:max-w-[440px]'}
+                />
+              )}
+            </div>
+          )}
+
           {loading ? (
             <div className="rounded-xl border border-card-border bg-surface px-4 shadow-sm">
               <ProgressBar message="Comparing PDFs…" onCancel={handleCancelCompare} />
@@ -1558,7 +1618,12 @@ export default function ComparePage() {
                                       pageIndex={pair.page_a}
                                       scale={zoom}
                                       mode="idle"
-                                      renderOverlay={renderOverlayA}
+                                      overlayData={
+                                        activeOverlayA?.pageIndex === pair.page_a
+                                          ? activeOverlayA.data
+                                          : baseOverlaysA.get(pair.page_a)
+                                      }
+                                      renderPageOverlay={renderComparePageOverlay}
                                     />
                                   ) : (
                                     <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
@@ -1584,7 +1649,12 @@ export default function ComparePage() {
                                       pageIndex={pair.page_b}
                                       scale={zoom}
                                       mode="idle"
-                                      renderOverlay={renderOverlayB}
+                                      overlayData={
+                                        activeOverlayB?.pageIndex === pair.page_b
+                                          ? activeOverlayB.data
+                                          : baseOverlaysB.get(pair.page_b)
+                                      }
+                                      renderPageOverlay={renderComparePageOverlay}
                                     />
                                   ) : (
                                     <div className="mb-4 flex min-h-[220px] items-center justify-center rounded-md border border-dashed border-border bg-surface px-4 py-8 text-center text-xs text-muted">
@@ -1606,10 +1676,14 @@ export default function ComparePage() {
                 </div>
               </ScrollableRegion>
               {documentA.error && (
-                <p className="mt-2 shrink-0 text-xs text-danger">Original PDF: {documentA.error}</p>
+                <p className="mt-2 shrink-0 text-xs text-danger">
+                  Original PDF: {documentA.error}
+                </p>
               )}
               {documentB.error && (
-                <p className="mt-2 shrink-0 text-xs text-danger">Modified PDF: {documentB.error}</p>
+                <p className="mt-2 shrink-0 text-xs text-danger">
+                  Modified PDF: {documentB.error}
+                </p>
               )}
             </div>
           ) : mode === 'visual' ? (

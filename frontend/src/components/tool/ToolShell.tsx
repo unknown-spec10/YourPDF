@@ -6,16 +6,12 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Accept } from 'react-dropzone'
 import {
   AlertTriangle,
-  Check,
-  Download,
   Eye,
   FileText,
   Lock,
-  Pencil,
   Plus,
   RefreshCw,
   Repeat,
-  Share2,
   SlidersHorizontal,
   Unlock,
   Wrench,
@@ -30,10 +26,11 @@ import ProgressBar from '@/components/ProgressBar'
 import ResultCompare from '@/components/compare/ResultCompare'
 import AlertBanner from '@/components/tool/AlertBanner'
 import BatchWorkspace from '@/components/tool/BatchWorkspace'
-import ChainBar, { type ZipChainState } from '@/components/tool/ChainBar'
+import { type ZipChainState } from '@/components/tool/ChainBar'
 import ConfirmDialog from '@/components/tool/ConfirmDialog'
 import LiveStatusRegion from '@/components/tool/LiveStatusRegion'
 import MobileSettingsSheet from '@/components/tool/MobileSettingsSheet'
+import ResultCompletionCard, { useEditableFileName } from '@/components/tool/ResultCompletionCard'
 import ToolPageLayout from '@/components/tool/ToolPageLayout'
 import { dedupeFilename, useBatchJob, type BatchConfig, type BatchItem } from '@/hooks/useBatchJob'
 import { useDirtyGuard, type DirtyGuardPrompt, type UseDirtyGuardResult } from '@/hooks/useDirtyGuard'
@@ -41,8 +38,8 @@ import { useJobFocus } from '@/hooks/useJobFocus'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useToolHandoffs } from '@/hooks/useToolHandoffs'
 import { formatBytes } from '@/lib/format'
-import { buildEditedFileName, outputFileName, splitFileName } from '@/lib/filenames'
-import { blobToFile, handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
+import { outputFileName } from '@/lib/filenames'
+import { handoffResultFile, handoffResultFiles } from '@/lib/chainHandoff'
 import { clearHandoff, stashFile, takeFiles } from '@/lib/handoff'
 import {
   detectInputFile,
@@ -241,26 +238,6 @@ const NO_BATCH: BatchConfig = {
 
 const DEFAULT_PDF_ACCEPT: Accept = { 'application/pdf': ['.pdf'] }
 
-const BLOB_MIME_EXTENSIONS: Record<string, string> = {
-  'application/pdf': '.pdf',
-  'application/zip': '.zip',
-  'image/png': '.png',
-  'image/jpeg': '.jpg',
-  'image/webp': '.webp',
-  'image/bmp': '.bmp',
-  'image/tiff': '.tiff',
-  'image/gif': '.gif',
-  'image/svg+xml': '.svg',
-  'text/plain': '.txt',
-  'text/markdown': '.md',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
-}
-
-function inferExtensionFromMime(mime?: string | null): string {
-  const normalized = (mime ?? '').split(';')[0].trim().toLowerCase()
-  return BLOB_MIME_EXTENSIONS[normalized] ?? ''
-}
 
 const INTERACTIVE_SELECTOR = [
   'a[href]',
@@ -369,7 +346,6 @@ export default function ToolShell({
   const [shareStatus, setShareStatus] = useState<string | null>(null)
   const [fileNotice, setFileNotice] = useState<string | null>(null)
   const [batchChainError, setBatchChainError] = useState<string | null>(null)
-  const [customStem, setCustomStem] = useState<{ key: string; value: string } | null>(null)
   const [isPreviewOpen, setIsPreviewOpen] = useState(false)
   const [uncontrolledMobileSettingsOpen, setUncontrolledMobileSettingsOpen] = useState(false)
   const isMobileSettingsControlled = controlledMobileSettingsOpen !== undefined
@@ -490,8 +466,9 @@ export default function ToolShell({
     : ''
   const route = pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '')
   const {
+    recovery,
+    clearRecoveryErrors,
     unlockBusy,
-    busyUnlockItemId,
     unlockError,
     clearUnlockError,
     handoffToUnlock,
@@ -499,10 +476,19 @@ export default function ToolShell({
     repairError,
     clearRepairError,
     handoffToRepair,
+    chainBusy: handoffChainBusy,
+    chainError: handoffChainError,
+    clearChainError,
+    chainResultFiles,
+    ocrError,
+    clearOcrError,
+    busyOcrItemId,
+    handoffToOcr,
   } = useToolHandoffs(route)
   const normalizedRoute = normalizeToolRoute(route)
   const isUnlockRoute = normalizedRoute === '/unlock'
   const isRepairRoute = normalizedRoute === '/repair'
+  const isOcrRoute = normalizedRoute === '/ocr'
   const unlockCandidateFile = selected.length === 1 ? selected[0] : null
   const canUnlockHandoff =
     showError &&
@@ -517,21 +503,17 @@ export default function ToolShell({
   const hasErrorHandoff = canUnlockHandoff || canRepairHandoff
   const unlockReturnTool = useMemo(() => resolveReturnTool(route), [route])
   const repairReturnTool = useMemo(() => resolveReturnTool(route, '/repair'), [route])
-  const fileKey = `${downloadUrl ?? ''}|${fileName ?? ''}`
-  const { stem: defaultStem, extension } = useMemo(
-    () =>
-      splitFileName(
-        fileName,
-        'yourpdf-result',
-        inferExtensionFromMime(resultBlob?.type) || '.pdf',
-      ),
-    [fileName, resultBlob?.type],
-  )
-  const currentStem = customStem && customStem.key === fileKey ? customStem.value : defaultStem
-  const resolvedFileName = useMemo(
-    () => buildEditedFileName(currentStem, extension, defaultStem),
-    [currentStem, extension, defaultStem],
-  )
+  const {
+    currentStem,
+    extension,
+    resolvedFileName,
+    setStem: setCurrentStem,
+    resetStem,
+  } = useEditableFileName({
+    downloadUrl,
+    fileName,
+    mimeType: resultBlob?.type,
+  })
 
   const fileResetKey = useMemo(
     () => selected.map((item) => `${item.name}:${item.size}:${item.lastModified}`).join('|'),
@@ -552,14 +534,22 @@ export default function ToolShell({
     batchJob.reset()
     setShareStatus(null)
     setFileNotice(null)
-    clearUnlockError()
-    clearRepairError()
+    clearRecoveryErrors()
+    clearChainError()
     setBatchChainError(null)
-    setCustomStem(null)
+    resetStem()
     setIsPreviewOpen(false)
     void clearHandoff(route)
     onReset()
-  }, [dismissDirtyGuard, batchJob, clearUnlockError, clearRepairError, route, onReset])
+  }, [
+    dismissDirtyGuard,
+    batchJob,
+    clearRecoveryErrors,
+    clearChainError,
+    resetStem,
+    route,
+    onReset,
+  ])
   const requestReset = useCallback(() => {
     if (batchJob.isRunning) {
       guardAction(
@@ -620,10 +610,10 @@ export default function ToolShell({
     [requestReset, guardAction],
   )
   const retry = useCallback(() => {
-    clearUnlockError()
+    clearRecoveryErrors()
     if (onRetry) onRetry()
     else reset()
-  }, [clearUnlockError, onRetry, reset])
+  }, [clearRecoveryErrors, onRetry, reset])
   // Adjust settings must keep file+settings: default to the job's own reset,
   // never onRetry (several pages wire onRetry to file-clearing resets).
   const handleAdjustSettings = useCallback(() => {
@@ -824,19 +814,10 @@ export default function ToolShell({
     onEscapeOverlayRef.current = onEscapeOverlay
   }, [onEscapeOverlay])
 
-  // Web Share is a mobile-first affordance: the file is already in memory, so sharing it to
-  // Mail/Drive/WhatsApp skips the download-then-find-it-again dance. Feature-detected, because
-  // desktop Firefox and most desktop browsers cannot share files.
-  const [canShare, setCanShare] = useState(false)
   const [chainBusy, setChainBusy] = useState<string | null>(null)
   const [zipChainState, setZipChainState] = useState<ZipChainState | null>(null)
-  useEffect(() => {
-    setCanShare(
-      typeof navigator !== 'undefined' &&
-        typeof navigator.canShare === 'function' &&
-        typeof navigator.share === 'function',
-    )
-  }, [])
+  const effectiveChainBusy = chainBusy ?? handoffChainBusy
+  const effectiveBatchChainError = batchChainError ?? handoffChainError
 
   const isZipResult = Boolean(resultBlob && isZipBlob(resultBlob, resolvedFileName))
 
@@ -931,24 +912,6 @@ export default function ToolShell({
       cancelled = true
     }
   }, [isDone, doneContent, resultBlob, isZipResult, route])
-
-  const shareResult = async () => {
-    const file = blobToFile(resultBlob, fileName)
-    if (!file) return
-    setShareStatus(null)
-    try {
-      await navigator.share({ files: [file], title: resolvedFileName })
-      setShareStatus('Shared successfully.')
-    } catch (error) {
-      // A native share sheet can be cancelled by the user. Desktop browsers that expose
-      // canShare() but cannot actually share leave the user with no feedback otherwise.
-      setShareStatus(
-        error instanceof DOMException && error.name === 'AbortError'
-          ? 'Sharing cancelled.'
-          : 'Sharing is unavailable here — use Download instead.',
-      )
-    }
-  }
 
   // Chaining re-uses the same IndexedDB handoff as drag-to-card: stash the result for the next
   // route, then navigate. The next tool opens with the file(s) already loaded.
@@ -1055,24 +1018,14 @@ export default function ToolShell({
           })
         })
       if (filesToStash.length === 0) return
-      setChainBusy(`all:${target}`)
       setBatchChainError(null)
-      try {
-        const handed = await handoffResultFiles(target, filesToStash, (href) => router.push(href))
-        if (!handed) {
-          setBatchChainError(
-            `Could not hand off all ${filesToStash.length} files (max ${MAX_BATCH_FILES} files, ${MAX_FILE_SIZE_MB} MB each) — download the ZIP below and open them manually.`,
-          )
-        }
-      } catch {
-        setBatchChainError(
-          'Could not prepare these files for the next tool — download the ZIP below and open the target tool manually.',
-        )
-      } finally {
-        setChainBusy(null)
-      }
+      await chainResultFiles({
+        target,
+        files: filesToStash,
+        busyKey: `all:${target}`,
+      })
     },
-    [router],
+    [chainResultFiles],
   )
 
   // Files dropped on a tool card (or chained from a previous result/batch/ZIP) were stashed for
@@ -1303,17 +1256,27 @@ export default function ToolShell({
               accept={replaceAccept}
               zipName={batchZipName}
               route={route}
-              busyChainKey={chainBusy}
-              busyUnlockItemId={busyUnlockItemId}
-              chainError={batchChainError}
-              onDismissChainError={() => setBatchChainError(null)}
-              unlockError={unlockError}
+              busyChainKey={effectiveChainBusy}
+              busyRecoveryItemId={recovery.busyItemId}
+              chainError={effectiveBatchChainError}
+              onDismissChainError={() => {
+                setBatchChainError(null)
+                clearChainError()
+              }}
+              recoveryError={recovery.error}
+              onDismissRecoveryError={() => recovery.clearError()}
+              busyOcrItemId={busyOcrItemId}
+              ocrError={ocrError}
+              onDismissOcrError={clearOcrError}
               onChainItem={(item, href) => void chainBatchItem(item, href)}
               onChainAll={(items, href) => void chainBatchAll(items, href)}
-              onUnlockItem={
-                isUnlockRoute
-                  ? undefined
-                  : (item) => void handoffToUnlock(item.file, `batch:${item.id}`)
+              onRecoverItem={(item, recoveryCode) => {
+                if (recoveryCode === 'ENCRYPTED_PDF' && isUnlockRoute) return
+                if (recoveryCode === 'CORRUPT_PDF' && isRepairRoute) return
+                void recovery.handoff(recoveryCode, item.file, `batch:${item.id}`)
+              }}
+              onOcrItem={
+                isOcrRoute ? undefined : (item) => void handoffToOcr(item.file, `batch:${item.id}`)
               }
               onClear={requestReset}
             />
@@ -1613,97 +1576,49 @@ export default function ToolShell({
             )}
 
             {isDone && !doneContent && downloadUrl && (
-              <div className="flex w-full flex-col items-center gap-4 min-w-0">
-                <div className="mb-1 flex h-14 w-14 items-center justify-center rounded-full border border-success/20 bg-success-subtle text-success">
-                  <Check className="h-7 w-7" aria-hidden="true" />
-                </div>
-                {doneMedia && (
-                  <ErrorBoundary
-                    resetKeys={[route, downloadUrl, fileResetKey]}
-                    fallbackTitle="Preview could not render"
-                    fallbackDescription="The result preview could not render in your browser."
-                    fallbackNote="Your processed file is still ready to download below."
-                  >
-                    {doneMedia}
-                  </ErrorBoundary>
-                )}
-                <div className="min-w-0">
-                  <h2 ref={doneHeadingRef} tabIndex={-1} className="text-2xl font-bold focus:outline-none">
-                    {doneTitle}
-                  </h2>
-                  <p className="text-sm text-muted mt-1">{doneBody}</p>
-                  {notice && (
-                    <AlertBanner tone="warning" className="mt-3">
-                      {notice}
-                    </AlertBanner>
-                  )}
-                </div>
-                {resolvedDoneCompare && (
-                  <div className="w-full max-w-4xl min-w-0">
+              <ResultCompletionCard
+                route={route}
+                title={doneTitle}
+                body={doneBody}
+                headingRef={doneHeadingRef}
+                downloadUrl={downloadUrl}
+                downloadLabel={downloadLabel}
+                resultBlob={resultBlob}
+                stem={currentStem}
+                extension={extension}
+                resolvedFileName={resolvedFileName}
+                onStemChange={setCurrentStem}
+                notice={notice}
+                media={
+                  doneMedia ? (
                     <ErrorBoundary
                       resetKeys={[route, downloadUrl, fileResetKey]}
-                      fallbackTitle="Comparison preview could not render"
-                      fallbackDescription="The before-and-after preview could not render in your browser."
+                      fallbackTitle="Preview could not render"
+                      fallbackDescription="The result preview could not render in your browser."
                       fallbackNote="Your processed file is still ready to download below."
                     >
-                      {resolvedDoneCompare}
+                      {doneMedia}
                     </ErrorBoundary>
-                  </div>
-                )}
-                <div className="w-full max-w-md mt-1">
-                  <label className="sr-only" htmlFor="output-filename-input">
-                    Output filename
-                  </label>
-                  <div className="flex items-center rounded-full border border-border bg-surface px-4 py-2 transition-colors focus-within:border-accent/60">
-                    <Pencil className="mr-2.5 h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
-                    <input
-                      id="output-filename-input"
-                      type="text"
-                      value={currentStem}
-                      onChange={(event) =>
-                        setCustomStem({ key: fileKey, value: event.target.value })
-                      }
-                      aria-label="Output filename"
-                      className="w-full min-w-0 border-0 bg-transparent p-0 text-sm text-foreground placeholder:text-muted focus:outline-none focus:ring-0"
-                    />
-                    {extension && (
-                      <span className="ml-2 shrink-0 select-none rounded-full bg-surface-2 px-2 py-0.5 font-mono text-xs text-muted">
-                        {extension}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="flex flex-col sm:flex-row flex-wrap gap-2.5 sm:gap-3 mt-1 w-full max-w-full justify-center items-stretch sm:items-center">
-                  <a
-                    href={downloadUrl}
-                    download={resolvedFileName}
-                    className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent px-6 text-sm font-semibold text-accent-foreground hover:bg-accent-hover transition-colors"
-                  >
-                    <Download className="h-4 w-4" aria-hidden="true" />
-                    <span>{downloadLabel}</span>
-                  </a>
-                  {canShare && resultBlob && (
-                    <button
-                      type="button"
-                      onClick={() => void shareResult()}
-                      className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-5 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer"
-                    >
-                      <Share2 className="h-4 w-4" aria-hidden="true" />
-                      <span>Share</span>
-                    </button>
-                  )}
-                  {doneActions}
-                  {enablePdfPreview && <PreviewAction onClick={() => setIsPreviewOpen(true)} />}
-                  {onRetry && (
-                    <button
-                      type="button"
-                      onClick={handleAdjustSettings}
-                      className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-border bg-surface px-5 text-sm font-semibold transition-colors hover:bg-surface-2 cursor-pointer"
-                    >
-                      <SlidersHorizontal className="h-4 w-4 text-muted" aria-hidden="true" />
-                      <span>Adjust settings</span>
-                    </button>
-                  )}
+                  ) : null
+                }
+                compare={
+                  resolvedDoneCompare ? (
+                    <div className="w-full max-w-4xl min-w-0">
+                      <ErrorBoundary
+                        resetKeys={[route, downloadUrl, fileResetKey]}
+                        fallbackTitle="Comparison preview could not render"
+                        fallbackDescription="The before-and-after preview could not render in your browser."
+                        fallbackNote="Your processed file is still ready to download below."
+                      >
+                        {resolvedDoneCompare}
+                      </ErrorBoundary>
+                    </div>
+                  ) : null
+                }
+                extraActions={doneActions}
+                onPreview={enablePdfPreview ? () => setIsPreviewOpen(true) : undefined}
+                onAdjustSettings={onRetry ? handleAdjustSettings : undefined}
+                secondaryActions={
                   <button
                     type="button"
                     onClick={reset}
@@ -1711,26 +1626,14 @@ export default function ToolShell({
                   >
                     <span>Start over</span>
                   </button>
-                </div>
-                {shareStatus && (
-                  <p role="status" className="mt-1 text-center text-xs text-muted">
-                    {shareStatus}
-                  </p>
-                )}
-
-                {/* Post-action chaining: compatible next steps on the same file(s), without
-                    re-importing from disk. Excludes the tool that just produced it. */}
-                {resultBlob && (isZipResult || resultBlob.size <= MAX_FILE_SIZE_BYTES) && (
-                  <ChainBar
-                    route={route}
-                    mimeType={resultBlob.type}
-                    fileName={resolvedFileName}
-                    zipChain={isZipResult ? zipChainState : null}
-                    busyTarget={chainBusy}
-                    onChain={(href) => void chainTo(href)}
-                  />
-                )}
-              </div>
+                }
+                statusMessage={shareStatus}
+                onClearStatusMessage={() => setShareStatus(null)}
+                zipChain={zipChainState}
+                isZipResult={isZipResult}
+                busyChainTarget={effectiveChainBusy}
+                onChain={(href) => void chainTo(href)}
+              />
             )}
 
           </div>
@@ -1870,10 +1773,14 @@ export default function ToolShell({
             </p>
           )}
           {showError && unlockError && (
-            <AlertBanner className="w-full max-w-md text-left">{unlockError}</AlertBanner>
+            <AlertBanner onDismiss={clearUnlockError} className="w-full max-w-md text-left">
+              {unlockError}
+            </AlertBanner>
           )}
           {showError && repairError && (
-            <AlertBanner className="w-full max-w-md text-left">{repairError}</AlertBanner>
+            <AlertBanner onDismiss={clearRepairError} className="w-full max-w-md text-left">
+              {repairError}
+            </AlertBanner>
           )}
         </div>
       </div>
@@ -1922,8 +1829,8 @@ export function ToolShellResetButton({
   )
 }
 
-/** Small helper pages use for the "Preview PDF" action in the success state. */
-export function PreviewAction({ onClick }: { onClick: () => void }) {
+/** Internal "Preview PDF" action rendered by ToolShell in the success state. */
+function PreviewAction({ onClick }: { onClick: () => void }) {
   return (
     <button
       onClick={onClick}

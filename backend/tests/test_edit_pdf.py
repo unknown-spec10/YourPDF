@@ -1,0 +1,582 @@
+"""Tests for the Edit PDF endpoints, manifest spec, and PyMuPDF worker."""
+
+from __future__ import annotations
+
+import json
+
+import pymupdf
+import pytest
+
+from app import notices
+from app.errors import InvalidRequest
+from app.tasks.pdf.edit.spec import (
+    MAX_ANNOTATIONS,
+    MAX_FORM_UPDATES,
+    parse_annotations,
+    parse_form_updates,
+)
+
+
+def _make_acroform_pdf(*, rotation: int = 0, readonly_field: bool = False) -> bytes:
+    """Create a 2-page PDF with text, checkbox, dropdown, and radio AcroForm widgets."""
+    doc = pymupdf.open()
+    page1 = doc.new_page(width=612, height=792)
+    page1.insert_text((72, 72), "Service Agreement - Clause 1: Standard terms apply.", fontsize=12)
+
+    text_widget = pymupdf.Widget()
+    text_widget.field_name = "client_name"
+    text_widget.field_label = "Client Name"
+    text_widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+    text_widget.rect = pymupdf.Rect(72, 110, 280, 136)
+    text_widget.field_value = "Initial Corp"
+    page1.add_widget(text_widget)
+
+    if readonly_field:
+        locked_widget = pymupdf.Widget()
+        locked_widget.field_name = "locked_field"
+        locked_widget.field_label = "Locked Field"
+        locked_widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+        locked_widget.rect = pymupdf.Rect(72, 260, 280, 286)
+        locked_widget.field_value = "Fixed"
+        locked_widget.field_flags = pymupdf.PDF_FIELD_IS_READ_ONLY
+        page1.add_widget(locked_widget)
+
+    cb_widget = pymupdf.Widget()
+    cb_widget.field_name = "agree_terms"
+    cb_widget.field_label = "Agree to Terms"
+    cb_widget.field_type = pymupdf.PDF_WIDGET_TYPE_CHECKBOX
+    cb_widget.rect = pymupdf.Rect(72, 160, 90, 178)
+    cb_widget.field_value = False
+    page1.add_widget(cb_widget)
+
+    dd_widget = pymupdf.Widget()
+    dd_widget.field_name = "plan_tier"
+    dd_widget.field_label = "Plan Tier"
+    dd_widget.field_type = pymupdf.PDF_WIDGET_TYPE_COMBOBOX
+    dd_widget.rect = pymupdf.Rect(72, 200, 240, 224)
+    dd_widget.choice_values = ["Starter", "Pro", "Enterprise"]
+    dd_widget.field_value = "Starter"
+    page1.add_widget(dd_widget)
+
+    if rotation:
+        page1.set_rotation(rotation)
+
+    page2 = doc.new_page(width=612, height=792)
+    page2.insert_text((72, 72), "Page 2 signature block", fontsize=12)
+
+    # Refresh handle after adding second page (PyMuPDF 1.28+ invalidates earlier handles).
+    p2 = doc[1]
+    notes_widget = pymupdf.Widget()
+    notes_widget.field_name = "reviewer_notes"
+    notes_widget.field_label = "Reviewer Notes"
+    notes_widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+    notes_widget.field_flags = pymupdf.PDF_TX_FIELD_IS_MULTILINE
+    notes_widget.rect = pymupdf.Rect(72, 120, 400, 200)
+    notes_widget.field_value = ""
+    p2.add_widget(notes_widget)
+
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _make_plain_pdf() -> bytes:
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text((72, 72), "Plain contract page with no form fields.", fontsize=12)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _make_repeated_field_pdf() -> bytes:
+    """Create a 2-page PDF with the same logical field name repeated on both pages."""
+    doc = pymupdf.open()
+    doc.new_page(width=612, height=792)
+    doc.new_page(width=612, height=792)
+    for page_index in range(2):
+        page = doc[page_index]
+        widget = pymupdf.Widget()
+        widget.field_name = "shared_field"
+        widget.field_label = "Shared Field"
+        widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+        widget.rect = pymupdf.Rect(72, 110, 280, 136)
+        widget.field_value = "Old"
+        page.add_widget(widget)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _make_encrypted_pdf() -> bytes:
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text((72, 72), "Secret content", fontsize=12)
+    data = doc.tobytes(
+        encryption=pymupdf.PDF_ENCRYPT_AES_256,
+        user_pw="secret-user",
+        owner_pw="secret-owner",
+    )
+    doc.close()
+    return data
+
+
+def _make_signed_pdf() -> bytes:
+    """Create a PDF with a ByteRange signature dictionary so signature detection triggers."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text((72, 72), "Signed document", fontsize=12)
+    sig_widget = pymupdf.Widget()
+    sig_widget.field_name = "Signature1"
+    sig_widget.field_type = pymupdf.PDF_WIDGET_TYPE_SIGNATURE
+    sig_widget.rect = pymupdf.Rect(72, 200, 240, 260)
+    page.add_widget(sig_widget)
+    # Attach a minimal /V << /Type /Sig /ByteRange [0 1 2 3] >> reference.
+    sig_xref = doc.get_new_xref()
+    doc.update_object(sig_xref, "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 2 3] >>")
+    for w in page.widgets():
+        doc.xref_set_key(w.xref, "V", f"{sig_xref} 0 R")
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+# --- Spec validation tests ----------------------------------------------------------------
+
+
+def test_parse_annotations_validates_bounds_and_geometry():
+    with pytest.raises(InvalidRequest, match="JSON array"):
+        parse_annotations("{not-json")
+    with pytest.raises(InvalidRequest, match="JSON array"):
+        parse_annotations("{}")
+    with pytest.raises(InvalidRequest, match=str(MAX_ANNOTATIONS)):
+        too_many = [
+            {"type": "sticky_note", "page": 0, "x": 0.5, "y": 0.5, "text": "x"}
+            for _ in range(MAX_ANNOTATIONS + 1)
+        ]
+        parse_annotations(json.dumps(too_many))
+    with pytest.raises(InvalidRequest, match="hex color"):
+        parse_annotations(
+            json.dumps([{"type": "sticky_note", "page": 0, "x": 0.5, "y": 0.5, "color": "red"}])
+        )
+    with pytest.raises(InvalidRequest, match="x0 < x1"):
+        parse_annotations(
+            json.dumps([{"type": "rect", "page": 0, "x0": 0.5, "y0": 0.2, "x1": 0.5, "y1": 0.4}])
+        )
+    with pytest.raises(InvalidRequest, match="must differ"):
+        parse_annotations(
+            json.dumps([{"type": "arrow", "page": 0, "x0": 0.3, "y0": 0.3, "x1": 0.3, "y1": 0.3}])
+        )
+
+
+def test_parse_form_updates_validates_bounds():
+    with pytest.raises(InvalidRequest, match=str(MAX_FORM_UPDATES)):
+        too_many = [{"field_name": f"f{i}", "value": "v"} for i in range(MAX_FORM_UPDATES + 1)]
+        parse_form_updates(json.dumps(too_many))
+    with pytest.raises(InvalidRequest, match="field_name"):
+        parse_form_updates(json.dumps([{"field_name": "", "value": "x"}]))
+    with pytest.raises(InvalidRequest, match="field_name"):
+        parse_form_updates(json.dumps([{"field_name": "   ", "value": "x"}]))
+
+    stripped = parse_form_updates(json.dumps([{"field_name": "  client_name  ", "value": "x"}]))
+    assert stripped == [{"field_name": "client_name", "page": None, "value": "x"}]
+
+    with pytest.raises(InvalidRequest, match="strings"):
+        parse_form_updates(json.dumps([{"field_name": "f", "value": ["ok", 2]}]))
+    with pytest.raises(InvalidRequest, match="strings"):
+        parse_form_updates(json.dumps([{"field_name": "f", "value": [["nested"]]}]))
+
+
+def test_parse_manifests_convert_recursion_and_overflow_to_400(monkeypatch):
+    def raise_recursion(_raw):
+        raise RecursionError("manifest nested too deeply")
+
+    monkeypatch.setattr("app.tasks.pdf.edit.spec.json.loads", raise_recursion)
+    with pytest.raises(InvalidRequest, match="JSON array"):
+        parse_annotations("[{}]")
+    monkeypatch.undo()
+
+    huge = json.dumps([{"type": "sticky_note", "page": 0, "x": 0.5, "y": 0.5, "opacity": 10**400}])
+    with pytest.raises(InvalidRequest, match="must be a number"):
+        parse_annotations(huge)
+
+
+# --- HTTP endpoint tests ------------------------------------------------------------------
+
+
+def test_inspect_forms_detects_acroform_widgets(client):
+    pdf_bytes = _make_acroform_pdf()
+    resp = client.post(
+        "/api/v1/edit/inspect-forms",
+        files={"file": ("contract.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["page_count"] == 2
+    assert body["has_signatures"] is False
+
+    by_name = {f["field_name"]: f for f in body["fields"]}
+    assert set(by_name.keys()) == {"client_name", "agree_terms", "plan_tier", "reviewer_notes"}
+
+    assert by_name["client_name"]["field_type"] == "text"
+    assert by_name["client_name"]["value"] == "Initial Corp"
+    assert by_name["client_name"]["page"] == 0
+    rect = by_name["client_name"]["rect"]
+    assert 0.0 <= rect["x0"] < rect["x1"] <= 1.0
+    assert 0.0 <= rect["y0"] < rect["y1"] <= 1.0
+
+    assert by_name["agree_terms"]["field_type"] == "checkbox"
+    assert by_name["agree_terms"]["value"] is False
+
+    assert by_name["plan_tier"]["field_type"] == "dropdown"
+    assert by_name["plan_tier"]["options"] == ["Starter", "Pro", "Enterprise"]
+    assert by_name["plan_tier"]["value"] == "Starter"
+
+    assert by_name["reviewer_notes"]["field_type"] == "text"
+    assert by_name["reviewer_notes"]["multiline"] is True
+    assert by_name["reviewer_notes"]["page"] == 1
+
+
+def test_inspect_forms_plain_and_encrypted_pdfs(client):
+    plain = client.post(
+        "/api/v1/edit/inspect-forms",
+        files={"file": ("plain.pdf", _make_plain_pdf(), "application/pdf")},
+    )
+    assert plain.status_code == 200
+    assert plain.json()["fields"] == []
+
+    enc = client.post(
+        "/api/v1/edit/inspect-forms",
+        files={"file": ("locked.pdf", _make_encrypted_pdf(), "application/pdf")},
+    )
+    assert enc.status_code == 422
+    assert enc.json()["code"] == "ENCRYPTED_PDF"
+
+
+def test_apply_annotations_and_form_updates_persist(client):
+    pdf_bytes = _make_acroform_pdf()
+    annotations = [
+        {
+            "type": "highlight",
+            "page": 0,
+            "color": "#f5c842",
+            "opacity": 0.45,
+            "rects": [{"x0": 0.1, "y0": 0.08, "x1": 0.6, "y1": 0.11}],
+        },
+        {
+            "type": "sticky_note",
+            "page": 0,
+            "color": "#d46537",
+            "opacity": 1.0,
+            "x": 0.72,
+            "y": 0.12,
+            "text": "Confirm renewal term before signing",
+        },
+        {
+            "type": "rect",
+            "page": 0,
+            "color": "#38bdf8",
+            "opacity": 0.9,
+            "stroke_width": 2,
+            "x0": 0.1,
+            "y0": 0.35,
+            "x1": 0.45,
+            "y1": 0.48,
+        },
+        {
+            "type": "arrow",
+            "page": 0,
+            "color": "#34a88f",
+            "opacity": 1.0,
+            "stroke_width": 2,
+            "x0": 0.5,
+            "y0": 0.4,
+            "x1": 0.7,
+            "y1": 0.5,
+        },
+        {
+            "type": "ink",
+            "page": 1,
+            "color": "#27272a",
+            "opacity": 1.0,
+            "stroke_width": 3,
+            "strokes": [[[0.15, 0.5], [0.25, 0.55], [0.35, 0.52]]],
+        },
+        {
+            "type": "textbox",
+            "page": 1,
+            "color": "#d46537",
+            "opacity": 1.0,
+            "x0": 0.15,
+            "y0": 0.6,
+            "x1": 0.55,
+            "y1": 0.68,
+            "text": "Approved by Legal",
+            "font_size": 14,
+        },
+    ]
+    form_updates = [
+        {"field_name": "client_name", "page": 0, "value": "Acme Corp"},
+        {"field_name": "agree_terms", "page": 0, "value": True},
+        {"field_name": "plan_tier", "page": 0, "value": "Enterprise"},
+        {"field_name": "reviewer_notes", "page": 1, "value": "Ready to sign"},
+    ]
+
+    resp = client.post(
+        "/api/v1/edit/apply",
+        files={"file": ("Vendor_Agreement.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "annotations": json.dumps(annotations),
+            "form_updates": json.dumps(form_updates),
+            "flatten_output": "false",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert "edited_Vendor_Agreement.pdf" in resp.headers.get("content-disposition", "")
+
+    out = pymupdf.open(stream=resp.content, filetype="pdf")
+    try:
+        assert out.page_count == 2
+        p0 = out[0]
+        p1 = out[1]
+        p1_annots = list(p0.annots() or [])
+        p2_annots = list(p1.annots() or [])
+        assert len(p1_annots) == 4
+        assert len(p2_annots) == 2
+
+        p1_types = {a.type[1] for a in p1_annots}
+        assert {"Highlight", "Text", "Square", "Line"} <= p1_types
+        p2_types = {a.type[1] for a in p2_annots}
+        assert {"Ink", "FreeText"} <= p2_types
+
+        widgets = {w.field_name: w for w in [*(p0.widgets() or []), *(p1.widgets() or [])]}
+        assert widgets["client_name"].field_value == "Acme Corp"
+        assert bool(widgets["agree_terms"].field_value) is True
+        assert widgets["plan_tier"].field_value == "Enterprise"
+        assert widgets["reviewer_notes"].field_value == "Ready to sign"
+    finally:
+        out.close()
+
+
+def test_apply_with_flatten_output_bakes_annots_and_widgets(client):
+    pdf_bytes = _make_acroform_pdf()
+    resp = client.post(
+        "/api/v1/edit/apply",
+        files={"file": ("form.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "annotations": json.dumps(
+                [
+                    {
+                        "type": "highlight",
+                        "page": 0,
+                        "color": "#f5c842",
+                        "opacity": 0.45,
+                        "rects": [{"x0": 0.1, "y0": 0.08, "x1": 0.5, "y1": 0.11}],
+                    }
+                ]
+            ),
+            "form_updates": json.dumps(
+                [{"field_name": "client_name", "page": 0, "value": "Baked LLC"}]
+            ),
+            "flatten_output": "true",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+
+    out = pymupdf.open(stream=resp.content, filetype="pdf")
+    try:
+        assert list(out[0].annots() or []) == []
+        assert list(out[0].widgets() or []) == []
+        assert list(out[1].widgets() or []) == []
+    finally:
+        out.close()
+
+
+def test_inspect_forms_rotated_page_normalizes_widget_to_displayed_frame(client):
+    pdf_bytes = _make_acroform_pdf(rotation=90)
+    resp = client.post(
+        "/api/v1/edit/inspect-forms",
+        files={"file": ("rotated.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert resp.status_code == 200, resp.text
+    fields = {f["field_name"]: f for f in resp.json()["fields"]}
+    rect = fields["client_name"]["rect"]
+    # Unrotated widget rect (72,110,280,136) on a 612x792 page rotated 90 renders as
+    # (656,72,682,280) in the 792x612 displayed page.
+    assert rect["x0"] == pytest.approx(656 / 792, abs=0.002)
+    assert rect["y0"] == pytest.approx(72 / 612, abs=0.002)
+    assert rect["x1"] == pytest.approx(682 / 792, abs=0.002)
+    assert rect["y1"] == pytest.approx(280 / 612, abs=0.002)
+
+
+def test_apply_rotated_page_succeeds(client):
+    pdf_bytes = _make_acroform_pdf(rotation=90)
+    annotation = {
+        "type": "rect",
+        "page": 0,
+        "color": "#d46537",
+        "x0": 0.2,
+        "y0": 0.2,
+        "x1": 0.4,
+        "y1": 0.4,
+    }
+    resp = client.post(
+        "/api/v1/edit/apply",
+        files={"file": ("rotated.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "annotations": json.dumps([annotation]),
+            "form_updates": "[]",
+            "flatten_output": "false",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    out = pymupdf.open(stream=resp.content, filetype="pdf")
+    try:
+        page = out[0]
+        annots = list(page.annots() or [])
+        assert len(annots) == 1
+        displayed = pymupdf.Rect(
+            0.2 * page.rect.width,
+            0.2 * page.rect.height,
+            0.4 * page.rect.width,
+            0.4 * page.rect.height,
+        )
+        expected = displayed * page.derotation_matrix
+        actual = annots[0].rect
+        assert actual.x0 == pytest.approx(expected.x0, abs=1.5)
+        assert actual.y0 == pytest.approx(expected.y0, abs=1.5)
+        assert actual.x1 == pytest.approx(expected.x1, abs=1.5)
+        assert actual.y1 == pytest.approx(expected.y1, abs=1.5)
+    finally:
+        out.close()
+
+
+def test_apply_form_update_updates_all_repeated_widgets_by_name(client):
+    resp = client.post(
+        "/api/v1/edit/apply",
+        files={"file": ("repeat.pdf", _make_repeated_field_pdf(), "application/pdf")},
+        data={
+            "annotations": "[]",
+            "form_updates": json.dumps(
+                [{"field_name": "shared_field", "page": 0, "value": "Updated"}]
+            ),
+            "flatten_output": "false",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    out = pymupdf.open(stream=resp.content, filetype="pdf")
+    try:
+        values = [
+            widget.field_value
+            for page_index in range(out.page_count)
+            for widget in (out[page_index].widgets() or [])
+            if widget.field_name == "shared_field"
+        ]
+        assert values == ["Updated", "Updated"]
+    finally:
+        out.close()
+
+
+def test_apply_rejects_unknown_and_readonly_form_fields(client):
+    pdf_bytes = _make_acroform_pdf(readonly_field=True)
+    for update, needle in (
+        ({"field_name": "missing_field", "value": "x"}, "not found"),
+        ({"field_name": "locked_field", "value": "Changed"}, "read-only"),
+        ({"field_name": "client_name", "value": ["a", "b"]}, "single value"),
+    ):
+        resp = client.post(
+            "/api/v1/edit/apply",
+            files={"file": ("form.pdf", pdf_bytes, "application/pdf")},
+            data={
+                "annotations": "[]",
+                "form_updates": json.dumps([update]),
+                "flatten_output": "false",
+            },
+        )
+        assert resp.status_code == 400, resp.text
+        assert needle in resp.json()["detail"]
+
+
+def test_edit_endpoints_enforce_source_page_cap(client, monkeypatch):
+    from app.config import settings
+
+    doc = pymupdf.open()
+    for _ in range(3):
+        doc.new_page(width=612, height=792)
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    monkeypatch.setattr(settings, "max_source_pages", 2)
+
+    inspect_resp = client.post(
+        "/api/v1/edit/inspect-forms",
+        files={"file": ("long.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert inspect_resp.status_code == 400
+
+    apply_resp = client.post(
+        "/api/v1/edit/apply",
+        files={"file": ("long.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "annotations": "[]",
+            "form_updates": "[]",
+            "flatten_output": "true",
+        },
+    )
+    assert apply_resp.status_code == 400
+
+
+def test_apply_emits_signature_invalidation_headers(client):
+    signed_bytes = _make_signed_pdf()
+    resp = client.post(
+        "/api/v1/edit/apply",
+        files={"file": ("signed.pdf", signed_bytes, "application/pdf")},
+        data={
+            "annotations": json.dumps(
+                [{"type": "sticky_note", "page": 0, "x": 0.5, "y": 0.5, "text": "Note"}]
+            ),
+            "form_updates": "[]",
+            "flatten_output": "false",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.headers.get("x-job-code") == notices.SIGNATURES_INVALIDATED
+    assert resp.headers.get("x-job-notice")
+
+
+def test_apply_rejects_out_of_range_page_and_empty_edits_and_encrypted(client):
+    pdf_bytes = _make_plain_pdf()
+
+    empty_resp = client.post(
+        "/api/v1/edit/apply",
+        files={"file": ("plain.pdf", pdf_bytes, "application/pdf")},
+        data={"annotations": "[]", "form_updates": "[]", "flatten_output": "false"},
+    )
+    assert empty_resp.status_code == 400
+
+    oob_resp = client.post(
+        "/api/v1/edit/apply",
+        files={"file": ("plain.pdf", pdf_bytes, "application/pdf")},
+        data={
+            "annotations": json.dumps(
+                [{"type": "sticky_note", "page": 5, "x": 0.2, "y": 0.2, "text": "Oops"}]
+            ),
+            "form_updates": "[]",
+            "flatten_output": "false",
+        },
+    )
+    assert oob_resp.status_code == 400
+    assert "outside this document" in oob_resp.json()["detail"]
+
+    enc_resp = client.post(
+        "/api/v1/edit/apply",
+        files={"file": ("locked.pdf", _make_encrypted_pdf(), "application/pdf")},
+        data={
+            "annotations": json.dumps(
+                [{"type": "sticky_note", "page": 0, "x": 0.2, "y": 0.2, "text": "Note"}]
+            ),
+            "form_updates": "[]",
+            "flatten_output": "false",
+        },
+    )
+    assert enc_resp.status_code == 422
+    assert enc_resp.json()["code"] == "ENCRYPTED_PDF"

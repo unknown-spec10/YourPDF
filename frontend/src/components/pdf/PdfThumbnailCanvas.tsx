@@ -36,7 +36,11 @@ function PdfThumbnailCanvas({
 }: PdfThumbnailCanvasProps) {
   const frameRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const visible = useViewportVisibility(frameRef, { eager, rootMargin: '400px 0px 400px 0px' })
+  const visible = useViewportVisibility(frameRef, {
+    eager,
+    rootMargin: '400px 0px 400px 0px',
+    once: false,
+  })
   const { renderError, rendered } = usePdfPageCanvas({
     frameRef,
     canvasRef,

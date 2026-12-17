@@ -12,7 +12,9 @@ import 'pdfjs-dist/web/pdf_viewer.css'
 import { isRenderCancelledError, loadPdfjs, renderPdfPageToCanvas } from '@/lib/pdfjs'
 import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { createCenteredNormalizedRect } from './CanvasPositionControls'
+import InlinePdfUnlockCard from './InlinePdfUnlockCard'
 import { usePdfDocument } from './usePdfDocument'
+import { observeVisibility } from './visibilityObserver'
 
 export interface NormalizedRect {
   x0: number
@@ -21,7 +23,19 @@ export interface NormalizedRect {
   y1: number
 }
 
-export type PdfViewerMode = 'idle' | 'draw' | 'select-text'
+export interface NormalizedPoint {
+  x: number
+  y: number
+}
+
+export interface NormalizedLine {
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+}
+
+export type PdfViewerMode = 'idle' | 'draw' | 'select-text' | 'point' | 'ink' | 'line'
 
 const PAGE_CANVAS_RENDER_OPTIONS = {
   maxDpr: 2,
@@ -31,46 +45,12 @@ const PAGE_CANVAS_RENDER_OPTIONS = {
 
 const PAGE_VISIBILITY_ROOT_MARGIN = '800px 0px 800px 0px'
 
-interface SharedVisibilityObserver {
-  observer: IntersectionObserver
-  callbacks: Map<Element, (isIntersecting: boolean) => void>
-}
-
-const sharedVisibilityObservers = new Map<string, SharedVisibilityObserver>()
-
 function observePageVisibility(
   element: Element,
   rootMargin: string,
   onChange: (isIntersecting: boolean) => void,
 ): () => void {
-  let entry = sharedVisibilityObservers.get(rootMargin)
-  if (!entry) {
-    const callbacks = new Map<Element, (isIntersecting: boolean) => void>()
-    const observer = new IntersectionObserver(
-      (ioEntries) => {
-        for (const ioEntry of ioEntries) {
-          callbacks.get(ioEntry.target)?.(ioEntry.isIntersecting)
-        }
-      },
-      { rootMargin },
-    )
-    entry = { observer, callbacks }
-    sharedVisibilityObservers.set(rootMargin, entry)
-  }
-
-  entry.callbacks.set(element, onChange)
-  entry.observer.observe(element)
-
-  return () => {
-    entry.callbacks.delete(element)
-    entry.observer.unobserve(element)
-    if (entry.callbacks.size === 0) {
-      entry.observer.disconnect()
-      if (sharedVisibilityObservers.get(rootMargin) === entry) {
-        sharedVisibilityObservers.delete(rootMargin)
-      }
-    }
-  }
+  return observeVisibility(element, rootMargin, onChange)
 }
 
 interface PdfCanvasViewerProps {
@@ -87,11 +67,20 @@ interface PdfCanvasViewerProps {
     data: unknown,
   ) => ReactNode
   onDrawBox?: (pageIndex: number, rect: NormalizedRect) => void
+  onDrawLine?: (pageIndex: number, line: NormalizedLine) => void
+  onDrawInk?: (pageIndex: number, stroke: [number, number][]) => void
+  onPointClick?: (pageIndex: number, point: NormalizedPoint) => void
   onTextSelection?: (pageIndex: number, rects: NormalizedRect[]) => void
   onDocumentLoaded?: (pageCount: number) => void
   ariaLabel?: string
+  textLayerAriaLabel?: (pageNumber: number) => string
+  hideZoomControls?: boolean
   registerCommitTextSelection?: (commit: (() => boolean) | null) => void
   registerScrollToPage?: (scrollToPage: ((pageIndex: number) => boolean) | null) => void
+  onFileUnlocked?: (unlockedFile: File) => void
+  onChooseAnotherFile?: () => void
+  unlockRoute?: string
+  unlockActionVerb?: string
   className?: string
 }
 
@@ -105,7 +94,11 @@ export interface PdfPageCanvasProps {
   overlayData?: unknown
   renderPageOverlay?: PdfCanvasViewerProps['renderPageOverlay']
   onDrawBox?: PdfCanvasViewerProps['onDrawBox']
+  onDrawLine?: PdfCanvasViewerProps['onDrawLine']
+  onDrawInk?: PdfCanvasViewerProps['onDrawInk']
+  onPointClick?: PdfCanvasViewerProps['onPointClick']
   onTextSelection?: PdfCanvasViewerProps['onTextSelection']
+  textLayerAriaLabel?: PdfCanvasViewerProps['textLayerAriaLabel']
   onRegisterCommitTextSelection?: (pageIndex: number, commit: (() => boolean) | null) => void
 }
 
@@ -157,7 +150,11 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
   overlayData,
   renderPageOverlay,
   onDrawBox,
+  onDrawLine,
+  onDrawInk,
+  onPointClick,
   onTextSelection,
+  textLayerAriaLabel,
   onRegisterCommitTextSelection,
 }: PdfPageCanvasProps) {
   const rootRef = useRef<HTMLDivElement>(null)
@@ -178,7 +175,10 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     height: baseSize.height * effectiveScale,
   }
   const [draft, setDraft] = useState<NormalizedRect | null>(null)
+  const [draftLine, setDraftLine] = useState<NormalizedLine | null>(null)
+  const [draftInk, setDraftInk] = useState<[number, number][] | null>(null)
   const drawing = useRef<{ x: number; y: number } | null>(null)
+  const inkPointsRef = useRef<[number, number][]>([])
 
   useEffect(() => {
     const node = rootRef.current
@@ -313,51 +313,109 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
     }
   }
 
+  const isPointerInteractive =
+    mode === 'draw' || mode === 'line' || mode === 'ink' || mode === 'point'
+
   const onPointerDown = (event: React.PointerEvent) => {
-    if (mode !== 'draw') return
+    if (!isPointerInteractive) return
     const point = normalizedPoint(event)
     if (!point) return
+    if (mode === 'point') {
+      onPointClick?.(pageIndex, point)
+      return
+    }
     event.currentTarget.setPointerCapture(event.pointerId)
     drawing.current = point
-    setDraft({ x0: point.x, y0: point.y, x1: point.x, y1: point.y })
+    if (mode === 'draw') {
+      setDraft({ x0: point.x, y0: point.y, x1: point.x, y1: point.y })
+    } else if (mode === 'line') {
+      setDraftLine({ x0: point.x, y0: point.y, x1: point.x, y1: point.y })
+    } else if (mode === 'ink') {
+      inkPointsRef.current = [[point.x, point.y]]
+      setDraftInk([[point.x, point.y]])
+    }
   }
 
   const onPointerMove = (event: React.PointerEvent) => {
-    if (mode !== 'draw' || !drawing.current) return
+    if (!drawing.current) return
     const point = normalizedPoint(event)
     if (!point) return
     const start = drawing.current
-    setDraft({
-      x0: Math.min(start.x, point.x),
-      y0: Math.min(start.y, point.y),
-      x1: Math.max(start.x, point.x),
-      y1: Math.max(start.y, point.y),
-    })
+    if (mode === 'draw') {
+      setDraft({
+        x0: Math.min(start.x, point.x),
+        y0: Math.min(start.y, point.y),
+        x1: Math.max(start.x, point.x),
+        y1: Math.max(start.y, point.y),
+      })
+    } else if (mode === 'line') {
+      setDraftLine({ x0: start.x, y0: start.y, x1: point.x, y1: point.y })
+    } else if (mode === 'ink') {
+      const prev = inkPointsRef.current[inkPointsRef.current.length - 1]
+      if (!prev || Math.hypot(point.x - prev[0], point.y - prev[1]) >= 0.003) {
+        const next: [number, number][] = [...inkPointsRef.current, [point.x, point.y]]
+        inkPointsRef.current = next
+        setDraftInk(next)
+      }
+    }
   }
 
   const onPointerUp = (event: React.PointerEvent) => {
-    if (mode !== 'draw' || !drawing.current) return
+    if (!drawing.current) return
     const point = normalizedPoint(event)
     const start = drawing.current
     drawing.current = null
     setDraft(null)
-    if (!point) return
-    const rect = {
-      x0: Math.min(start.x, point.x),
-      y0: Math.min(start.y, point.y),
-      x1: Math.max(start.x, point.x),
-      y1: Math.max(start.y, point.y),
+    setDraftLine(null)
+    if (mode === 'ink') {
+      const points = inkPointsRef.current
+      inkPointsRef.current = []
+      setDraftInk(null)
+      if (point && points.length >= 1) {
+        const last = points[points.length - 1]
+        const finalPoints: [number, number][] =
+          last[0] === point.x && last[1] === point.y ? points : [...points, [point.x, point.y]]
+        if (finalPoints.length >= 2) {
+          onDrawInk?.(pageIndex, finalPoints)
+        }
+      }
+      return
     }
-    if (rect.x1 - rect.x0 >= 0.004 && rect.y1 - rect.y0 >= 0.004) {
-      onDrawBox?.(pageIndex, rect)
-    } else if (rect.x1 - rect.x0 < 0.004 && rect.y1 - rect.y0 < 0.004) {
-      onDrawBox?.(pageIndex, createCenteredNormalizedRect(point.x, point.y))
+    if (!point) return
+    if (mode === 'line') {
+      if (Math.hypot(point.x - start.x, point.y - start.y) >= 0.006) {
+        onDrawLine?.(pageIndex, { x0: start.x, y0: start.y, x1: point.x, y1: point.y })
+      } else {
+        onDrawLine?.(pageIndex, {
+          x0: start.x,
+          y0: start.y,
+          x1: clamp01(start.x + 0.14),
+          y1: start.y,
+        })
+      }
+      return
+    }
+    if (mode === 'draw') {
+      const rect = {
+        x0: Math.min(start.x, point.x),
+        y0: Math.min(start.y, point.y),
+        x1: Math.max(start.x, point.x),
+        y1: Math.max(start.y, point.y),
+      }
+      if (rect.x1 - rect.x0 >= 0.004 && rect.y1 - rect.y0 >= 0.004) {
+        onDrawBox?.(pageIndex, rect)
+      } else if (rect.x1 - rect.x0 < 0.004 && rect.y1 - rect.y0 < 0.004) {
+        onDrawBox?.(pageIndex, createCenteredNormalizedRect(point.x, point.y))
+      }
     }
   }
 
   const onPointerCancel = () => {
     drawing.current = null
+    inkPointsRef.current = []
     setDraft(null)
+    setDraftLine(null)
+    setDraftInk(null)
   }
 
   const commitSelection = useCallback(() => {
@@ -397,7 +455,9 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
         tabIndex={mode === 'select-text' ? 0 : undefined}
         aria-label={
           mode === 'select-text'
-            ? `Selectable text on page ${pageIndex + 1}. Select text and press Enter to redact.`
+            ? textLayerAriaLabel
+              ? textLayerAriaLabel(pageIndex + 1)
+              : `Selectable text on page ${pageIndex + 1}. Select text and press Enter to redact.`
             : undefined
         }
         className="textLayer absolute inset-0 z-20 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
@@ -407,8 +467,11 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
       />
       <div
         data-testid={`pdf-draw-layer-${pageIndex}`}
-        className={`absolute inset-0 z-10${mode === 'draw' ? ' touch-none' : ''}`}
-        style={{ pointerEvents: mode === 'draw' ? 'auto' : 'none', cursor: mode === 'draw' ? 'crosshair' : undefined }}
+        className={`absolute inset-0 z-10${isPointerInteractive ? ' touch-none' : ''}`}
+        style={{
+          pointerEvents: isPointerInteractive ? 'auto' : 'none',
+          cursor: isPointerInteractive ? 'crosshair' : undefined,
+        }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -429,6 +492,36 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({
             height: `${(draft.y1 - draft.y0) * 100}%`,
           }}
         />
+      )}
+      {(draftLine || draftInk) && (
+        <svg
+          className="pointer-events-none absolute inset-0 z-40 h-full w-full"
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          {draftLine && (
+            <line
+              x1={draftLine.x0 * 100}
+              y1={draftLine.y0 * 100}
+              x2={draftLine.x1 * 100}
+              y2={draftLine.y1 * 100}
+              stroke="#d46537"
+              strokeWidth="0.6"
+              strokeLinecap="round"
+            />
+          )}
+          {draftInk && draftInk.length >= 2 && (
+            <polyline
+              points={draftInk.map(([x, y]) => `${x * 100},${y * 100}`).join(' ')}
+              fill="none"
+              stroke="#d46537"
+              strokeWidth="0.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+        </svg>
       )}
       {visible && renderStatus === 'loading' && !hasPaintedFrame && (
         <div
@@ -471,14 +564,23 @@ export default function PdfCanvasViewer({
   pageOverlayData,
   renderPageOverlay,
   onDrawBox,
+  onDrawLine,
+  onDrawInk,
+  onPointClick,
   onTextSelection,
   onDocumentLoaded,
   ariaLabel,
+  textLayerAriaLabel,
+  hideZoomControls = false,
   registerCommitTextSelection,
   registerScrollToPage,
+  onFileUnlocked,
+  onChooseAnotherFile,
+  unlockRoute = '/redact',
+  unlockActionVerb = 'editing',
   className = '',
 }: PdfCanvasViewerProps) {
-  const { doc, pageCount, error, loading } = usePdfDocument(file, onDocumentLoaded)
+  const { doc, pageCount, error, isEncrypted, loading } = usePdfDocument(file, onDocumentLoaded)
   const regionLabel =
     ariaLabel ?? (file.name ? `PDF document viewer: ${file.name}` : 'PDF document viewer')
   const scrollRegionRef = useRef<HTMLDivElement>(null)
@@ -567,7 +669,7 @@ export default function PdfCanvasViewer({
       aria-label={regionLabel}
       className={`relative min-h-[280px] min-w-0 overflow-x-auto ${className}`}
     >
-      {onZoomChange && (
+      {onZoomChange && !hideZoomControls && (
         <div className="sticky top-2 z-30 mb-2 flex justify-end gap-1">
           <button
             type="button"
@@ -606,10 +708,22 @@ export default function PdfCanvasViewer({
           Loading PDF…
         </div>
       )}
-      {error && (
-        <div className="rounded-lg border border-danger/40 bg-danger-subtle px-3 py-3 text-xs text-danger">
-          {error}
+      {error && isEncrypted && onFileUnlocked ? (
+        <div className="flex min-h-[280px] items-center justify-center p-4">
+          <InlinePdfUnlockCard
+            file={file}
+            route={unlockRoute}
+            actionVerb={unlockActionVerb}
+            onUnlocked={onFileUnlocked}
+            onChooseAnotherFile={onChooseAnotherFile}
+          />
         </div>
+      ) : (
+        error && (
+          <div className="rounded-lg border border-danger/40 bg-danger-subtle px-3 py-3 text-xs text-danger">
+            {error}
+          </div>
+        )
       )}
       {doc &&
         Array.from({ length: pageCount }, (_, index) => (
@@ -624,7 +738,11 @@ export default function PdfCanvasViewer({
             overlayData={pageOverlayData?.get(index)}
             renderPageOverlay={renderPageOverlay}
             onDrawBox={onDrawBox}
+            onDrawLine={onDrawLine}
+            onDrawInk={onDrawInk}
+            onPointClick={onPointClick}
             onTextSelection={onTextSelection}
+            textLayerAriaLabel={textLayerAriaLabel}
             onRegisterCommitTextSelection={handleRegisterPageCommit}
           />
         ))}

@@ -64,6 +64,20 @@ def validate_ocr_preprocess_mode(preprocess: bool, ocr_mode: str | None) -> None
         )
 
 
+def validate_doc_ocr_preprocess(preprocess: bool, ocr_mode: str) -> None:
+    """Reject scan cleanup combined with forced OCR in document converters.
+
+    PDF-to-Word and PDF-to-Excel use ``ocr_mode=always`` for forced OCR; like the
+    standalone OCR tool, scan cleanup must not be combined with it because cleanup
+    deliberately leaves digital pages untouched while forced OCR rewrites every page.
+    """
+    if preprocess and (ocr_mode or "").strip().lower() == "always":
+        raise InvalidRequest(
+            "Scan cleanup cannot be combined with Always OCR. "
+            "Disable Clean up scans or choose Auto or No OCR."
+        )
+
+
 # Non-document packs reported by `tesseract --list-langs` that should not be offered as
 # document OCR languages.
 _NON_DOCUMENT_PACKS: frozenset[str] = frozenset({"osd", "equ"})

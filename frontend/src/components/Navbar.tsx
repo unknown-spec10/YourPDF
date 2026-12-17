@@ -54,6 +54,7 @@ export default function Navbar() {
   const pathname = usePathname()
   const normalizedPathname = normalizePath(pathname)
   const { theme, toggleTheme, setTheme } = useAppStore()
+  const hasPendingNavigation = useAppStore((state) => state.pendingNavigation !== null)
   const [mounted, setMounted] = useState(false)
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
   const [hasOpenedMobileMenu, setHasOpenedMobileMenu] = useState(false)
@@ -165,6 +166,14 @@ export default function Navbar() {
     setIsToolsMenuOpen(false)
     setExpandedMobileSuite(null)
   }, [pathname])
+
+  // Close menus cleanly when the global leave confirmation dialog appears so overlays do not stack
+  useEffect(() => {
+    if (!hasPendingNavigation) return
+    setIsMobileMenuOpen(false)
+    setIsToolsMenuOpen(false)
+    setExpandedMobileSuite(null)
+  }, [hasPendingNavigation])
 
   const isWorkflowsActive = normalizedPathname === '/workflows'
   const isHowItWorksActive = normalizedPathname === '/how-it-works'

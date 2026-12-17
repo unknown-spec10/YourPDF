@@ -1,17 +1,16 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { useRouter } from 'next/navigation'
-import { ArrowRight, Key, Unlock } from 'lucide-react'
+import { useState } from 'react'
+import { Key, Unlock } from 'lucide-react'
+import { ReturnContinueButton, ReturnHandoffError } from '@/components/tool/ReturnHandoff'
 import ToolShell from '@/components/tool/ToolShell'
 import FormField from '@/components/tool/FormField'
 import PasswordInput from '@/components/tool/PasswordInput'
 import { useFileJob } from '@/hooks/useFileJob'
+import { useReturnToolHandoff } from '@/hooks/useToolHandoffs'
 import { buildSingleFileFormData, submitJob } from '@/lib/api'
-import { handoffResultFile } from '@/lib/chainHandoff'
 import { outputFileName } from '@/lib/filenames'
-import { LIGHT_BATCH_CONCURRENCY, MAX_FILE_SIZE_MB } from '@/lib/limits'
-import { resolveReturnTool, type Tool } from '@/lib/tools'
+import { LIGHT_BATCH_CONCURRENCY } from '@/lib/limits'
 
 type UnlockArgs = { file: File; password: string }
 
@@ -19,60 +18,29 @@ const unlockSubmitter = ({ file, password }: UnlockArgs) =>
   submitJob('/api/v1/unlock', buildSingleFileFormData(file, { password }))
 
 export default function UnlockPage() {
-  const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
   const [password, setPassword] = useState('')
   const [visibilityResetKey, setVisibilityResetKey] = useState(0)
-  const [returnTool, setReturnTool] = useState<Tool | null>(null)
-  const [isReturning, setIsReturning] = useState(false)
-  const [returnError, setReturnError] = useState<string | null>(null)
 
   const job = useFileJob<UnlockArgs>(unlockSubmitter)
 
-  useEffect(() => {
-    const syncReturnTo = () => {
-      const raw = new URLSearchParams(window.location.search).get('returnTo')
-      setReturnTool(resolveReturnTool(raw))
-    }
-    syncReturnTo()
-    window.addEventListener('popstate', syncReturnTo)
-    return () => window.removeEventListener('popstate', syncReturnTo)
-  }, [])
-
   const downloadFileName = outputFileName('unlocked', file?.name)
+
+  const { returnTool, isReturning, returnError, clearReturnError, handleReturnToTool } =
+    useReturnToolHandoff({
+      excludeRoute: '/unlock',
+      resultBlob: job.resultBlob,
+      fileName: job.fileName,
+      fallbackFileName: downloadFileName,
+      resultLabel: 'unlocked PDF',
+    })
 
   const handleSubmit = async () => {
     // The password is optional: restriction-only PDFs (an owner password but no open
     // password) unlock without one, and an empty field is unrepresentable over multipart.
     if (!file) return
-    setReturnError(null)
+    clearReturnError()
     await job.submit({ file, password })
-  }
-
-  const handleReturnToTool = async () => {
-    if (!returnTool || !job.resultBlob) return
-    setIsReturning(true)
-    setReturnError(null)
-    try {
-      const handed = await handoffResultFile(
-        returnTool.href,
-        job.resultBlob,
-        job.fileName ?? downloadFileName,
-        (href) => router.push(href),
-        downloadFileName,
-      )
-      if (!handed) {
-        setReturnError(
-          `This unlocked PDF is too large for automatic handoff (${MAX_FILE_SIZE_MB} MB limit) — download it and open ${returnTool.name} manually.`,
-        )
-      }
-    } catch {
-      setReturnError(
-        `Could not prepare this file for ${returnTool.name} — download it and open it there manually.`,
-      )
-    } finally {
-      setIsReturning(false)
-    }
   }
 
   const handleFileAccepted = (nextFile: File) => {
@@ -84,7 +52,7 @@ export default function UnlockPage() {
     setFile(null)
     setPassword('')
     setVisibilityResetKey((k) => k + 1)
-    setReturnError(null)
+    clearReturnError()
     job.reset()
   }
 
@@ -115,11 +83,7 @@ export default function UnlockPage() {
           returnTool ? (
             <>
               Your decrypted PDF is ready. Continue in {returnTool.name} or download it below.
-              {returnError ? (
-                <span role="alert" className="mt-2 block text-xs font-medium text-danger">
-                  {returnError}
-                </span>
-              ) : null}
+              <ReturnHandoffError error={returnError} />
             </>
           ) : (
             'Your decrypted PDF is ready and has no password locks. Click below to download.'
@@ -128,17 +92,11 @@ export default function UnlockPage() {
         downloadLabel="Download Unlocked PDF"
         doneActions={
           returnTool && job.resultBlob ? (
-            <button
-              type="button"
-              disabled={isReturning}
-              onClick={() => void handleReturnToTool()}
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent px-6 text-sm font-semibold text-accent-foreground hover:bg-accent-hover disabled:opacity-50 transition-colors cursor-pointer"
-            >
-              <span>
-                {isReturning ? `Opening ${returnTool.name}...` : `Continue in ${returnTool.name}`}
-              </span>
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </button>
+            <ReturnContinueButton
+              toolName={returnTool.name}
+              isReturning={isReturning}
+              onContinue={() => void handleReturnToTool()}
+            />
           ) : undefined
         }
         enablePdfPreview

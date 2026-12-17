@@ -1,7 +1,6 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import DOMPurify from 'dompurify'
 
 /**
  * Client-side Word preview via mammoth.
@@ -100,12 +99,15 @@ export default function DocxPreview({
     readSource(source)
       .then(async (buffer) => {
         try {
-          const mammothModule = await import('mammoth')
+          const [mammothModule, domPurifyModule] = await Promise.all([
+            import('mammoth'),
+            import('dompurify'),
+          ])
           const result = await mammothModule.default.convertToHtml({ arrayBuffer: buffer })
           if (!cancelled) {
             // The document is untrusted input; strip anything script-like before it is
             // injected. DOMPurify keeps <img> (mammoth embeds images as data URIs).
-            setHtml(DOMPurify.sanitize(result.value, { USE_PROFILES: { html: true } }))
+            setHtml(domPurifyModule.default.sanitize(result.value, { USE_PROFILES: { html: true } }))
             setIsLoading(false)
           }
         } catch {

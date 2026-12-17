@@ -334,4 +334,115 @@ describe('EditPdfPage direct manipulation, synced inspector, clamped popovers, a
     fireEvent.change(formInput, { target: { value: 'Acme Corp' } })
     expect(formInput).toHaveValue('Acme Corp')
   })
+
+  it('clears drag state when pointer capture is lost', async () => {
+    await renderLoadedEditPage()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Shape' }))
+    act(() => {
+      viewerBridge.latestProps?.onDrawBox?.(0, { x0: 0.2, y0: 0.3, x1: 0.5, y1: 0.45 })
+    })
+    const rectangle = screen.getByRole('group', { name: 'Rectangle on page 1' })
+    const leftBefore = rectangle.style.left
+    const topBefore = rectangle.style.top
+
+    fireEvent.pointerDown(rectangle, {
+      clientX: 150,
+      clientY: 280,
+      pointerId: 1,
+      button: 0,
+    })
+    fireEvent.lostPointerCapture(rectangle, { pointerId: 1 })
+    fireEvent.pointerMove(rectangle, {
+      clientX: 420,
+      clientY: 520,
+      pointerId: 1,
+    })
+    fireEvent.pointerUp(rectangle, {
+      clientX: 420,
+      clientY: 520,
+      pointerId: 1,
+    })
+
+    expect(rectangle.style.left).toBe(leftBefore)
+    expect(rectangle.style.top).toBe(topBefore)
+  })
+
+  it('does not leave a sticky pin click suppressed after a drag with no follow-up click', async () => {
+    await renderLoadedEditPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Sticky Note' }))
+    act(() => {
+      viewerBridge.latestProps?.onPointClick?.(0, { x: 0.5, y: 0.5 })
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Close note popover' }))
+    expect(screen.queryByTestId('sticky-note-popover')).not.toBeInTheDocument()
+
+    const viewer = screen.getByTestId('mock-pdf-viewer')
+    const pin = within(viewer).getByRole('button', { name: /Sticky note on page 1/i })
+    fireEvent.pointerDown(pin, { clientX: 100, clientY: 100, pointerId: 1, button: 0 })
+    fireEvent.pointerMove(pin, { clientX: 130, clientY: 120, pointerId: 1 })
+    fireEvent.pointerUp(pin, { clientX: 130, clientY: 120, pointerId: 1 })
+
+    // Let the drag's click-suppression window expire without a click landing.
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    fireEvent.click(pin)
+    expect(screen.getByTestId('sticky-note-popover')).toBeInTheDocument()
+  })
+
+  it('ignores a stale inline-edit id after undo removes the editing text box', async () => {
+    await renderLoadedEditPage()
+
+    act(() => {
+      viewerBridge.latestProps?.onTextSelection?.(0, [{ x0: 0.1, y0: 0.2, x1: 0.4, y1: 0.24 }])
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Text' }))
+    act(() => {
+      viewerBridge.latestProps?.onDrawBox?.(0, { x0: 0.15, y0: 0.4, x1: 0.75, y1: 0.5 })
+    })
+    expect(screen.getByRole('textbox', { name: 'Edit text box on page 1' })).toHaveFocus()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(
+      screen.queryByRole('group', { name: /Text box on page 1/i }),
+    ).not.toBeInTheDocument()
+
+    const highlight = screen.getByRole('button', { name: 'Highlight on page 1' })
+    fireEvent.click(highlight)
+    expect(highlight.style.left).toBe('10%')
+    highlight.focus()
+    fireEvent.keyDown(highlight, { key: 'ArrowRight' })
+    expect(highlight.style.left).toBe('11%')
+  })
+
+  it('throttles sticky popover repositioning to one animation frame per scroll burst', async () => {
+    const frames: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames.push(callback)
+      return frames.length
+    })
+    const cafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    await renderLoadedEditPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Sticky Note' }))
+    act(() => {
+      viewerBridge.latestProps?.onPointClick?.(0, { x: 0.5, y: 0.5 })
+    })
+    expect(screen.getByTestId('sticky-note-popover')).toBeInTheDocument()
+    expect(frames).toHaveLength(1)
+
+    window.dispatchEvent(new Event('scroll'))
+    window.dispatchEvent(new Event('scroll'))
+    window.dispatchEvent(new Event('resize'))
+    expect(frames).toHaveLength(1)
+
+    act(() => {
+      const frame = frames.shift()
+      frame?.(16)
+    })
+    window.dispatchEvent(new Event('scroll'))
+    expect(frames).toHaveLength(1)
+
+    expect(rafSpy).toHaveBeenCalled()
+    expect(cafSpy).toBeDefined()
+  })
 })

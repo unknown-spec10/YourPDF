@@ -66,10 +66,12 @@ vi.mock('@/lib/api', async (importOriginal) => {
 
 import DocxToPdfPage from '../docx-to-pdf/page'
 import PptxToPdfPage from '../pptx-to-pdf/page'
+import XlsxToPdfPage from '../xlsx-to-pdf/page'
 import OfficeToPdfPage from '@/components/tool/OfficeToPdfPage'
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 function pdfResponse(filename: string) {
   return {
@@ -281,5 +283,86 @@ describe('OfficeToPdfPage routes', () => {
     dropFiles([new File(['a'], 'first.pptx', { type: PPTX_MIME })])
     expect(await screen.findByText('Selected presentation')).toBeInTheDocument()
     expect(screen.queryByTestId('batch-queue')).not.toBeInTheDocument()
+  })
+
+  it('renders Excel layout settings and submits orientation and fit_to_page for single and batch jobs', async () => {
+    mocks.pathname = '/xlsx-to-pdf'
+    mocks.submitJob.mockResolvedValue(pdfResponse('converted_budget.pdf'))
+    const file = new File(['xlsx-bytes'], 'budget.xlsx', { type: XLSX_MIME })
+
+    const { unmount } = render(<XlsxToPdfPage />)
+    dropFiles([file])
+
+    expect(await screen.findByText('Selected spreadsheet')).toBeInTheDocument()
+    expect(screen.getByText('Layout settings')).toBeInTheDocument()
+
+    const orientationSelect = screen.getByLabelText('Page orientation') as HTMLSelectElement
+    const scalingSelect = screen.getByLabelText('Page scaling') as HTMLSelectElement
+    expect(orientationSelect.value).toBe('auto')
+    expect(scalingSelect.value).toBe('none')
+
+    fireEvent.change(orientationSelect, { target: { value: 'landscape' } })
+    fireEvent.change(scalingSelect, { target: { value: 'fit_columns' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Convert to PDF' }))
+
+    await waitFor(() => expect(mocks.submitJob).toHaveBeenCalledTimes(1))
+    const [endpoint, form] = mocks.submitJob.mock.calls[0]
+    expect(endpoint).toBe('/api/v1/office/xlsx-to-pdf')
+    expect((form as FormData).get('file')).toBe(file)
+    expect((form as FormData).get('orientation')).toBe('landscape')
+    expect((form as FormData).get('fit_to_page')).toBe('fit_columns')
+    unmount()
+
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const formData = init?.body as FormData
+      const uploaded = formData.get('file') as File
+      const stem = uploaded.name.replace(/\.[^.]+$/, '')
+      return pdfResponse(`converted_${stem}.pdf`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<XlsxToPdfPage />)
+    dropFiles([
+      new File(['a'], 'q1.xlsx', { type: XLSX_MIME }),
+      new File(['b'], 'q2.xlsx', { type: XLSX_MIME }),
+    ])
+
+    expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Page orientation'), { target: { value: 'portrait' } })
+    fireEvent.change(screen.getByLabelText('Page scaling'), { target: { value: 'fit_sheet' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
+
+    await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    for (const [url, init] of fetchMock.mock.calls) {
+      expect(url).toContain('/api/v1/office/xlsx-to-pdf')
+      const body = init?.body as FormData
+      expect(body.get('orientation')).toBe('portrait')
+      expect(body.get('fit_to_page')).toBe('fit_sheet')
+    }
+  })
+
+  it('labels saved worksheet defaults clearly, documents the workbook rewrite limitation, and resets layout settings', async () => {
+    mocks.pathname = '/xlsx-to-pdf'
+    render(<XlsxToPdfPage />)
+    dropFiles([new File(['xlsx'], 'budget.xlsx', { type: XLSX_MIME })])
+
+    const orientationSelect = (await screen.findByLabelText('Page orientation')) as HTMLSelectElement
+    const scalingSelect = screen.getByLabelText('Page scaling') as HTMLSelectElement
+    expect(orientationSelect.options[0].text).toBe('Keep worksheet setting')
+    expect(scalingSelect.options[0].text).toBe('Keep worksheet setting')
+    expect(
+      screen.getByText(/may drop advanced Excel features such as charts, images, macros, or pivot tables/i),
+    ).toBeInTheDocument()
+
+    fireEvent.change(orientationSelect, { target: { value: 'landscape' } })
+    fireEvent.change(scalingSelect, { target: { value: 'fit_sheet' } })
+    expect(orientationSelect.value).toBe('landscape')
+    expect(scalingSelect.value).toBe('fit_sheet')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file' }))
+    dropFiles([new File(['xlsx'], 'next.xlsx', { type: XLSX_MIME })])
+    expect(await screen.findByLabelText('Page orientation')).toHaveValue('auto')
+    expect(screen.getByLabelText('Page scaling')).toHaveValue('none')
   })
 })

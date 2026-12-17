@@ -287,3 +287,45 @@ def test_workflow_flatten_step(tmp_path: Path):
     assert widgets == 0
     assert annots == 1
     assert "Elena Vance" in text
+
+
+def test_flatten_pdf_uses_light_save_flags_and_preserves_baked_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    src = _make_interactive_pdf(tmp_path / "form.pdf")
+
+    recorded_kwargs: list[dict] = []
+    orig_save = pymupdf.Document.save
+
+    def spy_save(self, *args, **kwargs):
+        recorded_kwargs.append(dict(kwargs))
+        return orig_save(self, *args, **kwargs)
+
+    monkeypatch.setattr(pymupdf.Document, "save", spy_save)
+
+    in_memory_bytes = flatten_pdf(str(src), flatten_forms=True, flatten_annotations=True)
+    assert isinstance(in_memory_bytes, bytes)
+
+    out_path = tmp_path / "flattened.pdf"
+    result = flatten_pdf(
+        str(src),
+        flatten_forms=True,
+        flatten_annotations=True,
+        output_path=str(out_path),
+    )
+    assert result == {"signatures_invalidated": False}
+
+    expected_kwargs = {
+        "garbage": 1,
+        "deflate": True,
+        "deflate_images": False,
+        "clean": False,
+    }
+    assert recorded_kwargs == [expected_kwargs, expected_kwargs]
+
+    for payload in (in_memory_bytes, out_path.read_bytes()):
+        widgets, annots, text = _count_widgets_and_annots(payload)
+        assert widgets == 0
+        assert annots == 0
+        assert "Selectable vector body text" in text
+        assert "Elena Vance" in text

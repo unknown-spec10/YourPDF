@@ -8,9 +8,19 @@ export interface OcrLanguageOption {
 }
 
 export type OcrMode = 'skip' | 'force' | 'redo'
+export type InlineOcrMode = 'auto' | 'always' | 'off'
 export type OcrOutputFormat = 'pdf' | 'txt'
 export type EnhanceCleanupMode = 'ocr_clean' | 'bw_print' | 'color_clean'
 export type EnhanceDpi = 150 | 200 | 300
+
+export const INLINE_OCR_MODE_OPTIONS: ReadonlyArray<{
+  value: InlineOcrMode
+  label: string
+}> = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'always', label: 'Always OCR' },
+  { value: 'off', label: 'No OCR' },
+]
 
 export const MAX_OCR_LANGUAGES = 3
 

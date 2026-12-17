@@ -819,6 +819,7 @@ export default function SignPage() {
   const sliderGestureSeqRef = useRef(0)
   const dragRef = useRef<{
     fieldId: string
+    pointerId: number
     mode: 'move' | 'resize'
     gestureKey: string
     startX: number
@@ -827,8 +828,20 @@ export default function SignPage() {
     cy: number
     width: number
     fontSize: number
+    rotation: number
     fieldType: FieldType
-    moved: boolean
+    stageWidth: number
+    stageHeight: number
+    element: HTMLDivElement | null
+    textSpan: HTMLSpanElement | null
+    initialTransform: string
+    initialWidth: string
+    initialFontSize: string
+    lastCx: number
+    lastCy: number
+    lastWidth: number
+    lastFontSize: number
+    rafId: number | null
   } | null>(null)
   const fieldsRef = useRef<SignField[]>(fields)
   const selectedFieldIdRef = useRef<string | null>(selectedFieldId)
@@ -918,7 +931,14 @@ export default function SignPage() {
   useEffect(() => {
     const node = placeRef.current
     if (!node) return
-    const apply = (width: number) => {
+    const apply = (width: number, height: number) => {
+      // Keep an in-flight drag's cached stage bounds in sync with the layout so
+      // resize mid-gesture cannot commit percentages measured against a stale rect.
+      const active = dragRef.current
+      if (active) {
+        active.stageWidth = width
+        active.stageHeight = height
+      }
       if (width >= 1) {
         // Quantize to 40px steps: re-rendering the full page on every >=1px
         // resize during a window drag thrashes the canvas for sub-pixel gains.
@@ -926,19 +946,22 @@ export default function SignPage() {
         setStageWidth((prev) => (Math.abs(prev - quantized) < 1 ? prev : quantized))
       }
     }
-    apply(node.clientWidth)
+    apply(node.clientWidth, node.clientHeight)
     if (typeof ResizeObserver === 'undefined') {
-      const measure = () => apply(node.clientWidth)
+      const measure = () => {
+        const rect = node.getBoundingClientRect()
+        apply(rect.width || node.clientWidth, rect.height || node.clientHeight)
+      }
       window.addEventListener('resize', measure)
       return () => window.removeEventListener('resize', measure)
     }
     const observer = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect
-      if (rect) apply(rect.width)
+      if (rect) apply(rect.width, rect.height)
     })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [doc])
+  }, [doc, serverPageUrl])
 
   // Render the active page locally onto the canvas whenever the document, page, or width changes.
   useEffect(() => {
@@ -1306,16 +1329,74 @@ export default function SignPage() {
     setFormError(null)
   }
 
+  const restoreDragPreview = useCallback((d: NonNullable<typeof dragRef.current>) => {
+    if (d.rafId !== null) {
+      cancelAnimationFrame(d.rafId)
+      d.rafId = null
+    }
+    if (d.element) {
+      d.element.style.transform = d.initialTransform
+      d.element.style.width = d.initialWidth
+    }
+    if (d.textSpan) {
+      d.textSpan.style.fontSize = d.initialFontSize
+    }
+  }, [])
+
+  const cancelActiveDrag = useCallback(() => {
+    const d = dragRef.current
+    if (!d) return
+    restoreDragPreview(d)
+    dragRef.current = null
+  }, [restoreDragPreview])
+
+  useEffect(() => {
+    cancelActiveDrag()
+    return () => {
+      cancelActiveDrag()
+    }
+  }, [previewPage, cancelActiveDrag])
+
+  const applyDragPreview = (d: NonNullable<typeof dragRef.current>) => {
+    if (!d.element) return
+    if (d.mode === 'move') {
+      const dxPx = ((d.lastCx - d.cx) / 100) * d.stageWidth
+      const dyPx = ((d.lastCy - d.cy) / 100) * d.stageHeight
+      d.element.style.transform = `translate3d(${dxPx}px, ${dyPx}px, 0) translate(-50%, -50%) rotate(${d.rotation}deg)`
+      return
+    }
+    if (d.fieldType === 'date' || d.fieldType === 'text') {
+      if (d.textSpan) {
+        d.textSpan.style.fontSize = `${(d.lastFontSize / 612) * 100}cqw`
+      }
+    } else {
+      d.element.style.width = `${d.lastWidth}%`
+    }
+  }
+
+  const scheduleDragPreview = (d: NonNullable<typeof dragRef.current>) => {
+    if (d.rafId !== null) return
+    d.rafId = requestAnimationFrame(() => {
+      d.rafId = null
+      if (dragRef.current !== d) return
+      applyDragPreview(d)
+    })
+  }
+
   const handleFieldPointerDown = (e: React.PointerEvent<HTMLDivElement>, field: SignField) => {
     e.stopPropagation()
     e.preventDefault()
+    cancelActiveDrag()
     setSelectedFieldId(field.id)
     setRepeatError(null)
     setRepeatNotice(null)
-    e.currentTarget.setPointerCapture(e.pointerId)
+    e.currentTarget.setPointerCapture?.(e.pointerId)
+    const rect = placeRef.current?.getBoundingClientRect()
+    const element = e.currentTarget
     gestureSeqRef.current += 1
     dragRef.current = {
       fieldId: field.id,
+      pointerId: e.pointerId,
       mode: 'move',
       gestureKey: `move:${field.id}:${gestureSeqRef.current}`,
       startX: e.clientX,
@@ -1324,37 +1405,50 @@ export default function SignPage() {
       cy: field.cy,
       width: field.width,
       fontSize: field.fontSize,
+      rotation: field.rotation,
       fieldType: field.type,
-      moved: false,
+      stageWidth: rect ? rect.width : 0,
+      stageHeight: rect ? rect.height : 0,
+      element,
+      textSpan: null,
+      initialTransform: element.style.transform,
+      initialWidth: element.style.width,
+      initialFontSize: '',
+      lastCx: field.cx,
+      lastCy: field.cy,
+      lastWidth: field.width,
+      lastFontSize: field.fontSize,
+      rafId: null,
     }
   }
 
   const handleFieldPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const d = dragRef.current
-    const box = placeRef.current
-    if (!d || d.mode !== 'move' || !box) return
-    const r = box.getBoundingClientRect()
-    if (r.width <= 0 || r.height <= 0) return
+    if (!d || d.mode !== 'move' || d.pointerId !== e.pointerId) return
+    if (d.stageWidth <= 0 || d.stageHeight <= 0) return
     const dx = e.clientX - d.startX
     const dy = e.clientY - d.startY
-    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) d.moved = true
-    updateField(
-      d.fieldId,
-      {
-        cx: clamp(d.cx + (dx / r.width) * 100, 0, 100),
-        cy: clamp(d.cy + (dy / r.height) * 100, 0, 100),
-      },
-      d.gestureKey,
-    )
+    d.lastCx = clamp(d.cx + (dx / d.stageWidth) * 100, 0, 100)
+    d.lastCy = clamp(d.cy + (dy / d.stageHeight) * 100, 0, 100)
+    scheduleDragPreview(d)
   }
 
   const handleResizePointerDown = (e: React.PointerEvent<HTMLButtonElement>, field: SignField) => {
     e.stopPropagation()
     e.preventDefault()
-    e.currentTarget.setPointerCapture(e.pointerId)
+    cancelActiveDrag()
+    e.currentTarget.setPointerCapture?.(e.pointerId)
+    const rect = placeRef.current?.getBoundingClientRect()
+    const parentEl = e.currentTarget.parentElement
+    const element = parentEl instanceof HTMLDivElement ? parentEl : null
+    const textSpan =
+      element && (field.type === 'date' || field.type === 'text')
+        ? element.querySelector('span')
+        : null
     gestureSeqRef.current += 1
     dragRef.current = {
       fieldId: field.id,
+      pointerId: e.pointerId,
       mode: 'resize',
       gestureKey: `resize:${field.id}:${gestureSeqRef.current}`,
       startX: e.clientX,
@@ -1363,41 +1457,62 @@ export default function SignPage() {
       cy: field.cy,
       width: field.width,
       fontSize: field.fontSize,
+      rotation: field.rotation,
       fieldType: field.type,
-      moved: false,
+      stageWidth: rect ? rect.width : 0,
+      stageHeight: rect ? rect.height : 0,
+      element,
+      textSpan,
+      initialTransform: element?.style.transform ?? '',
+      initialWidth: element?.style.width ?? '',
+      initialFontSize: textSpan?.style.fontSize ?? '',
+      lastCx: field.cx,
+      lastCy: field.cy,
+      lastWidth: field.width,
+      lastFontSize: field.fontSize,
+      rafId: null,
     }
   }
 
   const handleResizePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     const d = dragRef.current
-    const box = placeRef.current
-    if (!d || d.mode !== 'resize' || !box) return
-    const r = box.getBoundingClientRect()
-    if (r.width <= 0) return
-    const deltaPct = ((e.clientX - d.startX) / r.width) * 100
+    if (!d || d.mode !== 'resize' || d.pointerId !== e.pointerId) return
+    if (d.stageWidth <= 0) return
+    const deltaPct = ((e.clientX - d.startX) / d.stageWidth) * 100
     if (d.fieldType === 'date' || d.fieldType === 'text') {
-      updateField(
-        d.fieldId,
-        { fontSize: clamp(Math.round(d.fontSize + deltaPct * 0.5), 8, 36) },
-        d.gestureKey,
-      )
+      d.lastFontSize = clamp(Math.round(d.fontSize + deltaPct * 0.5), 8, 36)
     } else if (d.fieldType === 'checkmark') {
-      updateField(
-        d.fieldId,
-        { width: clamp(Number((d.width + deltaPct).toFixed(1)), 2, 15) },
-        d.gestureKey,
-      )
+      d.lastWidth = clamp(Number((d.width + deltaPct).toFixed(1)), 2, 15)
     } else {
-      updateField(
-        d.fieldId,
-        { width: clamp(Number((d.width + deltaPct).toFixed(1)), 6, 60) },
-        d.gestureKey,
-      )
+      d.lastWidth = clamp(Number((d.width + deltaPct).toFixed(1)), 6, 60)
+    }
+    scheduleDragPreview(d)
+  }
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLElement>) => {
+    const d = dragRef.current
+    if (!d || d.pointerId !== e.pointerId) return
+    restoreDragPreview(d)
+    dragRef.current = null
+    if (d.mode === 'move') {
+      if (d.lastCx !== d.cx || d.lastCy !== d.cy) {
+        updateField(d.fieldId, { cx: d.lastCx, cy: d.lastCy }, d.gestureKey)
+      }
+      return
+    }
+    if (d.fieldType === 'date' || d.fieldType === 'text') {
+      if (d.lastFontSize !== d.fontSize) {
+        updateField(d.fieldId, { fontSize: d.lastFontSize }, d.gestureKey)
+      }
+    } else if (d.lastWidth !== d.width) {
+      updateField(d.fieldId, { width: d.lastWidth }, d.gestureKey)
     }
   }
 
-  const handlePointerUp = () => {
-    dragRef.current = null
+  const handlePointerCancel = (e: React.PointerEvent<HTMLElement>) => {
+    const d = dragRef.current
+    if (!d || d.pointerId !== e.pointerId) return
+    cancelActiveDrag()
   }
 
   // Slider keyboard pattern for the resize handle (mirrors #17): arrows step
@@ -1448,6 +1563,9 @@ export default function SignPage() {
 
   const handleDeleteField = useCallback(
     (id: string) => {
+      if (dragRef.current?.fieldId === id) {
+        cancelActiveDrag()
+      }
       const deleted = fieldsRef.current.find((f) => f.id === id)
       fieldsRef.current = fieldsRef.current.filter((f) => f.id !== id)
       dispatchFields({ type: 'remove', id })
@@ -1462,7 +1580,7 @@ export default function SignPage() {
         announce(`${FIELD_LABELS[deleted.type]} removed`)
       }
     },
-    [announce],
+    [announce, cancelActiveDrag],
   )
 
   const deleteActiveField = useCallback(() => {
@@ -1512,6 +1630,7 @@ export default function SignPage() {
   }
 
   const resetWorkspace = () => {
+    cancelActiveDrag()
     setPreviewPage(1)
     fieldsRef.current = []
     dispatchFields({ type: 'reset' })
@@ -1645,6 +1764,7 @@ export default function SignPage() {
         previewFileName={outputFileName('signed', file?.name)}
         enableResultCompare
         errorTitle="Signing Failed"
+        mobileLayout="canvas-first"
         mobileSettingsLabel="Signatures"
         mobileSettingsOpen={mobileSettingsOpen}
         onMobileSettingsOpenChange={setMobileSettingsOpen}
@@ -2422,7 +2542,8 @@ export default function SignPage() {
                           }}
                           onPointerMove={handleFieldPointerMove}
                           onPointerUp={handlePointerUp}
-                          onPointerCancel={handlePointerUp}
+                          onPointerCancel={handlePointerCancel}
+                          onLostPointerCapture={handlePointerCancel}
                           onKeyDown={handleFieldKeyDown}
                           className={`absolute cursor-move touch-none rounded-[2px] focus:outline-none focus-visible:ring-4 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background ${
                             isSelected
@@ -2506,7 +2627,8 @@ export default function SignPage() {
                               onPointerDown={(e) => handleResizePointerDown(e, field)}
                               onPointerMove={handleResizePointerMove}
                               onPointerUp={handlePointerUp}
-                              onPointerCancel={handlePointerUp}
+                              onPointerCancel={handlePointerCancel}
+                              onLostPointerCapture={handlePointerCancel}
                               onKeyDown={(e) => handleResizeKeyDown(e, field)}
                               aria-label={`Resize ${fieldLabel.toLowerCase()}`}
                               className="absolute -bottom-3 -right-3 h-6 w-6 min-h-6 min-w-6 cursor-nwse-resize touch-none rounded-full border-2 border-white bg-accent shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1"

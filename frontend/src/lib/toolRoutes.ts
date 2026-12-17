@@ -29,6 +29,7 @@ export const KNOWN_TOOL_ROUTES = [
   '/rotate',
   '/crop-pdf',
   '/organize',
+  '/nup',
   '/watermark',
   '/add-page-numbers',
   '/ocr',
@@ -41,6 +42,7 @@ export const KNOWN_TOOL_ROUTES = [
   '/convert-image',
   '/rotate-image',
   '/watermark-image',
+  '/image-metadata',
   // Office suite
   '/merge-docx',
   '/docx-to-pdf',

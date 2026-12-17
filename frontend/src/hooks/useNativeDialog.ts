@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import type { KeyboardEvent, MouseEvent, RefObject, SyntheticEvent } from 'react'
 
-export type DialogFocusOrder = 'previous-first' | 'return-first'
+type DialogFocusOrder = 'previous-first' | 'return-first'
 
 export interface UseNativeDialogOptions {
   open: boolean

@@ -1,6 +1,6 @@
 import { MAX_CLIENT_UNZIP_BYTES } from '@/lib/limits'
 
-export interface ZipEntryMetadata {
+interface ZipEntryMetadata {
   /** Original path inside the ZIP archive. */
   path: string
   /** Basename without directory prefix (e.g. `page_1.pdf`). */
@@ -11,12 +11,12 @@ export interface ZipEntryMetadata {
   size: number
 }
 
-export interface UnpackedZipEntry extends ZipEntryMetadata {
+interface UnpackedZipEntry extends ZipEntryMetadata {
   /** Uncompressed entry bytes backed by an ArrayBuffer (zero-copy when already full-buffer). */
   bytes: Uint8Array<ArrayBuffer>
 }
 
-export type UnpackZipFailureReason =
+type UnpackZipFailureReason =
   | 'compressed-too-large'
   | 'uncompressed-too-large'
   | 'too-many-entries'

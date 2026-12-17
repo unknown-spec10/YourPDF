@@ -433,6 +433,13 @@ def _is_multi_file_function(node) -> bool:
     return sum(annotation.count("UploadFile") for annotation in annotations) >= 2
 
 
+def test_repair_verify_stays_a_leaf_module():
+    """Repair verification is shared by worker and parent; it must stay native/FastAPI-free."""
+    source = (APP / "tasks" / "pdf" / "repair" / "verify.py").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(from|import)\s+(pikepdf|fastapi)\b", source, re.MULTILINE)
+    assert not re.search(r"^\s*(from|import)\s+app\.tasks", source, re.MULTILINE)
+
+
 def test_textlayer_stays_a_leaf_module():
     """The three PyMuPDF engines import `textlayer`; it must not pull `app.tasks` back in.
 
@@ -440,6 +447,13 @@ def test_textlayer_stays_a_leaf_module():
     process just to answer "is this page a scan?".
     """
     source = (APP / "tasks" / "pdf" / "textlayer.py").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(from|import)\s+app\.tasks", source, re.MULTILINE)
+    assert not re.search(r"^\s*(from|import)\s+(pymupdf|fitz)\b", source, re.MULTILINE)
+
+
+def test_pymupdf_io_stays_a_leaf_module():
+    """PyMuPDF worker engines import `pymupdf_io`; it must not pull `app.tasks` or `pymupdf` in."""
+    source = (APP / "tasks" / "pdf" / "pymupdf_io.py").read_text(encoding="utf-8")
     assert not re.search(r"^\s*(from|import)\s+app\.tasks", source, re.MULTILINE)
     assert not re.search(r"^\s*(from|import)\s+(pymupdf|fitz)\b", source, re.MULTILINE)
 

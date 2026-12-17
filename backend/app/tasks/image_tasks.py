@@ -33,7 +33,6 @@ from app.tasks.common import (
 )
 from app.tasks.image_decode import decode_bounded_rgba
 from app.tasks.watermark_spec import (
-    WATERMARK_FONTS,
     WATERMARK_MARGIN,
     parse_hex_rgb,
     resolve_watermark_coords,
@@ -1530,8 +1529,6 @@ _WATERMARK_FONT_CANDIDATES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] =
     ),
 }
 
-IMAGE_WATERMARK_FONTS = WATERMARK_FONTS
-
 
 def resolve_image_watermark_color(color: str) -> tuple[int, int, int]:
     """Resolve a preset image watermark color name or #RGB/#RRGGBB hex string to an RGB tuple."""
@@ -1562,10 +1559,7 @@ def _load_watermark_font(
             return ImageFont.truetype(name, px_size)
         except OSError:
             continue
-    try:
-        return ImageFont.load_default(size=px_size)
-    except TypeError:
-        return ImageFont.load_default()
+    return ImageFont.load_default(size=px_size)
 
 
 def _composite_stamp(layer: Image.Image, stamp: Image.Image, cx: float, cy: float) -> None:

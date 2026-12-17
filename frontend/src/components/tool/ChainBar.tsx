@@ -15,7 +15,7 @@ import {
   type Tool,
 } from '@/lib/tools'
 
-export interface ZipChainFileMetadata {
+interface ZipChainFileMetadata {
   name: string
   type: string
   size: number

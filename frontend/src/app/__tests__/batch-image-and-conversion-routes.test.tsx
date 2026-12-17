@@ -363,6 +363,11 @@ describe('ToolShell batch mode across all 10 image and conversion routes', () =>
     ])
 
     expect(await screen.findByTestId('batch-queue')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('radiogroup', { name: 'Extraction output mode' }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('View in Browser')).not.toBeInTheDocument()
+    expect(screen.queryByText('Download as TXT')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Process 2 files' }))
 
     await waitFor(() => expect(screen.getAllByText('Done')).toHaveLength(2))

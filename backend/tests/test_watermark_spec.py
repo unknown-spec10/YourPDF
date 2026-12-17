@@ -71,7 +71,6 @@ def test_watermark_fonts_parity_with_image_font_candidates():
     from app.tasks import image_tasks
 
     assert WATERMARK_FONTS == frozenset(image_tasks._WATERMARK_FONT_CANDIDATES)
-    assert image_tasks.IMAGE_WATERMARK_FONTS is WATERMARK_FONTS
 
 
 def test_validate_watermark_font_accepts_all_and_rejects_unknown():

@@ -20,7 +20,7 @@ import {
 import PdfThumbnailCanvas from '@/components/pdf/PdfThumbnailCanvas'
 import type { OrganizerItem } from './types'
 
-export interface OrganizerTileProps {
+interface OrganizerTileProps {
   item: OrganizerItem
   index: number
   total: number

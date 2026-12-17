@@ -7,7 +7,7 @@ import { ScrollableRegion } from '@/components/tool/PreviewPane'
 import { useImagePreview } from '@/hooks/useImagePreview'
 import { formatBytes } from '@/lib/format'
 
-export type ImageRotation = number
+type ImageRotation = number
 export type CornerFill = 'transparent' | 'white' | 'black'
 
 interface ImageSourcePreviewProps {

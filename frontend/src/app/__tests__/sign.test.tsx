@@ -1,6 +1,7 @@
+import { Profiler } from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { LIBRARY_STORAGE_KEY } from '@/lib/sign'
+import { LIBRARY_STORAGE_KEY, MAX_PLACEMENTS } from '@/lib/sign'
 
 const mocks = vi.hoisted(() => ({
   submitJob: vi.fn(),
@@ -682,6 +683,362 @@ describe('Sign PDF multi-field workspace', () => {
     expect(screen.getByRole('button', { name: 'Undo' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Redo' })).toBeDisabled()
   })
+
+  it('drags across 20 pointermove events with zero renders or layout reads, previews via rAF transform, and commits once on pointerup', async () => {
+    seedSavedSignature()
+    const onRender = vi.fn()
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    try {
+      render(
+        <Profiler id="SignPage" onRender={onRender}>
+          <SignPage />
+        </Profiler>,
+      )
+      dropPdf()
+
+      const stage = await screen.findByTestId('sign-preview-stage')
+      const rectSpy = vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        width: 500,
+        height: 700,
+        right: 500,
+        bottom: 700,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      })
+
+      // Place a signature at (50%, 50%) -> already selected
+      fireEvent.click(stage, { clientX: 250, clientY: 350 })
+      const fieldEl = screen.getByTestId('placed-field-signature')
+      fieldEl.setPointerCapture = vi.fn()
+
+      rectSpy.mockClear()
+      onRender.mockClear()
+
+      // pointerdown caches stage bounds once
+      fireEvent.pointerDown(fieldEl, { pointerId: 1, clientX: 250, clientY: 350 })
+      expect(rectSpy).toHaveBeenCalledTimes(1)
+
+      rectSpy.mockClear()
+      onRender.mockClear()
+
+      // 20 consecutive pointermove events: zero renders, zero getBoundingClientRect reads, single coalesced rAF
+      for (let i = 1; i <= 20; i++) {
+        fireEvent.pointerMove(fieldEl, {
+          pointerId: 1,
+          clientX: 250 + i * 5,
+          clientY: 350 + i * 7,
+        })
+      }
+      expect(onRender).toHaveBeenCalledTimes(0)
+      expect(rectSpy).toHaveBeenCalledTimes(0)
+      expect(rafSpy).toHaveBeenCalledTimes(1)
+      // Inspector still shows pre-drag coordinates until pointerup
+      expect(screen.getByLabelText('X (%)')).toHaveValue(50)
+      expect(screen.getByLabelText('Y (%)')).toHaveValue(50)
+
+      // Flush the single coalesced animation frame -> GPU-composited translate3d applied
+      const frame = rafQueue.shift()
+      expect(frame).toBeDefined()
+      frame!(16)
+      expect(fieldEl.style.transform).toBe('translate3d(100px, 140px, 0) translate(-50%, -50%) rotate(0deg)')
+
+      // pointerup clears transient transform and commits once
+      fireEvent.pointerUp(fieldEl, { pointerId: 1 })
+      expect(onRender).toHaveBeenCalled()
+      expect(rectSpy).toHaveBeenCalledTimes(0)
+      expect(screen.getByLabelText('X (%)')).toHaveValue(70)
+      expect(screen.getByLabelText('Y (%)')).toHaveValue(70)
+      expect(fieldEl.style.transform).toBe('translate(-50%, -50%) rotate(0deg)')
+
+      // Ctrl+Z restores exact pre-drag position in a single step
+      fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+      expect(screen.getByLabelText('X (%)')).toHaveValue(50)
+      expect(screen.getByLabelText('Y (%)')).toHaveValue(50)
+    } finally {
+      rafSpy.mockRestore()
+      cancelRafSpy.mockRestore()
+    }
+  })
+
+  it('resizes signature, checkmark, and text fields with inline DOM previews and single pointerup commit/undo', async () => {
+    seedSavedSignature()
+    const onRender = vi.fn()
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    try {
+      render(
+        <Profiler id="SignPage" onRender={onRender}>
+          <SignPage />
+        </Profiler>,
+      )
+      dropPdf()
+
+      const stage = await screen.findByTestId('sign-preview-stage')
+      const rectSpy = vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        width: 500,
+        height: 700,
+        right: 500,
+        bottom: 700,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      })
+
+      // 1. Signature resize (clamped [6, 60] to 1dp): start width 24%
+      fireEvent.click(stage, { clientX: 250, clientY: 350 })
+      const sigEl = screen.getByTestId('placed-field-signature')
+      const sigHandle = screen.getByRole('slider', { name: 'Resize signature' })
+      sigHandle.setPointerCapture = vi.fn()
+
+      rectSpy.mockClear()
+      fireEvent.pointerDown(sigHandle, { pointerId: 1, clientX: 250, clientY: 350 })
+      expect(rectSpy).toHaveBeenCalledTimes(1)
+      rectSpy.mockClear()
+      onRender.mockClear()
+
+      // Drag +250px (+50% -> 74% clamped to 60%)
+      fireEvent.pointerMove(sigHandle, { pointerId: 1, clientX: 350, clientY: 350 })
+      fireEvent.pointerMove(sigHandle, { pointerId: 1, clientX: 500, clientY: 350 })
+      expect(onRender).toHaveBeenCalledTimes(0)
+      expect(rectSpy).toHaveBeenCalledTimes(0)
+      rafQueue.shift()!(16)
+      expect(sigEl.style.width).toBe('60%')
+
+      fireEvent.pointerUp(sigHandle, { pointerId: 1 })
+      expect(onRender).toHaveBeenCalled()
+      expect(screen.getByLabelText('Width')).toHaveValue('60')
+
+      fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+      expect(screen.getByLabelText('Width')).toHaveValue('24')
+
+      // 2. Checkmark resize (clamped [2, 15] to 1dp): start width 3.5%
+      fireEvent.click(screen.getByRole('button', { name: 'Checkmark' }))
+      fireEvent.click(stage, { clientX: 200, clientY: 300 })
+      const checkEl = screen.getByTestId('placed-field-checkmark')
+      const checkHandle = screen.getByRole('slider', { name: 'Resize checkmark' })
+      checkHandle.setPointerCapture = vi.fn()
+
+      fireEvent.pointerDown(checkHandle, { pointerId: 2, clientX: 200, clientY: 300 })
+      rectSpy.mockClear()
+      onRender.mockClear()
+
+      // +23px on 500px stage = +4.6% -> 3.5 + 4.6 = 8.1%
+      fireEvent.pointerMove(checkHandle, { pointerId: 2, clientX: 223, clientY: 300 })
+      expect(onRender).toHaveBeenCalledTimes(0)
+      expect(rectSpy).toHaveBeenCalledTimes(0)
+      rafQueue.shift()!(16)
+      expect(checkEl.style.width).toBe('8.1%')
+
+      fireEvent.pointerUp(checkHandle, { pointerId: 2 })
+      expect(onRender).toHaveBeenCalled()
+      expect(checkHandle).toHaveAttribute('aria-valuenow', '8.1')
+      expect(checkEl.style.width).toBe('8.1%')
+
+      fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+      expect(checkHandle).toHaveAttribute('aria-valuenow', '3.5')
+      expect(checkEl.style.width).toBe('3.5%')
+
+      // 3. Text resize (clamped [8, 36] integer): start fontSize 12pt
+      fireEvent.click(screen.getByRole('button', { name: 'Text' }))
+      fireEvent.click(stage, { clientX: 150, clientY: 250 })
+      const textEl = screen.getByTestId('placed-field-text')
+      const textSpan = textEl.querySelector('span') as HTMLSpanElement
+      const textHandle = screen.getByRole('slider', { name: 'Resize text' })
+      textHandle.setPointerCapture = vi.fn()
+
+      fireEvent.pointerDown(textHandle, { pointerId: 3, clientX: 150, clientY: 250 })
+      rectSpy.mockClear()
+      onRender.mockClear()
+
+      // +100px on 500px stage = +20% * 0.5 = +10pt -> 22pt
+      fireEvent.pointerMove(textHandle, { pointerId: 3, clientX: 250, clientY: 250 })
+      expect(onRender).toHaveBeenCalledTimes(0)
+      expect(rectSpy).toHaveBeenCalledTimes(0)
+      rafQueue.shift()!(16)
+      expect(textSpan.style.fontSize).toBe(`${(22 / 612) * 100}cqw`)
+
+      fireEvent.pointerUp(textHandle, { pointerId: 3 })
+      expect(onRender).toHaveBeenCalled()
+      expect(screen.getByLabelText('Font size')).toHaveValue('22')
+
+      fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+      expect(screen.getByLabelText('Font size')).toHaveValue('12')
+    } finally {
+      rafSpy.mockRestore()
+      cancelRafSpy.mockRestore()
+    }
+  })
+
+  it('drags a rotated field along screen axes without drift and restores visual state on pointercancel', async () => {
+    seedSavedSignature()
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    try {
+      render(<SignPage />)
+      dropPdf()
+
+      const stage = await screen.findByTestId('sign-preview-stage')
+      vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        width: 500,
+        height: 700,
+        right: 500,
+        bottom: 700,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      })
+
+      fireEvent.click(stage, { clientX: 250, clientY: 350 })
+      // Rotate field to 90 degrees
+      const rotationInput = screen.getByLabelText('Rotation (°)')
+      fireEvent.change(rotationInput, { target: { value: '90' } })
+
+      const fieldEl = screen.getByTestId('placed-field-signature')
+      fieldEl.setPointerCapture = vi.fn()
+      expect(fieldEl.style.transform).toBe('translate(-50%, -50%) rotate(90deg)')
+
+      // Drag rotated field +50px right, +70px down -> (+10%, +10%)
+      fireEvent.pointerDown(fieldEl, { pointerId: 1, clientX: 250, clientY: 350 })
+      fireEvent.pointerMove(fieldEl, { pointerId: 1, clientX: 300, clientY: 420 })
+      rafQueue.shift()!(16)
+      // Translation delta must precede rotate(90deg)
+      expect(fieldEl.style.transform).toBe('translate3d(50px, 70px, 0) translate(-50%, -50%) rotate(90deg)')
+
+      // Commit on pointerup -> exact screen-axis coordinates (60%, 60%) and clean transform
+      fireEvent.pointerUp(fieldEl, { pointerId: 1 })
+      expect(screen.getByLabelText('X (%)')).toHaveValue(60)
+      expect(screen.getByLabelText('Y (%)')).toHaveValue(60)
+      expect(fieldEl.style.transform).toBe('translate(-50%, -50%) rotate(90deg)')
+
+      // Now start another drag and fire pointercancel mid-drag
+      fireEvent.pointerDown(fieldEl, { pointerId: 2, clientX: 300, clientY: 420 })
+      fireEvent.pointerMove(fieldEl, { pointerId: 2, clientX: 400, clientY: 560 })
+      rafQueue.shift()!(16)
+      expect(fieldEl.style.transform).toBe('translate3d(100px, 140px, 0) translate(-50%, -50%) rotate(90deg)')
+
+      // Schedule one more pending frame before pointercancel to verify cancelAnimationFrame
+      fireEvent.pointerMove(fieldEl, { pointerId: 2, clientX: 410, clientY: 570 })
+      fireEvent.pointerCancel(fieldEl, { pointerId: 2 })
+      expect(cancelRafSpy).toHaveBeenCalled()
+      expect(fieldEl.style.transform).toBe('translate(-50%, -50%) rotate(90deg)')
+      expect(screen.getByLabelText('X (%)')).toHaveValue(60)
+      expect(screen.getByLabelText('Y (%)')).toHaveValue(60)
+
+      // Undo should revert the committed drag back to (50%, 50%), proving pointercancel added no history entry
+      fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+      expect(screen.getByLabelText('X (%)')).toHaveValue(50)
+      expect(screen.getByLabelText('Y (%)')).toHaveValue(50)
+
+      // Tapping a field without moving should not add an undo entry
+      fireEvent.pointerDown(fieldEl, { pointerId: 3, clientX: 250, clientY: 350 })
+      fireEvent.pointerUp(fieldEl, { pointerId: 3 })
+      // Next undo reverts the rotation change (90 -> 0), not a no-op drag
+      fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+      expect(screen.getByLabelText('Rotation (°)')).toHaveValue(0)
+    } finally {
+      rafSpy.mockRestore()
+      cancelRafSpy.mockRestore()
+    }
+  })
+
+  it('performs zero SignPage renders and zero getBoundingClientRect reads during pointermove with MAX_PLACEMENTS (100) fields', async () => {
+    seedSavedSignature()
+    const onRender = vi.fn()
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    try {
+      render(
+        <Profiler id="SignPage" onRender={onRender}>
+          <SignPage />
+        </Profiler>,
+      )
+      dropPdf()
+
+      const stage = await screen.findByTestId('sign-preview-stage')
+      const rectSpy = vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        width: 500,
+        height: 700,
+        right: 500,
+        bottom: 700,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      })
+
+      // Place MAX_PLACEMENTS (100) signature fields on page 1
+      for (let i = 0; i < MAX_PLACEMENTS; i++) {
+        fireEvent.click(stage, {
+          clientX: 50 + (i % 10) * 40,
+          clientY: 50 + Math.floor(i / 10) * 60,
+        })
+      }
+      const placed = screen.getAllByTestId('placed-field-signature')
+      expect(placed).toHaveLength(MAX_PLACEMENTS)
+
+      // Drag the last (already-selected) field across 20 pointermove events
+      const target = placed[MAX_PLACEMENTS - 1]
+      target.setPointerCapture = vi.fn()
+
+      rectSpy.mockClear()
+      fireEvent.pointerDown(target, { pointerId: 1, clientX: 410, clientY: 590 })
+      expect(rectSpy).toHaveBeenCalledTimes(1)
+
+      rectSpy.mockClear()
+      onRender.mockClear()
+
+      for (let step = 1; step <= 20; step++) {
+        fireEvent.pointerMove(target, {
+          pointerId: 1,
+          clientX: 410 - step * 5,
+          clientY: 590 - step * 7,
+        })
+        while (rafQueue.length > 0) {
+          rafQueue.shift()!(step * 16)
+        }
+      }
+
+      expect(onRender).toHaveBeenCalledTimes(0)
+      expect(rectSpy).toHaveBeenCalledTimes(0)
+
+      // Single commit on pointerup
+      fireEvent.pointerUp(target, { pointerId: 1 })
+      expect(onRender).toHaveBeenCalled()
+      expect(rectSpy).toHaveBeenCalledTimes(0)
+    } finally {
+      rafSpy.mockRestore()
+      cancelRafSpy.mockRestore()
+    }
+  }, 15_000)
 })
 
 function stubMobileViewport(matches: boolean) {

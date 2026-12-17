@@ -441,3 +441,155 @@ export function getChangedFormUpdates(
   }
   return updates
 }
+
+export interface PageOverlayPayload {
+  annotations: AnnotationItem[]
+  fields: AcroFormField[]
+  formValues: FormFieldValues
+  selectedId: string | null
+  openNoteId: string | null
+  interactiveOverlays: boolean
+}
+
+export interface EditPageOverlayInput {
+  annotations: readonly AnnotationItem[]
+  formFields: readonly AcroFormField[]
+  formValues: FormFieldValues
+  selectedId: string | null
+  openNoteId: string | null
+  pageCount: number
+  interactiveOverlays: boolean
+}
+
+const EMPTY_ANNOTATIONS: AnnotationItem[] = []
+const EMPTY_FIELDS: AcroFormField[] = []
+const EMPTY_FORM_VALUES: FormFieldValues = {}
+export const EMPTY_PAGE_OVERLAYS: ReadonlyMap<number, PageOverlayPayload> = new Map()
+
+function reuseArrayIfUnchanged<T>(prev: T[] | undefined, next: T[]): T[] {
+  if (prev && prev.length === next.length && prev.every((item, idx) => item === next[idx])) {
+    return prev
+  }
+  return next
+}
+
+function buildScopedFormValues(
+  prev: FormFieldValues | undefined,
+  pageFields: readonly AcroFormField[],
+  formValues: FormFieldValues,
+): FormFieldValues {
+  if (pageFields.length === 0) return EMPTY_FORM_VALUES
+
+  const next: FormFieldValues = {}
+  let nextCount = 0
+  for (const field of pageFields) {
+    const name = field.field_name
+    if (Object.prototype.hasOwnProperty.call(next, name)) continue
+    const val = formValues[name]
+    if (val !== undefined) {
+      next[name] = val
+      nextCount += 1
+    }
+  }
+
+  if (nextCount === 0) return EMPTY_FORM_VALUES
+
+  if (prev && prev !== EMPTY_FORM_VALUES) {
+    const prevKeys = Object.keys(prev)
+    if (prevKeys.length === nextCount) {
+      let allEqual = true
+      for (const key of prevKeys) {
+        if (!Object.prototype.hasOwnProperty.call(next, key) || prev[key] !== next[key]) {
+          allEqual = false
+          break
+        }
+      }
+      if (allEqual) return prev
+    }
+  }
+
+  return next
+}
+
+export function buildEditPageOverlays(
+  prevOverlays: ReadonlyMap<number, PageOverlayPayload>,
+  input: EditPageOverlayInput,
+): Map<number, PageOverlayPayload> {
+  const {
+    annotations,
+    formFields,
+    formValues,
+    selectedId,
+    openNoteId,
+    pageCount,
+    interactiveOverlays,
+  } = input
+  const totalPages = Math.max(pageCount, 1)
+
+  const annotsByPage = new Map<number, AnnotationItem[]>()
+  for (const ann of annotations) {
+    const list = annotsByPage.get(ann.page)
+    if (list) list.push(ann)
+    else annotsByPage.set(ann.page, [ann])
+  }
+
+  const fieldsByPage = new Map<number, AcroFormField[]>()
+  for (const field of formFields) {
+    const list = fieldsByPage.get(field.page)
+    if (list) list.push(field)
+    else fieldsByPage.set(field.page, [field])
+  }
+
+  const nextMap = new Map<number, PageOverlayPayload>()
+  let allReused = prevOverlays.size === totalPages
+
+  for (let i = 0; i < totalPages; i += 1) {
+    const prev = prevOverlays.get(i)
+    const rawAnnots = annotsByPage.get(i)
+    const nextAnnotations = rawAnnots
+      ? reuseArrayIfUnchanged(prev?.annotations, rawAnnots)
+      : EMPTY_ANNOTATIONS
+
+    const rawFields = fieldsByPage.get(i)
+    const nextFields = rawFields ? reuseArrayIfUnchanged(prev?.fields, rawFields) : EMPTY_FIELDS
+
+    const nextFormValues = buildScopedFormValues(prev?.formValues, nextFields, formValues)
+
+    const scopedSelectedId =
+      selectedId !== null && nextAnnotations.some((ann) => ann.id === selectedId)
+        ? selectedId
+        : null
+    const scopedOpenNoteId =
+      openNoteId !== null && nextAnnotations.some((ann) => ann.id === openNoteId)
+        ? openNoteId
+        : null
+
+    if (
+      prev &&
+      prev.annotations === nextAnnotations &&
+      prev.fields === nextFields &&
+      prev.formValues === nextFormValues &&
+      prev.selectedId === scopedSelectedId &&
+      prev.openNoteId === scopedOpenNoteId &&
+      prev.interactiveOverlays === interactiveOverlays
+    ) {
+      nextMap.set(i, prev)
+    } else {
+      allReused = false
+      nextMap.set(i, {
+        annotations: nextAnnotations,
+        fields: nextFields,
+        formValues: nextFormValues,
+        selectedId: scopedSelectedId,
+        openNoteId: scopedOpenNoteId,
+        interactiveOverlays,
+      })
+    }
+  }
+
+  if (allReused && prevOverlays instanceof Map) {
+    return prevOverlays
+  }
+  return nextMap
+}
+

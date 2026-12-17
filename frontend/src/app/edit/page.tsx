@@ -1,6 +1,14 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react'
 import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
 import {
@@ -41,8 +49,10 @@ import { detailToMessage, messageForStatus, useFileJob } from '@/hooks/useFileJo
 import { API_URL, apiKeyHeaders, buildSingleFileFormData, submitJob } from '@/lib/api'
 import {
   COLOR_PRESETS,
+  EMPTY_PAGE_OVERLAYS,
   STROKE_WIDTH_PRESETS,
   TOOL_LABELS,
+  buildEditPageOverlays,
   createInitialEditHistory,
   editHistoryReducer,
   getAnnotationBounds,
@@ -54,6 +64,7 @@ import {
   type AnnotationItem,
   type EditWorkspaceMode,
   type FormFieldValues,
+  type PageOverlayPayload,
 } from '@/lib/editPdf'
 import { stashFile } from '@/lib/handoff'
 
@@ -70,13 +81,8 @@ const PdfCanvasViewer = dynamic(() => import('@/components/pdf/PdfCanvasViewer')
 
 const MAX_ANNOTATIONS = 500
 
-interface PageOverlayPayload {
-  annotations: AnnotationItem[]
-  fields: AcroFormField[]
-  formValues: FormFieldValues
-  selectedId: string | null
-  openNoteId: string | null
-  interactiveOverlays: boolean
+function editTextLayerAriaLabel(pageNumber: number): string {
+  return `Selectable text on page ${pageNumber}. Select text and press Enter to highlight.`
 }
 
 function nextAnnotationId(): string {
@@ -329,47 +335,85 @@ export default function EditPdfPage() {
     }
   }, [activeTool, workspaceMode])
 
+  const drawStateRef = useRef({
+    annotationCount: annotations.length,
+    workspaceMode,
+    activeTool,
+    color,
+    opacity,
+    strokeWidth,
+    fontSize,
+  })
+
+  useEffect(() => {
+    drawStateRef.current = {
+      annotationCount: annotations.length,
+      workspaceMode,
+      activeTool,
+      color,
+      opacity,
+      strokeWidth,
+      fontSize,
+    }
+  }, [annotations.length, workspaceMode, activeTool, color, opacity, strokeWidth, fontSize])
+
+  const selectionStateRef = useRef({
+    selectedAnnotation,
+    openNoteId,
+  })
+
+  useEffect(() => {
+    selectionStateRef.current = {
+      selectedAnnotation,
+      openNoteId,
+    }
+  }, [selectedAnnotation, openNoteId])
+
   const ensureAnnotationCapacity = useCallback((): boolean => {
-    if (annotations.length >= MAX_ANNOTATIONS) {
+    if (drawStateRef.current.annotationCount >= MAX_ANNOTATIONS) {
       setValidationError(`You can place up to ${MAX_ANNOTATIONS} annotations per document.`)
       return false
     }
     setValidationError(null)
     return true
-  }, [annotations.length])
+  }, [])
 
   const handleTextSelection = useCallback(
     (pageIndex: number, rects: NormalizedRect[]) => {
-      if (workspaceMode !== 'annotate' || activeTool !== 'highlight' || !rects.length) return
+      const state = drawStateRef.current
+      if (state.workspaceMode !== 'annotate' || state.activeTool !== 'highlight' || !rects.length) {
+        return
+      }
       if (!ensureAnnotationCapacity()) return
       const next: AnnotationItem = {
         id: nextAnnotationId(),
         type: 'highlight',
         page: pageIndex,
-        color,
-        opacity: opacity / 100,
-        strokeWidth,
+        color: state.color,
+        opacity: state.opacity / 100,
+        strokeWidth: state.strokeWidth,
         rects,
       }
       dispatch({ type: 'add-annotation', annotation: next })
       window.getSelection()?.removeAllRanges()
       announce(`Added highlight on page ${pageIndex + 1}.`)
     },
-    [activeTool, announce, color, ensureAnnotationCapacity, opacity, strokeWidth, workspaceMode],
+    [announce, ensureAnnotationCapacity],
   )
 
   const handlePointClick = useCallback(
     (pageIndex: number, point: NormalizedPoint) => {
-      if (workspaceMode !== 'annotate' || activeTool !== 'sticky_note') return
+      const state = drawStateRef.current
+      if (state.workspaceMode !== 'annotate' || state.activeTool !== 'sticky_note') return
       if (!ensureAnnotationCapacity()) return
       const id = nextAnnotationId()
       const next: AnnotationItem = {
         id,
         type: 'sticky_note',
         page: pageIndex,
-        color,
-        opacity: opacity / 100,
-        strokeWidth,
+        color: state.color,
+        opacity: state.opacity / 100,
+        strokeWidth: state.strokeWidth,
         x: point.x,
         y: point.y,
         text: 'Add comment…',
@@ -378,120 +422,126 @@ export default function EditPdfPage() {
       setOpenNoteId(id)
       announce(`Placed sticky note on page ${pageIndex + 1}.`)
     },
-    [activeTool, announce, color, ensureAnnotationCapacity, opacity, strokeWidth, workspaceMode],
+    [announce, ensureAnnotationCapacity],
   )
 
   const handleDrawBox = useCallback(
     (pageIndex: number, rect: NormalizedRect) => {
-      if (workspaceMode !== 'annotate') return
+      const state = drawStateRef.current
+      if (state.workspaceMode !== 'annotate') return
       if (!ensureAnnotationCapacity()) return
-      if (activeTool === 'rect') {
+      if (state.activeTool === 'rect') {
         const next: AnnotationItem = {
           id: nextAnnotationId(),
           type: 'rect',
           page: pageIndex,
-          color,
-          opacity: opacity / 100,
-          strokeWidth,
+          color: state.color,
+          opacity: state.opacity / 100,
+          strokeWidth: state.strokeWidth,
           ...rect,
         }
         dispatch({ type: 'add-annotation', annotation: next })
         announce(`Added rectangle on page ${pageIndex + 1}.`)
-      } else if (activeTool === 'textbox') {
+      } else if (state.activeTool === 'textbox') {
         const next: AnnotationItem = {
           id: nextAnnotationId(),
           type: 'textbox',
           page: pageIndex,
-          color,
-          opacity: opacity / 100,
-          strokeWidth,
+          color: state.color,
+          opacity: state.opacity / 100,
+          strokeWidth: state.strokeWidth,
           ...rect,
           text: 'Text note',
-          fontSize,
+          fontSize: state.fontSize,
         }
         dispatch({ type: 'add-annotation', annotation: next })
         announce(`Added text box on page ${pageIndex + 1}.`)
       }
     },
-    [
-      activeTool,
-      announce,
-      color,
-      ensureAnnotationCapacity,
-      fontSize,
-      opacity,
-      strokeWidth,
-      workspaceMode,
-    ],
+    [announce, ensureAnnotationCapacity],
   )
 
   const handleDrawLine = useCallback(
     (pageIndex: number, line: NormalizedLine) => {
-      if (workspaceMode !== 'annotate' || activeTool !== 'arrow') return
+      const state = drawStateRef.current
+      if (state.workspaceMode !== 'annotate' || state.activeTool !== 'arrow') return
       if (!ensureAnnotationCapacity()) return
       const next: AnnotationItem = {
         id: nextAnnotationId(),
         type: 'arrow',
         page: pageIndex,
-        color,
-        opacity: opacity / 100,
-        strokeWidth,
+        color: state.color,
+        opacity: state.opacity / 100,
+        strokeWidth: state.strokeWidth,
         ...line,
       }
       dispatch({ type: 'add-annotation', annotation: next })
       announce(`Added arrow on page ${pageIndex + 1}.`)
     },
-    [activeTool, announce, color, ensureAnnotationCapacity, opacity, strokeWidth, workspaceMode],
+    [announce, ensureAnnotationCapacity],
   )
 
   const handleDrawInk = useCallback(
     (pageIndex: number, stroke: [number, number][]) => {
-      if (workspaceMode !== 'annotate' || activeTool !== 'ink' || stroke.length < 2) return
+      const state = drawStateRef.current
+      if (state.workspaceMode !== 'annotate' || state.activeTool !== 'ink' || stroke.length < 2) {
+        return
+      }
       if (!ensureAnnotationCapacity()) return
       const next: AnnotationItem = {
         id: nextAnnotationId(),
         type: 'ink',
         page: pageIndex,
-        color,
-        opacity: opacity / 100,
-        strokeWidth,
+        color: state.color,
+        opacity: state.opacity / 100,
+        strokeWidth: state.strokeWidth,
         strokes: [stroke],
       }
       dispatch({ type: 'add-annotation', annotation: next })
       announce(`Added freehand stroke on page ${pageIndex + 1}.`)
     },
-    [activeTool, announce, color, ensureAnnotationCapacity, opacity, strokeWidth, workspaceMode],
+    [announce, ensureAnnotationCapacity],
   )
 
   const handleNudgeSelected = useCallback(
     (dxPercent: number, dyPercent: number) => {
-      if (!selectedAnnotation) return
+      const currentSelected = selectionStateRef.current.selectedAnnotation
+      if (!currentSelected) return
       dispatch({
         type: 'update-annotation',
-        id: selectedAnnotation.id,
-        coalesceKey: `move:${selectedAnnotation.id}`,
+        id: currentSelected.id,
+        coalesceKey: `move:${currentSelected.id}`,
         updater: (item) => moveAnnotationBy(item, dxPercent / 100, dyPercent / 100),
       })
-      announce(`Moved ${TOOL_LABELS[selectedAnnotation.type]} annotation.`)
+      announce(`Moved ${TOOL_LABELS[currentSelected.type]} annotation.`)
     },
-    [announce, selectedAnnotation],
+    [announce],
   )
 
   const handleDeleteSelected = useCallback(() => {
-    if (!selectedAnnotation) return
-    const label = TOOL_LABELS[selectedAnnotation.type]
-    if (openNoteId === selectedAnnotation.id) setOpenNoteId(null)
-    dispatch({ type: 'remove-annotation', id: selectedAnnotation.id })
+    const { selectedAnnotation: currentSelected, openNoteId: currentOpenNoteId } =
+      selectionStateRef.current
+    if (!currentSelected) return
+    const label = TOOL_LABELS[currentSelected.type]
+    if (currentOpenNoteId === currentSelected.id) setOpenNoteId(null)
+    dispatch({ type: 'remove-annotation', id: currentSelected.id })
     announce(`Removed ${label} annotation.`)
-  }, [announce, openNoteId, selectedAnnotation])
+  }, [announce])
 
-  const handleAnnotationKeyDown = useCanvasKeyboardMovement({
+  const rawAnnotationKeyDown = useCanvasKeyboardMovement({
     step: 1,
     shiftStep: 5,
     onMove: handleNudgeSelected,
     onDelete: handleDeleteSelected,
-    disabled: !selectedAnnotation,
   })
+
+  const handleAnnotationKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (!selectionStateRef.current.selectedAnnotation) return
+      rawAnnotationKeyDown(event)
+    },
+    [rawAnnotationKeyDown],
+  )
 
   const handleSubmit = useCallback(async () => {
     if (!file) return
@@ -520,47 +570,66 @@ export default function EditPdfPage() {
     router.push('/unlock?returnTo=%2Fedit')
   }, [file, router])
 
-  // Group overlays per page so PdfPageCanvas only re-renders affected pages.
-  const pageOverlayData = useMemo(() => {
-    const map = new Map<number, PageOverlayPayload>()
-    const totalPages = Math.max(pageCount, 1)
-    const interactiveOverlays = workspaceMode === 'forms' || activeTool === 'select'
-
-    const annotsByPage = new Map<number, AnnotationItem[]>()
-    for (const ann of annotations) {
-      const list = annotsByPage.get(ann.page)
-      if (list) list.push(ann)
-      else annotsByPage.set(ann.page, [ann])
-    }
-
-    const fieldsByPage = new Map<number, AcroFormField[]>()
-    for (const field of formFields) {
-      const list = fieldsByPage.get(field.page)
-      if (list) list.push(field)
-      else fieldsByPage.set(field.page, [field])
-    }
-
-    for (let i = 0; i < totalPages; i += 1) {
-      map.set(i, {
-        annotations: annotsByPage.get(i) ?? [],
-        fields: fieldsByPage.get(i) ?? [],
-        formValues,
-        selectedId: history.selectedId,
-        openNoteId,
-        interactiveOverlays,
-      })
-    }
-    return map
-  }, [
-    activeTool,
+  // Scope and structurally share overlays per page so React.memo(PdfPageCanvas) skips unaffected pages.
+  const interactiveOverlays = workspaceMode === 'forms' || activeTool === 'select'
+  const [overlayCache, setOverlayCache] = useState<{
+    annotations: AnnotationItem[]
+    formFields: AcroFormField[]
+    formValues: FormFieldValues
+    selectedId: string | null
+    openNoteId: string | null
+    pageCount: number
+    interactiveOverlays: boolean
+    overlays: Map<number, PageOverlayPayload>
+  }>(() => ({
     annotations,
     formFields,
     formValues,
-    history.selectedId,
+    selectedId: history.selectedId,
     openNoteId,
     pageCount,
-    workspaceMode,
-  ])
+    interactiveOverlays,
+    overlays: buildEditPageOverlays(EMPTY_PAGE_OVERLAYS, {
+      annotations,
+      formFields,
+      formValues,
+      selectedId: history.selectedId,
+      openNoteId,
+      pageCount,
+      interactiveOverlays,
+    }),
+  }))
+
+  let pageOverlayData = overlayCache.overlays
+  if (
+    overlayCache.annotations !== annotations ||
+    overlayCache.formFields !== formFields ||
+    overlayCache.formValues !== formValues ||
+    overlayCache.selectedId !== history.selectedId ||
+    overlayCache.openNoteId !== openNoteId ||
+    overlayCache.pageCount !== pageCount ||
+    overlayCache.interactiveOverlays !== interactiveOverlays
+  ) {
+    pageOverlayData = buildEditPageOverlays(overlayCache.overlays, {
+      annotations,
+      formFields,
+      formValues,
+      selectedId: history.selectedId,
+      openNoteId,
+      pageCount,
+      interactiveOverlays,
+    })
+    setOverlayCache({
+      annotations,
+      formFields,
+      formValues,
+      selectedId: history.selectedId,
+      openNoteId,
+      pageCount,
+      interactiveOverlays,
+      overlays: pageOverlayData,
+    })
+  }
 
   const renderPageOverlay = useCallback(
     (pageIndex: number, _width: number, _height: number, rawData: unknown) => {
@@ -1668,9 +1737,7 @@ export default function EditPdfPage() {
                     onPointClick={handlePointClick}
                     onTextSelection={handleTextSelection}
                     onDocumentLoaded={setPageCount}
-                    textLayerAriaLabel={(pageNumber) =>
-                      `Selectable text on page ${pageNumber}. Select text and press Enter to highlight.`
-                    }
+                    textLayerAriaLabel={editTextLayerAriaLabel}
                     registerScrollToPage={handleRegisterScrollToPage}
                     className="flex-1"
                   />
